@@ -18,3 +18,9 @@ pub use env::{builtin_variable, list_env_names, load_env, substitute};
 pub use exec::{execute, execute_async, HttpResponse};
 pub use history::{append_history, history_path, load_history, HistoryEntry};
 pub use parser::{file_variables, parse, resolve_request, HttpRequest};
+
+pub mod auth;
+pub mod protocols;
+pub mod runtime;
+pub mod scripts;
+pub mod workspace;

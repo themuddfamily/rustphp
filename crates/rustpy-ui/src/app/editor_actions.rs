@@ -69,6 +69,7 @@ impl IdeApp {
                     self.set_status("The clipboard is empty");
                     return;
                 };
+                let text=if self.tabs[i].state.language==Language::Http&&text.trim_start().starts_with("curl "){rustpy_http::workspace::from_curl(text.trim()).map(|request|rustpy_http::workspace::to_http(&request)).unwrap_or(text)}else{text};
                 if text.len() > view::LARGE_PASTE_BYTES {
                     self.dialog = Dialog::ConfirmPaste(text);
                     return;

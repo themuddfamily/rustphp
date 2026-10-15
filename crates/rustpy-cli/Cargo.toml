@@ -8,6 +8,8 @@ description = "RustPy IDE: command-line launcher, single-instance IPC and headle
 
 [dependencies]
 rustpy-core.workspace = true
+rustpy-http.workspace = true
+rustpy-net.workspace = true
 rustpy-settings.workspace = true
 rustpy-text.workspace = true
 rustpy-format.workspace = true

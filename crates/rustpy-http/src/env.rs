@@ -121,7 +121,17 @@ pub fn substitute(text: &str, vars: &HashMap<String, String>) -> String {
 }
 
 fn read_env_file(path: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let snapshot = rustpy_core::vfs::Vfs::new()
+        .read(
+            path,
+            rustpy_core::vfs::ReadLimits {
+                max_file_bytes: 2 * 1024 * 1024,
+                max_cached_bytes: 0,
+                max_cached_files: 0,
+            },
+        )
+        .ok()?;
+    let text = std::str::from_utf8(&snapshot.bytes).ok()?;
     match serde_json::from_str::<serde_json::Value>(&text) {
         Ok(serde_json::Value::Object(m)) => Some(m),
         _ => None,
@@ -151,6 +161,34 @@ pub fn load_env(dir: &Path, env_name: &str) -> HashMap<String, String> {
         }
     }
     vars
+}
+
+/// Merge ancestor environments inside the captured project, nearest directory wins.
+pub fn load_project_env(root: &Path, dir: &Path, name: &str) -> HashMap<String, String> {
+    let mut dirs = vec![dir];
+    if dir.starts_with(root) {
+        dirs = dir
+            .ancestors()
+            .take_while(|directory| directory.starts_with(root))
+            .take(64)
+            .collect();
+        dirs.reverse();
+    }
+    let mut variables = HashMap::new();
+    for directory in dirs {
+        variables.extend(load_env(directory, name));
+    }
+    variables
+}
+pub fn project_env_names(root: &Path, dir: &Path) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    for directory in dir.ancestors().take(64) {
+        names.extend(list_env_names(directory));
+        if directory == root || !directory.starts_with(root) {
+            break;
+        }
+    }
+    names.into_iter().collect()
 }
 
 /// Environment names defined in `dir` (sorted, deduplicated).

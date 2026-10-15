@@ -36,6 +36,7 @@ pub struct Cli {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    Http(HttpArgs),
     /// Language server over stdio.
     Lsp,
     /// `rustpy [--line N] [--column M] [--wait] [path …]`: the IDE.
@@ -60,6 +61,15 @@ pub enum Command {
     Version,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpArgs {
+    pub file: PathBuf,
+    pub environment: String,
+    pub request: Option<String>,
+    pub timeout_ms: u64,
+    pub variables: std::collections::HashMap<String, String>,
+    pub json: bool,
+}
 /// A file or folder to open, with the caret position for files (1-based).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenTarget {
@@ -245,6 +255,7 @@ impl std::error::Error for ArgError {}
 
 /// The subcommand names (shell completion uses the same list).
 pub const COMMANDS: &[&str] = &[
+    "http",
     "diff",
     "merge",
     "format",
@@ -464,6 +475,10 @@ where
                 }
             }
             command
+        }
+        Some("http") => {
+            it.next();
+            parse_http(&mut it, &mut global)?
         }
         Some("diff") => {
             it.next();
@@ -824,6 +839,53 @@ fn parse_format(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, Ar
     }
     f.paths = args.into_iter().map(PathBuf::from).collect();
     Ok(Command::Format(f))
+}
+
+fn parse_http(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, ArgError> {
+    let mut environment = String::new();
+    let mut request = None;
+    let mut timeout_ms = 30_000;
+    let mut variables = std::collections::HashMap::new();
+    let mut json = false;
+    let args = match positionals(it, global, "http", |argument, it| {
+        match option_name(argument) {
+            "env" => environment = it.value(argument, Some("http"))?,
+            "request" => request = Some(it.value(argument, Some("http"))?),
+            "timeout" => {
+                timeout_ms = it
+                    .value(argument, Some("http"))?
+                    .parse()
+                    .map_err(|_| ArgError::new(Some("http"), "Timeout must be milliseconds"))?
+            }
+            "var" => {
+                let text = it.value(argument, Some("http"))?;
+                let (key, value) = text
+                    .split_once('=')
+                    .ok_or_else(|| ArgError::new(Some("http"), "--var requires name=value"))?;
+                variables.insert(key.into(), value.into());
+            }
+            "json" => json = true,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    })? {
+        Ok(args) => args,
+        Err(help) => return Ok(help),
+    };
+    if args.len() != 1 {
+        return Err(ArgError::new(
+            Some("http"),
+            "http requires one .http or .rest file",
+        ));
+    }
+    Ok(Command::Http(HttpArgs {
+        file: args[0].clone().into(),
+        environment,
+        request,
+        timeout_ms,
+        variables,
+        json,
+    }))
 }
 
 fn parse_inspect(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, ArgError> {

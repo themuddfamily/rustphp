@@ -13,6 +13,7 @@ Usage:
   rustpy [options] [--line <n>] [--column <n>] [--wait] [<path> ...]
   rustpy diff <left> <right> [<base>]
   rustpy merge <left> <right> [<base>] <output>
+  rustpy http <file.http> [--env name] [--request name-or-index] [--var key=value] [--timeout ms] [--json]
   rustpy format [options] <path> ...
   rustpy inspect <project> <profile> <output-dir> [options]
   rustpy lsp [global options]
@@ -194,6 +195,7 @@ pub fn usage(command: Option<&str>) -> String {
         Some("open") => OPEN,
         Some("diff") => DIFF,
         Some("merge") => MERGE,
+        Some("http") => "Usage: rustpy http <file.http> [--env name] [--request name-or-index] [--var key=value] [--timeout ms] [--json]\n\nRuns captured HTTP requests, environments, authentication helpers, JavaScript handlers and protocol adapters. Exit 0 when all requests and assertions succeed; 1 on request failures; 2 on invalid input.\n",
         Some("format") => FORMAT,
         Some("inspect") => INSPECT,
         Some("lsp") => "Usage: rustpy lsp [global options]\n\nRuns the language server over stdio. Logs never go to stdout.\nGlobal options are accepted before or after lsp.\n",

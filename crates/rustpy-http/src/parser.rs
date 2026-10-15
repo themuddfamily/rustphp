@@ -23,7 +23,8 @@ use rustpy_core::{TextRange, TextSize};
 
 /// One request of a `.http` file. Text parts are kept verbatim (variables are
 /// substituted by [`resolve_request`] at execution time).
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct HttpRequest {
     /// From `### name` or `# @name name`.
     pub name: Option<String>,
@@ -44,6 +45,13 @@ pub struct HttpRequest {
     pub no_redirect: bool,
     /// `# @no-log`: do not store the request in the history.
     pub no_log: bool,
+    pub no_cookie_jar: bool,
+    pub timeout_ms: Option<u64>,
+    pub connection_timeout_ms: Option<u64>,
+    pub pre_script: Option<String>,
+    pub directives: HashMap<String, String>,
+    pub overwrite_response: bool,
+    pub binary_body: Option<Vec<u8>>,
     /// Response handler script text (`> {% … %}` content) or `> path` reference.
     pub handler: Option<String>,
     /// `>> file` / `>>! file`: where the response body should be saved.
@@ -68,6 +76,7 @@ const METHODS: &[&str] = &[
     "COPY",
     "MOVE",
     "GRAPHQL",
+    "GRPC",
     "WEBSOCKET",
 ];
 
@@ -81,6 +90,7 @@ enum Stage {
     Body,
     /// Inside a `> {% … %}` script.
     Handler,
+    PreScript,
 }
 
 struct Line<'a> {
@@ -166,6 +176,7 @@ struct Builder {
     stage: Stage,
     body_lines: Vec<String>,
     handler_lines: Vec<String>,
+    pre_lines: Vec<String>,
     has_request_line: bool,
 }
 
@@ -181,6 +192,7 @@ impl Builder {
             stage: Stage::Preamble,
             body_lines: Vec::new(),
             handler_lines: Vec::new(),
+            pre_lines: Vec::new(),
             has_request_line: false,
         }
     }
@@ -215,6 +227,9 @@ impl Builder {
         if !self.handler_lines.is_empty() {
             self.req.handler = Some(self.handler_lines.join("\n").trim().to_string());
         }
+        if !self.pre_lines.is_empty() {
+            self.req.pre_script = Some(self.pre_lines.join("\n"));
+        }
         let start = TextSize::new(self.block_start as u32);
         let end = TextSize::new(self.content_end.max(self.block_start) as u32);
         self.req.range = TextRange::new(start, end);
@@ -231,7 +246,8 @@ pub fn parse(text: &str) -> Vec<HttpRequest> {
         let t = line.text;
         let trimmed = t.trim();
         // Separator: finish the current request and start a new block.
-        if trimmed.starts_with("###") && builder.stage != Stage::Handler {
+        if trimmed.starts_with("###") && !matches!(builder.stage, Stage::Handler | Stage::PreScript)
+        {
             if let Some(r) = builder.finish() {
                 out.push(r);
             }
@@ -249,6 +265,15 @@ pub fn parse(text: &str) -> Vec<HttpRequest> {
             continue;
         }
         match builder.stage {
+            Stage::PreScript => {
+                if let Some(index) = t.find("%}") {
+                    builder.pre_lines.push(t[..index].into());
+                    builder.stage = Stage::Preamble;
+                } else {
+                    builder.pre_lines.push(t.into());
+                }
+                builder.content_end = line.end;
+            }
             Stage::Handler => {
                 if let Some(idx) = t.find("%}") {
                     builder.handler_lines.push(t[..idx].to_string());
@@ -262,12 +287,27 @@ pub fn parse(text: &str) -> Vec<HttpRequest> {
                 if trimmed.is_empty() {
                     continue;
                 }
+                if let Some(script) = trimmed.strip_prefix("< {%") {
+                    if let Some(index) = script.find("%}") {
+                        builder.pre_lines.push(script[..index].into());
+                    } else {
+                        builder.pre_lines.push(script.into());
+                        builder.stage = Stage::PreScript;
+                    }
+                    continue;
+                }
                 if is_comment(t) {
                     if let Some((k, v)) = directive(t) {
+                        builder.req.directives.insert(k.clone(), v.clone());
                         match k.as_str() {
                             "name" if !v.is_empty() => builder.req.name = Some(v),
                             "no-redirect" => builder.req.no_redirect = true,
                             "no-log" => builder.req.no_log = true,
+                            "no-cookie-jar" => builder.req.no_cookie_jar = true,
+                            "timeout" => builder.req.timeout_ms = v.parse().ok(),
+                            "connection-timeout" => {
+                                builder.req.connection_timeout_ms = v.parse().ok()
+                            }
                             _ => {}
                         }
                     }
@@ -318,6 +358,7 @@ pub fn parse(text: &str) -> Vec<HttpRequest> {
             }
             Stage::Body => {
                 if let Some(rest) = trimmed.strip_prefix(">>") {
+                    builder.req.overwrite_response = rest.starts_with('!');
                     builder.req.save_response =
                         Some(rest.trim_start_matches('!').trim().to_string());
                     builder.content_end = line.end;
@@ -405,6 +446,15 @@ pub fn resolve_request(req: &HttpRequest, vars: &HashMap<String, String>) -> Htt
         .map(|(k, v)| (k.clone(), crate::env::substitute(v, vars)))
         .collect();
     r.body = req.body.as_ref().map(|b| crate::env::substitute(b, vars));
+    r.directives = req
+        .directives
+        .iter()
+        .map(|(key, value)| (key.clone(), crate::env::substitute(value, vars)))
+        .collect();
+    r.save_response = req
+        .save_response
+        .as_ref()
+        .map(|path| crate::env::substitute(path, vars));
     r.body_file = req
         .body_file
         .as_ref()

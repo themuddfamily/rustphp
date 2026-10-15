@@ -13,6 +13,7 @@ use crate::parser::HttpRequest;
 const MAX_BODY: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HttpResponse {
     /// `0` when the request could not be sent (see `error`).
     pub status: u16,
@@ -26,6 +27,9 @@ pub struct HttpResponse {
     pub size: usize,
     /// Transport / setup error (connection refused, DNS, missing body file, …).
     pub error: Option<String>,
+    pub bytes: Vec<u8>,
+    pub tests: Vec<crate::scripts::ScriptTest>,
+    pub logs: Vec<String>,
 }
 
 impl HttpResponse {
@@ -70,84 +74,235 @@ fn normalize_url(url: &str) -> String {
 /// Body files are resolved relative to `base_dir`. Never panics; failures are
 /// reported through [`HttpResponse::error`].
 pub fn execute(req: &HttpRequest, base_dir: &Path, timeout: Duration) -> HttpResponse {
+    let mut options = crate::runtime::Options::new(base_dir.into());
+    options.timeout = timeout;
+    crate::runtime::execute(req.clone(), options, &crate::runtime::Control::default()).response
+}
+static AGENTS: std::sync::Mutex<
+    Vec<(
+        PathBuf,
+        rustpy_net::NetConfig,
+        u64,
+        u64,
+        String,
+        ureq::Agent,
+    )>,
+> = std::sync::Mutex::new(Vec::new());
+fn agent(req: &HttpRequest, options: &crate::runtime::Options, url: &str) -> ureq::Agent {
+    let timeout = req
+        .timeout_ms
+        .unwrap_or(options.timeout.as_millis() as u64)
+        .clamp(1, 300_000);
+    let connect = req.connection_timeout_ms.unwrap_or(5000).clamp(1, 60_000);
+    let cfg = rustpy_net::config();
+    let origin = url::Url::parse(url)
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_else(|_| url.into());
+    let build = || {
+        rustpy_net::agent_builder_with(&cfg, url)
+            .timeout(Duration::from_millis(timeout))
+            .timeout_connect(Duration::from_millis(connect))
+            .redirects(0)
+            .build()
+    };
+    if req.no_cookie_jar {
+        return build();
+    }
+    let mut agents = AGENTS.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some((_, _, _, _, _, agent)) =
+        agents
+            .iter()
+            .find(|(root, config, total, connection, origin_key, _)| {
+                root == &options.project
+                    && config == cfg.as_ref()
+                    && *total == timeout
+                    && *connection == connect
+                    && origin_key == &origin
+            })
+    {
+        return agent.clone();
+    }
+    let agent = build();
+    if agents.len() >= 16 {
+        agents.remove(0);
+    }
+    agents.push((
+        options.project.clone(),
+        cfg.as_ref().clone(),
+        timeout,
+        connect,
+        origin,
+        agent.clone(),
+    ));
+    agent
+}
+pub(crate) fn execute_transport(
+    req: &HttpRequest,
+    options: &crate::runtime::Options,
+    control: &crate::runtime::Control,
+) -> HttpResponse {
     let started = Instant::now();
     let url = normalize_url(&req.url);
-    if url.len() <= "http://".len() {
-        return error_response("Request has no URL".into(), started.elapsed());
+    let parsed = match url::Url::parse(&url) {
+        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => parsed,
+        _ => {
+            return error_response(
+                "Only HTTP(S) URLs are valid for HTTP transport".into(),
+                started.elapsed(),
+            )
+        }
+    };
+    if parsed.host_str().is_none() {
+        return error_response("Request has no host".into(), started.elapsed());
     }
-    let body_bytes: Option<Vec<u8>> = match (&req.body_file, &req.body) {
-        (Some(file), _) => {
-            let path = if file.is_absolute() {
-                file.clone()
-            } else {
-                base_dir.join(file)
-            };
-            match std::fs::read(&path) {
-                Ok(b) => Some(b),
-                Err(e) => {
-                    return error_response(
-                        format!("Cannot read body file {}: {e}", path.display()),
-                        started.elapsed(),
-                    )
-                }
+    let body = req
+        .binary_body
+        .clone()
+        .or_else(|| req.body.as_ref().map(|body| body.as_bytes().to_vec()));
+    let mut current = parsed;
+    let mut method = req.method.clone();
+    let mut body = body;
+    let mut headers = req.headers.clone();
+    let mut redirects = 0;
+    let budget = Duration::from_millis(
+        req.timeout_ms
+            .unwrap_or(options.timeout.as_millis() as u64)
+            .clamp(1, 300_000),
+    );
+    let response = loop {
+        let agent = agent(req, options, current.as_str());
+        let Some(remaining) = budget
+            .checked_sub(started.elapsed())
+            .filter(|duration| !duration.is_zero())
+        else {
+            return error_response("Request timed out".into(), started.elapsed());
+        };
+        let mut request = agent.request(&method, current.as_str()).timeout(remaining);
+        for (key, value) in &headers {
+            request = request.set(key, value);
+        }
+        if control.cancelled() {
+            return error_response("Request cancelled".into(), started.elapsed());
+        }
+        let response = match if let Some(bytes) = &body {
+            request.send_bytes(bytes)
+        } else {
+            request.call()
+        } {
+            Ok(response) | Err(ureq::Error::Status(_, response)) => response,
+            Err(ureq::Error::Transport(error)) => {
+                return error_response(
+                    rustpy_net::describe_transport_error(&error),
+                    started.elapsed(),
+                )
             }
+        };
+        if req.no_redirect || !matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
+            break response;
         }
-        (None, Some(text)) => Some(text.clone().into_bytes()),
-        (None, None) => None,
-    };
-    // Proxy and certificate trust follow the IDE settings (HTTP Proxy, Server Certificates).
-    let agent = rustpy_net::agent_builder(&url)
-        .timeout(timeout)
-        .redirects(if req.no_redirect { 0 } else { 10 })
-        .build();
-    let mut request = agent.request(&req.method, &url);
-    for (k, v) in &req.headers {
-        request = request.set(k, v);
-    }
-    let result = match body_bytes {
-        Some(bytes) => request.send_bytes(&bytes),
-        None => request.call(),
-    };
-    let response = match result {
-        Ok(r) => r,
-        Err(ureq::Error::Status(_, r)) => r,
-        Err(ureq::Error::Transport(t)) => {
-            return error_response(rustpy_net::describe_transport_error(&t), started.elapsed())
+        let Some(location) = response.header("location") else {
+            break response;
+        };
+        if redirects >= 10 {
+            return error_response("Too many redirects".into(), started.elapsed());
         }
+        let next = match current.join(location) {
+            Ok(next)
+                if matches!(next.scheme(), "http" | "https")
+                    && next.username().is_empty()
+                    && next.password().is_none() =>
+            {
+                next
+            }
+            _ => return error_response("Invalid redirect target".into(), started.elapsed()),
+        };
+        if next.origin() != current.origin() {
+            headers.retain(|(name, _)| {
+                ![
+                    "authorization",
+                    "proxy-authorization",
+                    "cookie",
+                    "host",
+                    "x-amz-security-token",
+                    "x-amz-date",
+                    "x-amz-content-sha256",
+                ]
+                .iter()
+                .any(|sensitive| name.eq_ignore_ascii_case(sensitive))
+            });
+        }
+        if response.status() == 303 && method != "HEAD"
+            || matches!(response.status(), 301 | 302) && method == "POST"
+        {
+            method = "GET".into();
+            body = None;
+            headers.retain(|(name, _)| {
+                !name.eq_ignore_ascii_case("content-type")
+                    && !name.eq_ignore_ascii_case("content-length")
+            });
+        }
+        current = next;
+        redirects += 1;
     };
     let status = response.status();
-    let status_text = response.status_text().to_string();
+    let status_text = response.status_text().into();
     let content_type = response.content_type().to_string();
-    let mut headers: Vec<(String, String)> = Vec::new();
-    for name in response.headers_names() {
-        let values = response.all(&name).join(", ");
-        headers.push((name, values));
-    }
+    let headers = response
+        .headers_names()
+        .into_iter()
+        .map(|key| {
+            let value = response.all(&key).join(", ");
+            (key, value)
+        })
+        .collect();
+    control.phase.store(3, std::sync::atomic::Ordering::Relaxed);
+    let mut reader = response.into_reader();
     let mut bytes = Vec::new();
-    let read_err = response
-        .into_reader()
-        .take(MAX_BODY)
-        .read_to_end(&mut bytes)
-        .err();
-    let elapsed = started.elapsed();
+    let mut buffer = [0u8; 16 * 1024];
+    let mut error = None;
+    loop {
+        if control.cancelled() {
+            error = Some("Request cancelled".into());
+            break;
+        }
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => {
+                if bytes.len() + count > MAX_BODY as usize {
+                    error = Some("Response exceeds 16 MiB".into());
+                    break;
+                }
+                bytes.extend_from_slice(&buffer[..count]);
+                control
+                    .received
+                    .store(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+            }
+            Err(cause) => {
+                error = Some(format!("Error reading response: {cause}"));
+                break;
+            }
+        }
+    }
     let size = bytes.len();
     let mut body = String::from_utf8_lossy(&bytes).into_owned();
     if content_type.contains("json") {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
-            if let Ok(pretty) = serde_json::to_string_pretty(&v) {
-                body = pretty;
-            }
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
+            body = serde_json::to_string_pretty(&value).unwrap_or(body);
         }
+    } else if content_type.contains("xml") || content_type.contains("html") {
+        body = crate::workspace::format_markup(&body);
     }
     HttpResponse {
         status,
         status_text,
+        content_type,
         headers,
         body,
-        content_type,
-        elapsed,
+        bytes,
         size,
-        error: read_err.map(|e| format!("Error reading body: {e}")),
+        elapsed: started.elapsed(),
+        error,
+        ..Default::default()
     }
 }
 

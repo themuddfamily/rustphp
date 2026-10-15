@@ -15,9 +15,13 @@ pub struct EndpointsPanel {
     filter: String,
     selected: Option<usize>,
     pub files_scanned: usize,
+    spec_path: String,
+    imported: Vec<rustpy_http::HttpRequest>,
+    import_error: String,
 }
 
 pub enum EndpointsEvent {
+    ImportedRequests(String),
     Refresh,
     Navigate(PathBuf, usize),
     GenerateRequest(Endpoint),
@@ -58,6 +62,51 @@ impl EndpointsPanel {
         root: &std::path::Path,
     ) -> Vec<EndpointsEvent> {
         let mut events = Vec::new();
+        ui.horizontal(|ui| {
+            ui.label("OpenAPI spec import (JSON / YAML)");
+            ui.text_edit_singleline(&mut self.spec_path);
+            if ui.button("Import spec").clicked() {
+                let result = rustpy_core::vfs::Vfs::new()
+                    .read(
+                        std::path::Path::new(&self.spec_path),
+                        rustpy_core::vfs::ReadLimits {
+                            max_file_bytes: 2 * 1024 * 1024,
+                            max_cached_bytes: 0,
+                            max_cached_files: 0,
+                        },
+                    )
+                    .map_err(|error| error.to_string())
+                    .and_then(|snapshot| {
+                        std::str::from_utf8(&snapshot.bytes)
+                            .map_err(|error| error.to_string())
+                            .and_then(rustpy_http::workspace::openapi)
+                    });
+                match result {
+                    Ok(requests) => {
+                        self.imported = requests;
+                        self.import_error.clear();
+                    }
+                    Err(error) => self.import_error = error,
+                }
+            }
+        });
+        if !self.import_error.is_empty() {
+            ui.colored_label(theme.error, &self.import_error);
+        }
+        for request in &self.imported {
+            ui.horizontal(|ui| {
+                ui.label(format!("{} {}", request.method, request.url));
+                if ui
+                    .button("Generate request / Open in HTTP Client")
+                    .clicked()
+                {
+                    events.push(EndpointsEvent::ImportedRequests(
+                        rustpy_http::workspace::to_http(request),
+                    ));
+                }
+            });
+        }
+
         if !self.scanned {
             events.push(EndpointsEvent::Refresh);
         }

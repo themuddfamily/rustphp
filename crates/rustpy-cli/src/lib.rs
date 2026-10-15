@@ -10,6 +10,7 @@ pub mod completions;
 pub mod diagnostics;
 pub mod format;
 pub mod help;
+mod http;
 pub mod inspect;
 pub mod instance;
 pub mod ipc;
@@ -147,6 +148,7 @@ pub fn run_headless(
                 }
             }
         }
+        Command::Http(args) => http::run(args, out, err),
         Command::Format(a) => format::run(a, rustpy_settings::Settings::load(), out, err),
         Command::Inspect(a) => inspect::run(a, &rustpy_settings::Settings::load(), out, err),
     };

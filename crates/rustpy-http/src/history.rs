@@ -20,6 +20,14 @@ pub struct HistoryEntry {
     pub elapsed_ms: u64,
     pub size: usize,
     pub error: Option<String>,
+    #[serde(default)]
+    pub request: Option<HttpRequest>,
+    #[serde(default)]
+    pub response: Option<HttpResponse>,
+    #[serde(default)]
+    pub configuration: Option<String>,
+    #[serde(default)]
+    pub execution_id: Option<u64>,
 }
 
 pub fn history_path(dir: &Path) -> PathBuf {
@@ -28,12 +36,46 @@ pub fn history_path(dir: &Path) -> PathBuf {
 
 /// Appends one entry (ignored for `# @no-log` requests).
 pub fn append_history(dir: &Path, req: &HttpRequest, resp: &HttpResponse) -> anyhow::Result<()> {
+    append_named_history(dir, req, resp, None, None)
+}
+static HISTORY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub fn append_named_history(
+    dir: &Path,
+    req: &HttpRequest,
+    resp: &HttpResponse,
+    name: Option<String>,
+    id: Option<u64>,
+) -> anyhow::Result<()> {
+    let _guard = HISTORY_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     if req.no_log {
         return Ok(());
     }
     let path = history_path(dir);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
+    }
+    let mut request = req.clone();
+    request.headers.retain(|(key, _)| {
+        !key.eq_ignore_ascii_case("authorization") && !key.eq_ignore_ascii_case("cookie")
+    });
+    request.directives.remove("auth");
+    request.binary_body = None;
+    request.pre_script = None;
+    request.handler = None;
+    let mut response = resp.clone();
+    response
+        .headers
+        .retain(|(key, _)| !key.eq_ignore_ascii_case("set-cookie"));
+    response.bytes.truncate(256 * 1024);
+    if response.body.len() > 256 * 1024 {
+        let mut end = 256 * 1024;
+        while !response.body.is_char_boundary(end) {
+            end -= 1;
+        }
+        response.body.truncate(end);
+        response.body.push_str("\n[history body truncated]");
     }
     let entry = HistoryEntry {
         time: SystemTime::now()
@@ -47,7 +89,21 @@ pub fn append_history(dir: &Path, req: &HttpRequest, resp: &HttpResponse) -> any
         elapsed_ms: resp.elapsed.as_millis() as u64,
         size: resp.size,
         error: resp.error.clone(),
+        request: Some(request),
+        response: Some(response),
+        configuration: name,
+        execution_id: id,
     };
+    if std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > 16 * 1024 * 1024) {
+        let tail = load_history(dir, 16);
+        let text = tail
+            .into_iter()
+            .rev()
+            .filter_map(|entry| serde_json::to_string(&entry).ok())
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, format!("{text}\n"))?;
+    }
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -58,7 +114,17 @@ pub fn append_history(dir: &Path, req: &HttpRequest, resp: &HttpResponse) -> any
 
 /// The newest `limit` entries, newest first.
 pub fn load_history(dir: &Path, limit: usize) -> Vec<HistoryEntry> {
-    let Ok(text) = std::fs::read_to_string(history_path(dir)) else {
+    let Ok(snapshot) = rustpy_core::vfs::Vfs::new().read(
+        &history_path(dir),
+        rustpy_core::vfs::ReadLimits {
+            max_file_bytes: 32 * 1024 * 1024,
+            max_cached_bytes: 0,
+            max_cached_files: 0,
+        },
+    ) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::str::from_utf8(&snapshot.bytes) else {
         return Vec::new();
     };
     let mut entries: Vec<HistoryEntry> = text

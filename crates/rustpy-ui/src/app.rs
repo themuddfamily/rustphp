@@ -122,6 +122,7 @@ mod stack_trace_ui;
 mod commit_workspace;
 mod diff_workspace;
 mod diff_assets;
+mod http_workspace;
 mod hidden_source_actions;
 mod hierarchy_ui;
 mod image_grid;
@@ -3655,6 +3656,8 @@ impl IdeApp {
 
     /// Sends the HTTP request whose block contains `line` of tab `i`.
     fn run_http_at(&mut self, i: usize, line: usize) {
+        if self.safe_mode{self.notify_safe_mode("HTTP requests and scripts");return;}
+        self.http_panel.trusted=true;
         let tab = &self.tabs[i];
         if tab.state.language != Language::Http {
             self.set_status("Run HTTP Request works in .http files");
@@ -5120,7 +5123,7 @@ impl IdeApp {
     /// popup that owns the keyboard is open (typing must not reach the
     /// document behind it).
     fn editor_controls_available(&self) -> bool {
-        !self.diff_controls_owned() && !self.git_panel.operations_modal_active() && !self.git_panel.log_modal_active() && !self.git_panel.commit_modal_active() && !self.stack_trace_state.active() && !self.interpreter_management_active() && !self.run_panel.modal_active() && !self.run_console_state.modal_active() && !self.local_history_runtime.modal_active() && self.editor_accessibility.owner.is_none()
+        !(self.bottom == Some(BottomTool::HttpClient) && self.http_panel.owns_keyboard()) && !self.diff_controls_owned() && !self.git_panel.operations_modal_active() && !self.git_panel.log_modal_active() && !self.git_panel.commit_modal_active() && !self.stack_trace_state.active() && !self.interpreter_management_active() && !self.run_panel.modal_active() && !self.run_console_state.modal_active() && !self.local_history_runtime.modal_active() && self.editor_accessibility.owner.is_none()
             && !self.project_view.modal_active()
             && !self.intention_menu.dialog_active()
             && !self.bg.problems.infrastructure.dialog
@@ -6582,6 +6585,7 @@ impl IdeApp {
         self.sync_shared_editors();
         if self.stack_trace_keys(ui.ctx()) {return;}
         if self.diff_controls_owned(){return;}
+        if self.http_editor_events(ui){return;}
         if matches!(self.dialog,Dialog::None)&&!self.ide_shortcuts_blocked()&&self.debug.as_ref().is_some_and(|session|session.is_stopped())&&ui.input_mut(|input|input.consume_key(egui::Modifiers::CTRL|egui::Modifiers::ALT,egui::Key::F9)){self.debugger_force_run_to_cursor();return;}
         if self.generate_methods_keys(ui.ctx()) {
             return;
@@ -8890,19 +8894,21 @@ impl IdeApp {
                 if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
                     if tab.state.language == Language::Http {
                         if let Some(p) = tab.state.path.clone() {
-                            if self.http_panel.requests_path.as_deref() != Some(p.as_path())
-                                || self.http_panel.requests.is_empty()
-                            {
-                                let text = tab.state.doc.text();
+                            let text=tab.state.doc.text();
+                            if !self.http_panel.source_matches(&p,&text) {
                                 self.http_panel.set_file(&p, &text);
                             }
                         }
                     }
                 }
+                self.http_panel.trusted=!self.safe_mode;
                 let events = self.http_panel.ui(ui, &theme, mono, &root);
                 for ev in events {
                     match ev {
                         HttpEvent::Status(m) => self.set_status(m),
+                        HttpEvent::CreateRequest(text)=>self.create_http_request_buffer(&text),
+                        HttpEvent::OpenBrowser(url)=>self.open_url(&url),
+                        HttpEvent::NetworkSettings=>{self.handle_action(Action::Settings,ui.ctx());},
                         HttpEvent::Navigate(p, line) => {
                             self.mark_nav_jump();
                             self.open_file(&p);
@@ -8928,6 +8934,7 @@ impl IdeApp {
                 for ev in events {
                     match ev {
                         EndpointsEvent::Refresh => self.scan_endpoints(),
+                        EndpointsEvent::ImportedRequests(text)=>self.create_http_request_buffer(&text),
                         EndpointsEvent::Navigate(p, line) => self.goto_file_line(&p, line),
                         EndpointsEvent::GenerateRequest(e) => {
                             let req = rustpy_semantic::endpoints::http_request(
@@ -10939,6 +10946,7 @@ impl eframe::App for IdeApp {
         crate::diff_view::configure(&self.settings.diff_merge);
         self.retire_diff_workspace();
         self.poll_diff_workspace_jobs(ui.ctx());
+        self.poll_http_workspace(ui.ctx());
         self.poll_svg_previews(ui.ctx());
         self.poll_directory_comparison(ui.ctx());
         self.prune_file_permissions();
@@ -11067,16 +11075,6 @@ impl eframe::App for IdeApp {
         }
         self.poll_failure_notifications(&ctx);
         self.poll_project_index(&ctx);
-        {
-            let root = self
-                .project
-                .as_ref()
-                .map(|p| p.root.clone())
-                .unwrap_or_default();
-            if self.http_panel.poll(&root) {
-                ctx.request_repaint();
-            }
-        }
         if self.py_console.poll() {
             ctx.request_repaint();
         }
