@@ -75,7 +75,12 @@ fn tab_to(f: &mut Fixture, notebook: bool, target: &str) -> egui::Id {
         let update = frame(f, key(egui::Key::Tab), notebook);
         let focused = f.ctx.memory(|memory| memory.focused());
         if update.nodes.iter().any(|(id, node)| {
-            node.label().is_some_and(|label| label.starts_with(target))
+            (node.label().is_some_and(|label| label.starts_with(target))
+                || node.labelled_by().iter().any(|label_id| {
+                    update.nodes.iter().any(|(id, label)| {
+                        id == label_id && label.value().is_some_and(|value| value == target)
+                    })
+                }))
                 && focused.is_some_and(|focus| focus.accesskit_id() == *id)
         }) {
             return focused.unwrap();
@@ -166,34 +171,60 @@ fn actual_database_path_field_and_add_source_are_keyboard_reachable_with_owned_s
     f.app.bottom = Some(BottomTool::Database);
     frame(&mut f, vec![], false);
     frame(&mut f, vec![], false);
-    let mut found = false;
-    for _ in 0..100 {
-        let update = frame(&mut f, key(egui::Key::Tab), false);
-        found = update.nodes.iter().any(|(id, node)| {
-            node.role() == egui::accesskit::Role::TextInput
-                && f.ctx
-                    .memory(|memory| memory.focused())
-                    .is_some_and(|focus| focus.accesskit_id() == *id)
-        });
-        if found {
-            break;
-        }
-    }
-    assert!(found, "real Tab reaches the data-source path input");
-    frame(&mut f, vec![egui::Event::Text("π.sqlite".into())], false);
-    assert_eq!(f.app.db_panel.new_source_path, "π.sqlite");
-    tab_to(&mut f, false, "+ SQLite data source");
+    tab_to(&mut f, false, "+ Data source / Properties");
     frame(&mut f, key(egui::Key::Enter), false);
+    frame(&mut f, vec![], false);
+    tab_to(&mut f, false, "Name");
+    // Replace the actual default name using the keyboard.
+    let select_all = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+    frame(
+        &mut f,
+        vec![
+            egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: Some(egui::Key::A),
+                pressed: true,
+                repeat: false,
+                modifiers: select_all,
+            },
+            egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: Some(egui::Key::A),
+                pressed: false,
+                repeat: false,
+                modifiers: select_all,
+            },
+        ],
+        false,
+    );
+    frame(&mut f, vec![egui::Event::Text("π".into())], false);
+    tab_to(&mut f, false, "File");
+    frame(&mut f, vec![egui::Event::Text("π.sqlite".into())], false);
+    tab_to(&mut f, false, "Save properties");
+    frame(&mut f, key(egui::Key::Enter), false);
+    tab_to(&mut f, false, "Connect / New console");
+    frame(&mut f, key(egui::Key::Enter), false);
+    // The retained SQLite worker opens the owned file asynchronously.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !f.root.path().join("π.sqlite").exists() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+        frame(&mut f, vec![], false);
+    }
     assert!(
         f.root.path().join("π.sqlite").exists(),
         "actual local SQLite open happened"
     );
+    assert!(f.app.db_panel.database_has_owners());
     assert!(f
         .app
         .db_panel
-        .sources
+        .database_owners()
         .iter()
-        .any(|source| source.name == "π"));
+        .any(|(_, name, _, _)| name.contains('π')));
     assert_eq!(
         std::fs::read_to_string(f.root.path().join("π.py")).unwrap(),
         "π = 1\n"

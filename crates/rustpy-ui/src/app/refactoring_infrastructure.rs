@@ -1105,6 +1105,9 @@ impl IdeApp {
             }
             self.nav.history.rename_file(&from, Some(&to));
         }
+        if let Some(fs) = &group.filesystem {
+            self.acknowledge_refactoring_snapshot(&fs.after);
+        }
         self.finish_refactoring_group(group);
         let deleted_tabs: Vec<_> = self
             .tabs
@@ -1266,6 +1269,23 @@ impl IdeApp {
             self.dialog = Dialog::UndoWorkspaceRefactoring(index);
         }
     }
+    /// Moving an open file does not replace its document/history authority.
+    /// Only acknowledge bytes owned by the captured operation: a later external
+    /// write must still go through ordinary external-change reconciliation.
+    fn acknowledge_refactoring_snapshot(&mut self, tree: &BTreeMap<PathBuf, FsNode>) {
+        for path in self.tabs.iter().filter_map(|tab| tab.state.path.as_ref()) {
+            let Some(FsNode::File(expected, _)) = tree.get(path) else {
+                continue;
+            };
+            if let Ok(snapshot) = self.file_vfs().read(path, self.normal_editor_read_limits()) {
+                if snapshot.bytes.as_ref() == expected.as_slice() {
+                    self.disk_revisions
+                        .insert(path.clone(), Some(snapshot.revision));
+                }
+            }
+        }
+    }
+
     fn undo_workspace_refactoring(&mut self, index: usize) -> bool {
         let Some(group) = self.refactoring_groups.get(index) else {
             return false;
@@ -1329,6 +1349,7 @@ impl IdeApp {
             }
         }
         if let Some(fs) = group.filesystem {
+            self.acknowledge_refactoring_snapshot(&fs.before);
             self.invalidate_analysis_paths(&fs.roots);
         }
         self.reload_changed_files();
@@ -1490,6 +1511,26 @@ mod filesystem_tests {
         assert!(!created.exists());
     }
     #[test]
+    fn filesystem_snapshot_acknowledgment_does_not_hide_external_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.py");
+        std::fs::write(&path, "value = 1\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        let mut state = EditorState::from_text("value = 1\n", Language::Python);
+        state.path = Some(path.clone());
+        app.push_tab(state);
+        let tree = capture_tree(&[path.clone()]).unwrap();
+        app.acknowledge_refactoring_snapshot(&tree);
+        let baseline = app.disk_revisions[&path];
+        std::fs::write(&path, "external = 2\n").unwrap();
+        app.acknowledge_refactoring_snapshot(&tree);
+        assert_eq!(app.disk_revisions[&path], baseline);
+        app.external_changes.push(path.clone());
+        app.reconcile_external_changes();
+        assert_eq!(app.tabs[0].state.doc.text(), "external = 2\n");
+    }
+
+    #[test]
     fn filesystem_only_operation_gets_a_real_undo_boundary_and_restores_open_path() {
         let dir = tempfile::tempdir().unwrap();
         let from = dir.path().join("a.py");
@@ -1499,13 +1540,17 @@ mod filesystem_tests {
         let mut state = EditorState::from_text("value = 1\n", Language::Python);
         state.path = Some(from.clone());
         app.push_tab(state);
+        let identity = app.tabs[0].state.doc.identity();
         assert!(app
             .apply_file_ops_failures(vec![FileOp::Move(from.clone(), to.clone())], "Move")
             .is_empty());
         assert_eq!(app.tabs[0].state.path, Some(to.clone()));
+        assert_eq!(app.tabs[0].state.doc.identity(), identity);
         assert!(app.tabs[0].state.doc.undo_is_refactoring());
         assert!(app.undo_workspace_refactoring(0));
         assert_eq!(app.tabs[0].state.path, Some(from.clone()));
+        assert_eq!(app.tabs[0].state.doc.identity(), identity);
+        assert!(!app.tabs[0].state.doc.can_undo());
         assert!(from.exists());
         assert!(!to.exists());
     }
