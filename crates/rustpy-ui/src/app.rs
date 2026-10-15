@@ -271,6 +271,7 @@ mod tab_presentation;
 mod tab_state_tests;
 mod tab_strip;
 mod tasks_ui;
+mod tasks_workspace_ui;
 mod textmate_bundles;
 mod tool_stripes;
 mod tools_ui;
@@ -929,6 +930,7 @@ pub struct IdeApp {
     learn_seen_version: Option<u64>,
     /// Tasks & Contexts of the open project (loaded lazily).
     tasks: Option<rustpy_settings::tasks::TaskStore>,
+    task_workspace: tasks_workspace_ui::Workspace,
     task_choice_ids: Vec<String>,
     task_time_acc: f64,
     last_task_tick: f64,
@@ -1176,6 +1178,7 @@ impl IdeApp {
             learn: Default::default(),
             learn_seen_version: None,
             tasks: None,
+            task_workspace: tasks_workspace_ui::Workspace::default(),
             task_choice_ids: Vec::new(),
             task_time_acc: 0.0,
             last_task_tick: 0.0,
@@ -7215,6 +7218,7 @@ impl IdeApp {
                     }
                 });
                 ui.menu_button("Tasks & Contexts", |ui| {
+                    if ui.button("Show Tasks / Configure Servers…").clicked(){self.task_workspace_open(false);ui.close();}
                     for a in [Action::OpenTask, Action::SwitchTask, Action::CloseActiveTask] {
                         item(ui, &mut pending, a);
                     }
@@ -7431,6 +7435,7 @@ impl IdeApp {
                 if ui.add(egui::Label::new(egui::RichText::new(task).color(theme.accent)).sense(Sense::click())).on_hover_text("Switch Task (Alt+Shift+T)").clicked() {
                     self.open_switch_task_popup();
                 }
+                self.task_status_controls(ui);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.status_bar_widgets(ui);
@@ -8739,6 +8744,7 @@ impl IdeApp {
             BottomTool::Git => {
                 self.vcs_roots_ui(ui);
                 self.prepare_branch_workspace();
+                self.task_commit_ui(ui);
                 let now = ui.input(|i| i.time);
                 let root = self
                     .project
@@ -12042,6 +12048,7 @@ impl eframe::App for IdeApp {
         if self.coordinated_quit_active() || self.coordinated_quit_committed {
             return;
         }
+        self.checkpoint_task_context();
         self.save_workspace();
         let _ = self.settings_to_persist().save();
     }

@@ -36,6 +36,7 @@ pub mod github;
 pub mod style_inspections;
 pub mod tab_policy;
 pub mod tasks;
+pub mod tasks_workspace;
 pub mod todo;
 pub mod ui_themes;
 pub mod vcs_operations;

@@ -7,13 +7,18 @@ use rustpy_settings::tasks::{self, EditorContext, TaskStore, DEFAULT_TASK_ID};
 type IssueList = Vec<(String, String, String)>;
 
 pub(super) struct OpenTaskState {
+    pub root: PathBuf,
+    pub server: usize,
+    pub metadata: Vec<crate::task_trackers::Issue>,
+    pub search_owner: Option<rustpy_settings::tasks_workspace::Tracker>,
     pub query: String,
     pub selected: usize,
     pub create_branch: bool,
     pub clear_context: bool,
     /// `(id "#42", title, url)` from the issue tracker.
     pub issues: IssueList,
-    pub issues_rx: Option<std::sync::mpsc::Receiver<Result<IssueList, String>>>,
+    pub issues_rx:
+        Option<rustpy_core::TaskHandle<Result<Vec<crate::task_trackers::Issue>, String>>>,
     pub issues_status: Option<String>,
     pub has_git: bool,
 }
@@ -57,31 +62,11 @@ pub(super) fn parse_github_issues(json: &str) -> Result<IssueList, String> {
         .collect())
 }
 
-fn fetch_github_issues(owner: &str, repo: &str) -> Result<IssueList, String> {
-    let url = format!("https://api.github.com/repos/{owner}/{repo}/issues?state=open&per_page=50");
-    let agent = rustpy_net::agent_builder(&url)
-        .timeout_connect(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(15))
-        .user_agent("rustpy-ide/0.1")
-        .build();
-    let mut req = agent.get(&url).set("Accept", "application/vnd.github+json");
-    if let Ok(token) = std::env::var("GITHUB_TOKEN") {
-        req = req.set("Authorization", &format!("Bearer {token}"));
-    }
-    match req.call() {
-        Ok(resp) => parse_github_issues(&resp.into_string().map_err(|e| e.to_string())?),
-        Err(ureq::Error::Status(code, resp)) => {
-            let body = resp.into_string().unwrap_or_default();
-            let msg = serde_json::from_str::<serde_json::Value>(&body)
-                .ok()
-                .and_then(|v| v["message"].as_str().map(str::to_owned))
-                .unwrap_or_default();
-            Err(format!("GitHub returned HTTP {code} {msg}"))
+impl Drop for OpenTaskState {
+    fn drop(&mut self) {
+        if let Some(job) = &self.issues_rx {
+            job.cancel();
         }
-        Err(ureq::Error::Transport(t)) => Err(format!(
-            "cannot reach GitHub: {}",
-            rustpy_net::describe_transport_error(&t)
-        )),
     }
 }
 
@@ -94,6 +79,17 @@ impl IdeApp {
         self.tasks.as_mut()
     }
 
+    pub(super) fn flush_task_time(&mut self) {
+        let seconds = self.task_time_acc.floor() as u64;
+        self.task_time_acc -= seconds as f64;
+        if let Some(store) = &mut self.tasks {
+            if seconds > 0 {
+                store.add_time(seconds);
+            }
+        }
+        self.save_tasks();
+    }
+
     pub(super) fn save_tasks(&self) {
         if let (Some(p), Some(t)) = (&self.project, &self.tasks) {
             if let Err(e) = t.save(&p.root) {
@@ -103,7 +99,19 @@ impl IdeApp {
     }
 
     pub(super) fn current_context(&self) -> EditorContext {
+        let mut workspace = rustpy_settings::Workspace::default();
+        self.breakpoints.write_to(&mut workspace);
+        let preferences = self
+            .tasks
+            .as_ref()
+            .map(|s| s.preferences.clone())
+            .unwrap_or_default();
         EditorContext {
+            tool_windows: preferences.capture_tools.then(|| self.tool_window_layout()),
+            editor_layout: Some(self.capture_editor_layout()),
+            breakpoints: preferences
+                .capture_breakpoints
+                .then_some(workspace.line_breakpoints),
             open_files: self.editor_session_files(),
             active_file: self
                 .active
@@ -127,6 +135,33 @@ impl IdeApp {
                 self.restore_editor_session(f);
             }
         }
+        if replace {
+            self.restore_editor_layout(ctx.editor_layout.as_ref());
+        }
+        if let Some(layout) = ctx.tool_windows {
+            self.restore_tool_window_layout(&layout);
+        }
+        if let Some(points) = ctx.breakpoints {
+            let old_paths: Vec<_> = self
+                .breakpoints
+                .all()
+                .into_iter()
+                .map(|(path, _, _)| path)
+                .collect();
+            let mut workspace = rustpy_settings::Workspace::default();
+            self.breakpoints.write_to(&mut workspace);
+            workspace.line_breakpoints = points;
+            workspace.breakpoints.clear();
+            self.breakpoints = crate::breakpoints::BreakpointStore::from_workspace(&workspace);
+            let paths: std::collections::HashSet<_> = old_paths
+                .into_iter()
+                .chain(self.breakpoints.all().into_iter().map(|(path, _, _)| path))
+                .collect();
+            for path in paths {
+                self.sync_breakpoints(&path);
+            }
+            self.save_workspace();
+        }
         if let Some(active) = ctx.active_file {
             if let Some(i) = self
                 .tabs
@@ -144,41 +179,44 @@ impl IdeApp {
             self.set_status("Open a project to use tasks");
             return;
         }
-        let remote = self
-            .project
-            .as_ref()
-            .and_then(|p| p.git.as_ref())
-            .and_then(|g| g.remotes_with_urls().ok())
-            .and_then(|rs| {
-                rs.into_iter()
-                    .find_map(|(name, url)| github_repo(&url).map(|r| (name == "origin", r)))
-            });
+        let root = self.project.as_ref().unwrap().root.clone();
+        let preferences = self
+            .task_store()
+            .map(|s| s.preferences.clone())
+            .unwrap_or_default();
         let has_git = self.project.as_ref().is_some_and(|p| p.git.is_some());
-        let mut st = OpenTaskState {
+        let st = OpenTaskState {
+            root,
+            server: 0,
+            metadata: Vec::new(),
+            search_owner: None,
             query: String::new(),
             selected: 0,
-            create_branch: false,
+            create_branch: preferences.create_branch,
             clear_context: true,
             issues: Vec::new(),
             issues_rx: None,
-            issues_status: None,
+            issues_status: Some(
+                "Select a configured tracker and Search, or create a local task".into(),
+            ),
             has_git,
         };
-        if let Some((_, (owner, repo))) = remote {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let (o, r) = (owner.clone(), repo.clone());
-            std::thread::spawn(move || {
-                let _ = tx.send(fetch_github_issues(&o, &r));
-            });
-            st.issues_rx = Some(rx);
-            st.issues_status = Some(format!("Loading issues from github.com/{owner}/{repo}…"));
-        }
         self.dialog = Dialog::OpenTask(Box::new(st));
     }
 
     /// Switches to task `id` (stores the current context into the active task).
     pub(super) fn switch_task(&mut self, id: &str, create_branch: bool, clear_context: bool) {
+        if !self.save_all() {
+            return;
+        }
+        self.flush_task_time();
+        let base_branch = self
+            .project
+            .as_ref()
+            .and_then(|p| p.git.as_ref())
+            .and_then(|g| g.current_branch());
         let current = self.current_context();
+        let previous = self.tasks.clone();
         let Some(store) = self.task_store() else {
             return;
         };
@@ -189,17 +227,64 @@ impl IdeApp {
             .active_task()
             .map(|t| (t.summary.clone(), t.id.clone(), t.branch.clone()))
             .unwrap_or_default();
+        let preferences = store.preferences.clone();
+        let issue_key = store
+            .active_task()
+            .and_then(|t| t.issue_key.clone())
+            .unwrap_or(task_id.clone());
         if create_branch && branch.is_none() {
-            branch = Some(tasks::branch_name_for(&task_id, &summary));
-        }
-        let mut note = String::new();
-        if let Some(running) = branch.as_ref().and(self.git_busy()) {
-            // One Git operation at a time (a background push, fetch or pull runs).
-            note = format!(
-                " (branch not switched: {})",
-                running.trim_end_matches('…').to_lowercase()
+            let suggested = rustpy_settings::tasks_workspace::branch(
+                &preferences.branch_pattern,
+                &issue_key,
+                &summary,
             );
-        } else if let Some(b) = branch.clone() {
+            if suggested.is_empty() {
+                self.tasks = previous;
+                self.set_status("Task unchanged: branch pattern produces an empty name");
+                return;
+            }
+            branch = Some(suggested);
+        }
+        if let Some(running) = branch.as_ref().and(self.git_busy()).map(str::to_owned) {
+            self.tasks = previous;
+            self.save_tasks();
+            self.set_status(format!("Task unchanged: {running}"));
+            return;
+        }
+        if let Some(mut b) = branch.clone() {
+            let is_new = self
+                .tasks
+                .as_ref()
+                .and_then(|store| store.active_task())
+                .is_some_and(|task| task.branch.is_none());
+            if is_new {
+                let base = b.clone();
+                let mut suffix = 2;
+                while self
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.git.as_ref())
+                    .is_some_and(|git| {
+                        git.branches()
+                            .iter()
+                            .any(|branch| branch.name == b && !branch.is_remote)
+                    })
+                    || self.tasks.as_ref().is_some_and(|store| {
+                        store
+                            .tasks
+                            .iter()
+                            .any(|task| task.id != id && task.branch.as_deref() == Some(&b))
+                    })
+                {
+                    b = format!("{base}-{suffix}");
+                    suffix += 1;
+                    if suffix > 1024 {
+                        self.tasks = previous;
+                        self.set_status("No unused branch name is available for this task");
+                        return;
+                    }
+                }
+            }
             let result = self
                 .project
                 .as_ref()
@@ -216,18 +301,47 @@ impl IdeApp {
                 Some(Ok(())) => {
                     if let Some(t) = self.task_store().and_then(|s| s.active_task_mut()) {
                         t.branch = Some(b.clone());
+                        if t.base_branch.is_none() {
+                            t.base_branch = base_branch.clone().filter(|base| base != &b);
+                        }
                     }
                     self.reload_changed_files();
                 }
-                Some(Err(e)) => self.set_status(format!("Cannot switch to branch {b}: {e}")),
-                None => {}
+                Some(Err(e)) => {
+                    self.tasks = previous;
+                    self.save_tasks();
+                    self.set_status(format!("Task unchanged: cannot switch to branch {b}: {e}"));
+                    return;
+                }
+                None => {
+                    self.tasks = previous;
+                    self.save_tasks();
+                    self.set_status("Task unchanged: repository unavailable");
+                    return;
+                }
+            }
+        }
+        if preferences.create_changelist {
+            if let Some(root) = self
+                .project
+                .as_ref()
+                .and_then(|p| p.git.as_ref())
+                .map(|g| g.root().to_path_buf())
+            {
+                let name = rustpy_settings::tasks_workspace::expand(
+                    &preferences.changelist_pattern,
+                    &issue_key,
+                    &summary,
+                );
+                self.git_panel
+                    .workspace_task_named(&root, &task_id, &summary, &name);
             }
         }
         if clear_context || !target.open_files.is_empty() {
             self.restore_context(target, clear_context);
         }
         self.save_tasks();
-        self.set_status(format!("Switched to task: {summary}{note}"));
+        self.set_status(format!("Switched to task: {summary}"));
     }
 
     pub(super) fn open_switch_task_popup(&mut self) {
@@ -334,6 +448,14 @@ impl IdeApp {
     }
 
     pub(super) fn close_active_task(&mut self) {
+        self.task_workspace_open(true);
+    }
+
+    pub(super) fn close_active_task_now(&mut self) {
+        if !self.save_all() {
+            return;
+        }
+        self.flush_task_time();
         let current = self.current_context();
         let Some(store) = self.task_store() else {
             return;
@@ -367,7 +489,12 @@ impl IdeApp {
         }
         let dt = (now - self.last_task_tick).clamp(0.0, 1.0);
         self.last_task_tick = now;
-        if focused && now - self.last_user_input < 300.0 && self.tasks.is_some() {
+        self.draw_tasks_workspace(ctx);
+        if !self.coordinated_quit_active()
+            && focused
+            && now - self.last_user_input < 300.0
+            && self.tasks.as_ref().is_some_and(|s| s.preferences.tracking)
+        {
             self.task_time_acc += dt;
             if self.task_time_acc >= 30.0 {
                 let secs = self.task_time_acc.floor();
@@ -381,13 +508,39 @@ impl IdeApp {
     }
 
     pub(super) fn draw_open_task(&mut self, ctx: &egui::Context, mut st: Box<OpenTaskState>) {
+        if !self.project.as_ref().is_some_and(|p| p.root == st.root) {
+            return;
+        }
         let theme = self.theme.clone();
-        if let Some(rx) = &st.issues_rx {
-            if let Ok(res) = rx.try_recv() {
+        if let Some(rx) = &mut st.issues_rx {
+            if let Some(result) = rx.try_result() {
+                let res = result
+                    .map_err(|error| error.to_string())
+                    .and_then(|value| value);
+                let res = if st.search_owner.as_ref().is_some_and(|owner| {
+                    self.tasks
+                        .as_ref()
+                        .is_some_and(|store| store.preferences.trackers.contains(owner))
+                }) {
+                    res
+                } else {
+                    Err("Tracker settings changed; search again".into())
+                };
+
                 match res {
                     Ok(list) => {
                         st.issues_status = Some(format!("{} open issue(s)", list.len()));
-                        st.issues = list;
+                        st.issues = list
+                            .iter()
+                            .map(|issue| {
+                                (
+                                    format!("{}::{}", issue.tracker, issue.id),
+                                    issue.summary.clone(),
+                                    issue.url.clone(),
+                                )
+                            })
+                            .collect();
+                        st.metadata = list;
                     }
                     Err(e) => st.issues_status = Some(e),
                 }
@@ -414,7 +567,12 @@ impl IdeApp {
                 {
                     rows.push((
                         t.id.clone(),
-                        format!("{}  ({})", t.summary, tasks::format_duration(t.time_spent)),
+                        format!(
+                            "{} {}  ({})",
+                            t.issue_key.as_deref().unwrap_or(&t.id),
+                            t.summary,
+                            tasks::format_duration(t.time_spent)
+                        ),
                         t.url.clone(),
                     ));
                 }
@@ -423,16 +581,33 @@ impl IdeApp {
                 if store.get(id).is_some_and(|t| !t.closed) {
                     continue;
                 }
-                if q.is_empty() || title.to_lowercase().contains(&q) || id.contains(&q) {
+                if q.is_empty()
+                    || title.to_lowercase().contains(&q)
+                    || id.to_lowercase().contains(&q)
+                {
                     rows.push((
                         format!("issue:{id}"),
-                        format!("{id} {title}"),
+                        format!(
+                            "{} {title}",
+                            st.metadata
+                                .iter()
+                                .find(|item| format!("{}::{}", item.tracker, item.id) == *id)
+                                .map(|item| item.id.as_str())
+                                .unwrap_or(id)
+                        ),
                         Some(url.clone()),
                     ));
                 }
             }
         }
         st.selected = st.selected.min(rows.len().saturating_sub(1));
+        let servers = self
+            .tasks
+            .as_ref()
+            .map(|s| s.preferences.trackers.clone())
+            .unwrap_or_default();
+        st.server = st.server.min(servers.len().saturating_sub(1));
+        let mut search = false;
         let mut chosen: Option<usize> = None;
         let mut open = true;
         let mut cancel = false;
@@ -443,6 +618,29 @@ impl IdeApp {
             .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 90.0))
             .open(&mut open)
             .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("open-task-server")
+                        .selected_text(
+                            servers
+                                .get(st.server)
+                                .map(|s| s.name.as_str())
+                                .unwrap_or("Local tasks"),
+                        )
+                        .show_ui(ui, |ui| {
+                            for (index, server) in servers.iter().enumerate() {
+                                ui.selectable_value(&mut st.server, index, &server.name);
+                            }
+                        });
+                    if ui
+                        .add_enabled(!servers.is_empty(), egui::Button::new("Search tracker"))
+                        .clicked()
+                    {
+                        search = true;
+                    }
+                    if ui.button("Configure Servers…").clicked() {
+                        self.task_workspace_open(false);
+                    }
+                });
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut st.query)
                         .hint_text("Task name or issue (e.g. #42)")
@@ -496,8 +694,31 @@ impl IdeApp {
                     }
                 });
             });
+        if search {
+            if let Some(old) = st.issues_rx.take() {
+                old.cancel();
+            }
+            if let Some(server) = servers.get(st.server).cloned() {
+                st.search_owner = Some(server.clone());
+                let query = st.query.clone();
+                let accounts = self.settings.github.clone();
+                st.issues_rx = Some(
+                    rustpy_core::TaskManager::global()
+                        .task(format!("Searching {} tasks", server.name))
+                        .spawn(move |progress| {
+                            Ok(crate::task_trackers::search(
+                                &server,
+                                &query,
+                                &accounts,
+                                progress.token(),
+                            ))
+                        }),
+                );
+                st.issues_status = Some("Searching authenticated tracker…".into());
+            }
+        }
         if let Some(i) = chosen {
-            let (id, _, url) = rows[i].clone();
+            let (id, _, _url) = rows[i].clone();
             let summary = st.query.trim().to_string();
             let id = if id.is_empty() {
                 self.task_store()
@@ -510,10 +731,26 @@ impl IdeApp {
                     .find(|(k, _, _)| k == issue)
                     .map(|(_, t, _)| t.clone())
                     .unwrap_or_default();
-                if let Some(s) = self.task_store() {
-                    s.upsert_issue(issue, &title, url);
+                if let Some(metadata) = st
+                    .metadata
+                    .iter()
+                    .find(|item| format!("{}::{}", item.tracker, item.id) == issue)
+                {
+                    self.task_store()
+                        .map(|store| {
+                            store.upsert_remote(
+                                &metadata.tracker,
+                                &metadata.id,
+                                &metadata.remote_id,
+                                &title,
+                                &metadata.url,
+                            )
+                        })
+                        .unwrap_or_default()
+                } else {
+                    self.set_status("Tracker result is no longer owned by this search");
+                    return;
                 }
-                issue.to_string()
             } else {
                 id
             };

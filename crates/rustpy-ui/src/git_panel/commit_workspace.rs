@@ -1,5 +1,7 @@
 //! Persistent changelist/shelf workspace, patch preview and commit checks.
 use super::*;
+#[path = "task_context.rs"]
+mod task_context;
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ChangeList {

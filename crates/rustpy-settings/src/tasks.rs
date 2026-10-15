@@ -14,6 +14,9 @@ pub const DEFAULT_TASK_ID: &str = "default";
 pub struct EditorContext {
     pub open_files: Vec<OpenFileState>,
     pub active_file: Option<PathBuf>,
+    pub tool_windows: Option<crate::ToolWindowLayout>,
+    pub editor_layout: Option<crate::EditorLayout>,
+    pub breakpoints: Option<Vec<crate::LineBreakpointState>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -33,6 +36,11 @@ pub struct Task {
     /// Time spent while the task was active (seconds).
     pub time_spent: u64,
     pub closed: bool,
+    pub tracker: Option<String>,
+    pub remote_id: Option<String>,
+    pub issue_key: Option<String>,
+    pub base_branch: Option<String>,
+    pub work_items: Vec<crate::tasks_workspace::WorkItem>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -50,6 +58,8 @@ pub struct TaskStore {
     pub active: Option<String>,
     pub contexts: Vec<NamedContext>,
     pub next_local: u32,
+    pub preferences: crate::tasks_workspace::Preferences,
+    pub next_work_item: u64,
 }
 
 pub fn now_secs() -> u64 {
@@ -194,6 +204,32 @@ impl TaskStore {
         }
     }
 
+    /// Server-scoped identity avoids collisions; matching legacy URL retains its context.
+    pub fn upsert_remote(
+        &mut self,
+        server: &str,
+        key: &str,
+        remote: &str,
+        summary: &str,
+        url: &str,
+    ) -> String {
+        let id = self
+            .tasks
+            .iter()
+            .find(|task| {
+                task.tracker.is_none() && task.url.as_deref() == Some(url) && !url.is_empty()
+            })
+            .map(|task| task.id.clone())
+            .unwrap_or_else(|| format!("{server}::{key}"));
+        self.upsert_issue(&id, summary, Some(url.into()));
+        if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
+            task.tracker = Some(server.into());
+            task.remote_id = Some(remote.into());
+            task.issue_key = Some(key.into());
+        }
+        id
+    }
+
     /// Stores `current` into the active task and activates `id`; returns the
     /// context to restore.
     pub fn switch_to(&mut self, id: &str, current: EditorContext) -> Option<EditorContext> {
@@ -223,8 +259,43 @@ impl TaskStore {
     }
 
     pub fn add_time(&mut self, secs: u64) {
-        if let Some(t) = self.active_task_mut() {
-            t.time_spent += secs;
+        if secs == 0 {
+            return;
+        }
+        let now = now_secs();
+        let reuse = self
+            .active_task()
+            .and_then(|task| task.work_items.last())
+            .is_some_and(|item| {
+                !item.sent
+                    && !item.sending
+                    && item.description == "Tracked active time"
+                    && item.started / 86400 == now / 86400
+                    && item
+                        .started
+                        .saturating_add(item.seconds)
+                        .abs_diff(now.saturating_sub(secs))
+                        <= 5
+            });
+        if !reuse {
+            self.next_work_item = self.next_work_item.saturating_add(1);
+        }
+        let id = self.next_work_item;
+        if let Some(task) = self.active_task_mut() {
+            task.time_spent = task.time_spent.saturating_add(secs);
+            if reuse {
+                if let Some(item) = task.work_items.last_mut() {
+                    item.seconds = item.seconds.saturating_add(secs);
+                }
+            } else {
+                task.work_items.push(crate::tasks_workspace::WorkItem {
+                    id,
+                    started: now.saturating_sub(secs),
+                    seconds: secs,
+                    description: "Tracked active time".into(),
+                    ..Default::default()
+                });
+            }
         }
     }
 
@@ -267,6 +338,7 @@ mod tests {
                 })
                 .collect(),
             active_file: files.first().map(PathBuf::from),
+            ..Default::default()
         }
     }
 
@@ -302,6 +374,75 @@ mod tests {
             s.close_active(EditorContext::default()).is_none(),
             "the default task cannot be closed"
         );
+    }
+
+    #[test]
+    fn sent_or_inflight_time_is_never_silently_extended() {
+        let mut store = TaskStore::default();
+        store.ensure_default();
+        let task = store.create_local("Fix issue");
+        store.switch_to(&task, EditorContext::default());
+        store.add_time(30);
+        let first = store.active_task().unwrap().work_items[0].id;
+        store.active_task_mut().unwrap().work_items[0].sending = true;
+        store.add_time(20);
+        assert_eq!(store.active_task().unwrap().work_items.len(), 2);
+        assert_eq!(store.active_task().unwrap().work_items[0].seconds, 30);
+        store.active_task_mut().unwrap().work_items[0].sent = true;
+        store.add_time(10);
+        assert_eq!(store.active_task().unwrap().work_items[0].id, first);
+        assert_eq!(store.active_task().unwrap().time_spent, 60);
+        let json = serde_json::to_string(&store).unwrap();
+        let loaded: TaskStore = serde_json::from_str(&json).unwrap();
+        assert!(!loaded.active_task().unwrap().work_items[0].sending);
+        assert!(loaded.active_task().unwrap().work_items[0].sent);
+    }
+
+    #[test]
+    fn task_context_roundtrip_keeps_layout_and_opt_in_breakpoints() {
+        let context = EditorContext {
+            tool_windows: Some(crate::ToolWindowLayout::default()),
+            editor_layout: Some(crate::EditorLayout::default()),
+            breakpoints: Some(vec![]),
+            ..Default::default()
+        };
+        let back: EditorContext =
+            serde_json::from_str(&serde_json::to_string(&context).unwrap()).unwrap();
+        assert_eq!(back, context);
+        let legacy: EditorContext =
+            serde_json::from_str(r#"{"open_files":[],"active_file":null}"#).unwrap();
+        assert!(legacy.breakpoints.is_none());
+        assert!(legacy.tool_windows.is_none());
+    }
+
+    #[test]
+    fn tracker_identity_is_scoped_and_legacy_context_is_not_lost() {
+        let mut store = TaskStore::default();
+        store.ensure_default();
+        store.upsert_issue("#7", "Old", Some("https://forge.example/r/issues/7".into()));
+        store
+            .tasks
+            .iter_mut()
+            .find(|task| task.id == "#7")
+            .unwrap()
+            .context = ctx(&["saved.py"]);
+        assert_eq!(
+            store.upsert_remote("one", "#7", "7", "New", "https://forge.example/r/issues/7"),
+            "#7"
+        );
+        let another = store.upsert_remote(
+            "two",
+            "#7",
+            "7",
+            "Other",
+            "https://other.example/r/issues/7",
+        );
+        assert_ne!(another, "#7");
+        assert_eq!(
+            store.get("#7").unwrap().context.open_files[0].path,
+            PathBuf::from("saved.py")
+        );
+        assert_eq!(store.get("#7").unwrap().remote_id.as_deref(), Some("7"));
     }
 
     #[test]

@@ -1064,6 +1064,7 @@ impl GitPanel {
                     self.focus_message = false;
                 }
                 self.workspace_message_tools(ui, repo, events);
+                crate::task_trackers::commit_completion(ui, &mut self.message, &resp);
                 // Grammar hints for the commit message, each with a one-click fix.
                 if self.check_grammar && !self.message.trim().is_empty() {
                     let issues = match self.grammar_issues() {

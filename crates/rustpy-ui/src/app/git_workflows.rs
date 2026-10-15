@@ -20,7 +20,10 @@ pub(super) fn file_change<R>(
 
 /// Options of the Update Project dialog (saved to Settings › Version Control › Git).
 pub(super) struct UpdateDialog {
-    all_roots:bool,submodules:bool,cleanup:u8,branch_default:bool,
+    all_roots: bool,
+    submodules: bool,
+    cleanup: u8,
+    branch_default: bool,
     method: UpdateMethod,
     autostash: bool,
     dont_ask: bool,
@@ -410,7 +413,9 @@ impl IdeApp {
             );
             return;
         }
-        if !self.prepare_commit_workspace_submission(){return;}
+        if !self.prepare_commit_workspace_submission() {
+            return;
+        }
         let Some(root) = self
             .project
             .as_ref()
@@ -481,13 +486,19 @@ impl IdeApp {
             }
         };
         let mut author_environment = match self.git_panel.commit_environment() {
-            Ok(vars)=>vars,
-            Err(error)=>{self.report_git_status(error);return;}
+            Ok(vars) => vars,
+            Err(error) => {
+                self.report_git_status(error);
+                return;
+            }
         };
-        if self.git_panel.commit_uses_index() {author_environment.push(("RUSTPY_COMMIT_INDEX".into(),"1".into()));}
+        if self.git_panel.commit_uses_index() {
+            author_environment.push(("RUSTPY_COMMIT_INDEX".into(), "1".into()));
+        }
         let (id, mut env) = self.git_panel.git_jobs.new_job();
         env.vars.extend(author_environment);
         let (tx, rx) = std::sync::mpsc::channel();
+        let task_close = self.take_task_commit_intent();
         self.vcs_workspace.commit = Some(super::vcs_mapping_ui::PendingCommit {
             rx,
             root: root.clone(),
@@ -496,13 +507,23 @@ impl IdeApp {
             push,
             rewrote,
             id,
+            task_close,
         });
-        let history_root=self.project.as_ref().map(|project|project.root.clone()).unwrap_or_else(||root.clone());
+        let history_root = self
+            .project
+            .as_ref()
+            .map(|project| project.root.clone())
+            .unwrap_or_else(|| root.clone());
         std::thread::spawn(move || {
             let result = reservation.run(|| {
                 let repo = GitRepo::discover(&root)
                     .ok_or_else(|| "Repository is no longer available".to_string())?;
-                crate::git_panel::snapshot_working_tree(&repo,&history_root,"Before commit",false);
+                crate::git_panel::snapshot_working_tree(
+                    &repo,
+                    &history_root,
+                    "Before commit",
+                    false,
+                );
                 repo.commit_with_policy(&paths, &message, amend, &env)
                     .map_err(|e| e.to_string())
             });
@@ -564,7 +585,10 @@ impl IdeApp {
             );
         } else {
             self.dialog = Dialog::UpdateProject(UpdateDialog {
-                all_roots:self.settings.vcs_operations.update_all_roots,submodules:self.settings.vcs_operations.update_submodules,cleanup:self.settings.vcs_operations.update_cleanup.min(1),branch_default:self.settings.vcs_operations.update_branch_default,
+                all_roots: self.settings.vcs_operations.update_all_roots,
+                submodules: self.settings.vcs_operations.update_submodules,
+                cleanup: self.settings.vcs_operations.update_cleanup.min(1),
+                branch_default: self.settings.vcs_operations.update_branch_default,
                 method: UpdateMethod::from_setting(&vcs.update_method),
                 autostash: vcs.update_autostash,
                 dont_ask: false,
@@ -573,7 +597,7 @@ impl IdeApp {
     }
 
     fn run_update(&mut self, method: UpdateMethod, autostash: bool) {
-        self.queue_update_project(method==UpdateMethod::Rebase,autostash);
+        self.queue_update_project(method == UpdateMethod::Rebase, autostash);
     }
 
     pub(super) fn update_project_dialog(&mut self, ctx: &egui::Context, mut st: UpdateDialog) {
@@ -610,7 +634,10 @@ impl IdeApp {
             });
         });
         if go {
-            self.settings.vcs_operations.update_all_roots=st.all_roots;self.settings.vcs_operations.update_submodules=st.submodules;self.settings.vcs_operations.update_cleanup=st.cleanup;self.settings.vcs_operations.update_branch_default=st.branch_default;
+            self.settings.vcs_operations.update_all_roots = st.all_roots;
+            self.settings.vcs_operations.update_submodules = st.submodules;
+            self.settings.vcs_operations.update_cleanup = st.cleanup;
+            self.settings.vcs_operations.update_branch_default = st.branch_default;
             let vcs = &mut self.settings.vcs;
             vcs.update_method = st.method.setting().to_string();
             vcs.update_autostash = st.autostash;

@@ -214,6 +214,11 @@ impl IdeApp {
                 message: "Resolve the pending interpreter choice before quitting".into(),
             };
         }
+        if !self.checkpoint_task_context() {
+            return QuitProgress::Rejected {
+                message: "Task context persistence failed; cancel Quit and retry".into(),
+            };
+        }
         let persisted = self.save_workspace();
         let provisional = self
             .workspace_client
@@ -388,6 +393,7 @@ impl IdeApp {
         verify_checkpoint(transaction, guard)?;
         self.validate_coordinated_quit(transaction, guard)?;
         self.coordinated_quit_committed = true;
+        self.stop_task_operation();
         self.terminate_processes();
         self.test_panel.stop_quit_process();
         self.py_console.stop_quit_process();
@@ -535,6 +541,9 @@ impl IdeApp {
         if self.github.busy() {
             labels.push("Code hosting request".into());
         }
+        if self.task_operation_pending() {
+            labels.push("Task tracker operation".into());
+        }
         if self.svg_jobs.is_active() {
             labels.push("SVG preview".into());
         }
@@ -619,7 +628,10 @@ impl IdeApp {
             "{:?}",
             (
                 self.run_panel.process_stamps(),
-                self.debug_sessions_quit_state(),
+                (
+                    self.debug_sessions_quit_state(),
+                    self.task_operation_stamp()
+                ),
                 self.coverage_panel.run.as_ref().map(|run| run.id),
                 (
                     self.profiler_panel.run.as_ref().map(|run| run.id),

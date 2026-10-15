@@ -31,6 +31,7 @@ rustpy-updates.workspace = true
 rustpy-http.workspace = true
 rustpy-db.workspace = true
 rustpy-regex.workspace = true
+url.workspace = true
 rustpy-grammar.workspace = true
 rustpy-docker.workspace = true
 rustpy-ai.workspace = true

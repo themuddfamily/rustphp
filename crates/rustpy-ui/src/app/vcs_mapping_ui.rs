@@ -10,6 +10,7 @@ pub(super) struct PendingCommit {
     pub push: bool,
     pub rewrote: bool,
     pub id: u64,
+    pub task_close: Option<(PathBuf, String, bool)>,
 }
 
 #[derive(Default)]
@@ -100,6 +101,7 @@ impl IdeApp {
                         project.git_refreshed = -100.0;
                     }
                     self.set_status(format!("Committed as {}", &id[..7.min(id.len())]));
+                    self.task_commit_completed(pending.task_close);
                     if pending.push {
                         if let Some(repo) = GitRepo::discover(&pending.root) {
                             if pending.rewrote {

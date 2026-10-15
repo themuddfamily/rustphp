@@ -391,6 +391,7 @@ impl Workspace {
         c: &CommitInfo,
     ) -> Option<Vec<CommitFile>> {
         ui.label(&c.message);
+        crate::task_trackers::issue_navigation(ui, &c.message);
         ui.menu_button("Issue Navigation patterns", |ui| {
             ui.label("Issue regex");
             ui.text_edit_singleline(&mut self.issue_pattern);
@@ -519,7 +520,11 @@ impl Workspace {
             4 => self.nonpicked.contains(&c.id),
             _ => false,
         };
-        if highlight { theme.accent } else { theme.text }
+        if highlight {
+            theme.accent
+        } else {
+            theme.text
+        }
     }
     pub fn date(&self, c: &CommitInfo) -> String {
         if !self.relative_dates {

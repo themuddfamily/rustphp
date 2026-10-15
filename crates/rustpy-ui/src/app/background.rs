@@ -596,6 +596,7 @@ impl IdeApp {
         for (session, _) in &mut self.debug_sessions {
             session.stop();
         }
+        self.cancel_task_workspace();
         self.debug_sessions.clear();
         self.debug_panel.setup_task = None;
         self.stop_svg_previews();
