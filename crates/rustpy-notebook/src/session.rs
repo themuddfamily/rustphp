@@ -226,7 +226,7 @@ impl Session {
                 if !session.alive.load(Ordering::Acquire) {
                     let p = session.params.clone();
                     match Bridge::start(&p.python, &p.cwd, &p.env, p.connection, p.marker) {
-                        Ok(new) => *session = new,
+                        Ok(new) => **session = new,
                         Err(_) => return false,
                     }
                 } else {
