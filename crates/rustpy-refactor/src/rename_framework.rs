@@ -359,13 +359,13 @@ fn quoted_ranges(source: &str, range: std::ops::Range<usize>) -> Vec<(TextRange,
         let quote = ch;
         let start = at + 1;
         at = start;
-        while at < range.end && source[at..].chars().next() != Some(quote) {
+        while at < range.end && !source[at..].starts_with(quote) {
             if source.as_bytes()[at] == b'\\' {
                 break;
             }
             at += source[at..].chars().next().unwrap().len_utf8();
         }
-        if at < range.end && source[at..].chars().next() == Some(quote) {
+        if at < range.end && source[at..].starts_with(quote) {
             result.push((rng(start, at), source[start..at].to_owned()));
             at += 1;
         } else {

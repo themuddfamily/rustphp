@@ -1953,7 +1953,7 @@ mod tests {
             &db,
             &file,
             TextSize::new(0),
-            &[path.clone()],
+            std::slice::from_ref(&path),
             Path::new("/proj"),
             &options,
         )

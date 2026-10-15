@@ -14,5 +14,12 @@ pub mod rename_family;
 pub mod rename_framework;
 pub mod safe_delete;
 
+/// The captured project boundary and file inventory for a multi-file edit plan.
+#[derive(Clone, Copy)]
+pub struct ProjectEditContext<'a> {
+    pub root: &'a std::path::Path,
+    pub files: &'a [std::path::PathBuf],
+}
+
 #[cfg(test)]
 mod refactor_tests;

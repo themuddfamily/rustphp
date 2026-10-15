@@ -951,10 +951,10 @@ pub fn function_to_static(
     offset: TextSize,
     target: &Arc<FileInfo>,
     class_offset: TextSize,
-    paths: &[PathBuf],
-    root: &Path,
+    project: crate::ProjectEditContext<'_>,
     move_usages: bool,
 ) -> Result<Vec<FileOp>, String> {
+    let crate::ProjectEditContext { root, files: paths } = project;
     let (declaration, name) = refactor2::top_level_def_at(file, offset)?;
     let function = ast::FuncDef::cast(declaration).ok_or("Select a top-level function")?;
     if function.decorators().next().is_some() {
@@ -1478,10 +1478,10 @@ pub fn make_function_in_module(
     offset: TextSize,
     name: &str,
     target: &Path,
-    root: &Path,
-    paths: &[PathBuf],
+    project: crate::ProjectEditContext<'_>,
     options: &MoveOptions,
 ) -> Result<Vec<FileOp>, String> {
+    let crate::ProjectEditContext { root, files: paths } = project;
     let first = method_to_function(db, file, offset, name, paths, root, options.move_usages)?;
     if target == file.path {
         return Ok(first);
@@ -1760,8 +1760,10 @@ mod tests {
             at(source, "def calculate"),
             &file,
             at(source, "class C"),
-            &project.paths,
-            Path::new("/project"),
+            crate::ProjectEditContext {
+                root: Path::new("/project"),
+                files: &project.paths,
+            },
             true,
         )
         .unwrap();

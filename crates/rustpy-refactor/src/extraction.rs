@@ -34,7 +34,7 @@ pub struct CallableOptions {
     pub replace_duplicates: bool,
 }
 pub fn extract_callable(
-    db: &Analysis,
+    _db: &Analysis,
     file: &Arc<FileInfo>,
     range: TextRange,
     name: &str,
@@ -457,7 +457,7 @@ pub fn extract_callable(
                 replace_duplicates: false,
                 ..options.clone()
             };
-            let duplicate = extract_callable(db, file, candidate, name, &candidate_options)?;
+            let duplicate = extract_callable(_db, file, candidate, name, &candidate_options)?;
             if !duplicate
                 .edits
                 .iter()
@@ -564,9 +564,12 @@ pub fn extract_superclass_to_module(
     name: &str,
     members: &[String],
     destination: Option<&Path>,
-    root: &Path,
-    project_files: &[PathBuf],
+    project: crate::ProjectEditContext<'_>,
 ) -> Result<Vec<FileOp>, String> {
+    let crate::ProjectEditContext {
+        root,
+        files: project_files,
+    } = project;
     let local = crate::refactor2::extract_superclass(db, file, offset, name, members)?;
     let Some(destination) = destination else {
         return Ok(vec![FileOp::Edit(file.path.clone(), local.edits)]);
@@ -581,9 +584,12 @@ pub fn extract_callable_to_module(
     name: &str,
     options: &CallableOptions,
     destination: &Path,
-    root: &Path,
-    project_files: &[PathBuf],
+    project: crate::ProjectEditContext<'_>,
 ) -> Result<Vec<FileOp>, String> {
+    let crate::ProjectEditContext {
+        root,
+        files: project_files,
+    } = project;
     let options = CallableOptions {
         destination: CallableDestination::Function,
         ..options.clone()
@@ -851,8 +857,10 @@ mod tests {
             "Base",
             &["shared".into()],
             Some(destination),
-            Path::new("/project"),
-            std::slice::from_ref(&file.path),
+            crate::ProjectEditContext {
+                root: Path::new("/project"),
+                files: std::slice::from_ref(&file.path),
+            },
         )
         .unwrap();
         let edited = operations
@@ -896,8 +904,10 @@ mod tests {
             "calculate",
             &Default::default(),
             destination,
-            Path::new("/project"),
-            std::slice::from_ref(&file.path),
+            crate::ProjectEditContext {
+                root: Path::new("/project"),
+                files: std::slice::from_ref(&file.path),
+            },
         )
         .unwrap();
         let edited = operations
