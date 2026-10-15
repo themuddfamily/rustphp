@@ -6607,6 +6607,7 @@ impl IdeApp {
             JumpToLastToolWindow => self.jump_to_last_tool_window(),
             JumpToNavigationBar => self.focus_navigation_bar(ctx),
             ToggleNotificationsView => self.toggle_bottom(BottomTool::Notifications),
+            ToggleTreeDetails => self.settings.appearance.show_tree_details = !self.settings.appearance.show_tree_details,
             ToggleZenMode => self.toggle_zen_mode(ctx),
             ExitZenMode => self.exit_zen_mode(ctx),
             ToggleDistractionFree => self.toggle_view_mode(layout::ViewMode::DistractionFree, ctx),
@@ -7291,6 +7292,10 @@ impl IdeApp {
                     ui.checkbox(&mut self.settings.appearance.show_status_bar, "Status Bar");
                     ui.checkbox(&mut self.settings.appearance.show_memory_indicator, crate::i18n::tr_static("Memory Indicator"));
                     ui.checkbox(&mut self.settings.appearance.show_navigation_bar, crate::i18n::tr_static("Navigation Bar"));
+                    let mut tree_details = self.settings.appearance.show_tree_details;
+                    if ui.checkbox(&mut tree_details, Action::ToggleTreeDetails.text()).changed() {
+                        pending.push(Action::ToggleTreeDetails);
+                    }
                     ui.separator();
                     for a in [Action::ToggleFullScreen, Action::ToggleDistractionFree, Action::TogglePresentationMode, Action::ToggleZenMode, Action::ExitZenMode] {
                         // "Exit … Mode" while that mode is on.

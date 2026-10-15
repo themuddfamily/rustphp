@@ -92,6 +92,8 @@ pub struct AppearanceSettings {
     pub show_navigation_bar: bool,
     pub show_main_toolbar: bool,
     pub compact_mode: bool,
+    /// Secondary descriptions in Project and Structure trees; identity/navigation stay unchanged.
+    pub show_tree_details: bool,
     pub show_memory_indicator: bool,
     /// Editor color schemes last used with a dark and with a light theme, so a theme
     /// switch (Quick Switch Scheme) brings a custom scheme back (empty = builtin).
@@ -118,6 +120,7 @@ impl Default for AppearanceSettings {
             show_navigation_bar: true,
             show_main_toolbar: true,
             compact_mode: false,
+            show_tree_details: true,
             show_memory_indicator: false,
             dark_scheme: String::new(),
             light_scheme: String::new(),

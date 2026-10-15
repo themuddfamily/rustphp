@@ -189,6 +189,8 @@ pub struct ProjectTree {
     display_name: String,
     project_configuration: ProjectModel,
     pub options: rustpy_settings::ProjectViewSettings,
+    /// Runtime mirror of the one persisted Appearance preference.
+    pub show_details: bool,
     pub selected_paths: HashSet<PathBuf>,
     pub allowed_paths: Option<HashSet<PathBuf>>,
     pub scope_colors: HashMap<PathBuf, Color32>,
@@ -252,6 +254,7 @@ impl ProjectTree {
     pub fn new(root: PathBuf) -> Self {
         let mut t = Self {
             display_name: rustpy_project::ProjectModel::display_name(&root),
+            show_details: true,
             project_configuration: ProjectModel::default(),
             options: Default::default(),
             selected_paths: HashSet::new(),
@@ -1448,6 +1451,26 @@ impl ProjectTree {
         }
     }
 
+    /// Uses path spelling and already-cached project configuration only. Do not
+    /// stat files or populate directory caches merely to display a description.
+    fn row_detail(&self, entry: &Entry, is_root: bool) -> String {
+        if entry.is_dir {
+            if let Some(kind) = self.kind_of(&entry.path) { return kind.label().into(); }
+            if is_root { return "Project root".into(); }
+            if self.project_configuration.modules.iter().any(|module| module.content_root == entry.path) {
+                return "Module content root".into();
+            }
+            if self.is_stub_library_path(&entry.path) || self.library_roots.iter().any(|root|entry.path.starts_with(root)) {
+                return "Library".into();
+            }
+            return "Directory".into();
+        }
+        let language = crate::editor::Language::from_path(&entry.path);
+        if language != crate::editor::Language::Other { return language.display_name().into(); }
+        entry.path.extension().and_then(|extension|extension.to_str())
+            .map(|extension|format!(".{extension} file")).unwrap_or_else(||"File".into())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn row(
         &mut self,
@@ -1608,7 +1631,7 @@ impl ProjectTree {
                 tint,
             );
         }
-        ui.painter().text(
+        let label_rect = ui.painter().text(
             Pos2::new(x, cy),
             egui::Align2::LEFT_CENTER,
             format!(
@@ -1632,6 +1655,19 @@ impl ProjectTree {
             egui::FontId::proportional(13.0),
             color,
         );
+
+        if self.show_details {
+            let detail = self.row_detail(entry, is_root);
+            let left = label_rect.right() + 10.0;
+            if !detail.is_empty() && left + 24.0 < rect.right() {
+                // Secondary paint has no hit target: selection, drag, keyboard,
+                // context-menu authority and the primary row name remain stable.
+                let clip = Rect::from_min_max(Pos2::new(left, rect.top()), rect.right_bottom())
+                    .intersect(ui.clip_rect());
+                ui.painter().with_clip_rect(clip).text(Pos2::new(left,cy),egui::Align2::LEFT_CENTER,
+                    detail,egui::FontId::proportional(12.0),if selected {color}else{theme.text_dim});
+            }
+        }
 
         if resp.drag_started() && !is_root && !self.is_stub_library_path(&entry.path) {
             if !self.selected_paths.contains(&entry.path) {
@@ -2141,6 +2177,43 @@ fn copy_target_menu(ui: &mut egui::Ui, entry: &Entry, action: &mut Option<TreeAc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_details_use_cached_kinds_and_path_spelling_without_populating_children() {
+        let root=PathBuf::from("/cached-details-project");
+        let mut tree=ProjectTree::new(root.clone());
+        let mut entry=Entry { path:root.join("src"),name:"src".into(),is_dir:true };
+        tree.source_roots.insert(entry.path.clone());
+        assert_eq!(tree.row_detail(&entry,false),"Sources Root");
+        entry.path=root.join("tests");tree.test_roots.insert(entry.path.clone());
+        assert_eq!(tree.row_detail(&entry,false),"Test Sources Root");
+        entry.path=root.join("library");tree.library_roots.push(entry.path.clone());
+        assert_eq!(tree.row_detail(&entry,false),"Library");
+        entry.path=root.join("main.py");entry.is_dir=false;
+        assert_eq!(tree.row_detail(&entry,false),"Python");
+        entry.path=root.join("image.unknown-extension");
+        assert_eq!(tree.row_detail(&entry,false),".unknown-extension file");
+        assert!(tree.cache.is_empty(),"descriptions must not enumerate any directory or file children");
+    }
+    #[test]
+    fn cached_project_row_toggle_changes_only_secondary_paint() {
+        let mut tree=ProjectTree::new(PathBuf::from("/cached-details-project"));
+        tree.scratches_dir=None;
+        let entry=Entry {path:tree.root.join("cached.py"),name:"cached.py".into(),is_dir:false};
+        tree.cache.insert(entry.path.clone(),Vec::new());
+        tree.selected=Some(entry.path.clone());tree.selected_paths.insert(entry.path.clone());
+        let ctx=egui::Context::default();let theme=UiTheme::dark();
+        let paint=|tree:&mut ProjectTree|ctx.run_ui(egui::RawInput {
+            screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(700.0,120.0))),..Default::default()
+        },|ui|{let mut action=None;tree.row(ui,&theme,&entry,0,&mut action,false,true);assert!(action.is_none());});
+        let has=|output:&egui::FullOutput,text:&str|output.shapes.iter().any(|shape|
+            matches!(&shape.shape,egui::Shape::Text(text_shape) if text_shape.galley.text()==text));
+        let shown=paint(&mut tree);assert!(has(&shown,"cached.py"));assert!(has(&shown,"Python"));shown.drop_without_applying_deltas();
+        tree.show_details=false;
+        let hidden=paint(&mut tree);assert!(has(&hidden,"cached.py"));assert!(!has(&hidden,"Python"));hidden.drop_without_applying_deltas();
+        assert_eq!(tree.selected,Some(entry.path.clone()));assert!(tree.selected_paths.contains(&entry.path));
+        assert_eq!(tree.cache.len(),1);
+    }
 
     #[test]
     fn project_and_scratch_copy_actions_bind_clicked_target_and_file_kind() {

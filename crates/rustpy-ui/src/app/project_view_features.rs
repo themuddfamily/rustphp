@@ -252,6 +252,7 @@ impl IdeApp {
         let stamp = hash.finish();
         let project = self.project.as_mut().unwrap();
         project.tree.configure(&self.settings.editor.project_view);
+        project.tree.show_details = self.settings.appearance.show_tree_details;
         project.tree.show_python_stubs = self.settings.editor.project_view.show_libraries;
         project.tree.library_roots = if self.settings.editor.project_view.show_libraries {
             project

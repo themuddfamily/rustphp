@@ -473,6 +473,7 @@ actions! {
     ToggleInlayParameterHints => ("ToggleInlayParameterHints", "Inlay Hints: Parameter Names", []),
     ToggleInlayTypeHints => ("ToggleInlayTypeHints", "Inlay Hints: Variable Types", []),
     ToggleIndentGuides => ("EditorToggleShowIndentLines", "Show Indent Guides", []),
+    ToggleTreeDetails => ("ShowDetailsInTreeViews", "Details in Tree Views", []),
     ToggleZenMode => ("ToggleZenMode", "Enter Zen Mode", []),
     ExitZenMode => ("ExitZenMode", "Exit Zen Mode", []),
     ToggleDistractionFree => ("ToggleDistractionFreeMode", "Enter Distraction Free Mode", []),
