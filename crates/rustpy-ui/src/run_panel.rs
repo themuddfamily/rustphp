@@ -224,7 +224,7 @@ impl RunPanel {
             changed |= session.poll();
             let after = session.output_activity();
             let tab = self.tabs.entry(session.id).or_default();
-            let stdout = session
+            let mut stdout = session
                 .config
                 .as_ref()
                 .is_some_and(|cfg| cfg.show_console_on_stdout);
@@ -232,6 +232,8 @@ impl RunPanel {
                 .config
                 .as_ref()
                 .is_none_or(|cfg| cfg.show_console_on_stderr);
+            // A PTY necessarily merges stdout/stderr into one terminal stream.
+            stdout |= session.is_pty() && stderr;
             if !tab.background
                 && ((stdout && before.0 != after.0) || (stderr && before.1 != after.1))
             {
@@ -352,6 +354,13 @@ impl RunPanel {
         }
     }
 
+    pub fn process_stamps(&self) -> Vec<String> {
+        self.sessions
+            .iter()
+            .filter(|session| session.is_running())
+            .map(|session| session.lifecycle_stamp())
+            .collect()
+    }
     pub fn has_running(&self) -> bool {
         self.sessions.iter().any(|s| s.is_running())
     }
