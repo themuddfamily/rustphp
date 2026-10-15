@@ -1,0 +1,686 @@
+//! Services owns selection and presentation; each existing tool retains its
+//! process, connection, cancellation and console ownership.
+use super::*;
+use crate::services_panel::{self, AddService, ResourceRow, ServiceId};
+
+impl IdeApp {
+    pub(super) fn open_process_service(&mut self, id: u64) {
+        if self
+            .run_panel
+            .sessions
+            .iter()
+            .any(|session| session.id == id)
+        {
+            self.services_panel.selected = Some(ServiceId::Process(id));
+            self.bottom = Some(BottomTool::Services);
+        }
+    }
+    fn service_resources(&mut self) -> Vec<ResourceRow> {
+        let mut resources = Vec::new();
+        if let Some(project) = &self.project {
+            self.db_panel.load(&project.root);
+        }
+        for (id, source, connected) in self.db_panel.service_rows() {
+            resources.push(ResourceRow {
+                id: ServiceId::Database(id),
+                name: source.name,
+                group: "Databases".into(),
+                status: if connected {
+                    "connected"
+                } else {
+                    "disconnected"
+                }
+                .into(),
+                running: connected,
+                restartable: true,
+            });
+        }
+        let mut kernels = std::collections::HashSet::new();
+        for tab in &self.tabs {
+            if let Some(notebook) = &tab.notebook {
+                if let Some((id, state)) = notebook.service_snapshot() {
+                    if kernels.insert(id) {
+                        resources.push(ResourceRow {
+                            id: ServiceId::Notebook(id),
+                            name: tab
+                                .state
+                                .path
+                                .as_ref()
+                                .and_then(|path| path.file_name())
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "Notebook".into()),
+                            group: "Jupyter kernels".into(),
+                            status: format!("{state:?}"),
+                            running: state != rustpy_notebook::KernelState::Dead,
+                            restartable: true,
+                        });
+                    }
+                }
+            }
+        }
+        for (id, name, running) in self.py_console.service_rows() {
+            resources.push(ResourceRow {
+                id: ServiceId::Console(id),
+                name,
+                group: "Python consoles".into(),
+                status: if running { "running" } else { "stopped" }.into(),
+                running,
+                restartable: true,
+            });
+        }
+        if let Some(debug) = &self.debug {
+            resources.push(ResourceRow {
+                id: ServiceId::Debug(debug.id),
+                name: debug.name.clone(),
+                group: "Debug sessions".into(),
+                status: format!("{:?}", debug.state),
+                running: debug.is_active(),
+                restartable: true,
+            });
+        }
+        if let Some(id) = self.test_panel.service_id() {
+            resources.push(ResourceRow {
+                id: ServiceId::Tests(id),
+                name: "Test run".into(),
+                group: "Python tests".into(),
+                status: if self.test_panel.is_running() {
+                    "running"
+                } else {
+                    "finished"
+                }
+                .into(),
+                running: self.test_panel.is_running(),
+                restartable: true,
+            });
+        }
+        for terminal in &mut self.terminal_panel.tabs {
+            let running = terminal.terminal.is_alive();
+            resources.push(ResourceRow {
+                id: ServiceId::Terminal(terminal.id),
+                name: terminal.title.clone(),
+                group: "Terminals".into(),
+                status: if running { "running" } else { "exited" }.into(),
+                running,
+                restartable: false,
+            });
+        }
+        resources
+    }
+    pub(super) fn services_workspace_ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme) {
+        let configs = self
+            .project
+            .as_ref()
+            .map(|project| project.run_configs.configs.clone())
+            .unwrap_or_default();
+        let processes = self
+            .run_panel
+            .sessions
+            .iter()
+            .map(|session| ProcessRow {
+                id: session.id,
+                name: session.name.clone(),
+                status: session.status.clone(),
+                elapsed: session.elapsed(),
+                group: session
+                    .config
+                    .as_ref()
+                    .map(services_panel::configuration_group)
+                    .unwrap_or_else(|| "Processes".into()),
+            })
+            .collect();
+        let resources = self.service_resources();
+        let input = ServicesInput {
+            configs: &configs,
+            processes,
+            resources,
+        };
+        self.services_panel.docker.program = self.settings.docker_path.clone();
+        let events = egui::Panel::left("service_tree")
+            .resizable(true)
+            .default_size(440.0)
+            .min_size(250.0)
+            .show(ui, |ui| self.services_panel.ui(ui, theme, input))
+            .inner;
+        for event in events {
+            self.handle_service_event(event);
+        }
+        ui.push_id("service_console", |ui| self.service_console_ui(ui, theme));
+    }
+    fn handle_service_event(&mut self, event: ServicesEvent) {
+        match event {
+            ServicesEvent::Select(id) => self.services_panel.selected = Some(id),
+            ServicesEvent::ShowService(id) => self.show_service(id),
+            ServicesEvent::StopService(id) => self.stop_service(id),
+            ServicesEvent::RestartService(id) => self.restart_service(id),
+            ServicesEvent::RerunSession(id) => self.rerun_session(id),
+            ServicesEvent::Add(kind) => self.add_service(kind),
+            ServicesEvent::Run(config) => self.run_config(config),
+            ServicesEvent::Debug(config) => self.debug_config(config),
+            ServicesEvent::Edit(config) => {
+                if let Some(project) = &mut self.project {
+                    project.run_configs.selected = Some(config.name);
+                }
+                self.dialog = Dialog::RunConfigurations;
+            }
+            ServicesEvent::Delete(name) => {
+                if let Some(project) = &mut self.project {
+                    project
+                        .run_configs
+                        .configs
+                        .retain(|config| config.name != name);
+                    if project.run_configs.selected.as_deref() == Some(name.as_str()) {
+                        project.run_configs.selected = None;
+                    }
+                    if let Err(error) = project.run_configs.save(&project.root) {
+                        self.set_status(error.to_string());
+                    }
+                }
+            }
+            ServicesEvent::StopSession(id) => self.stop_service(ServiceId::Process(id)),
+            ServicesEvent::ShowSession(id) => self.show_service(ServiceId::Process(id)),
+            ServicesEvent::StopDebug => {
+                if let Some(debug) = &mut self.debug {
+                    debug.stop();
+                }
+            }
+            ServicesEvent::ShowDebug => self.bottom = Some(BottomTool::Debug),
+            ServicesEvent::StopTests => self.test_panel.stop(),
+            ServicesEvent::ShowTests => self.bottom = Some(BottomTool::Tests),
+            ServicesEvent::ShowTerminal => self.bottom = Some(BottomTool::Terminal),
+            ServicesEvent::Docker(args) => self.service_docker_command(args),
+            ServicesEvent::DockerTerminal(title, args) => {
+                if self.safe_mode {
+                    self.set_status("Trust the project before starting Docker commands");
+                    return;
+                }
+                let program = if self.settings.docker_path.is_empty() {
+                    "docker"
+                } else {
+                    &self.settings.docker_path
+                };
+                let root = self
+                    .project
+                    .as_ref()
+                    .map(|project| project.root.clone())
+                    .unwrap_or_default();
+                if let Err(error) =
+                    self.terminal_panel
+                        .open_command(&title, program, &args, &root, &[])
+                {
+                    self.set_status(error.to_string());
+                } else if let Some(tab) = self.terminal_panel.tabs.get(self.terminal_panel.active) {
+                    self.services_panel.selected = Some(ServiceId::Terminal(tab.id));
+                }
+                self.services_panel.docker.force_refresh = true;
+            }
+        }
+    }
+    fn service_docker_command(&mut self, args: Vec<String>) {
+        if self.safe_mode {
+            self.set_status("Trust the project before starting Docker commands");
+            return;
+        }
+        let program = if self.settings.docker_path.is_empty() {
+            PathBuf::from("docker")
+        } else {
+            PathBuf::from(&self.settings.docker_path)
+        };
+        let config = RunConfig {
+            name: format!("Docker {}", args.join(" ")),
+            kind: RunConfigKind::Program { program, args },
+            temporary: true,
+            ..Default::default()
+        };
+        self.start_program_session(config, false);
+        if let Some(id) = self.run_panel.active {
+            self.services_panel.selected = Some(ServiceId::Process(id));
+        }
+        self.services_panel.docker.force_refresh = true;
+    }
+    fn add_service(&mut self, kind: AddService) {
+        match kind {
+            AddService::Configuration => self.dialog = Dialog::RunConfigurations,
+            AddService::Database => {
+                self.bottom = Some(BottomTool::Database);
+                self.db_panel.show_console = true;
+            }
+            AddService::Docker => self.services_panel.docker.force_refresh = true,
+            AddService::PythonConsole => {
+                if self.safe_mode {
+                    self.set_status("Trust the project before starting a console");
+                    return;
+                }
+                self.py_console.add("Service");
+                if self.ensure_py_console() {
+                    if let Some(id) = self.py_console.service_id() {
+                        self.services_panel.selected = Some(ServiceId::Console(id));
+                    }
+                }
+            }
+            AddService::Jupyter | AddService::Django => {
+                let Some(project) = &mut self.project else {
+                    self.set_status("Open a project before adding a server");
+                    return;
+                };
+                let (name, kind, parameters) = if kind == AddService::Jupyter {
+                    (
+                        "Jupyter server",
+                        RunConfigKind::PythonModule {
+                            module: "jupyter".into(),
+                        },
+                        "lab --no-browser",
+                    )
+                } else {
+                    (
+                        "Django server",
+                        RunConfigKind::Python {
+                            script: project.root.join("manage.py"),
+                        },
+                        "runserver",
+                    )
+                };
+                let name = project.run_configs.add_new(RunConfig {
+                    name: name.into(),
+                    kind,
+                    parameters: parameters.into(),
+                    working_dir: Some(project.root.clone()),
+                    ..Default::default()
+                });
+                let save = project.run_configs.save(&project.root);
+                self.services_panel.selected = Some(ServiceId::Configuration(name));
+                if let Err(error) = save {
+                    self.set_status(error.to_string());
+                }
+                self.dialog = Dialog::RunConfigurations;
+            }
+        }
+    }
+    fn stop_service(&mut self, id: ServiceId) {
+        match id {
+            ServiceId::Process(id) => {
+                if let Some(session) = self
+                    .run_panel
+                    .sessions
+                    .iter_mut()
+                    .find(|session| session.id == id)
+                {
+                    session.stop();
+                }
+            }
+            ServiceId::Debug(id) => {
+                if let Some(debug) = self.debug.as_mut().filter(|debug| debug.id == id) {
+                    debug.stop();
+                }
+            }
+            ServiceId::Tests(id) => {
+                if self.test_panel.service_id() == Some(id) {
+                    self.test_panel.stop();
+                }
+            }
+            ServiceId::Database(id) => self.db_panel.disconnect_service(&id),
+            ServiceId::Notebook(id) => {
+                if let Some(notebook) = self
+                    .tabs
+                    .iter_mut()
+                    .filter_map(|tab| tab.notebook.as_mut())
+                    .find(|notebook| {
+                        notebook
+                            .service_snapshot()
+                            .is_some_and(|(key, _)| key == id)
+                    })
+                {
+                    notebook.shutdown();
+                }
+            }
+            ServiceId::Console(id) => {
+                if self.py_console.select_service(id) {
+                    self.py_console.stop();
+                }
+            }
+            ServiceId::Terminal(id) => {
+                if let Some(index) = self.terminal_panel.tabs.iter().position(|tab| tab.id == id) {
+                    self.terminal_panel.close(index);
+                }
+            }
+            ServiceId::Configuration(_) => {}
+        }
+    }
+    fn restart_service(&mut self, id: ServiceId) {
+        if self.safe_mode {
+            self.set_status("Trust the project before restarting a service");
+            return;
+        }
+        match id {
+            ServiceId::Process(id) => self.rerun_session(id),
+            ServiceId::Debug(id) => {
+                if self.debug.as_ref().is_some_and(|debug| debug.id == id) {
+                    self.debugger_action(Action::RestartDebug);
+                }
+            }
+            ServiceId::Tests(id) => {
+                if self.test_panel.service_id() == Some(id) {
+                    if let Err(error) = self.test_panel.rerun() {
+                        self.set_status(error);
+                    }
+                    self.services_panel.selected =
+                        self.test_panel.service_id().map(ServiceId::Tests);
+                }
+            }
+            ServiceId::Database(id) => {
+                self.db_panel.disconnect_service(&id);
+                if let Err(error) = self.db_panel.connect_service(&id) {
+                    self.set_status(error);
+                }
+            }
+            ServiceId::Notebook(id) => {
+                if let Some(notebook) = self
+                    .tabs
+                    .iter_mut()
+                    .filter_map(|tab| tab.notebook.as_mut())
+                    .find(|notebook| {
+                        notebook
+                            .service_snapshot()
+                            .is_some_and(|(key, _)| key == id)
+                    })
+                {
+                    notebook.restart_service();
+                }
+            }
+            ServiceId::Console(id) => {
+                if self.py_console.select_service(id) {
+                    self.py_console.stop();
+                    if self.ensure_py_console() {
+                        self.services_panel.selected =
+                            self.py_console.service_id().map(ServiceId::Console);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn show_service(&mut self, id: ServiceId) {
+        match id {
+            ServiceId::Process(id) => {
+                if self
+                    .run_panel
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == id)
+                {
+                    self.run_panel.active = Some(id);
+                    self.bottom = Some(BottomTool::Run);
+                }
+            }
+            ServiceId::Debug(id) => {
+                if self.debug.as_ref().is_some_and(|debug| debug.id == id) {
+                    self.bottom = Some(BottomTool::Debug);
+                }
+            }
+            ServiceId::Tests(id) => {
+                if self.test_panel.service_id() == Some(id) {
+                    self.bottom = Some(BottomTool::Tests);
+                }
+            }
+            ServiceId::Database(id) => {
+                if self.db_panel.select_service(&id) {
+                    self.bottom = Some(BottomTool::Database);
+                }
+            }
+            ServiceId::Notebook(id) => {
+                if let Some(index) = self.tabs.iter().position(|tab| {
+                    tab.notebook.as_ref().is_some_and(|notebook| {
+                        notebook
+                            .service_snapshot()
+                            .is_some_and(|(key, _)| key == id)
+                    })
+                }) {
+                    self.active = Some(index);
+                    self.bottom = None;
+                }
+            }
+            ServiceId::Console(id) => {
+                if self.py_console.select_service(id) {
+                    self.bottom = Some(BottomTool::PythonConsole);
+                }
+            }
+            ServiceId::Terminal(id) => {
+                if let Some(index) = self.terminal_panel.tabs.iter().position(|tab| tab.id == id) {
+                    self.terminal_panel.active = index;
+                    self.bottom = Some(BottomTool::Terminal);
+                }
+            }
+            ServiceId::Configuration(name) => {
+                if let Some(project) = &mut self.project {
+                    if project
+                        .run_configs
+                        .configs
+                        .iter()
+                        .any(|config| config.name == name)
+                    {
+                        project.run_configs.selected = Some(name);
+                        self.dialog = Dialog::RunConfigurations;
+                    }
+                }
+            }
+        }
+    }
+    fn service_console_ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme) {
+        let mono = egui::FontId::new(
+            self.settings.editor.font_size.max(10.0),
+            crate::theme::mono_family(false, false),
+        );
+        let root = self
+            .project
+            .as_ref()
+            .map(|project| project.root.clone())
+            .unwrap_or_default();
+        let Some(selected) = self.services_panel.selected.clone() else {
+            ui.label("Select a service to attach its console.");
+            return;
+        };
+        match selected {
+            ServiceId::Process(id) => {
+                if !self
+                    .run_panel
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == id)
+                {
+                    ui.label("This process has closed.");
+                    return;
+                }
+                self.run_panel.active = Some(id);
+                for event in self.run_panel.ui(ui, theme, mono) {
+                    self.service_run_event(event);
+                }
+                if let Some(active) = self.run_panel.active {
+                    self.services_panel.selected = Some(ServiceId::Process(active));
+                }
+            }
+            ServiceId::Database(id) => {
+                if !self.db_panel.select_service(&id) {
+                    ui.label("This data source was removed.");
+                    return;
+                }
+                for event in self.db_panel.ui(ui, theme, mono, &root) {
+                    match event {
+                        DbEvent::Status(message) => self.set_status(message),
+                    }
+                }
+                if let Some((id, _, _)) =
+                    self.db_panel
+                        .service_rows()
+                        .into_iter()
+                        .find(|(_, source, _)| {
+                            self.db_panel.selected_source.as_deref() == Some(source.name.as_str())
+                        })
+                {
+                    self.services_panel.selected = Some(ServiceId::Database(id));
+                }
+            }
+            ServiceId::Notebook(id) => {
+                if let Some(index) = self.tabs.iter().position(|tab| {
+                    tab.notebook.as_ref().is_some_and(|notebook| {
+                        notebook
+                            .service_snapshot()
+                            .is_some_and(|(key, _)| key == id)
+                    })
+                }) {
+                    self.notebook_area(ui, index);
+                } else {
+                    ui.label("This kernel has stopped.");
+                }
+            }
+            ServiceId::Console(id) => {
+                if self.py_console.select_service(id) {
+                    self.py_console.ui(ui, theme, mono);
+                    self.consume_python_console_requests();
+                } else {
+                    ui.label("This console has closed.");
+                }
+            }
+            ServiceId::Terminal(id) => {
+                if let Some(index) = self.terminal_panel.tabs.iter().position(|tab| tab.id == id) {
+                    self.terminal_panel.active = index;
+                    let env = crate::terminal_panel::terminal_env(
+                        self.settings.terminal.activate_virtualenv,
+                        self.project
+                            .as_ref()
+                            .and_then(|project| project.interpreter.as_ref()),
+                    );
+                    self.terminal_panel.ui(ui, theme, mono, &root, &env);
+                    if let Some(tab) = self.terminal_panel.tabs.get(self.terminal_panel.active) {
+                        self.services_panel.selected = Some(ServiceId::Terminal(tab.id));
+                    }
+                } else {
+                    ui.label("This terminal has closed.");
+                }
+            }
+            ServiceId::Tests(id) => {
+                if self.test_panel.service_id() != Some(id) {
+                    ui.label("This test session has closed.");
+                    return;
+                }
+                for event in self.test_panel.ui(ui, theme, mono) {
+                    match event {
+                        TestPanelEvent::Navigate(path, line) => self.service_open_file(path, line),
+                        TestPanelEvent::Status(message) => self.set_status(message),
+                        TestPanelEvent::Debug(id) => self.debug_test_node(id),
+                    }
+                }
+            }
+            ServiceId::Debug(id) => {
+                if let Some(debug) = self.debug.as_mut().filter(|debug| debug.id == id) {
+                    ui.heading(format!("{} — {:?}", debug.name, debug.state));
+                    egui::ScrollArea::vertical()
+                        .id_salt(("service_debug_output", id))
+                        .max_height((ui.available_height() - 70.0).max(40.0))
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            for chunk in &debug.output {
+                                ui.label(egui::RichText::new(&chunk.text).monospace().color(
+                                    if chunk.kind == rustpy_run::OutputKind::Stderr {
+                                        theme.error
+                                    } else {
+                                        theme.text
+                                    },
+                                ));
+                            }
+                            for item in &debug.repl {
+                                let (text, color) = match &item.entry {
+                                    rustpy_debug::ReplEntry::Input(source) => {
+                                        (format!(">>> {source}"), theme.text_dim)
+                                    }
+                                    rustpy_debug::ReplEntry::Value(value) => {
+                                        (value.value.clone(), theme.text)
+                                    }
+                                    rustpy_debug::ReplEntry::Error(error) => {
+                                        (error.clone(), theme.error)
+                                    }
+                                };
+                                ui.label(egui::RichText::new(text).monospace().color(color));
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        let response = ui.add_enabled(
+                            debug.is_stopped(),
+                            egui::TextEdit::singleline(&mut self.services_panel.debug_input)
+                                .hint_text("Evaluate in the selected suspended frame…")
+                                .desired_width(f32::INFINITY),
+                        );
+                        let submit = (response.has_focus() || response.lost_focus())
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        if debug.is_stopped()
+                            && (submit || ui.button("Evaluate").clicked())
+                            && !self.services_panel.debug_input.trim().is_empty()
+                        {
+                            let source = std::mem::take(&mut self.services_panel.debug_input);
+                            rustpy_console::debugger::evaluate_in_console(debug, &source);
+                        }
+                    });
+                    if ui.button("Show Debugger").clicked() {
+                        self.bottom = Some(BottomTool::Debug);
+                    }
+                } else {
+                    ui.label("This debug session has closed.");
+                }
+            }
+            ServiceId::Configuration(name) => {
+                if let Some(config) = self
+                    .project
+                    .as_ref()
+                    .and_then(|project| {
+                        project
+                            .run_configs
+                            .configs
+                            .iter()
+                            .find(|config| config.name == name)
+                    })
+                    .cloned()
+                {
+                    ui.heading(&config.name);
+                    ui.label(config.kind_label());
+                    ui.label(format!(
+                        "Working directory: {}",
+                        config.working_dir.as_deref().unwrap_or(&root).display()
+                    ));
+                    if ui.button("Run").clicked() {
+                        self.run_config(config.clone());
+                    }
+                    if ui.button("Edit configuration…").clicked() {
+                        self.handle_service_event(ServicesEvent::Edit(config));
+                    }
+                }
+            }
+        }
+    }
+    fn service_run_event(&mut self, event: RunPanelEvent) {
+        match event {
+            RunPanelEvent::Rerun(id) => self.rerun_session(id),
+            RunPanelEvent::Stop(id) => self.stop_service(ServiceId::Process(id)),
+            RunPanelEvent::Close(id) => {
+                self.stop_service(ServiceId::Process(id));
+                self.run_panel.sessions.retain(|session| session.id != id);
+                self.run_panel.active = self.run_panel.sessions.last().map(|session| session.id);
+                self.services_panel.selected = None;
+            }
+            RunPanelEvent::OpenFile(path, line) => self.service_open_file(path, line),
+        }
+    }
+    fn service_open_file(&mut self, path: PathBuf, line: usize) {
+        let root = self
+            .project
+            .as_ref()
+            .map(|project| project.root.clone())
+            .unwrap_or_default();
+        let path = crate::run_panel::resolve_output_path(&root, &path);
+        if path.is_file() {
+            self.mark_nav_jump();
+            self.open_file(&path);
+            if let Some(index) = self.opened_editor_index(&path) {
+                self.tabs[index].view.cancel_session_restore();
+                self.tabs[index].state.go_to_line(line, None);
+            }
+        }
+    }
+}

@@ -16,6 +16,7 @@ pub enum DbEvent {
 pub struct DbPanel {
     pub sources: Vec<DataSource>,
     connections: HashMap<String, Connection>,
+    connection_sources: HashMap<String, String>,
     tables: HashMap<String, Vec<TableInfo>>,
     pub selected_source: Option<String>,
     pub selected_table: Option<String>,
@@ -33,6 +34,57 @@ pub struct DbPanel {
 const PAGE: usize = 100;
 
 impl DbPanel {
+    pub(crate) fn service_rows(&self) -> Vec<(String, DataSource, bool)> {
+        self.sources
+            .iter()
+            .map(|source| {
+                (
+                    serde_json::to_string(source).unwrap_or_default(),
+                    source.clone(),
+                    self.connection_sources.get(&source.name)
+                        == Some(&serde_json::to_string(source).unwrap_or_default()),
+                )
+            })
+            .collect()
+    }
+    pub(crate) fn select_service(&mut self, id: &str) -> bool {
+        let Some((_, source, _)) = self
+            .service_rows()
+            .into_iter()
+            .find(|(key, _, _)| key == id)
+        else {
+            return false;
+        };
+        if self.selected_source.as_deref() != Some(source.name.as_str()) {
+            self.selected_table = None;
+            self.grid = None;
+            self.console_result = None;
+        }
+        self.selected_source = Some(source.name);
+        self.show_console = true;
+        true
+    }
+    pub(crate) fn connect_service(&mut self, id: &str) -> Result<(), String> {
+        if !self.select_service(id) {
+            return Err("Database service no longer exists".into());
+        }
+        self.connect(&self.selected_source.clone().unwrap())
+    }
+    pub(crate) fn disconnect_service(&mut self, id: &str) {
+        if let Some((_, source, _)) = self
+            .service_rows()
+            .into_iter()
+            .find(|(key, _, _)| key == id)
+        {
+            self.connections.remove(&source.name);
+            self.connection_sources.remove(&source.name);
+            self.tables.remove(&source.name);
+            if self.selected_source.as_deref() == Some(source.name.as_str()) {
+                self.grid = None;
+                self.console_result = None;
+            }
+        }
+    }
     pub fn load(&mut self, project: &Path) {
         if self.loaded_for.as_deref() == Some(project) {
             return;
@@ -40,20 +92,32 @@ impl DbPanel {
         self.loaded_for = Some(project.to_path_buf());
         self.sources = rustpy_db::load_data_sources(project);
         self.connections.clear();
+        self.connection_sources.clear();
         self.tables.clear();
+        self.selected_source = None;
+        self.selected_table = None;
+        self.grid = None;
+        self.console_result = None;
     }
 
     fn connect(&mut self, name: &str) -> Result<(), String> {
-        if self.connections.contains_key(name) {
-            return Ok(());
-        }
         let Some(ds) = self.sources.iter().find(|s| s.name == name).cloned() else {
             return Err("unknown data source".into());
         };
+        let identity = serde_json::to_string(&ds).map_err(|error| error.to_string())?;
+        if self.connections.contains_key(name)
+            && self.connection_sources.get(name) == Some(&identity)
+        {
+            return Ok(());
+        }
+        self.connections.remove(name);
+        self.connection_sources.remove(name);
+        self.tables.remove(name);
         let conn = Connection::open(&ds).map_err(|e| e.to_string())?;
         let tables = conn.tables().map_err(|e| e.to_string())?;
         self.tables.insert(name.to_string(), tables);
         self.connections.insert(name.to_string(), conn);
+        self.connection_sources.insert(name.into(), identity);
         Ok(())
     }
 
@@ -226,6 +290,7 @@ impl DbPanel {
                         if let Some(n) = remove {
                             self.sources.retain(|s| s.name != n);
                             self.connections.remove(&n);
+                            self.connection_sources.remove(&n);
                             self.tables.remove(&n);
                             let _ = rustpy_db::save_data_sources(project, &self.sources);
                         }
@@ -393,5 +458,35 @@ impl DbPanel {
                 }
             });
         events
+    }
+}
+
+#[cfg(test)]
+mod services_tests {
+    use super::*;
+    #[test]
+    fn replacing_same_named_source_never_reuses_or_stops_another_database_connection() {
+        let root = tempfile::tempdir().unwrap();
+        let mut panel = DbPanel::default();
+        panel.sources.push(DataSource::sqlite(
+            "same name",
+            root.path().join("one.sqlite"),
+        ));
+        let first = panel.service_rows()[0].0.clone();
+        panel.connect_service(&first).unwrap();
+        assert!(panel.service_rows()[0].2);
+        panel.sources[0] = DataSource::sqlite("same name", root.path().join("two.sqlite"));
+        let second = panel.service_rows()[0].0.clone();
+        assert_ne!(first, second);
+        assert!(!panel.service_rows()[0].2);
+        assert!(!panel.select_service(&first));
+        panel.connect_service(&second).unwrap();
+        panel.disconnect_service(&first);
+        assert!(panel.service_rows()[0].2);
+        panel.selected_table = Some("keep selected table".into());
+        assert!(panel.select_service(&second));
+        assert_eq!(panel.selected_table.as_deref(), Some("keep selected table"));
+        panel.disconnect_service(&second);
+        assert!(!panel.service_rows()[0].2);
     }
 }

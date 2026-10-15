@@ -27,6 +27,28 @@ impl DerefMut for ConsoleWorkspace {
     }
 }
 impl ConsoleWorkspace {
+    pub(crate) fn service_rows(&self) -> Vec<(u64, String, bool)> {
+        self.tabs
+            .iter()
+            .filter_map(|(name, console)| {
+                Some((console.service_id()?, name.clone(), console.is_running()))
+            })
+            .collect()
+    }
+    pub(crate) fn select_service(&mut self, id: u64) -> bool {
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|(_, console)| console.service_id() == Some(id))
+        {
+            if self.active != index {
+                self.select(index);
+            }
+            true
+        } else {
+            false
+        }
+    }
     pub fn add(&mut self, label: &str) {
         self.tabs
             .push((format!("{label} {}", self.next), PythonConsole::default()));
@@ -131,5 +153,21 @@ mod tests {
         workspace.reset();
         assert_eq!(workspace.names().len(), 1);
         assert!(workspace.input.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod services_tests {
+    use super::*;
+    #[test]
+    fn unstarted_tabs_do_not_claim_a_process_and_stale_ids_do_not_change_selection() {
+        let mut workspace = ConsoleWorkspace::default();
+        workspace.add("Second");
+        assert!(workspace.service_rows().is_empty());
+        assert!(!workspace.select_service(u64::MAX));
+        assert_eq!(workspace.active(), 1);
+        workspace.close_active();
+        assert!(!workspace.select_service(u64::MAX));
+        assert_eq!(workspace.active(), 0);
     }
 }

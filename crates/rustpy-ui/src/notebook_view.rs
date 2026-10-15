@@ -49,6 +49,16 @@ fn notebook_view_id() -> egui::Id {
     ))
 }
 impl NotebookTab {
+    pub(crate) fn service_snapshot(&self) -> Option<(u64, KernelState)> {
+        let data = self.data.lock().expect("notebook authority poisoned");
+        Some((data.process_epoch, data.kernel.as_ref()?.state()))
+    }
+    pub(crate) fn restart_service(&mut self) {
+        let mut data = self.data.lock().expect("notebook authority poisoned");
+        if let Some(kernel) = &mut data.kernel {
+            kernel.restart();
+        }
+    }
     pub fn from_notebook(nb: Notebook) -> Self {
         Self {
             data: std::sync::Arc::new(std::sync::Mutex::new(NotebookData::from_notebook(nb))),
