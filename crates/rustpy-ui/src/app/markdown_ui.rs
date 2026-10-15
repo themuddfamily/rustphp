@@ -77,6 +77,10 @@ fn range(range: std::ops::Range<usize>) -> TextRange {
         TextSize::new(range.end as u32),
     )
 }
+struct PreviewLocation {
+    view: egui::Id,
+    source: usize,
+}
 fn preview(
     ui: &mut egui::Ui,
     workspace: &mut Workspace,
@@ -84,9 +88,9 @@ fn preview(
     text: &str,
     file: Option<&Path>,
     settings: &rustpy_settings::markdown::Settings,
-    id: egui::Id,
-    source: usize,
+    location: PreviewLocation,
 ) -> (Vec<PreviewEvent>, Option<usize>) {
+    let PreviewLocation { view: id, source } = location;
     let scroll = workspace.scroll.entry(id).or_default();
     let desired = workspace
         .resources
@@ -581,8 +585,10 @@ impl IdeApp {
                 &text,
                 file.as_deref(),
                 &settings,
-                id,
-                source_line,
+                PreviewLocation {
+                    view: id,
+                    source: source_line,
+                },
             );
         };
         match self.markdown_mode {

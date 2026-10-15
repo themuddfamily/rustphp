@@ -56,7 +56,6 @@ impl IdeApp {
             Err(PlanError::Invocation(InvocationError::NeedsPrompt)) => {
                 self.dialog = Dialog::ToolPrompt(Box::new(super::tools_ui::ToolPromptState {
                     tool,
-                    file: context.file.clone(),
                     value: String::new(),
                     context,
                     owner,

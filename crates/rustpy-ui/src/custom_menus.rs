@@ -732,7 +732,7 @@ pub fn path_action(
     if let Some(action) = context {
         let stamp = crate::run_context::PathStamp::read(path)?;
         let configuration = crate::run_context::config_for_path(&owner.root, path);
-        Some(crate::project_tree::TreeAction::ContextRun(
+        Some(crate::project_tree::TreeAction::ContextRun(Box::new(
             crate::run_context::PathRequest {
                 owner: owner.clone(),
                 path: path.into(),
@@ -740,7 +740,7 @@ pub fn path_action(
                 configuration,
                 action,
             },
-        ))
+        )))
     } else {
         Some(crate::project_tree::TreeAction::Invoke(path.into(), action))
     }

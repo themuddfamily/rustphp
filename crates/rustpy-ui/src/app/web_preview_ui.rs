@@ -446,6 +446,7 @@ impl IdeApp {
         if project_safe_mode {
             self.cancel_web_preview_project();
         }
+        #[cfg(feature = "native-web-preview")]
         while let Ok(event) = self.web_preview.events.1.try_recv() {
             match event {
                 Event::Title(title) => self.web_preview.title = title,

@@ -572,38 +572,6 @@ impl IdeApp {
         }
     }
 
-    pub(super) fn diff_dialog(&mut self, ctx: &egui::Context, st: Box<DiffDialog>) {
-        let theme = self.theme.clone();
-        let mono = egui::FontId::new(
-            self.settings.editor.font_size.max(10.0),
-            crate::theme::mono_family(false, false),
-        );
-        let mut open = true;
-        let mut esc = false;
-        egui::Window::new(&st.title)
-            .collapsible(false)
-            .resizable(true)
-            .default_size([1000.0, 600.0])
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.label(
-                    egui::RichText::new(format!("{} changed line(s)", st.diff.changes))
-                        .color(theme.text_dim),
-                );
-                st.diff
-                    .ui(ui, &theme, mono.clone(), &st.left_title, &st.right_title);
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    esc = true;
-                }
-            });
-        if open && !esc {
-            self.dialog = Dialog::Diff(st);
-        } else {
-            self.focus_editor = true;
-        }
-    }
-
     /// Context actions belong to every actual source editor, including prose.
     /// Python-only completion/parameter interactions must not gate this popup.
     pub(super) fn draw_source_intentions(&mut self, ui: &mut egui::Ui, i: usize) {

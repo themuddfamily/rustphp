@@ -619,7 +619,9 @@ impl DeployUi {
                 )),
                 Err(error) => events.push(DeployEvent::Status(error.to_string())),
             },
-            "Use SSH interpreter" => events.push(DeployEvent::Interpreter(server, root.into())),
+            "Use SSH interpreter" => {
+                events.push(DeployEvent::Interpreter(Box::new(server), root.into()))
+            }
             "Sync folders" => {
                 let config = DeploymentConfig::load_or_default(root);
                 self.sync_dialog = Some(SyncState {

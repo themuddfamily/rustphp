@@ -226,42 +226,6 @@ impl IdeApp {
         }
     }
 
-    /// `git push` (setting the upstream on a first push) on a worker thread.
-    pub(super) fn push_in_background(&mut self) {
-        let Some((root, args)) = self.project.as_ref().and_then(|p| {
-            p.git
-                .as_ref()
-                .map(|g| (g.root().to_path_buf(), g.push_args()))
-        }) else {
-            self.set_status("Not a Git repository");
-            return;
-        };
-        let Some(operation) = self.reserve_git_operation("Pushing") else {
-            return;
-        };
-        let (env, auth_finished) = self.git_panel.git_jobs.new_background_job();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            operation.run(|| {
-            let msg = match rustpy_vcs::GitRepo::run_git_in_with_environment(&root, &args,&env) {
-                Ok(o) => format!("Pushed: {}", o.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("done").trim()),
-                Err(e) => {
-                    let text = e.to_string();
-                    if text.contains("could not read Username") || text.contains("Permission denied") || text.contains("Authentication failed") {
-                        format!("Push failed: authentication required (configure an SSH key or a credential helper): {}", text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim())
-                    } else {
-                        format!("Push failed: {}", text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim())
-                    }
-                }
-            };
-            let _ = auth_finished.send(msg.clone());
-            let _ = tx.send(msg);
-        })
-        });
-        self.background_status.push(rx);
-        self.set_status("Pushing…");
-    }
-
     /// Runs a git job on a worker thread with its own repository handle; its
     /// message goes to the status bar and the Git views refresh when it is done.
     /// The changed files are first copied to Local History under `history_label`

@@ -91,7 +91,11 @@ impl IdeApp {
                 let delimiter = *cache
                     .delimiter
                     .get_or_insert_with(|| csv_table::delimiter(&source));
-                cache.parsed = Some(csv_table::parse_delimited(&source, delimiter));
+                cache.parsed = Some(if delimiter == ',' {
+                    csv_table::parse(&source)
+                } else {
+                    csv_table::parse_delimited(&source, delimiter)
+                });
             }
             cache.stamp = Some(stamp);
         }

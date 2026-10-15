@@ -24,7 +24,8 @@ pub(super) struct OpenTaskState {
 }
 
 /// `owner/repo` of a GitHub remote URL (https, ssh or scp-like syntax).
-pub(super) fn github_repo(url: &str) -> Option<(String, String)> {
+#[cfg(test)]
+fn github_repo(url: &str) -> Option<(String, String)> {
     let rest = url
         .strip_prefix("https://github.com/")
         .or_else(|| url.strip_prefix("http://github.com/"))
@@ -41,7 +42,8 @@ pub(super) fn github_repo(url: &str) -> Option<(String, String)> {
 }
 
 /// Parses the GitHub issues API response (pull requests are skipped).
-pub(super) fn parse_github_issues(json: &str) -> Result<IssueList, String> {
+#[cfg(test)]
+fn parse_github_issues(json: &str) -> Result<IssueList, String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let arr = v.as_array().ok_or_else(|| {
         v["message"]

@@ -409,7 +409,7 @@ impl IdeApp {
                 .ui(ui, &self.theme, &roots, &self.settings.other_vcs);
         for event in events {
             match event {
-                Event::Run(request) => self.enqueue_provider_request(request),
+                Event::Run(request) => self.enqueue_provider_request(*request),
                 Event::Mappings => {
                     self.dialog = Dialog::Settings;
                     self.settings_ui.page = settings_ui::SettingsPage::VersionControl;

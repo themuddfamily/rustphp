@@ -25,8 +25,14 @@ fn restore_height_id() -> egui::Id {
 pub(super) fn show_bottom_dock<R>(
     ui: &mut egui::Ui,
     maximized: bool,
+    default_height: f32,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
+    let default_height = if default_height.is_finite() && default_height >= 80.0 {
+        default_height
+    } else {
+        DEFAULT_HEIGHT
+    };
     let id = egui::Id::new(BOTTOM_PANEL);
     let ctx = ui.ctx().clone();
     let saved: Option<f32> = ctx.data_mut(|d| d.get_persisted(restore_height_id()));
@@ -35,7 +41,7 @@ pub(super) fn show_bottom_dock<R>(
         if saved.is_none() {
             let height = egui::PanelState::load(&ctx, id)
                 .map(|s| s.size().y)
-                .unwrap_or(DEFAULT_HEIGHT);
+                .unwrap_or(default_height);
             ctx.data_mut(|d| d.insert_persisted(restore_height_id(), height));
         }
         return panel
@@ -52,7 +58,7 @@ pub(super) fn show_bottom_dock<R>(
     }
     panel
         .resizable(true)
-        .default_size(DEFAULT_HEIGHT)
+        .default_size(default_height)
         .show(ui, add_contents)
 }
 
@@ -109,7 +115,7 @@ mod tests {
         };
         let mut height = 0.0;
         ctx.run_ui(input, |ui| {
-            let dock = show_bottom_dock(ui, maximized, |ui| {
+            let dock = show_bottom_dock(ui, maximized, DEFAULT_HEIGHT, |ui| {
                 ui.label("tool window");
                 ui.allocate_space(ui.available_size());
             });

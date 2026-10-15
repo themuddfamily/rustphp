@@ -166,7 +166,7 @@ impl IdeApp {
             Some(TreeAction::CopyReference(path)) => {
                 self.copy_reference_target(copy_reference_paths::CopyTarget::path(path));
             }
-            Some(TreeAction::ContextRun(request)) => self.project_context_request(request),
+            Some(TreeAction::ContextRun(request)) => self.project_context_request(*request),
             Some(TreeAction::Run(path)) => {
                 self.launch_path(&path, crate::run_context::RunMode::Run)
             }

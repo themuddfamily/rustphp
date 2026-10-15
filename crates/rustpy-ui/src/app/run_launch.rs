@@ -1108,7 +1108,7 @@ impl IdeApp {
             return;
         };
         match plan {
-            RerunPlan::Config(cfg) => self.launch_resolved(cfg, RunMode::Run, false, Some(id)),
+            RerunPlan::Config(cfg) => self.launch_resolved(*cfg, RunMode::Run, false, Some(id)),
             RerunPlan::Command(name, spec) => {
                 self.spawn_command_session_replacing(&name, spec, Some(id));
             }

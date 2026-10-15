@@ -47,7 +47,7 @@ pub enum TreeAction {
     CopyReference(PathBuf),
     /// Run a script, a test file or the tests of a directory.
     Run(PathBuf),
-    ContextRun(crate::run_context::PathRequest),
+    ContextRun(Box<crate::run_context::PathRequest>),
     /// Debug a script, a test file or the tests of a directory.
     Debug(PathBuf),
     OpenInTerminal(PathBuf),
@@ -462,16 +462,16 @@ impl ProjectTree {
             match std::fs::read_dir(dir) {
                 Ok(rd) => rd
                     .filter_map(|e| e.ok())
-                    .filter_map(|e| {
+                    .map(|e| {
                         let name = e.file_name().to_string_lossy().into_owned();
                         let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false)
                             || (e.file_type().map(|t| t.is_symlink()).unwrap_or(false)
                                 && e.path().is_dir());
-                        Some(Entry {
+                        Entry {
                             path: e.path(),
                             name,
                             is_dir,
-                        })
+                        }
                     })
                     .collect(),
                 Err(_) => Vec::new(),
@@ -1969,14 +1969,15 @@ impl ProjectTree {
                                     root: self.root.clone(),
                                     session: 0,
                                 });
-                            *action =
-                                Some(TreeAction::ContextRun(crate::run_context::PathRequest {
+                            *action = Some(TreeAction::ContextRun(Box::new(
+                                crate::run_context::PathRequest {
                                     owner,
                                     path: entry.path.clone(),
                                     stamp: stamp.clone(),
                                     configuration: configuration.clone(),
                                     action: context_action,
-                                }));
+                                },
+                            )));
                             ui.close();
                         }
                     }

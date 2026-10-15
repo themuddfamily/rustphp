@@ -97,43 +97,6 @@ pub fn parse_delimited(source: &str, delimiter: char) -> Result<Table, CsvError>
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     Ok(Table { rows, columns })
 }
-/// Caller owns source/version cache and mode selection. This widget never edits text.
-pub fn show(ui: &mut egui::Ui, table: &Table, id: egui::Id) {
-    ui.label(format!(
-        "{} records · {} columns · read-only table",
-        table.rows.len(),
-        table.columns
-    ));
-    egui::ScrollArea::both()
-        .id_salt(id)
-        .show_rows(ui, 24.0, table.rows.len(), |ui, visible| {
-            egui::Grid::new(id.with("rows"))
-                .striped(true)
-                .min_row_height(24.0)
-                .show(ui, |ui| {
-                    for index in visible {
-                        ui.label(format!("{}", index + 1));
-                        for cell in &table.rows[index] {
-                            // Bound painted labels, preserving full field in hover for modest fields.
-                            let text: String = cell
-                                .chars()
-                                .take(240)
-                                .map(|c| if c == '\n' || c == '\r' { '↵' } else { c })
-                                .collect();
-                            let response = ui.add(
-                                egui::Label::new(text)
-                                    .wrap_mode(egui::TextWrapMode::Extend)
-                                    .selectable(true),
-                            );
-                            if cell.len() <= 4096 {
-                                response.on_hover_text(cell);
-                            }
-                        }
-                        ui.end_row();
-                    }
-                });
-        });
-}
 #[cfg(test)]
 mod tests {
     use super::*;

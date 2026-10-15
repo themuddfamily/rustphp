@@ -9,7 +9,6 @@ use rustpy_settings::ExternalTool;
 /// `$Prompt$`: the value asked before a tool runs.
 pub(super) struct ToolPromptState {
     pub tool: ExternalTool,
-    pub file: Option<PathBuf>,
     pub value: String,
     pub context: MacroContext,
     pub owner: super::external_tool_sessions::Owner,
@@ -111,34 +110,6 @@ impl IdeApp {
         }
     }
 
-    /// Starts a tool's process in the Run tool window. Tools are not run
-    /// configurations: they are not listed or selected in the run
-    /// configuration chooser, so Shift+F10 keeps running what it ran before.
-    fn run_invocation(&mut self, name: &str, inv: external_tools::Invocation, show_console: bool) {
-        let root = self
-            .project
-            .as_ref()
-            .map(|p| p.root.clone())
-            .unwrap_or_default();
-        let working_dir = inv
-            .working_dir
-            .map(|d| root.join(d))
-            .unwrap_or_else(|| root.clone());
-        let cfg = RunConfig {
-            name: name.to_string(),
-            kind: RunConfigKind::Program {
-                program: inv.program,
-                args: inv.args,
-            },
-            working_dir: Some(working_dir),
-            temporary: true,
-            add_content_roots: false,
-            add_source_roots: false,
-            ..Default::default()
-        };
-        self.start_program_session(cfg, show_console);
-    }
-
     /// Spawns a [`RunConfigKind::Program`] configuration as a Run tool window tab.
     pub(super) fn start_program_session(&mut self, cfg: RunConfig, show: bool) {
         let project_safe_mode = self.project_safe_mode();
@@ -229,7 +200,6 @@ impl IdeApp {
         if ok {
             let ToolPromptState {
                 tool,
-                file: _,
                 value,
                 mut context,
                 owner,

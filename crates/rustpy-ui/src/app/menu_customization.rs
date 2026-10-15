@@ -570,7 +570,7 @@ impl IdeApp {
                 self.project_path_action(path, action, ctx)
             }
             crate::project_tree::TreeAction::ContextRun(request) => {
-                self.project_context_request(request)
+                self.project_context_request(*request)
             }
             _ => {}
         }

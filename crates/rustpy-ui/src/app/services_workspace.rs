@@ -608,13 +608,11 @@ impl IdeApp {
                     notebook.restart_service();
                 }
             }
-            ServiceId::Console(id) => {
-                if self.py_console.select_service(id) {
-                    self.py_console.stop();
-                    if self.ensure_py_console() {
-                        self.services_panel.selected =
-                            self.py_console.service_id().map(ServiceId::Console);
-                    }
+            ServiceId::Console(id) if self.py_console.select_service(id) => {
+                self.py_console.stop();
+                if self.ensure_py_console() {
+                    self.services_panel.selected =
+                        self.py_console.service_id().map(ServiceId::Console);
                 }
             }
             _ => {}

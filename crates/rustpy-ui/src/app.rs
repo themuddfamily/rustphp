@@ -724,7 +724,6 @@ enum Dialog {
         path: PathBuf,
         name: String,
     },
-    ManageTask(String),
     CheckRegex {
         pattern: String,
         flags: String,
@@ -766,7 +765,7 @@ enum Dialog {
         ours: String,
         theirs: String,
         base: String,
-        diff: crate::diff_view::SideBySide,
+        diff: Box<crate::diff_view::SideBySide>,
     },
     CompareBranch {
         branch: String,
@@ -2584,8 +2583,10 @@ impl IdeApp {
 
     fn ai_config(&self) -> rustpy_ai::AiConfig {
         let s = &self.settings.ai;
-        let mut c = rustpy_ai::AiConfig::default();
-        c.worker_owner = self.ai_panel.worker_owner();
+        let mut c = rustpy_ai::AiConfig {
+            worker_owner: self.ai_panel.worker_owner(),
+            ..Default::default()
+        };
         if !s.api_key.trim().is_empty() {
             c.api_key = Some(s.api_key.trim().to_string());
         }
@@ -3245,15 +3246,12 @@ impl IdeApp {
         };
         if let Some(with_project) = import_scope {
             self.start_import_completion(analysis, file, caret, with_project, false);
-        } else if explicit
-            && self.settings.code_style.show_import_popup
-            && !prefix.is_empty()
-            && features::completion_context(&text, caret).is_code()
-        {
-            self.start_import_completion(analysis, file, caret, true, true);
-        } else if !explicit
-            && self.settings.code_style.show_import_popup
-            && prefix.chars().count() >= 3
+        } else if self.settings.code_style.show_import_popup
+            && (if explicit {
+                !prefix.is_empty()
+            } else {
+                prefix.chars().count() >= 3
+            })
             && features::completion_context(&text, caret).is_code()
         {
             self.start_import_completion(analysis, file, caret, true, true);
@@ -8693,7 +8691,7 @@ impl IdeApp {
                     _ => {}
                 },
                 ViewEvent::GutterRunWith(line, mode) => self.gutter_run(i, line, mode),
-                ViewEvent::ContextRun(request) => self.editor_context_request(i, request),
+                ViewEvent::ContextRun(request) => self.editor_context_request(i, *request),
                 ViewEvent::GutterContext(line) => {
                     self.open_breakpoint_popup(i, line, ctx.input(|inp| inp.pointer.hover_pos()))
                 }
@@ -8725,7 +8723,9 @@ impl IdeApp {
         }
         match event {
             ViewEvent::GutterIntent(intent) => self.gutter_actions_intent(i, *intent),
-            ViewEvent::ContextRun(request) => self.editor_context_request(i, request.clone()),
+            ViewEvent::ContextRun(request) => {
+                self.editor_context_request(i, request.as_ref().clone())
+            }
             ViewEvent::OpenProblems => {
                 self.active = Some(i);
                 self.group_active[self.tabs[i].group as usize] = Some(self.tabs[i].view.id);
@@ -9318,10 +9318,8 @@ impl IdeApp {
                     });
                     if resp.inner.clicked() {
                         if let Some(path) = self.tabs[i].state.path.clone() {
-                            self.tool_lists.problem_selected = Some((
-                                path,
-                                self.tabs[i].state.doc.line_of(d.range.start()) as usize,
-                            ));
+                            self.tool_lists.problem_selected =
+                                Some((path, self.tabs[i].state.doc.line_of(d.range.start())));
                         }
                         if self.tool_lists.problems_follow || resp.inner.double_clicked() {
                             jump = Some(d.range);
@@ -9528,7 +9526,7 @@ impl IdeApp {
                                             ours,
                                             theirs,
                                             base,
-                                            diff,
+                                            diff: Box::new(diff),
                                         };
                                     }
                                     Err(e) => self.set_status(e.to_string()),
@@ -9924,7 +9922,7 @@ impl IdeApp {
                         .tabs
                         .iter()
                         .find(|tab| tab.state.path.as_ref() == Some(&path))
-                        .map(|tab| tab.state.doc.line_of(range.start()) as usize)
+                        .map(|tab| tab.state.doc.line_of(range.start()))
                         .or_else(|| {
                             let snapshot = rustpy_core::vfs::Vfs::new()
                                 .read(
@@ -11467,64 +11465,6 @@ impl IdeApp {
                     self.dialog = Dialog::TrustProject(root);
                 }
             }
-            Dialog::ManageTask(mut task) => {
-                let mut open = true;
-                let mut go = false;
-                let mut cancel = false;
-                egui::Window::new(crate::i18n::tr_static("Run manage.py Task"))
-                    .collapsible(false)
-                    .resizable(false)
-                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                    .open(&mut open)
-                    .show(ctx, |ui| {
-                        ui.label("Task (e.g. runserver, migrate, makemigrations, shell, test):");
-                        let r = ui.add(
-                            egui::TextEdit::singleline(&mut task)
-                                .desired_width(360.0)
-                                .hint_text("runserver 0.0.0.0:8000"),
-                        );
-                        r.request_focus();
-                        if (r.lost_focus() || r.has_focus())
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        {
-                            go = true;
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.button(crate::i18n::tr_static("Run")).clicked() {
-                                go = true;
-                            }
-                            if ui.button(crate::i18n::tr_static("Cancel")).clicked() {
-                                cancel = true;
-                            }
-                        });
-                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            cancel = true;
-                        }
-                    });
-                if go && !task.trim().is_empty() {
-                    let root = self
-                        .project
-                        .as_ref()
-                        .map(|p| p.root.clone())
-                        .unwrap_or_default();
-                    let cfg = RunConfig {
-                        name: format!("manage.py {}", task.trim()),
-                        kind: rustpy_project::RunConfigKind::Python {
-                            script: root.join("manage.py"),
-                        },
-                        parameters: task.trim().to_string(),
-                        working_dir: Some(root),
-                        temporary: true,
-                        ..Default::default()
-                    };
-                    self.run_config(cfg);
-                    self.focus_editor = true;
-                } else if open && !cancel {
-                    self.dialog = Dialog::ManageTask(task);
-                } else {
-                    self.focus_editor = true;
-                }
-            }
             Dialog::KeymapReference => {
                 let mut open = true;
                 let theme = self.theme.clone();
@@ -12182,7 +12122,7 @@ impl eframe::App for IdeApp {
                     }
                     crate::deploy_ui::DeployEvent::Interpreter(server, root) => {
                         if !self.project_safe_mode() {
-                            self.deploy.prepare_interpreter(&root, server);
+                            self.deploy.prepare_interpreter(&root, *server);
                         }
                     }
                     crate::deploy_ui::DeployEvent::InterpreterReady(interpreter, root) => {

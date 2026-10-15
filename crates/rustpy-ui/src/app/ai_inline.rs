@@ -21,21 +21,6 @@ impl IdeApp {
     pub(super) fn ai_worker_ids(&self) -> Vec<u64> {
         rustpy_ai::worker_ids_for_owner(self.ai_panel.worker_owner())
     }
-    pub(super) fn ai_inline_running(&self) -> bool {
-        self.ai_inline
-            .request
-            .as_ref()
-            .is_some_and(|request| !request.is_finished())
-    }
-    pub(super) fn ai_inline_stamp(&self) -> String {
-        format!(
-            "ai-inline:{:?}:{:?}:{}:{}",
-            self.ai_inline.view,
-            self.ai_inline.identity,
-            self.ai_inline.version,
-            self.ai_inline.epoch
-        )
-    }
     pub(super) fn cancel_ai_inline(&mut self) {
         self.ai_inline = State::default();
     }
