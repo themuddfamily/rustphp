@@ -4556,6 +4556,7 @@ dependencies = [
  "serde_json",
  "similar 3.2.0",
  "tempfile",
+ "url",
 ]
 
 [[package]]
