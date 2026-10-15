@@ -655,21 +655,9 @@ impl fmt::Display for KeyChord {
         if self.shift {
             f.write_str("Shift+")?;
         }
-        let name = self.key.symbol_or_name();
-        f.write_str(match name {
-            "⏎" => "Enter",
-            "⇥" => "Tab",
-            "⌫" => "Backspace",
-            "⌦" => "Delete",
-            "⎋" => "Escape",
-            "⭾" => "Tab",
-            "⏏" => "Eject",
-            "←" => "Left",
-            "→" => "Right",
-            "↑" => "Up",
-            "↓" => "Down",
-            other => other,
-        })
+        // Display glyphs change between egui versions and punctuation can collide
+        // with the shortcut grammar's '+' and ',' separators. Persist key names.
+        f.write_str(self.key.name())
     }
 }
 
@@ -1081,6 +1069,26 @@ mod tests {
     }
 
     #[test]
+    fn named_keys_roundtrip_without_shortcut_separator_or_glyph_ambiguity() {
+        for &key in egui::Key::ALL {
+            for (ctrl, alt, shift) in [(false, false, false), (true, true, true)] {
+                let chord = KeyChord { key, ctrl, alt, shift };
+                let text = chord.to_string();
+                assert_eq!(KeyChord::parse(&text), Some(chord), "{text}");
+                assert!(shortcuts::Shortcut::parse(&text).is_none(), "{text}");
+            }
+        }
+        for (alias, canonical) in [("ArrowDown", "Down"), ("Ctrl+Num1", "Ctrl+1"),
+            ("Ctrl+Comma", "Ctrl+Comma"), ("Ctrl+Plus", "Ctrl+Plus")] {
+            assert_eq!(KeyChord::parse(alias).unwrap().to_string(), canonical);
+            assert_eq!(KeyChord::parse(alias), KeyChord::parse(canonical));
+        }
+        let sequence = shortcuts::Shortcut::parse("Ctrl+Plus, Ctrl+Comma").unwrap();
+        assert_eq!(sequence.text(), "Ctrl+Plus, Ctrl+Comma");
+        assert_eq!(shortcuts::Shortcut::parse(&sequence.text()), Some(sequence));
+    }
+
+    #[test]
     fn presets_parse_and_have_no_internal_conflicts() {
         for name in Keymap::preset_names().into_iter().skip(1) {
             let (_, json) = PRESETS.iter().find(|(n, _)| *n == name).unwrap();
@@ -1097,7 +1105,9 @@ mod tests {
                         KeyChord::parse(raw).is_some() || shortcuts::Shortcut::parse(raw).is_some(),
                         "{name}: cannot parse {s}"
                     );
-                    let chord = raw.to_owned();
+                    let chord = shortcuts::Shortcut::parse(raw)
+                        .map(|shortcut| shortcut.text())
+                        .unwrap_or_else(|| KeyChord::parse(raw).unwrap().to_string());
                     if let Some(other) = seen.insert(chord, id.clone()) {
                         panic!("{name}: {s} is assigned to both {other} and {id}");
                     }
@@ -1108,11 +1118,28 @@ mod tests {
             for (id, shortcuts) in v["bindings"].as_object().unwrap() {
                 let a = Keymap::action_by_id(id).unwrap();
                 for s in shortcuts.as_array().unwrap() {
-                    assert!(
-                        km.shortcut_definitions(a)
-                            .contains(&s.as_str().unwrap().to_owned()),
-                        "{name}: {s} should run {id}"
-                    );
+                    let raw = s.as_str().unwrap();
+                    let extended = shortcuts::Shortcut::parse(raw);
+                    let canonical = extended.as_ref().map(|shortcut| shortcut.text())
+                        .unwrap_or_else(|| KeyChord::parse(raw).unwrap().to_string());
+                    assert!(km.shortcut_definitions(a).contains(&canonical),
+                        "{name}: {s} should run {id}");
+                    // Compare semantic identities, then exercise dispatch: raw preset
+                    // aliases (ArrowDown, Num1) need not equal canonical names (Down, 1).
+                    let dispatched = match extended {
+                        None => km.lookup(KeyChord::parse(raw).unwrap()),
+                        Some(shortcuts::Shortcut::Sequence(keys)) =>
+                            km.sequence_action(keys[0], keys[1]),
+                        Some(shortcuts::Shortcut::ControlSequence(keys)) =>
+                            km.control_sequence_action(keys[0], keys[1]),
+                        Some(shortcuts::Shortcut::PhysicalControl(chord)) =>
+                            km.physical_control_action(chord.key, egui::Modifiers {
+                                ctrl: true, alt: chord.alt, shift: chord.shift,
+                                ..Default::default()
+                            }),
+                        other => panic!("{name}: add a dispatch assertion for {other:?}"),
+                    };
+                    assert_eq!(dispatched, Some(a), "{name}: {s} should dispatch {id}");
                 }
             }
         }
