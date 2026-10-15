@@ -555,6 +555,7 @@ impl IdeApp {
             return false;
         }
         let text = self.tabs[i].state.doc.text();
+        let text = if self.tabs[i].state.language == Language::Rst { rustpy_syntax::rst_editing::preview_markdown(&text) } else {text};
         let base = self.settings.appearance.ui_font_size.max(11.0) + 1.0;
         let mut new_mode = mode;
         let render = |ui: &mut egui::Ui, new_mode: &mut MarkdownMode| {

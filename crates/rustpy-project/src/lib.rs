@@ -22,3 +22,5 @@ pub use project::{ProjectModel, RootKind};
 
 pub use scope::ProjectScope;
 pub use workspace::WorkspaceSnapshot;
+
+pub mod sphinx;
