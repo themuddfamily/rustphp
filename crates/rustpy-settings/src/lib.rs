@@ -209,6 +209,8 @@ pub struct EditorSettings {
     pub insert_docstring_stub: bool,
     /// Add editable type placeholders to generated structured docstrings.
     pub insert_type_placeholders_in_docstring_stub: bool,
+    pub show_intention_bulb: bool,
+    pub show_intention_preview: bool,
     pub show_breadcrumbs: bool,
     /// Place editor breadcrumbs above the document instead of below it.
     pub breadcrumbs_at_top: bool,
@@ -380,6 +382,8 @@ impl Default for EditorSettings {
             auto_close_triple_quotes: true,
             insert_docstring_stub: true,
             insert_type_placeholders_in_docstring_stub: false,
+            show_intention_bulb: true,
+            show_intention_preview: true,
             show_breadcrumbs: true,
             breadcrumbs_at_top: false,
             allow_caret_after_end_of_line: false,

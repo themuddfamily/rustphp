@@ -242,6 +242,9 @@ impl super::IdeApp {
                 })
             });
         }
+        if !self.settings.editor.show_intention_bulb {
+            fixes.clear();
+        }
         (markers, fixes)
     }
 }

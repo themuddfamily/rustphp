@@ -503,7 +503,9 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
             old.collect_runtime_types != new.collect_runtime_types
                 || old.docstring_format != new.docstring_format
         }
-        SettingsPage::Intentions => old.disabled_intentions != new.disabled_intentions,
+        SettingsPage::Intentions => old.disabled_intentions != new.disabled_intentions
+            || a.show_intention_bulb != b.show_intention_bulb
+            || a.show_intention_preview != b.show_intention_preview,
         SettingsPage::Refactoring => old.refactoring != new.refactoring,
         SettingsPage::ExternalTools => old.external_tools != new.external_tools,
         SettingsPage::FileWatchers => old.file_watchers != new.file_watchers,
@@ -1155,21 +1157,7 @@ impl IdeApp {
                         ui.checkbox(&mut c.insert_parentheses, "Insert parentheses when completing callables");
                         ui.label(egui::RichText::new("Ctrl+Space: basic completion (press twice for names from other modules with auto-import). Ctrl+Shift+Space: smart type completion.").color(self.theme.text_dim).small());
                     }
-                    SettingsPage::Intentions => {
-                        ui.heading("Intention Actions");
-                        ui.label(egui::RichText::new("Uncheck an intention to hide it from the Alt+Enter popup.").color(self.theme.text_dim).small());
-                        let known: Vec<String> = KNOWN_INTENTIONS.iter().map(|s| s.to_string()).chain(self.settings.disabled_intentions.iter().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-                        for name in known {
-                            let mut on = !self.settings.disabled_intentions.contains(&name);
-                            if ui.checkbox(&mut on, &name).changed() {
-                                if on {
-                                    self.settings.disabled_intentions.retain(|d| d != &name);
-                                } else {
-                                    self.settings.disabled_intentions.push(name.clone());
-                                }
-                            }
-                        }
-                    }
+                    SettingsPage::Intentions => self.intention_preferences_page(ui, KNOWN_INTENTIONS),
                     SettingsPage::Refactoring => {
                         let r = &mut self.settings.refactoring;
                         ui.heading("Refactorings");

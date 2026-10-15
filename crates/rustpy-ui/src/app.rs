@@ -114,6 +114,7 @@ mod inplace_rename;
 mod inspection_infrastructure;
 mod install_package;
 mod intention_actions;
+mod intention_preferences;
 mod intentions_accessibility;
 #[cfg(test)]
 mod language_injections_connected_tests;
@@ -5030,6 +5031,7 @@ impl IdeApp {
         }
         fixes.extend(self.injected_intentions());
         fixes.retain(|f| !self.settings.disabled_intentions.contains(&f.title));
+        self.append_fix_all_intentions(&mut fixes);
         self.prepare_intention_management(&mut fixes, &quick_titles);
         if fixes.is_empty() {
             self.set_status("No context actions available at this location");
@@ -8626,6 +8628,9 @@ impl IdeApp {
                                     }
                                 }
                             });
+                        if let Some(fix) = fixes.get(selected) {
+                            self.intention_preview(ui, fix);
+                        }
                     });
             });
         popup.response.widget_info(|| {
