@@ -1,6 +1,7 @@
 //! Python Console tool window backed by `rustpy-console`: prompt with history and
 //! continuation, streamed output, variables pane with lazy expansion, completion.
 
+use base64::Engine as _;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -21,6 +22,17 @@ enum Line {
 
 pub struct PythonConsole {
     session: Option<ConsoleSession>,
+    preferences: rustpy_settings::python_console::PythonConsoleSettings,
+    pub settings_requested: bool,
+    pub print_requested: Option<String>,
+    pub navigate_request: Option<(PathBuf, usize)>,
+    pub debugger_endpoint: Option<(String, u16)>,
+    history_popup: bool,
+    show_queue: bool,
+    scroll_end: bool,
+    edit_variable: Option<(String, String)>,
+    plots: Vec<(String, String)>,
+    plot_textures: Vec<Option<egui::TextureHandle>>,
     process_epoch: u64,
     variables_epoch: u64,
     tree_focus: Option<(egui::Id, u64)>,
@@ -62,6 +74,17 @@ impl Default for PythonConsole {
     fn default() -> Self {
         Self {
             session: None,
+            preferences: Default::default(),
+            settings_requested: false,
+            print_requested: None,
+            navigate_request: None,
+            debugger_endpoint: None,
+            history_popup: false,
+            show_queue: false,
+            scroll_end: true,
+            edit_variable: None,
+            plots: Vec::new(),
+            plot_textures: Vec::new(),
             process_epoch: 0,
             variables_epoch: 0,
             tree_focus: None,
@@ -94,6 +117,14 @@ impl Default for PythonConsole {
 }
 
 impl PythonConsole {
+    pub fn configure(
+        &mut self,
+        preferences: &rustpy_settings::python_console::PythonConsoleSettings,
+    ) {
+        self.preferences = preferences.clone();
+        self.show_variables = preferences.show_variables;
+    }
+
     pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
         self.accessibility_owner = available;
     }
@@ -188,11 +219,18 @@ impl PythonConsole {
         if let Some(s) = &mut self.session {
             s.stop();
         }
-        let startup = format!(
-            "import sys\nsys.path.insert(0, {:?})\n",
-            project_root.display().to_string()
-        );
+        let startup = if self.preferences.add_content_roots {
+            format!(
+                "import sys\nsys.path.insert(0, {})\n{}",
+                serde_json::to_string(&project_root.to_string_lossy()).unwrap_or_default(),
+                self.preferences.startup_script
+            )
+        } else {
+            self.preferences.startup_script.clone()
+        };
         self.lines.clear();
+        self.plots.clear();
+        self.plot_textures.clear();
         self.vars.clear();
         self.children.clear();
         self.ready = None;
@@ -205,7 +243,9 @@ impl PythonConsole {
         self.history = History::load(&hist_dir);
         self.history_dir = Some(hist_dir);
         match ConsoleSession::start(interpreter, cwd, env, &startup) {
-            Ok(s) => {
+            Ok(mut s) => {
+                s.use_ipython(self.preferences.use_ipython);
+                s.set_plot_capture(true);
                 self.lines.push(Line::System(format!(
                     "Python console: {}",
                     interpreter.display()
@@ -299,56 +339,9 @@ impl PythonConsole {
 
     /// Asks the interpreter for a JSON table of `expr` (DataFrame, ndarray, list of rows/dicts, dict).
     pub fn request_table(&mut self, expr: &str) {
-        let Some(s) = &mut self.session else { return };
-        let code = format!(
-            r###"
-def __rustpy_table(obj):
-    import json
-    cols, rows = [], []
-    try:
-        import pandas as _pd
-        if isinstance(obj, _pd.DataFrame):
-            cols = [str(c) for c in obj.columns]
-            rows = [[str(v) for v in r] for r in obj.head(1000).itertuples(index=False)]
-            return json.dumps({{"columns": cols, "rows": rows, "total": int(len(obj))}})
-        if isinstance(obj, _pd.Series):
-            return json.dumps({{"columns": ["index", "value"], "rows": [[str(i), str(v)] for i, v in obj.head(1000).items()], "total": int(len(obj))}})
-    except Exception:
-        pass
-    try:
-        import numpy as _np
-        if isinstance(obj, _np.ndarray):
-            a = obj if obj.ndim == 2 else obj.reshape(-1, 1)
-            cols = [str(i) for i in range(a.shape[1])]
-            rows = [[str(v) for v in r] for r in a[:1000].tolist()]
-            return json.dumps({{"columns": cols, "rows": rows, "total": int(a.shape[0])}})
-    except Exception:
-        pass
-    if isinstance(obj, dict):
-        return json.dumps({{"columns": ["key", "value"], "rows": [[str(k), repr(v)] for k, v in list(obj.items())[:1000]], "total": len(obj)}})
-    seq = list(obj)[:1000] if hasattr(obj, "__iter__") and not isinstance(obj, (str, bytes)) else [obj]
-    if seq and all(isinstance(r, dict) for r in seq):
-        cols = []
-        for r in seq:
-            for k in r:
-                if str(k) not in cols:
-                    cols.append(str(k))
-        rows = [[repr(r.get(c, r.get(k, ""))) for c, k in zip(cols, cols)] for r in seq]
-        return json.dumps({{"columns": cols, "rows": rows, "total": len(seq)}})
-    if seq and all(isinstance(r, (list, tuple)) for r in seq):
-        width = max(len(r) for r in seq)
-        return json.dumps({{"columns": [str(i) for i in range(width)], "rows": [[repr(v) for v in r] + [""] * (width - len(r)) for r in seq], "total": len(seq)}})
-    return json.dumps({{"columns": ["value"], "rows": [[repr(v)] for v in seq], "total": len(seq)}})
-print("##rustpy-table##" + __rustpy_table({expr}))
-"###
-        );
-        self.table_request = Some(expr.to_string());
-        // The helper compiles in "single" mode, so ship the multi-statement helper as one exec() line.
-        let line = format!(
-            "exec({}); del __rustpy_table",
-            serde_json::to_string(&code).unwrap_or_default()
-        );
-        s.exec(&line);
+        if let Some(session) = &mut self.session {
+            session.request_data(expr, 0, 1000, 0, 100);
+        }
     }
 
     /// Drains session events; returns true when something changed.
@@ -363,6 +356,41 @@ print("##rustpy-table##" + __rustpy_table({expr}))
         let mut vars_needed = false;
         for ev in events {
             match ev {
+                ConsoleEvent::Debugger {
+                    host, port, error, ..
+                } => {
+                    if let Some(error) = error {
+                        self.error = Some(error);
+                    } else {
+                        self.debugger_endpoint = Some((host, port));
+                    }
+                }
+                ConsoleEvent::Configured { error, .. } | ConsoleEvent::ValueSet { error, .. } => {
+                    if let Some(error) = error {
+                        self.lines.push(Line::Stderr(error));
+                    }
+                    vars_needed = true;
+                }
+                ConsoleEvent::Plot {
+                    mime, data_base64, ..
+                } => self.plots.push((mime, data_base64)),
+                ConsoleEvent::Page {
+                    name, items, error, ..
+                } => {
+                    if let Some(error) = error {
+                        self.lines.push(Line::Stderr(error));
+                    } else {
+                        self.children.insert(name, items);
+                    }
+                }
+                ConsoleEvent::Data { table, error, .. } => {
+                    if let Some(error) = error {
+                        self.lines.push(Line::Stderr(error));
+                    }
+                    if let Some(table) = table {
+                        self.table_json = Some((table.expression.clone(),serde_json::json!({"columns":table.columns,"rows":table.rows,"total":table.total_rows}).to_string()));
+                    }
+                }
                 ConsoleEvent::Stdout(t) if t.contains("##rustpy-table##") => {
                     if let Some(json) = t.split("##rustpy-table##").nth(1) {
                         let name = self.table_request.take().unwrap_or_default();
@@ -460,10 +488,17 @@ print("##rustpy-table##" + __rustpy_table({expr}))
     }
 
     fn submit(&mut self) {
+        if !self.preferences.command_queue && self.pending_exec.is_some() {
+            return;
+        }
         let code = std::mem::take(&mut self.input);
         self.history.reset_cursor();
         self.completion_visible = false;
-        self.execute(&code);
+        if self.preferences.interactive {
+            self.execute(&code);
+        } else {
+            self.execute_fragment(&code);
+        }
     }
 
     fn accept_completion(&mut self) {
@@ -506,7 +541,48 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                 self.stop();
                 self.lines.push(Line::System("Console stopped".into()));
             }
-            if ui.button("Clear").clicked() {
+            if ui.button("Execute").clicked() && running {
+                self.submit();
+            }
+            ui.checkbox(&mut self.preferences.soft_wrap, "Soft-wrap");
+            if ui.button("History").clicked() {
+                self.history_popup = true;
+            }
+            ui.toggle_value(&mut self.show_queue, "Show command queue");
+            if ui.button("Scroll to end").clicked() {
+                self.scroll_end = true;
+            }
+            if ui
+                .button("Print")
+                .on_hover_text("Export printable console transcript")
+                .clicked()
+            {
+                self.print_requested = Some(
+                    self.lines
+                        .iter()
+                        .map(|line| match line {
+                            Line::Input(t) => format!(">>> {t}"),
+                            Line::Stdout(t)
+                            | Line::Stderr(t)
+                            | Line::Result(t)
+                            | Line::System(t) => t.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
+            }
+            if ui.button("Settings…").clicked() {
+                self.settings_requested = true;
+            }
+            if ui
+                .add_enabled(running, egui::Button::new("Attach debugger to console"))
+                .clicked()
+            {
+                if let Some(session) = &mut self.session {
+                    session.request_debugger();
+                }
+            }
+            if ui.button("Clear all").clicked() {
                 self.lines.clear();
             }
             ui.toggle_value(&mut self.show_variables, "Variables");
@@ -525,6 +601,94 @@ print("##rustpy-table##" + __rustpy_table({expr}))
             });
         });
         ui.separator();
+        if self.focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::L)) {
+            self.lines.clear();
+        }
+        if self.focused
+            && ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::ALT, egui::Key::E)
+            })
+        {
+            self.history_popup = true;
+        }
+        if self.show_queue {
+            ui.label(format!("Pending commands: {}", self.typed.len()));
+            for (_, code) in &self.typed {
+                ui.monospace(code);
+            }
+        }
+        if self.history_popup {
+            let entries = self.history.entries().to_vec();
+            egui::Window::new("Console history")
+                .open(&mut self.history_popup)
+                .show(ui.ctx(), |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for entry in entries.iter().rev() {
+                            if ui.selectable_label(false, entry).clicked() {
+                                self.input = entry.clone();
+                                self.want_focus = true;
+                            }
+                        }
+                    });
+                });
+        }
+        if let Some((name, mut value)) = self.edit_variable.take() {
+            let mut open = true;
+            let mut saved = false;
+            egui::Window::new(format!("Change value: {name}"))
+                .open(&mut open)
+                .show(ui.ctx(), |ui| {
+                    ui.text_edit_multiline(&mut value);
+                    if ui.button("Set value").clicked() {
+                        if let Some(session) = &mut self.session {
+                            session.set_value(&name, &value);
+                        }
+                        saved = true;
+                    }
+                });
+            if open && !saved {
+                self.edit_variable = Some((name, value));
+            }
+        }
+        if !self.plots.is_empty() {
+            egui::CollapsingHeader::new("Plots / SciView").show(ui, |ui| {
+                for (index, (mime, data)) in self.plots.iter().enumerate() {
+                    if self.plot_textures.len() <= index {
+                        let texture = base64::engine::general_purpose::STANDARD
+                            .decode(data)
+                            .ok()
+                            .and_then(|bytes| image::load_from_memory(&bytes).ok())
+                            .map(|image| {
+                                let rgba = image.to_rgba8();
+                                ui.ctx().load_texture(
+                                    format!("console_plot_{index}"),
+                                    egui::ColorImage::from_rgba_unmultiplied(
+                                        [rgba.width() as usize, rgba.height() as usize],
+                                        rgba.as_raw(),
+                                    ),
+                                    Default::default(),
+                                )
+                            });
+                        self.plot_textures.push(texture);
+                    }
+                    if let Some(texture) = &self.plot_textures[index] {
+                        ui.add(egui::Image::new(texture).max_width(ui.available_width()));
+                    } else {
+                        ui.label(format!(
+                            "Plot {} ({mime}, {} encoded bytes)",
+                            index + 1,
+                            data.len()
+                        ));
+                    }
+                    if ui
+                        .button(format!("Copy plot {} data URL", index + 1))
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(format!("data:{mime};base64,{data}"));
+                    }
+                }
+            });
+        }
         if self.show_variables {
             egui::Panel::right("console_vars")
                 .resizable(true)
@@ -564,7 +728,7 @@ print("##rustpy-table##" + __rustpy_table({expr}))
             .id_salt("console_output")
             .auto_shrink([false, false])
             .max_height(avail.max(40.0))
-            .stick_to_bottom(true)
+            .stick_to_bottom(self.scroll_end)
             .show(ui, |ui| {
                 for line in &self.lines {
                     let (prefix, text, color) = match line {
@@ -590,14 +754,39 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                         } else {
                             "... "
                         };
-                        ui.label(
-                            egui::RichText::new(format!("{p}{l}"))
-                                .font(mono.clone())
-                                .color(color),
-                        );
+                        if let Some((path, line)) = traceback_location(l) {
+                            if ui.link(l).clicked() {
+                                self.navigate_request = Some((path, line));
+                            }
+                        } else {
+                            ui.add(
+                                egui::Label::new(ansi_layout(
+                                    &format!("{p}{l}"),
+                                    mono.clone(),
+                                    color,
+                                ))
+                                .wrap_mode(
+                                    if self.preferences.soft_wrap {
+                                        egui::TextWrapMode::Wrap
+                                    } else {
+                                        egui::TextWrapMode::Extend
+                                    },
+                                ),
+                            );
+                        }
                     }
                 }
             });
+        if !self.input.trim().is_empty() {
+            let parsed = rustpy_syntax::parse(&self.input);
+            if let Some(diagnostic) = parsed.errors().first() {
+                ui.label(
+                    egui::RichText::new(format!("Inspection: {}", diagnostic.message))
+                        .small()
+                        .color(theme.warning),
+                );
+            }
+        }
         // While the completion list shows, it takes the keys that move in it,
         // accept and close it before the prompt sees them.
         let popup = self.completion_visible && !self.completions.is_empty();
@@ -607,13 +796,27 @@ print("##rustpy-table##" + __rustpy_table({expr}))
             CompletionKeys::default()
         };
         let input_id = ui.make_persistent_id("console_input");
+        if self.focused {
+            ui.input_mut(|input| {
+                for event in &mut input.events {
+                    if let egui::Event::Paste(text) = event {
+                        *text = dedent_paste(text);
+                    }
+                }
+            });
+        }
         let mut pick: Option<usize> = None;
         let prompt_rect = ui.horizontal(|ui| {
             let prompt = if self.continuation { "... " } else { ">>> " };
             ui.label(egui::RichText::new(prompt).font(mono.clone()).color(theme.accent));
             // Escape closes the list and leaves the caret in the prompt.
             let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: popup };
-            let resp = ui.add_enabled(running, egui::TextEdit::multiline(&mut self.input).id(input_id).font(egui::TextStyle::Monospace).desired_rows(1).desired_width(f32::INFINITY).event_filter(filter).hint_text(if running { "Enter runs, Shift+Enter inserts a newline, Up/Down history, Ctrl+Space completes" } else { "Console is not running" }));
+            let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, width: f32| {
+                let mut job = python_layout(buffer.as_str(),mono.clone(),theme);
+                job.wrap.max_width = width;
+                ui.fonts_mut(|fonts| fonts.layout_job(job))
+            };
+            let resp = ui.add_enabled(running, egui::TextEdit::multiline(&mut self.input).layouter(&mut layouter).id(input_id).font(egui::TextStyle::Monospace).desired_rows(1).desired_width(f32::INFINITY).event_filter(filter).hint_text(if running { "Enter runs, Shift+Enter inserts a newline, Up/Down history, Ctrl+Space completes" } else { "Console is not running" }));
             if self.want_focus {
                 resp.request_focus();
                 self.want_focus = false;
@@ -646,6 +849,11 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                         self.input.pop();
                     }
                     self.submit();
+                } else if enter && shift {
+                    let previous = self.input.trim_end_matches('\n').rsplit('\n').next().unwrap_or("");
+                    let mut indent: String = previous.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+                    if previous.trim_end().ends_with(':') { indent.push_str("    "); }
+                    self.input.push_str(&indent);
                 } else if up && !self.input.contains('\n') {
                     if let Some(h) = self.history.prev() {
                         self.input = h.to_string();
@@ -856,6 +1064,10 @@ print("##rustpy-table##" + __rustpy_table({expr}))
         crate::a11y::keyboard_context_menu(&resp, available).show(|ui| {
             if ui.button("View as table (SciView)").clicked() {
                 to_inspect.push(format!("##table##{key}"));
+                ui.close();
+            }
+            if ui.button("Change value…").clicked() {
+                self.edit_variable = Some((key.clone(), v.value.clone()));
                 ui.close();
             }
             if ui.button("Copy value").clicked() {
@@ -1428,5 +1640,158 @@ mod tests {
         assert_eq!(c.pending_exec, None);
         c.stop();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn traceback_location(text: &str) -> Option<(PathBuf, usize)> {
+    let rest = text.trim().strip_prefix("File \"")?;
+    let (path, rest) = rest.split_once("\", line ")?;
+    let line = rest
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()?;
+    Some((PathBuf::from(path), line))
+}
+fn ansi_layout(text: &str, font: egui::FontId, default: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let mut color = default;
+    let mut rest = text;
+    while let Some(at) = rest.find("\x1b[") {
+        job.append(
+            &rest[..at],
+            0.0,
+            egui::TextFormat {
+                font_id: font.clone(),
+                color,
+                ..Default::default()
+            },
+        );
+        rest = &rest[at + 2..];
+        let Some(end) = rest.find('m') else { break };
+        for code in rest[..end].split(';').filter_map(|c| c.parse::<u8>().ok()) {
+            color = match code {
+                0 | 39 => default,
+                30 => Color32::BLACK,
+                31 => Color32::LIGHT_RED,
+                32 => Color32::LIGHT_GREEN,
+                33 => Color32::YELLOW,
+                34 => Color32::LIGHT_BLUE,
+                35 => Color32::from_rgb(220, 120, 220),
+                36 => Color32::from_rgb(100, 220, 220),
+                37 => Color32::WHITE,
+                _ => color,
+            };
+        }
+        rest = &rest[end + 1..];
+    }
+    job.append(
+        rest,
+        0.0,
+        egui::TextFormat {
+            font_id: font,
+            color,
+            ..Default::default()
+        },
+    );
+    job
+}
+
+fn dedent_paste(text: &str) -> String {
+    if !text.contains('\n') {
+        return text.to_string();
+    }
+    let indent = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            line.bytes()
+                .take_while(|b| *b == b' ' || *b == b'\t')
+                .count()
+        })
+        .min()
+        .unwrap_or(0);
+    text.split('\n')
+        .map(|line| {
+            &line[indent.min(
+                line.bytes()
+                    .take_while(|b| *b == b' ' || *b == b'\t')
+                    .count(),
+            )..]
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+fn python_layout(text: &str, font: egui::FontId, theme: &UiTheme) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let mut position = 0;
+    for span in rustpy_highlight::highlight_python(text) {
+        let start = usize::from(span.range.start());
+        let end = usize::from(span.range.end());
+        if start > position {
+            job.append(
+                &text[position..start],
+                0.0,
+                egui::TextFormat {
+                    font_id: font.clone(),
+                    color: theme.text,
+                    ..Default::default()
+                },
+            );
+        }
+        let color = match span.tag {
+            rustpy_highlight::HighlightTag::Keyword => theme.accent,
+            rustpy_highlight::HighlightTag::String => Color32::LIGHT_GREEN,
+            rustpy_highlight::HighlightTag::Comment => theme.text_dim,
+            _ => theme.text,
+        };
+        job.append(
+            &text[start..end],
+            0.0,
+            egui::TextFormat {
+                font_id: font.clone(),
+                color,
+                ..Default::default()
+            },
+        );
+        position = end;
+    }
+    if position < text.len() {
+        job.append(
+            &text[position..],
+            0.0,
+            egui::TextFormat {
+                font_id: font,
+                color: theme.text,
+                ..Default::default()
+            },
+        );
+    }
+    job
+}
+#[cfg(test)]
+mod console_preferences_tests {
+    use super::*;
+    #[test]
+    fn pasted_blocks_and_traceback_links_preserve_unicode_and_relative_paths() {
+        assert_eq!(
+            dedent_paste("    if True:\n        π = 1\n"),
+            "if True:\n    π = 1\n"
+        );
+        assert_eq!(
+            traceback_location("  File \"src/π.py\", line 12, in run"),
+            Some((PathBuf::from("src/π.py"), 12))
+        );
+        assert!(traceback_location("arbitrary output").is_none());
+    }
+    #[test]
+    fn ansi_output_retains_text_and_segment_colours() {
+        let output = ansi_layout(
+            "before \x1b[31merror\x1b[0m after",
+            egui::FontId::monospace(12.0),
+            Color32::WHITE,
+        );
+        assert_eq!(output.text, "before error after");
+        assert_eq!(output.sections[1].format.color, Color32::LIGHT_RED);
     }
 }

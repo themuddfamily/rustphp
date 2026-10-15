@@ -541,7 +541,7 @@ impl IdeApp {
         if self.profiler_panel.is_running() {
             labels.push("Profiler run".into());
         }
-        if self.py_console.is_running() {
+        if self.py_console.any_running() {
             labels.push("Python Console".into());
         }
         // Retained terminal ownership is observed without polling/reaping the child.

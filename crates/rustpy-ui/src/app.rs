@@ -713,7 +713,7 @@ pub struct IdeApp {
     run_panel: RunPanel,
     terminal_panel: TerminalPanel,
     git_panel: GitPanel,
-    py_console: crate::console_panel::PythonConsole,
+    py_console: crate::console_workspace::ConsoleWorkspace,
     find_in_files: FindInFiles,
     everywhere: SearchEverywhere,
     search_everywhere_gesture: search_everywhere_gesture::SearchEverywhereGesture,
@@ -975,7 +975,7 @@ impl IdeApp {
             run_panel: RunPanel::default(),
             terminal_panel: TerminalPanel::default(),
             git_panel: GitPanel::default(),
-            py_console: crate::console_panel::PythonConsole::default(),
+            py_console: crate::console_workspace::ConsoleWorkspace::default(),
             find_in_files: FindInFiles::default(),
             everywhere: SearchEverywhere::default(),
             search_everywhere_gesture: Default::default(),
@@ -1195,6 +1195,7 @@ impl IdeApp {
             self.set_status(format!("Cannot load project code style: {error}"));
         }
         self.reset_documentation();
+        self.py_console.reset();
         self.cancel_startup_terminal();
         self.forget_all_tabs();
         self.cancel_project_tasks();
@@ -9332,7 +9333,9 @@ impl IdeApp {
                 if self.safe_mode && !self.py_console.is_running() {
                     ui.label(egui::RichText::new("Safe mode: trust the project (File → Trust Project) to start the Python console.").color(theme.warning));
                 }
+                self.python_console_tabs(ui);
                 self.py_console.ui(ui, &theme, mono);
+                self.consume_python_console_requests();
             }
             BottomTool::Terminal => {
                 let mono = egui::FontId::new(

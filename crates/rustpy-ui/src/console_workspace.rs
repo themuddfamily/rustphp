@@ -1,0 +1,104 @@
+//! Multiple independently owned Python consoles; existing editor sends target the selected tab.
+use crate::console_panel::PythonConsole;
+use std::ops::{Deref, DerefMut};
+pub struct ConsoleWorkspace {
+    tabs: Vec<(String, PythonConsole)>,
+    active: usize,
+    next: usize,
+}
+impl Default for ConsoleWorkspace {
+    fn default() -> Self {
+        Self {
+            tabs: vec![("Console 1".into(), PythonConsole::default())],
+            active: 0,
+            next: 2,
+        }
+    }
+}
+impl Deref for ConsoleWorkspace {
+    type Target = PythonConsole;
+    fn deref(&self) -> &PythonConsole {
+        &self.tabs[self.active].1
+    }
+}
+impl DerefMut for ConsoleWorkspace {
+    fn deref_mut(&mut self) -> &mut PythonConsole {
+        &mut self.tabs[self.active].1
+    }
+}
+impl ConsoleWorkspace {
+    pub fn add(&mut self, label: &str) {
+        self.tabs
+            .push((format!("{label} {}", self.next), PythonConsole::default()));
+        self.next += 1;
+        self.active = self.tabs.len() - 1;
+    }
+    pub fn names(&self) -> Vec<String> {
+        self.tabs.iter().map(|(name, _)| name.clone()).collect()
+    }
+    pub fn active(&self) -> usize {
+        self.active
+    }
+    pub fn select(&mut self, index: usize) {
+        if index < self.tabs.len() {
+            self.tabs[self.active].1.focused = false;
+            self.active = index;
+            self.request_focus();
+        }
+    }
+    pub fn close_active(&mut self) {
+        self.tabs[self.active].1.stop();
+        if self.tabs.len() > 1 {
+            self.tabs.remove(self.active);
+            self.active = self.active.min(self.tabs.len() - 1);
+        } else {
+            self.tabs[0].1 = PythonConsole::default();
+        }
+    }
+    pub fn any_running(&self) -> bool {
+        self.tabs.iter().any(|(_, console)| console.is_running())
+    }
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
+        for (_, console) in &mut self.tabs {
+            changed |= console.poll();
+        }
+        changed
+    }
+    pub(crate) fn stop_quit_process(&mut self) {
+        for (_, console) in &mut self.tabs {
+            console.stop_quit_process();
+        }
+    }
+    pub(crate) fn quit_process_state(&self) -> String {
+        self.tabs
+            .iter()
+            .map(|(name, console)| format!("{name}:{}", console.quit_process_state()))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+    pub fn reset(&mut self) {
+        self.stop_quit_process();
+        *self = Self::default();
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn independent_prompt_selection_close_and_quit_inventory_preserve_other_consoles() {
+        let mut workspace = ConsoleWorkspace::default();
+        workspace.input = "first = 1".into();
+        workspace.add("Django");
+        workspace.input = "second = 2".into();
+        workspace.select(0);
+        assert_eq!(workspace.input, "first = 1");
+        assert_eq!(workspace.names(), vec!["Console 1", "Django 2"]);
+        workspace.close_active();
+        assert_eq!(workspace.input, "second = 2");
+        assert!(!workspace.any_running());
+        workspace.reset();
+        assert_eq!(workspace.names().len(), 1);
+        assert!(workspace.input.is_empty());
+    }
+}
