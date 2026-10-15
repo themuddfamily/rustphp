@@ -16,6 +16,7 @@ pub mod cancel;
 pub mod events;
 pub mod parallel;
 pub mod process;
+pub mod process_tree;
 pub mod tasks;
 pub mod vfs;
 

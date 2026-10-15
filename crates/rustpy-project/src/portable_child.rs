@@ -1,6 +1,6 @@
-//! Portable bounded pipe drains; exact owned child is killed and reaped on failure.
+//! Portable bounded pipe drains; the shared process tree retires before leader reap.
 use anyhow::{ensure, Result};
-use rustpy_core::CancellationToken;
+use rustpy_core::{process_tree::ProcessTree, CancellationToken};
 use std::{
     io::{self, Read},
     process::{Child, ChildStderr, ChildStdout, Command, Stdio},
@@ -102,13 +102,43 @@ fn ready(pipe: &Pipe) -> io::Result<Ready> {
         Ok(Ready::Data(available.min(4096) as usize))
     }
 }
-struct Owner(Option<Child>);
+struct Owner {
+    child: Option<Child>,
+    tree: Option<ProcessTree>,
+}
+impl Owner {
+    fn spawn(command: &mut Command) -> io::Result<Self> {
+        ProcessTree::prepare(command);
+        // Establish an unwind/attach-failure guard before attaching/resuming.
+        // A failed Windows attach leaves the child suspended; it cannot launch
+        // descendants before this exact child is killed and reaped.
+        let mut owner = Self {
+            child: Some(command.spawn()?),
+            tree: None,
+        };
+        owner.tree = Some(ProcessTree::new(owner.child.as_mut().unwrap())?);
+        Ok(owner)
+    }
+    fn stop(&mut self) {
+        if let Some(child) = self.child.as_mut() {
+            if let Some(tree) = &self.tree {
+                tree.force(child);
+            } else {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+    fn poll(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
+        self.tree
+            .as_ref()
+            .unwrap()
+            .poll(self.child.as_mut().unwrap())
+    }
+}
 impl Drop for Owner {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.stop();
     }
 }
 struct Drains {
@@ -228,13 +258,13 @@ fn supervised_observed(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = Owner(Some(command.spawn()?));
-    drop(child.0.as_mut().unwrap().stdin.take());
-    let stdout = child.0.as_mut().unwrap().stdout.take().unwrap();
-    let stderr = child.0.as_mut().unwrap().stderr.take().unwrap();
+    let mut child = Owner::spawn(command)?;
+    drop(child.child.as_mut().unwrap().stdin.take());
+    let stdout = child.child.as_mut().unwrap().stdout.take().unwrap();
+    let stderr = child.child.as_mut().unwrap().stderr.take().unwrap();
     let start = Instant::now();
     // Observation does not wait for child user code or postpone the deadline.
-    on_spawn(child.0.as_ref().unwrap().id());
+    on_spawn(child.child.as_ref().unwrap().id());
     let mut drains = Drains::new(
         [Pipe::Out(stdout), Pipe::Err(stderr)],
         output_limit,
@@ -249,7 +279,7 @@ fn supervised_observed(
                 !drains.failed.load(Ordering::Acquire),
                 "native skeleton output limit or pipe failure"
             );
-            if let Some(status) = child.0.as_mut().unwrap().try_wait()? {
+            if let Some(status) = child.poll()? {
                 break Ok(status);
             }
             thread::sleep(Duration::from_millis(10));
@@ -258,16 +288,15 @@ fn supervised_observed(
     let status = match status {
         Ok(status) => status,
         Err(error) => {
-            // Retire the exact process before joining its exclusively owned readers.
-            if let Some(mut owned) = child.0.take() {
-                let _ = owned.kill();
-                let _ = owned.wait();
-            }
+            // Kill the whole owned tree and reap its leader before joining
+            // exclusively owned readers. Drop repeats this safely on unwind.
+            child.stop();
             return Err(error);
         }
     };
-    child.0.as_mut().unwrap().wait()?;
-    child.0.take();
+    // poll() already retired descendants before reaping the leader. Never
+    // release a Unix PID/PGID identity first and try to signal it afterward.
+    child.child.take();
     drains.finished.store(true, Ordering::Release);
     // A descendant retaining a pipe cannot hold readers after the owned child retires:
     // empty poll/peek + finished retires, while already-buffered bytes still drain.
@@ -295,7 +324,7 @@ mod portable_tests {
         let Ok(mode) = std::env::var("RUSTPY_SKELETON_FAKE_MODE") else {
             return;
         };
-        if mode != "slow-writer" {
+        if !matches!(mode.as_str(), "slow-writer" | "tree-leaf") {
             fs::write(
                 std::env::var_os("RUSTPY_SKELETON_FAKE_PID").unwrap(),
                 std::process::id().to_string(),
@@ -327,6 +356,57 @@ mod portable_tests {
                     thread::sleep(Duration::from_millis(1));
                 }
                 assert!(ready.exists());
+            }
+            "tree-return" | "tree-wait" | "tree-flood" => {
+                let pid = std::env::var_os("RUSTPY_SKELETON_FAKE_PID").unwrap();
+                let pid = Path::new(&pid);
+                let mut command = fake("tree-leaf", pid);
+                command
+                    .stdout(Stdio::inherit())
+                    .stderr(Stdio::inherit())
+                    .stdin(Stdio::null());
+                #[expect(
+                    clippy::zombie_processes,
+                    reason = "The fixture parent deliberately outlives/exits before its descendant; the supervisor must own both"
+                )]
+                let _descendant = command.spawn().unwrap();
+                let started = Instant::now();
+                while !pid.with_extension("heartbeat").exists()
+                    && started.elapsed() < Duration::from_secs(5)
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert!(pid.with_extension("heartbeat").exists());
+                if mode == "tree-flood" {
+                    loop {
+                        println!("{}", "x".repeat(4096));
+                    }
+                }
+                if mode == "tree-wait" {
+                    thread::sleep(Duration::from_secs(10));
+                }
+            }
+            "tree-leaf" => {
+                use std::io::Write;
+                let pid = std::env::var_os("RUSTPY_SKELETON_FAKE_PID").unwrap();
+                fs::write(
+                    Path::new(&pid).with_extension("descendant"),
+                    std::process::id().to_string(),
+                )
+                .unwrap();
+                let mut heartbeat = fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(Path::new(&pid).with_extension("heartbeat"))
+                    .unwrap();
+                // Retain inherited stdout/stderr without relying on writes to
+                // those pipes. Closing a drain alone must not stop this child.
+                let started = Instant::now();
+                while started.elapsed() < Duration::from_secs(8) {
+                    heartbeat.write_all(b"x").unwrap();
+                    heartbeat.flush().unwrap();
+                    thread::sleep(Duration::from_millis(5));
+                }
             }
             "slow-writer" => {
                 use std::io::Write;
@@ -392,7 +472,7 @@ mod portable_tests {
         }
     }
     #[test]
-    fn descendant_output_after_parent_exit_still_obeys_absolute_deadline() {
+    fn descendant_output_after_parent_exit_is_retired_before_pipe_drain() {
         let dir = tempfile::tempdir().unwrap();
         let pid = dir.path().join("pid");
         let start = Instant::now();
@@ -402,22 +482,88 @@ mod portable_tests {
             Duration::from_millis(500),
             16 * 1024 * 1024,
         );
-        #[cfg(unix)]
-        {
-            let error = result.unwrap_err();
-            assert!(error.to_string().contains("timeout"), "{error:#}");
-        }
-        #[cfg(windows)]
-        match result {
-            Ok((stdout, stderr)) => {
-                // An empty Peek after parent retirement legitimately stops draining.
-                assert!(stdout.len() <= 16 * 1024 * 1024);
-                assert!(stderr.len() <= 16 * 1024 * 1024);
-            }
-            Err(error) => assert!(error.to_string().contains("timeout"), "{error:#}"),
-        }
+        let (stdout, stderr) =
+            result.expect("normal leader exit retires inherited-pipe descendants");
+        assert!(stdout.len() <= 16 * 1024 * 1024);
+        assert!(stderr.len() <= 16 * 1024 * 1024);
         assert!(start.elapsed() < Duration::from_secs(2));
         retired(&pid);
+    }
+    fn heartbeat_stopped(pid: &Path) {
+        let path = pid.with_extension("heartbeat");
+        assert!(path.exists(), "descendant must actually have started");
+        let before = fs::metadata(&path).unwrap().len();
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            before,
+            fs::metadata(&path).unwrap().len(),
+            "owned descendant kept running after supervisor returned"
+        );
+    }
+    #[test]
+    fn descendants_retire_on_success_timeout_overflow_and_cancellation() {
+        for mode in ["tree-return", "timeout", "tree-flood", "cancel"] {
+            let dir = tempfile::tempdir().unwrap();
+            let pid = dir.path().join("pid");
+            let token = CancellationToken::new();
+            let cancelled = token.clone();
+            let observed = pid.with_extension("heartbeat");
+            let watcher = (mode == "cancel").then(|| {
+                thread::spawn(move || {
+                    let started = Instant::now();
+                    while !observed.exists() && started.elapsed() < Duration::from_secs(5) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    cancelled.cancel();
+                })
+            });
+            let actual = if matches!(mode, "timeout" | "cancel") {
+                "tree-wait"
+            } else {
+                mode
+            };
+            let result = supervised(
+                &mut fake(actual, &pid),
+                &token,
+                Duration::from_secs(2),
+                8192,
+            );
+            if let Some(watcher) = watcher {
+                watcher.join().unwrap();
+            }
+            if mode == "tree-return" {
+                assert!(result.is_ok(), "{result:?}");
+            } else {
+                assert!(result.is_err(), "{mode} must fail");
+            }
+            retired(&pid);
+            heartbeat_stopped(&pid);
+        }
+    }
+    #[test]
+    fn unwind_after_descendant_start_retires_tree_and_reaps_leader() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = dir.path().join("pid");
+        let ready = pid.with_extension("heartbeat");
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = supervised_observed(
+                &mut fake("tree-wait", &pid),
+                &CancellationToken::new(),
+                Duration::from_secs(5),
+                8192,
+                |_| {
+                    let started = Instant::now();
+                    while !ready.exists() && started.elapsed() < Duration::from_secs(5) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    assert!(ready.exists());
+                    panic!("observed callback unwind");
+                },
+            );
+        }));
+        assert!(result.is_err());
+        retired(&pid);
+        heartbeat_stopped(&pid);
     }
     #[test]
     fn portable_closed_input_and_exact_child_retirement() {

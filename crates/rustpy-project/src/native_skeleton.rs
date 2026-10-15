@@ -11,7 +11,8 @@ use std::{
 };
 
 /// Run a trusted tool on a background worker with bounded output, cancellation,
-/// and exact-child kill/reap on timeout. The caller never inherits stdin.
+/// and owned process-tree kill and leader reap on timeout. The caller never
+/// inherits stdin.
 pub fn supervised_tool(
     command: &mut Command,
     cancel: &CancellationToken,
@@ -423,7 +424,7 @@ mod tests {
 }
 
 /// Run an IDE-owned inspection tool using the same portable cancellation,
-/// deadline, output-limit and exact-child cleanup authority as introspection.
+/// deadline, output-limit and shared process-tree cleanup authority as introspection.
 /// Project trust must be admitted by the caller before executing project code.
 pub fn supervise_tool(
     command: &mut std::process::Command,
