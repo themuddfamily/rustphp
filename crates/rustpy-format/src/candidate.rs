@@ -599,7 +599,9 @@ mod platform {
             let deadline = start + Duration::from_secs(1);
             assert!(retirement_pending(true, start, deadline).unwrap());
             assert_eq!(
-                retirement_pending(true, deadline, deadline).unwrap_err().kind(),
+                retirement_pending(true, deadline, deadline)
+                    .unwrap_err()
+                    .kind(),
                 io::ErrorKind::TimedOut
             );
             assert!(!retirement_pending(false, deadline, deadline).unwrap());
