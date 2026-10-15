@@ -529,7 +529,7 @@ mod tests {
         let before = app.tabs[0].state.doc.text();
         let ctx = egui::Context::default();
         let frame = |app: &mut IdeApp, events: Vec<egui::Event>| {
-            ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -542,11 +542,13 @@ mod tests {
                     ui.set_max_width(100.0);
                     app.status_bar(ui);
                 },
-            )
+            );
+            let shapes = std::mem::take(&mut output.shapes);
+            output.drop_without_applying_deltas();
+            shapes
         };
-        let text_center = |output: &egui::FullOutput, text: &str| {
-            output
-                .shapes
+        let text_center = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+            shapes
                 .iter()
                 .find_map(|shape| match &shape.shape {
                     egui::Shape::Text(shape) if shape.galley.text() == text => {
@@ -573,14 +575,20 @@ mod tests {
                 },
             ]
         };
+        // Settle layout before locating controls, then deliver real pointer
+        // movement, press and release as separate input frames.
+        frame(&mut app, vec![]);
         let initial = frame(&mut app, vec![]);
         let more = text_center(&initial, "⋯");
-        initial.drop_without_applying_deltas();
-        frame(&mut app, click(more)).drop_without_applying_deltas();
+        for event in click(more) {
+            frame(&mut app, vec![event]);
+        }
+        frame(&mut app, vec![]);
         let opened = frame(&mut app, vec![]);
         let reader = text_center(&opened, "Reader");
-        opened.drop_without_applying_deltas();
-        frame(&mut app, click(reader)).drop_without_applying_deltas();
+        for event in click(reader) {
+            frame(&mut app, vec![event]);
+        }
         assert!(crate::editor::doc_render::reader_mode(&app.tabs[0].state));
         assert_eq!(app.settings.chrome.hidden_status_widgets, hidden);
         assert_eq!(app.tabs[0].state.doc.text(), before);

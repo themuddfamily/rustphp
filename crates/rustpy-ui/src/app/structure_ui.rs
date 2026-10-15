@@ -54,7 +54,11 @@ fn structure_row_label(
     let response = ui.selectable_label(selected, if details { full.clone() } else { prefix });
     response
         .ctx
-        .accesskit_node_builder(response.id, |node| node.set_label(full.clone()));
+        .accesskit_node_builder(response.id, |node| {
+            node.set_role(egui::accesskit::Role::TreeItem);
+            node.set_selected(selected);
+            node.set_label(full.clone());
+        });
     response.on_hover_text(full)
 }
 
@@ -722,20 +726,19 @@ mod tests {
         for details in [true, false] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 structure_row_label(ui, &row, true, false, details);
             });
-            assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text()==if details {&full}else{&plain})));
-            assert!(output
-                .platform_output
-                .accesskit_update
-                .as_ref()
-                .unwrap()
+            let shapes = std::mem::take(&mut output.shapes);
+            let accessibility = output.platform_output.accesskit_update.take();
+            output.drop_without_applying_deltas();
+            let accessibility = accessibility.expect("structure accessibility update");
+            assert!(shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text()==if details {&full}else{&plain})));
+            assert!(accessibility
                 .nodes
                 .iter()
                 .any(|(_, node)| node.label() == Some(full.as_str())
                     && node.is_selected() == Some(true)));
-            output.drop_without_applying_deltas();
         }
         assert_eq!(row.key(), (row.path.clone(), row.item.name_range, None));
     }
@@ -861,9 +864,11 @@ mod tests {
         let (_directory, mut app, _) = app(source);
         let context = egui::Context::default();
         app.handle_action(Action::FileStructure, &context);
-        let _ = context.run_ui(egui::RawInput::default(), |ui| {
-            app.file_structure_popup(ui.ctx(), "method".into(), 0);
-        });
+        context
+            .run_ui(egui::RawInput::default(), |ui| {
+                app.file_structure_popup(ui.ctx(), "method".into(), 0);
+            })
+            .drop_without_applying_deltas();
         assert!(matches!(app.dialog, Dialog::FileStructure { .. }));
         assert_eq!(app.tabs[0].state.doc.text(), source);
         app.settings.editor.structure.show_members_in_project = true;
