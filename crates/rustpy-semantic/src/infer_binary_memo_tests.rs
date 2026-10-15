@@ -113,19 +113,36 @@ fn memo_rejects_replaced_source_dependency_epochs_and_contextual_fallbacks() {
 fn memo_retains_reflected_operator_and_flow_site_results() {
     let db = Analysis::for_project(Path::new("/binary-memo-protocol"));
     let path = Path::new("/binary-memo-protocol/main.py");
-    let id = db.set_file_text(path, "class Left:\n def __add__(self, other: object) -> int: ...\nclass Right(Left):\n def __radd__(self, other: object) -> str: ...\nleft = Left()\nright = Right()\nleft + right\nx = 1\nx + 2\nx = 5\nx + 2\n");
+    let id = db.set_file_text(path, "class Left:\n def __add__(self, other: object) -> int: ...\nclass Right(Left):\n def __radd__(self, other: object) -> str: ...\nleft = Left()\nright = Right()\nleft + right\ndef add(value: int | str):\n if isinstance(value, str):\n  value + value\n else:\n  value + value\n");
     let file = db.file(id).unwrap();
     let inf = Inferer::new(&db);
-    let expressions = binaries(&file);
-    for _ in 0..2 {
-        assert_eq!(inf.type_of_expr(&file, &expressions[0]).to_string(), "str");
+    // The annotation's union is also binary syntax; these are specifically
+    // runtime additions, with identical text at two distinct narrowed sites.
+    let expressions: Vec<_> = binaries(&file)
+        .into_iter()
+        .filter(|expression| {
+            matches!(expression, ast::Expr::Binary(binary)
+            if binary.op().is_some_and(|op| op.kind() == SyntaxKind::PLUS))
+        })
+        .collect();
+    assert_eq!(expressions.len(), 3);
+    for (expression, expected) in expressions.iter().zip(["str", "str", "int"]) {
+        let uncached = Inferer::new(&db).type_of_expr(&file, expression);
         assert_eq!(
-            inf.type_of_expr(&file, &expressions[1]).to_string(),
-            "Literal[3]"
+            uncached.to_string(),
+            expected,
+            "fresh inference at {:?}",
+            expression.text_range()
         );
-        assert_eq!(
-            inf.type_of_expr(&file, &expressions[2]).to_string(),
-            "Literal[7]"
-        );
+        for _ in 0..2 {
+            let actual = inf.type_of_expr(&file, expression);
+            assert_eq!(actual.to_string(), expected);
+            assert_eq!(
+                actual,
+                uncached,
+                "memoized and fresh inference must agree at {:?}",
+                expression.text_range()
+            );
+        }
     }
 }
