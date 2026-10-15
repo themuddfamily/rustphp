@@ -17,12 +17,13 @@ pub(super) type FileErrors = (PathBuf, Vec<(usize, usize, Diagnostic)>);
 pub(super) struct ProjectProblems {
     /// The Problems tool window shows the project's errors (else the current file's).
     pub show: bool,
-    results: Vec<FileErrors>,
+    pub(super) infrastructure: super::inspection_infrastructure::InfrastructureUi,
+    pub(super) results: Vec<FileErrors>,
     /// Files inspected and how long it took, once a run finished.
-    summary: Option<(usize, Duration)>,
-    job: Option<TaskHandle<(Vec<FileErrors>, usize)>>,
+    pub(super) summary: Option<(usize, Duration)>,
+    pub(super) job: Option<TaskHandle<(Vec<FileErrors>, usize, Vec<String>)>>,
     /// Explicit single-inspection run; None retains the existing Project Errors scope.
-    inspection: Option<(String, Option<PathBuf>)>,
+    pub(super) inspection: Option<(String, Option<PathBuf>)>,
     // Per-App, test-only pacing proves overlap without serializing the suite.
     #[cfg(test)]
     scan_gate: Option<(
@@ -45,6 +46,7 @@ impl ProjectProblems {
         self.results.clear();
         self.summary = None;
         self.inspection = None;
+        self.infrastructure = Default::default();
     }
 }
 
@@ -87,79 +89,6 @@ fn pause_scan(
     Ok(())
 }
 
-// Exact currently emitted inspection codes: unknown entries never start a project walk.
-const KNOWN_INSPECTIONS: &[&str] = &[
-    "Grammar",
-    "PEP8:E225",
-    "PEP8:E231",
-    "PEP8:E261",
-    "PEP8:E302",
-    "PEP8:E303",
-    "PEP8:E401",
-    "PEP8:E501",
-    "PEP8:E711",
-    "PEP8:E712",
-    "PEP8:W291",
-    "PEP8:W292",
-    "PEP8:W293",
-    "PyAbstractClass",
-    "PyArgumentList",
-    "PyAssertTuple",
-    "PyAsyncCall",
-    "PyAttributeOutsideInit",
-    "PyAwaitOutsideAsync",
-    "PyBroadException",
-    "PyChainedComparisons",
-    "PyCompatibility",
-    "PyComprehensionInCollectionCall",
-    "PyDefaultArgument",
-    "PyDeprecation",
-    "PyDictDuplicateKeys",
-    "PyDocstring",
-    "PyFromFutureImport",
-    "PyFunctionInCondition",
-    "PyGlobalAtModuleLevel",
-    "PyGlobalUndefined",
-    "PyIncorrectDocstring",
-    "PyIsLiteral",
-    "PyLenZeroCheck",
-    "PyLoopControlOutsideLoop",
-    "PyMethodMayBeStatic",
-    "PyMethodParameters",
-    "PyMissingConstructor",
-    "PyMissingOrEmptyDocstring",
-    "PyNegatedIn",
-    "PyNonlocalDeclaration",
-    "PyParameterList",
-    "PyPep8Naming",
-    "PyProtectedMember",
-    "PyRaiseNotImplemented",
-    "PyRedeclaration",
-    "PyRedundantParentheses",
-    "PyRegex",
-    "PyReturnFromInit",
-    "PyReturnOutsideFunction",
-    "PySecurityEval",
-    "PySecurityHardcodedSecret",
-    "PySecurityOsSystem",
-    "PySecurityShellInjection",
-    "PySecurityTempfile",
-    "PySecurityUnsafeDeserialization",
-    "PySetDuplicateItems",
-    "PyShadowingBuiltins",
-    "PyShadowingNames",
-    "PyStatementEffect",
-    "PyTypeChecker",
-    "PyUnboundLocalVariable",
-    "PyUnreachableCode",
-    "PyUnresolvedReferences",
-    "PyUnusedImports",
-    "PyUnusedLocal",
-    "PyYAML",
-    "PyYieldOutsideFunction",
-    "SpellCheckingInspection",
-];
-
 impl IdeApp {
     /// Runs one known inspection explicitly, including warning/typo results.
     pub(super) fn run_selected_inspection(&mut self, code: String, project: bool) {
@@ -176,8 +105,9 @@ impl IdeApp {
         }
         self.run_selected_inspection_for(code, file);
     }
-    fn run_selected_inspection_for(&mut self, code: String, file: Option<PathBuf>) {
-        if !KNOWN_INSPECTIONS.contains(&code.as_str()) {
+    pub(super) fn run_selected_inspection_for(&mut self, code: String, file: Option<PathBuf>) {
+        if code != "*" && rustpy_analysis::inspections::infrastructure::inspection(&code).is_none()
+        {
             self.set_status(format!("Unknown inspection: {code}"));
             return;
         }
@@ -191,14 +121,49 @@ impl IdeApp {
         self.sync_open_tabs_now();
         let mut inputs = self.analysis_inputs();
         inputs.disabled_inspections.clear(); // Explicit Run can inspect a disabled profile entry.
-        inputs.inspections = InspectionOptions {
-            max_line_length: inputs.inspections.max_line_length,
-            python_version: inputs.inspections.python_version,
-            project_symbols: inputs.inspections.project_symbols.clone(),
-            missing_docstrings: true,
-            ..Default::default()
+        let mut profiles = self.settings.inspections.profiles.clone();
+        if std::mem::take(&mut self.bg.problems.infrastructure.rerun_policy) {
+            if let Some(previous) = &self.bg.problems.infrastructure.policy {
+                profiles.project_active.insert(
+                    root.to_string_lossy().into_owned(),
+                    previous.profile.name.clone(),
+                );
+            }
+        }
+        let policy = match rustpy_analysis::inspections::infrastructure::Policy::from_settings(
+            &profiles,
+            Some(&root),
+            true,
+        ) {
+            Ok(policy) => Some(policy),
+            Err(error) => {
+                self.set_status(error);
+                return;
+            }
         };
-        inputs.grammar = code == "Grammar";
+        if code != "*" {
+            inputs.inspections = InspectionOptions {
+                max_line_length: inputs.inspections.max_line_length,
+                python_version: inputs.inspections.python_version,
+                project_symbols: inputs.inspections.project_symbols.clone(),
+                missing_docstrings: true,
+                ..Default::default()
+            };
+        }
+        inputs.inspections.policy = policy;
+        if let Some(policy) = inputs.inspections.policy.as_mut() {
+            policy.batch = true;
+            if code != "*" {
+                policy
+                    .profile
+                    .inspections
+                    .entry(code.clone())
+                    .or_default()
+                    .enabled = true;
+            }
+        }
+        self.bg.problems.infrastructure.policy = inputs.inspections.policy.clone();
+        inputs.grammar = code == "Grammar" || (code == "*" && self.settings.inspections.grammar);
         if inputs.grammar {
             match grammar_policy::configured(&self.settings.inspections) {
                 Ok(policy) => inputs.grammar_policy = Some(policy),
@@ -208,9 +173,16 @@ impl IdeApp {
                 }
             }
         }
-        inputs.dictionary = (code == "SpellCheckingInspection").then(spell_dictionary);
+        inputs.dictionary = (code == "SpellCheckingInspection"
+            || (code == "*" && self.settings.inspections.spelling))
+            .then(spell_dictionary);
         inputs.parameter_hints = false;
         inputs.type_hints = false;
+        let open_text: std::collections::BTreeMap<PathBuf, String> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| Some((tab.state.path.clone()?, tab.state.doc.text())))
+            .collect();
         let selected_file = file.clone();
         let selected_code = code.clone();
         #[cfg(test)]
@@ -224,28 +196,33 @@ impl IdeApp {
             #[cfg(test)]
             pause_scan(scan_gate)?;
             let files = match selected_file {
+                Some(file) if file.is_dir()=>rustpy_search::project_files_with_progress(&file,&excluded,progress).into_iter().filter(|p|p.extension().and_then(|extension|extension.to_str()).is_some_and(|extension|matches!(extension,"py"|"pyi"|"md"|"markdown"|"txt"|"rst"))).collect(),
                 Some(file) => vec![file],
-                None => rustpy_search::project_files_with_progress(&root, &excluded, progress).into_iter().filter(|p| p.extension().and_then(|s| s.to_str()) == Some("py")).collect(),
+                None => rustpy_search::project_files_with_progress(&root, &excluded, progress).into_iter().filter(|p| p.extension().and_then(|s| s.to_str()).is_some_and(|extension|matches!(extension,"py"|"pyi"|"md"|"markdown"|"txt"|"rst"))).collect(),
             };
             let mut results = Vec::new();
+            let mut fix_titles=std::collections::BTreeSet::new();
             for path in &files {
                 progress.check()?; progress.set_text(path.display().to_string());
-                let text = db.current_text(path).ok_or_else(|| format!("Cannot read {}", path.display()))?;
+                let text = open_text.get(path).cloned().or_else(||db.current_text(path)).ok_or_else(|| format!("Cannot read {}", path.display()))?;
                 let language = Language::from_path(path);
                 let diagnostics = if matches!(language, Language::Python | Language::Cython) {
                     let file = db.file_for_path(path).ok_or_else(|| format!("Cannot analyze {}", path.display()))?;
-                    analysis_jobs::analyze_file(&db, &file, &inputs, progress.token())?.diagnostics
-                } else if matches!(language, Language::Markdown | Language::PlainText) && selected_code == "Grammar" {
-                    let context = if language == Language::Markdown { rustpy_grammar::policy::Context::Markdown } else { rustpy_grammar::policy::Context::Prose };
-                    rustpy_analysis::file_analysis::grammar_problems(&rustpy_grammar::policy::check(&text, context, inputs.grammar_policy.unwrap())).into_iter().map(|p| p.diagnostic).collect()
-                } else if matches!(language, Language::Markdown | Language::PlainText) && selected_code == "SpellCheckingInspection" {
-                    rustpy_analysis::file_analysis::spelling_problems(&rustpy_spell::check_plain_text(&text, inputs.dictionary.as_deref().unwrap()), rustpy_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly).into_iter().map(|p| p.diagnostic).collect()
+                    let result=analysis_jobs::analyze_file(&db, &file, &inputs, progress.token())?;
+                    for (range,fixes) in &result.quick_fixes {if result.diagnostics.iter().any(|diagnostic|diagnostic.range==*range&&rustpy_analysis::inspections::infrastructure::matches_inspection(&selected_code,&diagnostic.code)) {for fix in fixes {if !fix.is_suppression()&&!fix.edits.is_empty()&&fix_titles.len()<1000 {fix_titles.insert(fix.title.clone());}}}}
+                    result.diagnostics
+                } else if matches!(language, Language::Markdown | Language::PlainText) {
+                    let mut found=Vec::new();
+                    if inputs.grammar {let context=if language==Language::Markdown {rustpy_grammar::policy::Context::Markdown}else{rustpy_grammar::policy::Context::Prose};if let Some(policy)=inputs.grammar_policy {found.extend(rustpy_analysis::file_analysis::grammar_problems(&rustpy_grammar::policy::check(&text,context,policy)));}}
+                    if let Some(dictionary)=inputs.dictionary.as_deref(){found.extend(rustpy_analysis::file_analysis::spelling_problems(&rustpy_spell::check_plain_text(&text,dictionary),rustpy_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly));}
+                    if let Some(policy)=&inputs.inspections.policy{policy.apply(path,&mut found);}
+                    found.into_iter().map(|problem|problem.diagnostic).collect()
                 } else { return Err(format!("Inspection {selected_code} does not support {}", path.display()).into()); };
-                let matches: Vec<_> = diagnostics.into_iter().filter(|d| d.code.as_str() == selected_code).map(|d| { let (line,col)=line_col(&text, usize::from(d.range.start())); (line,col,d) }).collect();
+                let matches: Vec<_> = diagnostics.into_iter().filter(|d| rustpy_analysis::inspections::infrastructure::matches_inspection(&selected_code,&d.code)).map(|d| { let (line,col)=line_col(&text, usize::from(d.range.start())); (line,col,d) }).collect();
                 if !matches.is_empty() { results.push((path.clone(),matches)); }
             }
             progress.check()?;
-            Ok((results,files.len()))
+            Ok((results,files.len(),fix_titles.into_iter().collect()))
         });
         self.bg.problems.job = Some(handle);
         self.bottom = Some(BottomTool::Problems);
@@ -259,7 +236,10 @@ impl IdeApp {
         // Open editors' texts are what gets inspected.
         self.sync_open_tabs_now();
         let inputs = self.analysis_inputs();
-        let opts = inputs.inspections;
+        let mut opts = inputs.inspections;
+        if let Some(policy) = opts.policy.as_mut() {
+            policy.batch = true;
+        }
         let disabled = inputs.disabled_inspections;
         self.bg.problems.inspection = None;
         self.bg.problems.cancel();
@@ -274,6 +254,16 @@ impl IdeApp {
                         .collect();
                 progress.check()?;
                 let found = inspections::inspect_files(&db, &files, &opts, progress)?;
+                let fix_titles: Vec<_> = found
+                    .iter()
+                    .flat_map(|(_, problems)| problems.iter())
+                    .flat_map(|problem| problem.fixes.iter())
+                    .filter(|fix| !fix.is_suppression() && !fix.edits.is_empty())
+                    .map(|fix| fix.title.clone())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .take(1000)
+                    .collect();
                 let errors: Vec<FileErrors> = found
                     .into_iter()
                     .filter_map(|(path, problems)| {
@@ -286,7 +276,7 @@ impl IdeApp {
                         (!errors.is_empty()).then_some((path, errors))
                     })
                     .collect();
-                Ok((errors, files.len()))
+                Ok((errors, files.len(), fix_titles))
             });
         self.bg.problems.job = Some(handle);
     }
@@ -303,7 +293,8 @@ impl IdeApp {
             .map(|j| j.elapsed())
             .unwrap_or_default();
         match result {
-            Ok((errors, files)) => {
+            Ok((errors, files, fix_titles)) => {
+                self.bg.problems.infrastructure.available_fixes = fix_titles;
                 self.bg.problems.results = errors;
                 self.bg.problems.summary = Some((files, took));
             }
@@ -361,6 +352,7 @@ impl IdeApp {
     }
 
     fn project_errors_view(&mut self, ui: &mut egui::Ui) {
+        self.inspection_result_toolbar(ui);
         let selected = self.bg.problems.inspection.clone();
         let theme = self.theme.clone();
         let root = self
@@ -370,10 +362,12 @@ impl IdeApp {
             .unwrap_or_default();
         let running = self.bg.problems.job.as_ref().map(|j| j.progress());
         let mut rerun = false;
+        let mut cancel = false;
         ui.horizontal(|ui| {
             match (&running, self.bg.problems.summary) {
                 (Some((_, details, fraction)), _) => {
                     ui.add(egui::Spinner::new().size(12.0));
+                    cancel = ui.button("Cancel inspection").clicked();
                     let pct = fraction
                         .map(|f| format!(" {:.0}%", f * 100.0))
                         .unwrap_or_default();
@@ -414,6 +408,10 @@ impl IdeApp {
                 .on_hover_text("Inspect the project again")
                 .clicked();
         });
+        if cancel {
+            self.bg.problems.cancel();
+            self.set_status("Inspection cancelled");
+        }
         ui.separator();
         let mut open: Option<(PathBuf, usize, usize)> = None;
         egui::ScrollArea::vertical()
@@ -433,53 +431,99 @@ impl IdeApp {
                         .color(theme.success),
                     );
                 }
+                let group = self.bg.problems.infrastructure.group;
+                let mut grouped: std::collections::BTreeMap<
+                    String,
+                    Vec<(&PathBuf, usize, usize, &Diagnostic)>,
+                > = std::collections::BTreeMap::new();
                 for (path, errors) in &self.bg.problems.results {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} ({})",
-                            path.strip_prefix(&root).unwrap_or(path).display(),
-                            errors.len()
-                        ))
-                        .strong()
-                        .color(theme.text),
-                    );
-                    for (line, col, d) in errors {
-                        let resp = ui.horizontal(|ui| {
-                            ui.add_space(14.0);
-                            let (dot, _) =
-                                ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                            ui.painter().circle_filled(
-                                dot.center(),
-                                4.0,
-                                if d.severity == rustpy_core::Severity::Error {
-                                    theme.error
-                                } else {
-                                    theme.warning
-                                },
-                            );
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(&d.message).color(theme.text))
-                                    .sense(Sense::click()),
-                            )
-                            .on_hover_text(d.code.as_str())
-                            .union(
+                    for (line, col, diagnostic) in errors {
+                        let label = match group {
+                            rustpy_analysis::inspections::infrastructure::GroupBy::Directory => {
+                                path.parent()
+                                    .unwrap_or(&root)
+                                    .strip_prefix(&root)
+                                    .unwrap_or(path)
+                                    .display()
+                                    .to_string()
+                            }
+                            rustpy_analysis::inspections::infrastructure::GroupBy::Inspection => {
+                                diagnostic.code.to_string()
+                            }
+                            rustpy_analysis::inspections::infrastructure::GroupBy::Severity => self
+                                .bg
+                                .problems
+                                .infrastructure
+                                .policy
+                                .as_ref()
+                                .and_then(|policy| policy.severity_name(&diagnostic.code))
+                                .unwrap_or_else(|| diagnostic.severity.label().into()),
+                        };
+                        grouped
+                            .entry(label)
+                            .or_default()
+                            .push((path, *line, *col, diagnostic));
+                    }
+                }
+                for (group, entries) in grouped {
+                    ui.strong(format!("{group} ({})", entries.len()));
+                    for (path, line, col, d) in entries {
+                        let one = [(line, col, d.clone())];
+                        let errors = &one;
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} ({})",
+                                path.strip_prefix(&root).unwrap_or(path).display(),
+                                errors.len()
+                            ))
+                            .strong()
+                            .color(theme.text),
+                        );
+                        for (line, col, d) in errors {
+                            let resp = ui.horizontal(|ui| {
+                                ui.add_space(14.0);
+                                let (dot, _) =
+                                    ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                                ui.painter().circle_filled(
+                                    dot.center(),
+                                    4.0,
+                                    if d.severity == rustpy_core::Severity::Error {
+                                        theme.error
+                                    } else {
+                                        theme.warning
+                                    },
+                                );
                                 ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new(format!("{}:{}", line + 1, col + 1))
-                                            .color(theme.text_dim),
+                                        egui::RichText::new(&d.message).color(theme.text),
                                     )
                                     .sense(Sense::click()),
-                                ),
-                            )
-                        });
-                        if resp.inner.clicked() {
-                            open = Some((path.clone(), *line, *col));
+                                )
+                                .on_hover_text(d.code.as_str())
+                                .union(
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!(
+                                                "{}:{}",
+                                                line + 1,
+                                                col + 1
+                                            ))
+                                            .color(theme.text_dim),
+                                        )
+                                        .sense(Sense::click()),
+                                    ),
+                                )
+                            });
+                            if resp.inner.clicked() {
+                                open = Some((path.clone(), *line, *col));
+                            }
                         }
                     }
                 }
             });
         if rerun {
             if let Some((code, file)) = selected {
+                self.bg.problems.infrastructure.rerun_policy = true;
                 self.run_selected_inspection_for(code, file);
             } else {
                 self.inspect_project();

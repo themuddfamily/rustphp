@@ -744,7 +744,7 @@ pub fn run_with(
         }
     }
     let analysis = project_analysis(&project, &workspace, interpreter.as_ref());
-    let opts = inspection_options(
+    let mut opts = inspection_options(
         &profile.groups,
         settings.editor.right_margin,
         interpreter
@@ -752,6 +752,17 @@ pub fn run_with(
             .map(|i| i.major_minor())
             .unwrap_or((3, 12)),
     );
+    opts.policy = match rustpy_analysis::inspections::infrastructure::Policy::from_settings(
+        &profile.groups.profiles,
+        Some(&project),
+        true,
+    ) {
+        Ok(policy) => Some(policy),
+        Err(error) => {
+            let _ = writeln!(err, "{error}");
+            return 2;
+        }
+    };
     let progress_out: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let findings = match inspect_files(&analysis, &project, &files, &profile, &opts, |p| {
         if verbose >= 2 {

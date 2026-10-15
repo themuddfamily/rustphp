@@ -674,6 +674,9 @@ def main(name: str = "world") -> None:
 impl IdeApp {
     /// Settings is modal (as in PyCharm): IDE shortcuts do not run under it.
     pub(super) fn ide_shortcuts_blocked(&self) -> bool {
+        if self.bg.problems.infrastructure.dialog {
+            return true;
+        }
         matches!(self.dialog, Dialog::Settings)
     }
 
@@ -2496,6 +2499,7 @@ impl IdeApp {
 
     fn page_inspections(&mut self, ui: &mut egui::Ui) {
         let before = self.settings.inspections.clone();
+        self.inspection_profiles_page(ui);
         let selected = self.settings_ui.inspection_focus.clone();
         let focus = std::mem::take(&mut self.settings_ui.inspection_request_focus);
         let i = &mut self.settings.inspections;

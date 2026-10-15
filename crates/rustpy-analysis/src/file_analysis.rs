@@ -211,6 +211,9 @@ fn analyze_with_policy_checkpoint(
         }
     }
     check(Stage::Complete)?;
+    if let Some(policy) = &options.inspections.policy {
+        policy.apply(&file.path, &mut problems);
+    }
     Ok(problems)
 }
 

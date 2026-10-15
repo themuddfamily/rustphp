@@ -366,6 +366,7 @@ pub struct EditorState {
     pub soft_wrap: Option<super::soft_wrap::SoftWrap>,
     /// Semantic diagnostics (unresolved references, …) computed by the app.
     pub extra_diagnostics: Vec<Diagnostic>,
+    pub inspection_level: rustpy_settings::inspection_profiles::HighlightingLevel,
     /// Inlay hints for `semantic_version` (sorted by offset).
     pub inlay_hints: Vec<rustpy_semantic::features::InlayHint>,
     /// Quick fixes per diagnostic range (parallel to `extra_diagnostics` entries that have fixes).
@@ -442,6 +443,7 @@ impl EditorState {
             pending_scroll_lines: 0,
             soft_wrap: None,
             extra_diagnostics: Vec::new(),
+            inspection_level: Default::default(),
             inlay_hints: Vec::new(),
             quick_fixes: Vec::new(),
             usage_highlights: Vec::new(),
@@ -1412,6 +1414,15 @@ impl EditorState {
     }
 
     pub fn diagnostics(&mut self) -> Vec<Diagnostic> {
+        use rustpy_settings::inspection_profiles::HighlightingLevel;
+        if self.inspection_level == HighlightingLevel::None {
+            return Vec::new();
+        }
+        if self.inspection_level == HighlightingLevel::Syntax
+            && !data_syntax::supports(self.language)
+        {
+            return syntax_support::diagnostics(self.syntax());
+        }
         if data_syntax::supports(self.language) {
             return self
                 .data_syntax

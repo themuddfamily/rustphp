@@ -795,6 +795,13 @@ pub fn show(
         _ if state.has_data_syntax() => state.diagnostics(),
         _ => Vec::new(),
     };
+    match state.inspection_level {
+        rustpy_settings::inspection_profiles::HighlightingLevel::None => diagnostics.clear(),
+        rustpy_settings::inspection_profiles::HighlightingLevel::Syntax => {
+            diagnostics.retain(|diagnostic| diagnostic.code == "syntax")
+        }
+        rustpy_settings::inspection_profiles::HighlightingLevel::All => {}
+    }
     if reader_mode && !cfg.settings.reader_mode.show_warnings {
         // Reader mode shows errors only.
         diagnostics.retain(|d| d.severity == rustpy_core::Severity::Error);

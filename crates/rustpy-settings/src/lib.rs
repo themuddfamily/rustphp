@@ -7,6 +7,7 @@
 pub mod bundle;
 pub mod copyright;
 pub mod editorconfig;
+pub mod inspection_profiles;
 pub mod macro_shortcuts;
 pub mod network;
 pub mod persist;
@@ -365,6 +366,7 @@ impl Default for EditorSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InspectionSettings {
+    pub profiles: inspection_profiles::Profiles,
     pub pep8: bool,
     pub unused_imports: bool,
     pub unused_variables: bool,
@@ -394,6 +396,7 @@ pub struct InspectionSettings {
 impl Default for InspectionSettings {
     fn default() -> Self {
         Self {
+            profiles: inspection_profiles::Profiles::default(),
             pep8: true,
             unused_imports: true,
             unused_variables: true,

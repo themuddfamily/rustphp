@@ -307,7 +307,22 @@ pub fn load_profile_file(path: &Path) -> Result<Profile, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let source = path.display().to_string();
     if text.trim_start().starts_with('<') {
-        return parse_pycharm_profile(&text, &source).map_err(|e| format!("{source}: {e}"));
+        let mut legacy =
+            parse_pycharm_profile(&text, &source).map_err(|error| format!("{source}: {error}"))?;
+        let imported = legacy
+            .groups
+            .profiles
+            .import_profile(&text)
+            .map_err(|error| format!("{source}: {error}"))?;
+        legacy
+            .groups
+            .profiles
+            .ide
+            .retain(|profile| profile.name != imported.name);
+        legacy.name = imported.name.clone();
+        legacy.groups.profiles.active = imported.name.clone();
+        legacy.groups.profiles.ide.push(imported);
+        return Ok(legacy);
     }
     let value: serde_json::Value = serde_json::from_str(&text)
         .map_err(|e| format!("{source}: not a PyCharm profile (.xml) or JSON: {e}"))?;
@@ -355,6 +370,32 @@ pub fn resolve(spec: &str, project: &Path, ide: &Settings) -> Result<Profile, St
             "Default",
             "built-in defaults",
             InspectionSettings::default(),
+        ));
+    }
+    if ide
+        .inspections
+        .profiles
+        .ide
+        .iter()
+        .chain(
+            ide.inspections
+                .profiles
+                .project
+                .get(&project.to_string_lossy().into_owned())
+                .into_iter()
+                .flatten(),
+        )
+        .any(|profile| profile.name == spec)
+    {
+        let mut groups = ide.inspections.clone();
+        groups
+            .profiles
+            .project_active
+            .insert(project.to_string_lossy().into_owned(), spec.into());
+        return Ok(Profile::from_groups(
+            spec,
+            "IDE/project inspection profile",
+            groups,
         ));
     }
     let file_name = format!("{}.xml", spec.replace(' ', "_"));

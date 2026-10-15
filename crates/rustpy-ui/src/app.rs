@@ -103,6 +103,7 @@ mod index_ui;
 mod inlay_code_vision;
 mod inlay_code_vision_ui;
 mod inplace_rename;
+mod inspection_infrastructure;
 mod install_package;
 mod intention_actions;
 mod intentions_accessibility;
@@ -1849,6 +1850,14 @@ impl IdeApp {
     /// Pushes open editor contents to the analysis database and refreshes
     /// semantic diagnostics for the active tab (debounced after edits).
     fn sync_analysis(&mut self, now: f64) {
+        for tab in &mut self.tabs {
+            tab.state.inspection_level = tab
+                .state
+                .path
+                .as_ref()
+                .map(|path| self.settings.inspections.profiles.level(path))
+                .unwrap_or_default();
+        }
         let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
             return;
         };
@@ -3897,36 +3906,22 @@ impl IdeApp {
         };
         self.snapshot(i, "Before Code Cleanup");
         self.sync_analysis_now();
-        const SAFE: &[&str] = &[
-            "PyUnusedImports",
-            "PyRedundantParentheses",
-            "PyNegatedIn",
-            "PyChainedComparisons",
-            "PyLenZeroCheck",
-            "PyIsLiteral",
-            "PyRaiseNotImplemented",
-            "PyBroadException",
-            "PyAssertTuple",
-            "PyComprehensionInCollectionCall",
-            "PEP8:E711",
-            "PEP8:E712",
-            "PEP8:W291",
-            "PEP8:W293",
-        ];
         let mut applied = 0;
         for _round in 0..3 {
             let Some((analysis, file)) = self.analysis_file(i) else {
                 break;
             };
-            let opts = InspectionOptions {
-                max_line_length: self.settings.editor.right_margin,
-                ..Default::default()
-            };
+            let mut opts = self.analysis_inputs().inspections;
+            if let Some(policy) = opts.policy.as_mut() {
+                policy.batch = true;
+            }
             let problems = inspections::inspect(&analysis, &file, &opts);
             let mut edits: Vec<(TextRange, String)> = Vec::new();
             for p in problems {
                 let code = p.diagnostic.code.to_string();
-                if !SAFE.iter().any(|c| code.starts_with(c)) {
+                if !inspections::infrastructure::inspection(&code)
+                    .is_some_and(|entry| entry.cleanup)
+                {
                     continue;
                 }
                 let Some(fix) = p.primary_fix() else { continue };
@@ -3946,17 +3941,31 @@ impl IdeApp {
             self.tabs[i].state.apply_text_edits(edits, "Code Cleanup");
             self.sync_analysis_now();
         }
-        if let Some((analysis, file)) = self.analysis_file(i) {
-            let edits = rustpy_format::imports::optimize_imports(
-                &file,
-                &inspections::unused_import_ranges_with(&analysis, &file),
-            );
-            if !edits.is_empty() {
-                applied += edits.len();
-                self.tabs[i]
-                    .state
-                    .apply_text_edits(edits, "Optimize imports");
-                self.sync_analysis_now();
+        let inputs = self.analysis_inputs();
+        if inputs.inspections.unused_imports
+            && !inputs
+                .disabled_inspections
+                .iter()
+                .any(|id| id == "PyUnusedImports")
+        {
+            if let Some((analysis, file)) = self.analysis_file(i).filter(|(_, file)| {
+                inputs
+                    .inspections
+                    .policy
+                    .as_ref()
+                    .is_none_or(|policy| policy.enabled(&file.path, "PyUnusedImports"))
+            }) {
+                let edits = rustpy_format::imports::optimize_imports(
+                    &file,
+                    &inspections::unused_import_ranges_with(&analysis, &file),
+                );
+                if !edits.is_empty() {
+                    applied += edits.len();
+                    self.tabs[i]
+                        .state
+                        .apply_text_edits(edits, "Optimize imports");
+                    self.sync_analysis_now();
+                }
             }
         }
         self.reformat_code();
@@ -3966,7 +3975,7 @@ impl IdeApp {
             return;
         }
         self.set_status(format!(
-            "Code Cleanup: {applied} fix(es) applied, imports optimized, code reformatted"
+            "Code Cleanup: {applied} fix(es) applied and code reformatted"
         ));
     }
 
@@ -5452,6 +5461,7 @@ impl IdeApp {
     fn editor_controls_available(&self) -> bool {
         self.editor_accessibility.owner.is_none()
             && !self.intention_menu.dialog_active()
+            && !self.bg.problems.infrastructure.dialog
             && !self.emmet_ui.active()
             && !self.injection_ui.active()
             && !self.generate_methods.active()
@@ -6300,7 +6310,8 @@ impl IdeApp {
                     .unwrap_or_else(|| PathBuf::from("/"));
                 self.dialog = Dialog::CloneRepo(Box::new(CloneState::new(dir)));
             }
-            CodeCleanup => self.code_cleanup(),
+            CodeCleanup | SilentCodeCleanup => self.code_cleanup(),
+            InspectCode | RunInspectionByName => self.show_inspection_runner(),
             InjectLanguage => self.inject_language_action(),
             EditInjectedFragment => self.edit_injected_fragment_action(),
             GoToInjectedReference => self.navigate_injected_reference(),
@@ -6970,7 +6981,7 @@ impl IdeApp {
             self.search_everywhere_gesture.reset();
             return;
         }
-        if self.intention_menu.dialog_active() {
+        if self.intention_menu.dialog_active() || self.bg.problems.infrastructure.dialog {
             self.run_panel.launcher.reset_ctrl_gesture();
             self.search_everywhere_gesture.reset();
             return;
@@ -7465,7 +7476,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Code", |ui| {
-                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ExternalDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::EmmetPreview, Action::SurroundWithEmmet, Action::InsertLiveTemplate, Action::SaveSelectionAsLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::InjectLanguage, Action::EditInjectedFragment, Action::GoToInjectedReference, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
+                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ExternalDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::EmmetPreview, Action::SurroundWithEmmet, Action::InsertLiveTemplate, Action::SaveSelectionAsLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::InspectCode, Action::RunInspectionByName, Action::CodeCleanup, Action::SilentCodeCleanup, Action::FillParagraph, Action::InjectLanguage, Action::EditInjectedFragment, Action::GoToInjectedReference, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("AI Actions", |ui| {
@@ -9795,6 +9806,10 @@ impl IdeApp {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        if self.bg.problems.infrastructure.dialog {
+            self.inspection_runner_dialog(ctx);
+            return;
+        }
         if self.intention_menu.dialog_active() {
             self.intention_run_dialog(ctx);
             return;
@@ -12195,7 +12210,9 @@ impl eframe::App for IdeApp {
             let rb = self.settings.editor.rainbow_brackets;
             for t in &mut self.tabs {
                 if t.state.semantic_highlighting != on || t.state.rainbow_brackets != rb {
-                    t.state.semantic_highlighting = on;
+                    t.state.semantic_highlighting = on
+                        && t.state.inspection_level
+                            == rustpy_settings::inspection_profiles::HighlightingLevel::All;
                     t.state.rainbow_brackets = rb;
                     t.state.invalidate_highlight();
                 }
