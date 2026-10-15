@@ -762,6 +762,8 @@ impl IdeApp {
         out.extend(self.deploy.pending_transfers().into_iter().map(|(_, label, _)| label));
         out.extend(self.notebook_process_labels());
         out.extend(self.database_process_labels());
+        out.extend(self.web_languages.stamps());
+        if self.collaboration_running() { out.push("Code With Me session".into()); }
         out.extend(self.settings_sync_pending().into_iter().map(|(_, name, _)|name));
         if self.diagram_panel.capture_owner().is_some() { out.push("Diagram model capture".into()); }
         if let Some((_, title)) = self.ide_capture_owner() { out.push(title); }
@@ -991,6 +993,9 @@ impl IdeApp {
     }
 
     pub(super) fn terminate_processes(&mut self) {
+        self.stop_web_languages();
+        self.stop_collaboration();
+        self.cancel_ai_inline();
         self.stop_all_settings_sync();
         self.stop_ide_capture(None);
         self.diagram_panel.cancel_capture();

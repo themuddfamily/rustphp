@@ -160,7 +160,7 @@ impl IdeApp {
         })
     }
     fn web_current(&self, snapshot: &Snapshot, caret: bool) -> bool {
-        !self.safe_mode
+        !self.project_safe_mode()
             && self
                 .project_scope()
                 .is_some_and(|scope| scope.contains(&snapshot.path))
@@ -195,7 +195,7 @@ impl IdeApp {
         snapshot: &Snapshot,
         provider: Option<&str>,
     ) -> Result<Key, String> {
-        if self.safe_mode {
+        if self.project_safe_mode() {
             return Err("Trust the project before starting installed language tools".into());
         }
         if !self.settings.web_development.enabled {
@@ -341,7 +341,7 @@ impl IdeApp {
         self.web_request(Kind::Definition)
     }
     pub(super) fn web_language_saved(&mut self, path: &Path) {
-        if self.safe_mode {
+        if self.project_safe_mode() {
             return;
         }
         for server in self.web_languages.servers.values() {
@@ -425,10 +425,11 @@ impl IdeApp {
         self.web_languages.plan = None;
     }
     pub(super) fn poll_web_languages(&mut self, ctx: &egui::Context) {
+        let project_safe_mode = self.project_safe_mode();
         let root = self.project.as_ref().map(|project| project.root.clone());
         for (key, server) in &self.web_languages.servers {
             if root.as_ref() != Some(&key.0)
-                || self.safe_mode
+                || project_safe_mode
                 || !self.settings.web_development.enabled
                 || self.settings.web_development.servers.get(&key.1) != Some(&server.spec)
             {
@@ -444,7 +445,7 @@ impl IdeApp {
             .suspended
             .load(std::sync::atomic::Ordering::Acquire)
             && self.settings.web_development.automatic
-            && !self.safe_mode
+            && !project_safe_mode
             && self
                 .web_languages
                 .last_auto
@@ -624,7 +625,7 @@ impl IdeApp {
         }
     }
     fn web_message(&mut self, key: &Key, message: Value) {
-        if self.safe_mode
+        if self.project_safe_mode()
             || self
                 .web_languages
                 .servers
@@ -1571,7 +1572,7 @@ impl IdeApp {
         }
     }
     fn web_launch(&mut self, kind: usize, script: Option<String>) {
-        if self.safe_mode {
+        if self.project_safe_mode() {
             return;
         }
         let Some(index) = self.active else { return };

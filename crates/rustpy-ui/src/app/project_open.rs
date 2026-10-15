@@ -95,6 +95,9 @@ impl IdeApp {
             for (debug, _) in &mut self.debug_sessions { debug.stop(); }
             self.deploy.cancel_all();
             self.db_panel.stop_all_database();
+            self.stop_web_languages();
+            self.stop_collaboration();
+            self.cancel_ai_inline();
             self.cancel_data_files_project();
             if let Some(project) = self.project.as_mut() {
                 project.interpreter_rx = None;

@@ -11210,6 +11210,7 @@ impl eframe::App for IdeApp {
         self.db_panel.poll_database();
         if self.diagram_panel.poll_capture() { ctx.request_repaint_after(std::time::Duration::from_millis(80)); }
         if self.db_panel.database_has_owners() { ctx.request_repaint_after(std::time::Duration::from_millis(50)); }
+        self.poll_web_languages(&ctx);
         self.poll_diagnostic_export();
         self.poll_ide_capture(&ctx, false);
         self.poll_debug_sessions(&ctx);
@@ -11794,6 +11795,9 @@ impl eframe::App for IdeApp {
             }
             self.diagram_panel.cancel_capture();
             let diagram_pending = self.diagram_panel.poll_capture();
+            self.stop_web_languages();
+            self.poll_web_languages(&ctx);
+            self.stop_collaboration();
             let diagnostic_capture_pending = self.poll_ide_capture(&ctx, true);
             let diagnostic_export_pending = self.diagnostic_export.retire();
             self.stop_update_transfer();
@@ -11817,6 +11821,8 @@ impl eframe::App for IdeApp {
                 || diagnostic_capture_pending
                 || diagram_pending
                 || diagnostic_export_pending
+                || self.web_languages.is_running()
+                || self.collaboration_running()
                 || self.settings_sync_busy()
                 || self.network_security_pending()
                 || self.update_transfer_state().is_some()

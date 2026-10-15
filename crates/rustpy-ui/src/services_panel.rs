@@ -52,6 +52,8 @@ pub enum ServiceId {
     Database(String),
     DatabaseSession(u64),
     SettingsSync(u64, String),
+    WebLanguages(Vec<String>),
+    Collaboration(String),
     Notebook(u64),
     Console(u64),
     Terminal(u64),

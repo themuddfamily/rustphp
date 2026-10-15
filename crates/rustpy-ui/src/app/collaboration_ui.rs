@@ -86,6 +86,12 @@ impl IdeApp {
         }
     }
     fn start_collaboration(&mut self, host: bool) {
+        if self.collaboration_running() {
+            self.collaboration.notice =
+                "Disconnect and wait for the current session to stop before starting another"
+                    .into();
+            return;
+        }
         if self.project_safe_mode() {
             self.collaboration.notice =
                 "Trust the current project before starting or joining collaboration".into();

@@ -462,6 +462,7 @@ impl IdeApp {
         if self.coordinated_quit_committed {
             self.poll_branch_workspace_jobs(ctx);
             self.poll_data_files(ctx);
+            self.poll_web_languages(ctx);
             self.db_panel.poll_database();
             self.poll_update_retirement(ctx);
             self.deploy.poll_retirement(ctx);
@@ -482,6 +483,8 @@ impl IdeApp {
                 || diagnostic_capture_pending
                 || diagram_pending
                 || diagnostic_export_pending
+                || self.web_languages.is_running()
+                || self.collaboration_running()
                 || self.settings_sync_busy()
                 || self.data_files.busy()
                 || self.db_panel.database_has_owners()
@@ -687,6 +690,8 @@ impl IdeApp {
         }
         labels.extend(self.notebook_process_labels());
         labels.extend(self.database_process_labels());
+        labels.extend(self.web_languages.stamps());
+        if self.collaboration_running() { labels.push("Code With Me session".into()); }
         labels.extend(self.settings_sync_pending().into_iter().map(|(_,name,_)|name));
         if self.diagram_panel.capture_owner().is_some() { labels.push("Diagram model capture".into()); }
         if let Some((_, title)) = self.ide_capture_owner() { labels.push(title); }
@@ -752,7 +757,7 @@ impl IdeApp {
                             ),
                             (
                                 self.git_panel.branch_workspace.job_stamp(),
-                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending(),(self.database_process_stamp(),self.ide_capture_owner(),self.diagnostic_export.stamp(),self.diagram_panel.capture_owner(),self.settings_sync_pending()))
+                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending(),(self.database_process_stamp(),self.ide_capture_owner(),self.diagnostic_export.stamp(),self.diagram_panel.capture_owner(),self.settings_sync_pending(),(self.web_languages.stamps(),self.collaboration_stamp())))
                             )
                         )
                     )

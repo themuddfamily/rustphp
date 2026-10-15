@@ -1159,6 +1159,8 @@ impl IdeApp {
             }
         }
         items.extend(self.py_console.configuration_stop_items());
+        if self.web_languages.is_running() { items.push(StopItem::WebLanguages(self.web_languages.stamps())); }
+        if self.collaboration_running() { items.push(StopItem::Collaboration(self.collaboration_stamp())); }
         items.extend(self.settings_sync_pending().into_iter().map(|(id, name, stamp)|StopItem::SettingsSync(id,name,stamp)));
         if let Some((id, title)) = self.ide_capture_owner() { items.push(StopItem::IdeDiagnostic(id, title)); }
         if let Some(id) = self.diagram_panel.capture_owner() { items.push(StopItem::DiagramCapture(id)); }
@@ -1197,6 +1199,8 @@ impl IdeApp {
     fn stop_items(&mut self, items: Vec<StopItem>) {
         for item in items {
             match item {
+                StopItem::WebLanguages(stamps) => { if stamps==self.web_languages.stamps() { self.stop_web_languages(); } },
+                StopItem::Collaboration(stamp) => { if stamp==self.collaboration_stamp() { self.stop_collaboration(); } },
                 StopItem::SettingsSync(id, _, stamp) => { if self.settings_sync_pending().iter().any(|owner|owner.0==id && owner.2==stamp) { self.stop_settings_sync(id); } },
                 StopItem::Database(id, _) => self.db_panel.stop_database(id),
                 StopItem::IdeDiagnostic(id, _) => self.stop_ide_capture(Some(id)),
