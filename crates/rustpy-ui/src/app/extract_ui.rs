@@ -357,30 +357,47 @@ mod tests {
         let mut state = Some(state);
         let context = egui::Context::default();
         crate::theme::install_fonts(&context);
-        let output = context.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 900.0),
-                )),
-                ..Default::default()
-            },
-            |context| {
-                let context = context.ctx();
-                if let Some(state) = state.take() {
-                    app.draw_extract_dialog(context, state);
-                }
-            },
-        );
+        let mut shapes = Vec::new();
+        // egui's Area deliberately paints its first frame invisibly while it
+        // measures the window. Retain the real dialog state into its visible frame.
+        for pass in 0..2 {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |context| {
+                    let context = context.ctx();
+                    if let Some(state) = state.take() {
+                        app.draw_extract_dialog(context, state);
+                    }
+                },
+            );
+            shapes = std::mem::take(&mut output.shapes);
+            // No GPU renderer participates in this fixture. Dispose atlas deltas
+            // before any assertion can unwind and trigger a second panic.
+            output.drop_without_applying_deltas();
+            if pass == 0 {
+                let Dialog::Extract(retained) = std::mem::replace(&mut app.dialog, Dialog::None)
+                else {
+                    panic!("extract dialog disappeared during its sizing frame")
+                };
+                assert_eq!(retained.source, source);
+                assert_eq!(retained.destination, CallableDestination::Automatic);
+                state = Some(retained);
+            }
+        }
         for label in [
             "Automatic method/function",
             "Replace exact duplicate statement blocks in this scope",
             "Preview",
             "Refactor",
         ] {
-            assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text().contains(label))),"{label}");
+            assert!(shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text().contains(label))),"{label}");
         }
-        output.drop_without_applying_deltas();
         assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), source);
     }
     #[test]
