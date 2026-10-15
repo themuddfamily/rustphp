@@ -382,9 +382,9 @@ fn http_get(
         url: url.to_string(),
         message,
     };
-    check_http_url(url).map_err(&fail)?;
+    check_http_url(url).map_err(fail)?;
     let mut target = url::Url::parse(url).map_err(|error| fail(error.to_string()))?;
-    validate_target(&target).map_err(&fail)?;
+    validate_target(&target).map_err(fail)?;
     let started = Instant::now();
     let mut visited = BTreeSet::new();
     let response = loop {
@@ -421,7 +421,7 @@ fn http_get(
             let location = response
                 .header("location")
                 .ok_or_else(|| fail("Marketplace redirect has no Location".into()))?;
-            target = redirect_target(&target, location).map_err(&fail)?;
+            target = redirect_target(&target, location).map_err(fail)?;
             continue;
         }
         if !(200..300).contains(&response.status()) {

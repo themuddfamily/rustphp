@@ -321,7 +321,7 @@ pub fn invoke(
     config.consume_fuel(true);
     let engine = Engine::new(&config);
     preflight(&bytes)?;
-    let module = Module::new(&engine, &mut &bytes[..]).map_err(|e| e.to_string())?;
+    let module = Module::new(&engine, &bytes[..]).map_err(|e| e.to_string())?;
     if module.imports().next().is_some() {
         return Err("Plugin imports are forbidden; use the JSON capability API".into());
     }
