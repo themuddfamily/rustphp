@@ -6,6 +6,7 @@ pub mod env;
 pub mod files;
 pub mod framework_catalog;
 pub mod interpreter;
+pub mod interpreter_remote;
 #[cfg(all(test, unix))]
 mod interpreter_provider_fixture;
 pub mod native_skeleton;

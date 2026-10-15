@@ -2713,9 +2713,11 @@ impl IdeApp {
             return;
         };
         let root = p.root.clone();
+        let discovering = p.interpreter_rx.is_some();
         let interpreters = p.interpreters.clone();
         let current = p.interpreter.as_ref().map(|i| i.path.clone());
         ui.heading("Python Interpreter");
+        if ui.button("Add New Interpreter / Show All…").clicked() { self.open_interpreter_management(); }
         let mut select: Option<Interpreter> = None;
         egui::Grid::new("interp_grid")
             .num_columns(3)
@@ -2727,7 +2729,13 @@ impl IdeApp {
                     if ui.radio(is_cur, format!("Python {}", i.version)).clicked() && !is_cur {
                         select = Some(i.clone());
                     }
-                    ui.label(egui::RichText::new(&i.kind).color(theme.text_dim));
+                    ui.label(egui::RichText::new(&i.kind).color(theme.text_dim)).on_hover_ui(|ui| {
+                        if let Some(Ok(metadata)) = rustpy_project::interpreter::cached_probe(&i.path) {
+                            ui.label(format!("{} / {} bit", metadata.architecture, metadata.bits));
+                            ui.label(metadata.full_version);
+                            for (name, path) in metadata.sysconfig { ui.label(format!("{name}: {}", path.display())); }
+                        }
+                    });
                     ui.label(
                         egui::RichText::new(i.path.display().to_string())
                             .color(theme.text_dim)
@@ -2757,23 +2765,14 @@ impl IdeApp {
             );
             if ui.button("Add").clicked() {
                 let path = PathBuf::from(self.settings_ui.interpreter_input.trim());
-                match rustpy_project::interpreter::probe(&path, "custom") {
-                    Some(i) => {
-                        if let Some(p) = &mut self.project {
-                            p.interpreters.retain(|x| x.path != i.path);
-                            p.interpreters.insert(0, i.clone());
-                        }
-                        self.select_interpreter(i);
-                        self.settings_ui.message = Some("Interpreter added".into());
-                    }
-                    None => {
-                        self.settings_ui.message = Some("Not a working Python interpreter".into())
-                    }
+                match rustpy_project::interpreter_remote::DiscoveryJob::local(path, !self.safe_mode) {
+                    Ok(job) => self.pending_dialog = Some(Dialog::InterpreterProbe { root: root.clone(), job }),
+                    Err(error) => self.settings_ui.message = Some(error),
                 }
             }
         });
         if ui
-            .button("Add remote interpreter (SSH / Docker / WSL)…")
+            .button("Add remote interpreter (SSH / Docker / Compose / WSL / Vagrant)…")
             .clicked()
         {
             self.pending_dialog = Some(Dialog::RemoteInterpreter {
@@ -2782,6 +2781,24 @@ impl IdeApp {
                 python: "python3".into(),
                 error: None,
             });
+        }
+        for candidate in rustpy_project::interpreter_remote::configured_candidates(&Settings::config_dir().join("interpreters"), &root) {
+            ui.horizontal(|ui| {
+                ui.label(candidate.label());
+                if ui.add_enabled(!self.safe_mode, egui::Button::new("Discover configured interpreter")).clicked() {
+                    match rustpy_project::interpreter_remote::DiscoveryJob::remote(candidate.clone(), Settings::config_dir().join("interpreters"), !self.safe_mode) {
+                        Ok(job) => self.pending_dialog = Some(Dialog::InterpreterProbe { root: root.clone(), job }),
+                        Err(error) => self.settings_ui.message = Some(error),
+                    }
+                }
+            });
+        }
+        if let Some(path) = self.project.as_ref().and_then(|p| p.tree.model().sdk).or(self.effective_workspace().interpreter) {
+            if !interpreters.iter().any(|i| i.path == path) && !discovering {
+                let label = rustpy_project::interpreter::cached_probe(&path).and_then(Result::err)
+                    .map(|invalid| invalid.label()).unwrap_or_else(|| format!("Invalid interpreter: {} (saved SDK is unavailable or could not be probed)", path.display()));
+                ui.colored_label(theme.error, label);
+            }
         }
         ui.horizontal(|ui| {
             let venv = root.join(".venv");

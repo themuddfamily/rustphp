@@ -57,36 +57,135 @@ impl Interpreter {
     }
 }
 
-const PROBE: &str = r#"import sys, json
-print(json.dumps({"version": "%d.%d.%d" % sys.version_info[:3], "prefix": sys.prefix, "base_prefix": getattr(sys, "base_prefix", sys.prefix), "path": [p for p in sys.path if p], "platform": sys.platform}))"#;
+pub const PROBE: &str = r#"import sys, json, platform, struct, sysconfig
+print(json.dumps({"version": "%d.%d.%d" % sys.version_info[:3], "full_version": sys.version, "prefix": sys.prefix, "base_prefix": getattr(sys, "base_prefix", sys.prefix), "path": [p for p in sys.path if p], "platform": sys.platform, "architecture": platform.machine(), "bits": struct.calcsize("P") * 8, "sysconfig": sysconfig.get_paths()}))"#;
 
-/// Runs the interpreter at `path` to read its version and `sys.path`.
-pub fn probe(path: &Path, kind: &str) -> Option<Interpreter> {
-    let output = crate::probe::probe_output(path, &["-I", "-c", PROBE], Duration::from_secs(8))?;
-    let json: serde_json::Value = serde_json::from_slice(&output).ok()?;
-    let version = json["version"].as_str()?.to_string();
-    let prefix = PathBuf::from(json["prefix"].as_str()?);
-    let base_prefix = PathBuf::from(json["base_prefix"].as_str().unwrap_or(""));
-    let sys_path = json["path"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str())
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterpreterMetadata {
+    pub interpreter: Interpreter,
+    pub full_version: String,
+    pub architecture: String,
+    pub bits: u64,
+    pub sysconfig: std::collections::BTreeMap<String, PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidInterpreter {
+    pub path: PathBuf,
+    pub kind: String,
+    pub reason: String,
+}
+impl InvalidInterpreter {
+    pub fn label(&self) -> String {
+        format!(
+            "Invalid interpreter: {} ({})",
+            self.path.display(),
+            self.reason
+        )
+    }
+}
+
+/// Decode the same introspection payload for local and admitted remote probes.
+pub fn decode_metadata(
+    path: &Path,
+    kind: &str,
+    output: &[u8],
+) -> Result<InterpreterMetadata, String> {
+    let json: serde_json::Value =
+        serde_json::from_slice(output).map_err(|e| format!("Invalid introspection JSON: {e}"))?;
+    let required = |key: &str| {
+        json[key]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| format!("Missing {key}"))
+    };
+    let version = required("version")?.to_owned();
+    if version.split('.').count() != 3 || !version.split('.').all(|v| v.parse::<u32>().is_ok()) {
+        return Err("Invalid Python version".into());
+    }
+    let prefix = PathBuf::from(required("prefix")?);
+    let base_prefix = PathBuf::from(
+        json["base_prefix"]
+            .as_str()
+            .unwrap_or_else(|| json["prefix"].as_str().unwrap()),
+    );
+    let paths = json["path"].as_array().ok_or("Missing sys.path")?;
+    let sys_path = paths
+        .iter()
+        .map(|v| {
+            v.as_str()
                 .map(PathBuf::from)
+                .ok_or("Invalid sys.path entry")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let sysconfig = json["sysconfig"]
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| Some((k.clone(), PathBuf::from(v.as_str()?))))
                 .collect()
         })
         .unwrap_or_default();
-    let platform = json["platform"].as_str().unwrap_or("").to_string();
-    let is_venv = prefix != base_prefix;
-    Some(Interpreter {
-        path: path.to_path_buf(),
-        version,
-        prefix,
-        sys_path,
-        is_venv,
-        platform,
-        kind: kind.to_string(),
+    Ok(InterpreterMetadata {
+        interpreter: Interpreter {
+            path: path.to_path_buf(),
+            version,
+            is_venv: prefix != base_prefix,
+            prefix,
+            sys_path,
+            platform: required("platform")?.to_owned(),
+            kind: kind.to_owned(),
+        },
+        full_version: json["full_version"].as_str().unwrap_or("").to_owned(),
+        architecture: json["architecture"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_owned(),
+        bits: json["bits"].as_u64().unwrap_or(0),
+        sysconfig,
     })
+}
+
+pub fn probe_detailed(path: &Path, kind: &str) -> Result<InterpreterMetadata, InvalidInterpreter> {
+    let mut command = Command::new(path);
+    command.args(["-I", "-c", PROBE]);
+    let result = crate::probe::command_output(command, Duration::from_secs(8))
+        .map_err(|e| format!("{e:?}"))
+        .and_then(|out| decode_metadata(path, kind, &out))
+        .map_err(|reason| InvalidInterpreter {
+            path: path.into(),
+            kind: kind.into(),
+            reason,
+        });
+    if let Ok(mut cache) = metadata_cache().lock() {
+        if cache.len() >= 256 && !cache.contains_key(path) {
+            cache.pop_first();
+        }
+        cache.insert(path.to_path_buf(), result.clone());
+    }
+    result
+}
+
+// Metadata is retained separately to preserve the stable Interpreter wire format.
+fn metadata_cache() -> &'static std::sync::Mutex<
+    std::collections::BTreeMap<PathBuf, Result<InterpreterMetadata, InvalidInterpreter>>,
+> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::BTreeMap<PathBuf, Result<InterpreterMetadata, InvalidInterpreter>>,
+        >,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+pub fn cached_probe(path: &Path) -> Option<Result<InterpreterMetadata, InvalidInterpreter>> {
+    metadata_cache().lock().ok()?.get(path).cloned()
+}
+
+/// Runs the interpreter at `path` to read its version and `sys.path`.
+pub fn probe(path: &Path, kind: &str) -> Option<Interpreter> {
+    probe_detailed(path, kind)
+        .ok()
+        .map(|metadata| metadata.interpreter)
 }
 
 /// Candidate interpreter paths with their origin kind, without probing.
@@ -103,11 +202,14 @@ pub fn candidate_paths_with(
     project_root: Option<&Path>,
     include_project_envs: bool,
 ) -> Vec<(PathBuf, String)> {
-    let mut out = all_candidates(if include_project_envs {
-        project_root
-    } else {
-        None
-    });
+    let mut out = all_candidates(
+        if include_project_envs {
+            project_root
+        } else {
+            None
+        },
+        include_project_envs,
+    );
     if let (Some(root), false) = (project_root, include_project_envs) {
         let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         out.retain(|(p, _)| {
@@ -118,9 +220,12 @@ pub fn candidate_paths_with(
     out
 }
 
-fn all_candidates(project_root: Option<&Path>) -> Vec<(PathBuf, String)> {
+fn all_candidates(project_root: Option<&Path>, allow_tools: bool) -> Vec<(PathBuf, String)> {
     let home = dirs::home_dir().unwrap_or_default();
     let mut out = project_tool_envs(project_root);
+    if allow_tools {
+        out.extend(platform_tool_candidates());
+    }
     for c in candidate_paths_in(project_root, &home, &|k| std::env::var(k).ok()) {
         if !out.iter().any(|(p, _)| p == &c.0) {
             out.push(c);
@@ -172,6 +277,11 @@ fn project_tool_envs(project_root: Option<&Path>) -> Vec<(PathBuf, String)> {
             out.push((env.join(bin).join(exe), "hatch venv".to_string()));
         }
     }
+    if pyproject.contains("[tool.pdm") || root.join("pdm.lock").is_file() {
+        if let Some(python) = ask("pdm", &["info", "--python"]) {
+            out.push((python, "pdm venv".to_string()));
+        }
+    }
     out.retain(|(p, _)| p.is_file());
     out
 }
@@ -182,36 +292,9 @@ fn run_in_dir_with_timeout(
     dir: &Path,
     timeout: Duration,
 ) -> Option<Vec<u8>> {
-    let mut child = Command::new(path)
-        .args(args)
-        .current_dir(dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let start = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return None;
-                }
-                let mut out = Vec::new();
-                use std::io::Read;
-                child.stdout.take()?.read_to_end(&mut out).ok()?;
-                return Some(out);
-            }
-            Ok(None) => {
-                if start.elapsed() > timeout {
-                    let _ = child.kill();
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(_) => return None,
-        }
-    }
+    let mut command = Command::new(path);
+    command.args(args).current_dir(dir);
+    crate::probe::command_output(command, timeout).ok()
 }
 
 /// Normalized project name as Poetry/Pipenv put it in env directory names.
@@ -316,9 +399,14 @@ pub fn candidate_paths_in(
     if let Some(c) = env("CONDA_PREFIX") {
         push(PathBuf::from(c).join(bin).join(exe), "conda");
     }
-    for name in ["python3", "python"] {
-        if let Ok(p) = which::which(name) {
-            push(p, "system");
+    if let Some(path) = env("PATH") {
+        for dir in std::env::split_paths(&path) {
+            if !dir.is_absolute() {
+                continue;
+            }
+            for executable in python_files(&dir) {
+                push(executable, "system");
+            }
         }
     }
     for v in ["3.14", "3.13", "3.12", "3.11", "3.10", "3.9", "3.8"] {
@@ -376,6 +464,9 @@ pub fn candidate_paths_in(
             push(e.path().join("bin").join("python3"), "uv");
         }
     }
+    for (path, kind) in additional_local_candidates(project_root, home, env) {
+        push(path, &kind);
+    }
     for (p, kind) in others {
         push(p, &kind);
     }
@@ -386,12 +477,23 @@ pub fn candidate_paths_in(
 /// virtual environments (their `python` links to the same base interpreter).
 fn dedup_candidates(mut out: Vec<(PathBuf, String)>) -> Vec<(PathBuf, String)> {
     let mut seen: Vec<PathBuf> = Vec::new();
-    out.retain(|(p, _)| {
+    out.retain(|(p, kind)| {
+        let managed_env = [
+            "venv",
+            "conda",
+            "poetry",
+            "pipenv",
+            "hatch",
+            "pdm",
+            "virtualenv",
+        ]
+        .iter()
+        .any(|name| kind.contains(name));
         let in_venv = p
             .parent()
             .and_then(Path::parent)
             .is_some_and(|env| env.join("pyvenv.cfg").is_file());
-        let key = if in_venv {
+        let key = if in_venv || managed_env {
             p.clone()
         } else {
             p.canonicalize().unwrap_or_else(|_| p.clone())
@@ -428,9 +530,22 @@ pub fn discover_interpreters_with_preferred(
     trusted: bool,
     preferred: Option<&Path>,
 ) -> Vec<Interpreter> {
+    let model = trusted
+        .then(|| project_root.and_then(|root| crate::project::ProjectModel::try_load(root).ok()))
+        .flatten();
+    let project_sdk = model.as_ref().and_then(|model| model.sdk.as_deref());
+    let mut candidates = Vec::new();
+    if let Some(model) = &model {
+        for module in &model.modules {
+            if let Some(path) = &module.sdk {
+                candidates.push((path.clone(), "module SDK".into()));
+            }
+        }
+    }
+    candidates.extend(candidate_paths_with(project_root, trusted));
     discover_candidates(
-        candidate_paths_with(project_root, trusted),
-        trusted.then_some(preferred).flatten(),
+        candidates,
+        trusted.then_some(project_sdk.or(preferred)).flatten(),
         probe,
     )
 }
@@ -441,19 +556,25 @@ fn discover_candidates(
     mut probe_candidate: impl FnMut(&Path, &str) -> Option<Interpreter>,
 ) -> Vec<Interpreter> {
     let mut out = Vec::new();
+    let started = std::time::Instant::now();
     if let Some(path) = preferred {
         if let Some(interpreter) = probe_candidate(path, "workspace") {
             out.push(interpreter);
         }
     }
-    for (path, kind) in candidates {
+    for (path, kind) in candidates.into_iter().take(256) {
+        if started.elapsed() >= Duration::from_secs(40) {
+            break;
+        }
         if out.iter().any(|i: &Interpreter| i.path == path) {
             continue;
         }
         if let Some(interpreter) = probe_candidate(&path, &kind) {
-            if !out.iter().any(|i: &Interpreter| {
-                i.prefix == interpreter.prefix && i.version == interpreter.version
-            }) {
+            if kind == "module SDK"
+                || !out.iter().any(|i: &Interpreter| {
+                    i.prefix == interpreter.prefix && i.version == interpreter.version
+                })
+            {
                 out.push(interpreter);
             }
         }
@@ -638,4 +759,383 @@ mod tests {
         discover_interpreters_with_preferred(Some(dir.path()), false, Some(&provider));
         assert!(!marker.exists());
     }
+}
+
+fn sorted_children(dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .take(4096)
+        .map(|e| e.path())
+        .collect();
+    paths.sort();
+    paths
+}
+fn python_files(dir: &Path) -> Vec<PathBuf> {
+    sorted_children(dir)
+        .into_iter()
+        .filter(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let name = name.strip_suffix(".exe").unwrap_or(&name);
+            (name == "python"
+                || name == "python3"
+                || name
+                    .strip_prefix("python3.")
+                    .is_some_and(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit())))
+                && path.is_file()
+        })
+        .collect()
+}
+fn additional_local_candidates(
+    project: Option<&Path>,
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    let (bin, exe) = bin_exe();
+    let data = env("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/share"));
+    let mut version_stores = vec![
+        (
+            env("PYENV_ROOT")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".pyenv"))
+                .join("versions"),
+            "pyenv",
+        ),
+        (
+            env("ASDF_DATA_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".asdf"))
+                .join("installs/python"),
+            "asdf",
+        ),
+        (
+            env("UV_PYTHON_INSTALL_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| data.join("uv/python")),
+            "uv",
+        ),
+        (
+            PathBuf::from("/Library/Frameworks/Python.framework/Versions"),
+            "macOS framework",
+        ),
+        (home.join("Library/Python"), "macOS"),
+    ];
+    if let Some(local) = env("LOCALAPPDATA") {
+        version_stores.push((PathBuf::from(local).join("uv/python"), "uv"));
+    }
+    for (store, kind) in version_stores {
+        for version in sorted_children(&store) {
+            for relative in [
+                "bin/python",
+                "bin/python3",
+                "python.exe",
+                "install/python.exe",
+                "Scripts/python.exe",
+            ] {
+                out.push((version.join(relative), kind.into()));
+            }
+            // pyenv virtualenv plugin nests environments beneath each version.
+            for venv in sorted_children(&version.join("envs")) {
+                out.push((venv.join(bin).join(exe), kind.into()));
+            }
+        }
+    }
+    let mut brew = vec![
+        PathBuf::from("/opt/homebrew"),
+        PathBuf::from("/usr/local"),
+        home.join(".linuxbrew"),
+    ];
+    if let Some(prefix) = env("HOMEBREW_PREFIX") {
+        brew.insert(0, prefix.into());
+    }
+    for prefix in brew {
+        for python in python_files(&prefix.join("bin")) {
+            out.push((python, "Homebrew".into()));
+        }
+        for formula in sorted_children(&prefix.join("opt")) {
+            if formula
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("python"))
+            {
+                for python in python_files(&formula.join("bin")) {
+                    out.push((python, "Homebrew".into()));
+                }
+                for python in python_files(&formula.join("libexec/bin")) {
+                    out.push((python, "Homebrew".into()));
+                }
+            }
+        }
+    }
+    for dir in ["/usr/bin", "/usr/local/bin"] {
+        for python in python_files(Path::new(dir)) {
+            out.push((python, "system".into()));
+        }
+    }
+    let pdm = env("PDM_VENV_IN_PROJECT")
+        .filter(|v| v == "true")
+        .and(project)
+        .map(|p| p.join(".venv"));
+    if let Some(dir) = pdm {
+        out.push((dir.join(bin).join(exe), "pdm venv".into()));
+    }
+    let mut stores = vec![
+        (home.join(".venvs"), "virtualenv"),
+        (data.join("pdm/venvs"), "pdm"),
+        (home.join("Library/Application Support/pdm/venvs"), "pdm"),
+    ];
+    if let Some(path) = env("PDM_VENV_LOCATION") {
+        stores.insert(0, (path.into(), "pdm"));
+    }
+    if let Some(path) = env("POETRY_VIRTUALENVS_PATH") {
+        stores.insert(0, (path.into(), "poetry"));
+    }
+    if let Some(path) = env("POETRY_CACHE_DIR") {
+        stores.push((PathBuf::from(path).join("virtualenvs"), "poetry"));
+    }
+    if let Some(local) = env("LOCALAPPDATA") {
+        stores.push((PathBuf::from(local).join("pdm/venvs"), "pdm"));
+    }
+    for (store, kind) in stores {
+        for venv in sorted_children(&store) {
+            out.push((venv.join(bin).join(exe), format!("{kind} venv")));
+        }
+    }
+    let mut hatch_stores = vec![home.join("Library/Application Support/hatch/env/virtual")];
+    if let Some(path) = env("HATCH_DATA_DIR") {
+        hatch_stores.push(PathBuf::from(path).join("env/virtual"));
+    }
+    if let Some(local) = env("LOCALAPPDATA") {
+        hatch_stores.push(PathBuf::from(local).join("hatch/env/virtual"));
+    }
+    for store in hatch_stores {
+        for project in sorted_children(&store) {
+            for hash in sorted_children(&project) {
+                for venv in sorted_children(&hash) {
+                    out.push((venv.join(bin).join(exe), "hatch venv".into()));
+                }
+            }
+        }
+    }
+    if cfg!(windows) {
+        if let Some(prefix) = env("CONDA_PREFIX") {
+            out.push((PathBuf::from(prefix).join("python.exe"), "conda".into()));
+        }
+    }
+    if let Some(project) = project {
+        if let Ok(path) = std::fs::read_to_string(project.join(".pdm-python")) {
+            let path = PathBuf::from(path.trim());
+            out.push((
+                if path.is_absolute() {
+                    path
+                } else {
+                    project.join(path)
+                },
+                "pdm venv".into(),
+            ));
+        }
+    }
+    out.retain(|(path, _)| path.is_file());
+    out
+}
+
+/// Pure parsers make platform discovery testable without platform tools.
+pub fn windows_launcher_paths(output: &str) -> Vec<PathBuf> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let index = line.find(":\\")?;
+            let start = line[..index].char_indices().last()?.0;
+            Some(PathBuf::from(line[start..].trim().trim_matches('"')))
+        })
+        .collect()
+}
+pub fn windows_registry_paths(output: &str) -> Vec<PathBuf> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (_, value) = line.split_once("REG_SZ")?;
+            let path = PathBuf::from(value.trim().trim_matches('"'));
+            Some(
+                if path
+                    .extension()
+                    .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("exe"))
+                {
+                    path
+                } else {
+                    path.join("python.exe")
+                },
+            )
+        })
+        .collect()
+}
+
+fn platform_tool_candidates() -> Vec<(PathBuf, String)> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Ok(tool) = which::which("py.exe") {
+        if let Some(bytes) = crate::probe::probe_output(&tool, &["-0p"], Duration::from_secs(3)) {
+            out.extend(
+                windows_launcher_paths(&String::from_utf8_lossy(&bytes))
+                    .into_iter()
+                    .map(|p| (p, "Windows py launcher".into())),
+            );
+        }
+    }
+    if let Ok(tool) = which::which("reg.exe") {
+        for hive in [
+            "HKCU\\Software\\Python",
+            "HKLM\\Software\\Python",
+            "HKLM\\Software\\WOW6432Node\\Python",
+        ] {
+            if let Some(bytes) = crate::probe::probe_output(
+                &tool,
+                &["query", hive, "/s", "/ve"],
+                Duration::from_secs(3),
+            ) {
+                out.extend(
+                    windows_registry_paths(&String::from_utf8_lossy(&bytes))
+                        .into_iter()
+                        .map(|p| (p, "Windows registry".into())),
+                );
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod discovery_provider_tests {
+    use super::*;
+    #[test]
+    fn metadata_retains_architecture_sysconfig_and_reports_invalid_payloads() {
+        let payload = br#"{"version":"3.14.1","full_version":"3.14.1 build","prefix":"/env","base_prefix":"/usr","path":["/env/lib"],"platform":"linux","architecture":"aarch64","bits":64,"sysconfig":{"purelib":"/env/lib/site-packages","include":"/env/include"}}"#;
+        let metadata = decode_metadata(Path::new("/env/bin/python"), "venv", payload).unwrap();
+        assert!(metadata.interpreter.is_venv);
+        assert_eq!(metadata.architecture, "aarch64");
+        assert_eq!(metadata.bits, 64);
+        assert_eq!(
+            metadata.sysconfig["purelib"],
+            PathBuf::from("/env/lib/site-packages")
+        );
+        assert!(decode_metadata(Path::new("python"), "system", b"not-json").is_err());
+        assert!(
+            decode_metadata(Path::new("python"), "system", br#"{"version":"unknown"}"#).is_err()
+        );
+    }
+    #[test]
+    fn platform_parsers_preserve_paths_with_spaces() {
+        assert_eq!(
+            windows_launcher_paths(
+                " -V:3.13 * C:\\Program Files\\Python313\\python.exe\r\n -V:3.12 C:\\Python312\\python.exe"
+            ),
+            vec![
+                PathBuf::from("C:\\Program Files\\Python313\\python.exe"),
+                PathBuf::from("C:\\Python312\\python.exe")
+            ]
+        );
+        assert_eq!(
+            windows_registry_paths("    (Default)    REG_SZ    C:\\Program Files\\Python313\r\n"),
+            vec![PathBuf::from(r"C:\Program Files\Python313").join("python.exe")]
+        );
+    }
+    #[test]
+    fn configured_local_stores_and_all_path_versions_are_candidates() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let (bin, exe) = bin_exe();
+        let named = [
+            (
+                temp.path().join("asdf/installs/python/3.15/bin/python"),
+                "asdf",
+            ),
+            (temp.path().join("pyenv/versions/3.15/bin/python"), "pyenv"),
+            (temp.path().join("uv/cpython-3.15/bin/python3"), "uv"),
+            (
+                temp.path().join("brew/opt/python@3.15/bin/python3.15"),
+                "Homebrew",
+            ),
+            (
+                temp.path().join("pdm/env-a").join(bin).join(exe),
+                "pdm venv",
+            ),
+            (temp.path().join("path/python3.15"), "system"),
+        ];
+        for (path, _) in &named {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "marker").unwrap();
+        }
+        let env = |key: &str| {
+            match key {
+                "ASDF_DATA_DIR" => Some(temp.path().join("asdf")),
+                "PYENV_ROOT" => Some(temp.path().join("pyenv")),
+                "UV_PYTHON_INSTALL_DIR" => Some(temp.path().join("uv")),
+                "HOMEBREW_PREFIX" => Some(temp.path().join("brew")),
+                "PDM_VENV_LOCATION" => Some(temp.path().join("pdm")),
+                "PATH" => Some(temp.path().join("path")),
+                _ => None,
+            }
+            .map(|p| p.to_string_lossy().into_owned())
+        };
+        let found = candidate_paths_in(Some(&project), &home, &env);
+        for (path, kind) in named {
+            assert!(found.contains(&(path, kind.into())), "{found:?}");
+        }
+    }
+}
+
+/// Shared bounded background discovery. Project/window owners hold only their
+/// result receiver, so replacing or closing a project cannot apply stale results.
+/// Rapid rediscovery requests cannot create an unbounded number of probe threads.
+pub fn discovery_receiver(
+    root: Option<PathBuf>,
+    trusted: bool,
+    preferred: Option<PathBuf>,
+) -> crossbeam_channel::Receiver<Vec<Interpreter>> {
+    struct Request {
+        root: Option<PathBuf>,
+        trusted: bool,
+        preferred: Option<PathBuf>,
+        reply: crossbeam_channel::Sender<Vec<Interpreter>>,
+    }
+    static REQUESTS: std::sync::OnceLock<crossbeam_channel::Sender<Request>> =
+        std::sync::OnceLock::new();
+    let requests = REQUESTS.get_or_init(|| {
+        let (sender, receiver) = crossbeam_channel::bounded::<Request>(8);
+        for index in 0..2 {
+            let receiver = receiver.clone();
+            std::thread::Builder::new()
+                .name(format!("interpreter-discovery-{index}"))
+                .spawn(move || {
+                    while let Ok(request) = receiver.recv() {
+                        let found = discover_interpreters_with_preferred(
+                            request.root.as_deref(),
+                            request.trusted,
+                            request.preferred.as_deref(),
+                        );
+                        let _ = request.reply.send(found);
+                    }
+                })
+                .expect("start interpreter discovery worker");
+        }
+        sender
+    });
+    let (reply, receiver) = crossbeam_channel::bounded(1);
+    if let Err(error) = requests.try_send(Request {
+        root,
+        trusted,
+        preferred,
+        reply,
+    }) {
+        log::warn!("Interpreter discovery queue is full or unavailable: {error}");
+        // The dropped reply sender completes the owner's receive as disconnected.
+    }
+    receiver
 }
