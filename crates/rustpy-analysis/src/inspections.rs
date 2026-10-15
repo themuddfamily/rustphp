@@ -313,7 +313,7 @@ pub fn inspect_cancellable(
     let inf = rustpy_semantic::infer::Inferer::new(db);
     if opts.type_checker {
         token.check()?;
-        type_check::run(&inf, file, &mut sink);
+        type_check::run(&inf, file, opts.python_version, &mut sink);
         type_capability_checks::run(&inf, file, &mut sink);
     }
     if opts.compatibility {
