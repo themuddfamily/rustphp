@@ -405,6 +405,7 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
         "RustPy",
         options,
         Box::new(move |cc| {
+            crate::performance_trace::record_creation_context(cc);
             // Bundled fonts at once, then the installed ones (editor and UI families,
             // fallbacks); the i18n plugin adds CJK fonts for the UI language on top.
             crate::fonts::start(
