@@ -29,7 +29,7 @@ fn all_deep_binary_prefixes_reuse_completed_operator_results() {
             );
             let initial = inf.binary_applications.get();
             for expression in &expressions {
-                let terms = (usize::from(expression.text_range().len()) + 3) / 4;
+                let terms = usize::from(expression.text_range().len()).div_ceil(4);
                 assert_eq!(
                     inf.type_of_expr(&file, expression).to_string(),
                     format!("Literal[{terms}]")
