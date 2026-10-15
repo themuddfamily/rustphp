@@ -718,6 +718,7 @@ impl IdeApp {
         }
         out.extend(self.deploy.pending_transfers().into_iter().map(|(_, label, _)| label));
         out.extend(self.notebook_process_labels());
+        if self.network_security_pending() { out.push("Password-store operations (must finish before exit)".into()); }
         if self.data_files.busy() {
             out.push("Data-file operation".into());
         }

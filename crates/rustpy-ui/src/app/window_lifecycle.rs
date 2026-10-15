@@ -11,6 +11,7 @@ pub struct QuitGuard {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QuitProgress {
+    PendingPersistence { message: String },
     PendingProcesses {
         processes: Vec<String>,
     },
@@ -143,6 +144,23 @@ impl IdeApp {
                     message: "Committed quit transaction mismatch".into(),
                 }
             };
+        }
+        if self.coordinated_quit.as_ref().is_some_and(|quit| quit.transaction == transaction) {
+            match self.network_security_retire_poll() {
+                Ok(true) => return QuitProgress::PendingPersistence {
+                    message: "Finishing pending password-store operations…".into(),
+                },
+                Ok(false) => {},
+                Err(error) => {
+                    // Managed participants reject readiness so the coordinator can
+                    // abort its entire unpublished cohort. Local Quit resumes UI.
+                    if self.coordinated_quit.as_ref().is_some_and(|quit| !quit.managed) {
+                        self.abort_coordinated_quit(transaction);
+                        self.set_status(format!("Quit cancelled: {error}"));
+                    }
+                    return QuitProgress::Rejected { message: format!("Password storage failed: {error}; cancel Quit and retry") };
+                }
+            }
         }
         if self
             .coordinated_quit
@@ -392,6 +410,7 @@ impl IdeApp {
             };
         }
         self.validate_coordinated_quit(transaction, guard)?;
+        if self.network_security_pending() { return Err("Password-store operations must finish before Quit commits".into()); }
         verify_checkpoint(transaction, guard)?;
         self.validate_coordinated_quit(transaction, guard)?;
         self.coordinated_quit_committed = true;
@@ -453,6 +472,7 @@ impl IdeApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint();
             } else {
+                crate::netsec::shutdown_prompts();
                 self.finish_update_restart();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -474,6 +494,10 @@ impl IdeApp {
         egui::Modal::new(egui::Id::new("coordinated_quit")).show(ctx, |ui| {
             ui.heading("Quit all RustPy windows");
             match &progress {
+                QuitProgress::PendingPersistence { message } => {
+                    ui.label(message);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(25));
+                }
                 QuitProgress::PendingProcesses { processes } => {
                     ui.label("These processes will stop after all windows are ready:");
                     for process in processes {
@@ -638,6 +662,7 @@ impl IdeApp {
             labels.push("Package operation".into());
         }
         labels.extend(self.notebook_process_labels());
+        if self.network_security_pending() { labels.push("Password-store operations (must finish before exit)".into()); }
         labels
     }
     fn quit_process_stamp(&self) -> String {
@@ -698,7 +723,7 @@ impl IdeApp {
                             ),
                             (
                                 self.git_panel.branch_workspace.job_stamp(),
-                                (self.github.stamp(),self.data_files.stamp())
+                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending())
                             )
                         )
                     )

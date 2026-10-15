@@ -12033,6 +12033,20 @@ impl eframe::App for IdeApp {
             }
         }
         if self.exit_requested {
+            match self.network_security_retire(&ctx) {
+                Ok(true) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    return;
+                }
+                Ok(false) => {},
+                Err(error) => {
+                    self.exit_requested = false;
+                    self.cancel_pending_update_restart();
+                    self.set_status(format!("Quit cancelled: password storage failed: {error}"));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    return;
+                }
+            }
             self.stop_update_transfer();
             self.poll_update_retirement(&ctx);
             self.deploy.cancel_all();
@@ -12062,6 +12076,7 @@ impl eframe::App for IdeApp {
             }
             self.save_workspace();
             let _ = self.settings_to_persist().save();
+            crate::netsec::shutdown_prompts();
             self.finish_update_restart();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }

@@ -224,6 +224,13 @@ impl IdeApp {
     /// never draw prompts, publish settings or enqueue follow-up operations here.
     /// Ok(true) means issued operations remain; Err requires aborting preparation.
     pub(super) fn network_security_retire(&mut self,ctx:&egui::Context)->Result<bool,String> {
+        let pending = self.network_security_retire_poll()?;
+        if pending { ctx.request_repaint_after(std::time::Duration::from_millis(25)); }
+        Ok(pending)
+    }
+
+    /// Also used by the shell's readiness poll, which does not paint a frame.
+    pub(super) fn network_security_retire_poll(&mut self)->Result<bool,String> {
         let outcomes=self.settings_ui.netsec.worker.as_mut().map(SafeWorker::poll).unwrap_or_default();
         for outcome in outcomes {
             if self.settings_ui.netsec.retirement_error.is_none() {
@@ -232,9 +239,7 @@ impl IdeApp {
             self.settings_ui.netsec.retired_outcomes.push(outcome);
         }
         if let Some(error)=&self.settings_ui.netsec.retirement_error { return Err(error.clone()); }
-        let pending=self.network_security_pending();
-        if pending { ctx.request_repaint_after(std::time::Duration::from_millis(25)); }
-        Ok(pending)
+        Ok(self.network_security_pending())
     }
 
     /// Each frame: starts the password-safe worker, applies its results, moves
