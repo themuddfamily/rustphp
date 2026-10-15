@@ -2213,6 +2213,51 @@ mod rerun_tests {
     }
 
     #[test]
+    fn deferred_transient_launch_preserves_absent_config_identity_and_quit_membership() {
+        for add_same_name in [false, true] {
+            let dir = scratch(if add_same_name {
+                "transient-replaced"
+            } else {
+                "transient-absent"
+            });
+            let mut app = app_with_project(&dir.0);
+            let cfg = RunConfig::for_script(&dir.0.join("srv.py"));
+            let id = running(&mut app, &cfg);
+            assert!(app.defer_run_replacement(
+                Some(id),
+                super::super::run_configuration_workflows::ReplacementLaunch::Configuration(
+                    cfg.clone(),
+                    RunMode::Run
+                )
+            ));
+            assert!(app
+                .run_workflow_stamps()
+                .iter()
+                .any(|stamp| stamp.starts_with(&format!("replacement:{id}:"))));
+            if add_same_name {
+                app.project
+                    .as_mut()
+                    .unwrap()
+                    .run_configs
+                    .upsert(cfg.clone());
+            }
+            poll_replacement(&mut app);
+            assert!(!app.run_workflows_pending());
+            assert!(app.run_workflow_stamps().is_empty());
+            let launched = app
+                .run_panel
+                .sessions
+                .iter()
+                .any(|session| session.id != id);
+            assert_eq!(
+                launched, !add_same_name,
+                "an absent source remains valid only while no same-name configuration is added"
+            );
+            stop_all(&mut app);
+        }
+    }
+
+    #[test]
     fn deferred_rerun_is_cancelled_if_configuration_changes_before_retirement() {
         let dir = scratch("changed-before-retirement");
         let mut app = app_with_project(&dir.0);

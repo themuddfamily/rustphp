@@ -10,6 +10,7 @@ pub(super) struct State {
     approved: Option<(PathBuf, RunConfig, RunMode)>,
     replacements: Vec<Replacement>,
 }
+#[derive(Debug)]
 pub(super) enum ReplacementLaunch {
     Configuration(RunConfig, RunMode),
     Command(String, crate::run_anything::CommandSpec),
@@ -589,16 +590,14 @@ impl IdeApp {
                     project.root == pending.root
                         && Arc::ptr_eq(&project.analysis, &pending.analysis)
                         && match &pending.launch {
-                            ReplacementLaunch::Configuration(_, _) => pending
-                                .configuration_identity
-                                .as_ref()
-                                .is_some_and(|identity| {
-                                    project
-                                        .run_configs
-                                        .configs
-                                        .iter()
-                                        .any(|stored| stored == identity)
-                                }),
+                            ReplacementLaunch::Configuration(cfg, _) => {
+                                let current = project
+                                    .run_configs
+                                    .configs
+                                    .iter()
+                                    .find(|stored| stored.name == cfg.name);
+                                current == pending.configuration_identity.as_ref()
+                            }
                             ReplacementLaunch::Command(_, _) => true,
                         }
                 });
@@ -754,6 +753,12 @@ impl IdeApp {
                     job.task.is_cancelled()
                 )
             })
+            .chain(self.run_workflows.replacements.iter().map(|pending| {
+                format!(
+                    "replacement:{}:{}:{:?}",
+                    pending.old, pending.file_session, pending.launch
+                )
+            }))
             .collect()
     }
     pub(super) fn run_workflows_pending(&self) -> bool {
