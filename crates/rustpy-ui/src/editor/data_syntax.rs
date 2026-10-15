@@ -114,6 +114,7 @@ impl Cache {
                     inputs.sql_dialect.as_deref(),
                     inputs.check_unused_ignore_patterns,
                     inputs.trusted,
+                    inputs.project_revision,
                 ) {
                     diagnostics.push(Diagnostic::warning(
                         at(

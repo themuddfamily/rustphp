@@ -23,6 +23,26 @@ fn family(id: &str, prefix: &str) -> bool {
     id == prefix || id.starts_with(&format!("{prefix}."))
 }
 pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, sink: &mut Sink) {
+    for (path, line, code, message) in &inputs.web_issues {
+        if Path::new(path) != file.path || !matches!(code.as_str(), "PyRoute" | "PySqlAlchemyModel")
+        {
+            continue;
+        }
+        let source = file.parse.syntax_node().text().to_string();
+        let offset = source
+            .split_inclusive('\n')
+            .take(line.saturating_sub(1))
+            .map(str::len)
+            .sum::<usize>()
+            .min(source.len());
+        sink.push(
+            TextRange::empty(TextSize::new(offset as u32)),
+            Severity::Warning,
+            code,
+            message.clone(),
+            vec![],
+        );
+    }
     catalog_checks(inf, file, inputs, sink);
     model_configuration(inf, file, sink);
     let mut endpoints = HashSet::new();

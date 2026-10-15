@@ -19,6 +19,7 @@ struct Key {
     interpreter: Option<PathBuf>,
     dialect: Option<String>,
     unused_ignore: bool,
+    revision: u64,
 }
 #[derive(Clone, Debug)]
 pub struct Issue {
@@ -44,13 +45,19 @@ pub fn inspect(
     dialect: Option<&str>,
     unused_ignore: bool,
     trusted: bool,
+    revision: u64,
 ) -> Vec<Issue> {
     if !trusted || source.len() > 2 * 1024 * 1024 {
         return Vec::new();
     }
     let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     let ignore = unused_ignore && path.file_name().is_some_and(|name| name == ".gitignore");
-    if !ignore && !matches!(extension, "sh" | "bash" | "js" | "mjs" | "cjs" | "sql") {
+    if !ignore
+        && !matches!(
+            extension,
+            "sh" | "bash" | "js" | "mjs" | "cjs" | "sql" | "rst"
+        )
+    {
         return Vec::new();
     }
     let key = Key {
@@ -59,6 +66,7 @@ pub fn inspect(
         interpreter: interpreter.map(Path::to_path_buf),
         dialect: dialect.map(str::to_string),
         unused_ignore,
+        revision,
     };
     let cache = CACHE.get_or_init(Default::default);
     if let Ok(cache) = cache.try_lock() {
@@ -166,12 +174,24 @@ fn run(key: &Key, cancel: &CancellationToken) -> Vec<Issue> {
                     .arg(&key.path);
                 command
             }
-            "sql" if key.dialect.as_deref() == Some("sqlite") => {
+            "sql" if key.dialect.is_some() => {
                 let Some(program) = &key.interpreter else {
                     return Vec::new();
                 };
                 let mut command = Command::new(program);
-                command.args(["-I", "-c", SQL]).arg(&key.path);
+                command
+                    .args(["-I", "-c", SQL])
+                    .arg(&key.path)
+                    .arg(key.dialect.as_deref().unwrap_or("sqlite"));
+                command
+            }
+            "rst" => {
+                let Some(program) = &key.interpreter else {
+                    return Vec::new();
+                };
+                let mut command = Command::new(program);
+                command.args(["-c", RST]).arg(&key.path);
+                command.env("PYTHONDONTWRITEBYTECODE", "1");
                 command
             }
             _ => return Vec::new(),
@@ -250,7 +270,7 @@ fn run(key: &Key, cancel: &CancellationToken) -> Vec<Issue> {
             .take(128)
             .collect();
     }
-    if extension == "sql" {
+    if matches!(extension, "sql" | "rst") {
         if let Ok(issues) = serde_json::from_slice::<Vec<(usize, String)>>(&out) {
             return issues
                 .into_iter()
@@ -258,7 +278,12 @@ fn run(key: &Key, cancel: &CancellationToken) -> Vec<Issue> {
                 .map(|(line, message)| Issue {
                     line,
                     column: 1,
-                    code: "SqlDialect".into(),
+                    code: if extension == "rst" {
+                        "RstInspection"
+                    } else {
+                        "SqlDialect"
+                    }
+                    .into(),
                     message,
                 })
                 .collect();
@@ -318,6 +343,18 @@ const SQL: &str = r#"
 import sys,sqlite3,json,pathlib
 text=pathlib.Path(sys.argv[1]).open(encoding='utf-8').read(2*1024*1024+1)
 if len(text)>2*1024*1024:print('[]');sys.exit(0)
+dialect=sys.argv[2]
+if dialect!='sqlite':
+ try:
+  import sqlglot
+  from sqlglot.errors import ParseError
+ except ImportError:print('[]');sys.exit(0)
+ aliases={'postgresql':'postgres','sqlserver':'tsql','mariadb':'mysql'}
+ dialect=aliases.get(dialect.lower(),dialect.lower())
+ if dialect not in sqlglot.Dialect.classes:print('[]');sys.exit(0)
+ try:sqlglot.parse(text,read=dialect,error_level=sqlglot.ErrorLevel.RAISE);issues=[]
+ except ParseError as error:issues=[(entry.get('line',1),entry.get('description',str(error))) for entry in error.errors[:128]]
+ print(json.dumps(issues));sys.exit(0)
 connection=sqlite3.connect(':memory:');issues=[];start=1;statement=''
 for line_no,line in enumerate(text.splitlines(True),1):
  statement+=line
@@ -332,5 +369,35 @@ if statement.strip():
  except sqlite3.Error as error:
   message=str(error)
   if any(word in message.lower() for word in ['syntax error','incomplete input','unrecognized token']):issues.append((start,message))
+print(json.dumps(issues[:128]))
+"#;
+
+// A real Sphinx application loads configured extensions and its cross-document
+// environment. It runs only in the admitted trusted-project child, never in UI.
+const RST: &str = r#"
+import sys,pathlib,tempfile,io,json,re
+path=pathlib.Path(sys.argv[1]).resolve();conf=None
+for parent in list(path.parents)[:16]:
+ if (parent/'conf.py').is_file():conf=parent;break
+warnings=io.StringIO();issues=[]
+try:
+ if conf is not None:
+  from sphinx.application import Sphinx
+  with tempfile.TemporaryDirectory(prefix='rustpy-sphinx-') as output:
+   app=Sphinx(str(conf),str(conf),output,output+'/doctrees','dummy',status=None,warning=warnings,freshenv=True,warningiserror=False,confoverrides={'nitpicky':True})
+   app.build(force_all=True)
+ else:
+  from docutils.core import publish_doctree
+  text=path.open(encoding='utf-8').read(2*1024*1024+1)
+  if len(text)>2*1024*1024:print('[]');sys.exit(0)
+  publish_doctree(text,source_path=str(path),settings_overrides={'warning_stream':warnings,'report_level':2,'halt_level':6,'file_insertion_enabled':False,'raw_enabled':False})
+except ImportError:print('[]');sys.exit(0)
+except Exception:pass
+for line in warnings.getvalue().splitlines()[:4096]:
+ match=re.match(r'^(.*?):(\d+):\s*(?:WARNING|ERROR|SEVERE|\((?:WARNING|ERROR|SEVERE)/\d+\))[: ]*(.*)',line)
+ if not match:continue
+ try:owner=pathlib.Path(match.group(1)).resolve()
+ except Exception:continue
+ if owner==path:issues.append((int(match.group(2)),match.group(3)))
 print(json.dumps(issues[:128]))
 "#;

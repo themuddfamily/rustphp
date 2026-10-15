@@ -24,6 +24,7 @@ pub struct Catalog {
     pub settings: Vec<String>,
     pub migrations: Vec<String>,
     pub model_issues: Vec<(String, String, String)>,
+    pub web_issues: Vec<(String, usize, String, String)>,
     pub fixtures: Vec<String>,
     pub fixtures_complete: bool,
 }
@@ -156,6 +157,33 @@ pub fn capture(
                 if let Ok(value) = serde_json::from_str(line) {
                     catalog = value;
                 }
+            }
+        }
+    }
+    if file.extension().is_some_and(|extension| extension == "py") && !cancel.is_cancelled() {
+        // Inspect actual registered framework metadata, never invoke endpoints.
+        let mut command = Command::new(interpreter);
+        command
+            .args(["-c", WEB])
+            .arg(root)
+            .arg(file)
+            .current_dir(root)
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+        if let Ok((out, _)) = crate::native_skeleton::supervise_tool(
+            &mut command,
+            cancel,
+            Duration::from_secs(5),
+            2 * 1024 * 1024,
+        ) {
+            if let Some(issues) = String::from_utf8_lossy(&out)
+                .lines()
+                .rev()
+                .find_map(|line| {
+                    line.strip_prefix("RUSTPY_WEB:")
+                        .and_then(|value| serde_json::from_str(value).ok())
+                })
+            {
+                catalog.web_issues = issues;
             }
         }
     }
@@ -392,3 +420,88 @@ pub fn invalidate(root: &Path, interpreter: Option<&Path>) {
         }
     }
 }
+
+const WEB: &str = r#"
+import sys,pathlib,ast,importlib,inspect,json
+root=pathlib.Path(sys.argv[1]).resolve();path=pathlib.Path(sys.argv[2]).resolve();issues=[]
+try:
+ source=path.open(encoding='utf-8').read(262145)
+ if len(source)>262144:raise ValueError()
+ tree=ast.parse(source)
+ # A real framework import must be present before executing its trusted module.
+ frameworks={'fastapi','flask','sqlalchemy'}
+ if not any((isinstance(n,ast.ImportFrom) and (n.module or '').split('.')[0] in frameworks) or (isinstance(n,ast.Import) and any(a.name.split('.')[0] in frameworks for a in n.names)) for n in tree.body):raise ValueError()
+ relative=path.relative_to(root).with_suffix('');parts=list(relative.parts)
+ if parts[-1]=='__init__':parts.pop()
+ if not parts or any(not part.isidentifier() for part in parts):raise ValueError()
+ sys.path.insert(0,str(root));module=importlib.import_module('.'.join(parts))
+ functions={n.name:n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))}
+ classes={n.name:n for n in tree.body if isinstance(n,ast.ClassDef)}
+ def issue(line,code,message):
+  if len(issues)<128:issues.append((str(path),line,code,str(message)[:1000]))
+ try:
+  from fastapi import FastAPI,APIRouter
+  from pydantic import ValidationError
+  try:
+   from pydantic import TypeAdapter
+  except ImportError:TypeAdapter=None
+  for app in list(vars(module).values())[:4096]:
+   if not isinstance(app,(FastAPI,APIRouter)):continue
+   for route in list(app.routes)[:2048]:
+    endpoint=getattr(route,'endpoint',None);model=getattr(route,'response_model',None)
+    if endpoint is None or model is None or getattr(endpoint,'__module__',None)!=module.__name__:continue
+    function=functions.get(getattr(endpoint,'__name__',''))
+    if function is None:continue
+    # Literal return expressions only: no endpoint execution or guessed body VM.
+    pending=list(function.body);steps=0
+    while pending and steps<4096:
+     node=pending.pop();steps+=1
+     if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef,ast.Lambda)):continue
+     if isinstance(node,ast.Return):
+      try:value=ast.literal_eval(node.value)
+      except Exception:continue
+      try:
+       if TypeAdapter is not None:TypeAdapter(model).validate_python(value)
+       else:
+        from pydantic import parse_obj_as
+        parse_obj_as(model,value)
+      except ValidationError:issue(node.lineno,'PyRoute','Literal endpoint return does not satisfy its registered response_model')
+      except Exception:pass
+     else:pending.extend(ast.iter_child_nodes(node))
+ except ImportError:pass
+ try:
+  from flask import Flask
+  for app in list(vars(module).values())[:4096]:
+   if not isinstance(app,Flask):continue
+   for endpoint in list(app.view_functions.values())[:2048]:
+    if getattr(endpoint,'__module__',None)!=module.__name__:continue
+    function=functions.get(getattr(endpoint,'__name__',''))
+    if function is None:continue
+    for node in function.body:
+     if not isinstance(node,ast.Return):continue
+     try:value=ast.literal_eval(node.value)
+     except Exception:continue
+     if value is None or isinstance(value,(bool,int,float,complex,set)):issue(node.lineno,'PyRoute','Flask view returns a value that cannot form a response')
+ except ImportError:pass
+ try:
+  from sqlalchemy import inspect as sa_inspect
+  for name,node in list(classes.items())[:512]:
+   cls=getattr(module,name,None)
+   if not isinstance(cls,type):continue
+   mapper=sa_inspect(cls,raiseerr=False)
+   if mapper is None or not hasattr(mapper,'columns'):continue
+   try:
+    for column in list(mapper.columns)[:1024]:
+     default=getattr(column,'default',None)
+     value=getattr(default,'arg',None)
+     if default is None or callable(value) or value is None:continue
+     try:expected=column.type.python_type
+     except Exception:continue
+     if type(value) in (bool,int,float,str,bytes,list,dict,tuple) and isinstance(expected,type) and not isinstance(value,expected):issue(node.lineno,'PySqlAlchemyModel','Column '+str(column.key)+' default is incompatible with its declared SQL type')
+    # Resolving relationships catches real missing names and incompatible maps.
+    list(mapper.relationships)
+   except Exception as error:issue(node.lineno,'PySqlAlchemyModel','Invalid mapped relationship: '+str(error))
+ except ImportError:pass
+except Exception:pass
+print('RUSTPY_WEB:'+json.dumps(issues))
+"#;
