@@ -58,6 +58,7 @@ pub struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
+            update_before: Default::default(),
             inspection: None,
             auto_retries: 0,
             rejected_push: None,

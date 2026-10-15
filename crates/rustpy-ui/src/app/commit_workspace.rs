@@ -288,7 +288,7 @@ impl IdeApp {
         let Some(path) = tab.state.path.clone() else {
             return;
         };
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(tab.state.doc.text()) {
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(tab.state.doc.text().as_str()) {
             self.set_status("Save the current buffer before staging its hunk or line");
             return;
         }

@@ -1,6 +1,6 @@
 use super::workspace::*;
 use rustpy_db::Value;
-use rustpy_db::{session::Request, workspace::*};
+use rustpy_db::session::Request;
 impl DatabaseWorkspace {
     pub(super) fn console_ui(&mut self, ui: &mut egui::Ui) {
         if self.active.is_none() {
@@ -81,12 +81,12 @@ impl DatabaseWorkspace {
                     .map(|range| {
                         let start = sql
                             .char_indices()
-                            .nth(range.sorted()[0].index)
+                            .nth(range.sorted_cursors()[0].index)
                             .map(|(i, _)| i)
                             .unwrap_or(sql.len());
                         let end = sql
                             .char_indices()
-                            .nth(range.sorted()[1].index)
+                            .nth(range.sorted_cursors()[1].index)
                             .map(|(i, _)| i)
                             .unwrap_or(sql.len());
                         (start, end)

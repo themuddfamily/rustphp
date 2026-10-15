@@ -276,8 +276,7 @@ impl IdeApp {
                             if registry.get(&plugin.id).is_some() {
                                 if registry
                                     .get(&plugin.id)
-                                    .and_then(|entry| entry.manifest.as_ref())
-                                    .is_some_and(|manifest| manifest.version != plugin.version)
+                                    .is_some_and(|entry| entry.manifest.version != plugin.version)
                                 {
                                     self.settings_sync.missing.push(plugin.clone());
                                 }
@@ -344,12 +343,10 @@ impl IdeApp {
         crate::plugin_host::registry()
             .plugins()
             .iter()
-            .filter_map(|plugin| {
-                plugin.manifest.as_ref().map(|manifest| Plugin {
-                    id: plugin.id.clone(),
-                    version: manifest.version.clone(),
-                    enabled: plugin.enabled,
-                })
+            .map(|plugin| Plugin {
+                id: plugin.id.clone(),
+                version: plugin.manifest.version.clone(),
+                enabled: plugin.enabled,
             })
             .collect()
     }
@@ -722,11 +719,11 @@ impl IdeApp {
                     return;
                 };
                 let target = preview.target.clone();
-                let snapshot = match (if action == "Write preview" {
+                let snapshot = match if action == "Write preview" {
                     preview.publish_snapshot()
                 } else {
                     preview.preview.merged()
-                }) {
+                } {
                     Ok(snapshot) => snapshot,
                     Err(error) => {
                         self.settings_sync.message = error.to_string();

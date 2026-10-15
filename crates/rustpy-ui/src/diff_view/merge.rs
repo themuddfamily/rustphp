@@ -290,7 +290,7 @@ impl MergeViewer {
                         column
                             .input(|input| input.pointer.hover_pos())
                             .unwrap_or(egui::Pos2::ZERO),
-                    ) && column.input(|input| input.raw_scroll_delta != egui::Vec2::ZERO)
+                    ) && column.input(|input| input.is_scrolling())
                     {
                         self.scroll = response.state.offset.y;
                     }

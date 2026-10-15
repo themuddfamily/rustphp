@@ -444,10 +444,13 @@ impl IdeApp {
             last_line: last,
         };
         self.open_path_history(&path);
-        if let Dialog::LocalHistory(mut state) = std::mem::take(&mut self.dialog) {
-            state.selection = Some(selection);
-            self.select_history_entry(&mut state, 0);
-            self.dialog = Dialog::LocalHistory(state);
+        match std::mem::replace(&mut self.dialog, Dialog::None) {
+            Dialog::LocalHistory(mut state) => {
+                state.selection = Some(selection);
+                self.select_history_entry(&mut state, 0);
+                self.dialog = Dialog::LocalHistory(state);
+            }
+            other => self.dialog = other,
         }
     }
     pub(super) fn restore_history_selection(

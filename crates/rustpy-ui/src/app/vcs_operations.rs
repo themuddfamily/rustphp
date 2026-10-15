@@ -1,5 +1,6 @@
 use super::*;
 use crate::git_jobs::{FinishedJob, GitOp};
+use crate::notifications::{NotificationAction, NotificationKind};
 use rustpy_settings::vcs_operations::FilePolicy;
 
 pub(super) fn format_blame_annotations(
@@ -374,7 +375,7 @@ impl IdeApp {
                     let info = super::git_workflows::update_information(
                         &repo,
                         before.as_deref(),
-                        &self.settings.vcs.preferences.update_paths,
+                        &self.settings.vcs.preferences.update_path_filter,
                         &done.summary,
                     );
                     self.notify(
