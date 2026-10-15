@@ -124,7 +124,7 @@ fn fetch_project_json(name: &str) -> Result<Option<serde_json::Value>> {
             }
             Ok(Some(value))
         }
-        Err(error) => read().map(|value| Some(value)).ok_or(error),
+        Err(error) => read().map(Some).ok_or(error),
         result => result,
     }
 }
