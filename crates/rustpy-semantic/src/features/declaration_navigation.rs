@@ -168,13 +168,39 @@ fn string_targets(
             let receiver = inf.type_of_expr(file, &args.first()?.value()?);
             return Some(member_locations(db, inf, &receiver, &text));
         }
-        if position == 0
-            && (canonical_function(db, &callee, "importlib", "import_module")
-                || canonical_function(db, &callee, "builtins", "__import__"))
-        {
-            return db
-                .module(&text)
-                .map(|module| vec![location(&module, TextRange::empty(TextSize::new(0)))]);
+        let import_module = canonical_function(db, &callee, "importlib", "import_module");
+        if import_module || canonical_function(db, &callee, "builtins", "__import__") {
+            // Bind by parameter role, not lexical argument order. The maintained
+            // import inference validates duplicates, star arguments and relative
+            // package semantics before this query accepts any module target.
+            let role = match &args[position] {
+                ast::AnyArg::Keyword(keyword) => keyword.name_text(),
+                ast::AnyArg::Positional(_) => {
+                    let index = args[..position]
+                        .iter()
+                        .filter(|argument| matches!(argument, ast::AnyArg::Positional(_)))
+                        .count();
+                    match index {
+                        0 => "name".into(),
+                        1 if import_module => "package".into(),
+                        _ => String::new(),
+                    }
+                }
+                _ => String::new(),
+            };
+            let Type::Module(module) = inf.type_of_expr(file, &ast::Expr::Call(call)) else {
+                return None;
+            };
+            if role == "name" {
+                return db
+                    .file(module)
+                    .map(|module| vec![location(&module, TextRange::empty(TextSize::new(0)))]);
+            }
+            if import_module && role == "package" {
+                return db
+                    .module(&text)
+                    .map(|module| vec![location(&module, TextRange::empty(TextSize::new(0)))]);
+            }
         }
     }
     if node.ancestors().any(|node| {

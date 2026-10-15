@@ -253,3 +253,47 @@ fn inplace_call_and_store_syntax_have_their_own_dunder_targets() {
         );
     }
 }
+
+#[test]
+fn relative_import_strings_bind_name_and_package_independently_of_keyword_order() {
+    let temporary = tempdir::TempDir::new("relative-declaration-import").unwrap();
+    let package = temporary.path().join("pkg");
+    std::fs::create_dir(&package).unwrap();
+    std::fs::write(package.join("__init__.py"), "").unwrap();
+    std::fs::write(package.join("child.py"), "value=1\n").unwrap();
+    let db = Analysis::for_project(temporary.path());
+    for call in [
+        "import_module('.child','pkg')",
+        "import_module(name='.child',package='pkg')",
+        "import_module(package='pkg',name='.child')",
+        "load('.child',package='pkg')",
+        "importlib.import_module(package='pkg',name='.child')",
+    ] {
+        let source = format!(
+            "import importlib\nfrom importlib import import_module,import_module as load\n{call}\n"
+        );
+        let file = open(&db, &temporary.path().join("main.py"), &source);
+        let child = features::definition_at(&db, &file, at(&file, "'.child'", 3));
+        assert_eq!(child.len(), 1, "{call}");
+        assert_eq!(child[0].path, package.join("child.py"));
+        assert!(child[0].range.is_empty());
+        let target = features::definition_at(&db, &file, at(&file, "'pkg'", 2));
+        assert_eq!(target.len(), 1, "{call}");
+        assert_eq!(target[0].path, package.join("__init__.py"));
+    }
+    for call in [
+        "import_module('.child')",
+        "import_module('.child','pkg',name='.child')",
+        "import_module(name='.child',package=unknown)",
+        "fake('.child','pkg')",
+    ] {
+        let source = format!(
+            "from importlib import import_module\ndef fake(name,package): return name\n{call}\n"
+        );
+        let file = open(&db, &temporary.path().join("main.py"), &source);
+        assert!(
+            features::definition_at(&db, &file, at(&file, "'.child'", 3)).is_empty(),
+            "{call}"
+        );
+    }
+}
