@@ -4,7 +4,7 @@ Continue `/root/rustpy` until all 291 roadmap items are complete, the review bac
 
 ## Current priority
 
-The user wants the roadmap implementation finished within about 24 hours. Follow `AGENTS.md`: implement each whole roadmap item, then perform its relevant verification once. Keep `[~]` until implementation and required verification pass. Avoid repeated helper-level review/test/report cycles. Full workspace and broad GUI checks belong at integration/release unless the item requires them. Keep notes short.
+The user's latest priority is to finish and integrate feature implementations first. Defer all test suites, GUI checks, performance workloads and completion verification until the final stage. Use a minimal compile only if it is needed to unblock integration. Keep `[~]` until verification passes and annotate source-complete rows explicitly. Avoid standalone review loops. Keep notes short.
 
 Use GPT-6.1-sol only. Reuse existing agents with disjoint files; do not start additional agents without renewed user direction. Never open the IDE on the real display: GUI checks use unchanged `scripts/smoke.sh` under Xvfb. CI workflow379928567 in themuddfamily/rustpy is **disabled_manually** at the user's request; keep it disabled.
 
@@ -40,7 +40,7 @@ The current `roadmap/type-completion-highlighting` source has already passed the
 
 ## Feature branches and workers
 
-All source worktrees are nested under `/tmp/rustpy-tab-policy-source-preparation-20261013/worktrees/`; no build/cache copies. The following nine feature implementations have been merged one at a time into `integration/roadmap-feature-buildout`, with final verification deferred:
+All source worktrees are nested under `/tmp/rustpy-tab-policy-source-preparation-20261013/worktrees/`; no build/cache copies. The following twelve feature implementations have been merged one at a time into `integration/roadmap-feature-buildout`, with final verification deferred:
 - Inspection infrastructure245: HEAD424cf9bb (af0fbdfb plus supplemental suppression, effective highlighting, explicit-run Apply-all fixes).
 - Syntax/compatibility246: HEADa3c20843, modern feature versions, legacy APIs and compiler context; fourteen grouped fixture functions.
 - Import intentions255: HEAD85b787f2, alias capture/rebinding, shared-line, globals, exports, namespace and symlink controls.
@@ -50,10 +50,13 @@ All source worktrees are nested under `/tmp/rustpy-tab-policy-source-preparation
 - Structural search272: HEADba614abd, saved templates, filters, matching/replacement/inspection routes.
 - External formatters296: HEAD8abbc647, five tool adapters, settings/actions, cancellable publication/Ruff diagnostics/save integration.
 - File Structure268: HEAD5b0baad5, shared popup/tool model, inherited members, sorting/filtering/grouping/autoscroll and Project view members.
+- Control-flow intentions257: HEAD626afaed, transformation providers and twelve fixture functions.
+- Search Everywhere265: HEAD553cc875, full provider tabs, activation, filtering, previews, pins, abbreviations, calculator and local learned ranking.
+- References/names247: HEADa5448be5, declaration/value checks, canonical string/super references, exports, import cycles/order and lexical cleanup; eleven grouped fixture functions.
 
-Root resolved all merge conflicts, preserving both providers, inspection policy plus structural library fingerprint, batch/apply-all structural inputs, per-file highlighting level and external diagnostic state. Root registered new compatibility inspection codes, retained unsuppressible compiler errors in Syntax highlighting, and preserved structural-rule inputs during Apply-all. A meaningful cross-feature fixture was added without executing it. Integration hooks are committed as7c68e275. No test suites, Cargo checks, GUI or performance workloads have run for these nine integrations. They remain partial until final verification; source changes and fixtures are committed locally, not claimed runtime accepted.
+Root resolved all merge conflicts, preserving both providers, inspection policy plus structural library fingerprint, batch/apply-all structural inputs, per-file highlighting level and external diagnostic state. Root registered new compatibility inspection codes, retained unsuppressible compiler errors in Syntax highlighting, and preserved structural-rule inputs during Apply-all. A meaningful cross-feature fixture was added without executing it. Integration hooks are committed as7c68e275; the sixteen new reference/name inspection codes have central registry metadata so profiles and cleanup can expose them. No test suites, Cargo checks, GUI or performance workloads have run for these twelve integrations. They remain partial until final verification; source changes and fixtures are committed locally, not claimed runtime accepted.
 
-Maintain five useful source-only workers plus Root, GPT-6.1-sol only. Current jobs: Boundaries references/names247; Indexes control-flow intentions257; Nav Search Everywhere265; Native related navigation266; Restore Find Usages270. Fourteen linked source worktrees exist inside the same temporary root; they contain no build directories. Root owns integration, roadmap/HANDOFF, conflicts and pushes. Agents commit explicit owned paths and never edit Root. Only the shared Cargo target may be used for future resource-capped final verification.
+Maintain five useful source-only workers plus Root, GPT-6.1-sol only. Current jobs: Boundaries type-checking248; Indexes definition/signature intentions258; Nav navigation-history267; Native related navigation266; Restore Find Usages270. Seventeen linked feature worktrees exist inside the same temporary root; they contain no build directories. Root owns integration, roadmap/HANDOFF, conflicts and pushes. Agents commit explicit owned paths and never edit Root. Only the shared Cargo target may be used for future resource-capped final verification.
 
 ## Temporary directories and disk use
 
