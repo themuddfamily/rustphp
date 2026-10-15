@@ -17,13 +17,14 @@ pub trait Accessible {
 impl Accessible for egui::Response {
     fn icon_hint(self, hint: &str) -> Self {
         let (label, shortcut) = split_hint(hint);
+        let hover=if crate::custom_menus::tooltip_shortcuts(&self.ctx){hint.to_string()}else{label.clone()};
         self.ctx.accesskit_node_builder(self.id, |node| {
             node.set_label(label);
             if let Some(s) = shortcut {
                 node.set_keyboard_shortcut(s);
             }
         });
-        self.on_hover_text(hint)
+        self.on_hover_text(hover)
     }
 }
 

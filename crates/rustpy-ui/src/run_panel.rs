@@ -12,6 +12,7 @@ use crate::theme::UiTheme;
 
 /// Events the run panel asks the app to perform.
 pub enum RunPanelEvent {
+    MenuAction(u64,crate::actions::Action),
     Rerun(u64),
     Stop(u64),
     Close(u64),
@@ -412,6 +413,7 @@ impl RunPanel {
                     ),
                 );
                 response.context_menu(|ui| {
+                    if crate::custom_menus::render(ui,"run.popup",|ui,action|{if crate::custom_menus::action_button(ui,action).clicked(){events.push(RunPanelEvent::MenuAction(session.id,action));ui.close();}}){return;}
                     let tab = self.tabs.entry(session.id).or_default();
                     ui.checkbox(&mut tab.pinned, "Pin tab");
                     ui.label("Rename tab");

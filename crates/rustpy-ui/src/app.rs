@@ -32,6 +32,7 @@ use rustpy_syntax::ast::AstNode;
 
 mod a11y_ui;
 mod accessibility_workspace;
+mod menu_customization;
 #[cfg(test)]
 mod accessibility_connected_tests;
 mod analysis_jobs;
@@ -815,6 +816,7 @@ pub struct IdeApp {
     editor_accessibility: editor_accessibility_ui::EditorAccessibility,
     intentions_accessibility: intentions_accessibility::IntentionsAccessibility,
     accessibility_workspace: accessibility_workspace::AccessibilityWorkspace,
+    menu_customization:menu_customization::MenuCustomization,
     quick_doc: Option<HoverInfo>,
     run_panel: RunPanel,
     terminal_panel: TerminalPanel,
@@ -1120,6 +1122,7 @@ impl IdeApp {
             editor_accessibility: Default::default(),
             intentions_accessibility: Default::default(),
             accessibility_workspace: Default::default(),
+            menu_customization:Default::default(),
             quick_doc: None,
             run_panel: RunPanel::default(),
             terminal_panel: TerminalPanel::default(),
@@ -7166,9 +7169,12 @@ impl IdeApp {
             }
         };
         egui::MenuBar::new().ui(ui, |ui| {
+            if crate::custom_menus::render(ui,"main.root",|ui,a|item(ui,&mut pending,a)){return;}
             // Translates menu_button/checkbox labels: the English literals below are the catalog keys.
             let ui = &mut crate::i18n::LocalizedUi::new(ui);
             ui.menu_button("File", |ui| {
+                if crate::custom_menus::render(ui,"main.file",|ui,a|item(ui,&mut pending,a)){return;}
+                self.native_ui_file_menu(ui);
                 item(ui, &mut pending, Action::NewProject);
                 item(ui, &mut pending, Action::NewFile);
                 self.plugin_file_templates_menu(ui);
@@ -7219,6 +7225,7 @@ impl IdeApp {
                 item(ui, &mut pending, Action::Exit);
             });
             ui.menu_button("Edit", |ui| {
+                if crate::custom_menus::render(ui,"main.edit",|ui,a|item(ui,&mut pending,a)){return;}
                 ui.menu_button("Emacs", |ui| {
                     for action in [Action::EmacsKillLine, Action::EmacsKillWordForward,
                         Action::EmacsKillWordBackward, Action::EmacsKillRegion,
@@ -7259,6 +7266,7 @@ impl IdeApp {
                 });
             });
             ui.menu_button("View", |ui| {
+                if crate::custom_menus::render(ui,"main.view",|ui,a|item(ui,&mut pending,a)){return;}
                 item(ui,&mut pending,Action::ToggleScientificMode);
                 if ui.checkbox(&mut self.settings.editor.documentation_on_hover,"Quick Documentation on hover").changed() {
                     let _ = self.settings.save();
@@ -7309,12 +7317,14 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Navigate", |ui| {
+                if crate::custom_menus::render(ui,"main.navigate",|ui,a|item(ui,&mut pending,a)){return;}
                 ui.checkbox(&mut self.settings.editor.prefer_source_navigation,"Prefer source declarations over stubs");
                 for a in [Action::JumpToNavigationBar, Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GoToSourceOrStub, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GoToTest, Action::GoToRelatedSymbol, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::RecentlyChangedFiles, Action::RecentlyEditedFiles, Action::LastEditLocation, Action::Switcher, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::ShowErrorDescription, Action::NextTab, Action::PreviousTab, Action::SelectIn, Action::JumpToSource, Action::OpenInRightSplit, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram,Action::ShowDjangoDiagram,Action::ShowErDiagram] {
                     item(ui, &mut pending, a);
                 }
             });
             ui.menu_button("Code", |ui| {
+                if crate::custom_menus::render(ui,"main.code",|ui,a|item(ui,&mut pending,a)){return;}
                 for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ExternalDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::EmmetPreview, Action::SurroundWithEmmet, Action::InsertLiveTemplate, Action::SaveSelectionAsLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::ReformatFile, Action::RearrangeCode, Action::InspectCode, Action::RunInspectionByName, Action::CodeCleanup, Action::SilentCodeCleanup, Action::FillParagraph, Action::InjectLanguage, Action::EditInjectedFragment, Action::GoToInjectedReference, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
                     item(ui, &mut pending, a);
                 }
@@ -7335,6 +7345,7 @@ impl IdeApp {
                 });
             });
             ui.menu_button("Refactor", |ui| {
+                if crate::custom_menus::render(ui,"main.refactor",|ui,a|item(ui,&mut pending,a)){return;}
                 for a in [Action::RefactorThis, Action::Rename, Action::ChangeSignature, Action::MoveRefactoring, Action::SafeDelete, Action::Inline, Action::ConvertRefactoring] {
                     item(ui, &mut pending, a);
                 }
@@ -7360,6 +7371,7 @@ impl IdeApp {
                 });
             });
             ui.menu_button("Run", |ui| {
+                if crate::custom_menus::render(ui,"main.run",|ui,a|item(ui,&mut pending,a)){return;}
                 if ui.add_enabled(!self.project_safe_mode(), egui::Button::new("Attach to Local Python Process…")).clicked(){self.debug_panel.discover_python_processes(self.project.as_ref().and_then(|project|project.interpreter.as_ref()).map(|interpreter|interpreter.path.as_path()));self.bottom=Some(BottomTool::Debug);ui.close();}
                 if ui.add_enabled(self.debug.as_ref().is_some_and(|session|session.is_stopped()),egui::Button::new("Force Run to Cursor").shortcut_text("Ctrl+Alt+F9")).clicked(){self.debugger_force_run_to_cursor();ui.close();}
 
@@ -7372,6 +7384,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Tools", |ui| {
+                if crate::custom_menus::render(ui,"main.tools",|ui,a|item(ui,&mut pending,a)){return;}
                 item(ui,&mut pending,Action::WebDevelopment);
                 item(ui, &mut pending, Action::CodeWithMe);
                 item(ui, &mut pending, Action::AiInlineCompletion);
@@ -7415,17 +7428,24 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Git", |ui| {
+                if crate::custom_menus::render(ui,"main.git",|ui,a|item(ui,&mut pending,a)){return;}
                 for a in [Action::Commit, Action::Push, Action::UpdateProject, Action::VcsPopup, Action::GitBranches, Action::GitHubPullRequests, Action::GitHubAccounts, Action::GitHubShareProject, Action::GitHubCreateGist, Action::GitHubCreatePullRequest, Action::GitHubCloneRepo, Action::GitHubOpenOnWeb, Action::GitHubOpenIssue, Action::ShowDiff, Action::VcsShowNextChangeMarker, Action::VcsShowPrevChangeMarker, Action::ShowFileHistory, Action::Annotate, Action::StashChanges, Action::AddToGitignore, Action::ToggleGitView, Action::GitFetch, Action::ManageRemotes] {
                     item(ui, &mut pending, a);
                 }
             });
             ui.menu_button("Window", |ui| {
+                if crate::custom_menus::render(ui,"main.window",|ui,a|item(ui,&mut pending,a)){return;}
+                #[cfg(target_os = "macos")]
+                ui.add_enabled_ui(self.native_project_window_merge_available(), |ui| {
+                    item(ui, &mut pending, Action::MergeAllProjectWindows);
+                });
                 self.tool_window_layout_menu(ui);
                 for a in [Action::NextTab, Action::PreviousTab, Action::PinActiveTab, Action::SortTabsByFilename, Action::CloseAllButPinned, Action::CloseTabsToTheLeft, Action::CloseTabsToTheRight, Action::SplitVertically, Action::SplitHorizontally, Action::SplitAndMoveRight, Action::SplitAndMoveDown, Action::OpenInOppositeGroup, Action::ChangeSplitOrientation, Action::EnlargeFirstSplit, Action::ShrinkFirstSplit, Action::EqualizeSplits, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::FocusToolWindowControls, Action::IncreaseLeftToolWidth, Action::DecreaseLeftToolWidth, Action::IncreaseBottomToolHeight, Action::DecreaseBottomToolHeight, Action::ToggleToolWindowFloating, Action::ToggleToolWindowMaximized, Action::Unsplit, Action::UnsplitAll, Action::DetachTab, Action::ReattachTab, Action::ShowBackgroundTasks] {
                     item(ui, &mut pending, a);
                 }
             });
             ui.menu_button("Help", |ui| {
+                if crate::custom_menus::render(ui,"main.help",|ui,a|item(ui,&mut pending,a)){return;}
                 ui.menu_button("Diagnostic Tools", |ui| {
                     for a in [Action::CollectDiagnostics, Action::IdeActivityMonitor, Action::DumpIdeThreads, Action::ProfileIdeCpu, Action::AnalyzeStackTrace] { item(ui, &mut pending, a); }
                 });
@@ -7650,6 +7670,7 @@ impl IdeApp {
             let rect = ui.available_rect_before_wrap();
             ui.painter()
                 .rect_filled(rect, 0.0, rgb(self.scheme.editor.background));
+            crate::appearance_assets::paint(ui.ctx(),ui.painter(),rect,false);
             let c = rect.center();
             let dim = theme.text_dim;
             let lines = [
@@ -7726,6 +7747,7 @@ impl IdeApp {
             let rect = ui.available_rect_before_wrap();
             ui.painter()
                 .rect_filled(rect, 0.0, rgb(self.scheme.editor.background));
+            crate::appearance_assets::paint(ui.ctx(),ui.painter(),rect,false);
             return;
         };
         if self.diff_editor_tab(ui,i){return;}
@@ -11065,6 +11087,7 @@ impl eframe::App for IdeApp {
         if !THEME_APPLIED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             self.theme.apply(&ctx);
         }
+        self.menus_frame(&ctx);
         self.accessibility_frame(&ctx);
         crate::fonts::update(
             &ctx,

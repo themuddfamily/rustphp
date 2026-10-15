@@ -1460,7 +1460,8 @@ impl ProjectTree {
         focused: bool,
     ) {
         let row_h = 22.0;
-        let indent = 14.0 * depth as f32 + 6.0;
+        let (indent_width,indent_guides)=crate::custom_menus::tree_indent(ui.ctx());
+        let indent = indent_width * depth as f32 + 6.0;
         // Rows are not focus targets themselves: the tree as a whole holds the keyboard.
         let (rect, _) = ui.allocate_exact_size(
             Vec2::new(ui.available_width().max(100.0), row_h),
@@ -1500,6 +1501,7 @@ impl ProjectTree {
         } else if self.scroll_to.as_deref() == Some(entry.path.as_path()) {
             ui.scroll_to_rect(rect, None);
         }
+        if indent_guides{for level in 0..depth{let x=rect.left()+6.0+indent_width*level as f32;ui.painter().line_segment([egui::Pos2::new(x,rect.top()),egui::Pos2::new(x,rect.bottom())],egui::Stroke::new(1.0,theme.border));}}
         let mut x = rect.left() + indent;
         let cy = rect.center().y;
         if expandable {
@@ -1735,6 +1737,7 @@ impl ProjectTree {
         )
         .show(|ui| {
             self.selected = Some(entry.path.clone());
+            if !self.is_stub_library_path(&entry.path)&&!in_scratches&&crate::custom_menus::render(ui,"project.popup",|ui,value|{if crate::custom_menus::action_button(ui,value).clicked(){let owner=ui.data(|data|data.get_temp::<crate::run_context::ProjectOwner>(crate::run_context::tree_owner_key())).unwrap_or_else(||crate::run_context::ProjectOwner{root:self.root.clone(),session:0});*action=crate::custom_menus::path_action(&owner,&entry.path,value);ui.close();}}){return;}
             crate::external_tools::context_submenu_at(ui,Some(&entry.path),crate::external_tools::MenuPlace::Project);
             if !entry.is_dir && ui.button("Open in Right Split").clicked() {
                 *action = Some(TreeAction::OpenInRightSplit(entry.path.clone()));

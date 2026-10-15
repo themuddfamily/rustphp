@@ -57,6 +57,7 @@ impl IdeApp {
     }
     pub(super) fn handle_run_panel_event(&mut self, event: RunPanelEvent) {
         match event {
+            RunPanelEvent::MenuAction(id,action)=>self.custom_run_menu_action(id,action),
             RunPanelEvent::Rerun(id) => self.rerun_session(id),
             RunPanelEvent::Stop(id) => self.run_panel.request_stop(id),
             RunPanelEvent::Close(id) => self.run_panel.request_close(id),

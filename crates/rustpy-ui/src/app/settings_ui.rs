@@ -18,6 +18,7 @@ pub(super) enum SettingsPage {
     Appearance,
     Notifications,
     Accessibility,
+    MenusToolbars,
     Scopes,
     Keymap,
     EditorGeneral,
@@ -105,6 +106,7 @@ impl SettingsPage {
             SettingsPage::Appearance => "Appearance & Behavior › Appearance",
             SettingsPage::Notifications => "Appearance & Behavior › Notifications",
             SettingsPage::Accessibility => "Appearance & Behavior › Accessibility",
+            SettingsPage::MenusToolbars => "Appearance & Behavior › Menus and Toolbars",
             SettingsPage::Keymap => "Keymap",
             SettingsPage::EditorGeneral => "Editor › General",
             SettingsPage::EditorCodeEditing => "Editor › Code Editing",
@@ -204,6 +206,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("System Settings/Data Sharing", SettingsPage::DataSharing),
             ("Notifications", SettingsPage::Notifications),
             ("Accessibility", SettingsPage::Accessibility),
+            ("Menus and Toolbars", SettingsPage::MenusToolbars),
         ],
     ),
     ("Keymap", &[("Keymap", SettingsPage::Keymap)]),
@@ -551,6 +554,8 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::Todo => old.todo != new.todo,
         SettingsPage::Appearance => {
             old.appearance != new.appearance
+                || old.menus.appearance != new.menus.appearance
+                || old.native_ui != new.native_ui
                 || old.reopen_last_project != new.reopen_last_project
                 || old.confirm_exit != new.confirm_exit
                 || old.save_synchronization != new.save_synchronization
@@ -667,6 +672,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
             )
         }
         SettingsPage::ReaderMode => a.reader_mode != b.reader_mode,
+        SettingsPage::MenusToolbars => old.menus != new.menus || old.chrome.toolbar != new.chrome.toolbar,
         SettingsPage::Accessibility => old.accessibility != new.accessibility || old.chrome.scale != new.chrome.scale || old.appearance.theme != new.appearance.theme,
         SettingsPage::Inspections => old.inspections != new.inspections,
         SettingsPage::NaturalLanguages => old.inspections != new.inspections || a.unicode_bidi != b.unicode_bidi || a.unicode_base_direction != b.unicode_base_direction,
@@ -1522,6 +1528,7 @@ impl IdeApp {
                         self.test_generation_settings(ui);
                     }
                     SettingsPage::Accessibility => self.page_accessibility(ui),
+                    SettingsPage::MenusToolbars => self.page_menus_toolbars(ui),
                     SettingsPage::Inspections => self.page_inspections(ui),
                     SettingsPage::NaturalLanguages => self.page_natural_languages(ui),
                     SettingsPage::LiveTemplates => self.page_live_templates(ui),
@@ -1875,6 +1882,7 @@ impl IdeApp {
             for (name, label) in THEMES {
                 let hint = if *name == "High Contrast" { "White on black with strong borders and focus rings; uses the High Contrast editor scheme" } else { label };
                 if ui.selectable_label(current == *name, *label).on_hover_text(hint).clicked() && current != *name {
+                    self.settings.menus.appearance.sync_with_os=false;
                     self.set_ui_theme(name, ctx);
                 }
             }
@@ -1883,6 +1891,7 @@ impl IdeApp {
         ui.add_space(8.0);
         crate::i18n::language_section(ui, &mut self.settings.appearance.language);
         self.regional_settings(ui);
+        self.appearance_extras_page(ui);
         ui.add_space(8.0);
         ui.heading(tr_static("UI Options"));
         let before = self.settings.appearance.ui_font_size;

@@ -568,7 +568,8 @@ impl IdeApp {
             if !fullscreen {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
             }
-            self.zoom = presentation_zoom(self.settings.editor.font_size, self.zoom);
+            let target=self.settings.menus.appearance.presentation_font_size;
+            self.zoom=if target.is_finite(){(target.clamp(16.0,60.0)-self.settings.editor.font_size).max(self.zoom+4.0)}else{presentation_zoom(self.settings.editor.font_size,self.zoom)};
         }
         self.layout.view_mode = mode;
         let name = if mode == ViewMode::Presentation {

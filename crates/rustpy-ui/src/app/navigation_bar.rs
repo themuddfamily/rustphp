@@ -536,6 +536,8 @@ impl IdeApp {
                 )
             });
         }
+        let owner=self.project.as_ref().map(|project|crate::run_context::ProjectOwner{root:project.root.clone(),session:self.file_session});
+        let mut customized_action=None;
         let crumbs = self.nav_bar_crumbs(state);
         state.crumb = state.crumb.min(crumbs.len().saturating_sub(1));
         let reveal_crumb = std::mem::take(&mut state.reveal_crumb);
@@ -551,6 +553,7 @@ impl IdeApp {
                         let response = ui
                             .selectable_label(state.focused && state.crumb == index, &crumb.name)
                             .on_hover_text(crumb.path.display().to_string());
+                        if let Some(owner)=&owner{let authority=egui::Id::new(("navigation-context",owner,&crumb.path,crate::run_context::PathStamp::read(&crumb.path)));crate::a11y::bound_context_menu_for_owner(&response,ui.is_enabled(),state.focused&&state.crumb==index&&focus.has_focus(),authority).show(|ui|{if !crate::custom_menus::render(ui,"navigation.popup",|ui,action|{if crate::custom_menus::action_button(ui,action).clicked(){customized_action=crate::custom_menus::path_action(owner,&crumb.path,action);ui.close();}}){for action in [Action::CopyPath,Action::FindUsages,Action::Rename,Action::LocalHistory]{if crate::custom_menus::action_button(ui,action).clicked(){customized_action=crate::custom_menus::path_action(owner,&crumb.path,action);ui.close();}}}});}
                         #[cfg(test)]
                         remember_nav_hit(ui.ctx(), crumb.path.clone(), true, response.rect);
                         if reveal_crumb && state.focused && state.crumb == index {
@@ -584,6 +587,7 @@ impl IdeApp {
                     }
                 });
             });
+        if let (Some(owner),Some(action))=(owner,customized_action){self.dispatch_custom_path_menu(&owner,action,ui.ctx());}
     }
 }
 

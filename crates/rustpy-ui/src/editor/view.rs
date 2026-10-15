@@ -917,6 +917,7 @@ pub fn show(
     let bg = rgb(cfg.scheme.editor.background);
     let avail = ui.available_rect_before_wrap();
     ui.painter().rect_filled(avail, 0.0, bg);
+    crate::appearance_assets::paint(ui.ctx(),ui.painter(),avail,true);
 
     // Approximate content width from the longest *visible-ish* line later; use
     // a generous estimate so horizontal scrolling works.
@@ -2252,6 +2253,7 @@ pub fn show(
                     ui.close();
                 }
             };
+            if crate::custom_menus::render(ui,"editor.popup",|ui,a|run(ui,a)){return;}
             run(ui, Action::ShowIntentionActions);
             ui.separator();
             for a in [Action::Cut, Action::Copy, Action::CopyAsRichText, Action::Paste, Action::PasteFromHistory, Action::CopyPath] {

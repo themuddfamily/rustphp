@@ -378,6 +378,7 @@ impl IdeApp {
         let rect = ui.available_rect_before_wrap();
         ui.painter()
             .rect_filled(rect, 0.0, rgb(self.scheme.editor.background));
+        crate::appearance_assets::paint(ui.ctx(),ui.painter(),rect,false);
         let mut open_recent: Option<PathBuf> = None;
         let mut remove_recent: Option<PathBuf> = None;
         egui::Area::new(ui.id().with("welcome"))

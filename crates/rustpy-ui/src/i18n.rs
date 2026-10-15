@@ -133,9 +133,22 @@ impl<'u> LocalizedUi<'u> {
         label: impl IntoAtoms<'a>,
         add_contents: impl FnOnce(&mut LocalizedUi<'_>) -> R,
     ) -> egui::InnerResponse<Option<R>> {
-        self.0.menu_button(localize_with(label, tr), |ui| {
+        let mut atoms = label.into_atoms();
+        let mut source = String::new();
+        atoms.map_texts(|text| {
+            if let WidgetText::Text(value) = &text {
+                source = value.clone();
+            }
+            text
+        });
+        let top_level = !egui::menu::is_in_menu(self.0);
+        let response = self.0.menu_button(localize_with(atoms, tr), |ui| {
             add_contents(&mut LocalizedUi(ui))
-        })
+        });
+        if top_level {
+            crate::custom_menus::mnemonic(&response.response, &source);
+        }
+        response
     }
 
     pub fn button<'a>(&mut self, label: impl IntoAtoms<'a>) -> egui::Response {
