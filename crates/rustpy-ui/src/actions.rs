@@ -173,6 +173,7 @@ actions! {
     BuildSphinxDocs => ("Sphinx.Build", "Build Sphinx Docs", []),
     RunDocutilsTask => ("Docutils.Run", "Run Docutils Task", []),
     OpenDocumentationPreview => ("Documentation.OpenPreview", "Open Generated Documentation", []),
+    Frameworks => ("Frameworks.Workspace", "Frameworks / Django Structure…", []),
     RunManageTask => ("Django.RunManageTask", "Run manage.py Task…", []),
     ToggleSemanticHighlighting => ("ToggleSemanticHighlighting", "Semantic Highlighting (rainbow variables)", []),
     TrustProject => ("TrustProject", "Trust Project", []),

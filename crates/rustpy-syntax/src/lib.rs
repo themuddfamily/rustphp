@@ -26,3 +26,5 @@ pub use rustpy_core::{TextRange, TextSize};
 pub use syntax_kind::{PythonLanguage, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 pub mod rst_editing;
+
+pub mod template_alternate;

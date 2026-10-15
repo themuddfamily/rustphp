@@ -231,7 +231,8 @@ fn dict_keys(
         else {
             continue;
         };
-        if let ast::Expr::Dict(dict) = value.unparen() {
+        let value=match value.unparen(){ast::Expr::Call(call) if call.callee().and_then(|expr|crate::frameworks::origin(file,&expr)).is_some_and(|origin|origin=="pandas.DataFrame"||origin=="pandas.core.frame.DataFrame")=>call.arg_list().and_then(|args|args.args().find_map(|arg|match arg{ast::AnyArg::Positional(arg)=>arg.expr(),_=>None})),value=>Some(value)};
+        if let Some(ast::Expr::Dict(dict)) = value {
             for entry in dict.items().take(256) {
                 if let Some(key) = entry.key() {
                     if let Type::Literal(LiteralValue::Str(key)) = inf.type_of_expr(file, &key) {
@@ -432,6 +433,8 @@ fn pytest(
 }
 /// Exclusive context providers, including their exact replacement prefix.
 pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<BasicCompletion> {
+    if let Some(completion)=crate::cython::complete(db,file,offset){return Some(completion);}
+    if let Some(completion)=crate::frameworks::complete(db,file,offset){return Some(completion);}
     let offset = crate::clamp_offset(file, offset);
     let end = usize::from(offset);
     let (start, typed) = prefix(&file.text, end);

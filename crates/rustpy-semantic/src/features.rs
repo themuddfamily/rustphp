@@ -199,6 +199,8 @@ pub fn definition_at_with_options(
     offset: TextSize,
     prefer_source: bool,
 ) -> Vec<Location> {
+    let cython=crate::cython::definition(db,file,offset);if !cython.is_empty(){return cython;}
+    let framework=crate::frameworks::definition(db,file,offset);if !framework.is_empty(){return framework;}
     if let Some(definition) = crate::pytest_fixtures::resolve(db, file, offset) {
         return vec![Location { path: definition.file.path.clone(), range: definition.binding().range, is_stub: definition.file.is_stub }];
     }
@@ -633,6 +635,7 @@ fn type_locations(
 
 /// Hover / Quick Documentation for the symbol at `offset`.
 pub fn hover_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<HoverInfo> {
+    if let Some(hover)=crate::cython::hover(file,offset){return Some(hover);}
     let offset = crate::clamp_offset(file, offset);
     let inf = Inferer::new(db);
     let tok = ident_at(file, offset)?;

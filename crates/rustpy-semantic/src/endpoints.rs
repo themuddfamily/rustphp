@@ -40,7 +40,7 @@ pub fn scan_file(file: &Path, text: &str) -> Vec<Endpoint> {
     );
     let ctor = re(
         &CTOR,
-        r"^\s*([A-Za-z_]\w*)\s*(?::\s*[\w\.\[\]]+\s*)?=\s*(?:[\w\.]+\.)?(Flask|Blueprint|FastAPI|APIRouter|Quart|Sanic)\((.*)$",
+        r"^\s*([A-Za-z_]\w*)\s*(?::\s*[\w\.\[\]]+\s*)?=\s*(?:[\w\.]+\.)?(Flask|Blueprint|FastAPI|APIRouter|Quart|Sanic|Starlette|Router|RouteTableDef)\((.*)$",
     );
     let methods_re = re(&METHODS, r"methods\s*=\s*[\[\(\{]([^\]\)\}]*)[\]\)\}]");
     let quoted = re(&QUOTED, r#"['"]([A-Za-z]+)['"]"#);
@@ -62,6 +62,8 @@ pub fn scan_file(file: &Path, text: &str) -> Vec<Endpoint> {
             let fw = match &c[2] {
                 "Flask" | "Blueprint" | "Quart" => "Flask",
                 "Sanic" => "Sanic",
+                "Starlette" | "Router" => "Starlette",
+                "RouteTableDef" => "aiohttp",
                 _ => "FastAPI",
             };
             let prefix = prefix_arg
@@ -146,6 +148,7 @@ pub fn scan_file(file: &Path, text: &str) -> Vec<Endpoint> {
             }
         }
     }
+    out.extend(additional_routes(file, text));
     out
 }
 
@@ -341,5 +344,131 @@ mod tests {
         };
         assert!(http_request(&f, "http://localhost:8000")
             .contains("GET http://localhost:8000/users/{{user_id}}\n"));
+    }
+}
+
+/// Constructor and router-table endpoints for Starlette, Tornado and aiohttp.
+fn additional_routes(file: &Path, text: &str) -> Vec<Endpoint> {
+    use rustpy_syntax::ast::{self, AstNode};
+    if text.len() > 2 * 1024 * 1024 {
+        return Vec::new();
+    }
+    let parse = rustpy_syntax::parse(text);
+    let mut out = Vec::new();
+    let active = if text.contains("import tornado") || text.contains("from tornado") {
+        "Tornado"
+    } else if text.contains("import aiohttp") || text.contains("from aiohttp") {
+        "aiohttp"
+    } else if text.contains("import starlette") || text.contains("from starlette") {
+        "Starlette"
+    } else {
+        return out;
+    };
+    for call in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+        .take(8192)
+    {
+        let Some(callee) = call.callee() else {
+            continue;
+        };
+        let name = callee.syntax().text().to_string();
+        let name = name.rsplit('.').next().unwrap_or("");
+        let args = call
+            .arg_list()
+            .map(|args| {
+                args.args()
+                    .filter_map(|arg| match arg {
+                        ast::AnyArg::Positional(arg) => arg.expr(),
+                        _ => None,
+                    })
+                    .take(64)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let line = text[..usize::from(call.syntax().text_range().start()).min(text.len())]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count();
+        if (active == "Starlette" && matches!(name, "Route" | "WebSocketRoute"))
+            || (active == "aiohttp"
+                && matches!(
+                    name,
+                    "get" | "post" | "put" | "delete" | "patch" | "head" | "options"
+                ))
+        {
+            let (Some(ast::Expr::String(path)), Some(handler)) = (args.first(), args.get(1)) else {
+                continue;
+            };
+            let mut methods = vec![if name == "WebSocketRoute" {
+                "WS".into()
+            } else if active == "aiohttp" {
+                name.to_uppercase()
+            } else {
+                "GET".into()
+            }];
+            if let Some(args) = call.arg_list() {
+                if let Some(value) = args
+                    .keywords()
+                    .find(|keyword| keyword.name_text() == "methods")
+                    .and_then(|keyword| keyword.value())
+                {
+                    let values = value
+                        .syntax()
+                        .descendants()
+                        .filter_map(ast::StringExpr::cast)
+                        .map(|string| string.value().to_uppercase())
+                        .take(32)
+                        .collect::<Vec<_>>();
+                    if !values.is_empty() {
+                        methods = values;
+                    }
+                }
+            }
+            out.push(Endpoint {
+                framework: active,
+                methods,
+                path: path.value(),
+                handler: handler.syntax().text().to_string(),
+                file: file.into(),
+                line,
+            });
+        }
+        if active == "Tornado" && name == "Application" {
+            for tuple in call
+                .syntax()
+                .descendants()
+                .filter_map(ast::TupleExpr::cast)
+                .take(2048)
+            {
+                let args = tuple.elements().take(3).collect::<Vec<_>>();
+                let (Some(ast::Expr::String(path)), Some(handler)) = (args.first(), args.get(1))
+                else {
+                    continue;
+                };
+                out.push(Endpoint {
+                    framework: "Tornado",
+                    methods: vec!["ANY".into()],
+                    path: path.value(),
+                    handler: handler.syntax().text().to_string(),
+                    file: file.into(),
+                    line,
+                });
+            }
+        }
+    }
+    out
+}
+#[cfg(test)]
+mod additional_framework_fixtures {
+    use super::*;
+    #[test]
+    fn constructor_routes_and_aiohttp_tables_are_actual_endpoint_sources() {
+        let routes=scan_file(Path::new("app.py"),"from starlette.routing import Route\nroutes=[Route('/items',items,methods=['POST'])]\n");
+        assert_eq!(routes[0].framework, "Starlette");
+        assert_eq!(routes[0].methods, vec!["POST"]);
+        let routes=scan_file(Path::new("app.py"),"from aiohttp import web\nroutes=web.RouteTableDef()\n@routes.get('/items')\nasync def items(request):pass\n");
+        assert_eq!(routes[0].framework, "aiohttp");
     }
 }

@@ -102,6 +102,7 @@ pub struct ProjectModule {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectModel {
+    pub frameworks: crate::frameworks::Facet,
     pub sdk: Option<PathBuf>,
     pub language_level: Option<(u32, u32)>,
     pub modules: Vec<ProjectModule>,

@@ -68,7 +68,8 @@ pub fn capture(
     let Ok(_permit) = RUNNING.try_lock() else {
         return Catalog::default();
     };
-    let django = root.join("manage.py").is_file();
+    let facet = crate::ProjectModel::load(root).frameworks;
+    let django = facet.enabled(root);
     let pytest = file.extension().is_some_and(|extension| extension == "py")
         && (root.join("pytest.ini").is_file()
             || root.join("conftest.py").is_file()
@@ -141,6 +142,8 @@ pub fn capture(
             .arg("-c")
             .arg(DJANGO)
             .arg(root)
+            .arg(facet.manage(root))
+            .envs(facet.environment(root))
             .current_dir(root)
             .env("PYTHONDONTWRITEBYTECODE", "1");
         if let Ok((out, _)) = crate::native_skeleton::supervise_tool(
@@ -237,7 +240,7 @@ import sys,os,json,ast,pathlib,inspect
 root=pathlib.Path(sys.argv[1]);sys.path.insert(0,str(root))
 result=dict(django_complete=False,django_templates=False,tags=[],libraries=[],filters=[],urls=[],settings=[],migrations=[],model_issues=[],fixtures=[],fixtures_complete=False)
 try:
- source=(root/'manage.py').open(encoding='utf-8').read(262145)
+ source=pathlib.Path(sys.argv[2]).open(encoding='utf-8').read(262145)
  if len(source)>262144:raise ValueError('framework source budget')
  tree=ast.parse(source)
  for node in ast.walk(tree):

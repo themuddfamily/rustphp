@@ -29,6 +29,55 @@ pub fn inspect_with_inputs(source: &str, path: &Path, inputs: &Inputs) -> Vec<Pr
     }
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if matches!(ext, "j2" | "jinja" | "jinja2" | "djhtml" | "html" | "txt") {
+        if let Some(root) = &inputs.root {
+            for link in rustpy_semantic::framework_templates::links(source) {
+                let (directories, folder) = if link.kind == "static" {
+                    (&inputs.static_directories, "static")
+                } else {
+                    (&inputs.template_directories, "templates")
+                };
+                if matches!(link.kind.as_str(), "block" | "endblock" | "macro") {
+                    continue;
+                }
+                if rustpy_project::frameworks::resource(root, directories, &link.name, folder)
+                    .is_none()
+                {
+                    push(
+                        &mut out,
+                        link.range,
+                        if link.kind == "static" {
+                            "UnresolvedStaticFile"
+                        } else {
+                            "UnresolvedTemplate"
+                        },
+                        format!("Unresolved {folder} resource '{}'", link.name),
+                    );
+                    if folder == "templates" {
+                        out.last_mut().unwrap().fixes.push(QuickFix {
+                            title: format!("Create template '{}'", link.name),
+                            edits: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if let Some(engine) =
+        rustpy_syntax::template_alternate::engine(source, ext, &inputs.template_engine)
+    {
+        for (range, message) in rustpy_syntax::template_alternate::parse(source, engine).errors {
+            push(
+                &mut out,
+                TextRange::new(
+                    TextSize::new(range.start as u32),
+                    TextSize::new(range.end as u32),
+                ),
+                "TemplateSyntax",
+                message,
+            );
+        }
+    }
     if name == "__init__.py"
         && path
             .parent()

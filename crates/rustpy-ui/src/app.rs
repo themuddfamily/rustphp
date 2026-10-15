@@ -38,6 +38,9 @@ mod background;
 mod basic_completion_ui;
 mod data_files_ui;
 mod data_file_completion;
+mod frameworks_ui;
+#[cfg(test)]
+mod frameworks_connected_tests;
 #[cfg(test)]
 mod binary_view_connected_tests;
 mod bookmark_lists_ui;
@@ -577,6 +580,7 @@ enum LeftTool {
 }
 
 enum Dialog {
+    Frameworks,
     OpenWebUrl,
     DataFiles,
     GitHubModal,
@@ -871,6 +875,7 @@ pub struct IdeApp {
     location_choices: Vec<features::Location>,
     structure_ui: structure_ui::State,
     data_files:data_files_ui::State,
+    frameworks:frameworks_ui::State,
     pending_select_in: Option<usize>,
     /// Dialog to open after the current one closes (set from inside a dialog closure).
     pending_dialog: Option<Dialog>,
@@ -1149,6 +1154,7 @@ impl IdeApp {
             location_choices: Vec::new(),
             structure_ui: structure_ui::State::default(),
             data_files:Default::default(),
+            frameworks:Default::default(),
             pending_select_in: None,
             pending_dialog: None,
             fs_watcher: None,
@@ -2808,6 +2814,7 @@ impl IdeApp {
     fn open_completion(&mut self, explicit: bool) {
         if self.open_deployment_completion(explicit){return;}
         if self.open_data_completion(explicit){return;}
+        if self.framework_document_completion(explicit){return;}
         if self.open_doctest_completion(explicit){return;}
         if self.open_rst_completion(explicit) { return; }
         if self.open_editorconfig_completion(explicit) { return; }
@@ -4788,6 +4795,7 @@ impl IdeApp {
         }
         if fix.title=="Create package requirements file" {self.add_package_requirement(None);return;}
         if let Some(distribution)=fix.title.strip_prefix("Add package requirement '").and_then(|value|value.strip_suffix('\'')) {let distribution=distribution.to_string();self.add_package_requirement(Some(&distribution));return;}
+        if let Some(name)=fix.title.strip_prefix("Create template '").and_then(|name|name.strip_suffix('\'')){let name=name.to_owned();self.framework_create_template(&name);return;}
         if let Some(dist) = inspections::install_package_target(&fix.title) {
             let dist = dist.to_string();
             self.install_package(&dist);
@@ -5108,6 +5116,7 @@ impl IdeApp {
         self.persist_encoding_overrides();
         self.reconcile_document_markers();
         if disk_changed {
+            self.framework_model_saved(&path);
             self.web_preview_saved(&path);
             let deployment_root=self.project.as_ref().map(|project|project.root.clone());
             self.deploy.note_local_save(&path);
@@ -5956,17 +5965,9 @@ impl IdeApp {
             BuildSphinxDocs => self.build_sphinx_docs(),
             RunDocutilsTask => self.run_docutils_task(),
             OpenDocumentationPreview => self.open_documentation_preview(),
+            Frameworks => self.open_frameworks(),
             RunManageTask => {
-                let root = self
-                    .project
-                    .as_ref()
-                    .map(|p| p.root.clone())
-                    .unwrap_or_default();
-                if root.join("manage.py").exists() {
-                    self.dialog = Dialog::ManageTask(String::new());
-                } else {
-                    self.set_status("No manage.py in the project root (Django)");
-                }
+                self.open_frameworks();
             }
             OpenProject => {
                 let start = self
@@ -7232,6 +7233,7 @@ impl IdeApp {
             });
             ui.menu_button("Tools", |ui| {
                 item(ui,&mut pending,Action::DataFileTools);
+                item(ui, &mut pending, Action::Frameworks);
                 item(ui, &mut pending, Action::AnalyzeStackTrace);
                 ui.menu_button("Python formatters", |ui| {
                     for (label, tool) in [("Black", "black"), ("Ruff", "ruff"), ("isort", "isort"), ("autopep8", "autopep8"), ("yapf", "yapf")] {
@@ -9344,6 +9346,7 @@ impl IdeApp {
         match dialog {
             Dialog::EncodingReload(request) => self.encoding_reload_dialog(ctx, request),
             Dialog::DataFiles => self.data_files_dialog(ctx),
+            Dialog::Frameworks => self.frameworks_dialog(ctx),
             Dialog::None => {}
             Dialog::StringPaste(prompt) => self.draw_string_paste(ctx, prompt),
             Dialog::GoToLine(mut text) => {

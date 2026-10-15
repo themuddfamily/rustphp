@@ -50,3 +50,9 @@ pub use rustpy_core::{TextRange, TextSize};
 pub fn clamp_offset(file: &db::FileInfo, offset: rustpy_core::TextSize) -> rustpy_core::TextSize {
     offset.min(rustpy_core::TextSize::of(&*file.text))
 }
+
+pub mod frameworks;
+
+pub mod framework_templates;
+
+pub mod cython;

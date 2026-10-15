@@ -655,6 +655,10 @@ impl IdeApp {
             installed,
             vulnerabilities,
             schema_mappings:s.data_files.schemas.iter().filter(|mapping|mapping.enabled).map(|mapping|(mapping.pattern.clone(),mapping.schema.clone())).collect(),
+            template_directories:self.project.as_ref().map(|project|project.tree.template_dirs.iter().cloned().collect()).unwrap_or_default(),
+            static_directories:self.project.as_ref().map(|project|project.tree.model().frameworks.static_directories.iter().map(|path|if path.is_absolute(){path.clone()}else{project.root.join(path)}).collect()).unwrap_or_default(),
+            template_engine:self.project.as_ref().map(|project|project.tree.model().frameworks.template_engine).unwrap_or_default(),
+            template_data_language:self.project.as_ref().map(|project|project.tree.model().frameworks.template_data_language).unwrap_or_default(),
             schemas: rustpy_analysis::inspections::framework_tools::SchemaSnapshot {
                 generation: schema_generation,
                 values: schema_values,

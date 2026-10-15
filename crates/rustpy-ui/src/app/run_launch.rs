@@ -275,6 +275,8 @@ impl IdeApp {
             self.set_status(format!("Cannot save run configurations: {error}"));
             return;
         }
+        let mut cfg=cfg;
+        self.framework_run_policy(&mut cfg);
         let prompt = self.before_launch_requires_prompt(&cfg)
             || cfg.parameters.contains("$Prompt$")
             || cfg

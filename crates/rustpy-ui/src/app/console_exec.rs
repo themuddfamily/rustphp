@@ -16,12 +16,10 @@ impl IdeApp {
             }
             if ui.button("+ Console").clicked() { self.py_console.add("Console"); }
             if ui.button("Django shell").clicked() {
-                self.py_console.add("Django");
-                if self.ensure_py_console() { self.py_console.execute_fragment("import django; django.setup()\nfrom django.apps import apps\nglobals().update({model.__name__: model for model in apps.get_models()})"); }
+                self.framework_shell(true);
             }
             if ui.button("Flask shell").clicked() {
-                self.py_console.add("Flask");
-                if self.ensure_py_console() { self.py_console.execute_fragment("from flask.cli import ScriptInfo\n_rustpy_flask_app = ScriptInfo().load_app()\n_rustpy_flask_context = _rustpy_flask_app.app_context()\n_rustpy_flask_context.push()\nglobals().update(_rustpy_flask_app.make_shell_context())"); }
+                self.framework_shell(false);
             }
             if ui.button("Run above").clicked() {
                 if let Some(index) = self.active.filter(|&i| i < self.tabs.len()) {
@@ -112,6 +110,7 @@ impl IdeApp {
             .map(|i| i.path.clone())
             .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
         let mut env = crate::terminal_panel::venv_env(interpreter);
+        if let Some(project)=&self.project{let facet=project.tree.model().frameworks;if facet.enabled(&project.root){env.extend(facet.environment(&project.root));}}
         let pythonpath = self
             .pythonpath_for(&RunConfig {
                 add_content_roots: prefs.add_content_roots,

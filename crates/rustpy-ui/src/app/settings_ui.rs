@@ -12,6 +12,7 @@ use rustpy_highlight::{highlight_python, HighlightTag, TextStyle};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum SettingsPage {
+    Frameworks,
     #[default]
     Appearance,
     Notifications,
@@ -97,6 +98,7 @@ impl SettingsPage {
             SettingsPage::PythonStubs => "Project › Python Stubs",
             SettingsPage::ProjectStructure => "Project › Project Structure",
             SettingsPage::Terminal => "Tools › Terminal",
+            SettingsPage::Frameworks => "Languages & Frameworks › Python Frameworks",
             SettingsPage::GitHub => "Version Control › GitHub",
             SettingsPage::VersionControl => "Version Control › Git",
             SettingsPage::DiffMerge => "Version Control › Diff & Merge",
@@ -187,6 +189,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     (
         "Tools",
         &[
+            ("Frameworks", SettingsPage::Frameworks),
             ("Terminal", SettingsPage::Terminal),
             ("Python Scientific", SettingsPage::Scientific),
             ("Data File Editors",SettingsPage::DataFiles),
@@ -590,6 +593,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::Coverage => old.coverage != new.coverage,
         SettingsPage::Profiler => old.profiler != new.profiler,
         SettingsPage::Concurrency => old.concurrency != new.concurrency,
+        SettingsPage::Frameworks => false,
         SettingsPage::GitHub => old.github != new.github,
         SettingsPage::Debugger => old.debugger != new.debugger,
         SettingsPage::TextMateBundles => old.textmate_bundles != new.textmate_bundles,
@@ -1408,6 +1412,7 @@ impl IdeApp {
                         if ui.button("Add environment variable").clicked() { s.environment.entry("NEW_VARIABLE".into()).or_default(); }
                     }
                     SettingsPage::Concurrency => self.page_concurrency(ui),
+                    SettingsPage::Frameworks => self.framework_settings_page(ui),
                     SettingsPage::GitHub => self.github_accounts_page(ui),
                     SettingsPage::Debugger => self.page_debugger(ui),
                     SettingsPage::Plugins => self.page_plugins(ui),

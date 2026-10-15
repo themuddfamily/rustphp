@@ -45,6 +45,51 @@ pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, sink
     }
     catalog_checks(inf, file, inputs, sink);
     model_configuration(inf, file, sink);
+    if let Some(root) = &inputs.root {
+        for call in file
+            .parse
+            .syntax_node()
+            .descendants()
+            .filter_map(ast::CallExpr::cast)
+            .take(4096)
+        {
+            let Some(head) = call.callee() else { continue };
+            let Some(id) = identity(inf, file, &head) else {
+                continue;
+            };
+            let position = match id.as_str() {
+                "django.shortcuts.render" => 1,
+                "django.template.loader.render_to_string" | "flask.render_template" => 0,
+                _ => continue,
+            };
+            let Some(name) = positional(&call).get(position).and_then(literal) else {
+                continue;
+            };
+            if !rustpy_semantic::framework_templates::safe(&name) {
+                continue;
+            }
+            if rustpy_project::frameworks::resource(
+                root,
+                &inputs.template_directories,
+                &name,
+                "templates",
+            )
+            .is_none()
+            {
+                warn(
+                    call.syntax(),
+                    "UnresolvedTemplate",
+                    format!("Template '{name}' does not exist"),
+                    vec![QuickFix {
+                        title: format!("Create template '{name}'"),
+                        edits: Vec::new(),
+                    }],
+                    sink,
+                );
+            }
+        }
+    }
+
     let mut endpoints = HashSet::new();
     for function in file
         .parse
@@ -168,6 +213,39 @@ pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, sink
                             vec![],
                             sink,
                         );
+                    }
+                }
+            }
+
+            if family(&id, "pydantic") && matches!(method, "validator" | "field_validator") {
+                let models = rustpy_semantic::frameworks::models(file);
+                if let Some(model) = models.iter().find(|model| {
+                    model.family == rustpy_semantic::frameworks::Family::Pydantic
+                        && model
+                            .class
+                            .range
+                            .contains_range(function.syntax().text_range())
+                }) {
+                    if keyword(&call, "check_fields")
+                        .is_none_or(|value| value.syntax().text().to_string() != "False")
+                    {
+                        for argument in positional(&call) {
+                            if let Some(name) = literal(&argument) {
+                                if name != "*"
+                                    && !model.fields.iter().any(|field| field.name == name)
+                                {
+                                    warn(
+                                        argument.syntax(),
+                                        "PyPydanticValidator",
+                                        format!(
+                                            "Validator references unknown model field '{name}'"
+                                        ),
+                                        Vec::new(),
+                                        sink,
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -97,7 +97,7 @@ impl Language {
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
-        if matches!(ext.as_str(), "jinja" | "jinja2" | "j2" | "djhtml") {
+        if matches!(ext.as_str(), "jinja" | "jinja2" | "j2" | "djhtml" | "mako" | "pt" | "cpt" | "zpt") {
             return Language::Template;
         }
         if ext == "feature" {
@@ -389,6 +389,7 @@ pub struct EditorState {
     pub pending_refactoring_undo: Option<(rustpy_text::HistoryId, u64)>,
     /// Highlight cache: (document version, spans).
     highlight: Option<(u64, Vec<Span>)>,
+    template_policy:Option<(String,String)>,
     todo_highlights: todo_highlights::Cache,
     temporary_injection: Option<super::language_injections::Temporary>,
     injection_cache: Option<(DocumentId, u64, Option<PathBuf>, Vec<Span>)>,
@@ -478,6 +479,7 @@ impl EditorState {
             last_op: LastOp::None,
             pending_refactoring_undo: None,
             highlight: None,
+            template_policy:None,
             todo_highlights: Default::default(),
             temporary_injection: None,
             injection_cache: None,
@@ -986,6 +988,8 @@ impl EditorState {
     /// caret (the view tokenizes the rest lazily, see
     /// [`Self::view_highlight_spans`]).
     pub fn highlight_spans(&mut self) -> &[Span] {
+        let policy=(self.framework_inputs.template_engine.clone(),self.framework_inputs.template_data_language.clone());
+        if self.language==Language::Template&&self.template_policy.as_ref()!=Some(&policy){self.highlight=None;self.template_policy=Some(policy);}
         let version = self.doc.version();
         let stale = self.textmate.is_some()
             || self
@@ -1098,7 +1102,7 @@ impl EditorState {
                 Language::Requirements => {
                     rustpy_highlight::highlight_for("requirements", &self.doc.text())
                 }
-                Language::Template => rustpy_highlight::highlight_for("jinja", &self.doc.text()),
+                Language::Template => rustpy_highlight::template_engines::highlight(&self.doc.text(),self.path.as_ref().and_then(|path|path.extension()).and_then(|extension|extension.to_str()).unwrap_or_default(),&self.framework_inputs.template_engine,&self.framework_inputs.template_data_language),
                 Language::Gherkin => {
                     let text = self.doc.text();
                     rustpy_gherkin::highlight(&text)
@@ -1506,6 +1510,7 @@ impl EditorState {
         if self.inspection_level == HighlightingLevel::None {
             return Vec::new();
         }
+        if self.language==Language::Cython{return rustpy_semantic::cython::diagnostics(&self.doc.text());}
         if self.inspection_level == HighlightingLevel::Syntax
             && !data_syntax::supports(self.language)
         {

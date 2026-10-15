@@ -342,6 +342,7 @@ impl ProjectTree {
             v
         };
         ProjectModel {
+            frameworks:self.project_configuration.frameworks.clone(),
             sdk: self.project_configuration.sdk.clone(),
             language_level: self.project_configuration.language_level,
             modules: self.project_configuration.modules.clone(),
