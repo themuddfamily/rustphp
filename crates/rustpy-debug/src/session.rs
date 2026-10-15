@@ -392,6 +392,9 @@ impl DebugSession {
         );
         let (tx, rx) = unbounded();
         let mut cmd = Command::new(&program);
+        if !cfg.workflow.inherit_environment {
+            cmd.env_clear();
+        }
         // A "Redirect input from" file replaces the console's input pipe.
         let stdin =
             rustpy_run::process::config_stdin(cfg, project_root).unwrap_or_else(Stdio::piped);
@@ -1050,6 +1053,36 @@ impl DebugSession {
                         ConfigurationType::JavaScriptDebug => {
                             request = spec.debug_request.clone();
                             args = spec.debug_options.clone();
+                            let mut environment = serde_json::Map::new();
+                            if !self.config.workflow.inherit_environment {
+                                for (key, _) in std::env::vars_os() {
+                                    if let Some(key) = key.to_str() {
+                                        environment.insert(key.into(), Value::Null);
+                                    }
+                                }
+                            }
+                            if let Some(explicit) = args["env"].as_object() {
+                                environment.extend(
+                                    explicit
+                                        .iter()
+                                        .map(|(key, value)| (key.clone(), value.clone())),
+                                );
+                            }
+                            let root = self
+                                .config
+                                .working_dir
+                                .as_deref()
+                                .unwrap_or_else(|| Path::new("."));
+                            let (explicit, errors) = self.config.load_env(root);
+                            self.errors.extend(errors);
+                            environment.extend(
+                                explicit
+                                    .into_iter()
+                                    .map(|(key, value)| (key, Value::String(value))),
+                            );
+                            if !environment.is_empty() {
+                                args["env"] = Value::Object(environment);
+                            }
                             if !spec.target.is_empty() {
                                 let target = PathBuf::from(&spec.target);
                                 let target = if target.is_absolute() {
