@@ -1377,8 +1377,7 @@ fn method(kind: Kind) -> &'static str {
     }
 }
 fn file_uri(path: &Path) -> Result<String, String> {
-    url::Url::from_file_path(path)
-        .map(|uri| uri.to_string())
+    crate::web_browser_workspace::file_url(path)
         .map_err(|_| "Language service requires an absolute local path".into())
 }
 fn web_executable(root: &Path, value: &str) -> PathBuf {
@@ -1419,7 +1418,9 @@ impl IdeApp {
         let mut launch = None;
         let mut diagnostic = None;
         egui::Window::new("Web Development · Language Services").id(egui::Id::new("web_languages")).open(&mut open).resizable(true).default_width(850.0).show(ctx,|ui|{
- ui.horizontal_wrapped(|ui|{if ui.button("Start / restart active language").clicked(){start=true;}if ui.button("Stop language servers").clicked(){stop=true;}if ui.button("Toolchains / Settings…").clicked(){settings=true;}});
+ ui.horizontal_wrapped(|ui|{if ui.button("Start / restart active language").clicked(){start=true;}
+if ui.button("Stop language servers").clicked(){stop=true;}
+if ui.button("Toolchains / Settings…").clicked(){settings=true;}});
  ui.label("Uses installed standard language servers. TypeScript/JavaScript/React use the TypeScript service; Vue, Angular and Svelte use their framework servers. No tool is installed automatically.");
  for(key,server)in &self.web_languages.servers{ui.label(format!("{} · {} · {}",key.1,key.0.display(),if server.client.ready&&server.client.is_running(){"ready"}else if server.client.is_running(){"starting / stopping"}else{"exited"}));}
  ui.horizontal_wrapped(|ui|{for(label,kind)in[("Completion",Kind::Completion),("Definition",Kind::Definition),("References",Kind::References),("Documentation",Kind::Hover),("Format",Kind::Format),("Code actions / ESLint fixes",Kind::Actions)]{if ui.button(label).clicked(){request=Some(kind);}}});
@@ -1428,7 +1429,8 @@ impl IdeApp {
  if let Some(index)=self.active{if let Some(path)=self.tabs[index].state.path.as_ref(){let package=nearest_package(path,self.project.as_ref().map(|project|project.root.as_path()));if let Some(package)=package{if let Ok(source)=self.web_source(&package){if let Ok(value)=serde_json::from_str::<Value>(&source){if let Some(scripts)=value["scripts"].as_object(){ui.collapsing("package.json scripts",|ui|{for(name,command)in scripts.iter().take(256){if ui.button(format!("npm run {name}")).on_hover_text(command.as_str().unwrap_or_default()).clicked(){launch=Some((6,Some(name.clone())));}}});}}}}}}
  if !self.web_languages.hover.is_empty(){ui.collapsing("Language-service documentation",|ui|{ui.add(egui::TextEdit::multiline(&mut self.web_languages.hover).code_editor().interactive(false).desired_width(f32::INFINITY));});}
  for(index,(_,_,value))in self.web_languages.actions.iter().enumerate(){if ui.button(value["title"].as_str().unwrap_or("Language action")).clicked(){action=Some(index);}}
- if let Some(plan)=&self.web_languages.plan{ui.separator();ui.label(format!("{} · {} files",plan.title,plan.changes.len()));egui::ScrollArea::vertical().max_height(300.0).show(ui,|ui|{for change in &plan.changes{ui.collapsing(change.path.display().to_string(),|ui|{for(range,replacement)in &change.edits{let old=&change.source[usize::from(range.start())..usize::from(range.end())];ui.label(format!("{} → {}",old.chars().take(4000).collect::<String>(),replacement.chars().take(4000).collect::<String>()));}});}});ui.horizontal(|ui|{if ui.button("Apply reviewed edits").clicked(){apply=true;}if ui.button("Cancel edit").clicked(){cancel=true;}});}
+ if let Some(plan)=&self.web_languages.plan{ui.separator();ui.label(format!("{} · {} files",plan.title,plan.changes.len()));egui::ScrollArea::vertical().max_height(300.0).show(ui,|ui|{for change in &plan.changes{ui.collapsing(change.path.display().to_string(),|ui|{for(range,replacement)in &change.edits{let old=&change.source[usize::from(range.start())..usize::from(range.end())];ui.label(format!("{} → {}",old.chars().take(4000).collect::<String>(),replacement.chars().take(4000).collect::<String>()));}});}});ui.horizontal(|ui|{if ui.button("Apply reviewed edits").clicked(){apply=true;}
+if ui.button("Cancel edit").clicked(){cancel=true;}});}
  ui.collapsing("Reported diagnostics (server omitted document version)", |ui| {
  ui.label("These locations are reviewed against the captured buffer. The server supplied no version, so they are not published as current inline inspections.");
  for (index,row) in self.web_languages.reported.iter().enumerate() {

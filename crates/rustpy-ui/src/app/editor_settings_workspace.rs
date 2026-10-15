@@ -752,7 +752,7 @@ impl IdeApp {
         ui.collapsing("Color scheme font override", |ui| {
             ui.checkbox(
                 &mut font.enabled,
-                &format!("Override editor font for {name}"),
+                format!("Override editor font for {name}"),
             );
             ui.add_enabled_ui(font.enabled, |ui| {
                 ui.text_edit_singleline(&mut font.family);

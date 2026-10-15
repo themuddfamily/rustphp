@@ -1248,6 +1248,54 @@ fn marketplace_tab(
     });
 }
 
+impl super::IdeApp {
+    pub(super) fn github_find_plugin(&mut self, provider: String) {
+        self.settings_ui.plugins.tab = PluginsTab::Marketplace;
+        self.settings_ui.plugins.search = provider;
+        self.settings_ui.page = super::settings_ui::SettingsPage::Plugins;
+        self.dialog = super::Dialog::Settings;
+    }
+}
+
+impl super::IdeApp {
+    pub(super) fn data_find_plugin(&mut self, query: String) {
+        self.settings_ui.plugins.tab = PluginsTab::Marketplace;
+        self.settings_ui.plugins.search = query;
+        self.settings_ui.page = super::settings_ui::SettingsPage::Plugins;
+        self.dialog = super::Dialog::Settings;
+    }
+}
+
+impl super::IdeApp {
+    pub(super) fn suggested_plugins_for_extension(&self, extension: &str) -> Vec<String> {
+        let fallback = rustpy_plugins::Catalog::bundled();
+        let catalog = self
+            .settings_ui
+            .plugins
+            .catalog
+            .as_ref()
+            .map(|loaded| &loaded.catalog)
+            .unwrap_or(&fallback);
+        let registry = plugin_host::registry();
+        catalog
+            .listing()
+            .into_iter()
+            .filter(|entry| {
+                entry.is_compatible()
+                    && entry.file_extensions.iter().any(|candidate| {
+                        candidate
+                            .trim_start_matches('.')
+                            .eq_ignore_ascii_case(extension)
+                    })
+                    && !registry
+                        .get(&entry.id)
+                        .is_some_and(|plugin| plugin.is_active())
+            })
+            .map(|entry| format!("{} ({})", entry.name, entry.id))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1366,53 +1414,5 @@ mod tests {
             installed_text("X", &outcome(Some("1.0"))),
             "X updated from 1.0 to 2.0"
         );
-    }
-}
-
-impl super::IdeApp {
-    pub(super) fn github_find_plugin(&mut self, provider: String) {
-        self.settings_ui.plugins.tab = PluginsTab::Marketplace;
-        self.settings_ui.plugins.search = provider;
-        self.settings_ui.page = super::settings_ui::SettingsPage::Plugins;
-        self.dialog = super::Dialog::Settings;
-    }
-}
-
-impl super::IdeApp {
-    pub(super) fn data_find_plugin(&mut self, query: String) {
-        self.settings_ui.plugins.tab = PluginsTab::Marketplace;
-        self.settings_ui.plugins.search = query;
-        self.settings_ui.page = super::settings_ui::SettingsPage::Plugins;
-        self.dialog = super::Dialog::Settings;
-    }
-}
-
-impl super::IdeApp {
-    pub(super) fn suggested_plugins_for_extension(&self, extension: &str) -> Vec<String> {
-        let fallback = rustpy_plugins::Catalog::bundled();
-        let catalog = self
-            .settings_ui
-            .plugins
-            .catalog
-            .as_ref()
-            .map(|loaded| &loaded.catalog)
-            .unwrap_or(&fallback);
-        let registry = plugin_host::registry();
-        catalog
-            .listing()
-            .into_iter()
-            .filter(|entry| {
-                entry.is_compatible()
-                    && entry.file_extensions.iter().any(|candidate| {
-                        candidate
-                            .trim_start_matches('.')
-                            .eq_ignore_ascii_case(extension)
-                    })
-                    && !registry
-                        .get(&entry.id)
-                        .is_some_and(|plugin| plugin.is_active())
-            })
-            .map(|entry| format!("{} ({})", entry.name, entry.id))
-            .collect()
     }
 }

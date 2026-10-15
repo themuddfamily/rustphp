@@ -217,10 +217,9 @@ impl IdeApp {
             })
             .filter(|id| ids.contains(id));
         if let Some(id) = maximized {
-            egui::Panel::bottom("bottom_tools")
-                .exact_size(ui.available_height())
-                .resizable(false)
-                .show(ui, |ui| self.framework_content(ui, &id));
+            super::bottom_dock::show_bottom_dock(ui, true, self.layout.bottom_height, |ui| {
+                self.framework_content(ui, &id)
+            });
             return;
         }
         for edge in if self.layout.tools.saved.wide {
@@ -244,17 +243,22 @@ impl IdeApp {
                 3 => self.layout.bottom_height,
                 _ => self.layout.tools.saved.edge_sizes[edge],
             };
-            let panel = match edge {
-                0 => egui::Panel::left("project_panel"),
-                1 => egui::Panel::right("right_tools"),
-                2 => egui::Panel::top("top_tools"),
-                _ => egui::Panel::bottom("bottom_tools"),
+            let response = if edge == 3 {
+                super::bottom_dock::show_bottom_dock(ui, false, default, |ui| {
+                    self.framework_edge(ui, edge, &members)
+                })
+            } else {
+                let panel = match edge {
+                    0 => egui::Panel::left("project_panel"),
+                    1 => egui::Panel::right("right_tools"),
+                    _ => egui::Panel::top("top_tools"),
+                };
+                panel
+                    .resizable(true)
+                    .min_size(if edge < 2 { 140.0 } else { 80.0 })
+                    .default_size(default)
+                    .show(ui, |ui| self.framework_edge(ui, edge, &members))
             };
-            let response = panel
-                .resizable(true)
-                .min_size(if edge < 2 { 140.0 } else { 80.0 })
-                .default_size(default)
-                .show(ui, |ui| self.framework_edge(ui, edge, &members));
             let size = if edge < 2 {
                 response.response.rect.width()
             } else {
@@ -1134,7 +1138,7 @@ impl IdeApp {
             let Some(action) = self.keymap.lookup_key(key, physical_key, modifiers) else {
                 continue;
             };
-            if Self::framework_tool_for_action(action).is_some()
+            if (Self::framework_tool_for_action(action).is_some()
                 || matches!(
                     action,
                     Action::HideAllToolWindows
@@ -1151,11 +1155,10 @@ impl IdeApp {
                         | Action::MoveElementRight
                         | Action::VcsShowNextChangeMarker
                         | Action::VcsShowPrevChangeMarker
-                )
+                ))
+                && ctx.input_mut(|input| input.consume_key(modifiers, key))
             {
-                if ctx.input_mut(|input| input.consume_key(modifiers, key)) {
-                    self.handle_action(action, ctx);
-                }
+                self.handle_action(action, ctx);
             }
         }
     }

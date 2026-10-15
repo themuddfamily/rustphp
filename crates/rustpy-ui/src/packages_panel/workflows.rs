@@ -398,73 +398,6 @@ fn split_options(source: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn interpreter_tabs_never_reuse_another_interpreters_inspection_catalog() {
-        let root = tempfile::tempdir().unwrap();
-        let a = PathBuf::from("/a/bin/python");
-        let b = PathBuf::from("/b/bin/python");
-        let mut panel = PackagesPanel::default();
-        panel.set_project_context(
-            Some(root.path().into()),
-            vec![a.clone(), b.clone()],
-            Some(a.clone()),
-            true,
-        );
-        panel.testing_installed_catalog(
-            a.clone(),
-            vec![InstalledPackage {
-                name: "only-a".into(),
-                version: "1".into(),
-                location: None,
-                editable: false,
-                summary: None,
-            }],
-        );
-        panel.switch_interpreter(Some(b.clone()));
-        assert!(panel.inspection_snapshot(Some(&a)).0.is_none());
-        assert!(panel.installed.is_empty());
-        panel.switch_interpreter(Some(a.clone()));
-        assert_eq!(panel.installed[0].name, "only-a");
-        panel.set_project_context(
-            Some(root.path().into()),
-            vec![a, b.clone()],
-            Some(b.clone()),
-            true,
-        );
-        assert_eq!(panel.interpreter, Some(b));
-    }
-    #[test]
-    fn changed_lock_notifies_once_and_remains_available_for_explicit_sync() {
-        let root = tempfile::tempdir().unwrap();
-        let lock = root.path().join("poetry.lock");
-        std::fs::write(&lock, "old").unwrap();
-        let mut panel = PackagesPanel::default();
-        panel.set_project_context(Some(root.path().into()), Vec::new(), None, true);
-        panel.poll_project_workflows();
-        assert!(panel.take_lock_notification().is_none());
-        std::fs::write(&lock, "new").unwrap();
-        panel.lock_poll = None;
-        panel.poll_project_workflows();
-        assert_eq!(
-            panel.take_lock_notification().as_deref(),
-            Some("poetry.lock")
-        );
-        assert!(panel.take_lock_notification().is_none());
-        assert_eq!(panel.lock_changes, vec![lock]);
-    }
-    #[test]
-    fn quoted_bulk_specifiers_remain_single_arguments_and_unclosed_quotes_fail() {
-        assert_eq!(
-            split_options("'requests>=2, <3' flask --timeout 30").unwrap(),
-            vec!["requests>=2, <3", "flask", "--timeout", "30"]
-        );
-        assert!(split_options("'unterminated").is_err());
-    }
-}
-
 impl PackagesPanel {
     fn preferences_ui(&mut self, ui: &mut egui::Ui, events: &mut Vec<PackagesEvent>) {
         let previous_manager = self.preferences.manager;
@@ -609,5 +542,72 @@ impl PackagesPanel {
         if self.preferences.manager != previous_manager {
             self.refresh();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn interpreter_tabs_never_reuse_another_interpreters_inspection_catalog() {
+        let root = tempfile::tempdir().unwrap();
+        let a = PathBuf::from("/a/bin/python");
+        let b = PathBuf::from("/b/bin/python");
+        let mut panel = PackagesPanel::default();
+        panel.set_project_context(
+            Some(root.path().into()),
+            vec![a.clone(), b.clone()],
+            Some(a.clone()),
+            true,
+        );
+        panel.testing_installed_catalog(
+            a.clone(),
+            vec![InstalledPackage {
+                name: "only-a".into(),
+                version: "1".into(),
+                location: None,
+                editable: false,
+                summary: None,
+            }],
+        );
+        panel.switch_interpreter(Some(b.clone()));
+        assert!(panel.inspection_snapshot(Some(&a)).0.is_none());
+        assert!(panel.installed.is_empty());
+        panel.switch_interpreter(Some(a.clone()));
+        assert_eq!(panel.installed[0].name, "only-a");
+        panel.set_project_context(
+            Some(root.path().into()),
+            vec![a, b.clone()],
+            Some(b.clone()),
+            true,
+        );
+        assert_eq!(panel.interpreter, Some(b));
+    }
+    #[test]
+    fn changed_lock_notifies_once_and_remains_available_for_explicit_sync() {
+        let root = tempfile::tempdir().unwrap();
+        let lock = root.path().join("poetry.lock");
+        std::fs::write(&lock, "old").unwrap();
+        let mut panel = PackagesPanel::default();
+        panel.set_project_context(Some(root.path().into()), Vec::new(), None, true);
+        panel.poll_project_workflows();
+        assert!(panel.take_lock_notification().is_none());
+        std::fs::write(&lock, "new").unwrap();
+        panel.lock_poll = None;
+        panel.poll_project_workflows();
+        assert_eq!(
+            panel.take_lock_notification().as_deref(),
+            Some("poetry.lock")
+        );
+        assert!(panel.take_lock_notification().is_none());
+        assert_eq!(panel.lock_changes, vec![lock]);
+    }
+    #[test]
+    fn quoted_bulk_specifiers_remain_single_arguments_and_unclosed_quotes_fail() {
+        assert_eq!(
+            split_options("'requests>=2, <3' flask --timeout 30").unwrap(),
+            vec!["requests>=2, <3", "flask", "--timeout", "30"]
+        );
+        assert!(split_options("'unterminated").is_err());
     }
 }

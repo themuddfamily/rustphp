@@ -366,23 +366,6 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn manager_window_is_available_without_starting_processes() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut app = IdeApp::new(Settings::default(), Some(directory.path().into()));
-        app.open_interpreter_management();
-        assert!(app.interpreter_management.open);
-        assert!(app.interpreter_management.task.is_none());
-        assert_eq!(
-            app.interpreter_management.location,
-            directory.path().join(".venv").display().to_string()
-        );
-    }
-}
-
 struct SkeletonBatch {
     root: PathBuf,
     interpreter: PathBuf,
@@ -614,5 +597,22 @@ impl IdeApp {
             batch.cancel.cancel();
         }
         self.interpreter_management.open = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn manager_window_is_available_without_starting_processes() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(directory.path().into()));
+        app.open_interpreter_management();
+        assert!(app.interpreter_management.open);
+        assert!(app.interpreter_management.task.is_none());
+        assert_eq!(
+            app.interpreter_management.location,
+            directory.path().join(".venv").display().to_string()
+        );
     }
 }

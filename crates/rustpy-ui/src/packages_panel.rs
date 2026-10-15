@@ -15,6 +15,11 @@ use rustpy_packages::project::{LockWatcher, Preferences};
 /// `(name, installed, latest)` rows from `pip list --outdated`.
 type OutdatedResult = Result<Vec<(String, String, String)>, String>;
 
+/// Installed entries and the interpreter's externally-managed (PEP 668) status.
+type InstalledResult = Result<(Vec<InstalledPackage>, bool), String>;
+/// Installed versions and outdated rows captured for the bound interpreter.
+type PackageInspectionSnapshot = (Option<Vec<(String, String)>>, Vec<(String, String, String)>);
+
 pub enum PackagesEvent {
     Status(String),
 }
@@ -47,7 +52,7 @@ pub struct PackagesPanel {
     accessibility_blocked: bool,
     pub interpreter: Option<PathBuf>,
     installed: Vec<InstalledPackage>,
-    installed_rx: Option<Receiver<Result<(Vec<InstalledPackage>, bool), String>>>,
+    installed_rx: Option<Receiver<InstalledResult>>,
     loaded_for: Option<PathBuf>,
     error: Option<String>,
     filter: String,
@@ -126,7 +131,7 @@ impl PackagesPanel {
     pub(crate) fn inspection_snapshot(
         &self,
         interpreter: Option<&std::path::Path>,
-    ) -> (Option<Vec<(String, String)>>, Vec<(String, String, String)>) {
+    ) -> PackageInspectionSnapshot {
         if interpreter.is_none()
             || self.loaded_for.as_deref() != interpreter
             || self.installed_rx.is_some()

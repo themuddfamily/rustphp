@@ -479,7 +479,10 @@ impl IdeApp {
     }
     pub(super) fn settings_page_shell(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let title = self.settings_ui.page.title();
-        ui.horizontal_wrapped(|ui|{for(part,index)in title.split('›').zip(0..){if index>0{ui.label("›");}ui.label(part.trim());}let project=title.starts_with("Project")||self.settings_ui.page==settings_ui::SettingsPage::CodeStyle;ui.label(egui::RichText::new(if project{"Project"}else{"IDE"}).small().color(self.theme.text_dim));if ui.small_button("Help").clicked(){self.dialog_workspace.help=Some(format!("# {title}\n\nChanges preview in the current window. Apply saves them, OK saves and closes, Cancel restores the opening snapshot, Reset reverts this page's unapplied changes, and Reset to Defaults restores its shipped values.\n\nProject pages use the captured project. IDE preferences apply to all projects. Search accepts page names and serialized option names (spaces replace underscores). New Projects Settings seeds formatting preferences for subsequently created projects. Project trust, credentials and executable choices never come from project-preferences.json.\n\nUse Help → Help Topics for the bundled guide, or Help → Online Help for the project documentation."));}if ui.small_button("Reset").clicked(){self.settings_page_reset(false,ctx);}if ui.small_button("Reset to Defaults").clicked(){self.settings_page_reset(true,ctx);}if ui.small_button("Dialog options…").clicked(){self.dialog_workspace.options=true;}});
+        ui.horizontal_wrapped(|ui|{for(part,index)in title.split('›').zip(0..){if index>0{ui.label("›");}ui.label(part.trim());}let project=title.starts_with("Project")||self.settings_ui.page==settings_ui::SettingsPage::CodeStyle;ui.label(egui::RichText::new(if project{"Project"}else{"IDE"}).small().color(self.theme.text_dim));if ui.small_button("Help").clicked(){self.dialog_workspace.help=Some(format!("# {title}\n\nChanges preview in the current window. Apply saves them, OK saves and closes, Cancel restores the opening snapshot, Reset reverts this page's unapplied changes, and Reset to Defaults restores its shipped values.\n\nProject pages use the captured project. IDE preferences apply to all projects. Search accepts page names and serialized option names (spaces replace underscores). New Projects Settings seeds formatting preferences for subsequently created projects. Project trust, credentials and executable choices never come from project-preferences.json.\n\nUse Help → Help Topics for the bundled guide, or Help → Online Help for the project documentation."));}
+if ui.small_button("Reset").clicked(){self.settings_page_reset(false,ctx);}
+if ui.small_button("Reset to Defaults").clicked(){self.settings_page_reset(true,ctx);}
+if ui.small_button("Dialog options…").clicked(){self.dialog_workspace.options=true;}});
         if !self.settings_ui.search.trim().is_empty() {
             ui.label(highlighted(
                 &format!("Matching settings: {}", self.settings_ui.search),
@@ -512,7 +515,9 @@ impl IdeApp {
     fn dialog_policy_windows(&mut self, ctx: &egui::Context) {
         let mut open = self.dialog_workspace.options;
         if open {
-            egui::Window::new("Popup and Dialog Options").open(&mut open).show(ctx,|ui|{ui.checkbox(&mut self.dialog_workspace.prefs.sync_project_settings,"Sync shareable formatting settings to .rustpy/project-preferences.json on Apply");ui.add(egui::Slider::new(&mut self.dialog_workspace.prefs.popup_rows,6..=30).text("Chooser visible rows"));if ui.button("Reset remembered confirmation choices").clicked(){self.dialog_workspace.prefs.confirmations.clear();}if ui.button("Reset remembered dialog sizes").clicked(){self.dialog_workspace.prefs.sizes.clear();}ui.label("Settings search sections (unchecked sections are excluded)");for group in ["Appearance & Behavior","Keymap","Editor","Project","Version Control","Build, Execution, Deployment","Tools","Languages & Frameworks","Plugins"]{let mut visible=!self.dialog_workspace.prefs.search_sections.contains(group);if ui.checkbox(&mut visible,group).changed(){if visible{self.dialog_workspace.prefs.search_sections.remove(group);}else{self.dialog_workspace.prefs.search_sections.insert(group.into());}}}if ui.button("Save dialog preferences").clicked(){self.dialog_workspace.result=self.dialog_workspace.prefs.save().map(|_|"Dialog preferences saved".into()).unwrap_or_else(|e|e.to_string());}});
+            egui::Window::new("Popup and Dialog Options").open(&mut open).show(ctx,|ui|{ui.checkbox(&mut self.dialog_workspace.prefs.sync_project_settings,"Sync shareable formatting settings to .rustpy/project-preferences.json on Apply");ui.add(egui::Slider::new(&mut self.dialog_workspace.prefs.popup_rows,6..=30).text("Chooser visible rows"));if ui.button("Reset remembered confirmation choices").clicked(){self.dialog_workspace.prefs.confirmations.clear();}
+if ui.button("Reset remembered dialog sizes").clicked(){self.dialog_workspace.prefs.sizes.clear();}ui.label("Settings search sections (unchecked sections are excluded)");for group in ["Appearance & Behavior","Keymap","Editor","Project","Version Control","Build, Execution, Deployment","Tools","Languages & Frameworks","Plugins"]{let mut visible=!self.dialog_workspace.prefs.search_sections.contains(group);if ui.checkbox(&mut visible,group).changed(){if visible{self.dialog_workspace.prefs.search_sections.remove(group);}else{self.dialog_workspace.prefs.search_sections.insert(group.into());}}}
+if ui.button("Save dialog preferences").clicked(){self.dialog_workspace.result=self.dialog_workspace.prefs.save().map(|_|"Dialog preferences saved".into()).unwrap_or_else(|e|e.to_string());}});
         }
         self.dialog_workspace.options = open;
         let mut open = self.dialog_workspace.registry;
@@ -630,7 +635,7 @@ impl IdeApp {
                                 for path in paths {
                                     progress.check().map_err(|e| e.to_string())?;
                                     progress.set_text(path.display().to_string());
-                                    count += remove_cache(&path, &progress.token())?;
+                                    count += remove_cache(&path, progress.token())?;
                                 }
                                 Ok(format!("Removed {count} cache entries"))
                             })();

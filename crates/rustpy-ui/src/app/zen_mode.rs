@@ -179,7 +179,7 @@ mod tests {
                     None
                 }
             })
-            .last();
+            .next_back();
         assert_eq!(fullscreen, Some(true));
         output.drop_without_applying_deltas();
         assert_eq!(app.layout.view_mode, layout::ViewMode::Presentation);
@@ -213,9 +213,11 @@ mod tests {
             app.handle_action(Action::ToggleZenMode, ui.ctx())
         })
         .drop_without_applying_deltas();
-        let mut target = rustpy_settings::ToolWindowLayout::default();
-        target.project_visible = false;
-        target.bottom_visible = false;
+        let target = rustpy_settings::ToolWindowLayout {
+            project_visible: false,
+            bottom_visible: false,
+            ..Default::default()
+        };
         app.restore_tool_window_layout(&target);
         let output = ctx.run_ui(input(true), |ui| app.zen_mode_frame(ui.ctx()));
         assert!(commanded(&output, false));

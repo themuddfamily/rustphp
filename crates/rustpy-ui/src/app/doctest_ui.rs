@@ -101,6 +101,32 @@ impl IdeApp {
         true
     }
 }
+pub(super) fn is_doctest_prompt(text: &str, caret: TextSize) -> bool {
+    if text.len() > 1024 * 1024 {
+        return false;
+    }
+    let offset = usize::from(caret).min(text.len());
+    if !text.is_char_boundary(offset) {
+        return false;
+    }
+    let line = text[..offset]
+        .rsplit('\n')
+        .next()
+        .unwrap_or("")
+        .trim_start();
+    if !line.starts_with(">>>") && !line.starts_with("...") {
+        return false;
+    }
+    let parse = rustpy_syntax::parse(text);
+    rustpy_syntax::doctest::discover(text, &parse)
+        .iter()
+        .any(|test| {
+            test.lines
+                .iter()
+                .any(|line| line.code.contains_inclusive(caret))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,30 +175,4 @@ mod tests {
         assert_eq!(app.tabs[index].state.doc.text().as_str(), source);
         assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     }
-}
-
-pub(super) fn is_doctest_prompt(text: &str, caret: TextSize) -> bool {
-    if text.len() > 1024 * 1024 {
-        return false;
-    }
-    let offset = usize::from(caret).min(text.len());
-    if !text.is_char_boundary(offset) {
-        return false;
-    }
-    let line = text[..offset]
-        .rsplit('\n')
-        .next()
-        .unwrap_or("")
-        .trim_start();
-    if !line.starts_with(">>>") && !line.starts_with("...") {
-        return false;
-    }
-    let parse = rustpy_syntax::parse(text);
-    rustpy_syntax::doctest::discover(text, &parse)
-        .iter()
-        .any(|test| {
-            test.lines
-                .iter()
-                .any(|line| line.code.contains_inclusive(caret))
-        })
 }

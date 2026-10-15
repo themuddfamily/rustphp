@@ -331,7 +331,8 @@ impl IdeApp {
             }else{
                 ui.heading("Tasks");ui.checkbox(&mut state.show_closed,"Show closed tasks");
                 for task in store.tasks.iter().filter(|task|state.show_closed||!task.closed).take(100){
-                    ui.horizontal(|ui|{ui.label(format!("{} {}{}",task.issue_key.as_deref().unwrap_or(&task.id),task.summary,if task.closed{" (closed)"}else{""}));if ui.button("Switch / reopen").clicked(){switch=Some(task.id.clone());}if let Some(url)=&task.url{ui.hyperlink_to("Open issue",url);}});
+                    ui.horizontal(|ui|{ui.label(format!("{} {}{}",task.issue_key.as_deref().unwrap_or(&task.id),task.summary,if task.closed{" (closed)"}else{""}));if ui.button("Switch / reopen").clicked(){switch=Some(task.id.clone());}
+if let Some(url)=&task.url{ui.hyperlink_to("Open issue",url);}});
                 }
                 ui.separator();
                 ui.checkbox(&mut store.preferences.create_changelist,"Create/activate a changelist per task");

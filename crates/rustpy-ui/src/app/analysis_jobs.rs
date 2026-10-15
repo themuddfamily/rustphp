@@ -985,6 +985,29 @@ impl IdeApp {
     }
 }
 
+fn apply_framework_catalog(
+    inputs: &mut rustpy_analysis::inspections::framework_tools::Inputs,
+    catalog: rustpy_project::framework_catalog::Catalog,
+) {
+    if inputs.installed.is_none() {
+        inputs.installed = catalog.installed;
+    }
+    inputs.interpreter_valid = catalog.interpreter_valid;
+    inputs.marker_environment = catalog.marker_environment;
+    inputs.django_complete = catalog.django_complete;
+    inputs.django_template_engine = catalog.django_templates;
+    inputs.template_tags = catalog.tags;
+    inputs.template_libraries = catalog.libraries;
+    inputs.template_filters = catalog.filters;
+    inputs.url_names = catalog.urls;
+    inputs.settings_keys = catalog.settings;
+    inputs.pending_migrations = catalog.migrations;
+    inputs.model_issues = catalog.model_issues;
+    inputs.web_issues = catalog.web_issues;
+    inputs.plugin_fixtures.extend(catalog.fixtures);
+    inputs.fixtures_complete |= catalog.fixtures_complete;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1663,27 +1686,4 @@ mod tests {
         assert_eq!(id, id.clone());
         assert_ne!(id, SharedId::of(&others[0]));
     }
-}
-
-fn apply_framework_catalog(
-    inputs: &mut rustpy_analysis::inspections::framework_tools::Inputs,
-    catalog: rustpy_project::framework_catalog::Catalog,
-) {
-    if inputs.installed.is_none() {
-        inputs.installed = catalog.installed;
-    }
-    inputs.interpreter_valid = catalog.interpreter_valid;
-    inputs.marker_environment = catalog.marker_environment;
-    inputs.django_complete = catalog.django_complete;
-    inputs.django_template_engine = catalog.django_templates;
-    inputs.template_tags = catalog.tags;
-    inputs.template_libraries = catalog.libraries;
-    inputs.template_filters = catalog.filters;
-    inputs.url_names = catalog.urls;
-    inputs.settings_keys = catalog.settings;
-    inputs.pending_migrations = catalog.migrations;
-    inputs.model_issues = catalog.model_issues;
-    inputs.web_issues = catalog.web_issues;
-    inputs.plugin_fixtures.extend(catalog.fixtures);
-    inputs.fixtures_complete |= catalog.fixtures_complete;
 }

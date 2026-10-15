@@ -12,6 +12,9 @@ use super::*;
 /// A file's errors: `(0-based line, 0-based character column, diagnostic)`.
 pub(super) type FileErrors = (PathBuf, Vec<(usize, usize, Diagnostic)>);
 
+/// Findings, inspected-file count and offered quick-fix titles from one owned run.
+type ProjectScanResult = (Vec<FileErrors>, usize, Vec<String>);
+
 /// State of the Project Errors scope.
 #[derive(Default)]
 pub(super) struct ProjectProblems {
@@ -21,7 +24,7 @@ pub(super) struct ProjectProblems {
     pub(super) results: Vec<FileErrors>,
     /// Files inspected and how long it took, once a run finished.
     pub(super) summary: Option<(usize, Duration)>,
-    pub(super) job: Option<TaskHandle<(Vec<FileErrors>, usize, Vec<String>)>>,
+    pub(super) job: Option<TaskHandle<ProjectScanResult>>,
     /// Explicit single-inspection run; None retains the existing Project Errors scope.
     pub(super) inspection: Option<(String, Option<PathBuf>)>,
     // Per-App, test-only pacing proves overlap without serializing the suite.

@@ -554,7 +554,7 @@ impl IdeApp {
             let job = self.watcher_runtime.pending.remove(&key).unwrap();
             let context = self.capture_scope_context();
             let valid = self.project.as_ref().is_some_and(|p| p.root == job.root)
-                && self.watcher_definitions().iter().any(|w| *w == job.watcher)
+                && self.watcher_definitions().contains(&job.watcher)
                 && self.settings.save_actions.run_file_watchers
                 && (!job.automatic || self.settings.save_actions.on_auto_save)
                 && self.save_actions_apply(&job.path)

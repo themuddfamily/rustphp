@@ -610,12 +610,15 @@ impl IdeApp {
                 }
                 ui.separator();ui.heading("Participants");
                 let people:Vec<_>=self.collaboration.participants.iter().map(|(id,p)|(*id,p.clone())).collect();
-                for(id,p)in people{ui.horizontal(|ui|{ui.label(format!("{} ({id})",p.name));let mut follow=self.collaboration.follow==Some(id);if ui.checkbox(&mut follow,"Follow").changed(){self.collaboration.follow=follow.then_some(id);self.follow_collaboration(id);}if host{let mut write=self.collaboration.authority.permissions.get(&id).copied().unwrap_or(false);if ui.checkbox(&mut write,"Allow editing").changed(){self.collaboration.authority.permissions.insert(id,write);self.send_collaboration(Some(id),Message::Permission{write});}if ui.button("Revoke / Disconnect").clicked(){self.collaboration.authority.permissions.remove(&id);if let Some(s)=&self.collaboration.session{s.revoke(id);}}}});}
+                for(id,p)in people{ui.horizontal(|ui|{ui.label(format!("{} ({id})",p.name));let mut follow=self.collaboration.follow==Some(id);if ui.checkbox(&mut follow,"Follow").changed(){self.collaboration.follow=follow.then_some(id);self.follow_collaboration(id);}
+if host{let mut write=self.collaboration.authority.permissions.get(&id).copied().unwrap_or(false);if ui.checkbox(&mut write,"Allow editing").changed(){self.collaboration.authority.permissions.insert(id,write);self.send_collaboration(Some(id),Message::Permission{write});}
+if ui.button("Revoke / Disconnect").clicked(){self.collaboration.authority.permissions.remove(&id);if let Some(s)=&self.collaboration.session{s.revoke(id);}}}});}
                 ui.separator();ui.heading("Shared documents");let docs:Vec<_>=self.collaboration.authority.documents.values().cloned().collect();
                 for doc in docs{ui.horizontal(|ui|{if ui.button(format!("{} · v{}",doc.name,doc.version)).clicked(){if let Some(view)=self.collaboration.views.get(&doc.id){self.active=self.tabs.iter().position(|t|t.view.id==*view);self.focus_editor=true;}}
                     if host{if ui.button("Stop sharing").clicked(){self.collaboration.views.remove(&doc.id);self.collaboration.authority.documents.remove(&doc.id);self.send_collaboration(None,Message::Removed(doc.id));}}
                     else{if ui.add_enabled(self.collaboration.write&&!self.collaboration.pending.contains_key(&doc.id),egui::Button::new("Submit editor changes")).clicked(){let text=self.collaboration.views.get(&doc.id).and_then(|view|self.tabs.iter().find(|t|t.view.id==*view)).map(|tab|tab.state.doc.text());if let Some(text)=text{if text.len()<=MAX_TEXT{self.collaboration.pending.insert(doc.id,text.clone());self.send_collaboration(None,Message::Edit{id:doc.id,base:doc.version,text});}}}
-                        if self.collaboration.conflicts.contains_key(&doc.id){if ui.button("Use host text").clicked(){self.apply_collaboration_text(doc.id,&doc.text);self.collaboration.conflicts.remove(&doc.id);}if ui.button("Copy retained draft").clicked(){ui.ctx().copy_text(self.collaboration.conflicts[&doc.id].clone());}}
+                        if self.collaboration.conflicts.contains_key(&doc.id){if ui.button("Use host text").clicked(){self.apply_collaboration_text(doc.id,&doc.text);self.collaboration.conflicts.remove(&doc.id);}
+if ui.button("Copy retained draft").clicked(){ui.ctx().copy_text(self.collaboration.conflicts[&doc.id].clone());}}
                     }
                 });}
             }ui.separator();ui.label(&self.collaboration.notice);

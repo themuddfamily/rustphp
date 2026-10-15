@@ -13,17 +13,18 @@ use rustpy_search::FileIndex;
 pub(super) type TodoList = Vec<(PathBuf, usize, String)>;
 type ColoredTodoList = Vec<((PathBuf, usize, String), [u8; 3])>;
 
+/// Results retain the exact TODO rules and project/scope snapshot that produced them.
+type TodoScanResult = (
+    ColoredTodoList,
+    rustpy_settings::todo::TodoSettings,
+    Option<ProjectScope>,
+    rustpy_settings::scopes::ScopeSettings,
+);
+
 #[derive(Default)]
 pub(super) struct ProjectIndex {
     pub files: FileIndex,
-    todos_rx: Option<
-        crossbeam_channel::Receiver<(
-            ColoredTodoList,
-            rustpy_settings::todo::TodoSettings,
-            Option<ProjectScope>,
-            rustpy_settings::scopes::ScopeSettings,
-        )>,
-    >,
+    todos_rx: Option<crossbeam_channel::Receiver<TodoScanResult>>,
     todo_settings: Option<rustpy_settings::todo::TodoSettings>,
     todo_scope_settings: Option<rustpy_settings::scopes::ScopeSettings>,
     todo_editors: Vec<(PathBuf, rustpy_text::DocumentId, u64)>,

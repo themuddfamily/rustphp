@@ -6,6 +6,9 @@ use rustpy_settings::scopes::{PredefinedScope, ScopeSelection};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
+/// Captured source locations and finding text for the Project View report.
+type ProjectAnalysisRows = Vec<(PathBuf, TextRange, String)>;
+
 #[derive(Default)]
 pub(super) struct ProjectViewUi {
     clipboard: Option<(Vec<PathBuf>, bool)>,
@@ -13,8 +16,8 @@ pub(super) struct ProjectViewUi {
     transfer_name: Option<String>,
     transfer: Option<(Vec<PathBuf>, String, bool)>,
     delete: Option<Vec<PathBuf>>,
-    report: Option<(String, Vec<(PathBuf, TextRange, String)>)>,
-    analysis_job: Option<TaskHandle<(Vec<(PathBuf, TextRange, String)>, u64)>>,
+    report: Option<(String, ProjectAnalysisRows)>,
+    analysis_job: Option<TaskHandle<(ProjectAnalysisRows, u64)>>,
     analysis_title: String,
     project_owner: Option<std::sync::Weak<Analysis>>,
     queued_format: std::collections::VecDeque<(PathBuf, Action)>,
