@@ -443,7 +443,17 @@ impl IdeApp {
         response.context_menu(|ui| self.status_widgets_menu(ui));
         let ctx = ui.ctx().clone();
         for action in pending {
-            self.handle_action(action, &ctx);
+            // Status controls also expose editor commands (Reader, Column).
+            // Use the same editor authority as menus instead of the IDE-only
+            // action handler, whose fallback cannot execute those commands.
+            if crate::editor::view::is_editor_action(action) {
+                self.dispatch_editor_action(action);
+                self.focus_editor = true;
+                self.learn_observe(action);
+                self.macro_record_action(action);
+            } else {
+                self.handle_action(action, &ctx);
+            }
         }
     }
 }

@@ -1301,8 +1301,53 @@ mod tests {
         app.commit_coordinated_quit("sealed", &guard, |_, _| panic!("duplicate verification"))
             .unwrap();
     }
+    // Terminal retirement is process-global. Another concurrently executing
+    // fixture can intentionally retain a PTY reader, correctly requiring process
+    // consent before this app's document prompts. Keep these document-only
+    // contracts in an exact-selector child instead of consenting to foreign work.
+    fn isolated_document_quit_fixture(name: &str) -> bool {
+        const MARKER: &str = "RUSTPY_DOCUMENT_QUIT_FIXTURE";
+        let selector = format!("app::window_lifecycle::tests::{name}");
+        if std::env::var(MARKER).as_deref() == Ok(selector.as_str()) {
+            assert!(rustpy_terminal::poll_retiring_terminals().is_empty());
+            return false;
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &selector, "--nocapture", "--test-threads=1"])
+            .env(MARKER, &selector)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                let _ = child.wait();
+                panic!("isolated document Quit fixture timed out: {selector}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        true
+    }
+
     #[test]
     fn discard_then_cancel_retains_both_dirty_documents_and_lease() {
+        if isolated_document_quit_fixture(
+            "discard_then_cancel_retains_both_dirty_documents_and_lease",
+        ) {
+            return;
+        }
         let (_dir, mut app) = fixture();
         let before = app.coordinated_quit_stamp();
         assert!(matches!(
@@ -1363,6 +1408,9 @@ mod tests {
     }
     #[test]
     fn failed_save_retains_document_disk_and_abortability() {
+        if isolated_document_quit_fixture("failed_save_retains_document_disk_and_abortability") {
+            return;
+        }
         let (dir, mut app) = fixture();
         app.tabs[0]
             .state
