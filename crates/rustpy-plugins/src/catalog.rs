@@ -16,7 +16,7 @@
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -222,12 +222,12 @@ impl Catalog {
 
     /// Downloads and parses a catalog (10 s timeout). Run it off the UI thread.
     pub fn fetch(url: &str) -> Result<Catalog, PluginError> {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(HTTP_TIMEOUT)
-            .timeout(HTTP_TIMEOUT)
-            .user_agent(USER_AGENT)
-            .build();
-        let bytes = http_get(&agent, url, MAX_CATALOG_BYTES)?;
+        Self::fetch_with(url, &rustpy_net::config())
+    }
+
+    /// Policy is captured by the caller before starting a background worker.
+    pub fn fetch_with(url: &str, policy: &rustpy_net::NetConfig) -> Result<Catalog, PluginError> {
+        let bytes = http_get(policy, url, MAX_CATALOG_BYTES, HTTP_TIMEOUT)?;
         let text = String::from_utf8(bytes).map_err(|_| PluginError::Download {
             url: url.to_string(),
             message: "the catalog is not UTF-8 text".into(),
@@ -354,19 +354,81 @@ fn transport_text(t: &ureq::Transport, requested: &str) -> String {
 }
 
 /// GETs `url` into memory, refusing bodies over `limit` bytes.
-fn http_get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>, PluginError> {
+fn redirect_target(current: &url::Url, location: &str) -> Result<url::Url, String> {
+    let target = current.join(location).map_err(|error| error.to_string())?;
+    validate_target(&target)?;
+    if current.scheme() == "https" && target.scheme() != "https" {
+        return Err("Marketplace redirects cannot downgrade HTTPS".into());
+    }
+    Ok(target)
+}
+fn validate_target(target: &url::Url) -> Result<(), String> {
+    if !matches!(target.scheme(), "http" | "https")
+        || target.host_str().is_none()
+        || !target.username().is_empty()
+        || target.password().is_some()
+    {
+        return Err("Marketplace URLs require HTTP(S), a host and no embedded credentials".into());
+    }
+    Ok(())
+}
+fn http_get(
+    policy: &rustpy_net::NetConfig,
+    url: &str,
+    limit: u64,
+    timeout: Duration,
+) -> Result<Vec<u8>, PluginError> {
     let fail = |message: String| PluginError::Download {
         url: url.to_string(),
         message,
     };
-    check_http_url(url).map_err(fail)?;
-    let response = agent.get(url).call().map_err(|e| match e {
-        ureq::Error::Status(code, response) => fail(format!(
-            "the server answered HTTP {code} {}",
-            response.status_text()
-        )),
-        ureq::Error::Transport(t) => fail(transport_text(&t, url)),
-    })?;
+    check_http_url(url).map_err(&fail)?;
+    let mut target = url::Url::parse(url).map_err(|error| fail(error.to_string()))?;
+    validate_target(&target).map_err(&fail)?;
+    let started = Instant::now();
+    let mut visited = BTreeSet::new();
+    let response = loop {
+        if visited.len() >= 10 || !visited.insert(target.to_string()) {
+            return Err(fail("Marketplace redirect limit or loop".into()));
+        }
+        if started.elapsed() >= timeout {
+            return Err(fail("Marketplace request deadline exceeded".into()));
+        }
+        // Rebuild for each URL: proxy/PAC routing and certificate policy must
+        // never be inherited from a previous redirect's origin.
+        let builder = rustpy_net::agent_builder_with(policy, target.as_str());
+        let remaining = timeout
+            .checked_sub(started.elapsed())
+            .filter(|duration| !duration.is_zero())
+            .ok_or_else(|| fail("Marketplace request deadline exceeded".into()))?;
+        let agent = builder
+            .timeout_connect(HTTP_TIMEOUT.min(remaining))
+            .timeout(remaining)
+            .redirects(0)
+            .user_agent(USER_AGENT)
+            .build();
+        let response = agent
+            .get(target.as_str())
+            .call()
+            .map_err(|error| match error {
+                ureq::Error::Status(code, response) => fail(format!(
+                    "the server answered HTTP {code} {}",
+                    response.status_text()
+                )),
+                ureq::Error::Transport(error) => fail(transport_text(&error, target.as_str())),
+            })?;
+        if matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
+            let location = response
+                .header("location")
+                .ok_or_else(|| fail("Marketplace redirect has no Location".into()))?;
+            target = redirect_target(&target, location).map_err(&fail)?;
+            continue;
+        }
+        if !(200..300).contains(&response.status()) {
+            return Err(fail(format!("Unexpected HTTP {}", response.status())));
+        }
+        break response;
+    };
     let too_large = || fail(format!("the response is larger than {} KiB", limit / 1024));
     if let Some(length) = response
         .header("content-length")
@@ -390,6 +452,13 @@ fn http_get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>, Plugi
 
 /// Downloads `entry`'s bundle and verifies its SHA-256. Run it off the UI thread.
 pub fn download(entry: &CatalogEntry) -> Result<Vec<u8>, PluginError> {
+    download_with(entry, &rustpy_net::config())
+}
+
+pub fn download_with(
+    entry: &CatalogEntry,
+    policy: &rustpy_net::NetConfig,
+) -> Result<Vec<u8>, PluginError> {
     let problems = entry.problems();
     if !problems.is_empty() {
         return Err(PluginError::Catalog(format!(
@@ -398,12 +467,12 @@ pub fn download(entry: &CatalogEntry) -> Result<Vec<u8>, PluginError> {
             problems.join("; ")
         )));
     }
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(HTTP_TIMEOUT)
-        .timeout(DOWNLOAD_TIMEOUT)
-        .user_agent(USER_AGENT)
-        .build();
-    let bytes = http_get(&agent, &entry.download_url, MAX_BUNDLE_BYTES as u64)?;
+    let bytes = http_get(
+        policy,
+        &entry.download_url,
+        MAX_BUNDLE_BYTES as u64,
+        DOWNLOAD_TIMEOUT,
+    )?;
     let actual = sha256_hex(&bytes);
     let expected = entry.sha256.trim().to_ascii_lowercase();
     if actual != expected {
@@ -426,12 +495,65 @@ pub fn download_and_install(
     entry: &CatalogEntry,
     config_dir: &Path,
 ) -> Result<InstallOutcome, PluginError> {
+    download_and_install_with(entry, config_dir, &rustpy_net::config())
+}
+
+pub fn download_and_install_with(
+    entry: &CatalogEntry,
+    config_dir: &Path,
+    policy: &rustpy_net::NetConfig,
+) -> Result<InstallOutcome, PluginError> {
     let mut registry = PluginRegistry::load(config_dir);
     // Refuse early (before downloading) what the install would refuse anyway.
     registry.check_installable(&entry.id, &entry.version, entry.min_ide_version.as_deref())?;
     let bytes = match shipped_bundle(entry) {
         Some(bytes) => bytes.to_vec(),
-        None => download(entry)?,
+        None => download_with(entry, policy)?,
     };
     registry.install_bundle_expecting(&bytes, Some((&entry.id, &entry.version)))
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    #[test]
+    fn redirect_validation_preserves_tls_and_never_accepts_url_credentials() {
+        let origin = url::Url::parse("https://catalog.example/plugins/index.json").unwrap();
+        assert_eq!(
+            redirect_target(&origin, "../bundle.rpplugin")
+                .unwrap()
+                .as_str(),
+            "https://catalog.example/bundle.rpplugin"
+        );
+        assert!(redirect_target(&origin, "http://mirror.example/bundle").is_err());
+        assert!(redirect_target(&origin, "https://secret:token@mirror.example/bundle").is_err());
+        assert!(redirect_target(&origin, "file:///local/bundle").is_err());
+    }
+    #[test]
+    fn captured_network_policy_survives_later_configuration_edits() {
+        let mut local = rustpy_net::NetConfig::default();
+        local.proxy.mode = rustpy_net::ProxyMode::Manual;
+        let captured = std::sync::Arc::new(local.clone());
+        local.proxy.mode = rustpy_net::ProxyMode::NoProxy;
+        assert_eq!(captured.proxy.mode, rustpy_net::ProxyMode::Manual);
+        assert_eq!(local.proxy.mode, rustpy_net::ProxyMode::NoProxy);
+    }
+    #[test]
+    fn redirected_origin_uses_its_own_captured_proxy_exceptions() {
+        let mut policy = rustpy_net::NetConfig::default();
+        policy.proxy.mode = rustpy_net::ProxyMode::Manual;
+        policy.proxy.host = "proxy.corp".into();
+        policy.proxy.port = 3128;
+        policy.proxy.no_proxy = "mirror.corp".into();
+        let origin = url::Url::parse("https://catalog.example/index").unwrap();
+        let redirected = redirect_target(&origin, "https://mirror.corp/plugin.rpplugin").unwrap();
+        assert!(matches!(
+            rustpy_net::proxy::choose(&policy.proxy, origin.as_str(), &|_| None),
+            rustpy_net::ProxyChoice::Http(_)
+        ));
+        assert_eq!(
+            rustpy_net::proxy::choose(&policy.proxy, redirected.as_str(), &|_| None),
+            rustpy_net::ProxyChoice::Direct
+        );
+    }
 }

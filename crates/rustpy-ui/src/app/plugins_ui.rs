@@ -520,9 +520,10 @@ impl IdeApp {
                 return;
             }
             Request::Install(entry) => {
+                let network_policy = rustpy_net::config();
                 let config_dir = plugin_host::config_dir();
                 self.start_install(entry.name.clone(), false, move || {
-                    rustpy_plugins::download_and_install(&entry, &config_dir)
+                    rustpy_plugins::download_and_install_with(&entry, &config_dir, &network_policy)
                 });
                 return;
             }
@@ -555,11 +556,12 @@ impl IdeApp {
         if st.catalog_job.is_some() {
             return;
         }
+        let network_policy = rustpy_net::config();
         let task = rustpy_core::TaskManager::global()
             .task("Plugin Marketplace catalog")
             .spawn(move |progress| {
                 progress.token().check()?;
-                let loaded = match Catalog::fetch(&url) {
+                let loaded = match Catalog::fetch_with(&url, &network_policy) {
                     Ok(catalog) => LoadedCatalog {
                         catalog,
                         url: Some(url),

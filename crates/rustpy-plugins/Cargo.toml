@@ -11,6 +11,8 @@ autoexamples = false
 [dependencies]
 rustpy-highlight.workspace = true
 rustpy-settings.workspace = true
+rustpy-net.workspace = true
+url = "2"
 rustpy-templates.workspace = true
 serde.workspace = true
 serde_json.workspace = true
