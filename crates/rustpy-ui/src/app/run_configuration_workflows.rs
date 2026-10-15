@@ -8,9 +8,6 @@ use rustpy_project::run_workflow::{self, Planned, Task};
 pub(super) struct State {
     pending: Vec<Pending>,
     approved: Option<(PathBuf, RunConfig, RunMode)>,
-    test: Option<String>,
-    coverage: Option<String>,
-    profile: Option<String>,
 }
 struct Pending {
     root: PathBuf,
@@ -203,19 +200,15 @@ impl IdeApp {
             .debug
             .as_ref()
             .is_some_and(|session| session.is_active() && session.config.name == cfg.name);
-        let measured = (self.test_panel.is_running()
-            && self.run_workflows.test.as_deref() == Some(&cfg.name))
-            || (self.coverage_panel.is_running()
-                && self.run_workflows.coverage.as_deref() == Some(&cfg.name))
-            || (self.profiler_panel.is_running()
-                && self.run_workflows.profile.as_deref() == Some(&cfg.name));
+        let measured = self.measured_configuration_running(&cfg.name);
         let concurrency = self.concurrency_panel.is_running()
             && self
                 .concurrency_panel
                 .last_config
                 .as_ref()
                 .is_some_and(|config| config.name == cfg.name);
-        (pending||run||debug||measured||concurrency).then(||format!("'{}' is already running. Enable Allow parallel run in Edit Configurations to start another instance.",cfg.name))
+        let console = self.py_console.running_configuration(&cfg.name);
+        (pending||run||debug||measured||concurrency||console).then(||format!("'{}' is already running. Enable Allow parallel run in Edit Configurations to start another instance.",cfg.name))
     }
     fn prepare_before_steps(
         &self,
@@ -451,17 +444,8 @@ impl IdeApp {
                 }
             }
         }
-        if !self.test_panel.is_running() {
-            self.run_workflows.test = None;
-        }
-        if !self.coverage_panel.is_running() {
-            self.run_workflows.coverage = None;
-        }
-        if !self.profiler_panel.is_running() {
-            self.run_workflows.profile = None;
-        }
     }
-    pub(super) fn record_workflow_launch(&mut self, cfg: &RunConfig, mode: RunMode) {
+    pub(super) fn record_workflow_launch(&mut self, cfg: &RunConfig, _mode: RunMode) {
         if let Some(project) = &mut self.project {
             if let Some(stored) = project
                 .run_configs
@@ -477,18 +461,6 @@ impl IdeApp {
             if let Err(error) = project.run_configs.save(&project.root) {
                 self.set_status(format!("Cannot save recent configurations: {error}"));
             }
-        }
-        match mode {
-            RunMode::Run if self.test_panel.is_running() => {
-                self.run_workflows.test = Some(cfg.name.clone())
-            }
-            RunMode::Coverage if self.coverage_panel.is_running() => {
-                self.run_workflows.coverage = Some(cfg.name.clone())
-            }
-            RunMode::Profile if self.profiler_panel.is_running() => {
-                self.run_workflows.profile = Some(cfg.name.clone())
-            }
-            _ => {}
         }
     }
     pub(super) fn finish_run_workflow(

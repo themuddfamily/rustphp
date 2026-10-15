@@ -587,6 +587,7 @@ impl IdeApp {
         self.git_panel.cancel_log_project();
         self.git_panel.cancel_commit_project();
         self.cancel_run_workflows();
+        self.cancel_measurement_project();
         self.stop_svg_previews();
         self.cancel_directory_comparisons();
         self.cancel_native_skeletons();

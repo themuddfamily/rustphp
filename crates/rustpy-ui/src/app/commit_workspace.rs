@@ -118,6 +118,7 @@ impl IdeApp {
     fn commit_preparation_signature(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.active_test_owner().hash(&mut hasher);
         self.project
             .as_ref()
             .map(|project| &project.root)

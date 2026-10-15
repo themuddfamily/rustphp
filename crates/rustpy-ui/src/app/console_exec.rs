@@ -297,6 +297,7 @@ impl IdeApp {
                 .py_console
                 .configuration_matches(cfg, &interpreter, &options)
                 || cfg.workflow.allow_parallel
+                || self.py_console.execution_pending()
                 || !self.settings.python_console.use_existing_console)
         {
             self.py_console.add(&cfg.name);
@@ -341,6 +342,7 @@ impl IdeApp {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        self.py_console.mark_run_configuration(&cfg.name);
         self.py_console.run_file_with_environment(
             &script,
             &args,

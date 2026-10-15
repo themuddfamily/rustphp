@@ -149,6 +149,7 @@ mod menu_tests;
 mod native_skeleton_ui;
 mod interpreter_management;
 mod run_configuration_workflows;
+mod run_configuration_sessions;
 mod navigation;
 mod navigation_bar;
 mod navigation_history;
@@ -845,6 +846,7 @@ pub struct IdeApp {
     native_skeleton_ui: native_skeleton_ui::NativeSkeletonUi,
     interpreter_management: interpreter_management::State,
     run_workflows: run_configuration_workflows::State,
+    measured_sessions: run_configuration_sessions::State,
     run_console_state: run_console::State,
     local_history_runtime: local_history_workflows::Runtime,
     directory_diff_domain: rustpy_core::CancellationToken,
@@ -1100,6 +1102,7 @@ impl IdeApp {
             native_skeleton_ui: native_skeleton_ui::NativeSkeletonUi::default(),
             interpreter_management: interpreter_management::State::default(),
             run_workflows: run_configuration_workflows::State::default(),
+            measured_sessions: run_configuration_sessions::State::default(),
             run_console_state: run_console::State::default(),
             local_history_runtime: local_history_workflows::Runtime::default(),
             directory_diff_domain: rustpy_core::CancellationToken::new(),
@@ -1834,6 +1837,7 @@ impl IdeApp {
         self.configure_test_tools(framework, &targets, &mut args, &mut options);
         self.apply_test_preferences(framework, &mut args, &mut options);
         self.checkpoint_execution_history("Before test run");
+        self.begin_measurement(run_configuration_sessions::Kind::Tests, "Tests");
         match self
             .test_panel
             .start_with(framework, &interp, &root, targets, args, options)
@@ -8691,6 +8695,7 @@ impl IdeApp {
             });
         });
         ui.separator();
+        self.measurement_selector(ui, current);
         match current {
             BottomTool::Run => {
                 self.console_stack_trace_link(ui);
@@ -11126,6 +11131,7 @@ impl eframe::App for IdeApp {
             self.coverage_project_badges();
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
+        self.poll_retained_measurements(ctx);
         self.poll_testing_ui(ctx);
         if self.test_panel.poll() || self.test_panel.wants_repaint() {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));

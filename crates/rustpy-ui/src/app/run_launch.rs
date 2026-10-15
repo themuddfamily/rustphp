@@ -545,6 +545,7 @@ impl IdeApp {
         self.configure_test_tools(framework, &targets, &mut args, &mut options);
         self.apply_test_preferences(framework, &mut args, &mut options);
         self.bottom = Some(BottomTool::Tests);
+        self.begin_measurement(super::run_configuration_sessions::Kind::Tests, &cfg.name);
         if let Err(e) = self
             .test_panel
             .start_with(framework, &interp, &root, targets, args, options)
@@ -705,6 +706,8 @@ impl IdeApp {
                 &self.coverage_panel.options(),
             ) {
                 Ok(run) => {
+                    self.begin_measurement(super::run_configuration_sessions::Kind::Coverage, &cfg.name);
+                    self.configure_coverage();
                     self.coverage_panel.start(run);
                     if self.settings.coverage.activate_view {
                         self.bottom = Some(BottomTool::Coverage);
@@ -738,6 +741,8 @@ impl IdeApp {
                 &options,
             ) {
                 Ok(run) => {
+                    self.begin_measurement(super::run_configuration_sessions::Kind::Profile, &cfg.name);
+                    self.profiler_options();
                     self.profiler_panel.start(run);
                     if self.settings.profiler.activate_view {
                         self.bottom = Some(BottomTool::Profiler);
@@ -1108,18 +1113,7 @@ impl IdeApp {
         if let Some(d) = self.debug.as_ref().filter(|d| d.is_active()) {
             items.push(StopItem::Debug(d.name.clone()));
         }
-        if self.test_panel.is_running() {
-            items.push(StopItem::Tests);
-        }
-        if self.coverage_panel.is_running() {
-            items.push(StopItem::Coverage);
-        }
-        if self.profiler_panel.is_running() {
-            items.push(StopItem::Profiler);
-        }
-        if self.concurrency_panel.is_running() {
-            items.push(StopItem::Concurrency);
-        }
+        items.extend(self.measured_stop_items());
         if items.len() > 1 {
             self.run_panel.launcher.open_stop(items);
         } else {
@@ -1139,6 +1133,7 @@ impl IdeApp {
                         d.stop();
                     }
                 }
+                StopItem::Measured(id, _) => self.stop_measurement(id),
                 StopItem::Tests => self.test_panel.stop(),
                 StopItem::Coverage => {
                     if let Some(r) = &mut self.coverage_panel.run {
@@ -1367,6 +1362,7 @@ impl IdeApp {
                 }
                 let options = self.default_test_options();
                 self.bottom = Some(BottomTool::Tests);
+                self.begin_measurement(super::run_configuration_sessions::Kind::Tests, &name);
                 if let Err(e) = self.test_panel.start_with(
                     Framework::Pytest,
                     &interp,

@@ -536,6 +536,7 @@ impl IdeApp {
         {
             labels.push("Debug session".into());
         }
+        labels.extend(self.retained_measurement_labels());
         if self.test_panel.is_running() {
             labels.push("Tests".into());
         }
@@ -598,7 +599,7 @@ impl IdeApp {
                         setup.quit_guard_state(),
                         task.quit_guard_state()
                     )),
-                self.test_panel.quit_process_state(),
+                (self.test_panel.quit_process_state(), self.retained_measurement_stamp()),
                 self.py_console.quit_process_state(),
                 self.packages_panel.quit_process_state(),
                 (

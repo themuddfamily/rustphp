@@ -98,6 +98,9 @@ impl ConsoleWorkspace {
             self.tabs[0].1 = PythonConsole::default();
         }
     }
+    pub(crate) fn running_configuration(&self, name: &str) -> bool {
+        self.tabs.iter().any(|(_, console)| console.running_configuration(name))
+    }
     pub fn any_running(&self) -> bool {
         self.tabs.iter().any(|(_, console)| console.is_running())
     }

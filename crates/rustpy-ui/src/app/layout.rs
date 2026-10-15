@@ -704,6 +704,7 @@ impl IdeApp {
         if self.debug.as_ref().is_some_and(|d| d.is_active()) {
             out.push("Debug session".into());
         }
+        out.extend(self.retained_measurement_labels());
         if self.test_panel.is_running() {
             out.push("Tests".into());
         }
@@ -929,6 +930,7 @@ impl IdeApp {
             run.stop();
         }
         self.concurrency_panel.stop();
+        self.stop_retained_measurements();
         if self.py_console.is_running() {
             self.py_console.stop();
         }

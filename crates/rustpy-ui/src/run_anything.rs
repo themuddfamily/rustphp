@@ -23,6 +23,8 @@ use crate::theme::UiTheme;
 pub enum StopItem {
     /// A Run tool window session: `(id, name)`.
     Session(u64, String),
+    /// A measured run captured by identity, independent of selected tool tab.
+    Measured(u64, String),
     /// The debug session (its name).
     Debug(String),
     Tests,
@@ -34,7 +36,7 @@ pub enum StopItem {
 impl StopItem {
     pub fn label(&self) -> String {
         match self {
-            StopItem::Session(_, name) => name.clone(),
+            StopItem::Session(_, name) | StopItem::Measured(_, name) => name.clone(),
             StopItem::Debug(name) => format!("{name} (debug)"),
             StopItem::Tests => "Tests".into(),
             StopItem::Coverage => "Run with Coverage".into(),

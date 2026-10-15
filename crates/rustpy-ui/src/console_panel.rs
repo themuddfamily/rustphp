@@ -52,6 +52,7 @@ pub struct PythonConsole {
     expanded: HashSet<String>,
     /// The latest request whose answer is awaited.
     pending_exec: Option<u64>,
+    configuration_name: Option<String>,
     /// Typed input awaiting its answer, oldest first: request id and the code
     /// sent. Only these answers move the prompt (`...`) and add history entries.
     typed: VecDeque<(u64, String)>,
@@ -108,6 +109,7 @@ impl Default for PythonConsole {
             children: HashMap::new(),
             expanded: HashSet::new(),
             pending_exec: None,
+            configuration_name: None,
             typed: VecDeque::new(),
             completions: Vec::new(),
             completion_selected: 0,
@@ -303,6 +305,16 @@ impl PythonConsole {
     }
 
     /// Why the last start failed, if it did.
+    pub(crate) fn execution_pending(&self) -> bool {
+        self.pending_exec.is_some()
+    }
+    pub(crate) fn mark_run_configuration(&mut self, name: &str) {
+        self.configuration_name = Some(name.into());
+    }
+    pub(crate) fn running_configuration(&self, name: &str) -> bool {
+        self.configuration_name.as_deref() == Some(name) && self.pending_exec.is_some()
+    }
+
     pub fn start_error(&self) -> Option<&str> {
         self.error.as_deref()
     }
