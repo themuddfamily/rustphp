@@ -132,6 +132,7 @@ mod indent_status;
 #[cfg(test)]
 mod indentation_preferences_tests;
 mod index_ui;
+mod shared_index_workspace;
 mod inlay_code_vision;
 mod inlay_code_vision_ui;
 mod inline_ui;
@@ -764,6 +765,7 @@ pub struct IdeApp {
     import_workflows: import_workflows::State,
     documentation: quick_documentation_ui::DocumentationUi,
     scientific: scientific_ui::State,
+    shared_index_download: shared_index_workspace::State,
     emmet_ui: emmet_ui::EmmetUi,
     editor_accessibility: editor_accessibility_ui::EditorAccessibility,
     intentions_accessibility: intentions_accessibility::IntentionsAccessibility,
@@ -1051,6 +1053,7 @@ impl IdeApp {
             import_workflows: Default::default(),
             documentation,
             scientific:Default::default(),
+            shared_index_download:Default::default(),
             emmet_ui: Default::default(),
             editor_accessibility: Default::default(),
             intentions_accessibility: Default::default(),

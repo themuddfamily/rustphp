@@ -184,7 +184,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
         "Tools",
         &[
             ("Terminal", SettingsPage::Terminal),
-            ("Python Scientific",SettingsPage::Scientific),
+            ("Python Scientific", SettingsPage::Scientific),
             ("Python Integrated Tools", SettingsPage::PythonTools),
             ("External Tools", SettingsPage::ExternalTools),
             ("File Watchers", SettingsPage::FileWatchers),
@@ -575,6 +575,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         }
         SettingsPage::PythonConsole => old.python_console != new.python_console,
         SettingsPage::Scientific => old.scientific != new.scientific,
+        SettingsPage::SharedIndexes => old.shared_indexes != new.shared_indexes,
         SettingsPage::Coverage => old.coverage != new.coverage,
         SettingsPage::Profiler => old.profiler != new.profiler,
         SettingsPage::Concurrency => old.concurrency != new.concurrency,
@@ -590,7 +591,6 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::StartupTasks
         | SettingsPage::LiveTemplates
         | SettingsPage::Interpreter
-        | SettingsPage::SharedIndexes
         | SettingsPage::ProjectStructure
         | SettingsPage::FileTemplates => false,
     }
@@ -815,7 +815,7 @@ impl IdeApp {
         self.settings_ui.snapshot = Some(Box::new(SettingsSnapshot {
             settings: self.settings.clone(),
             project_watchers: self.watcher_runtime.project.clone(),
-            watcher_root: self.project.as_ref().map(|p|p.root.clone()),
+            watcher_root: self.project.as_ref().map(|p| p.root.clone()),
             theme: self.theme.clone(),
             scheme: self.scheme.clone(),
             keymap: self.keymap.clone(),
@@ -829,7 +829,9 @@ impl IdeApp {
         let Some(snap) = self.settings_ui.snapshot.take() else {
             return;
         };
-        if self.project.as_ref().map(|p|p.root.clone()) == snap.watcher_root {self.watcher_runtime.project = snap.project_watchers;}
+        if self.project.as_ref().map(|p| p.root.clone()) == snap.watcher_root {
+            self.watcher_runtime.project = snap.project_watchers;
+        }
         self.settings = snap.settings;
         self.scheme = snap.scheme;
         self.keymap = snap.keymap;
@@ -1104,7 +1106,8 @@ impl IdeApp {
                 .iter()
                 .flat_map(|(_, pages)| pages.iter().map(|(_, p)| *p))
                 .filter(|p| {
-                    (*p == SettingsPage::FileWatchers && s.project_watchers != self.watcher_runtime.project)
+                    (*p == SettingsPage::FileWatchers
+                        && s.project_watchers != self.watcher_runtime.project)
                         || page_modified(*p, &s.settings, &self.settings)
                         || (*p == SettingsPage::ColorScheme && s.scheme != self.scheme)
                 })
@@ -1416,8 +1419,16 @@ impl IdeApp {
             });
         });
         if ok || apply {
-            if self.settings_ui.snapshot.as_ref().is_some_and(|s|s.project_watchers != self.watcher_runtime.project) {
-                if let Err(error) = self.save_project_watchers() {self.settings_ui.message=Some(error.to_string());return;}
+            if self
+                .settings_ui
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.project_watchers != self.watcher_runtime.project)
+            {
+                if let Err(error) = self.save_project_watchers() {
+                    self.settings_ui.message = Some(error.to_string());
+                    return;
+                }
             }
             if let Some(project) = &self.project {
                 if self.settings.code_style_schemes.selected == "Project" {
@@ -1451,8 +1462,17 @@ impl IdeApp {
         }
         if let Some(d) = self.pending_dialog.take() {
             // Another dialog takes over (Add Remote Interpreter…): keep the edits.
-            if self.settings_ui.snapshot.as_ref().is_some_and(|s|s.project_watchers != self.watcher_runtime.project) {
-                if let Err(error) = self.save_project_watchers() {self.settings_ui.message=Some(error.to_string());self.pending_dialog=Some(d);return;}
+            if self
+                .settings_ui
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.project_watchers != self.watcher_runtime.project)
+            {
+                if let Err(error) = self.save_project_watchers() {
+                    self.settings_ui.message = Some(error.to_string());
+                    self.pending_dialog = Some(d);
+                    return;
+                }
             }
             let _ = self.settings.save();
             if let Some(old) = self
@@ -1751,7 +1771,11 @@ impl IdeApp {
 
     fn page_keymap(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
-        crate::external_tool_settings::shortcuts(ui,&mut self.settings.external_tools,&self.keymap);
+        crate::external_tool_settings::shortcuts(
+            ui,
+            &mut self.settings.external_tools,
+            &self.keymap,
+        );
         ui.horizontal(|ui| {
             ui.label("Keymap:");
             let current = if self.settings.keymap.is_empty() {

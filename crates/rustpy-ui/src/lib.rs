@@ -100,3 +100,5 @@ mod task_trackers;
 
 mod scientific_export;
 mod scientific_panel;
+
+mod shared_index_download;

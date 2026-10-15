@@ -828,7 +828,11 @@ impl IdeApp {
             && crate::editor::console_code::is_cell_marker(&self.tabs[i].state.doc.line_text(line))
         {
             // A `#%%` cell runs in the Python Console (console_exec.rs).
-            if mode==RunMode::Debug {self.scientific_debug_cell(i,line);}else{self.run_cell(i, line, false);}
+            if mode == RunMode::Debug {
+                self.scientific_debug_cell(i, line);
+            } else {
+                self.run_cell(i, line, false);
+            }
             return;
         }
         let Some(path) = self.tabs[i].state.path.clone() else {
@@ -1129,6 +1133,9 @@ impl IdeApp {
         items.extend(self.py_console.configuration_stop_items());
         items.extend(self.before_launch_stop_items());
         items.extend(self.measured_stop_items());
+        if let Some((id, host)) = self.shared_index_download_owner() {
+            items.push(StopItem::SharedIndex(id, host));
+        }
         if !self.file_watcher_pending_labels().is_empty() {
             items.push(StopItem::FileWatchers(self.file_watcher_lifecycle_stamp()));
         }
@@ -1170,6 +1177,7 @@ impl IdeApp {
                     }
                 }
                 StopItem::BeforeLaunch(id, _) => self.stop_before_launch(id),
+                StopItem::SharedIndex(id, _) => self.stop_shared_index_download(Some(id)),
                 StopItem::FileWatchers(stamp) => {
                     if stamp == self.file_watcher_lifecycle_stamp() {
                         self.stop_file_watchers();

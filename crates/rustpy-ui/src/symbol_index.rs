@@ -599,6 +599,12 @@ impl SymbolIndexes {
     pub fn store(&self) -> &IndexStore {
         &self.store
     }
+    /// Publish an independently staged download to the same bundle cache authority.
+    pub(crate) fn shared_bundles_changed(&mut self) {
+        self.listing = None;
+        BundleCache::invalidate(&self.bundles);
+        self.refresh_library(Duration::ZERO);
+    }
 
     /// The library index of the project interpreter (possibly still being refreshed).
     pub fn library(&self) -> Option<Arc<SymbolIndex>> {

@@ -312,6 +312,7 @@ impl IdeApp {
     /// Every frame: follows the project and its interpreter, starts due
     /// refreshes, collects finished jobs and hands new indexes to consumers.
     pub(super) fn index_tick(&mut self, ctx: &egui::Context) {
+        self.poll_shared_index_download(ctx);
         self.poll_basic_completion(ctx);
         self.poll_import_completion(ctx);
         if let Some(p) = &self.project {
@@ -471,6 +472,7 @@ impl IdeApp {
                 action = Some(IndexAction::Import);
             }
         });
+        self.shared_index_download_ui(ui);
         match &self.symbol_indexes.last_message {
             Some(Ok(m)) => {
                 ui.colored_label(theme.success, m);

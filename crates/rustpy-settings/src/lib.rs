@@ -955,6 +955,7 @@ impl Default for UpdateSettings {
 #[serde(default)]
 pub struct Settings {
     pub scientific: scientific::ScientificSettings,
+    pub shared_indexes: shared_indexes::SharedIndexesSettings,
     pub vcs_operations: vcs_operations::Settings,
     pub appearance: AppearanceSettings,
     pub editor: EditorSettings,
@@ -2545,3 +2546,4 @@ mod external_formatter_settings_tests {
 }
 
 pub mod scientific;
+pub mod shared_indexes;

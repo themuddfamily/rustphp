@@ -567,6 +567,9 @@ impl IdeApp {
         labels.extend(self.retained_measurement_labels());
         labels.extend(self.file_watcher_pending_labels());
         labels.extend(self.other_vcs_process_labels());
+        if let Some((_, host)) = self.shared_index_download_owner() {
+            labels.push(format!("Shared index from {host}"));
+        }
         labels.extend(
             self.http_panel
                 .running()
@@ -677,7 +680,10 @@ impl IdeApp {
                             (
                                 self.git_panel.log_lifecycle_stamp(),
                                 self.file_watcher_lifecycle_stamp(),
-                                self.other_vcs_lifecycle_stamp()
+                                (
+                                    self.other_vcs_lifecycle_stamp(),
+                                    self.shared_index_download_stamp()
+                                )
                             ),
                             (
                                 self.git_panel.branch_workspace.job_stamp(),
