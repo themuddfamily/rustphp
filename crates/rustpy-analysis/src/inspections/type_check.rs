@@ -1216,7 +1216,7 @@ mod terminal_reaching_tests {
 
     #[test]
     fn argument_precision_uses_current_terminal_branch_authority() {
-        let directory = tempdir::TempDir::new("rustpy-typecheck-terminal-flow").unwrap();
+        let directory = tempfile::TempDir::with_prefix("rustpy-typecheck-terminal-flow").unwrap();
         let path = directory.path().join("main.py");
         let source = "import sys\ndef consume(value:int):\n    pass\ndef f(flag:bool):\n    value=1\n    if flag:\n        value='bad'\n    else:\n        sys.exit()\n    consume(value)\n";
         std::fs::write(&path, source).unwrap();

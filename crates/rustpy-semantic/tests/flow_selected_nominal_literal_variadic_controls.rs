@@ -72,7 +72,7 @@ fn local_rebinding_and_unknown_earlier_overload_remain_normal() {
 
 #[test]
 fn captured_import_alias_retires_live_proof_but_keeps_frozen_world() {
-    let directory = tempdir::TempDir::new("selected-overload-edit").unwrap();
+    let directory = tempfile::TempDir::with_prefix("selected-overload-edit").unwrap();
     let main = directory.path().join("main.py");
     let dependency = directory.path().join("stops.py");
     std::fs::write(

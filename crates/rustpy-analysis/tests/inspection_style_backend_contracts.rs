@@ -18,7 +18,7 @@ fn every_registered_bundled_style_rule_has_a_real_positive_and_clean_control() {
     );
     let cases: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/inspection-contract/pep8.json")).unwrap();
-    let directory = tempdir::TempDir::new("inspection-style-contract").unwrap();
+    let directory = tempfile::TempDir::with_prefix("inspection-style-contract").unwrap();
     let payload = serde_json::json!({"checker":include_str!("../resources/pycodestyle/pycodestyle.py"),"cases":cases,"missing":directory.path().join("absent.py")});
     let script = r#"import json,sys,types
 payload=json.load(sys.stdin)

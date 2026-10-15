@@ -31,4 +31,4 @@ regex.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
-tempdir = "0.3"
+tempfile.workspace = true

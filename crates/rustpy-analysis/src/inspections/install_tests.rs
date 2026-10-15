@@ -63,7 +63,7 @@ fn unresolved_imports_offer_the_distribution_first() {
 
 #[test]
 fn namespace_packages_install_their_own_distribution() {
-    let dir = tempdir::TempDir::new("rustpy_install").unwrap();
+    let dir = tempfile::TempDir::with_prefix("rustpy_install").unwrap();
     let (proj, site) = (dir.path().join("proj"), dir.path().join("site"));
     std::fs::create_dir_all(&proj).unwrap();
     // Another `google.cloud` distribution is installed: `google` and
@@ -115,7 +115,7 @@ fn namespace_packages_install_their_own_distribution() {
 
 #[test]
 fn no_install_fix_for_stdlib_relative_or_partial_imports() {
-    let dir = tempdir::TempDir::new("rustpy_install").unwrap();
+    let dir = tempfile::TempDir::with_prefix("rustpy_install").unwrap();
     let root = dir.path();
     std::fs::create_dir_all(root.join("pkg")).unwrap();
     std::fs::write(root.join("pkg/__init__.py"), "").unwrap();
@@ -137,7 +137,7 @@ fn no_install_fix_for_stdlib_relative_or_partial_imports() {
 
 #[test]
 fn installed_packages_resolve_after_invalidation() {
-    let dir = tempdir::TempDir::new("rustpy_install").unwrap();
+    let dir = tempfile::TempDir::with_prefix("rustpy_install").unwrap();
     let (proj, site) = (dir.path().join("proj"), dir.path().join("site"));
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&site).unwrap();

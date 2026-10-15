@@ -1,7 +1,7 @@
 use rustpy_semantic::{db::Analysis, module::ModuleResolver};
 #[test]
 fn attached_interpreter_libraries_survive_excluded_project_venv_with_nested_exclusion_respected() {
-    let temp = tempdir::TempDir::new("module-library-role").unwrap();
+    let temp = tempfile::TempDir::with_prefix("module-library-role").unwrap();
     let root = temp.path();
     let venv = root.join(".venv");
     let site = venv.join("lib/python3.12/site-packages");

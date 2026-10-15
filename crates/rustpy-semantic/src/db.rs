@@ -1898,7 +1898,7 @@ mod tests {
 
     #[test]
     fn frozen_runtime_documentation_and_synthetic_ids_do_not_touch_live_vfs() {
-        let directory = tempdir::TempDir::new("rustpy-frozen-source-docs").unwrap();
+        let directory = tempfile::TempDir::with_prefix("rustpy-frozen-source-docs").unwrap();
         let path = directory.path().join("library.py");
         std::fs::write(
             &path,
@@ -1946,7 +1946,7 @@ mod tests {
 
     #[test]
     fn immutable_snapshot_survives_changed_disk_and_live_index_catalogue() {
-        let directory = tempdir::TempDir::new("rustpy-analysis-snapshot").unwrap();
+        let directory = tempfile::TempDir::with_prefix("rustpy-analysis-snapshot").unwrap();
         let path = directory.path().join("a.py");
         std::fs::write(&path, "def first():\n    return 1\n").unwrap();
         let db = Analysis::for_project(directory.path());
@@ -1976,7 +1976,7 @@ mod tests {
     }
     #[test]
     fn frozen_relative_import_and_unicode_sources_keep_original_authority() {
-        let directory = tempdir::TempDir::new("rustpy-analysis-relative-snapshot").unwrap();
+        let directory = tempfile::TempDir::with_prefix("rustpy-analysis-relative-snapshot").unwrap();
         let package = directory.path().join("pkg");
         std::fs::create_dir(&package).unwrap();
         let init = package.join("__init__.py");
@@ -2004,7 +2004,7 @@ mod tests {
 
     #[test]
     fn ids_survive_close_and_content_revisions_ignore_restored_metadata() {
-        let dir = tempdir::TempDir::new("rustpy-vfs-db").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-vfs-db").unwrap();
         let path = dir.path().join("m.py");
         std::fs::write(&path, "x=1\n").unwrap();
         let db = Analysis::for_project(dir.path());
@@ -2034,7 +2034,7 @@ mod tests {
 
     #[test]
     fn closed_and_open_sources_share_decoding_and_report_errors() {
-        let dir = tempdir::TempDir::new("rustpy-encoding-db").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-encoding-db").unwrap();
         let path = dir.path().join("m.py");
         let db = Analysis::for_project(dir.path());
         for bytes in [
@@ -2103,7 +2103,7 @@ mod tests {
 
     #[test]
     fn evicted_same_metadata_edits_change_world_revision_and_limits_are_caller_controlled() {
-        let dir = tempdir::TempDir::new("rustpy-vfs-evicted").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-vfs-evicted").unwrap();
         let path = dir.path().join("m.py");
         std::fs::write(&path, "x=1\n").unwrap();
         let db = Analysis::for_project(dir.path());
@@ -2134,7 +2134,7 @@ mod tests {
 
     #[test]
     fn closed_files_follow_the_disk() {
-        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-db").unwrap();
         let path = dir.path().join("util.py");
         std::fs::write(&path, "def f():\n    pass\n").unwrap();
         let db = Analysis::for_project(dir.path());
@@ -2164,7 +2164,7 @@ mod tests {
 
     #[test]
     fn failed_module_lookups_recover_when_the_file_appears() {
-        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-db").unwrap();
         let db = Analysis::for_project(dir.path());
         assert!(db.module("late").is_none());
         assert!(db.module("late").is_none(), "cached miss");
@@ -2196,7 +2196,7 @@ mod tests {
 
     #[test]
     fn closed_file_cache_is_bounded_and_ids_survive_eviction() {
-        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-db").unwrap();
         for i in 0..12 {
             std::fs::write(
                 dir.path().join(format!("m{i}.py")),
@@ -2277,7 +2277,7 @@ mod tests {
 
     #[test]
     fn cache_totals_follow_every_change() {
-        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-db").unwrap();
         for i in 0..8 {
             std::fs::write(dir.path().join(format!("t{i}.py")), "X = 1\n".repeat(i + 1)).unwrap();
         }
@@ -2313,7 +2313,7 @@ mod tests {
 
     #[test]
     fn evicted_file_deleted_from_disk_is_forgotten() {
-        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-db").unwrap();
         for i in 0..4 {
             std::fs::write(dir.path().join(format!("d{i}.py")), "X = 1\n").unwrap();
         }
@@ -2335,7 +2335,7 @@ mod tests {
 
     #[test]
     fn revisions_track_changes_made_by_other_files() {
-        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-db").unwrap();
         let (a, b, c) = (
             dir.path().join("a.py"),
             dir.path().join("b.py"),
@@ -2387,7 +2387,7 @@ mod tests {
 
     #[test]
     fn current_text_does_not_parse_uncached_files() {
-        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-db").unwrap();
         let path = dir.path().join("big.py");
         std::fs::write(&path, "def f():\n    return 1\n").unwrap();
         let db = Analysis::for_project(dir.path());
@@ -2403,7 +2403,7 @@ mod tests {
 
     #[test]
     fn concurrent_loads_converge_on_one_copy_per_file() {
-        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-db").unwrap();
         for i in 0..20 {
             std::fs::write(
                 dir.path().join(format!("c{i}.py")),
@@ -2502,7 +2502,7 @@ mod tests {
     /// it): background inspection and usage searches hung the whole IDE.
     #[test]
     fn virtual_file_lookups_racing_writers_never_deadlock() {
-        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-db").unwrap();
         // `pkg` has no `__init__.py`: a namespace package of modules importing each other.
         let pkg = dir.path().join("pkg");
         std::fs::create_dir_all(&pkg).unwrap();
@@ -2561,7 +2561,7 @@ mod tests {
 
     #[test]
     fn editor_text_wins_until_closed() {
-        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-db").unwrap();
         let path = dir.path().join("m.py");
         std::fs::write(&path, "on_disk = 1\n").unwrap();
         let db = Analysis::for_project(dir.path());
@@ -2583,7 +2583,7 @@ mod candidate_tests {
 
     #[test]
     fn candidate_reparses_without_publishing_or_reusing_version_caches() {
-        let dir = tempdir::TempDir::new("rustpy-candidate").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-candidate").unwrap();
         let path = dir.path().join("candidate.py");
         let db = Analysis::for_project(dir.path());
         let id = db.set_file_text(&path, "old = 1\nprint(old)\n");
@@ -2683,7 +2683,7 @@ mod candidate_tests {
 
     #[test]
     fn browsing_bundled_stub_does_not_replace_user_resolution() {
-        let dir = tempdir::TempDir::new("rustpy-user-stubs").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-user-stubs").unwrap();
         std::fs::write(dir.path().join("typing.pyi"), "user_marker: int\n").unwrap();
         let db = Analysis::new(ModuleResolver::new(Vec::new(), Vec::new(), (3, 12)))
             .with_stub_roots([dir.path().to_path_buf()]);

@@ -145,7 +145,7 @@ fn physical_source_stub_counterparts_keep_qualified_members_and_parameters() {
 }
 #[test]
 fn preference_follows_source_without_losing_missing_stub_members_or_typeshed() {
-    let temp = tempdir::TempDir::new("declaration-source-preference").unwrap();
+    let temp = tempfile::TempDir::with_prefix("declaration-source-preference").unwrap();
     std::fs::write(
         temp.path().join("api.pyi"),
         "def run(value:int)->int: ...\ndef stub_only()->int: ...\n",
@@ -178,7 +178,7 @@ fn preference_follows_source_without_losing_missing_stub_members_or_typeshed() {
 }
 #[test]
 fn imports_and_import_module_string_open_the_module_not_a_guessed_symbol() {
-    let temp = tempdir::TempDir::new("declaration-modules").unwrap();
+    let temp = tempfile::TempDir::with_prefix("declaration-modules").unwrap();
     std::fs::write(temp.path().join("model.py"), "answer=42\n").unwrap();
     let db = Analysis::for_project(temp.path());
     let file=open(&db,&temp.path().join("main.py"),"import model\nfrom model import answer\nfrom importlib import import_module\nimport_module('model')\n");
@@ -192,7 +192,7 @@ fn imports_and_import_module_string_open_the_module_not_a_guessed_symbol() {
 
 #[test]
 fn opening_runtime_source_preserves_authoritative_stub_imports_and_live_source_text() {
-    let temp = tempdir::TempDir::new("declaration-stub-authority").unwrap();
+    let temp = tempfile::TempDir::with_prefix("declaration-stub-authority").unwrap();
     let stub = temp.path().join("api.pyi");
     let source = temp.path().join("api.py");
     std::fs::write(&stub, "def run(value:int)->str: ...\n").unwrap();
@@ -256,7 +256,7 @@ fn inplace_call_and_store_syntax_have_their_own_dunder_targets() {
 
 #[test]
 fn relative_import_strings_bind_name_and_package_independently_of_keyword_order() {
-    let temporary = tempdir::TempDir::new("relative-declaration-import").unwrap();
+    let temporary = tempfile::TempDir::with_prefix("relative-declaration-import").unwrap();
     let package = temporary.path().join("pkg");
     std::fs::create_dir(&package).unwrap();
     std::fs::write(package.join("__init__.py"), "").unwrap();

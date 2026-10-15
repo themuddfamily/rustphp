@@ -40,7 +40,7 @@ fn initvar_field_default_retains_actual_default_type() {
 }
 #[test]
 fn project_dataclasses_shadow_does_not_erase_ordinary_member() {
-    let root = tempdir::TempDir::new("shadow-dataclasses-initvar").unwrap();
+    let root = tempfile::TempDir::with_prefix("shadow-dataclasses-initvar").unwrap();
     std::fs::write(
         root.path().join("dataclasses.py"),
         "def dataclass(cls): return cls\nclass InitVar:\n    pass\n",

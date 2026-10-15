@@ -7,7 +7,7 @@ use rustpy_semantic::db::Analysis;
 #[test]
 #[ignore = "explicit many-function authority cost comparison"]
 fn many_function_terminal_authority_actual_inspection_probe() {
-    let directory = tempdir::TempDir::new("rustpy-terminal-many-function-probe").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-terminal-many-function-probe").unwrap();
     const FUNCTIONS: usize = 1000;
     const MODULES: usize = 24;
     let padding = format!("# {}\n", "padding".repeat(16_000));

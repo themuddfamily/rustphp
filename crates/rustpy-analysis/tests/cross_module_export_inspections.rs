@@ -3,7 +3,7 @@ use rustpy_semantic::db::Analysis;
 
 #[test]
 fn actual_inspection_uses_imported_exports_and_retains_suppression_policy() {
-    let root = tempdir::TempDir::new("inspection-cross-exports").unwrap();
+    let root = tempfile::TempDir::with_prefix("inspection-cross-exports").unwrap();
     std::fs::write(root.path().join("names.py"), "EXPORTS=['os']\n").unwrap();
     let db = Analysis::for_project(root.path());
     let source = "from names import EXPORTS\nimport os\nimport json\nimport sys  # noqa: F401\n__all__=EXPORTS\n";

@@ -886,8 +886,8 @@ pub fn list_dir_modules(dir: &Path) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn project() -> (tempdir::TempDir, ModuleResolver) {
-        let dir = tempdir::TempDir::new("rustpy-mod").unwrap();
+    fn project() -> (tempfile::TempDir, ModuleResolver) {
+        let dir = tempfile::TempDir::with_prefix("rustpy-mod").unwrap();
         let root = dir.path().to_path_buf();
         std::fs::create_dir_all(root.join("pkg/sub")).unwrap();
         std::fs::write(root.join("main.py"), "").unwrap();
@@ -972,7 +972,7 @@ mod tests {
 
     #[test]
     fn module_names_use_the_deepest_valid_root() {
-        let dir = tempdir::TempDir::new("rustpy-mod").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-mod").unwrap();
         let root = dir.path().to_path_buf();
         let src = root.join("src");
         let site = root.join(".venv/lib/python3.12/site-packages");
@@ -1027,7 +1027,7 @@ mod tests {
 
     #[test]
     fn stub_only_packages_shadow_the_runtime_package() {
-        let dir = tempdir::TempDir::new("rustpy-mod").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-mod").unwrap();
         let site = dir.path().join("site-packages");
         for f in [
             "requests/__init__.py",
@@ -1118,7 +1118,7 @@ mod tests {
 
     #[test]
     fn compiled_extension_modules_resolve() {
-        let dir = tempdir::TempDir::new("rustpy-mod").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-mod").unwrap();
         let site = dir.path().join("site-packages");
         for f in [
             "ujson.cpython-312-x86_64-linux-gnu.so",
@@ -1202,7 +1202,7 @@ mod frozen_exclusion_policy_tests {
     use super::*;
     #[test]
     fn bundled_types_do_not_install_dependencies_or_invent_frozen_import_answers() {
-        let root = tempdir::TempDir::new("bundled-import-availability").unwrap();
+        let root = tempfile::TempDir::with_prefix("bundled-import-availability").unwrap();
         let resolver = ModuleResolver::new(vec![root.path().to_path_buf()], vec![], (3, 12));
         assert!(matches!(
             resolver.resolve("requests"),
@@ -1258,7 +1258,7 @@ mod frozen_exclusion_policy_tests {
     #[test]
     #[should_panic(expected = "cannot change exclusions of a frozen resolver")]
     fn frozen_policy_builder_refuses_change_before_cached_answers_can_be_reused() {
-        let root = tempdir::TempDir::new("frozen-exclusions").unwrap();
+        let root = tempfile::TempDir::with_prefix("frozen-exclusions").unwrap();
         let file = root.path().join("visible.py");
         std::fs::write(&file, "value = 1\n").unwrap();
         let resolver = ModuleResolver::new(vec![root.path().to_path_buf()], vec![], (3, 12));
@@ -1278,7 +1278,7 @@ mod frozen_exclusion_policy_tests {
     #[cfg(unix)]
     #[test]
     fn frozen_exclusion_identity_does_not_follow_later_symlink_retarget() {
-        let root = tempdir::TempDir::new("frozen-exclusions").unwrap();
+        let root = tempfile::TempDir::with_prefix("frozen-exclusions").unwrap();
         let excluded = root.path().join("excluded");
         let moved = root.path().join("original-moved");
         let other = root.path().join("other");

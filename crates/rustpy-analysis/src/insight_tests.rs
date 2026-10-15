@@ -539,13 +539,13 @@ fn cached_functions_expose_cache_helpers() {
 /// A project plus a fake interpreter whose sys.path holds an untyped stdlib
 /// (`re.py`, `signal.py`) and a third-party package.
 struct Interp {
-    _dir: tempdir::TempDir,
+    _dir: tempfile::TempDir,
     root: std::path::PathBuf,
     lib: std::path::PathBuf,
 }
 
 fn interpreter() -> Interp {
-    let dir = tempdir::TempDir::new("rustpy-insight").unwrap();
+    let dir = tempfile::TempDir::with_prefix("rustpy-insight").unwrap();
     let root = dir.path().join("proj");
     let lib = dir.path().join("lib");
     std::fs::create_dir_all(&root).unwrap();

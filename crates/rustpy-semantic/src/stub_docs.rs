@@ -184,7 +184,7 @@ mod documentation_source_tests {
     use super::*;
     #[test]
     fn stub_counterpart_documentation_uses_open_source_overlay() {
-        let root = tempdir::TempDir::new("rustpy-doc-source").unwrap();
+        let root = tempfile::TempDir::with_prefix("rustpy-doc-source").unwrap();
         let source = root.path().join("library.py");
         std::fs::write(
             &source,
@@ -228,7 +228,7 @@ mod documentation_source_tests {
     }
     #[test]
     fn project_shadow_stub_does_not_borrow_interpreter_standard_library_docs() {
-        let root = tempdir::TempDir::new("rustpy-doc-shadow").unwrap();
+        let root = tempfile::TempDir::with_prefix("rustpy-doc-shadow").unwrap();
         let path = root.path().join("math.pyi");
         std::fs::write(&path, "def sqrt(value: int) -> int: ...\n").unwrap();
         let db = Analysis::for_project(root.path());

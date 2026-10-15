@@ -6,7 +6,7 @@ fn touch(path: &Path) {
 }
 #[test]
 fn excluded_descendants_are_not_imports_but_explicit_editor_files_stay_available() {
-    let temp = tempdir::TempDir::new("module-exclusions").unwrap();
+    let temp = tempfile::TempDir::with_prefix("module-exclusions").unwrap();
     let root = temp.path();
     let excluded = root.join("vendor");
     let file = excluded.join("hidden.py");
@@ -48,7 +48,7 @@ fn excluded_descendants_are_not_imports_but_explicit_editor_files_stay_available
 }
 #[test]
 fn exclusion_builder_invalidates_prior_successful_resolution_cache() {
-    let temp = tempdir::TempDir::new("module-exclusions").unwrap();
+    let temp = tempfile::TempDir::with_prefix("module-exclusions").unwrap();
     let file = temp.path().join("hidden.py");
     touch(&file);
     let db = ModuleResolver::new(vec![temp.path().to_path_buf()], vec![], (3, 12));

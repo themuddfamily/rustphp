@@ -77,7 +77,7 @@ mod tests {
 
     #[test]
     fn one_source_capture_is_reused_across_scopes_and_retired_after_dependency_edit() {
-        let directory = tempdir::TempDir::new("rustpy-terminal-authority-cache").unwrap();
+        let directory = tempfile::TempDir::with_prefix("rustpy-terminal-authority-cache").unwrap();
         let path = directory.path().join("main.py");
         std::fs::write(
             &path,
@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn capture_cache_has_bounded_file_count_and_retained_source_weight() {
-        let directory = tempdir::TempDir::new("rustpy-terminal-authority-cache-limit").unwrap();
+        let directory = tempfile::TempDir::with_prefix("rustpy-terminal-authority-cache-limit").unwrap();
         let db = Analysis::for_project(directory.path());
         let inferer = Inferer::new(&db);
         let mut first = None;
@@ -164,7 +164,7 @@ mod tests {
     }
     #[test]
     fn aggregate_source_byte_budget_evicts_before_the_file_count_limit() {
-        let directory = tempdir::TempDir::new("rustpy-terminal-authority-byte-limit").unwrap();
+        let directory = tempfile::TempDir::with_prefix("rustpy-terminal-authority-byte-limit").unwrap();
         let db = Analysis::for_project(directory.path());
         let inferer = Inferer::new(&db);
         let source = format!("{}marker=1\nmarker\n", "#padding\n".repeat(250_000));

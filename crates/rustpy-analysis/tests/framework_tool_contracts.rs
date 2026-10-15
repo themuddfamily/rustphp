@@ -141,7 +141,7 @@ fn requirement_versions_packages_and_install_fix_use_shared_pep508_parser() {
 }
 #[test]
 fn package_context_and_advisories_are_project_and_version_bound() {
-    let temp = tempdir::TempDir::new("framework-tool-project").unwrap();
+    let temp = tempfile::TempDir::with_prefix("framework-tool-project").unwrap();
     std::fs::write(temp.path().join("requirements.txt"), "requests>=2\n").unwrap();
     let p = inspect(
         "import requests\nimport yaml\n",
@@ -428,7 +428,7 @@ fn requirement_markers_use_selected_interpreter_and_optional_groups_are_not_mand
     let p =
         documents::inspect_with_inputs("uninstalled<2\n", Path::new("constraints.txt"), &inputs);
     assert_eq!(count(&p, "PyPackageRequirements"), 0, "{p:?}");
-    let temp = tempdir::TempDir::new("framework-optional").unwrap();
+    let temp = tempfile::TempDir::with_prefix("framework-optional").unwrap();
     std::fs::write(temp.path().join("pyproject.toml"),"[project]\nname='example'\nversion='1.0'\n[project.optional-dependencies]\ntest=['pytest>=7']\n").unwrap();
     let p = inspect(
         "import pytest\n",

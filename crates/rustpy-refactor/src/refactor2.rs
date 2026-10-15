@@ -3058,7 +3058,7 @@ mod tests {
             )]
         );
         assert!(convert_to_package(Path::new("/proj/pkg/__init__.py")).is_err());
-        let dir = tempdir::TempDir::new("rustpy-r2").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-r2").unwrap();
         let pkg = dir.path().join("mypkg");
         std::fs::create_dir_all(&pkg).unwrap();
         std::fs::write(pkg.join("__init__.py"), "X = 1\n").unwrap();

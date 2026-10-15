@@ -2,7 +2,7 @@
 use rustpy_semantic::{db::Analysis, flow, infer::Inferer, types::Type};
 use rustpy_syntax::ast::{self, AstNode};
 fn check(source: &str, callee_text: &str, never: bool, reachable: bool) {
-    let directory = tempdir::TempDir::new("rustpy-remaining-declared-producers").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-remaining-declared-producers").unwrap();
     let path = directory.path().join("main.py");
     std::fs::write(&path, source).unwrap();
     let db = Analysis::for_project(directory.path());

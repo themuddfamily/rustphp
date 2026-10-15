@@ -30,7 +30,7 @@ fn selected(db: &Analysis, source: &Path, text: &str) -> (String, String) {
 }
 #[test]
 fn importerror_selects_available_primary_then_changes_to_fallback_when_removed() {
-    let temp = tempdir::TempDir::new("import-fallback").unwrap();
+    let temp = tempfile::TempDir::with_prefix("import-fallback").unwrap();
     let primary = temp.path().join("primary.py");
     write(&primary, "value = 1\n");
     write(&temp.path().join("fallback.py"), "value = 2\n");
@@ -51,7 +51,7 @@ fn importerror_selects_available_primary_then_changes_to_fallback_when_removed()
 }
 #[test]
 fn from_import_availability_checks_the_actual_member_or_submodule() {
-    let temp = tempdir::TempDir::new("from-fallback").unwrap();
+    let temp = tempfile::TempDir::with_prefix("from-fallback").unwrap();
     write(&temp.path().join("pkg/__init__.py"), "");
     write(&temp.path().join("pkg/api.py"), "value = 1\n");
     write(&temp.path().join("fallback.py"), "value = 2\n");
@@ -65,7 +65,7 @@ fn from_import_availability_checks_the_actual_member_or_submodule() {
 }
 #[test]
 fn unknown_exceptions_shadowed_handlers_and_executable_try_bodies_remain_conservative() {
-    let temp = tempdir::TempDir::new("conservative-fallback").unwrap();
+    let temp = tempfile::TempDir::with_prefix("conservative-fallback").unwrap();
     write(&temp.path().join("primary.py"), "");
     write(&temp.path().join("fallback.py"), "");
     let db = Analysis::for_project(temp.path());
@@ -87,7 +87,7 @@ fn unknown_exceptions_shadowed_handlers_and_executable_try_bodies_remain_conserv
 
 #[test]
 fn late_import_failure_preserves_earlier_successful_bindings() {
-    let temp = tempdir::TempDir::new("partial-import-fallback").unwrap();
+    let temp = tempfile::TempDir::with_prefix("partial-import-fallback").unwrap();
     write(&temp.path().join("present.py"), "value = 1\n");
     write(&temp.path().join("fallback.py"), "value = 2\n");
     write(&temp.path().join("pkg/__init__.py"), "");
@@ -130,7 +130,7 @@ fn late_import_failure_preserves_earlier_successful_bindings() {
 
 #[test]
 fn first_known_failure_retires_only_the_failed_and_later_import_bindings() {
-    let temp = tempdir::TempDir::new("ordered-import-fallback").unwrap();
+    let temp = tempfile::TempDir::with_prefix("ordered-import-fallback").unwrap();
     write(&temp.path().join("present.py"), "");
     write(&temp.path().join("unreached.py"), "");
     write(&temp.path().join("fallback.py"), "");
@@ -168,7 +168,7 @@ fn first_known_failure_retires_only_the_failed_and_later_import_bindings() {
 
 #[test]
 fn successful_try_does_not_bind_an_unexecuted_exception_handler_name() {
-    let temp = tempdir::TempDir::new("unused-import-handler").unwrap();
+    let temp = tempfile::TempDir::with_prefix("unused-import-handler").unwrap();
     write(&temp.path().join("present.py"), "");
     let db = Analysis::for_project(temp.path());
     let source = temp.path().join("main.py");

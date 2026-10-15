@@ -2,7 +2,7 @@
 use rustpy_semantic::{db::Analysis, flow, infer::Inferer, types::Type};
 use rustpy_syntax::ast::{self, AstNode};
 fn check(source: &str, never: bool, tail_reachable: bool) {
-    let directory = tempdir::TempDir::new("rustpy-canonical-callable-shapes").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-canonical-callable-shapes").unwrap();
     let path = directory.path().join("main.py");
     std::fs::write(&path, source).unwrap();
     let db = Analysis::for_project(directory.path());

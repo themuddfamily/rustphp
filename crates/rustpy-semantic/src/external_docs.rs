@@ -721,7 +721,7 @@ mod tests {
 
     #[test]
     fn library_patterns_and_pypi() {
-        let dir = tempdir::TempDir::new("rustpy-extdoc").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-extdoc").unwrap();
         let root = dir.path().join("proj");
         let site = dir.path().join("venv/lib/python3.12/site-packages");
         let write = |p: &Path, text: &str| {

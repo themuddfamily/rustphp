@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 #[test]
 fn immutable_candidate_uses_imported_exports_without_publishing_candidate() {
-    let root = tempdir::TempDir::new("candidate-cross-exports").unwrap();
+    let root = tempfile::TempDir::with_prefix("candidate-cross-exports").unwrap();
     std::fs::write(root.path().join("names.py"), "EXPORTS=['os']\n").unwrap();
     let db = Analysis::for_project(root.path());
     let id = db.set_file_text(&root.path().join("api.py"), "import json\n");
@@ -33,7 +33,7 @@ fn immutable_candidate_uses_imported_exports_without_publishing_candidate() {
 
 #[test]
 fn unresolved_cycle_preserves_potentially_exported_imports() {
-    let root = tempdir::TempDir::new("candidate-cross-cycle").unwrap();
+    let root = tempfile::TempDir::with_prefix("candidate-cross-cycle").unwrap();
     std::fs::write(
         root.path().join("names.py"),
         "from api import __all__ as EXPORTS\n",

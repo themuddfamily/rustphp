@@ -16,7 +16,7 @@ fn labels(db: &Analysis, file: &std::sync::Arc<rustpy_semantic::FileInfo>) -> Ve
 }
 #[test]
 fn exact_all_governs_star_inference_navigation_diagnostics_and_completion() {
-    let temp = tempdir::TempDir::new("semantic-all-exact").unwrap();
+    let temp = tempfile::TempDir::with_prefix("semantic-all-exact").unwrap();
     let api = temp.path().join("api.py");
     write(
         &api,
@@ -57,7 +57,7 @@ fn exact_all_governs_star_inference_navigation_diagnostics_and_completion() {
 }
 #[test]
 fn default_star_excludes_private_but_explicit_named_import_remains_valid() {
-    let temp = tempdir::TempDir::new("semantic-all-default").unwrap();
+    let temp = tempfile::TempDir::with_prefix("semantic-all-default").unwrap();
     let api = temp.path().join("api.py");
     write(&api, "_private = 1\npublic = 2\n");
     let db = Analysis::for_project(temp.path());
@@ -83,7 +83,7 @@ fn default_star_excludes_private_but_explicit_named_import_remains_valid() {
 }
 #[test]
 fn alias_mutation_and_annotations_feed_actual_unused_import_facts() {
-    let temp = tempdir::TempDir::new("semantic-all-usage").unwrap();
+    let temp = tempfile::TempDir::with_prefix("semantic-all-usage").unwrap();
     let db = Analysis::for_project(temp.path());
     let file = open(&db, temp.path(), "import os\nimport json\nimport unused\n__all__: list[str] = ['os'] + ['json']\nalias = __all__\nalias.remove('os')\n");
     assert_eq!(imports::dunder_all(&file), vec!["json"]);
@@ -108,7 +108,7 @@ fn alias_mutation_and_annotations_feed_actual_unused_import_facts() {
 }
 #[test]
 fn conditional_partial_all_never_excludes_possible_star_names() {
-    let temp = tempdir::TempDir::new("semantic-all-partial").unwrap();
+    let temp = tempfile::TempDir::with_prefix("semantic-all-partial").unwrap();
     write(&temp.path().join("api.py"), "public = 1\n_private = 2\nother = 3\n__all__ = ['public']\nif unknown:\n    __all__.append('_private')\n");
     let db = Analysis::for_project(temp.path());
     let file = open(&db, temp.path(), "from api import *\n");
@@ -127,7 +127,7 @@ fn conditional_partial_all_never_excludes_possible_star_names() {
 }
 #[test]
 fn transitive_star_reexports_and_cycles_are_bounded_and_dependency_changes_refresh() {
-    let temp = tempdir::TempDir::new("semantic-all-reexports").unwrap();
+    let temp = tempfile::TempDir::with_prefix("semantic-all-reexports").unwrap();
     let first = temp.path().join("first.py");
     let second = temp.path().join("second.py");
     write(
@@ -163,7 +163,7 @@ fn transitive_star_reexports_and_cycles_are_bounded_and_dependency_changes_refre
 }
 #[test]
 fn package_child_named_by_all_uses_real_module_identity_and_navigation() {
-    let temp = tempdir::TempDir::new("semantic-all-child").unwrap();
+    let temp = tempfile::TempDir::with_prefix("semantic-all-child").unwrap();
     write(
         &temp.path().join("pkg/__init__.py"),
         "__all__ = ['child']\n",

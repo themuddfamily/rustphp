@@ -17,7 +17,7 @@ fn allowed(db: &Analysis, root: &Path, module: &str, name: &str) -> bool {
 }
 #[test]
 fn imported_all_and_typed_constants_restrict_actual_star_bindings() {
-    let t = tempdir::TempDir::new("cross-all-typed").unwrap();
+    let t = tempfile::TempDir::with_prefix("cross-all-typed").unwrap();
     write(
         t.path(),
         "names.py",
@@ -31,7 +31,7 @@ fn imported_all_and_typed_constants_restrict_actual_star_bindings() {
 }
 #[test]
 fn relative_and_dotted_module_aliases_keep_real_parent_authority() {
-    let t = tempdir::TempDir::new("cross-all-relative").unwrap();
+    let t = tempfile::TempDir::with_prefix("cross-all-relative").unwrap();
     write(t.path(), "pkg/names.py", "EXPORTS=['visible']\n");
     write(
         t.path(),
@@ -51,7 +51,7 @@ fn relative_and_dotted_module_aliases_keep_real_parent_authority() {
 }
 #[test]
 fn later_shadow_does_not_retarget_earlier_export_expression() {
-    let t = tempdir::TempDir::new("cross-all-order").unwrap();
+    let t = tempfile::TempDir::with_prefix("cross-all-order").unwrap();
     write(t.path(), "names.py", "EXPORTS=['visible']\n");
     write(
         t.path(),
@@ -70,7 +70,7 @@ fn later_shadow_does_not_retarget_earlier_export_expression() {
 }
 #[test]
 fn dependency_changes_and_cycles_do_not_reuse_exact_export_answers() {
-    let t = tempdir::TempDir::new("cross-all-dependency").unwrap();
+    let t = tempfile::TempDir::with_prefix("cross-all-dependency").unwrap();
     write(t.path(), "names.py", "EXPORTS=['old']\n");
     write(
         t.path(),
@@ -94,7 +94,7 @@ fn dependency_changes_and_cycles_do_not_reuse_exact_export_answers() {
 
 #[test]
 fn assignment_rhs_uses_previous_import_but_unknown_branch_is_partial() {
-    let t = tempdir::TempDir::new("cross-all-assignment").unwrap();
+    let t = tempfile::TempDir::with_prefix("cross-all-assignment").unwrap();
     write(t.path(), "names.py", "EXPORTS=['visible']\n");
     write(
         t.path(),
@@ -113,7 +113,7 @@ fn assignment_rhs_uses_previous_import_but_unknown_branch_is_partial() {
 
 #[test]
 fn package_attribute_requires_actual_child_import_not_disk_existence() {
-    let t = tempdir::TempDir::new("cross-all-child-authority").unwrap();
+    let t = tempfile::TempDir::with_prefix("cross-all-child-authority").unwrap();
     write(t.path(), "pkg/__init__.py", "");
     write(t.path(), "pkg/names.py", "EXPORTS=['visible']\n");
     write(

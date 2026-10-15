@@ -20,7 +20,7 @@ fn result(db: &Analysis, source: &Path, text: &str) -> Option<String> {
 }
 #[test]
 fn literal_importlib_calls_resolve_aliases_keywords_and_relative_packages() {
-    let temp = tempdir::TempDir::new("dynamic-imports").unwrap();
+    let temp = tempfile::TempDir::with_prefix("dynamic-imports").unwrap();
     write(&temp.path().join("pkg/__init__.py"), "");
     write(&temp.path().join("pkg/child.py"), "π = 1\n");
     let db = Analysis::for_project(temp.path());
@@ -39,7 +39,7 @@ fn literal_importlib_calls_resolve_aliases_keywords_and_relative_packages() {
 }
 #[test]
 fn builtin_import_returns_top_package_unless_literal_fromlist_is_nonempty() {
-    let temp = tempdir::TempDir::new("dynamic-builtin").unwrap();
+    let temp = tempfile::TempDir::with_prefix("dynamic-builtin").unwrap();
     write(&temp.path().join("pkg/__init__.py"), "");
     write(&temp.path().join("pkg/child.py"), "value = 1\n");
     let db = Analysis::for_project(temp.path());
@@ -65,7 +65,7 @@ fn builtin_import_returns_top_package_unless_literal_fromlist_is_nonempty() {
 }
 #[test]
 fn shadows_unknown_arguments_and_unknown_relative_context_never_claim_modules() {
-    let temp = tempdir::TempDir::new("dynamic-shadows").unwrap();
+    let temp = tempfile::TempDir::with_prefix("dynamic-shadows").unwrap();
     write(&temp.path().join("pkg/__init__.py"), "");
     let mut db = Analysis::for_project(temp.path());
     let source = temp.path().join("main.py");
@@ -100,7 +100,7 @@ fn shadows_unknown_arguments_and_unknown_relative_context_never_claim_modules() 
 }
 #[test]
 fn dynamic_import_answers_follow_actual_dependency_creation_changes_and_deletion() {
-    let temp = tempdir::TempDir::new("dynamic-invalidation").unwrap();
+    let temp = tempfile::TempDir::with_prefix("dynamic-invalidation").unwrap();
     let db = Analysis::for_project(temp.path());
     let source = temp.path().join("main.py");
     let dependency = temp.path().join("dependency.py");

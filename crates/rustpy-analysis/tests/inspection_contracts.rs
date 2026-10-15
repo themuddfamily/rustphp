@@ -180,7 +180,7 @@ fn new_requirement_findings_are_addressable_by_profiles_without_guessing_a_versi
 }
 #[test]
 fn template_source_and_resource_findings_distinguish_text_edits_from_project_actions() {
-    let directory = tempdir::TempDir::new("inspection-template-contract").unwrap();
+    let directory = tempfile::TempDir::with_prefix("inspection-template-contract").unwrap();
     let inputs = Inputs {
         root: Some(directory.path().into()),
         ..Default::default()

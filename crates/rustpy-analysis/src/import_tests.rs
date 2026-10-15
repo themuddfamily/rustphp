@@ -18,8 +18,8 @@ fn touch(path: &Path, text: &str) {
 }
 
 /// A project at `<tmp>/proj` with a `site-packages` search path.
-fn project(files: &[(&str, &str)]) -> (tempdir::TempDir, PathBuf, PathBuf) {
-    let dir = tempdir::TempDir::new("rustpy-imports").unwrap();
+fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::TempDir::with_prefix("rustpy-imports").unwrap();
     let root = dir.path().join("proj");
     let site = dir.path().join("site-packages");
     std::fs::create_dir_all(&root).unwrap();

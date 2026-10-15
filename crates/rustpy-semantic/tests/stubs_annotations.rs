@@ -2,7 +2,7 @@
 use rustpy_semantic::{db::Analysis, infer::Inferer, types::Type};
 use rustpy_syntax::ast::{self, AstNode};
 fn inferred(source: &str, expression: &str) -> Type {
-    let directory = tempdir::TempDir::new("rustpy-stub-annotations").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-stub-annotations").unwrap();
     let path = directory.path().join("main.py");
     std::fs::write(&path, source).unwrap();
     let db = Analysis::for_project(directory.path());
@@ -136,7 +136,7 @@ fn numpy_multiple_returns_and_yield_docs_preserve_container_identity() {
 
 #[test]
 fn result_mismatch_uses_own_body_and_documented_name_ranges_and_policy() {
-    let directory = tempdir::TempDir::new("rustpy-doc-result-contract").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-doc-result-contract").unwrap();
     let path = directory.path().join("module.py");
     let source = "def empty(actual):\n    \"\"\"Mention absent here as prose.\n\n    :param absent: input\n    :return: a value\n    :rtype: int\n    \"\"\"\n    def nested():\n        yield 1\n    pass\ndef none_result() -> None:\n    \"\"\"None.\n\n    :return: nothing\n    :rtype: None\n    \"\"\"\n    pass\n";
     let db = Analysis::for_project(directory.path());
@@ -163,7 +163,7 @@ fn result_mismatch_uses_own_body_and_documented_name_ranges_and_policy() {
 }
 #[test]
 fn doc_analysis_policy_is_frozen_and_leaves_annotations_type_comments_and_docs_available() {
-    let directory = tempdir::TempDir::new("rustpy-doc-policy").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-doc-policy").unwrap();
     let path = directory.path().join("module.py");
     let source = "def documented(value):\n    \"\"\"Convert.\n\n    :type value: int\n    :rtype: str\n    \"\"\"\n    return value\n\ndef commented(value): # type: (int) -> str\n    return value\n\ndef annotated(value: int) -> str:\n    return str(value)\n";
     let db = Analysis::for_project(directory.path());
@@ -202,7 +202,7 @@ fn doc_analysis_policy_is_frozen_and_leaves_annotations_type_comments_and_docs_a
 }
 #[test]
 fn type_comments_and_docstrings_retain_real_imports_but_ignore_prose_and_ignore_codes() {
-    let directory = tempdir::TempDir::new("rustpy-stub-imports").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-stub-imports").unwrap();
     let path = directory.path().join("main.py");
     std::fs::write(&path, "from typing import List, Dict, Set, Tuple\nx = None # type: List[int]\ndef f(value):\n    \"\"\":type value: Dict[str, int]\n    Set is mentioned only as prose.\n    \"\"\"\n    pass\ny = 1 # type: ignore[Tuple]\n").unwrap();
     let db = Analysis::for_project(directory.path());
@@ -216,7 +216,7 @@ fn type_comments_and_docstrings_retain_real_imports_but_ignore_prose_and_ignore_
 }
 #[test]
 fn callable_stub_definition_recovers_runtime_source_documentation() {
-    let directory = tempdir::TempDir::new("rustpy-callable-stub-docs").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-callable-stub-docs").unwrap();
     let root = directory.path();
     std::fs::write(
         root.join("demo.pyi"),

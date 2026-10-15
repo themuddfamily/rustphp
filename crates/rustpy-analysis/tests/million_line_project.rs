@@ -8,7 +8,7 @@ use std::time::Instant;
 #[test]
 #[ignore = "one-million-line project workload; run explicitly for Performance verification"]
 fn million_line_parallel_project_analysis_retains_all_diagnostics_with_a_small_disk_cache() {
-    let directory = tempdir::TempDir::new("rustpy-million-line-project").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-million-line-project").unwrap();
     let mut source = String::from("from typing import Iterable\n\n");
     for index in 0..192 {
         source.push_str(&format!(

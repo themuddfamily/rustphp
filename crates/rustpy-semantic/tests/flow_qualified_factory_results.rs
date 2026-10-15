@@ -1,7 +1,7 @@
 use rustpy_semantic::{db::Analysis, flow, infer::Inferer, types::Type};
 use rustpy_syntax::ast::{self, AstNode};
 fn check(source: &str, modules: &[(&str, &str)], callee: &str, never: bool, reachable: bool) {
-    let directory = tempdir::TempDir::new("rustpy-qualified-factory-contract").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-qualified-factory-contract").unwrap();
     let path = directory.path().join("main.py");
     std::fs::write(&path, source).unwrap();
     for (name, text) in modules {

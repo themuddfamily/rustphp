@@ -36,7 +36,7 @@ fn state(path: &Path, name: &str, generation: u64) -> NativeState {
 
 #[test]
 fn publication_replaces_cached_any_and_revocation_does_not_mutate_snapshot() {
-    let directory = tempdir::TempDir::new("rustpy-native-catalogue").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-native-catalogue").unwrap();
     let path = directory.path().join("native.so");
     std::fs::write(&path, b"fixture only; never executed").unwrap();
     let db = Analysis::for_project(directory.path());
@@ -60,7 +60,7 @@ fn publication_replaces_cached_any_and_revocation_does_not_mutate_snapshot() {
 
 #[test]
 fn supplied_stub_and_typeshed_keep_precedence_over_generated_native_members() {
-    let directory = tempdir::TempDir::new("rustpy-native-stub-precedence").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-native-stub-precedence").unwrap();
     let path = directory.path().join("native.pyd");
     std::fs::write(&path, b"fixture only; never executed").unwrap();
     std::fs::write(directory.path().join("native.pyi"), "supplied: str\n").unwrap();
@@ -82,7 +82,7 @@ fn supplied_stub_and_typeshed_keep_precedence_over_generated_native_members() {
 
 #[test]
 fn mismatched_current_binary_fingerprint_falls_back_without_claiming_members() {
-    let directory = tempdir::TempDir::new("rustpy-native-stale-catalogue").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-native-stale-catalogue").unwrap();
     let path = directory.path().join("native.so");
     std::fs::write(&path, b"fixture only; never executed").unwrap();
     let db = Analysis::for_project(directory.path());

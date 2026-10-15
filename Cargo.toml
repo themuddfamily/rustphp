@@ -11,46 +11,46 @@ repository = "https://github.com/rustpy/rustpy"
 rust-version = "1.85"
 
 [workspace.dependencies]
-rustpy-core = { path = "crates/rustpy-core" }
-rustpy-text = { path = "crates/rustpy-text" }
-rustpy-syntax = { path = "crates/rustpy-syntax" }
-rustpy-highlight = { path = "crates/rustpy-highlight" }
-rustpy-settings = { path = "crates/rustpy-settings" }
-rustpy-semantic = { path = "crates/rustpy-semantic" }
-rustpy-project = { path = "crates/rustpy-project" }
-rustpy-analysis = { path = "crates/rustpy-analysis" }
-rustpy-refactor = { path = "crates/rustpy-refactor" }
-rustpy-run = { path = "crates/rustpy-run" }
-rustpy-terminal = { path = "crates/rustpy-terminal" }
-rustpy-vcs = { path = "crates/rustpy-vcs" }
-rustpy-search = { path = "crates/rustpy-search" }
-rustpy-debug = { path = "crates/rustpy-debug" }
-rustpy-templates = { path = "crates/rustpy-templates" }
-rustpy-test = { path = "crates/rustpy-test" }
-rustpy-format = { path = "crates/rustpy-format" }
-rustpy-packages = { path = "crates/rustpy-packages" }
-rustpy-updates = { path = "crates/rustpy-updates" }
-rustpy-http = { path = "crates/rustpy-http" }
-rustpy-db = { path = "crates/rustpy-db" }
-rustpy-regex = { path = "crates/rustpy-regex" }
-rustpy-console = { path = "crates/rustpy-console" }
-rustpy-i18n = { path = "crates/rustpy-i18n" }
-rustpy-plugins = { path = "crates/rustpy-plugins" }
-rustpy-grammar = { path = "crates/rustpy-grammar" }
-rustpy-docker = { path = "crates/rustpy-docker" }
-rustpy-ai = { path = "crates/rustpy-ai" }
-rustpy-emmet = { path = "crates/rustpy-emmet" }
-rustpy-notebook = { path = "crates/rustpy-notebook" }
-rustpy-deploy = { path = "crates/rustpy-deploy" }
-rustpy-gherkin = { path = "crates/rustpy-gherkin" }
-rustpy-spell = { path = "crates/rustpy-spell" }
-rustpy-textmate = { path = "crates/rustpy-textmate" }
-rustpy-index = { path = "crates/rustpy-index" }
-rustpy-net = { path = "crates/rustpy-net" }
-rustpy-secrets = { path = "crates/rustpy-secrets" }
-rustpy-cli = { path = "crates/rustpy-cli" }
-rustpy-ui = { path = "crates/rustpy-ui" }
-rustpy-lsp = { path = "crates/rustpy-lsp" }
+rustpy-core = { path = "crates/rustpy-core", version = "0.1.0" }
+rustpy-text = { path = "crates/rustpy-text", version = "0.1.0" }
+rustpy-syntax = { path = "crates/rustpy-syntax", version = "0.1.0" }
+rustpy-highlight = { path = "crates/rustpy-highlight", version = "0.1.0" }
+rustpy-settings = { path = "crates/rustpy-settings", version = "0.1.0" }
+rustpy-semantic = { path = "crates/rustpy-semantic", version = "0.1.0" }
+rustpy-project = { path = "crates/rustpy-project", version = "0.1.0" }
+rustpy-analysis = { path = "crates/rustpy-analysis", version = "0.1.0" }
+rustpy-refactor = { path = "crates/rustpy-refactor", version = "0.1.0" }
+rustpy-run = { path = "crates/rustpy-run", version = "0.1.0" }
+rustpy-terminal = { path = "crates/rustpy-terminal", version = "0.1.0" }
+rustpy-vcs = { path = "crates/rustpy-vcs", version = "0.1.0" }
+rustpy-search = { path = "crates/rustpy-search", version = "0.1.0" }
+rustpy-debug = { path = "crates/rustpy-debug", version = "0.1.0" }
+rustpy-templates = { path = "crates/rustpy-templates", version = "0.1.0" }
+rustpy-test = { path = "crates/rustpy-test", version = "0.1.0" }
+rustpy-format = { path = "crates/rustpy-format", version = "0.1.0" }
+rustpy-packages = { path = "crates/rustpy-packages", version = "0.1.0" }
+rustpy-updates = { path = "crates/rustpy-updates", version = "0.1.0" }
+rustpy-http = { path = "crates/rustpy-http", version = "0.1.0" }
+rustpy-db = { path = "crates/rustpy-db", version = "0.1.0" }
+rustpy-regex = { path = "crates/rustpy-regex", version = "0.1.0" }
+rustpy-console = { path = "crates/rustpy-console", version = "0.1.0" }
+rustpy-i18n = { path = "crates/rustpy-i18n", version = "0.1.0" }
+rustpy-plugins = { path = "crates/rustpy-plugins", version = "0.1.0" }
+rustpy-grammar = { path = "crates/rustpy-grammar", version = "0.1.0" }
+rustpy-docker = { path = "crates/rustpy-docker", version = "0.1.0" }
+rustpy-ai = { path = "crates/rustpy-ai", version = "0.1.0" }
+rustpy-emmet = { path = "crates/rustpy-emmet", version = "0.1.0" }
+rustpy-notebook = { path = "crates/rustpy-notebook", version = "0.1.0" }
+rustpy-deploy = { path = "crates/rustpy-deploy", version = "0.1.0" }
+rustpy-gherkin = { path = "crates/rustpy-gherkin", version = "0.1.0" }
+rustpy-spell = { path = "crates/rustpy-spell", version = "0.1.0" }
+rustpy-textmate = { path = "crates/rustpy-textmate", version = "0.1.0" }
+rustpy-index = { path = "crates/rustpy-index", version = "0.1.0" }
+rustpy-net = { path = "crates/rustpy-net", version = "0.1.0" }
+rustpy-secrets = { path = "crates/rustpy-secrets", version = "0.1.0" }
+rustpy-cli = { path = "crates/rustpy-cli", version = "0.1.0" }
+rustpy-ui = { path = "crates/rustpy-ui", version = "0.1.0" }
+rustpy-lsp = { path = "crates/rustpy-lsp", version = "0.1.0" }
 
 anyhow = "1"
 thiserror = "2"

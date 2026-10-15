@@ -31,7 +31,7 @@ fn unsaved_project_modules_replace_bundled_providers_live_and_in_snapshot() {
 
 #[test]
 fn opening_nested_library_source_does_not_replace_bundled_types() {
-    let temp = tempdir::TempDir::new("nested-library-buffer-provider").unwrap();
+    let temp = tempfile::TempDir::with_prefix("nested-library-buffer-provider").unwrap();
     let site = temp.path().join(".venv/site-packages");
     let package = site.join("requests");
     std::fs::create_dir_all(&package).unwrap();
@@ -62,7 +62,7 @@ fn opening_nested_library_source_does_not_replace_bundled_types() {
 }
 #[test]
 fn frozen_completion_catalogue_omits_primed_failed_and_excluded_imports() {
-    let root = tempdir::TempDir::new("snapshot-catalogue").unwrap();
+    let root = tempfile::TempDir::with_prefix("snapshot-catalogue").unwrap();
     let pkg = root.path().join("pkg");
     std::fs::create_dir(&pkg).unwrap();
     let visible = root.path().join("visible.py");

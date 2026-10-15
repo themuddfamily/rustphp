@@ -17,7 +17,7 @@ fn terminal_member_replacement_and_async_no_return_preserve_reachable_tail() {
 
 #[test]
 fn actual_project_sys_returning_exit_does_not_gain_stdlib_terminal_authority() {
-    let root = tempdir::TempDir::new("inspection-terminal-project-sys").unwrap();
+    let root = tempfile::TempDir::with_prefix("inspection-terminal-project-sys").unwrap();
     let fake_sys = root.path().join("sys.py");
     let main = root.path().join("main.py");
     std::fs::write(&fake_sys, "def exit(code=0):\n    return code\n").unwrap();

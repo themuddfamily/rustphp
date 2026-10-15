@@ -79,13 +79,13 @@ impl Project {
 
 /// A project on disk (relative imports and interpreter paths need real files).
 struct DiskProject {
-    _dir: tempdir::TempDir,
+    _dir: tempfile::TempDir,
     root: PathBuf,
 }
 
 impl DiskProject {
     fn new(files: &[(&str, &str)]) -> Self {
-        let dir = tempdir::TempDir::new("rustpy-refactor").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-refactor").unwrap();
         let root = dir.path().to_path_buf();
         for (name, text) in files {
             let p = root.join(name);
@@ -627,7 +627,7 @@ fn replace_all_is_preselected_only_for_side_effect_free_expressions() {
 
 #[test]
 fn batch_invalidation_is_linear_in_the_number_of_cached_files() {
-    let dir = tempdir::TempDir::new("rustpy-invalidate").unwrap();
+    let dir = tempfile::TempDir::with_prefix("rustpy-invalidate").unwrap();
     let n = 6000;
     let paths: Vec<PathBuf> = (0..n)
         .map(|i| dir.path().join(format!("m{i}.py")))
@@ -657,7 +657,7 @@ fn batch_invalidation_is_linear_in_the_number_of_cached_files() {
 
 #[test]
 fn batch_invalidation_handles_directories_and_new_files() {
-    let dir = tempdir::TempDir::new("rustpy-invalidate").unwrap();
+    let dir = tempfile::TempDir::with_prefix("rustpy-invalidate").unwrap();
     std::fs::create_dir_all(dir.path().join("pkg")).unwrap();
     std::fs::write(dir.path().join("pkg/__init__.py"), "").unwrap();
     std::fs::write(dir.path().join("pkg/a.py"), "A = 1\n").unwrap();
@@ -680,7 +680,7 @@ fn batch_invalidation_handles_directories_and_new_files() {
 
 #[test]
 fn a_namespace_package_gaining_an_init_is_refreshed_by_its_watcher_event() {
-    let dir = tempdir::TempDir::new("rustpy-ns").unwrap();
+    let dir = tempfile::TempDir::with_prefix("rustpy-ns").unwrap();
     std::fs::create_dir_all(dir.path().join("ns")).unwrap();
     std::fs::write(dir.path().join("ns/m.py"), "").unwrap();
     let db = Analysis::for_project(dir.path());

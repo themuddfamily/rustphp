@@ -9,12 +9,12 @@ fn project(
     path: &str,
     files: &[(&str, &str)],
 ) -> (
-    tempdir::TempDir,
+    tempfile::TempDir,
     Analysis,
     std::sync::Arc<rustpy_semantic::FileInfo>,
     TextSize,
 ) {
-    let root = tempdir::TempDir::new("rustpy-basic-completion").unwrap();
+    let root = tempfile::TempDir::with_prefix("rustpy-basic-completion").unwrap();
     for (relative, text) in files {
         let path = root.path().join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

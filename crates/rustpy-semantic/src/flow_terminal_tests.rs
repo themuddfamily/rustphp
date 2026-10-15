@@ -2,7 +2,7 @@ use super::*;
 use crate::db::Analysis;
 
 fn tail(src: &str, project_modules: &[(&str, &str)], visited: bool) {
-    let directory = tempdir::TempDir::new("rustpy-terminal-authority").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-terminal-authority").unwrap();
     let path = directory.path().join("main.py");
     std::fs::write(&path, src).unwrap();
     for (name, source) in project_modules {
@@ -137,7 +137,7 @@ fn ordinary_module_member_writes_and_conditional_imports_are_unknown() {
 
 #[test]
 fn live_dependency_edit_retires_cache_while_frozen_world_retains_its_proof() {
-    let directory = tempdir::TempDir::new("rustpy-terminal-live-capture").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-terminal-live-capture").unwrap();
     let path = directory.path().join("main.py");
     let source = "import sys\nmarker=1\nsys.exit()\nmarker\n";
     std::fs::write(&path, source).unwrap();
@@ -249,7 +249,7 @@ fn repeated_call_point_is_terminal_only_when_every_reachable_visit_proves_it() {
 }
 
 fn declared_contract_tail(source: &str, modules: &[(&str, &str)], visited: bool) {
-    let directory = tempdir::TempDir::new("rustpy-declared-terminal-contract").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-declared-terminal-contract").unwrap();
     let path = directory.path().join("main.py");
     std::fs::write(&path, source).unwrap();
     for (name, body) in modules {
@@ -330,7 +330,7 @@ fn parenthesized_canonical_call_retains_terminal_point_authority() {
 
 #[test]
 fn declared_project_dependency_edit_retires_cached_proof_but_not_frozen_world() {
-    let directory = tempdir::TempDir::new("rustpy-declared-contract-edit").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-declared-contract-edit").unwrap();
     let path = directory.path().join("main.py");
     let dependency = directory.path().join("stops.py");
     std::fs::write(&path, "from stops import stop\nmarker=1\nstop()\nmarker\n").unwrap();
@@ -369,7 +369,7 @@ fn declared_project_dependency_edit_retires_cached_proof_but_not_frozen_world() 
 }
 #[test]
 fn relative_project_contract_imports_are_captured_with_actual_package_context() {
-    let directory = tempdir::TempDir::new("rustpy-terminal-relative-contract").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-terminal-relative-contract").unwrap();
     let package = directory.path().join("pkg");
     std::fs::create_dir(&package).unwrap();
     std::fs::write(package.join("__init__.py"), "").unwrap();
@@ -400,7 +400,7 @@ fn relative_project_contract_imports_are_captured_with_actual_package_context() 
 
 #[test]
 fn import_dependency_budget_exhaustion_is_conservative_and_alias_cycles_terminate() {
-    let directory = tempdir::TempDir::new("rustpy-terminal-contract-budget").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-terminal-contract-budget").unwrap();
     for index in 0..40 {
         let source = if index == 39 {
             "from typing import Never\ndef stop() -> Never:\n    raise RuntimeError\n".to_owned()
@@ -717,7 +717,7 @@ fn paramspec_options_do_not_authorize_unknown_arguments() {
 }
 
 fn captured_context_metadata(source: &str) -> ContextContract {
-    let directory = tempdir::TempDir::new("rustpy-context-contract-authority").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-context-contract-authority").unwrap();
     let path = directory.path().join("main.py");
     std::fs::write(&path, source).unwrap();
     let db = Analysis::for_project(directory.path());
@@ -847,7 +847,7 @@ fn captured_exit_exception_edge_requires_compatible_literal_method() {
 }
 
 fn captured_typed_context_metadata(source: &str) -> ContextContract {
-    let directory = tempdir::TempDir::new("rustpy-typed-context-authority").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-typed-context-authority").unwrap();
     let path = directory.path().join("main.py");
     std::fs::write(&path, source).unwrap();
     let db = Analysis::for_project(directory.path());

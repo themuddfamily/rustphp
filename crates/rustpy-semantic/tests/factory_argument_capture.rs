@@ -4,7 +4,7 @@ use rustpy_semantic::{
     flow::{flow_of_with_db, flow_scope},
 };
 fn check(source: &str, reachable: bool) {
-    let directory = tempdir::TempDir::new("rustpy-factory-acquisition").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-factory-acquisition").unwrap();
     let path = directory.path().join("main.py");
     std::fs::write(&path, source).unwrap();
     let db = Analysis::for_project(directory.path());

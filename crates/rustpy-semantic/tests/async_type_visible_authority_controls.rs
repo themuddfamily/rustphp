@@ -2,7 +2,7 @@ use rustpy_semantic::{db::Analysis, infer::Inferer, types::Type};
 use rustpy_syntax::ast::{self, AstNode};
 
 fn imported(owner: &str, main: &str, member: &str, result: &str) {
-    let directory = tempdir::TempDir::new("async-type-visible-authority").unwrap();
+    let directory = tempfile::TempDir::with_prefix("async-type-visible-authority").unwrap();
     std::fs::write(directory.path().join("owner.py"), owner).unwrap();
     let path = directory.path().join("main.py");
     std::fs::write(&path, main).unwrap();

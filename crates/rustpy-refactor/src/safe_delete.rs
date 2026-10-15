@@ -905,7 +905,7 @@ mod tests {
     }
     #[test]
     fn deleting_module_cleans_import_aliases_exports_and_captures_resource_uses() {
-        let temp = tempdir::TempDir::new("safe-delete").unwrap();
+        let temp = tempfile::TempDir::with_prefix("safe-delete").unwrap();
         let root = temp.path();
         let target = root.join("removed.py");
         let caller = root.join("main.py");

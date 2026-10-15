@@ -1245,7 +1245,7 @@ mod inherited_diagram_models {
     use crate::module::ModuleResolver;
     #[test]
     fn inherited_family_uses_current_base_dependency_while_child_arc_stays_identical() {
-        let dir = tempdir::TempDir::new("rustpy-diagram-models").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-diagram-models").unwrap();
         let base = dir.path().join("base.py");
         let child = dir.path().join("models.py");
         let base_text =

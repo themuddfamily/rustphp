@@ -2,7 +2,7 @@ use rustpy_semantic::{db::Analysis, infer::Inferer, types::Type};
 use rustpy_syntax::ast::{self, AstNode};
 #[test]
 fn imported_async_slot_write_is_not_hidden_by_the_callers_clean_module() {
-    let directory = tempdir::TempDir::new("async-owner-retirement").unwrap();
+    let directory = tempfile::TempDir::with_prefix("async-owner-retirement").unwrap();
     let reader="class Reader:\n def __aiter__(self)->'Reader':return self\n async def __anext__(self)->str:...\ndef replacement(self)->int:return 1\nReader.__anext__=replacement\n";
     let main="from reader import Reader\nasync def use(stream:Reader):\n stream #premise\n async for item in stream:\n  item #result\n";
     std::fs::write(directory.path().join("reader.py"), reader).unwrap();

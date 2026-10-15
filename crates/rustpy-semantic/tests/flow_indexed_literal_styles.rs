@@ -6,7 +6,7 @@ use rustpy_semantic::{
 };
 use rustpy_syntax::ast::{self, AstNode};
 fn check(source: &str, expected_type: Option<&str>, reachable: bool) {
-    let directory = tempdir::TempDir::new("rustpy-indexed-terminal").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-indexed-terminal").unwrap();
     let path = directory.path().join("main.py");
     std::fs::write(&path, source).unwrap();
     let db = Analysis::for_project(directory.path());

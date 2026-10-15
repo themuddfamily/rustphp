@@ -9,7 +9,7 @@ fn path(source: Option<ModuleSource>) -> Option<PathBuf> {
 }
 #[test]
 fn later_regular_package_wins_over_earlier_namespace_portion() {
-    let temp = tempdir::TempDir::new("module-topology").unwrap();
+    let temp = tempfile::TempDir::with_prefix("module-topology").unwrap();
     let first = temp.path().join("first");
     let second = temp.path().join("second");
     touch(&first.join("pkg/ghost.py"));
@@ -32,7 +32,7 @@ fn later_regular_package_wins_over_earlier_namespace_portion() {
 }
 #[test]
 fn regular_parent_prevents_dotted_child_leaking_from_other_root() {
-    let temp = tempdir::TempDir::new("module-topology").unwrap();
+    let temp = tempfile::TempDir::with_prefix("module-topology").unwrap();
     let first = temp.path().join("first");
     let second = temp.path().join("second");
     touch(&first.join("pkg/__init__.py"));
@@ -50,7 +50,7 @@ fn regular_parent_prevents_dotted_child_leaking_from_other_root() {
 }
 #[test]
 fn namespace_children_completion_and_relative_import_use_all_portions() {
-    let temp = tempdir::TempDir::new("module-topology").unwrap();
+    let temp = tempfile::TempDir::with_prefix("module-topology").unwrap();
     let first = temp.path().join("first");
     let second = temp.path().join("second");
     touch(&first.join("ns/one.py"));
@@ -64,7 +64,7 @@ fn namespace_children_completion_and_relative_import_use_all_portions() {
 }
 #[test]
 fn runtime_source_lookup_obeys_regular_parent_search_location() {
-    let temp = tempdir::TempDir::new("module-topology").unwrap();
+    let temp = tempfile::TempDir::with_prefix("module-topology").unwrap();
     let first = temp.path().join("first");
     let second = temp.path().join("second");
     touch(&first.join("pkg/__init__.py"));

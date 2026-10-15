@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn usages_follow_closed_files_on_disk() {
-        let dir = tempdir::TempDir::new("rustpy-usages").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-usages").unwrap();
         let root = dir.path();
         let main = root.join("main.py");
         let other = root.join("other.py");
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn project_search_is_ordered_and_parses_only_files_that_mention_the_name() {
-        let dir = tempdir::TempDir::new("rustpy-usages").unwrap();
+        let dir = tempfile::TempDir::with_prefix("rustpy-usages").unwrap();
         let root = dir.path();
         std::fs::write(root.join("main.py"), "def helper():\n    return 1\n").unwrap();
         let mut files = vec![root.join("main.py")];

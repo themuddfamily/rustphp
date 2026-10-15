@@ -4,7 +4,7 @@ use rustpy_semantic::{
     flow::{flow_of_with_db, flow_scope},
 };
 fn tail(source: &str, module: Option<&str>, reachable: bool) {
-    let directory = tempdir::TempDir::new("rustpy-meta-controls").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-meta-controls").unwrap();
     let path = directory.path().join("main.py");
     std::fs::write(&path, source).unwrap();
     if let Some(module) = module {

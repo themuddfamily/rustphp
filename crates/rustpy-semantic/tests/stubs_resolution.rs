@@ -15,7 +15,7 @@ fn file(resolver: &ModuleResolver, name: &str) -> std::path::PathBuf {
 }
 #[test]
 fn complete_stub_package_owns_missing_children_partial_package_merges_runtime() {
-    let directory = tempdir::TempDir::new("rustpy-stubs-packages").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-stubs-packages").unwrap();
     let root = directory.path();
     write(root, "demo-stubs/__init__.pyi", "name: str\n");
     write(root, "demo-stubs/present.pyi", "value: int\n");
@@ -44,7 +44,7 @@ fn complete_stub_package_owns_missing_children_partial_package_merges_runtime() 
 }
 #[test]
 fn explicit_stub_roots_precede_project_and_sibling_pyi_precedes_py() {
-    let directory = tempdir::TempDir::new("rustpy-user-stubs").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-user-stubs").unwrap();
     let root = directory.path();
     write(root, "project/demo.py", "value=1\n");
     write(root, "project/demo.pyi", "value: str\n");
@@ -62,7 +62,7 @@ fn explicit_stub_roots_precede_project_and_sibling_pyi_precedes_py() {
 }
 #[test]
 fn third_party_bundle_types_untyped_runtime_but_respects_inline_types() {
-    let directory = tempdir::TempDir::new("rustpy-third-party-stubs").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-third-party-stubs").unwrap();
     let root = directory.path();
     let resolver = ModuleResolver::new(vec![], vec![root.to_path_buf()], (3, 12));
     assert!(
@@ -98,7 +98,7 @@ fn third_party_bundle_types_untyped_runtime_but_respects_inline_types() {
 #[test]
 fn preloaded_interpreter_source_does_not_replace_vendored_types() {
     use rustpy_semantic::db::Analysis;
-    let directory = tempdir::TempDir::new("rustpy-preloaded-provider").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-preloaded-provider").unwrap();
     let root = directory.path();
     write(root, "requests/__init__.py", "runtime=True\n");
     let db = Analysis::new(ModuleResolver::new(
@@ -121,7 +121,7 @@ fn preloaded_interpreter_source_does_not_replace_vendored_types() {
 #[test]
 fn custom_stub_wins_open_project_buffer_but_selected_stub_edits_are_visible() {
     use rustpy_semantic::db::Analysis;
-    let directory = tempdir::TempDir::new("rustpy-open-provider").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-open-provider").unwrap();
     let root = directory.path();
     write(root, "custom/sample.pyi", "value: str\n");
     let db = Analysis::new(
@@ -160,7 +160,7 @@ fn custom_stub_wins_open_project_buffer_but_selected_stub_edits_are_visible() {
 #[test]
 fn unsaved_project_module_shadows_typed_environment_nested_inside_project() {
     use rustpy_semantic::db::Analysis;
-    let directory = tempdir::TempDir::new("rustpy-nested-stub-provider").unwrap();
+    let directory = tempfile::TempDir::with_prefix("rustpy-nested-stub-provider").unwrap();
     let project = directory.path().join("project");
     let site = project.join(".venv/site-packages");
     write(&site, "requests/__init__.py", "installed = True\n");
