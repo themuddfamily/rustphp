@@ -42,7 +42,7 @@ impl IdeApp {
             input.events.iter().any(|event| {
                 matches!(
                     event,
-                    egui::Event::Ime(egui::ImeEvent::Preedit(_) | egui::ImeEvent::Commit(_))
+                    egui::Event::Ime(egui::ImeEvent::Preedit { .. } | egui::ImeEvent::Commit(_))
                 )
             })
         }) || self

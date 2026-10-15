@@ -177,6 +177,7 @@ fn a_racing_creator_keeps_exact_bytes_and_failed_dialog_keeps_existing_editor() 
             Ok("ours".into())
         },
         |_| rustpy_format::FormatOptions::pep8(),
+        |_, text| Ok(text.as_bytes().to_vec()),
     );
     assert!(result.is_err());
     assert_eq!(std::fs::read(&path).unwrap(), "external π".as_bytes());

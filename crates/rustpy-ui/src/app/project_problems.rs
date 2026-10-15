@@ -254,7 +254,7 @@ impl IdeApp {
             let mut fix_titles=std::collections::BTreeSet::new();
             for path in &files {
                 progress.check()?; progress.set_text(path.display().to_string());
-                let text = open_text.get(path).cloned().or_else(||db.current_text(path)).ok_or_else(|| format!("Cannot read {}", path.display()))?;
+                let text = open_text.get(path).cloned().or_else(||db.current_text(path).map(|text|text.to_string())).ok_or_else(|| format!("Cannot read {}", path.display()))?;
                 let language = Language::from_path(path);
                 let diagnostics = if matches!(language, Language::Python | Language::Cython) {
                     let file = db.file_for_path(path).ok_or_else(|| format!("Cannot analyze {}", path.display()))?;

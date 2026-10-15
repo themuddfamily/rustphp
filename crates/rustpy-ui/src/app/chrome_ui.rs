@@ -21,7 +21,7 @@ impl IdeApp {
     pub(super) fn chrome_frame_start(&mut self, ctx: &egui::Context) {
         let compact = self.settings.appearance.compact_mode;
         let font_size = self.settings.appearance.ui_font_size.clamp(10.0, 24.0);
-        ctx.style_mut(|style| {
+        ctx.global_style_mut(|style| {
             // Derive from the standard metrics each pass so repeated toggles,
             // different project viewports and font changes cannot compound.
             let base = egui::style::Spacing::default();

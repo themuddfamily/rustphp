@@ -2,6 +2,7 @@
 //! not a second copy of editor state; Apply/Cancel retain normal snapshots.
 use super::settings_ui::SettingsPage;
 use super::*;
+use crate::notifications::NotificationKind;
 use rustpy_settings::editor_pages::{Association, EncodingRule, InjectionRule};
 fn lines(ui: &mut egui::Ui, label: &str, values: &mut Vec<String>) {
     ui.label(label);

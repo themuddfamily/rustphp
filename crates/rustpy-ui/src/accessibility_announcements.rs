@@ -137,7 +137,7 @@ mod tests {
         ));
         ctx.add_plugin(plugin);
         let owner = egui::Id::new("existing-keyboard-owner");
-        let output = ctx.run(
+        let output = ctx.run_ui(
             egui::RawInput {
                 focused: true,
                 screen_rect: Some(egui::Rect::from_min_size(

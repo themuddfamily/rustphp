@@ -723,12 +723,15 @@ impl IdeApp {
             self.set_status("Gist input exceeds 1 MiB; export the console instead");
             return;
         }
-        self.project_view.gist_dialog = Some((
-            PathBuf::from("console-output.log"),
-            text,
-            "Run console output".into(),
-            false,
-        ));
+        let mut composer =
+            crate::github_panel::Composer::new(crate::github_panel::ComposeKind::Gist);
+        composer.title = "Run console output".into();
+        composer.files.insert("console-output.log".into(), text);
+        composer.paths.push(PathBuf::from("console-output.log"));
+        composer.open_browser = true;
+        self.github.panel.composer = Some(composer);
+        self.bind_github_composer();
+        self.dialog = Dialog::GitHubModal;
         self.focus_editor = false;
     }
 
@@ -1498,7 +1501,7 @@ mod tests {
         app.project_path_action(selected, Action::InspectCode, &ctx);
         assert!(app.bg.problems.infrastructure.dialog);
         assert_eq!(
-            app.tabs[app.active.unwrap()].state.doc.text().as_ref(),
+            app.tabs[app.active.unwrap()].state.doc.text().as_str(),
             "untouched = 1\n"
         );
     }
@@ -1574,16 +1577,63 @@ mod tests {
         let mut app = app(root.path());
         let ctx = egui::Context::default();
         app.project_create_gist(path.clone(), &ctx);
-        let (captured, text, _, public) = app.project_view.gist_dialog.as_ref().unwrap();
-        assert_eq!(captured, &path);
-        assert_eq!(text, "π = 1\n");
-        assert!(!public);
-        assert!(app.project_view.gist_job.is_none());
+        let composer = app.github.panel.composer.as_ref().unwrap();
+        assert_eq!(composer.paths.first(), Some(&path));
+        assert_eq!(composer.files.get("π.py").unwrap(), "π = 1\n");
+        assert!(composer.private);
+        assert!(!app.github.busy());
         app.tabs[app.active.unwrap()].state.apply_text_edits(
             vec![(TextRange::empty(0.into()), "# later\n".into())],
             "Edit",
         );
-        assert_eq!(app.project_view.gist_dialog.as_ref().unwrap().1, "π = 1\n");
+        assert_eq!(
+            app.github
+                .panel
+                .composer
+                .as_ref()
+                .unwrap()
+                .files
+                .get("π.py")
+                .unwrap(),
+            "π = 1\n"
+        );
+    }
+
+    #[test]
+    fn retained_console_gist_uses_bound_secret_composer_without_publishing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = app(root.path());
+        app.console_create_gist("retained output π\n".into());
+        let composer = app.github.panel.composer.as_ref().unwrap();
+        assert_eq!(composer.kind, crate::github_panel::ComposeKind::Gist);
+        assert!(composer.bound && composer.private);
+        assert_eq!(
+            composer.files.get("console-output.log").unwrap(),
+            "retained output π\n"
+        );
+        assert!(matches!(app.dialog, Dialog::GitHubModal));
+        assert!(
+            !app.github.busy(),
+            "preview must not publish or start a request"
+        );
+        app.tabs[app.active.unwrap()].state.apply_text_edits(
+            vec![(
+                TextRange::empty(0.into()),
+                "# unrelated editor edit\n".into(),
+            )],
+            "Edit",
+        );
+        assert_eq!(
+            app.github
+                .panel
+                .composer
+                .as_ref()
+                .unwrap()
+                .files
+                .get("console-output.log")
+                .unwrap(),
+            "retained output π\n"
+        );
     }
 
     #[test]

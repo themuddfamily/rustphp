@@ -71,7 +71,7 @@ pub fn focus_indicator(ctx: &egui::Context) {
         3.0,
         Stroke::new(
             settings.ring_width(),
-            ctx.style().visuals.selection.stroke.color,
+            ctx.global_style().visuals.selection.stroke.color,
         ),
         egui::StrokeKind::Outside,
     );
@@ -126,7 +126,7 @@ fn apply_reversible_style(ctx: &egui::Context, settings: &AccessibilitySettings)
     let key = egui::Id::new("accessible-style-base").with(ctx.viewport_id());
     let previous = ctx.data(|data| data.get_temp::<StyleState>(key));
     let mut next = None;
-    ctx.style_mut(|style|{if let Some(previous)=previous{
+    ctx.global_style_mut(|style|{if let Some(previous)=previous{
 macro_rules! restore{($($field:ident).+)=>{if style.$($field).+ == previous.applied.$($field).+ { style.$($field).+ = (previous.base.$($field).+).clone(); }};}
 restore!(animation_time);restore!(scroll_animation);restore!(spacing.scroll);restore!(visuals.widgets.inactive.bg_fill);restore!(visuals.widgets.active.bg_stroke);restore!(visuals.widgets.open.bg_stroke);
 }let base=style.clone();apply_style(style,settings);next=Some(StyleState{base,applied:style.clone()});});

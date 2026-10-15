@@ -398,11 +398,12 @@ impl IdeApp {
                         kind,
                         bookmark.description
                     );
+                    let preview = self.bookmark_preview(bookmark);
                     ui.push_id(index, |ui| {
                         ui.horizontal(|ui| {
                             let response = ui
                                 .selectable_label(self.bookmark_lists.preview == Some(index), label)
-                                .on_hover_text(self.bookmark_preview(bookmark));
+                                .on_hover_text(preview);
                             if response.clicked() {
                                 if !self.bookmark_lists.pin_preview {
                                     self.bookmark_lists.preview = Some(index);

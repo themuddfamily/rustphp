@@ -53,7 +53,7 @@ pub fn configure(ctx: &egui::Context, settings: &Settings, keymap: &Keymap, owne
             },
         )
     });
-    ctx.style_mut(|style| {
+    ctx.global_style_mut(|style| {
         style.interaction.tooltip_delay = if settings.appearance.tooltip_delay.is_finite() {
             settings.appearance.tooltip_delay.clamp(0.0, 5.0)
         } else {
@@ -222,7 +222,7 @@ impl egui::plugin::Plugin for AppearancePlugin {
             aa.ide_text_antialiasing.coverage(aa.subpixel_bgr),
             aa.editor_text_antialiasing.coverage(aa.subpixel_bgr),
         );
-        ui.ctx().style_mut(|style| {
+        ui.ctx().global_style_mut(|style| {
             style.scroll_animation = if settings
                 .appearance
                 .animate_scrolling(crate::a11y::reduced_motion())
@@ -241,7 +241,7 @@ impl egui::plugin::Plugin for AppearancePlugin {
 }
 
 pub fn defaults(location: &str) -> Vec<Entry> {
-    let mut actions = match location {
+    let actions = match location {
         "main.file" => vec![
             Action::NewProject,
             Action::NewFile,
@@ -797,7 +797,7 @@ mod tests {
                     ..Default::default()
                 },
             );
-            let output = ctx.run(input, |ui| {
+            let output = ctx.run_ui(input, |ui| {
                 let mut settings = Settings::default();
                 settings.appearance.tooltip_shortcuts = enabled;
                 settings.appearance.pixel_aligned_text = enabled;
@@ -829,13 +829,12 @@ mod tests {
                 },
             );
         }
-        let output = ctx.run(input, |ui| {
+        let output = ctx.run_ui(input, |ui| {
             assert_eq!(appearance_owner(ui.ctx()), Some(first));
             assert!(tooltip_shortcuts(ui.ctx()));
-            assert!(
-                ui.ctx()
-                    .tessellation_options(|options| options.round_text_to_pixels)
-            );
+            assert!(ui
+                .ctx()
+                .tessellation_options(|options| options.round_text_to_pixels));
             ui.label("Floating e\u{301}日本語");
         });
         let shapes =
@@ -844,10 +843,9 @@ mod tests {
             if text.galley.rows.iter().any(|row| row.visuals.mesh.vertices.iter().any(|v| v.uv.x < 0.0)))));
         // The child did not become an owner by inheriting settings.
         let nested_key = egui::Id::new(("custom-menu-settings", nested));
-        assert!(
-            ctx.data(|data| data.get_temp::<Snapshot>(nested_key))
-                .is_none()
-        );
+        assert!(ctx
+            .data(|data| data.get_temp::<Snapshot>(nested_key))
+            .is_none());
         let orphan = egui::ViewportId::from_hash_of("cyclic-orphan");
         let mut input = egui::RawInput {
             viewport_id: orphan,
@@ -861,7 +859,7 @@ mod tests {
             },
         );
         input.viewports.insert(second, Default::default());
-        let output = ctx.run(input, |ui| assert_eq!(appearance_owner(ui.ctx()), None));
+        let output = ctx.run_ui(input, |ui| assert_eq!(appearance_owner(ui.ctx()), None));
         output.drop_without_applying_deltas();
     }
     #[test]
@@ -875,7 +873,7 @@ mod tests {
                 ..Default::default()
             };
             input.viewports.insert(viewport, Default::default());
-            let output = ctx.run(input, |ui| {
+            let output = ctx.run_ui(input, |ui| {
                 let mut settings = Settings::default();
                 settings.appearance.tooltip_shortcuts = enabled;
                 configure(ui.ctx(), &settings, &keymap, true);
@@ -902,20 +900,20 @@ mod tests {
         let mut settings = Settings::default();
         configure(&ctx, &settings, &keymap, true);
         let mut native = false;
-        let output = ctx.run(Default::default(), |ui| {
+        let output = ctx.run_ui(Default::default(), |ui| {
             native = !render(ui, "editor.popup", |_, _| panic!("no custom actions"));
         });
         output.drop_without_applying_deltas();
         assert!(native);
         settings.overrides.insert("editor.popup".into(), Vec::new());
         configure(&ctx, &settings, &keymap, true);
-        let output = ctx.run(Default::default(), |ui| {
+        let output = ctx.run_ui(Default::default(), |ui| {
             assert!(render(ui, "editor.popup", |_, _| panic!("empty override")));
         });
         output.drop_without_applying_deltas();
         settings.overrides.remove("editor.popup");
         configure(&ctx, &settings, &keymap, true);
-        let output = ctx.run(Default::default(), |ui| {
+        let output = ctx.run_ui(Default::default(), |ui| {
             assert!(!render(ui, "editor.popup", |_, _| {}));
         });
         output.drop_without_applying_deltas();
@@ -947,7 +945,7 @@ mod tests {
         let mut settings = Settings::default();
         settings.appearance.menu_mnemonics = true;
         configure(&ctx, &settings, &Keymap::default_keymap(), false);
-        let output = ctx.run(
+        let output = ctx.run_ui(
             egui::RawInput {
                 focused: true,
                 events: vec![egui::Event::Key {

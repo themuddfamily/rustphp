@@ -81,6 +81,10 @@ mod tests {
         app.scheme.name = "My editor scheme".into();
         app.settings.editor.color_scheme = app.scheme.name.clone();
         app.settings_ui.snapshot = Some(Box::new(settings_ui::SettingsSnapshot {
+            tool_bar_options: (
+                app.layout.tools.saved.side_by_side,
+                app.layout.tools.saved.group_tabs,
+            ),
             project_watchers: Vec::new(),
             watcher_root: None,
             settings: app.settings.clone(),

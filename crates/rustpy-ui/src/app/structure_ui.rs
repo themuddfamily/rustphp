@@ -854,8 +854,8 @@ mod tests {
         let (_directory, mut app, _) = app(source);
         let context = egui::Context::default();
         app.handle_action(Action::FileStructure, &context);
-        let _ = context.run(egui::RawInput::default(), |ctx| {
-            app.file_structure_popup(ctx, "method".into(), 0);
+        let _ = context.run_ui(egui::RawInput::default(), |ui| {
+            app.file_structure_popup(ui.ctx(), "method".into(), 0);
         });
         assert!(matches!(app.dialog, Dialog::FileStructure { .. }));
         assert_eq!(app.tabs[0].state.doc.text(), source);

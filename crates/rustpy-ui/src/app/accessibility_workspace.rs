@@ -198,7 +198,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         app.accessibility_frame(&ctx);
-        let output = ctx.run(egui::RawInput::default(), |_| {});
+        let output = ctx.run_ui(egui::RawInput::default(), |_| {});
         assert!(output
             .platform_output
             .accesskit_update
