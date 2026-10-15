@@ -170,9 +170,7 @@ impl IdeApp {
         } else {
             "debugpy"
         };
-        if let Some(mut old) = self.debug.take() {
-            old.stop();
-        }
+        self.retain_debug_session();
         let attached = if direct_pydevd {
             rustpy_debug::DebugSession::listen_pydevd(&host, port, setup.options, setup.breakpoints)
         } else {

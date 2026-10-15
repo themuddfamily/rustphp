@@ -489,6 +489,7 @@ impl IdeApp {
         self.project_index.files.clear();
         self.bottom = None;
         self.debug = None;
+        self.debug_sessions.clear();
         self.split = None;
         self.set_status("Project closed");
         self.report_workspace_error();

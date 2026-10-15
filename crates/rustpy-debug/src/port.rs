@@ -3,13 +3,13 @@
 //! owning session is dropped. An unrelated external process can still race
 //! that handoff. This registry does not claim cross-process port ownership.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::net::TcpListener;
 use std::sync::{Mutex, OnceLock};
 
-fn leased_ports() -> &'static Mutex<HashSet<u16>> {
-    static PORTS: OnceLock<Mutex<HashSet<u16>>> = OnceLock::new();
-    PORTS.get_or_init(|| Mutex::new(HashSet::new()))
+fn leased_ports() -> &'static Mutex<HashMap<u16, usize>> {
+    static PORTS: OnceLock<Mutex<HashMap<u16, usize>>> = OnceLock::new();
+    PORTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub(crate) struct DebugPortLease {
@@ -22,15 +22,26 @@ impl DebugPortLease {
     pub(crate) fn claim(port: u16) -> anyhow::Result<Self> {
         let mut ports = leased_ports().lock().unwrap_or_else(|e| e.into_inner());
         anyhow::ensure!(
-            ports.insert(port),
+            !ports.contains_key(&port),
             "Debug adapter port {port} is already owned by a session"
         );
+        ports.insert(port, 1);
         Ok(Self {
             port,
             listener: None,
         })
     }
 
+    pub(crate) fn shared(&self) -> Self {
+        let mut ports = leased_ports()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        *ports.entry(self.port).or_default() += 1;
+        Self {
+            port: self.port,
+            listener: None,
+        }
+    }
     pub(crate) fn acquire() -> anyhow::Result<Self> {
         Self::allocate_with(|| TcpListener::bind("127.0.0.1:0"))
     }
@@ -46,7 +57,8 @@ impl DebugPortLease {
         for _ in 0..128 {
             let listener = bind()?;
             let port = listener.local_addr()?.port();
-            if ports.insert(port) {
+            if !ports.contains_key(&port) {
+                ports.insert(port, 1);
                 return Ok(Self {
                     port,
                     listener: Some(listener),
@@ -70,16 +82,21 @@ impl DebugPortLease {
 impl Drop for DebugPortLease {
     fn drop(&mut self) {
         self.listener = None;
-        leased_ports()
+        let mut ports = leased_ports()
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.port);
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(count) = ports.get_mut(&self.port) {
+            *count -= 1;
+            if *count == 0 {
+                ports.remove(&self.port);
+            }
+        }
     }
 }
 
 #[cfg(test)]
 pub(crate) fn is_leased(port: u16) -> bool {
-    leased_ports().lock().unwrap().contains(&port)
+    leased_ports().lock().unwrap().contains_key(&port)
 }
 
 #[cfg(test)]
@@ -107,9 +124,9 @@ mod tests {
         .unwrap();
         assert_eq!(attempts, 2);
         assert_ne!(port, second.port());
-        assert!(leased_ports().lock().unwrap().contains(&port));
+        assert!(leased_ports().lock().unwrap().contains_key(&port));
         drop(first);
-        assert!(!leased_ports().lock().unwrap().contains(&port));
+        assert!(!leased_ports().lock().unwrap().contains_key(&port));
         let reused = DebugPortLease::allocate_with(|| reservation.try_clone()).unwrap();
         assert_eq!(reused.port(), port);
     }
@@ -123,9 +140,9 @@ mod tests {
         let error =
             DebugPortLease::allocate_with(|| Err(std::io::Error::other("fixture bind error")));
         assert!(error.is_err());
-        assert!(leased_ports().lock().unwrap().contains(&port));
+        assert!(leased_ports().lock().unwrap().contains_key(&port));
         drop(lease);
-        assert!(!leased_ports().lock().unwrap().contains(&port));
+        assert!(!leased_ports().lock().unwrap().contains_key(&port));
         let reused = DebugPortLease::allocate_with(|| reservation.try_clone()).unwrap();
         assert_eq!(reused.port(), port);
     }

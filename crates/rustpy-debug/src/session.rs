@@ -267,7 +267,7 @@ impl DebugSession {
         breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
         adapter_id: &str,
     ) -> anyhow::Result<Self> {
-        Self::attach_transport(host, port, options, breakpoints, adapter_id, false)
+        Self::attach_transport(host, port, options, breakpoints, adapter_id, false, None)
     }
     pub fn listen_pydevd(
         host: &str,
@@ -275,7 +275,7 @@ impl DebugSession {
         options: DebugOptions,
         breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
     ) -> anyhow::Result<Self> {
-        Self::attach_transport(host, port, options, breakpoints, "pydevd", true)
+        Self::attach_transport(host, port, options, breakpoints, "pydevd", true, None)
     }
     fn attach_transport(
         host: &str,
@@ -284,12 +284,16 @@ impl DebugSession {
         breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
         adapter_id: &str,
         listen: bool,
+        shared_lease: Option<DebugPortLease>,
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(
             !host.trim().is_empty() && port != 0,
             "Specify adapter host and nonzero port"
         );
-        let lease = DebugPortLease::claim(port)?;
+        let lease = match shared_lease {
+            Some(lease) => lease,
+            None => DebugPortLease::claim(port)?,
+        };
         let address = if host.contains(':') {
             format!("[{host}]:{port}")
         } else {
@@ -300,7 +304,7 @@ impl DebugSession {
         } else {
             DapClient::connect(&address, Duration::from_secs(20))?
         };
-        let seq = client.request("initialize", json!({"clientID":"rustpy", "clientName":"RustPy", "adapterID":adapter_id, "pathFormat":"path", "linesStartAt1":true, "columnsStartAt1":true, "supportsVariableType":true, "supportsVariablePaging":false, "supportsRunInTerminalRequest":false}))?;
+        let seq = client.request("initialize", json!({"clientID":"rustpy", "clientName":"RustPy", "adapterID":adapter_id, "pathFormat":"path", "linesStartAt1":true, "columnsStartAt1":true, "supportsVariableType":true, "supportsVariablePaging":true, "supportsRunInTerminalRequest":false}))?;
         let (_, rx) = unbounded();
         let mut pending = HashMap::new();
         pending.insert(seq, Pending::Initialize);
@@ -615,7 +619,7 @@ impl DebugSession {
                 let client = result.map_err(anyhow::Error::msg).and_then(|address| {
                     let remaining = Duration::from_secs(20).saturating_sub(self.started.elapsed());
                     let mut client = DapClient::connect(&address, remaining)?;
-                    let seq = client.request("initialize", json!({ "clientID": "rustpy", "clientName": "RustPy", "adapterID": "debugpy", "pathFormat": "path", "linesStartAt1": true, "columnsStartAt1": true, "supportsVariableType": true, "supportsVariablePaging": false, "supportsRunInTerminalRequest": false, "locale": "en" }))?;
+                    let seq = client.request("initialize", json!({ "clientID": "rustpy", "clientName": "RustPy", "adapterID": "debugpy", "pathFormat": "path", "linesStartAt1": true, "columnsStartAt1": true, "supportsVariableType": true, "supportsVariablePaging": true, "supportsRunInTerminalRequest": false, "locale": "en" }))?;
                     self.protocol.endpoint=address.rsplit_once(':').and_then(|(host,port)|Some((host.trim_matches(['[',']']).to_string(),port.parse().ok()?,"debugpy".into())));
                     self.protocol.deadlines.insert(seq,(Instant::now()+remaining,"initialize".into()));
                     self.pending.insert(seq, Pending::Initialize);
@@ -1151,6 +1155,7 @@ impl DebugSession {
                             "variablePresentation",
                             "debugOptions",
                             "options",
+                            "subProcessId",
                         ] {
                             if let Some(value) = spec.debug_options.get(key) {
                                 args[key] = value.clone();

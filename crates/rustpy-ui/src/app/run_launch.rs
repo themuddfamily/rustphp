@@ -657,9 +657,7 @@ impl IdeApp {
         let root = p.root.clone();
         let interp = p.interpreter.clone();
         let setup = self.debug_launch_setup();
-        if let Some(old) = &mut self.debug {
-            old.stop();
-        }
+        self.retain_debug_session();
         let id = self.next_session_id;
         self.next_session_id += 1;
         match DebugSession::launch(id, &launch, interp.as_ref(), &root, setup) {

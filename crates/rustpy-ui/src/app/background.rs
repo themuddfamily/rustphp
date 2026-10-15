@@ -589,6 +589,9 @@ impl IdeApp {
         self.git_panel.branch_workspace.cancel_project();
         self.cancel_run_workflows();
         self.cancel_measurement_project();
+        for(session,_)in &mut self.debug_sessions{session.stop();}
+        self.debug_sessions.clear();
+        self.debug_panel.setup_task=None;
         self.stop_svg_previews();
         self.cancel_directory_comparisons();
         self.cancel_native_skeletons();

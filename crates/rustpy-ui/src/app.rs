@@ -62,6 +62,7 @@ mod csv_table_ui;
 #[cfg(test)]
 mod debug_tree_accessibility_tests;
 mod debugger_ui;
+mod debug_sessions;
 #[cfg(test)]
 mod declaration_navigation_tests;
 mod diagnostics;
@@ -780,6 +781,8 @@ pub struct IdeApp {
     /// Line and exception breakpoints.
     breakpoints: crate::breakpoints::BreakpointStore,
     debug: Option<DebugSession>,
+    debug_sessions:Vec<(DebugSession,DebugPanel)>,
+    debug_breakpoints_snapshot:crate::breakpoints::BreakpointStore,
     debug_panel: DebugPanel,
     test_panel: TestPanel,
     testing_ui: testing_ui::State,
@@ -1046,6 +1049,8 @@ impl IdeApp {
             usage_ui: Default::default(),
             breakpoints: Default::default(),
             debug: None,
+            debug_sessions:Vec::new(),
+            debug_breakpoints_snapshot:Default::default(),
             debug_panel: DebugPanel::default(),
             test_panel: TestPanel::default(),
             testing_ui: testing_ui::State::default(),
@@ -1919,7 +1924,7 @@ impl IdeApp {
         if stopped {
             if let Some(f) = frame {
                 if let Some(path) = f.path.clone() {
-                    if self.debug_frame_location_changed(&path, f.line, f.column) {
+                    if self.settings.debugger.workspace.jump_to_source && self.debug_frame_location_changed(&path, f.line, f.column) {
                         self.navigate_debug_frame(&path, f.line, f.column, column_encoding);
                     }
                 }
@@ -8838,6 +8843,7 @@ impl IdeApp {
                     self.settings.editor.font_size.max(10.0),
                     crate::theme::mono_family(false, false),
                 );
+                self.debug_session_tabs(ui);
                 let events = self.debug_panel.ui(ui, &theme, self.debug.as_mut(), mono);
                 for ev in events {
                     match ev {
@@ -11070,6 +11076,7 @@ impl eframe::App for IdeApp {
         self.poll_interpreters();
         self.poll_background(&ctx);
         self.poll_diagnostic_export();
+        self.poll_debug_sessions(&ctx);
         self.poll_debug(&ctx);
         self.configure_package_context();
         if self.packages_panel.poll() {

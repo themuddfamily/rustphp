@@ -196,3 +196,52 @@ mod tests {
         assert_eq!(decode_python_string("unquoted"), "unquoted");
     }
 }
+
+impl DebugSession {
+    /// debugpy advertises an already connected child with a new DAP connection
+    /// to the parent's adapter and its exact subProcessId (clients.py).
+    pub fn attach_subprocess(&self, body: &Value) -> anyhow::Result<Self> {
+        let (host, port, _) = self
+            .protocol
+            .endpoint
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Parent adapter endpoint unavailable"))?;
+        let advertised_host = body["connect"]["host"].as_str().unwrap_or(host);
+        let advertised_port = body["connect"]["port"].as_u64().unwrap_or(*port as u64);
+        anyhow::ensure!(
+            advertised_host == host && advertised_port == *port as u64,
+            "Subprocess advertised a different adapter endpoint"
+        );
+        let pid = body["subProcessId"]
+            .as_u64()
+            .filter(|pid| *pid > 0)
+            .ok_or_else(|| anyhow::anyhow!("Missing subprocess id"))?;
+        let mut child = Self::attach_transport(
+            host,
+            *port,
+            self.options.clone(),
+            self.breakpoints.clone(),
+            "debugpy",
+            false,
+            Some(self._port_lease.shared()),
+        )?;
+        child.config = self.config.clone();
+        let mut spec = rustpy_project::configuration_types::ConfigurationSpec::new(
+            rustpy_project::configuration_types::ConfigurationType::PythonDebugServer,
+        );
+        spec.host = host.clone();
+        spec.port = *port;
+        spec.debug_options = json!({"subProcessId":pid});
+        if let Some(parent) = &self.config.type_options {
+            spec.path_mappings = parent.path_mappings.clone();
+        }
+        child.config.type_options = Some(spec);
+        child.name = body["name"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Subprocess {pid}"));
+        child.exceptions = self.exceptions.clone();
+        child.muted = self.muted;
+        Ok(child)
+    }
+}

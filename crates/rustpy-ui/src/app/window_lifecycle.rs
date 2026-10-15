@@ -541,6 +541,9 @@ impl IdeApp {
             labels.push("Debug session".into());
         }
         labels.extend(self.retained_measurement_labels());
+        if self.debug_sessions.iter().any(|(session,_)|session.is_active()) {
+            labels.push("Additional debug sessions".into());
+        }
         if self.test_panel.is_running() {
             labels.push("Tests".into());
         }
