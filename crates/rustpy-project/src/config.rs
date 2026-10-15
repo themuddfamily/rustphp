@@ -40,6 +40,7 @@ pub enum RunConfigKind {
 #[serde(default)]
 pub struct RunConfig {
     pub name: String,
+    pub type_options: Option<crate::configuration_types::ConfigurationSpec>,
     pub kind: RunConfigKind,
     pub parameters: String,
     pub working_dir: Option<PathBuf>,
@@ -47,6 +48,10 @@ pub struct RunConfig {
     pub interpreter_options: String,
     pub interpreter: Option<PathBuf>,
     pub emulate_terminal: bool,
+    pub show_console_on_stdout: bool,
+    pub show_console_on_stderr: bool,
+    pub console_encoding: String,
+    pub console_buffer_kib: Option<usize>,
     pub add_content_roots: bool,
     pub add_source_roots: bool,
     pub run_with_console: bool,
@@ -64,6 +69,7 @@ impl Default for RunConfig {
     fn default() -> Self {
         Self {
             name: "Unnamed".into(),
+            type_options: None,
             kind: RunConfigKind::Python {
                 script: PathBuf::new(),
             },
@@ -73,6 +79,10 @@ impl Default for RunConfig {
             interpreter_options: String::new(),
             interpreter: None,
             emulate_terminal: false,
+            show_console_on_stdout: false,
+            show_console_on_stderr: true,
+            console_encoding: "utf-8".into(),
+            console_buffer_kib: None,
             add_content_roots: true,
             add_source_roots: true,
             run_with_console: false,
@@ -143,6 +153,7 @@ impl RunConfig {
 
     /// Icon-ish short kind label.
     pub fn kind_label(&self) -> &'static str {
+        if let Some(spec) = &self.type_options { return spec.label(); }
         match self.kind {
             RunConfigKind::Python { .. } => "Python",
             RunConfigKind::PythonModule { .. } => "Python",
@@ -235,6 +246,11 @@ impl RunConfig {
     /// them: scripts against the working directory, test targets against the
     /// project root.
     pub fn same_target(&self, other: &RunConfig, project_root: &Path) -> bool {
+        if self.type_options.is_some() || other.type_options.is_some() {
+            if self.type_options.as_ref().is_some_and(|spec|spec.kind.special()) || other.type_options.as_ref().is_some_and(|spec|spec.kind.special()) {return self.type_options==other.type_options;}
+            let lowered=|cfg:&RunConfig| {let mut cfg=if let Some(spec)=&cfg.type_options {spec.materialize(cfg).ok()?}else{cfg.clone()};cfg.type_options=None;Some(cfg)};
+            return match (lowered(self),lowered(other)) {(Some(a),Some(b))=>a.same_target(&b,project_root),_=>false};
+        }
         let script = |cfg: &RunConfig, p: &Path| {
             if p.is_absolute() {
                 p.to_path_buf()

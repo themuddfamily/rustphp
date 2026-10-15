@@ -1,0 +1,831 @@
+//! Typed run configuration factories and executable lowering. Type identity and
+//! options survive persistence independently of the shared process transport.
+use crate::{RunConfig, RunConfigKind};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+};
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigurationType {
+    Python,
+    PythonModule,
+    Pytest,
+    Unittest,
+    Doctest,
+    Nose,
+    Nose2,
+    Trial,
+    Tox,
+    Behave,
+    Lettuce,
+    DjangoServer,
+    DjangoTests,
+    DjangoTask,
+    Flask,
+    FastApi,
+    Pyramid,
+    Web2py,
+    AppEngine,
+    Compound,
+    Shell,
+    Docker,
+    DockerCompose,
+    DockerImage,
+    Sphinx,
+    Docutils,
+    Jupyter,
+    Npm,
+    Node,
+    JavaScriptDebug,
+    PythonDebugServer,
+    AttachProcess,
+    Conda,
+    ConsoleFile,
+    HttpRequest,
+}
+impl ConfigurationType {
+    pub const ALL: &'static [Self] = &[
+        Self::Python,
+        Self::PythonModule,
+        Self::Pytest,
+        Self::Unittest,
+        Self::Doctest,
+        Self::Nose,
+        Self::Nose2,
+        Self::Trial,
+        Self::Tox,
+        Self::Behave,
+        Self::Lettuce,
+        Self::DjangoServer,
+        Self::DjangoTests,
+        Self::DjangoTask,
+        Self::Flask,
+        Self::FastApi,
+        Self::Pyramid,
+        Self::Web2py,
+        Self::AppEngine,
+        Self::Compound,
+        Self::Shell,
+        Self::Docker,
+        Self::DockerCompose,
+        Self::DockerImage,
+        Self::Sphinx,
+        Self::Docutils,
+        Self::Jupyter,
+        Self::Npm,
+        Self::Node,
+        Self::JavaScriptDebug,
+        Self::PythonDebugServer,
+        Self::AttachProcess,
+        Self::Conda,
+        Self::ConsoleFile,
+        Self::HttpRequest,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Python => "Python script",
+            Self::PythonModule => "Python module",
+            Self::Pytest => "pytest",
+            Self::Unittest => "Unittests",
+            Self::Doctest => "Doctests",
+            Self::Nose => "Nose (legacy)",
+            Self::Nose2 => "Nose2",
+            Self::Trial => "Twisted Trial",
+            Self::Tox => "Tox",
+            Self::Behave => "Behave",
+            Self::Lettuce => "Lettuce (legacy)",
+            Self::DjangoServer => "Django server",
+            Self::DjangoTests => "Django tests",
+            Self::DjangoTask => "Django manage.py task",
+            Self::Flask => "Flask server",
+            Self::FastApi => "FastAPI (uvicorn)",
+            Self::Pyramid => "Pyramid",
+            Self::Web2py => "web2py",
+            Self::AppEngine => "Google App Engine",
+            Self::Compound => "Compound",
+            Self::Shell => "Shell Script",
+            Self::Docker => "Docker container",
+            Self::DockerCompose => "Docker Compose",
+            Self::DockerImage => "Docker image build",
+            Self::Sphinx => "Python docs: Sphinx",
+            Self::Docutils => "Python docs: Docutils",
+            Self::Jupyter => "Jupyter",
+            Self::Npm => "npm",
+            Self::Node => "Node.js",
+            Self::JavaScriptDebug => "JavaScript Debug (DAP)",
+            Self::PythonDebugServer => "Python Debug Server",
+            Self::AttachProcess => "Attach to Python Process",
+            Self::Conda => "Conda environment task",
+            Self::ConsoleFile => "Run file in Python Console",
+            Self::HttpRequest => "HTTP Request",
+        }
+    }
+    pub fn is_test(self) -> bool {
+        matches!(
+            self,
+            Self::Pytest
+                | Self::Unittest
+                | Self::Doctest
+                | Self::Nose
+                | Self::Nose2
+                | Self::Trial
+                | Self::Tox
+                | Self::Behave
+                | Self::Lettuce
+                | Self::DjangoTests
+        )
+    }
+    pub fn special(self) -> bool {
+        matches!(
+            self,
+            Self::Compound
+                | Self::PythonDebugServer
+                | Self::AttachProcess
+                | Self::JavaScriptDebug
+                | Self::HttpRequest
+        )
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetKind {
+    #[default]
+    Custom,
+    Script,
+    Module,
+    Class,
+    Method,
+    Function,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConfigurationSpec {
+    pub kind: ConfigurationType,
+    pub target: String,
+    pub target_kind: TargetKind,
+    pub member: String,
+    pub keywords: String,
+    pub arguments: Vec<String>,
+    pub host: String,
+    pub port: u16,
+    pub listen: bool,
+    pub pydevd: bool,
+    pub path_mappings: BTreeMap<String, String>,
+    pub process_id: u32,
+    pub configurations: Vec<String>,
+    pub environment: String,
+    pub image: String,
+    pub service: String,
+    pub executable: PathBuf,
+    pub adapter_arguments: Vec<String>,
+    pub debug_request: String,
+    pub debug_options: serde_json::Value,
+    pub request_line: usize,
+}
+impl Default for ConfigurationSpec {
+    fn default() -> Self {
+        Self::new(ConfigurationType::Python)
+    }
+}
+impl ConfigurationSpec {
+    pub fn new(kind: ConfigurationType) -> Self {
+        let target = match kind {
+            ConfigurationType::Python | ConfigurationType::ConsoleFile => "main.py",
+            ConfigurationType::PythonModule => "main",
+            ConfigurationType::DjangoServer
+            | ConfigurationType::DjangoTests
+            | ConfigurationType::DjangoTask => "manage.py",
+            ConfigurationType::Flask => "app",
+            ConfigurationType::FastApi => "main:app",
+            ConfigurationType::Pyramid => "development.ini",
+            ConfigurationType::Web2py => "run_web2py.py",
+            ConfigurationType::AppEngine => "app.yaml",
+            ConfigurationType::Shell => "script.sh",
+            ConfigurationType::DockerCompose => "compose.yaml",
+            ConfigurationType::DockerImage => "Dockerfile",
+            ConfigurationType::Sphinx => "docs",
+            ConfigurationType::Docutils => "README.rst",
+            ConfigurationType::Jupyter => "",
+            ConfigurationType::Npm => "dev",
+            ConfigurationType::Node | ConfigurationType::JavaScriptDebug => "index.js",
+            ConfigurationType::HttpRequest => "requests.http",
+            _ => "",
+        };
+        Self {
+            kind,
+            target: target.into(),
+            target_kind: TargetKind::Custom,
+            member: String::new(),
+            keywords: String::new(),
+            arguments: Vec::new(),
+            host: "127.0.0.1".into(),
+            port: 5678,
+            listen: kind == ConfigurationType::PythonDebugServer,
+            pydevd: false,
+            path_mappings: BTreeMap::new(),
+            process_id: 0,
+            configurations: Vec::new(),
+            environment: String::new(),
+            image: String::new(),
+            service: String::new(),
+            executable: PathBuf::new(),
+            adapter_arguments: Vec::new(),
+            debug_request: "launch".into(),
+            debug_options: serde_json::json!({}),
+            request_line: 0,
+        }
+    }
+    pub fn label(&self) -> &'static str {
+        self.kind.label()
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        let optional_target = matches!(
+            self.kind,
+            ConfigurationType::Pytest
+                | ConfigurationType::Unittest
+                | ConfigurationType::Nose
+                | ConfigurationType::Nose2
+                | ConfigurationType::Trial
+                | ConfigurationType::Tox
+                | ConfigurationType::Behave
+                | ConfigurationType::Lettuce
+                | ConfigurationType::Jupyter
+                | ConfigurationType::DjangoTests
+                | ConfigurationType::Compound
+                | ConfigurationType::Docker
+                | ConfigurationType::Conda
+                | ConfigurationType::PythonDebugServer
+                | ConfigurationType::AttachProcess
+                | ConfigurationType::JavaScriptDebug
+        );
+        if !optional_target && self.target.trim().is_empty() {
+            return Err("Specify the configuration target".into());
+        }
+        if matches!(
+            self.kind,
+            ConfigurationType::Docker | ConfigurationType::DockerImage
+        ) && self.image.trim().is_empty()
+        {
+            return Err("Specify a Docker image name/tag".into());
+        }
+        if self.kind == ConfigurationType::Conda
+            && (self.environment.trim().is_empty() || self.target.trim().is_empty())
+        {
+            return Err("Specify a Conda environment and executable task".into());
+        }
+        if self.kind == ConfigurationType::Compound && self.configurations.is_empty() {
+            return Err("Select configurations for the compound run".into());
+        }
+        if self.kind == ConfigurationType::AttachProcess && self.process_id == 0 {
+            return Err("Specify a nonzero process ID".into());
+        }
+        if matches!(
+            self.kind,
+            ConfigurationType::PythonDebugServer | ConfigurationType::JavaScriptDebug
+        ) && (self.host.trim().is_empty() || self.port == 0)
+        {
+            return Err("Specify a debugger host and nonzero port".into());
+        }
+        if self.kind == ConfigurationType::JavaScriptDebug && self.executable.as_os_str().is_empty()
+        {
+            return Err("Specify the JavaScript DAP adapter executable (for example a configured js-debug adapter)".into());
+        }
+        if self.kind == ConfigurationType::PythonDebugServer && self.pydevd && !self.listen {
+            return Err("pydevd DAP mode requires Listen for remote connection".into());
+        }
+        if self.kind == ConfigurationType::JavaScriptDebug
+            && !self
+                .adapter_arguments
+                .iter()
+                .any(|argument| argument.contains("$Port$"))
+        {
+            return Err("TCP JavaScript adapter arguments must include $Port$".into());
+        }
+        if !matches!(self.debug_request.as_str(), "launch" | "attach") {
+            return Err("DAP request must be launch or attach".into());
+        }
+        if !self.debug_options.is_object() {
+            return Err("DAP options must be a JSON object".into());
+        }
+        if self.target.contains('\0')
+            || self
+                .arguments
+                .iter()
+                .any(|argument| argument.contains('\0'))
+        {
+            return Err("Command arguments cannot contain NUL".into());
+        }
+        Ok(())
+    }
+    pub fn target_argument(&self) -> String {
+        if self.member.is_empty() || self.kind == ConfigurationType::Lettuce {
+            return self.target.clone();
+        }
+        if self.kind == ConfigurationType::Nose {
+            return format!("{}:{}", self.target, self.member.replace("::", "."));
+        }
+        let separator = if self.kind == ConfigurationType::Pytest
+            || (matches!(
+                self.kind,
+                ConfigurationType::Unittest | ConfigurationType::Nose2
+            ) && (self.target.ends_with(".py")
+                || self.target.contains('/')
+                || self.target.contains('\\')))
+        {
+            "::"
+        } else if matches!(
+            self.kind,
+            ConfigurationType::Behave | ConfigurationType::Lettuce
+        ) {
+            ":"
+        } else {
+            "."
+        };
+        format!(
+            "{}{separator}{}",
+            self.target,
+            self.member.replace("::", separator)
+        )
+    }
+    /// Compile type-specific options into the ordinary process/test transport.
+    /// Additional configuration parameters stay quoted separately and are
+    /// appended by the existing command builder.
+    pub fn materialize(&self, cfg: &RunConfig) -> Result<RunConfig, String> {
+        self.validate()?;
+        let mut result = cfg.clone();
+        let mut args = self.arguments.clone();
+        let target = self.target_argument();
+        let program = |default: &str| {
+            if self.executable.as_os_str().is_empty() {
+                PathBuf::from(default)
+            } else {
+                self.executable.clone()
+            }
+        };
+        let module = |name: &str| RunConfigKind::PythonModule {
+            module: name.into(),
+        };
+        use ConfigurationType::*;
+        result.kind = match self.kind {
+            Python | ConsoleFile => RunConfigKind::Python {
+                script: self.target.clone().into(),
+            },
+            PythonModule => module(&self.target),
+            Pytest => {
+                if self.target_kind == TargetKind::Module {
+                    args.insert(0, "--pyargs".into());
+                }
+                RunConfigKind::Pytest {
+                    target,
+                    keywords: self.keywords.clone(),
+                }
+            }
+            Unittest => RunConfigKind::Unittest { target },
+            Doctest => {
+                if !target.is_empty() {
+                    args.insert(0, target);
+                }
+                module("doctest")
+            }
+            Nose | Nose2 | Trial | Tox | Behave | Lettuce => {
+                if !target.is_empty() {
+                    if self.kind == Tox {
+                        args.splice(0..0, ["-e".into(), target]);
+                    } else {
+                        args.insert(0, target);
+                    }
+                }
+                if !self.keywords.is_empty() {
+                    match self.kind {
+                        Nose2 => args.extend(["-k".into(), self.keywords.clone()]),
+                        Nose => args.extend(["-m".into(), self.keywords.clone()]),
+                        Behave => args.extend(["--name".into(), self.keywords.clone()]),
+                        Lettuce => args.extend(["--tag".into(), self.keywords.clone()]),
+                        Tox => args.extend(["--".into(), "-k".into(), self.keywords.clone()]),
+                        _ => {}
+                    }
+                }
+                if self.kind == Lettuce && !self.member.is_empty() {
+                    args.extend(["--scenarios".into(), self.member.clone()]);
+                }
+                module(match self.kind {
+                    Nose => "nose",
+                    Nose2 => "nose2",
+                    Trial => "twisted.trial",
+                    Tox => "tox",
+                    Behave => "behave",
+                    _ => "lettuce.bin",
+                })
+            }
+            DjangoServer | DjangoTests | DjangoTask => {
+                let task = match self.kind {
+                    DjangoServer => "runserver",
+                    DjangoTests => "test",
+                    _ => {
+                        if self.member.is_empty() {
+                            "check"
+                        } else {
+                            &self.member
+                        }
+                    }
+                };
+                let mut prefix = vec![task.to_string()];
+                if self.kind == DjangoTests && !self.member.is_empty() {
+                    prefix.push(self.member.clone());
+                }
+                prefix.append(&mut args);
+                args = prefix;
+                RunConfigKind::Python {
+                    script: self.target.clone().into(),
+                }
+            }
+            Flask => {
+                let mut prefix = vec!["--app".into(), self.target.clone(), "run".into()];
+                prefix.append(&mut args);
+                args = prefix;
+                module("flask")
+            }
+            FastApi => {
+                args.insert(0, self.target.clone());
+                module("uvicorn")
+            }
+            Pyramid => {
+                if self.target.ends_with(".py") {
+                    RunConfigKind::Python {
+                        script: self.target.clone().into(),
+                    }
+                } else {
+                    args.insert(0, self.target.clone());
+                    module("pyramid.scripts.pserve")
+                }
+            }
+            Web2py => RunConfigKind::Python {
+                script: self.target.clone().into(),
+            },
+            AppEngine => {
+                let mut command = vec![self.target.clone()];
+                command.append(&mut args);
+                RunConfigKind::Program {
+                    program: program("dev_appserver.py"),
+                    args: command,
+                }
+            }
+            Shell => RunConfigKind::ShellScript {
+                script: self.target.clone().into(),
+            },
+            Docker => {
+                let mut command = vec!["run".into(), "--rm".into(), "--init".into()];
+                command.append(&mut args);
+                command.push(self.image.clone());
+                if !self.target.is_empty() {
+                    command.push(self.target.clone());
+                }
+                args = Vec::new();
+                RunConfigKind::Program {
+                    program: program("docker"),
+                    args: command,
+                }
+            }
+            DockerCompose => {
+                let mut command = vec![
+                    "compose".into(),
+                    "-f".into(),
+                    self.target.clone(),
+                    "up".into(),
+                ];
+                command.append(&mut args);
+                if !self.service.is_empty() {
+                    command.push(self.service.clone());
+                }
+                args = Vec::new();
+                RunConfigKind::Program {
+                    program: program("docker"),
+                    args: command,
+                }
+            }
+            DockerImage => {
+                let mut command = vec![
+                    "build".into(),
+                    "-f".into(),
+                    self.target.clone(),
+                    "-t".into(),
+                    self.image.clone(),
+                ];
+                command.append(&mut args);
+                command.push(".".into());
+                args = Vec::new();
+                RunConfigKind::Program {
+                    program: program("docker"),
+                    args: command,
+                }
+            }
+            Sphinx => {
+                let mut prefix = vec![
+                    "-b".into(),
+                    if self.member.is_empty() {
+                        "html".into()
+                    } else {
+                        self.member.clone()
+                    },
+                    self.target.clone(),
+                    "_build/html".into(),
+                ];
+                prefix.append(&mut args);
+                args = prefix;
+                module("sphinx")
+            }
+            Docutils => {
+                let mut prefix = vec![
+                    "--writer=html5".into(),
+                    self.target.clone(),
+                    "documentation.html".into(),
+                ];
+                prefix.append(&mut args);
+                args = prefix;
+                module("docutils")
+            }
+            Jupyter => {
+                if !self.target.is_empty() {
+                    args.insert(0, self.target.clone());
+                }
+                module("jupyterlab")
+            }
+            Npm => {
+                let mut command = vec!["run".into(), self.target.clone()];
+                if !args.is_empty() {
+                    command.push("--".into());
+                    command.append(&mut args);
+                }
+                RunConfigKind::Program {
+                    program: program(if cfg!(windows) { "npm.cmd" } else { "npm" }),
+                    args: command,
+                }
+            }
+            Node => {
+                args.push(self.target.clone());
+                RunConfigKind::Program {
+                    program: program("node"),
+                    args: std::mem::take(&mut args),
+                }
+            }
+            Conda => {
+                let mut command = vec![
+                    "run".into(),
+                    "--no-capture-output".into(),
+                    "-n".into(),
+                    self.environment.clone(),
+                    "--".into(),
+                    self.target.clone(),
+                ];
+                command.append(&mut args);
+                RunConfigKind::Program {
+                    program: program("conda"),
+                    args: command,
+                }
+            }
+            Compound | PythonDebugServer | AttachProcess | JavaScriptDebug | HttpRequest => {
+                RunConfigKind::Program {
+                    program: PathBuf::new(),
+                    args: Vec::new(),
+                }
+            }
+        };
+        if self.kind == ConsoleFile {
+            result.run_with_console = true;
+        }
+        if !args.is_empty() {
+            let prefix = quote_arguments(&args);
+            result.parameters = if result.parameters.is_empty() {
+                prefix
+            } else {
+                format!("{prefix} {}", result.parameters)
+            };
+        }
+        Ok(result)
+    }
+}
+pub fn quote_arguments(args: &[String]) -> String {
+    args.iter()
+        .map(|argument| format!("\"{}\"", argument.replace('"', "\"'\"'\"")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+pub fn new_config(kind: ConfigurationType, root: &Path, names: &[&str]) -> RunConfig {
+    let spec = ConfigurationSpec::new(kind);
+    let mut cfg = RunConfig {
+        name: RunConfig::unique_name(kind.label(), names),
+        working_dir: Some(root.to_path_buf()),
+        type_options: Some(spec.clone()),
+        ..Default::default()
+    };
+    // Incomplete templates remain editable; validation runs before launching.
+    if let Ok(materialized) = spec.materialize(&cfg) {
+        cfg.kind = materialized.kind;
+        cfg.run_with_console = materialized.run_with_console;
+    }
+    cfg
+}
+/// Resolve the whole compound graph before any child starts. This rejects a
+/// missing member or cycle atomically instead of partially launching a graph.
+pub fn compound_members<'a>(
+    name: &str,
+    configs: &'a [RunConfig],
+) -> Result<Vec<&'a RunConfig>, String> {
+    fn visit<'a>(
+        name: &str,
+        configs: &'a [RunConfig],
+        visiting: &mut HashSet<String>,
+        result: &mut Vec<&'a RunConfig>,
+    ) -> Result<(), String> {
+        if !visiting.insert(name.into()) {
+            return Err(format!("Compound configuration cycle at {name}"));
+        }
+        let cfg = configs
+            .iter()
+            .find(|cfg| cfg.name == name)
+            .ok_or_else(|| format!("Missing compound configuration: {name}"))?;
+        if let Some(spec) = cfg
+            .type_options
+            .as_ref()
+            .filter(|spec| spec.kind == ConfigurationType::Compound)
+        {
+            spec.validate()?;
+            for member in &spec.configurations {
+                visit(member, configs, visiting, result)?;
+            }
+        } else if !result.iter().any(|previous| previous.name == cfg.name) {
+            if let Some(spec) = &cfg.type_options {
+                spec.validate()?;
+            }
+            result.push(cfg);
+        }
+        visiting.remove(name);
+        Ok(())
+    }
+    let mut result = Vec::new();
+    visit(name, configs, &mut HashSet::new(), &mut result)?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn factories_retain_typed_identity_and_materialize_actual_commands() {
+        for kind in ConfigurationType::ALL {
+            let mut spec = ConfigurationSpec::new(*kind);
+            spec.target = match kind {
+                ConfigurationType::Tox => "py313",
+                ConfigurationType::Docker => "python",
+                ConfigurationType::Conda => "python",
+                _ => {
+                    if spec.target.is_empty() {
+                        "tests"
+                    } else {
+                        &spec.target
+                    }
+                }
+            }
+            .to_string();
+            spec.image = "project:test".into();
+            spec.environment = "analysis".into();
+            spec.configurations = vec!["child".into()];
+            spec.process_id = 42;
+            spec.executable = if *kind == ConfigurationType::JavaScriptDebug {
+                "node".into()
+            } else {
+                PathBuf::new()
+            };
+            spec.adapter_arguments = vec!["js-debug/dapDebugServer.js".into(), "$Port$".into()];
+            let cfg = RunConfig {
+                type_options: Some(spec.clone()),
+                ..Default::default()
+            };
+            let lowered = spec.materialize(&cfg).unwrap();
+            assert_eq!(lowered.type_options, Some(spec.clone()));
+            assert_eq!(lowered.kind_label(), kind.label());
+            if !kind.special() {
+                assert!(
+                    !matches!(lowered.kind,RunConfigKind::Program{ref program,..}if program.as_os_str().is_empty()),
+                    "{kind:?}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn generated_argument_quoting_preserves_whitespace_both_quotes_and_windows_paths() {
+        let args = vec![
+            String::new(),
+            "space here".into(),
+            "both '\" quotes".into(),
+            "C:\\path with spaces\\file.py".into(),
+            "π".into(),
+        ];
+        assert_eq!(RunConfig::split_args(&quote_arguments(&args)), args);
+    }
+    #[test]
+    fn targets_keywords_and_additional_arguments_are_not_lost_or_duplicated() {
+        let mut spec = ConfigurationSpec::new(ConfigurationType::Pytest);
+        spec.target = "package.tests".into();
+        spec.target_kind = TargetKind::Module;
+        spec.member = "TestCase::test_method".into();
+        spec.keywords = "not slow".into();
+        spec.arguments = vec!["-x".into()];
+        let cfg = RunConfig {
+            parameters: "--maxfail 2".into(),
+            type_options: Some(spec.clone()),
+            ..Default::default()
+        };
+        let lowered = spec.materialize(&cfg).unwrap();
+        assert_eq!(
+            RunConfig::split_args(&lowered.parameters),
+            ["--pyargs", "-x", "--maxfail", "2"]
+        );
+        assert!(
+            matches!(lowered.kind,RunConfigKind::Pytest{target,keywords}if target=="package.tests::TestCase::test_method"&&keywords=="not slow")
+        );
+        let cfg = new_config(ConfigurationType::Flask, Path::new("/project"), &[]);
+        assert!(cfg.parameters.is_empty());
+        let lowered = cfg
+            .type_options
+            .as_ref()
+            .unwrap()
+            .materialize(&cfg)
+            .unwrap();
+        assert_eq!(
+            RunConfig::split_args(&lowered.parameters),
+            ["--app", "app", "run"]
+        );
+    }
+    #[test]
+    fn tox_environment_and_container_context_have_correct_cli_placement() {
+        let mut spec = ConfigurationSpec::new(ConfigurationType::Tox);
+        spec.target = "py313,lint".into();
+        let cfg = spec.materialize(&RunConfig::default()).unwrap();
+        assert_eq!(RunConfig::split_args(&cfg.parameters), ["-e", "py313,lint"]);
+        let mut spec = ConfigurationSpec::new(ConfigurationType::DockerImage);
+        spec.target = "build/Dockerfile".into();
+        spec.image = "myproject:test".into();
+        spec.arguments = vec!["--build-arg".into(), "VALUE=a b".into()];
+        let cfg = spec.materialize(&RunConfig::default()).unwrap();
+        assert!(
+            matches!(cfg.kind,RunConfigKind::Program{args,..}if args==["build","-f","build/Dockerfile","-t","myproject:test","--build-arg","VALUE=a b","."])
+        );
+    }
+    #[test]
+    fn appengine_server_does_not_deploy_and_console_file_uses_existing_console_pipeline() {
+        let app = ConfigurationSpec::new(ConfigurationType::AppEngine)
+            .materialize(&RunConfig::default())
+            .unwrap();
+        assert!(
+            matches!(app.kind,RunConfigKind::Program{program,args}if program==Path::new("dev_appserver.py")&&args==["app.yaml"])
+        );
+        let console = ConfigurationSpec::new(ConfigurationType::ConsoleFile)
+            .materialize(&RunConfig::default())
+            .unwrap();
+        assert!(console.run_with_console && matches!(console.kind, RunConfigKind::Python { .. }));
+    }
+    #[test]
+    fn compound_graph_is_resolved_and_validated_before_any_member_launch() {
+        let child = new_config(ConfigurationType::Python, Path::new("/project"), &[]);
+        let mut group = new_config(ConfigurationType::Compound, Path::new("/project"), &[]);
+        group.name = "group".into();
+        group.type_options.as_mut().unwrap().configurations =
+            vec![child.name.clone(), child.name.clone()];
+        assert_eq!(
+            compound_members("group", &[group.clone(), child.clone()])
+                .unwrap()
+                .len(),
+            1
+        );
+        group
+            .type_options
+            .as_mut()
+            .unwrap()
+            .configurations
+            .push("missing".into());
+        assert!(compound_members("group", &[group.clone(), child]).is_err());
+        group.type_options.as_mut().unwrap().configurations = vec!["group".into()];
+        assert!(compound_members("group", &[group]).is_err());
+    }
+    #[test]
+    fn typed_options_and_console_preferences_roundtrip_with_old_defaults() {
+        let old: RunConfig = serde_json::from_str("{}").unwrap();
+        assert!(old.type_options.is_none());
+        assert!(old.show_console_on_stderr && !old.show_console_on_stdout);
+        assert_eq!(old.console_encoding, "utf-8");
+        let mut cfg = new_config(
+            ConfigurationType::PythonDebugServer,
+            Path::new("/project"),
+            &[],
+        );
+        let spec = cfg.type_options.as_mut().unwrap();
+        spec.pydevd = true;
+        spec.path_mappings.insert("/local".into(), "/remote".into());
+        let restored: RunConfig =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(restored, cfg);
+    }
+}
