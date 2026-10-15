@@ -193,9 +193,19 @@ impl OwnedChild {
     fn stop(&mut self) -> io::Result<()> {
         self.stop.store(true, Ordering::Release);
         if let Some(owner) = self.owner.take() {
-            let retired = owner.terminate();
-            rustpy_core::process::terminate_owned(&mut self.child, Duration::ZERO);
-            retired?;
+            match owner.terminate() {
+                Ok(()) => {
+                    rustpy_core::process::terminate_owned(&mut self.child, Duration::ZERO);
+                }
+                Err(error) => {
+                    // A kernel-blocked process may not complete SIGKILL. Do
+                    // not turn a cleanup timeout into an unbounded wait(), or
+                    // retry this consumed owner when Drop runs.
+                    let _ = self.child.kill();
+                    let _ = self.child.try_wait();
+                    return Err(error);
+                }
+            }
         }
         Ok(())
     }
@@ -483,17 +493,41 @@ mod platform {
             // cannot prove this: cancellation lets them leave before EOF, and a
             // descendant can close its inherited pipes while still running.
             #[cfg(target_os = "linux")]
-            while group_is_running(self.0)? {
-                std::thread::sleep(POLL);
+            {
+                let deadline = Instant::now() + Duration::from_secs(1);
+                while retirement_pending(
+                    group_is_running(self.0, deadline)?,
+                    Instant::now(),
+                    deadline,
+                )? {
+                    std::thread::sleep(POLL);
+                }
             }
             Ok(())
         }
     }
     #[cfg(target_os = "linux")]
-    fn group_is_running(group: u32) -> io::Result<bool> {
+    fn group_is_running(group: u32, deadline: Instant) -> io::Result<bool> {
+        // This confirms ordinary descendants visible in this proc namespace;
+        // privileged descendants hidden by proc policy are outside this check.
         for entry in std::fs::read_dir("/proc")? {
+            retirement_pending(true, Instant::now(), deadline)?;
             let entry = entry?;
-            if entry.file_name().to_string_lossy().parse::<u32>().is_err() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
+                continue;
+            };
+            // getpgid does not require reading another user's proc stat. With
+            // hidepid, unrelated visible entries can deny that read; only an
+            // identified member of our reserved group needs inspecting.
+            let observed_group = unsafe { libc::getpgid(pid) };
+            if observed_group < 0 {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() == Some(libc::ESRCH) {
+                    continue;
+                }
+                return Err(error);
+            }
+            if observed_group as u32 != group {
                 continue;
             }
             let stat = match std::fs::read(entry.path().join("stat")) {
@@ -506,6 +540,17 @@ mod platform {
             }
         }
         Ok(false)
+    }
+    #[cfg(target_os = "linux")]
+    fn retirement_pending(running: bool, now: Instant, deadline: Instant) -> io::Result<bool> {
+        if running && now >= deadline {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "formatter process group retirement could not be confirmed",
+            ))
+        } else {
+            Ok(running)
+        }
     }
     #[cfg(target_os = "linux")]
     fn stat_group_is_running(stat: &str, group: u32) -> io::Result<bool> {
@@ -532,6 +577,33 @@ mod platform {
             let _ = worker.join();
         }
         Ok(())
+    }
+    #[cfg(all(test, target_os = "linux"))]
+    mod retirement_tests {
+        use super::*;
+
+        #[test]
+        fn stat_comm_delimiters_do_not_hide_a_live_group_member() {
+            assert!(stat_group_is_running("42 (worker ) with spaces) D 1 42 0", 42).unwrap());
+            assert!(!stat_group_is_running("43 (worker )) Z 1 42 0", 42).unwrap());
+            assert!(!stat_group_is_running("44 (other) R 1 99 0", 42).unwrap());
+            assert_eq!(
+                stat_group_is_running("42 (broken)", 42).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+
+        #[test]
+        fn cleanup_deadline_refuses_live_members_without_refusing_retired_members() {
+            let start = Instant::now();
+            let deadline = start + Duration::from_secs(1);
+            assert!(retirement_pending(true, start, deadline).unwrap());
+            assert_eq!(
+                retirement_pending(true, deadline, deadline).unwrap_err().kind(),
+                io::ErrorKind::TimedOut
+            );
+            assert!(!retirement_pending(false, deadline, deadline).unwrap());
+        }
     }
 }
 
@@ -777,7 +849,7 @@ mod ownership_tests {
                 "leader must remain reserved until cleanup: {stat}"
             );
         }
-        owner.terminate();
+        owner.terminate().unwrap();
         rustpy_core::process::terminate_owned(&mut child, Duration::ZERO);
         assert_eq!(child.wait().unwrap().code(), Some(7));
     }
