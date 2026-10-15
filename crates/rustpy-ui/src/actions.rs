@@ -140,6 +140,8 @@ actions! {
     DeleteToLineStart => ("EditorDeleteToLineStart", "Delete to Line Start", []),
     DeleteToLineEnd => ("EditorDeleteToLineEnd", "Delete to Line End", []),
     ReformatCode => ("ReformatCode", "Reformat Code", ["Ctrl+Alt+L"]),
+    ReformatFile => ("ReformatFile", "Reformat File…", ["Ctrl+Alt+Shift+L"]),
+    RearrangeCode => ("RearrangeCode", "Rearrange Code", []),
     InspectCode => ("InspectCode", "Inspect Code…", []),
     RunInspectionByName => ("RunInspectionByName", "Run Inspection by Name…", []),
     SilentCodeCleanup => ("SilentCodeCleanup", "Silent Code Cleanup", []),

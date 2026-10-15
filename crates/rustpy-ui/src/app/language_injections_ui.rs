@@ -239,6 +239,12 @@ impl IdeApp {
         self.record_clipboard_events(events);
         for event in events {
             match event {
+                ViewEvent::Action(Action::ReformatCode | Action::ReformatFile) => {
+                    match super::reformat_workflows::format_fragment_editor(editor) {
+                        Ok(lines) => self.set_status(format!("{lines} lines reformatted in injected fragment")),
+                        Err(error) => self.set_status(error),
+                    }
+                }
                 ViewEvent::Action(Action::Paste) => {
                     if let Some(text) = self.clipboard_text() {
                         if text.len() <= 128 * 1024 {
@@ -349,6 +355,12 @@ impl IdeApp {
                     let events = ui.allocate_ui(Vec2::new(ui.available_width(),320.0),|ui|crate::editor::view::show(ui,&mut editor,&mut view,&cfg)).inner;
                     self.injected_fragment_events(ctx, &mut editor, &events);
                     ui.horizontal(|ui| {
+                        if ui.add_enabled(!editor.doc.is_read_only(), egui::Button::new("Reformat Fragment")).clicked() {
+                            match super::reformat_workflows::format_fragment_editor(&mut editor) {
+                                Ok(lines) => self.set_status(format!("{lines} lines reformatted; Apply to update the host")),
+                                Err(error) => self.set_status(error),
+                            }
+                        }
                         if ui.add_enabled(!editor.doc.is_read_only(), egui::Button::new("Apply")).clicked() {
                             apply = Some(editor.doc.text());
                         }

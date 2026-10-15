@@ -108,7 +108,8 @@ impl IdeApp {
                 &token,
             )?
         } else {
-            if style.reformat_scope != "all"
+            if style.python != rustpy_settings::python_style::PythonStyle::default()
+                || style.reformat_scope != "all"
                 || style.keep_line_breaks
                 || style.keep_simple_blocks
                 || style.keep_first_column_comments
@@ -219,15 +220,113 @@ impl IdeApp {
                 document_markers::refine_formatter_edits(&candidate, &[(whole, text.clone())]);
             stage(&mut candidate, &mut carets, &mut stages, edits)?;
         }
-        if style.format_on_save
+        let transforms_allowed = !self
+            .code_style_excludes(&path)
+            .map_err(anyhow::Error::msg)?
+            && ec.ide.formatter_enabled != Some(false);
+        if transforms_allowed
             && tab.state.language == Language::Python
-            && (self.active == Some(index) || self.selected_formatter() != "builtin")
+            && (style.cleanup_on_save || style.rearrange_on_save)
+        {
+            if let Some(project) = &self.project {
+                // Speculative cleanup belongs to an isolated analysis world;
+                // the shared editor/database are published only after save succeeds.
+                let resolver = rustpy_semantic::module::ModuleResolver::new(
+                    project.analysis.resolver.roots.clone(),
+                    project.analysis.resolver.search_paths.clone(),
+                    project.analysis.resolver.python_version,
+                )
+                .with_stub_roots(project.analysis.resolver.stub_roots.clone())
+                .with_platform(&project.analysis.resolver.platform);
+                let analysis = Analysis::new(resolver);
+                for source in project.analysis.open_files() {
+                    analysis.set_file_text(&source.path, &source.text);
+                }
+                let options = super::reformat_workflows::options_for(
+                    &settings,
+                    &style,
+                    &path,
+                    &candidate.text(),
+                    style.keep_line_breaks,
+                );
+                for _ in 0..3 {
+                    if !style.cleanup_on_save {
+                        break;
+                    }
+                    let id = analysis.set_file_text(&path, &candidate.text());
+                    let file = analysis
+                        .file(id)
+                        .ok_or_else(|| anyhow::anyhow!("Cleanup candidate disappeared"))?;
+                    let edits = super::reformat_workflows::policy_edits(
+                        &candidate.text(),
+                        super::reformat_workflows::cleanup_edits(
+                            &analysis,
+                            &file,
+                            &self.analysis_inputs().inspections,
+                        ),
+                        &options,
+                    );
+                    if edits.is_empty() {
+                        break;
+                    }
+                    stage(
+                        &mut candidate,
+                        &mut carets,
+                        &mut stages,
+                        edits
+                            .into_iter()
+                            .map(|(range, text)| Edit::replace(range, text))
+                            .collect(),
+                    )?;
+                }
+                if style.rearrange_on_save {
+                    let mut arrangement = style.python.arrangement.clone();
+                    arrangement.enabled = true;
+                    let id = analysis.set_file_text(&path, &candidate.text());
+                    let file = analysis
+                        .file(id)
+                        .ok_or_else(|| anyhow::anyhow!("Arrangement candidate disappeared"))?;
+                    let edits = super::reformat_workflows::policy_edits(
+                        &candidate.text(),
+                        rustpy_format::python_style::arrange_with_db(
+                            &analysis,
+                            &file,
+                            &arrangement,
+                        ),
+                        &options,
+                    );
+                    stage(
+                        &mut candidate,
+                        &mut carets,
+                        &mut stages,
+                        edits
+                            .into_iter()
+                            .map(|(range, text)| Edit::replace(range, text))
+                            .collect(),
+                    )?;
+                }
+            }
+        }
+        if transforms_allowed
+            && style.format_on_save
+            && tab.state.language == Language::Python
+            && (style.format_whole_file_on_save
+                || self.active == Some(index)
+                || self.selected_formatter() != "builtin")
             && (self.selected_formatter() == "builtin" || self.external_format_enabled(index, true))
         {
-            let edits = self.prepare_format_edits(index, &candidate, &carets)?;
+            let save_carets = if style.format_whole_file_on_save {
+                vec![Caret::at(TextSize::new(0))]
+            } else {
+                carets.clone()
+            };
+            let edits = self.prepare_format_edits(index, &candidate, &save_carets)?;
             stage(&mut candidate, &mut carets, &mut stages, edits)?;
         }
-        if style.optimize_imports_on_save && tab.state.language == Language::Python {
+        if transforms_allowed
+            && style.optimize_imports_on_save
+            && tab.state.language == Language::Python
+        {
             // Reparse the formatted candidate without publishing speculative
             // editor text into the shared analysis database.
             if let Some((project, file)) = self.project.as_ref().and_then(|project| {
@@ -237,9 +336,21 @@ impl IdeApp {
                     .map(|file| (project, file))
             }) {
                 let file = Arc::new(file.with_candidate_text(candidate.text()));
-                let edits = rustpy_format::imports::optimize_imports(
-                    &file,
-                    &inspections::unused_import_ranges_with(&project.analysis, &file),
+                let options = super::reformat_workflows::options_for(
+                    &settings,
+                    &style,
+                    &path,
+                    &candidate.text(),
+                    style.keep_line_breaks,
+                );
+                let edits = super::reformat_workflows::policy_edits(
+                    &candidate.text(),
+                    rustpy_format::imports::optimize_imports_with_style(
+                        &file,
+                        &inspections::unused_import_ranges_with(&project.analysis, &file),
+                        &style.python.imports,
+                    ),
+                    &options,
                 );
                 stage(
                     &mut candidate,

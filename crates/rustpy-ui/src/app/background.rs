@@ -210,6 +210,7 @@ pub(super) struct BackgroundState {
     /// The Background Tasks popup is open.
     pub tasks_popup: bool,
     pub(super) external_formatter: Option<super::formatter_tools::Job>,
+    pub(super) reformat: Option<super::reformat_workflows::Job>,
     index: Option<IndexJob>,
     remap: Option<RemapJob>,
     usages: Option<UsagesJob>,
@@ -240,6 +241,7 @@ impl Default for BackgroundState {
             index_symbols: Arc::default(),
             tasks_popup: false,
             external_formatter: None,
+            reformat: None,
             index: None,
             remap: None,
             usages: None,
@@ -343,6 +345,7 @@ impl IdeApp {
             ctx.request_repaint();
         }
         self.poll_external_formatter();
+        self.poll_reformat_workflow();
         self.poll_usages();
         self.poll_git();
         self.poll_large_files();

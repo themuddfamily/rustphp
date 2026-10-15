@@ -99,6 +99,7 @@ mod file_templates_ui;
 mod find_bar;
 mod font_ui;
 mod formatter_tools;
+mod reformat_workflows;
 mod generate_methods_ui;
 #[cfg(test)]
 mod git_accessibility_tests;
@@ -586,6 +587,7 @@ enum Dialog {
     TrustProject(PathBuf),
     /// Captured member selection and physical destinations.
     Members(Box<member_refactoring_ui::MemberState>),
+    Reformat(Box<reformat_workflows::ReformatState>),
     Move(Box<move_ui::MoveState>),
     /// Very large clipboard paste awaiting confirmation.
     ConfirmPaste(String),
@@ -3712,9 +3714,10 @@ impl IdeApp {
                     .as_ref()
                     .is_none_or(|policy| policy.enabled(&file.path, "PyUnusedImports"))
             }) {
-                let edits = rustpy_format::imports::optimize_imports(
+                let edits = rustpy_format::imports::optimize_imports_with_style(
                     &file,
                     &inspections::unused_import_ranges_with(&analysis, &file),
+                    &self.settings.code_style.python.imports,
                 );
                 if !edits.is_empty() {
                     applied += edits.len();
@@ -3742,12 +3745,14 @@ impl IdeApp {
         let Some(index) = self.active.filter(|&i| i < self.tabs.len()) else {
             return;
         };
+        if !self.refresh_file_permissions(index) { return; }
         let tab = &self.tabs[index];
         if tab.state.language != Language::Python {
             self.set_status("Reformat Code is available for Python files only");
             return;
         }
         if self.selected_formatter() != "builtin" {
+            if tab.state.primary().has_selection() { self.request_reformat(true); return; }
             if self.external_format_enabled(index, false) {
                 let tool = self.selected_formatter().to_owned();
                 self.start_external_formatter(&tool, false);
@@ -3759,7 +3764,10 @@ impl IdeApp {
         match self.prepare_format_edits(index, &tab.state.doc, &tab.state.carets) {
             Ok(edits) if edits.is_empty() => self.set_status("Already formatted"),
             Ok(edits) => {
-                let count = edits.len();
+                let original = self.tabs[index].state.doc.text();
+                let tuples: Vec<_> = edits.iter().map(|edit|(edit.range,edit.text.clone())).collect();
+                let count = rustpy_semantic::edit_helpers::try_apply_edits(&original, &tuples)
+                    .map(|formatted|crate::editor::save_actions::changed_lines(&original,&formatted).len()).unwrap_or(0);
                 self.tabs[index].state.apply_text_edits(
                     edits
                         .into_iter()
@@ -3767,7 +3775,7 @@ impl IdeApp {
                         .collect(),
                     "Reformat Code",
                 );
-                self.set_status(format!("Reformatted: {count} change(s)"));
+                self.set_status(format!("{count} lines reformatted"));
             }
             Err(error) => self.set_status(format!("Cannot reformat: {error}")),
         }
@@ -4621,9 +4629,10 @@ impl IdeApp {
                     });
                 }
             }
-            let edits = rustpy_format::imports::optimize_imports(
+            let edits = rustpy_format::imports::optimize_imports_with_style(
                 &file,
                 &inspections::unused_import_ranges_with(&analysis, &file),
+                &self.settings.code_style.python.imports,
             );
             if !edits.is_empty() && !fixes.iter().any(|f| f.title == "Optimize imports") {
                 fixes.push(QuickFix {
@@ -5498,9 +5507,10 @@ impl IdeApp {
             OptimizeImports => {
                 if let Some(i) = self.active {
                     if let Some((analysis, file)) = self.analysis_file(i) {
-                        let edits = rustpy_format::imports::optimize_imports(
+                        let edits = rustpy_format::imports::optimize_imports_with_style(
                             &file,
                             &inspections::unused_import_ranges_with(&analysis, &file),
+                            &self.settings.code_style.python.imports,
                         );
                         if edits.is_empty() {
                             self.set_status("Imports are already optimized");
@@ -5543,8 +5553,10 @@ impl IdeApp {
                 if let Some(i) = self.active {
                     self.snapshot(i, "Before Reformat");
                 }
-                self.reformat_code();
+                self.request_reformat(false);
             }
+            ReformatFile => self.request_reformat(true),
+            RearrangeCode => self.request_rearrange(),
             LocalHistory => self.open_local_history(),
             ReloadFromDisk => {
                 if let Some(i) = self.active {
@@ -5956,7 +5968,8 @@ impl IdeApp {
                     .unwrap_or_else(|| PathBuf::from("/"));
                 self.dialog = Dialog::CloneRepo(Box::new(CloneState::new(dir)));
             }
-            CodeCleanup | SilentCodeCleanup => self.code_cleanup(),
+            CodeCleanup => self.request_cleanup(),
+            SilentCodeCleanup => self.code_cleanup(),
             InspectCode | RunInspectionByName => self.show_inspection_runner(),
             InjectLanguage => self.inject_language_action(),
             EditInjectedFragment => self.edit_injected_fragment_action(),
@@ -7103,7 +7116,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Code", |ui| {
-                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ExternalDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::EmmetPreview, Action::SurroundWithEmmet, Action::InsertLiveTemplate, Action::SaveSelectionAsLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::InspectCode, Action::RunInspectionByName, Action::CodeCleanup, Action::SilentCodeCleanup, Action::FillParagraph, Action::InjectLanguage, Action::EditInjectedFragment, Action::GoToInjectedReference, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
+                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ExternalDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::EmmetPreview, Action::SurroundWithEmmet, Action::InsertLiveTemplate, Action::SaveSelectionAsLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::ReformatFile, Action::RearrangeCode, Action::InspectCode, Action::RunInspectionByName, Action::CodeCleanup, Action::SilentCodeCleanup, Action::FillParagraph, Action::InjectLanguage, Action::EditInjectedFragment, Action::GoToInjectedReference, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("AI Actions", |ui| {
@@ -10200,6 +10213,7 @@ impl IdeApp {
                 }
             }
             Dialog::Members(state) => self.draw_member_refactoring(ctx, state),
+            Dialog::Reformat(state) => self.draw_reformat_dialog(ctx, state),
             Dialog::Move(state) => self.draw_move_dialog(ctx, state),
             Dialog::RenameModule { path, mut name } => {
                 let mut open = true;

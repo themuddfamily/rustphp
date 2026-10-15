@@ -737,6 +737,10 @@ impl IdeApp {
     }
 
     fn project_batch_format(&mut self, path: &Path, action: Action) {
+        if matches!(action, Action::ReformatCode | Action::CodeCleanup) {
+            self.reformat_directory_dialog(path.to_owned(), action);
+            return;
+        }
         let files: Vec<_> = self
             .project_files()
             .into_iter()
@@ -1185,7 +1189,7 @@ impl IdeApp {
                 self.project_view.gist_dialog = Some((path, text, description, public));
             }
         }
-        if self.bg.external_formatter.is_none() && matches!(self.dialog, Dialog::None) {
+        if self.bg.external_formatter.is_none() && self.bg.reformat.is_none() && matches!(self.dialog, Dialog::None) {
             if let Some(path) = self.project_view.queued_delete.pop_front() {
                 self.open_tree_delete(path);
             } else if let Some((path, action)) = self.project_view.queued_format.pop_front() {
