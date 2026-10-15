@@ -16,6 +16,7 @@ pub mod requirements;
 pub mod requirements_file;
 pub mod version;
 pub mod vuln;
+pub mod project;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

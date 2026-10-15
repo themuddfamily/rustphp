@@ -44,10 +44,14 @@ fn agent() -> ureq::Agent {
 }
 
 /// Fetches the project JSON; `Ok(None)` when the project does not exist.
-fn fetch_project_json(name: &str) -> Result<Option<serde_json::Value>> {
+fn fetch_project_json_network(name: &str) -> Result<Option<serde_json::Value>> {
     let name = normalize_name(name);
-    if name.is_empty() {
-        bail!("empty package name");
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+    {
+        bail!("invalid package name");
     }
     let url = format!("{PYPI_URL}/{name}/json");
     match agent().get(&url).set("Accept", "application/json").call() {
@@ -71,6 +75,154 @@ fn fetch_project_json(name: &str) -> Result<Option<serde_json::Value>> {
             rustpy_net::describe_transport_error(&t)
         ),
     }
+}
+
+fn cache_path(name: &str) -> Option<std::path::PathBuf> {
+    let name = normalize_name(name);
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+    {
+        return None;
+    }
+    Some(
+        dirs::cache_dir()?
+            .join("rustpy/pypi")
+            .join(format!("{name}.json")),
+    )
+}
+
+fn fetch_project_json(name: &str) -> Result<Option<serde_json::Value>> {
+    let cached = cache_path(name);
+    let read = || {
+        cached
+            .as_ref()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    };
+    if cached
+        .as_ref()
+        .and_then(|path| path.metadata().ok())
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.elapsed().ok())
+        .is_some_and(|age| age < Duration::from_secs(3600))
+    {
+        if let Some(value) = read() {
+            return Ok(Some(value));
+        }
+    }
+    match fetch_project_json_network(name) {
+        Ok(Some(value)) => {
+            if let Some(path) = cached.as_ref() {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Ok(bytes) = serde_json::to_vec(&value) {
+                    let _ = std::fs::write(path, bytes);
+                }
+            }
+            Ok(Some(value))
+        }
+        Err(error) => read().map(|value| Some(value)).ok_or(error),
+        result => result,
+    }
+}
+
+/// Deterministic relevance ranking shared by live and offline catalog search.
+pub fn rank_search_names(query: &str, names: &[String], limit: usize) -> Vec<String> {
+    let query = normalize_name(query);
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut matches: Vec<_> = names
+        .iter()
+        .filter_map(|name| {
+            let normalized = normalize_name(name);
+            let score = if normalized == query {
+                0
+            } else if normalized.starts_with(&query) {
+                1
+            } else if normalized.contains(&query) {
+                2
+            } else {
+                return None;
+            };
+            Some((score, normalized.len(), name))
+        })
+        .collect();
+    matches.sort();
+    matches
+        .into_iter()
+        .take(limit.min(50))
+        .map(|(_, _, name)| name.clone())
+        .collect()
+}
+
+/// Search the public simple-index catalog, with persistent offline metadata.
+pub fn search_catalog(query: &str) -> Result<Vec<PypiSummary>> {
+    let path = cache_path("simple-index");
+    let mut names: Vec<String> = path
+        .as_ref()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let stale = path
+        .as_ref()
+        .and_then(|p| p.metadata().ok())
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.elapsed().ok())
+        .is_none_or(|age| age > Duration::from_secs(86400));
+    if stale {
+        if let Ok(response) = agent()
+            .get("https://pypi.org/simple/")
+            .set("Accept", "application/vnd.pypi.simple.v1+json")
+            .call()
+        {
+            let mut text = String::new();
+            if response
+                .into_reader()
+                .take(96 * 1024 * 1024)
+                .read_to_string(&mut text)
+                .is_ok()
+            {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if let Some(projects) = value["projects"].as_array() {
+                        names = projects
+                            .iter()
+                            .filter_map(|p| p["name"].as_str().map(str::to_owned))
+                            .collect();
+                        if let Some(path) = path.as_ref() {
+                            if let Some(parent) = path.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            if let Ok(bytes) = serde_json::to_vec(&names) {
+                                let _ = std::fs::write(path, bytes);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut ranked = rank_search_names(query, &names, 8);
+    if ranked.is_empty() {
+        ranked.push(query.trim().to_string());
+    }
+    let mut results = Vec::new();
+    for name in ranked {
+        if let Ok(project) = pypi_project(&name) {
+            results.push(PypiSummary {
+                name: project.name,
+                version: project.version,
+                summary: project.summary,
+            });
+        }
+    }
+    if results.is_empty() {
+        bail!("No matching packages available online or in the offline cache")
+    }
+    Ok(results)
 }
 
 fn str_field(info: &serde_json::Value, key: &str) -> String {

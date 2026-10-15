@@ -6160,6 +6160,7 @@ impl IdeApp {
             }
             ToggleTestsView => self.toggle_bottom(BottomTool::Tests),
             TogglePythonPackages => self.toggle_bottom(BottomTool::Packages),
+            ManagePythonPackages | RunSetupPyTask | BuildPythonDistribution | ShowPythonDependencies => self.package_workflow_action(action),
             ToggleHierarchyView => self.toggle_bottom(BottomTool::Hierarchy),
             ToggleServicesView => self.toggle_bottom(BottomTool::Services),
             ToggleCoverageView => self.toggle_bottom(BottomTool::Coverage),
@@ -7171,7 +7172,7 @@ impl IdeApp {
                     ui.separator();
                     if ui.button("Import Ruff diagnostics").clicked() { self.start_external_formatter("ruff", true); ui.close(); }
                 });
-                for a in [Action::ToggleTerminal, Action::TogglePythonConsole, Action::TogglePythonPackages, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunHttpRequest] {
+                for a in [Action::ToggleTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunHttpRequest] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
@@ -9249,14 +9250,11 @@ impl IdeApp {
                 }
             }
             BottomTool::Packages => {
+                self.configure_package_context();
                 let mono = egui::FontId::new(
                     self.settings.editor.font_size.max(10.0),
                     crate::theme::mono_family(false, false),
                 );
-                self.packages_panel.interpreter = self
-                    .project
-                    .as_ref()
-                    .and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()));
                 let events = self.packages_panel.ui(ui, &theme, mono);
                 for ev in events {
                     match ev {
@@ -11199,6 +11197,7 @@ impl eframe::App for IdeApp {
         self.poll_background(&ctx);
         self.poll_diagnostic_export();
         self.poll_debug(&ctx);
+        self.configure_package_context();
         if self.packages_panel.poll() {
             ctx.request_repaint();
         }
