@@ -593,7 +593,7 @@ fn type_locations(
             type_locations(db, inf, &sig.ret, out, depth + 1)
         }
         Type::Overloaded(sigs) => {
-            if let Some(sig) = sigs.first() {
+            for sig in sigs.iter().take(128) {
                 type_locations(db, inf, &sig.ret, out, depth + 1);
             }
         }

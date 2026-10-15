@@ -73,7 +73,9 @@ pub fn class_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option
     if let Some(tok) = features::ident_at(file, offset) {
         if let Some(parent) = tok.parent() {
             if let Some(expr) = ast::Expr::cast(parent.clone()) {
-                if let Type::Class(c, _) = inf.type_of_expr(file, &expr) {
+                if let Type::Class(c, _) | Type::Instance(c, _) | Type::SelfType(c) =
+                    inf.type_of_expr(file, &expr)
+                {
                     return Some(c);
                 }
             }
@@ -181,7 +183,19 @@ fn hierarchy_index(db: &Analysis, files: &[Arc<FileInfo>]) -> Arc<HierarchyIndex
             };
             index.declarations.insert(
                 candidate.clone(),
-                info.members.keys().map(ToString::to_string).collect(),
+                info.members
+                    .iter()
+                    .filter(|(_, member)| {
+                        matches!(
+                            member.kind,
+                            crate::classes::MemberKind::Method
+                                | crate::classes::MemberKind::StaticMethod
+                                | crate::classes::MemberKind::ClassMethod
+                                | crate::classes::MemberKind::Property
+                        )
+                    })
+                    .map(|(name, _)| name.to_string())
+                    .collect(),
             );
             for base in &info.base_exprs {
                 let Some(expression) = expr_at_range(&root, *base) else {
@@ -284,7 +298,10 @@ fn method_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<(C
     let class = func
         .ancestors()
         .skip(1)
-        .find(|n| n.kind() == SyntaxKind::CLASS_DEF)?;
+        .find(|n| matches!(n.kind(), SyntaxKind::CLASS_DEF | SyntaxKind::FUNC_DEF))?;
+    if class.kind() != SyntaxKind::CLASS_DEF {
+        return None;
+    }
     let cname = ast::ClassDef::cast(class.clone())?.name_text();
     let _ = db;
     Some((
@@ -297,6 +314,47 @@ fn method_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<(C
     ))
 }
 
+/// Resolve a method reference before considering the enclosing declaration.
+/// A local variable inside a method must not silently navigate as that method.
+fn referenced_method(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+) -> Option<(ClassRef, String)> {
+    let token = features::ident_at(file, offset)?;
+    let parent = token.parent()?;
+    if parent.kind() == SyntaxKind::FUNC_DEF {
+        return method_at(db, file, offset);
+    }
+    if !matches!(
+        parent.kind(),
+        SyntaxKind::NAME_EXPR | SyntaxKind::ATTRIBUTE_EXPR
+    ) {
+        return None;
+    }
+    let mut methods = Vec::new();
+    for location in features::definition_at(db, file, offset) {
+        let Some(target) = db.file_for_path(&location.path) else {
+            continue;
+        };
+        let Some(method) = method_at(db, &target, location.range.start()) else {
+            continue;
+        };
+        // Only the actual method name is a method declaration target.
+        if features::ident_at(&target, location.range.start())
+            .is_some_and(|name| name.text() == method.1)
+            && !methods.contains(&method)
+        {
+            methods.push(method);
+        }
+    }
+    if methods.len() == 1 {
+        methods.pop()
+    } else {
+        None
+    }
+}
+
 fn member_location(db: &Analysis, class: &ClassRef, name: &str) -> Option<Location> {
     let inf = Inferer::new(db);
     let info = inf.class_info(class)?;
@@ -305,14 +363,16 @@ fn member_location(db: &Analysis, class: &ClassRef, name: &str) -> Option<Locati
     Some(Location {
         path: f.path.clone(),
         range: m.range,
-        is_stub: f.path.starts_with("<typeshed>"),
+        is_stub: f.is_stub,
     })
 }
 
 /// Ctrl+U: the same-named methods in base classes (nearest first).
 pub fn super_methods(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Location> {
     let offset = crate::clamp_offset(file, offset);
-    let Some((class, name)) = method_at(db, file, offset) else {
+    let Some((class, name)) =
+        referenced_method(db, file, offset).or_else(|| method_at(db, file, offset))
+    else {
         return Vec::new();
     };
     let inf = Inferer::new(db);
@@ -337,33 +397,32 @@ pub fn implementations(
     let files = load_files(db, project_files);
     let graph = hierarchy_index(db, &files);
     let declarations = &graph.declarations;
-    if let Some((class, name)) = method_at(db, file, offset) {
-        let is_method_name = features::ident_at(file, offset).is_some_and(|t| t.text() == name);
-        if is_method_name {
-            let mut out = Vec::new();
-            let mut stack = vec![class];
-            let mut seen = 0;
-            while let Some(c) = stack.pop() {
-                seen += 1;
-                if seen > 500 {
-                    break;
-                }
-                for sub in direct_subclasses(db, &c, &files) {
-                    if declarations
-                        .get(&sub)
-                        .is_some_and(|members| members.contains(&name))
-                    {
-                        if let Some(loc) = member_location(db, &sub, &name) {
-                            if !out.contains(&loc) {
-                                out.push(loc);
-                            }
+    if let Some((class, name)) = referenced_method(db, file, offset) {
+        let mut out = Vec::new();
+        let mut stack = vec![class];
+        let mut visited = rustc_hash::FxHashSet::default();
+        while let Some(c) = stack.pop() {
+            if !visited.insert(c.clone()) {
+                continue;
+            }
+            if visited.len() > 500 {
+                break;
+            }
+            for sub in direct_subclasses(db, &c, &files) {
+                if declarations
+                    .get(&sub)
+                    .is_some_and(|members| members.contains(&name))
+                {
+                    if let Some(loc) = member_location(db, &sub, &name) {
+                        if !out.contains(&loc) {
+                            out.push(loc);
                         }
                     }
-                    stack.push(sub);
                 }
+                stack.push(sub);
             }
-            return out;
         }
+        return out;
     }
     let Some(class) = class_at(db, file, offset) else {
         return Vec::new();
@@ -380,7 +439,7 @@ pub fn implementations(
                 let loc = Location {
                     path: f.path.clone(),
                     range: class_name_range(&f, &sub),
-                    is_stub: false,
+                    is_stub: f.is_stub,
                 };
                 if !out.contains(&loc) {
                     out.push(loc);

@@ -2095,8 +2095,7 @@ pub fn show(
                 }
             });
             ui.menu_button("Go To", |ui| {
-                // (Go to Type Declaration has no implementation yet, so it is not offered here.)
-                for a in [Action::GoToDeclaration, Action::GoToSourceOrStub, Action::GotoImplementation, Action::GotoSuperMethod] {
+                for a in [Action::GoToDeclaration, Action::GoToSourceOrStub, Action::GotoImplementation, Action::GotoSuperMethod, Action::GoToTypeDeclaration] {
                     run(ui, a);
                 }
             });
