@@ -481,6 +481,7 @@ enum BottomTool {
     Problems,
     Todo,
     PythonConsole,
+    SciView,
     Git,
     Find,
     Notifications,
@@ -498,6 +499,7 @@ impl BottomTool {
             BottomTool::Problems => "Problems",
             BottomTool::Todo => "TODO",
             BottomTool::PythonConsole => "Python Console",
+            BottomTool::SciView => "Plots / SciView",
             BottomTool::Git => "Git",
             BottomTool::Find => "Find",
             BottomTool::Debug => "Debug",
@@ -8549,6 +8551,7 @@ impl IdeApp {
             for tool in [
                 BottomTool::Terminal,
                 BottomTool::PythonConsole,
+                BottomTool::SciView,
                 BottomTool::Run,
                 BottomTool::Debug,
                 BottomTool::Tests,
@@ -9217,6 +9220,7 @@ impl IdeApp {
             BottomTool::Problems => self.problems_view(ui),
             BottomTool::Todo => self.todo_view(ui),
             BottomTool::Notifications => self.notifications_view(ui),
+            BottomTool::SciView => self.py_console.scientific_ui(ui),
             BottomTool::PythonConsole => {
                 let mono = egui::FontId::new(
                     self.settings.editor.font_size.max(10.0),
@@ -9239,6 +9243,17 @@ impl IdeApp {
                     ui.label(egui::RichText::new("Safe mode: trust the project (File → Trust Project) to start the Python console.").color(theme.warning));
                 }
                 self.python_console_tabs(ui);
+                if let Some(project) = &self.project {
+                    let mut remaining = 524_288usize;
+                    let open_files = self.tabs.iter().take(16).filter_map(|tab| {
+                        let path = tab.state.path.clone()?;
+                        let size = usize::from(tab.state.doc.len());
+                        if size > remaining { return None; }
+                        remaining -= size;
+                        Some((path,tab.state.doc.text()))
+                    }).collect::<Vec<_>>();
+                    self.py_console.update_semantic_inspections(&project.analysis,&project.root,&open_files);
+                }
                 self.py_console.ui(ui, &theme, mono);
                 self.consume_python_console_requests();
             }
@@ -11134,6 +11149,7 @@ impl eframe::App for IdeApp {
         if self.py_console.poll() {
             ctx.request_repaint();
         }
+        if self.py_console.take_plot_request() { self.bottom = Some(BottomTool::SciView); }
         if let Some((name, json)) = self.py_console.table_json.take() {
             match serde_json::from_str::<serde_json::Value>(&json) {
                 Ok(v) => {
