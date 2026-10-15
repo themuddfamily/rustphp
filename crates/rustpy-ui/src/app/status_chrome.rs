@@ -1,6 +1,84 @@
 //! Status controls share the ordinary action and per-file preference authorities.
 use super::*;
 
+struct StatusPlan {
+    inline: Vec<(&'static str, f32)>,
+    overflow: Vec<&'static str>,
+}
+fn status_width(id: &str) -> f32 {
+    match id {
+        "notifications" => 42.0,
+        "position" => 100.0,
+        "encoding" => 82.0,
+        "line-endings" => 58.0,
+        "indent" => 90.0,
+        "git" => 160.0,
+        "interpreter" => 190.0,
+        "status" => 220.0,
+        "task" => 260.0,
+        "highlighting" => 150.0,
+        "progress" => 220.0,
+        "indexing" => 160.0,
+        "language" | "read-only" => 110.0,
+        "memory" => 84.0,
+        "zoom" => 64.0,
+        _ => 110.0,
+    }
+}
+fn status_plan(width: f32, available: &[&'static str]) -> StatusPlan {
+    let width = if width.is_finite() {
+        width.max(0.0)
+    } else {
+        0.0
+    };
+    let total: f32 = available.iter().map(|id| status_width(id) + 4.0).sum();
+    let mut budget = (width - if total > width { 36.0 } else { 0.0 }).max(0.0);
+    let mut inline = Vec::new();
+    // Preserve the current position and attention indicator before optional widgets.
+    for id in [
+        "notifications",
+        "position",
+        "status",
+        "git",
+        "encoding",
+        "line-endings",
+        "indent",
+        "interpreter",
+        "task",
+        "language",
+        "read-only",
+        "indexing",
+        "progress",
+        "memory",
+        "highlighting",
+        "zoom",
+        "reader",
+        "column",
+        "power-save",
+        "collaboration",
+        "updates",
+        "changes",
+        "intentions",
+    ] {
+        if available.contains(&id) && status_width(id) + 4.0 <= budget {
+            inline.push((id, status_width(id)));
+            budget -= status_width(id) + 4.0;
+        }
+    }
+    inline.sort_by_key(|(id, _)| {
+        available
+            .iter()
+            .position(|key| key == id)
+            .unwrap_or(usize::MAX)
+    });
+    let overflow = available
+        .iter()
+        .copied()
+        .filter(|id| !inline.iter().any(|(key, _)| key == id))
+        .collect();
+    StatusPlan { inline, overflow }
+}
+
 impl IdeApp {
     pub(super) fn status_widgets_menu(&mut self, ui: &mut egui::Ui) {
         ui.label("Status Bar Widgets");
@@ -24,8 +102,8 @@ impl IdeApp {
         }
     }
 
-    fn extra_status_widgets(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
-        if self.settings.chrome.status_visible("zoom") {
+    fn extra_status_widget(&mut self, ui: &mut egui::Ui, id: &str, pending: &mut Vec<Action>) {
+        if id == "zoom" {
             ui.menu_button(
                 format!("{:.0}%", self.settings.chrome.effective_scale() * 100.0),
                 |ui| {
@@ -48,7 +126,7 @@ impl IdeApp {
             .active
             .and_then(|index| self.tabs.get(index))
             .is_some_and(|tab| tab.state.column_mode);
-        for (id, label, selected, action) in [
+        for (widget_id, label, selected, action) in [
             (
                 "power-save",
                 "Power Save",
@@ -76,7 +154,7 @@ impl IdeApp {
             ),
             ("intentions", "💡", false, Action::ShowIntentionActions),
         ] {
-            if self.settings.chrome.status_visible(id)
+            if id == widget_id
                 && ui
                     .selectable_label(selected, label)
                     .icon_hint(action.text())
@@ -85,7 +163,7 @@ impl IdeApp {
                 pending.push(action);
             }
         }
-        if self.settings.chrome.status_visible("highlighting") {
+        if id == "highlighting" {
             if let Some(path) = self
                 .active
                 .and_then(|index| self.tabs.get(index))
@@ -126,82 +204,242 @@ impl IdeApp {
             }
         }
     }
-    pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
+    fn status_control_available(&self, id: &str) -> bool {
+        if !self.settings.chrome.status_visible(id) {
+            return false;
+        }
+        match id {
+            "status" => self.status.is_some() || self.project.is_some(),
+            "task" => self
+                .tasks
+                .as_ref()
+                .and_then(|store| store.active_task())
+                .is_some_and(|task| task.id != rustpy_settings::tasks::DEFAULT_TASK_ID),
+            "position" | "line-endings" | "encoding" | "indent" | "read-only" | "language"
+            | "reader" | "column" | "intentions" => {
+                self.active.and_then(|i| self.tabs.get(i)).is_some()
+            }
+            "highlighting" => self
+                .active
+                .and_then(|i| self.tabs.get(i))
+                .is_some_and(|tab| tab.state.path.is_some()),
+            "changes" => !self.git_panel.entries.is_empty(),
+            "git" => {
+                self.settings.vcs.preferences.show_status_branch
+                    && self
+                        .project
+                        .as_ref()
+                        .is_some_and(|p| p.git_branch.is_some())
+            }
+            "memory" => self.settings.appearance.show_memory_indicator,
+            _ => true,
+        }
+    }
+    fn status_control(&mut self, ui: &mut egui::Ui, id: &str, pending: &mut Vec<Action>) {
         let theme = self.theme.clone();
-        let hidden = self.settings.chrome.hidden_status_widgets.clone();
-        let show = |id: &str| !hidden.contains(id);
-        let mut pending = Vec::new();
-        let response = ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
-            if show("status") { if let Some((msg, _)) = &self.status {
-                ui.label(egui::RichText::new(msg).color(theme.text));
-            } else if let Some(p) = &self.project {
-                ui.label(egui::RichText::new(p.root.display().to_string()).color(theme.text_dim));
+        match id {
+            "status" => {
+                let text = self
+                    .status
+                    .as_ref()
+                    .map(|(message, _)| message.clone())
+                    .or_else(|| self.project.as_ref().map(|p| p.root.display().to_string()))
+                    .unwrap_or_default();
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&text).color(theme.text_dim)).truncate(),
+                )
+                .on_hover_text(text);
             }
-            }
-            let task = self.tasks.as_ref().and_then(|s| s.active_task()).filter(|t| t.id != rustpy_settings::tasks::DEFAULT_TASK_ID).map(|t| format!("Task: {} · {}", t.summary, rustpy_settings::tasks::format_duration(t.time_spent)));
-            if let Some(task) = task.filter(|_| show("task")) {
-                if ui.add(egui::Label::new(egui::RichText::new(task).color(theme.accent)).sense(Sense::click())).on_hover_text("Switch Task (Alt+Shift+T)").clicked() {
-                    self.open_switch_task_popup();
-                }
-                self.task_status_controls(ui);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.status_bar_widgets(ui);
-                self.extra_status_widgets(ui, &mut pending);
-                if show("changes") && !self.git_panel.entries.is_empty() {
-                    if ui.link(format!("Changes to commit: {} / {}", self.git_panel.checked.len(), self.git_panel.entries.len())).clicked() {
-                        self.git_panel.tab = crate::git_panel::GitTab::LocalChanges;
-                        self.bottom = Some(BottomTool::Git);
+            "task" => {
+                if let Some(task) = self.tasks.as_ref().and_then(|s| s.active_task()) {
+                    let label = format!(
+                        "Task: {} · {}",
+                        task.summary,
+                        rustpy_settings::tasks::format_duration(task.time_spent)
+                    );
+                    if ui
+                        .add(
+                            egui::Label::new(egui::RichText::new(&label).color(theme.accent))
+                                .truncate()
+                                .sense(Sense::click()),
+                        )
+                        .on_hover_text(label)
+                        .clicked()
+                    {
+                        self.open_switch_task_popup();
                     }
                 }
-                let tab_info = self.active.and_then(|i| self.tabs.get(i)).map(|tab| {
+                ui.menu_button("Time tracking", |ui| self.task_status_controls(ui));
+            }
+            "notifications" => self.status_notification_widget(ui),
+            "memory" => self.status_memory_widget(ui),
+            "changes" => {
+                if ui
+                    .link(format!(
+                        "Changes: {} / {}",
+                        self.git_panel.checked.len(),
+                        self.git_panel.entries.len()
+                    ))
+                    .clicked()
+                {
+                    self.git_panel.tab = crate::git_panel::GitTab::LocalChanges;
+                    self.bottom = Some(BottomTool::Git);
+                }
+            }
+            "position" => {
+                if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
                     let pos = tab.state.virtual_caret(0).head;
-                    let sel = crate::status_text::selected_codepoints(&tab.state.doc, tab.state.carets.iter().map(|k| k.range()));
-                    let mut pos_text = pos.to_string();
-                    if tab.state.sticky_selection { pos_text.push_str(" · Sticky selection"); }
-                    if sel > 0 {
-                        pos_text.push_str(&format!(" ({sel} chars)"));
+                    let selected = crate::status_text::selected_codepoints(
+                        &tab.state.doc,
+                        tab.state.carets.iter().map(|caret| caret.range()),
+                    );
+                    let mut text = pos.to_string();
+                    if tab.state.sticky_selection {
+                        text.push_str(" · Sticky selection");
+                    }
+                    if selected > 0 {
+                        text.push_str(&format!(" ({selected} chars)"));
                     }
                     if tab.state.carets.len() > 1 {
-                        pos_text.push_str(&format!(" [{} carets]", tab.state.carets.len()));
+                        text.push_str(&format!(" [{} carets]", tab.state.carets.len()));
                     }
-                    (pos_text, tab.state.doc.line_ending(), tab.state.doc.encoding().label(), tab.state.doc.is_read_only(), tab.state.language_label(), tab.state.overwrite_mode)
-                });
-                if let Some((pos_text, _le, _enc_label, read_only, lang_name, overwrite)) = tab_info {
-                    if show("position") && ui.add(egui::Label::new(egui::RichText::new(pos_text).color(theme.text)).sense(Sense::click())).on_hover_text("Go to Line:Column (Ctrl+G)").clicked() {
+                    if ui
+                        .add(egui::Label::new(text).truncate().sense(Sense::click()))
+                        .on_hover_text("Go to Line:Column (Ctrl+G)")
+                        .clicked()
+                    {
                         self.dialog = Dialog::GoToLine(String::new());
                     }
-                    if show("line-endings") { self.line_separator_widget(ui); }
-                    if show("encoding") { self.encoding_widget(ui); }
-                    if show("indent") { self.indent_status_widget(ui); }
-                    if show("read-only") { let lock = ui.add(egui::Label::new(egui::RichText::new(if read_only { "🔒 read-only" } else { "🔓 writable" }).color(if read_only { theme.warning } else { theme.text_dim })).sense(Sense::click())).on_hover_text("Toggle the disk read-only attribute. Making a file writable asks for confirmation; protected viewers remain read-only.");
-                    if lock.clicked() {
-                        if let Some(index) = self.active { self.toggle_file_read_only(index); }
-                    }
-                    }
-                    if show("language") { ui.label(egui::RichText::new(lang_name).color(theme.text_dim));
-                    if overwrite {
-                        ui.label(egui::RichText::new("OVR").color(theme.warning));
+                }
+            }
+            "line-endings" => self.line_separator_widget(ui),
+            "encoding" => self.encoding_widget(ui),
+            "indent" => self.indent_status_widget(ui),
+            "read-only" => {
+                if let Some(index) = self.active {
+                    let readonly = self.tabs[index].state.doc.is_read_only();
+                    if ui
+                        .add(
+                            egui::Label::new(if readonly {
+                                "🔒 read-only"
+                            } else {
+                                "🔓 writable"
+                            })
+                            .truncate()
+                            .sense(Sense::click()),
+                        )
+                        .on_hover_text(
+                            "Toggle the disk read-only attribute; writable requires confirmation",
+                        )
+                        .clicked()
+                    {
+                        self.toggle_file_read_only(index);
                     }
                 }
+            }
+            "language" => {
+                if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
+                    let mut label = tab.state.language_label();
+                    if tab.state.overwrite_mode {
+                        label.push_str(" · OVR");
                     }
-                if let Some(branch) = self.project.as_ref().filter(|_| show("git") && self.settings.vcs.preferences.show_status_branch).and_then(|p| p.git_branch.clone()) {
-                    let counts=self.project.as_ref().and_then(|project|project.git.as_ref()).and_then(GitRepo::ahead_behind).map(|(outgoing,incoming)|format!(" ↓{incoming} ↑{outgoing}")).unwrap_or_default();
-                    let resp = ui.add(egui::Label::new(egui::RichText::new(format!("Git: {branch}{counts}")).color(theme.text)).sense(Sense::click())).on_hover_text(format!("Git branch — click for branch operations (Alt+`)\n{counts} incoming/outgoing relative to upstream (last fetched state)"));
-                    if resp.clicked() {
-                        self.dialog = Dialog::Branches;
+                    ui.add(egui::Label::new(label).truncate());
+                }
+            }
+            "git" => {
+                if let Some(branch) = self.project.as_ref().and_then(|p| p.git_branch.clone()) {
+                    let counts = self
+                        .project
+                        .as_ref()
+                        .and_then(|p| p.git.as_ref())
+                        .and_then(GitRepo::ahead_behind)
+                        .map(|(outgoing, incoming)| format!(" ↓{incoming} ↑{outgoing}"))
+                        .unwrap_or_default();
+                    let label = format!("Git: {branch}{counts}");
+                    if ui.add(egui::Label::new(&label).truncate().sense(Sense::click())).on_hover_text(format!("{label} — branch operations (Alt+`)\nCounts use the last fetched upstream state")).clicked() {
+                        self.dialog=Dialog::Branches;
                     }
                 }
-                if show("interpreter") { let label = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.label()).unwrap_or_else(|| "No interpreter".to_string());
-                if ui.add(egui::Label::new(egui::RichText::new(label).color(theme.text)).sense(Sense::click())).on_hover_text("Python interpreter — click to change").clicked() {
+            }
+            "interpreter" => {
+                let label = self
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.interpreter.as_ref())
+                    .map(|i| i.label())
+                    .unwrap_or_else(|| "No interpreter".into());
+                if ui
+                    .add(egui::Label::new(&label).truncate().sense(Sense::click()))
+                    .on_hover_text(format!("{label} — click to change Python interpreter"))
+                    .clicked()
+                {
                     self.dialog = Dialog::InterpreterPicker;
                 }
-                self.interpreter_configuration_banner(ui); }
-                if show("indexing") { self.index_status_widget(ui); }
-                if show("progress") { self.status_bar_tasks(ui); }
-            });
-        }).response;
+                self.interpreter_configuration_banner(ui);
+            }
+            "indexing" => self.index_status_widget(ui),
+            "progress" => self.status_bar_tasks(ui),
+            _ => self.extra_status_widget(ui, id, pending),
+        }
+    }
+    pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
+        if !self.status_control_available("memory") {
+            self.layout.memory = None;
+        }
+        let available: Vec<_> = rustpy_settings::chrome::STATUS_WIDGETS
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| self.status_control_available(id))
+            .collect();
+        let plan = status_plan(ui.available_width(), &available);
+        let mut pending = Vec::new();
+        let response = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                // Allocate fixed slots before drawing children: even an unusually long
+                // path, task or interpreter cannot displace the overflow button.
+                for &(id, width) in &plan.inline {
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(width, ui.spacing().interact_size.y),
+                        Sense::hover(),
+                    );
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt(("status-slot", id))
+                            .max_rect(rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+                    self.status_control(&mut child, id, &mut pending);
+                }
+                if !plan.overflow.is_empty() {
+                    ui.menu_button("⋯", |ui| {
+                        ui.set_width((ui.ctx().content_rect().width() - 24.0).clamp(24.0, 440.0));
+                        egui::ScrollArea::vertical()
+                            .max_height((ui.ctx().content_rect().height() - 80.0).max(80.0))
+                            .show(ui, |ui| {
+                                for &id in &plan.overflow {
+                                    let label = rustpy_settings::chrome::STATUS_WIDGETS
+                                        .iter()
+                                        .find(|(key, _)| *key == id)
+                                        .map(|(_, label)| *label)
+                                        .unwrap_or(id);
+                                    ui.label(egui::RichText::new(label).small().weak());
+                                    ui.horizontal_wrapped(|ui| {
+                                        self.status_control(ui, id, &mut pending)
+                                    });
+                                    ui.separator();
+                                }
+                                ui.collapsing("Status Bar Widgets", |ui| {
+                                    self.status_widgets_menu(ui)
+                                });
+                            });
+                    })
+                    .response
+                    .icon_hint("More status controls");
+                }
+            })
+            .response;
         response.context_menu(|ui| self.status_widgets_menu(ui));
         let ctx = ui.ctx().clone();
         for action in pending {
@@ -247,6 +485,105 @@ mod tests {
         assert!(visible.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text()=="No interpreter")));
         assert!(app.layout.memory.is_none());
         visible.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn narrow_plan_keeps_every_enabled_widget_in_exactly_one_destination() {
+        let ids: Vec<_> = rustpy_settings::chrome::STATUS_WIDGETS
+            .iter()
+            .map(|(id, _)| *id)
+            .collect();
+        for width in [0.0, 80.0, 160.0, 320.0, 1024.0, 4096.0] {
+            let plan = status_plan(width, &ids);
+            let used: f32 = plan.inline.iter().map(|(_, width)| width + 4.0).sum();
+            assert!(
+                used + if plan.overflow.is_empty() { 0.0 } else { 36.0 } <= width.max(36.0) + 0.01
+            );
+            for id in &ids {
+                assert_eq!(
+                    usize::from(plan.inline.iter().any(|(key, _)| key == id))
+                        + usize::from(plan.overflow.contains(id)),
+                    1,
+                    "{id} at {width}"
+                );
+            }
+        }
+        assert!(status_plan(f32::NAN, &ids).inline.is_empty());
+    }
+    #[test]
+    fn actual_overflow_reader_action_preserves_visibility_preferences_and_document() {
+        let mut app = IdeApp::new(
+            Settings {
+                reopen_last_project: false,
+                ..Default::default()
+            },
+            None,
+        );
+        app.push_tab(EditorState::from_text("value = 'λ'\n", Language::Python));
+        app.settings.chrome.hidden_status_widgets = rustpy_settings::chrome::STATUS_WIDGETS
+            .iter()
+            .map(|(id, _)| id.to_string())
+            .filter(|id| id != "reader" && id != "column")
+            .collect();
+        let hidden = app.settings.chrome.hidden_status_widgets.clone();
+        let before = app.tabs[0].state.doc.text();
+        let ctx = egui::Context::default();
+        let frame = |app: &mut IdeApp, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(240.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_max_width(100.0);
+                    app.status_bar(ui);
+                },
+            )
+        };
+        let text_center = |output: &egui::FullOutput, text: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(shape) if shape.galley.text() == text => {
+                        Some(shape.pos + shape.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing rendered control: {text}"))
+        };
+        let click = |point| {
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let initial = frame(&mut app, vec![]);
+        let more = text_center(&initial, "⋯");
+        initial.drop_without_applying_deltas();
+        frame(&mut app, click(more)).drop_without_applying_deltas();
+        let opened = frame(&mut app, vec![]);
+        let reader = text_center(&opened, "Reader");
+        opened.drop_without_applying_deltas();
+        frame(&mut app, click(reader)).drop_without_applying_deltas();
+        assert!(crate::editor::doc_render::reader_mode(&app.tabs[0].state));
+        assert_eq!(app.settings.chrome.hidden_status_widgets, hidden);
+        assert_eq!(app.tabs[0].state.doc.text(), before);
     }
 
     #[test]

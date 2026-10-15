@@ -79,6 +79,7 @@ mod diagnostics;
 mod diagnostics_workspace;
 mod chrome_ui;
 mod status_chrome;
+mod zen_mode;
 mod window_operations;
 mod directory_comparison_ui;
 pub(crate) mod directory_diff;
@@ -6613,6 +6614,8 @@ impl IdeApp {
             JumpToLastToolWindow => self.jump_to_last_tool_window(),
             JumpToNavigationBar => self.focus_navigation_bar(ctx),
             ToggleNotificationsView => self.toggle_bottom(BottomTool::Notifications),
+            ToggleZenMode => self.toggle_zen_mode(ctx),
+            ExitZenMode => self.exit_zen_mode(ctx),
             ToggleDistractionFree => self.toggle_view_mode(layout::ViewMode::DistractionFree, ctx),
             TogglePresentationMode => self.toggle_view_mode(layout::ViewMode::Presentation, ctx),
             ToggleTerminal => {
@@ -6666,6 +6669,8 @@ impl IdeApp {
                 }
             }
             ToggleFullScreen => {
+                if self.layout.zen.is_some() { self.exit_zen_mode(ctx); }
+                self.layout.zen_native_restore = None;
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
             }
@@ -7294,7 +7299,7 @@ impl IdeApp {
                     ui.checkbox(&mut self.settings.appearance.show_memory_indicator, crate::i18n::tr_static("Memory Indicator"));
                     ui.checkbox(&mut self.settings.appearance.show_navigation_bar, crate::i18n::tr_static("Navigation Bar"));
                     ui.separator();
-                    for a in [Action::ToggleFullScreen, Action::ToggleDistractionFree, Action::TogglePresentationMode] {
+                    for a in [Action::ToggleFullScreen, Action::ToggleDistractionFree, Action::TogglePresentationMode, Action::ToggleZenMode, Action::ExitZenMode] {
                         // "Exit … Mode" while that mode is on.
                         if ui.add(egui::Button::new(self.view_mode_menu_text(a)).shortcut_text(km.shortcut_text(a))).clicked() {
                             pending.push(a);
@@ -11332,6 +11337,7 @@ impl eframe::App for IdeApp {
         self.collaboration_ui(&ctx);
         self.ai_inline_ui(&ctx);
 
+        self.zen_mode_frame(&ctx);
         self.custom_window_header(ui);
         if self.shows_menu_bar() && (self.settings.chrome.native_header || self.settings.chrome.separate_main_menu) {
             egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));

@@ -27,6 +27,8 @@ pub(super) enum ViewMode {
     DistractionFree,
     /// Distraction-free, full screen, without the menu bar, with larger editor text.
     Presentation,
+    /// Distraction-free and fullscreen without changing the editor font.
+    Zen,
 }
 
 /// Editor text size in Presentation mode (unless the zoom is already larger).
@@ -55,6 +57,23 @@ impl Shown {
 struct ModeStash {
     shown: Shown,
     fullscreen: bool,
+    zoom: f32,
+}
+
+/// Reversible UI state, separate from process/window ownership.
+#[derive(Clone)]
+pub(super) struct ViewSnapshot {
+    mode: ViewMode,
+    mode_stash: Option<ModeStash>,
+    hidden_all: Option<Shown>,
+    shown: Shown,
+    left_tool: LeftTool,
+    last_tool: Option<ToolRef>,
+    framework: rustpy_settings::tool_windows::Framework,
+    left_width: f32,
+    bottom_height: f32,
+    floating_bottom: bool,
+    bottom_maximized: bool,
     zoom: f32,
 }
 
@@ -92,12 +111,14 @@ pub(super) struct LayoutState {
     /// Tool windows shown last frame (to notice which one opened).
     seen: Option<(bool, LeftTool, Option<BottomTool>)>,
     pub view_mode: ViewMode,
+    pub zen: Option<super::zen_mode::State>,
+    pub zen_native_restore: Option<bool>,
     mode_stash: Option<ModeStash>,
     pub exit_prompt: Option<ExitPrompt>,
     /// Restored sizes replace egui's remembered panel sizes on the next frame.
     resize_panels: bool,
     /// Memory indicator: (sample time, resident bytes).
-    memory: Option<(f64, Option<u64>)>,
+    pub(super) memory: Option<(f64, Option<u64>)>,
 }
 
 impl Default for LayoutState {
@@ -111,6 +132,8 @@ impl Default for LayoutState {
             last_tool: None,
             seen: None,
             view_mode: ViewMode::Normal,
+            zen: None,
+            zen_native_restore: None,
             mode_stash: None,
             exit_prompt: None,
             resize_panels: false,
@@ -372,36 +395,42 @@ impl IdeApp {
 
     /// The layout to save: what Hide All Tool Windows or a view mode hid counts as shown.
     pub(super) fn tool_window_layout(&self) -> ToolWindowLayout {
-        let shown = self
+        let zen_snapshot = self.layout.zen.as_ref().map(|state| &state.snapshot);
+        let shown = zen_snapshot.map(|snapshot| {
+            snapshot.mode_stash.as_ref().map(|stash| stash.shown.clone())
+                .or_else(|| snapshot.hidden_all.clone()).unwrap_or_else(|| snapshot.shown.clone())
+        }).or_else(|| self
             .layout
             .mode_stash
             .as_ref()
             .map(|m| m.shown.clone())
-            .or_else(|| self.layout.hidden_all.clone())
+            .or_else(|| self.layout.hidden_all.clone()))
             .unwrap_or_else(|| self.shown_tool_windows());
-        let bottom_tab = shown.bottom.or(match self.layout.last_tool {
+        let left_tool = zen_snapshot.map_or(self.left_tool, |snapshot| snapshot.left_tool);
+        let last_tool = zen_snapshot.map_or(self.layout.last_tool, |snapshot| snapshot.last_tool);
+        let bottom_tab = shown.bottom.or(match last_tool {
             Some(ToolRef::Bottom(t)) => Some(t),
             _ => None,
         });
         ToolWindowLayout {
             framework: {
-                let mut framework = self.layout.tools.saved.clone();
+                let mut framework = zen_snapshot.map_or_else(|| self.layout.tools.saved.clone(), |snapshot| snapshot.framework.clone());
                 framework.open = shown.extra.clone();
                 framework
             },
             project_visible: shown.left,
-            project_width: self.layout.left_width,
-            structure_visible: self.left_tool == LeftTool::Structure,
+            project_width: zen_snapshot.map_or(self.layout.left_width, |snapshot| snapshot.left_width),
+            structure_visible: left_tool == LeftTool::Structure,
             bottom_visible: shown.bottom.is_some(),
-            bottom_height: self.layout.bottom_height,
+            bottom_height: zen_snapshot.map_or(self.layout.bottom_height, |snapshot| snapshot.bottom_height),
             bottom_tab: bottom_tab
                 .unwrap_or(BottomTool::Terminal)
                 .stable_name()
                 .to_string(),
-            left_tool: left_tool_name(self.left_tool).to_string(),
-            bottom_floating: self.floating_bottom,
-            bottom_maximized: self.bottom_maximized,
-            last_tool: self.layout.last_tool.map(tool_ref_id).unwrap_or_default(),
+            left_tool: left_tool_name(left_tool).to_string(),
+            bottom_floating: zen_snapshot.map_or(self.floating_bottom, |snapshot| snapshot.floating_bottom),
+            bottom_maximized: zen_snapshot.map_or(self.bottom_maximized, |snapshot| snapshot.bottom_maximized),
+            last_tool: last_tool.map(tool_ref_id).unwrap_or_default(),
         }
     }
 
@@ -410,13 +439,21 @@ impl IdeApp {
     pub(super) fn restore_navigation_tool_window_layout(&mut self, layout: &ToolWindowLayout) {
         let mode = self.layout.view_mode;
         let stash = self.layout.mode_stash.clone();
+        let zen = self.layout.zen.take();
+        let native_restore = self.layout.zen_native_restore.take();
         self.restore_tool_window_layout(layout);
+        self.layout.zen = zen;
+        self.layout.zen_native_restore = native_restore;
         self.layout.view_mode = mode;
         self.layout.mode_stash = stash;
     }
 
     /// Applies a project's saved layout (when the project opens).
     pub(super) fn restore_tool_window_layout(&mut self, l: &ToolWindowLayout) {
+        // A new project/named layout must not inherit the old project's Zen stash.
+        if let Some(zen) = self.layout.zen.take() {
+            self.layout.zen_native_restore = Some(zen.fullscreen);
+        }
         let debug_tabs=std::mem::take(&mut self.layout.tools.debug_tabs);
         self.layout.tools = super::tool_windows::State::restore(l.framework.clone());
         self.layout.tools.debug_tabs=debug_tabs;
@@ -548,8 +585,41 @@ impl IdeApp {
         }
     }
 
+    pub(super) fn capture_zen_layout(&self) -> ViewSnapshot {
+        ViewSnapshot { mode: self.layout.view_mode, mode_stash: self.layout.mode_stash.clone(),
+            hidden_all: self.layout.hidden_all.clone(), shown: self.shown_tool_windows(),
+            left_tool: self.left_tool, last_tool: self.layout.last_tool,
+            framework: self.layout.tools.saved.clone(), left_width: self.layout.left_width,
+            bottom_height: self.layout.bottom_height, floating_bottom: self.floating_bottom,
+            bottom_maximized: self.bottom_maximized, zoom: self.zoom }
+    }
+    pub(super) fn hide_for_zen(&mut self) {
+        self.hide_tool_windows();
+        self.layout.view_mode = ViewMode::Zen;
+    }
+    pub(super) fn restore_zen_layout(&mut self, snapshot: ViewSnapshot) {
+        self.layout.view_mode = snapshot.mode;
+        self.layout.mode_stash = snapshot.mode_stash;
+        self.layout.hidden_all = snapshot.hidden_all;
+        self.layout.tools.saved = snapshot.framework;
+        self.show_tool_windows(&snapshot.shown);
+        self.left_tool = snapshot.left_tool;
+        self.layout.last_tool = snapshot.last_tool;
+        self.layout.left_width = snapshot.left_width;
+        self.layout.bottom_height = snapshot.bottom_height;
+        self.floating_bottom = snapshot.floating_bottom;
+        self.bottom_maximized = snapshot.bottom_maximized;
+        self.layout.resize_panels = true;
+        self.zoom = snapshot.zoom;
+        self.focus_editor = true;
+    }
+
     /// View › Appearance › Enter/Exit Distraction Free or Presentation Mode.
     pub(super) fn toggle_view_mode(&mut self, mode: ViewMode, ctx: &egui::Context) {
+        if self.layout.view_mode == ViewMode::Zen {
+            self.exit_zen_mode(ctx);
+            if self.layout.view_mode == mode { return; }
+        }
         if self.layout.view_mode == mode {
             self.exit_view_mode(ctx);
             return;
@@ -557,7 +627,8 @@ impl IdeApp {
         if self.layout.view_mode != ViewMode::Normal {
             self.exit_view_mode(ctx);
         }
-        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        let fullscreen = self.layout.zen_native_restore.take()
+            .unwrap_or_else(|| ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)));
         self.layout.mode_stash = Some(ModeStash {
             shown: self.shown_tool_windows(),
             fullscreen,
@@ -565,6 +636,7 @@ impl IdeApp {
         });
         self.hide_tool_windows();
         if mode == ViewMode::Presentation {
+            self.layout.zen_native_restore = Some(true);
             if !fullscreen {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
             }
@@ -584,11 +656,16 @@ impl IdeApp {
 
     /// Leaves Distraction-Free or Presentation mode, restoring the previous layout.
     pub(super) fn exit_view_mode(&mut self, ctx: &egui::Context) {
+        if self.layout.view_mode == ViewMode::Zen {
+            self.exit_zen_mode(ctx);
+            return;
+        }
         let mode = std::mem::take(&mut self.layout.view_mode);
         let Some(st) = self.layout.mode_stash.take() else {
             return;
         };
         if mode == ViewMode::Presentation {
+            self.layout.zen_native_restore = Some(st.fullscreen);
             if !st.fullscreen {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             }
@@ -604,13 +681,14 @@ impl IdeApp {
                 "Exit Distraction Free Mode"
             }
             (Action::TogglePresentationMode, ViewMode::Presentation) => "Exit Presentation Mode",
+            (Action::ToggleZenMode, ViewMode::Zen) => "Exit Zen Mode",
             _ => action.text(),
         }
     }
 
     /// The menu bar is hidden in Presentation mode; toolbars, status bar and tool-window bars in both modes.
     pub(super) fn shows_menu_bar(&self) -> bool {
-        self.settings.chrome.show_main_menu && self.layout.view_mode != ViewMode::Presentation
+        self.settings.chrome.show_main_menu && !matches!(self.layout.view_mode, ViewMode::Presentation | ViewMode::Zen)
     }
 
     pub(super) fn shows_chrome(&self) -> bool {
@@ -1116,7 +1194,7 @@ impl IdeApp {
     // ----- status bar ----------------------------------------------------------
 
     /// Right end of the status bar: the notifications bell and the memory indicator.
-    pub(super) fn status_bar_widgets(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn status_notification_widget(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
         let unread = self.notifications.unread();
         let color = if self.notifications.unread_errors() > 0 {
@@ -1142,6 +1220,9 @@ impl IdeApp {
         {
             self.toggle_bottom(BottomTool::Notifications);
         }
+    }
+    pub(super) fn status_memory_widget(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme.clone();
         if !self.settings.appearance.show_memory_indicator || !self.settings.chrome.status_visible("memory") {
             self.layout.memory = None;
             return;
