@@ -119,8 +119,8 @@ impl Connection {
     }
 }
 pub(crate) enum Session {
-    Embedded(ConsoleSession),
-    Jupyter(Bridge),
+    Embedded(Box<ConsoleSession>),
+    Jupyter(Box<Bridge>),
 }
 impl Session {
     pub fn start(
@@ -134,13 +134,13 @@ impl Session {
         connection.validate().map_err(anyhow::Error::msg)?;
         let connection = connection.normalized().map_err(anyhow::Error::msg)?;
         if connection.kind == "embedded" {
-            Ok(Self::Embedded(ConsoleSession::start(
+            Ok(Self::Embedded(Box::new(ConsoleSession::start(
                 python, cwd, env, startup,
-            )?))
+            )?)))
         } else {
-            Ok(Self::Jupyter(Bridge::start(
+            Ok(Self::Jupyter(Box::new(Bridge::start(
                 python, cwd, env, connection, marker,
-            )?))
+            )?)))
         }
     }
     pub fn exec_cell(&mut self, count: u32, source: &str, cell_id: &str) -> u64 {
@@ -405,14 +405,12 @@ impl Bridge {
                 });
                 let error_events = events.clone();
                 std::thread::spawn(move || {
-                    for line in BufReader::new(stderr).lines().take(10000) {
-                        if let Ok(line) = line {
-                            if error_events
-                                .send(ConsoleEvent::Stderr(line.chars().take(65536).collect()))
-                                .is_err()
-                            {
-                                break;
-                            }
+                    for line in BufReader::new(stderr).lines().take(10000).flatten() {
+                        if error_events
+                            .send(ConsoleEvent::Stderr(line.chars().take(65536).collect()))
+                            .is_err()
+                        {
+                            break;
                         }
                     }
                 });
@@ -445,16 +443,16 @@ impl Bridge {
                         let _ = child.wait();
                         return Ok(());
                     }
-                    if worker_interrupt.swap(false, Ordering::AcqRel) {
-                        if write(&serde_json::json!({"op":"interrupt"})).is_err() {
-                            #[cfg(unix)]
-                            unsafe {
-                                libc::kill(-(child.id() as i32), libc::SIGKILL);
-                            }
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            break;
+                    if worker_interrupt.swap(false, Ordering::AcqRel)
+                        && write(&serde_json::json!({"op":"interrupt"})).is_err()
+                    {
+                        #[cfg(unix)]
+                        unsafe {
+                            libc::kill(-(child.id() as i32), libc::SIGKILL);
                         }
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break;
                     }
                     match requests.recv_timeout(Duration::from_millis(20)) {
                         Ok(request) => {
