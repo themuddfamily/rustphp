@@ -41,7 +41,7 @@ fn install_enable_disable_uninstall_round_trip() {
     assert_eq!(c.color_schemes.len(), 1);
     assert_eq!(c.live_templates.len(), 1);
     assert_eq!(c.all_live_templates().len(), 3);
-    assert!(c.color_scheme("Solarized Dark").is_some());
+    assert!(c.color_scheme("Solarized Dark (Plugin)").is_some());
     for path in [&c.color_schemes[0].path, &c.live_templates[0].path] {
         assert!(path.is_absolute() && path.is_file(), "{}", path.display());
         assert!(
@@ -431,6 +431,8 @@ fn bundles_round_trip() {
     assert_eq!(
         files,
         vec![
+            "LICENSE.solarized",
+            "NOTICE.solarized",
             "colors/solarized-dark.json",
             "plugin.json",
             "templates/python.json"
@@ -443,6 +445,8 @@ fn bundles_round_trip() {
     assert_eq!(outcome.id, EXAMPLE_ID);
     let installed = config.path().join("plugins").join(EXAMPLE_ID);
     for rel in [
+        "LICENSE.solarized",
+        "NOTICE.solarized",
         "plugin.json",
         "colors/solarized-dark.json",
         "templates/python.json",

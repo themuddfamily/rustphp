@@ -4,10 +4,10 @@
       "id": "com.example.solarized-theme",
       "name": "Solarized Theme",
       "version": "1.0.0",
-      "description": "The Solarized Dark editor color scheme and a few Python live templates (bp, logger, todo). Source: crates/rustpy-plugins/examples/solarized-theme.",
+      "description": "The Solarized Dark (Plugin) editor color scheme and a few Python live templates (bp, logger, todo). Source: crates/rustpy-plugins/examples/solarized-theme.",
       "vendor": "RustPy Examples",
       "download_url": "https://plugins.example.com/com.example.solarized-theme/1.0.0.rpplugin",
-      "sha256": "b3af3efd12115c4322c248251f189a997d606842bb3ba700b28e38ec87ed1044",
+      "sha256": "0dc420cef3c30a7a2067658f758c840dfffdf7b1074b3fb0c086139f31cd848f",
       "homepage": "https://github.com/altercation/solarized",
       "tags": ["theme", "color scheme", "live templates"],
       "min_ide_version": "0.1.0"

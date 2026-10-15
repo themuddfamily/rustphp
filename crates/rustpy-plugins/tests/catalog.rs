@@ -270,7 +270,7 @@ fn download_and_install_verifies_the_checksum() {
     assert!(registry.get(EXAMPLE_ID).unwrap().is_active());
     assert_eq!(
         registry.contributions().color_schemes[0].scheme.name,
-        "Solarized Dark"
+        "Solarized Dark (Plugin)"
     );
     assert_eq!(plugins_dir_entries(config.path()), vec![EXAMPLE_ID]);
     assert_eq!(
@@ -508,7 +508,7 @@ fn the_bundled_catalog_installs_without_a_network() {
         );
     }
     let c = registry.contributions();
-    assert!(c.color_scheme("Solarized Dark").is_some());
+    assert!(c.color_scheme("Solarized Dark (Plugin)").is_some());
     assert_eq!(
         c.keymap("Emacs").unwrap().bindings["GotoAction"],
         ["Ctrl+Shift+A", "Alt+X"]

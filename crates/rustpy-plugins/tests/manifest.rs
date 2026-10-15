@@ -41,7 +41,7 @@ fn example_plugin_is_valid() {
     let c = &plugin.contributions;
     assert_eq!(c.color_schemes.len(), 1);
     let scheme = &c.color_schemes[0].scheme;
-    assert_eq!(scheme.name, "Solarized Dark");
+    assert_eq!(scheme.name, "Solarized Dark (Plugin)");
     assert!(scheme.dark, "inherits `dark` from the Darcula base");
     assert_eq!(scheme.editor.background, Rgb(0x00, 0x2b, 0x36));
     assert_eq!(
