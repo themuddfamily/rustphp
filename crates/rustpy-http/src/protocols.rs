@@ -10,20 +10,98 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
-fn connect(address: &str, timeout: Duration) -> Result<TcpStream, String> {
+fn remaining(deadline: Instant) -> Result<Duration, String> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|duration| !duration.is_zero())
+        .ok_or_else(|| "WebSocket connection deadline exceeded".into())
+}
+fn connect(address: &str, deadline: Instant) -> Result<TcpStream, String> {
     let addresses = address
         .to_socket_addrs()
         .map_err(|error| error.to_string())?;
     let mut last = "No address resolved".to_string();
     for address in addresses {
-        match TcpStream::connect_timeout(&address, timeout) {
+        match TcpStream::connect_timeout(&address, remaining(deadline)?) {
             Ok(stream) => return Ok(stream),
             Err(error) => last = error.to_string(),
         }
     }
     Err(last)
 }
-fn socket(url: &url::Url, timeout: Duration) -> Result<TcpStream, String> {
+/// Set the remaining overall budget before every handshake read/write rather
+/// than renewing a full timeout for every byte supplied by a slow proxy.
+struct TimedSocket {
+    stream: TcpStream,
+    deadline: Instant,
+}
+impl Read for TimedSocket {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let timeout = remaining(self.deadline).map_err(std::io::Error::other)?;
+        self.stream.set_read_timeout(Some(timeout))?;
+        self.stream.read(buffer)
+    }
+}
+impl Write for TimedSocket {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        let timeout = remaining(self.deadline).map_err(std::io::Error::other)?;
+        self.stream.set_write_timeout(Some(timeout))?;
+        self.stream.write(buffer)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        let timeout = remaining(self.deadline).map_err(std::io::Error::other)?;
+        self.stream.set_write_timeout(Some(timeout))?;
+        self.stream.flush()
+    }
+}
+fn ordered_routes<T>(
+    choice: rustpy_net::ProxyChoice,
+    mut attempt: impl FnMut(rustpy_net::ProxyChoice) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut pending = vec![choice];
+    let mut routes = Vec::new();
+    let mut visited = 0;
+    while let Some(choice) = pending.pop() {
+        visited += 1;
+        if visited > 256 {
+            return Err("PAC route nesting exceeds limit".into());
+        }
+        match choice {
+            rustpy_net::ProxyChoice::Pac(candidates) => {
+                if candidates.len() > 16 || pending.len() + candidates.len() > 16 {
+                    return Err("PAC exceeds sixteen routes".into());
+                }
+                pending.extend(candidates.into_iter().rev());
+            }
+            route => {
+                routes.push(route);
+                if routes.len() > 16 {
+                    return Err("PAC exceeds sixteen routes".into());
+                }
+            }
+        }
+    }
+    let mut failures = Vec::new();
+    for route in routes {
+        match route {
+            rustpy_net::ProxyChoice::Unavailable(message) => failures.push(message),
+            route => match attempt(route) {
+                Ok(stream) => return Ok(stream),
+                Err(error) => failures.push(error),
+            },
+        }
+    }
+    Err(if failures.is_empty() {
+        "PAC returned no routes".into()
+    } else {
+        failures.join("; ")
+    })
+}
+fn socket(
+    url: &url::Url,
+    policy: &rustpy_net::NetConfig,
+    deadline: Instant,
+) -> Result<TcpStream, String> {
     let host = url.host_str().ok_or("WebSocket URL has no host")?;
     let port = url
         .port_or_known_default()
@@ -39,67 +117,88 @@ fn socket(url: &url::Url, timeout: Duration) -> Result<TcpStream, String> {
     } else {
         "http"
     });
-    match rustpy_net::proxy_for(proxy_url.as_str()) {
-        rustpy_net::ProxyChoice::Direct => connect(&authority, timeout),
-        rustpy_net::ProxyChoice::Socks(proxy, version) => {
-            use ureq::Resolver;
-            let resolver = rustpy_net::socks::SocksResolver::new(proxy, version);
-            let address = resolver
-                .resolve(&authority)
-                .map_err(|error| error.to_string())?
-                .into_iter()
-                .next()
-                .ok_or("SOCKS bridge has no address")?;
-            TcpStream::connect_timeout(&address, timeout).map_err(|error| error.to_string())
-        }
-        rustpy_net::ProxyChoice::Http(proxy) => {
-            let mut stream = connect(&proxy.address(), timeout)?;
-            stream
-                .set_read_timeout(Some(timeout))
-                .map_err(|error| error.to_string())?;
-            stream
-                .set_write_timeout(Some(timeout))
-                .map_err(|error| error.to_string())?;
-            let auth = proxy
-                .user
-                .as_ref()
-                .map(|user| {
-                    format!(
-                        "Proxy-Authorization: Basic {}\r\n",
-                        base64::engine::general_purpose::STANDARD.encode(format!(
-                            "{user}:{}",
-                            proxy.password.as_deref().unwrap_or("")
-                        ))
-                    )
-                })
-                .unwrap_or_default();
-            stream
-                .write_all(
-                    format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n{auth}\r\n")
-                        .as_bytes(),
-                )
-                .map_err(|error| error.to_string())?;
-            let mut response = Vec::new();
-            while !response.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                stream
-                    .read_exact(&mut byte)
-                    .map_err(|error| error.to_string())?;
-                response.push(byte[0]);
-                if response.len() > 64 * 1024 {
-                    return Err("Proxy CONNECT response too large".into());
+    let route = if policy.proxy.mode == rustpy_net::ProxyMode::Pac {
+        rustpy_net::pac::choose_with(policy, proxy_url.as_str())
+    } else {
+        rustpy_net::proxy::choose(
+            &policy.proxy,
+            proxy_url.as_str(),
+            &rustpy_net::proxy::process_env,
+        )
+    };
+    ordered_routes(route, |route| {
+        remaining(deadline)?;
+        match route {
+            rustpy_net::ProxyChoice::Direct => connect(&authority, deadline),
+            rustpy_net::ProxyChoice::Socks(proxy, version) => {
+                let mut tunnel = TimedSocket {
+                    stream: connect(&proxy.address(), deadline)?,
+                    deadline,
+                };
+                match version {
+                    rustpy_net::SocksVersion::V5 => {
+                        rustpy_net::socks::socks5_handshake(&mut tunnel, &proxy, host, port)
+                    }
+                    version => rustpy_net::socks::socks4_handshake(
+                        &mut tunnel,
+                        &proxy,
+                        host,
+                        port,
+                        version,
+                    ),
                 }
+                .map_err(|error| error.to_string())?;
+                remaining(deadline)?;
+                Ok(tunnel.stream)
             }
-            if !String::from_utf8_lossy(&response)
-                .lines()
-                .next()
-                .is_some_and(|line| line.split_whitespace().nth(1) == Some("200"))
-            {
-                return Err("Proxy refused WebSocket CONNECT tunnel".into());
+            rustpy_net::ProxyChoice::Http(proxy) => {
+                let mut tunnel = TimedSocket {
+                    stream: connect(&proxy.address(), deadline)?,
+                    deadline,
+                };
+                let auth = proxy
+                    .user
+                    .as_ref()
+                    .map(|user| {
+                        format!(
+                            "Proxy-Authorization: Basic {}\r\n",
+                            base64::engine::general_purpose::STANDARD.encode(format!(
+                                "{user}:{}",
+                                proxy.password.as_deref().unwrap_or("")
+                            ))
+                        )
+                    })
+                    .unwrap_or_default();
+                tunnel
+                    .write_all(
+                        format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n{auth}\r\n")
+                            .as_bytes(),
+                    )
+                    .map_err(|error| error.to_string())?;
+                let mut response = Vec::new();
+                while !response.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    tunnel
+                        .read_exact(&mut byte)
+                        .map_err(|error| error.to_string())?;
+                    response.push(byte[0]);
+                    if response.len() > 64 * 1024 {
+                        return Err("Proxy CONNECT response too large".into());
+                    }
+                }
+                if !String::from_utf8_lossy(&response)
+                    .lines()
+                    .next()
+                    .is_some_and(|line| line.split_whitespace().nth(1) == Some("200"))
+                {
+                    return Err("Proxy refused WebSocket CONNECT tunnel".into());
+                }
+                Ok(tunnel.stream)
             }
-            Ok(stream)
+            rustpy_net::ProxyChoice::Unavailable(error) => Err(error),
+            rustpy_net::ProxyChoice::Pac(_) => Err("Nested PAC route was not expanded".into()),
         }
-    }
+    })
 }
 pub fn websocket(request: &HttpRequest, options: &Options, control: &Control) -> HttpResponse {
     let started = Instant::now();
@@ -115,13 +214,16 @@ pub fn websocket(request: &HttpRequest, options: &Options, control: &Control) ->
                 .unwrap_or(5000)
                 .clamp(1, 60_000),
         );
-        let stream = socket(&url, timeout)?;
+        let network_policy = rustpy_net::config();
+        let connection_deadline = Instant::now() + timeout;
+        let stream = socket(&url, &network_policy, connection_deadline)?;
+        let handshake_timeout = remaining(connection_deadline)?;
         control.set_socket(stream.try_clone().map_err(|error| error.to_string())?);
         stream
-            .set_read_timeout(Some(timeout))
+            .set_read_timeout(Some(handshake_timeout))
             .map_err(|error| error.to_string())?;
         stream
-            .set_write_timeout(Some(timeout))
+            .set_write_timeout(Some(handshake_timeout))
             .map_err(|error| error.to_string())?;
         let mut handshake = request
             .url
@@ -146,7 +248,7 @@ pub fn websocket(request: &HttpRequest, options: &Options, control: &Control) ->
             stream,
             Some(configuration),
             Some(tungstenite::Connector::Rustls(rustpy_net::tls_config(
-                &rustpy_net::config(),
+                &network_policy,
             ))),
         )
         .map_err(|error| error.to_string())?;
@@ -376,4 +478,66 @@ pub fn grpc(request: &HttpRequest, options: &Options, control: &Control) -> Http
         })
     })();
     result.unwrap_or_else(error)
+}
+
+#[cfg(test)]
+mod pac_route_tests {
+    use super::*;
+    use rustpy_net::ProxyChoice;
+    #[test]
+    fn ordered_candidates_fail_over_without_inventing_direct() {
+        let proxy = rustpy_net::ProxyServer {
+            host: "first.proxy".into(),
+            port: 3128,
+            user: None,
+            password: None,
+        };
+        let routes = ProxyChoice::Pac(vec![ProxyChoice::Http(proxy), ProxyChoice::Direct]);
+        let mut seen = Vec::new();
+        let result = ordered_routes(routes, |route| {
+            seen.push(route.clone());
+            if matches!(route, ProxyChoice::Direct) {
+                Ok(7)
+            } else {
+                Err("proxy refused".into())
+            }
+        });
+        assert_eq!(result.unwrap(), 7);
+        assert!(matches!(
+            seen.as_slice(),
+            [ProxyChoice::Http(_), ProxyChoice::Direct]
+        ));
+        let unavailable =
+            ordered_routes::<()>(ProxyChoice::Unavailable("PAC failed".into()), |_| {
+                panic!("no route may be invented")
+            });
+        assert_eq!(unavailable.unwrap_err(), "PAC failed");
+        let mut attempts = 0;
+        let only_proxy = ProxyChoice::Pac(vec![ProxyChoice::Http(rustpy_net::ProxyServer {
+            host: "only.proxy".into(),
+            port: 3128,
+            user: None,
+            password: None,
+        })]);
+        assert!(ordered_routes::<()>(only_proxy, |route| {
+            assert!(matches!(route, ProxyChoice::Http(_)));
+            attempts += 1;
+            Err("unreachable proxy".into())
+        })
+        .is_err());
+        assert_eq!(attempts, 1);
+    }
+    #[test]
+    fn empty_and_oversized_pac_never_connect_and_deadlines_do_not_renew() {
+        assert!(
+            ordered_routes::<()>(ProxyChoice::Pac(vec![]), |_| panic!("empty policy")).is_err()
+        );
+        assert!(
+            ordered_routes::<()>(ProxyChoice::Pac(vec![ProxyChoice::Direct; 17]), |_| panic!(
+                "oversized policy"
+            ))
+            .is_err()
+        );
+        assert!(remaining(Instant::now() - Duration::from_millis(1)).is_err());
+    }
 }
