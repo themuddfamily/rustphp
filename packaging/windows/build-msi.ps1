@@ -16,6 +16,6 @@ try {
  $BinDir=Join-Path $TargetDir "$Target\release"
  $Marker=Join-Path $OutDir "rustpy-install.kind"
  Set-Content -LiteralPath $Marker -Value 'msi' -Encoding Ascii
- & wix build (Join-Path $PSScriptRoot "rustpy.wxs") -arch $Arch -d "Version=$MsiVersion" -d "BinDir=$BinDir" -d "Marker=$Marker" -o (Join-Path $OutDir "rustpy-$Version-windows-$Arch.msi")
+ & wix build (Join-Path $PSScriptRoot "rustpy.wxs") -arch $Arch -d "Version=$MsiVersion" -d "BinDir=$BinDir" -d "Marker=$Marker" -d "Notices=$(Join-Path $Root 'THIRD-PARTY-NOTICES.txt')" -o (Join-Path $OutDir "rustpy-$Version-windows-$Arch.msi")
  if($LASTEXITCODE){throw "WiX failed"}
 } finally {Pop-Location}

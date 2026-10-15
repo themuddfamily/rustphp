@@ -49,6 +49,7 @@ modules:
       - cargo --offline build --release --locked -p rustpy --features native-web-preview
       # flatpak-builder strips the binary and moves its debug info to the .Debug extension.
       - install -Dm755 target/release/rustpy /app/bin/rustpy
+      - install -Dm644 THIRD-PARTY-NOTICES.txt /app/share/doc/rustpy/THIRD-PARTY-NOTICES.txt
       # Exported files must carry the application id in their names.
       - install -Dm644 packaging/linux/rustpy.desktop /app/share/applications/dev.rustpy.RustPy.desktop
       - desktop-file-edit --set-icon=dev.rustpy.RustPy /app/share/applications/dev.rustpy.RustPy.desktop

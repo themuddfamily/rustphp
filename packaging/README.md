@@ -252,3 +252,18 @@ shows the generic program icon for the executable itself. The installer's shortc
    `gh release upload vX.Y.Z target/appimage/*.AppImage target/debian/*.deb`.
 4. Check them. Inspect the `.deb` with `dpkg-deb --info` and `--contents`. Install the setup
    `.exe` in a Windows VM. On macOS, mount the `.dmg` and run `spctl -a -vv RustPy.app`.
+
+## Bundled resource notices
+
+`THIRD-PARTY-NOTICES.txt` preserves the retained licenses and notices for the
+listed embedded resources and vendored GUI sources. Update it with
+`python3 packaging/update-notices.py`; verify source-text drift with
+`python3 packaging/update-notices.py --check` before packaging. Missing source
+texts fail rather than producing an incomplete bundle. This is separate from
+the Cargo dependency license/advisory gate.
+
+The archive/Windows installers ship the file beside the executable; macOS
+ships it in `RustPy.app/Contents/Resources`; Linux native packages, AppImage,
+Snap, Flatpak and user-prefix installs ship it in `share/doc/rustpy` under their
+respective install roots. Keep it when redistributing the binary. The source-only
+Black test corpus retains its own license/provenance beside the fixtures.

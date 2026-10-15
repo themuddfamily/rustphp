@@ -6,6 +6,7 @@
       <Directory Id="ProgramsFolder" Name="Programs"><Directory Id="INSTALLFOLDER" Name="RustPy">
         <Component Id="Executable" Guid="*">
           <File Id="RustPyExe" Source="$(var.BinDir)\rustpy.exe" KeyPath="yes" />
+          <File Id="ThirdPartyNotices" Source="$(var.Notices)" Name="THIRD-PARTY-NOTICES.txt" />
           <File Id="InstallKind" Source="$(var.Marker)" Name="rustpy-install.kind" />
           <RegistryValue Root="HKCU" Key="Software\RustPy" Name="InstallKind" Value="msi" Type="string" />
           <RegistryValue Root="HKCU" Key="Software\Classes\Applications\rustpy.exe\shell\open\command" Value="&quot;[#RustPyExe]&quot; &quot;%1&quot;" Type="string" />

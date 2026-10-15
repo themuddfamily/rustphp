@@ -43,6 +43,7 @@ depends = "$auto, libgtk-3-0 | libxkbcommon0, libodbc2"
 recommends = "python3, libxkbcommon-x11-0, libegl1 | libgl1"
 assets = [
     ["target/release/rustpy", "usr/bin/", "755"],
+    ["../../THIRD-PARTY-NOTICES.txt", "usr/share/doc/rustpy/", "644"],
     ["../../packaging/linux/rustpy.desktop", "usr/share/applications/", "644"],
     ["../../packaging/linux/rustpy.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
     ["../../packaging/linux/dev.rustpy.RustPy.metainfo.xml", "usr/share/metainfo/", "644"],
@@ -59,6 +60,7 @@ url = "https://github.com/themuddfamily/rustpy"
 release = "1"
 assets = [
     { source = "target/release/rustpy", dest = "/usr/bin/rustpy", mode = "755" },
+    { source = "../../THIRD-PARTY-NOTICES.txt", dest = "/usr/share/doc/rustpy/THIRD-PARTY-NOTICES.txt", mode = "644" },
     { source = "../../packaging/linux/rustpy.desktop", dest = "/usr/share/applications/rustpy.desktop", mode = "644" },
     { source = "../../packaging/linux/rustpy.svg", dest = "/usr/share/icons/hicolor/scalable/apps/rustpy.svg", mode = "644" },
     { source = "../../packaging/linux/dev.rustpy.RustPy.metainfo.xml", dest = "/usr/share/metainfo/dev.rustpy.RustPy.metainfo.xml", mode = "644" },

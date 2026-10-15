@@ -110,6 +110,7 @@ fi
 rm -rf -- "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/rustpy"
+cp THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 chmod 755 "$APP/Contents/MacOS/rustpy"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 # Command-line launcher, like the scripts in PyCharm.app/Contents/bin: link it onto PATH

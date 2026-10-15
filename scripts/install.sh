@@ -3,13 +3,14 @@
 #   <prefix>/bin/rustpy
 #   <prefix>/share/applications/rustpy.desktop   (Exec/TryExec use the installed binary)
 #   <prefix>/share/icons/hicolor/scalable/apps/rustpy.svg
+#   <prefix>/share/doc/rustpy/THIRD-PARTY-NOTICES.txt
 #
 # Usage: scripts/install.sh [--prefix DIR] [--no-build] [--no-strip] [--uninstall]
 #   --prefix DIR  install prefix (default: $PREFIX, otherwise ~/.local)
 #   --no-build    install the existing release binary instead of running
 #                 `cargo build --locked --release -p rustpy` first
 #   --no-strip    keep the debug info (the release profile has debug = 1)
-#   --uninstall   remove those three files again (settings are kept)
+#   --uninstall   remove those installed files again (settings are kept)
 #
 # CARGO_TARGET_DIR is honoured. Settings, logs and local history live elsewhere;
 # see docs/configuration-directories.md.
@@ -75,7 +76,7 @@ desktop_exec_arg() {
 }
 
 if ((UNINSTALL)); then
-  rm -f -- "$BIN_DIR/rustpy" "$APP_DIR/rustpy.desktop" "$ICON_DIR/rustpy.svg"
+  rm -f -- "$BIN_DIR/rustpy" "$APP_DIR/rustpy.desktop" "$ICON_DIR/rustpy.svg" "$PREFIX/share/doc/rustpy/THIRD-PARTY-NOTICES.txt"
   refresh_caches
   echo "Removed RustPy from $PREFIX (settings in ~/.config/rustpy or \$RUSTPY_CONFIG_DIR are kept)."
   exit 0
@@ -89,6 +90,7 @@ BIN="$TARGET_DIR/release/rustpy"
 
 install -d "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
 install -m 755 "$BIN" "$BIN_DIR/rustpy"
+install -Dm644 THIRD-PARTY-NOTICES.txt "$PREFIX/share/doc/rustpy/THIRD-PARTY-NOTICES.txt"
 if ((STRIP)) && command -v strip >/dev/null 2>&1; then
   strip --strip-debug "$BIN_DIR/rustpy"
 fi

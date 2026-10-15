@@ -135,6 +135,7 @@ if (-not $SkipZip) {
     if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
     New-Item -ItemType Directory -Path $Stage | Out-Null
     Copy-Item -LiteralPath $Exe -Destination $Stage
+    Copy-Item -LiteralPath (Join-Path $Root "THIRD-PARTY-NOTICES.txt") -Destination $Stage
     Set-Content -LiteralPath (Join-Path $Stage "rustpy-portable.cmd") -Encoding Ascii -Value @(
         '@echo off',
         'rem Starts RustPy with its settings in the "config" folder next to this file.',

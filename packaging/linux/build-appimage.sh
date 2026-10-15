@@ -87,6 +87,7 @@ APPDIR="$OUT/RustPy.AppDir"
 rm -rf -- "$APPDIR"
 install -d "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps" "$APPDIR/usr/share/metainfo"
 install -m 755 "$BIN" "$APPDIR/usr/bin/rustpy"
+install -Dm644 THIRD-PARTY-NOTICES.txt "$APPDIR/usr/share/doc/rustpy/THIRD-PARTY-NOTICES.txt"
 STRIP_TOOL="strip"
 if [[ $ARCH != "$HOST_ARCH" ]]; then
   STRIP_TOOL="${TARGET%%-*}-linux-gnu-strip"

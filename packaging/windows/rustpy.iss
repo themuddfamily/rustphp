@@ -105,6 +105,7 @@ Name: "contextmenu\file"; Description: """Edit with {#MyAppName}"" on files"; Fl
 
 [Files]
 Source: "{#BinDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 #ifdef IconFile
 Source: "{#IconFile}"; DestDir: "{app}"; DestName: "rustpy.ico"; Flags: ignoreversion
 #endif

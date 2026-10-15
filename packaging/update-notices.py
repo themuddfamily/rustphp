@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Regenerate exact retained resource notices, or fail on drift with --check.
+
+Reads only repository source files; does not resolve dependencies or run tools.
+"""
+import argparse
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SOURCES = [
+    ('Vendored eframe (MIT OR Apache-2.0)',
+     'vendor/eframe/LICENSE-MIT'),
+    ('Vendored eframe (alternative Apache license)',
+     'vendor/eframe/LICENSE-APACHE'),
+    ('Vendored egui_glow (MIT OR Apache-2.0)',
+     'vendor/egui_glow/LICENSE-MIT'),
+    ('Vendored egui_glow (alternative Apache license)',
+     'vendor/egui_glow/LICENSE-APACHE'),
+    ('typeshed snapshot provenance',
+     'crates/rustpy-semantic/typeshed/THIRD_PARTY_REVISION'),
+    ('typeshed license',
+     'crates/rustpy-semantic/typeshed/LICENSE'),
+    ('pycodestyle 2.14.0 — https://github.com/PyCQA/pycodestyle/tree/2.14.0',
+     'crates/rustpy-analysis/resources/pycodestyle/LICENSE'),
+    ('coverage.py 7.6.1 license',
+     'crates/rustpy-run/src/coverage_vendor/LICENSE.txt'),
+    ('coverage.py 7.6.1 notice',
+     'crates/rustpy-run/src/coverage_vendor/NOTICE.txt'),
+    ('tomli 2.0.1 license',
+     'crates/rustpy-run/src/coverage_vendor/TOMLI-LICENSE'),
+    ('rustphp Mono font license',
+     'crates/rustpy-ui/assets/fonts/OFL.txt'),
+    ('Noto Emoji font license',
+     'crates/rustpy-ui/assets/fonts/OFL-NotoEmoji.txt'),
+    ('Spelling vocabulary provenance and notice',
+     'crates/rustpy-spell/NOTICE.md'),
+]
+HEADER = """RustPy — bundled third-party resource notices
+============================================
+
+Generated from retained repository notices by packaging/update-notices.py.
+This bundle preserves the texts below verbatim; headings identify their sources.
+It covers the listed embedded resources and locally vendored GUI sources, not
+an exhaustive Cargo dependency-license report. Dependency attribution review
+and cargo-deny remain separate release checks. The Black test corpus is not a
+runtime resource; its license/provenance remain beside the source fixtures.
+Externally installed debugpy, Python packages and database drivers are not
+bundled by this notice file.
+"""
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    expected = HEADER + "".join(
+        "\n\n" + title + "\nSource: " + path + "\n" + "-" * 72 + "\n"
+        + (ROOT / path).read_text(encoding="utf-8")
+        for title, path in SOURCES
+    )
+    output = ROOT / "THIRD-PARTY-NOTICES.txt"
+    if args.check:
+        if not output.is_file() or output.read_text(encoding="utf-8") != expected:
+            parser.exit(1, "Bundled notices are missing/stale; run packaging/update-notices.py\n")
+    else:
+        output.write_text(expected, encoding="utf-8", newline="\n")
+
+
+if __name__ == "__main__":
+    main()

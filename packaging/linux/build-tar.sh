@@ -17,7 +17,8 @@ fi
 stage="$(mktemp -d "$out/archive.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 install -m755 "$base/$target/release/rustpy" "$stage/rustpy"
+install -m644 THIRD-PARTY-NOTICES.txt "$stage/THIRD-PARTY-NOTICES.txt"
 install -m644 packaging/linux/rustpy.desktop packaging/linux/rustpy.svg packaging/linux/rustpy-mime.xml "$stage/"
 printf '%s\n' '#!/bin/sh' 'exec "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/rustpy" "$@"' > "$stage/charm"
 chmod 755 "$stage/charm"
-tar -C "$stage" -czf "$out/rustpy-$version-linux-$arch.tar.gz" rustpy charm rustpy.desktop rustpy.svg rustpy-mime.xml
+tar -C "$stage" -czf "$out/rustpy-$version-linux-$arch.tar.gz" rustpy charm rustpy.desktop rustpy.svg rustpy-mime.xml THIRD-PARTY-NOTICES.txt
