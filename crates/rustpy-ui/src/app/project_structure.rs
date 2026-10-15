@@ -10,6 +10,7 @@ use rustpy_project::project::{ProjectModel, RootKind};
 #[derive(Clone, Default)]
 struct PageState {
     new_root: String,
+    name: Option<String>,
     message: Option<String>,
     /// Add Content Root › Browse…: picks a folder.
     browser: Option<FileBrowser>,
@@ -179,6 +180,7 @@ impl IdeApp {
                 "Cannot save the project structure",
                 format!("{}: {e}", ProjectModel::path_for(&root).display()),
             );
+            return false;
         }
         self.use_project_model(model);
         true
@@ -355,6 +357,23 @@ impl IdeApp {
         let mut st: PageState =
             ui.data_mut(|d| d.get_temp_mut_or_default::<PageState>(state_id).clone());
         let mut changed = false;
+        ui.label(egui::RichText::new("Project structure is shared with this project. IDE appearance, trusted locations and interpreter discovery preferences are IDE settings. Workspace layout, open files and the display name stay local.").color(theme.text_dim));
+        ui.horizontal(|ui| {
+            ui.label("Project name:");
+            let name = st.name.get_or_insert_with(|| ProjectModel::display_name(&root));
+            ui.text_edit_singleline(name);
+            if ui.button("Save Name").clicked() {
+                match ProjectModel::save_display_name(&root, name) {
+                    Ok(()) => {
+                        if let Some(project) = &mut self.project {
+                            project.tree.refresh_display_name();
+                        }
+                        st.message = Some("Project name saved in .rustpy/.name".into());
+                    }
+                    Err(error) => st.message = Some(format!("Cannot save project name: {error}")),
+                }
+            }
+        });
 
         ui.add_space(6.0);
         ui.label(egui::RichText::new("Content Roots").strong());
@@ -551,7 +570,7 @@ fn structure_tree_row(
                     theme.text
                 });
             ui.label(egui::RichText::new(&name).color(color));
-            if !top {
+            {
                 let label = kind.map(|k| k.label()).unwrap_or("Mark as…");
                 ui.menu_button(
                     egui::RichText::new(label).small().color(theme.text_dim),

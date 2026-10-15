@@ -17,13 +17,22 @@ pub const PROJECT_FILE: &str = "project.json";
 
 /// The files of `.rustpy` meant to be shared through version control: the
 /// project structure, run configurations and data sources.
-pub const SHARED_FILES: [&str; 3] = [PROJECT_FILE, "runConfigurations.json", "dataSources.json"];
+pub const SHARED_FILES: [&str; 8] = [
+    PROJECT_FILE,
+    "runConfigurations.json",
+    "dataSources.json",
+    "code-style.json",
+    "inspectionProfiles/",
+    "codeStyles/",
+    "runConfigurations/",
+    "dictionaries/",
+];
 
 /// `.rustpy/.gitignore` written next to a new `project.json`: everything else
 /// in `.rustpy` is per-user (window layout, histories, coverage data, tasks)
 /// or may hold secrets (deployment passwords), including files added by later
 /// versions, so only the shared files are let through.
-const DIR_GITIGNORE: &str = "# RustPy: per-user files (layout, histories, coverage, deployment passwords).\n# Shared through version control: the project structure, run configurations\n# and data sources.\n*\n!.gitignore\n!project.json\n!runConfigurations.json\n!dataSources.json\n";
+const DIR_GITIGNORE: &str = "# RustPy: workspace.json, .name, layout, histories, coverage and secrets stay local.\n# Project structure, profiles, styles, shared run configurations and dictionaries can be committed.\n*\n!.gitignore\n!project.json\n!runConfigurations.json\n!dataSources.json\n!code-style.json\n!inspectionProfiles/\n!inspectionProfiles/**\n!codeStyles/\n!codeStyles/**\n!runConfigurations/\n!runConfigurations/**\n!dictionaries/\n!dictionaries/**\n";
 
 /// What a directory is marked as (Project view › Mark Directory as).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -93,6 +102,38 @@ pub struct ProjectModel {
 }
 
 impl ProjectModel {
+    /// Local project display name; folder names remain the fallback.
+    pub fn display_name(project: &Path) -> String {
+        std::fs::read_to_string(project.join(PROJECT_DIR_NAME).join(".name"))
+            .ok()
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty() && !name.contains(['\n', '\r', '\0']))
+            .unwrap_or_else(|| {
+                project.file_name().unwrap_or(project.as_os_str()).to_string_lossy().into_owned()
+            })
+    }
+
+    /// Names cannot contain line breaks; an empty name restores the folder name.
+    pub fn save_display_name(project: &Path, name: &str) -> anyhow::Result<()> {
+        let name = name.trim();
+        anyhow::ensure!(!name.contains(['\n', '\r', '\0']), "Project names must fit on one line");
+        let directory = project.join(PROJECT_DIR_NAME);
+        let path = directory.join(".name");
+        if name.is_empty() {
+            match std::fs::remove_file(path) {
+                Ok(()) => {},
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            std::fs::create_dir_all(directory)?;
+            let staged = path.with_extension("name.tmp");
+            std::fs::write(&staged, format!("{name}\n"))?;
+            std::fs::rename(staged, path)?;
+        }
+        Ok(())
+    }
+
     pub fn path_for(project: &Path) -> PathBuf {
         project.join(PROJECT_DIR_NAME).join(PROJECT_FILE)
     }
@@ -211,12 +252,27 @@ impl ProjectModel {
         let dir = project.join(PROJECT_DIR_NAME);
         std::fs::create_dir_all(&dir)?;
         let ignore = dir.join(".gitignore");
-        if !path.exists() && !ignore.exists() {
+        if !ignore.exists() {
             std::fs::write(&ignore, DIR_GITIGNORE)?;
         }
         let stored = self.relative_to(project);
+        // Folder edits own only the root fields. Preserve metadata supplied by
+        // other project features (modules, SDK and language level) and newer
+        // versions instead of silently dropping it on the next folder mark.
+        let mut document = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                serde_json::json!({})
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let fields = serde_json::to_value(&stored)?;
+        let object = document.as_object_mut().ok_or_else(|| anyhow::anyhow!("project.json must be an object"))?;
+        for (key, value) in fields.as_object().expect("project model is an object") {
+            object.insert(key.clone(), value.clone());
+        }
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&stored)? + "\n")?;
+        std::fs::write(&tmp, serde_json::to_string_pretty(&document)? + "\n")?;
         std::fs::rename(&tmp, &path)?;
         Ok(())
     }
@@ -310,7 +366,9 @@ impl ProjectModel {
             .chain(&self.source_roots)
             .chain(&self.test_roots)
         {
-            if !roots.contains(r) {
+            if !self.excluded.iter().any(|excluded| r.starts_with(excluded))
+                && !roots.contains(r)
+            {
                 roots.push(r.clone());
             }
         }
@@ -444,6 +502,54 @@ fn relativize(project: &Path, path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_display_names_are_local_and_resettable() {
+        let directory = tempfile::tempdir().unwrap();
+        let fallback = ProjectModel::display_name(directory.path());
+        ProjectModel::save_display_name(directory.path(), " Team workspace ").unwrap();
+        assert_eq!(ProjectModel::display_name(directory.path()), "Team workspace");
+        assert!(ProjectModel::save_display_name(directory.path(), "first\nsecond").is_err());
+        assert_eq!(ProjectModel::display_name(directory.path()), "Team workspace");
+        ProjectModel::save_display_name(directory.path(), "").unwrap();
+        assert_eq!(ProjectModel::display_name(directory.path()), fallback);
+    }
+
+    #[test]
+    fn folder_edits_preserve_sdk_module_and_future_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = ProjectModel::path_for(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let metadata = serde_json::json!({
+            "modules": [{"name": "web", "sdk": "/opt/python"}],
+            "language_level": "3.13",
+            "future": {"enabled": true},
+            "source_roots": ["old"]
+        });
+        std::fs::write(&path, serde_json::to_vec(&metadata).unwrap()).unwrap();
+        let mut model = ProjectModel::try_load(dir.path()).unwrap();
+        model.mark(&dir.path().join("src"), Some(RootKind::Sources));
+        model.save(dir.path()).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for field in ["modules", "language_level", "future"] {
+            assert_eq!(saved[field], metadata[field]);
+        }
+        assert_eq!(saved["source_roots"], serde_json::json!(["old", "src"]));
+        assert!(dir.path().join(".rustpy/.gitignore").is_file());
+    }
+
+    #[test]
+    fn excluded_sources_and_attached_roots_do_not_enter_pythonpath() {
+        let root = Path::new("/work/app");
+        let model = ProjectModel {
+            content_roots: vec![PathBuf::from("/work/shared")],
+            source_roots: vec![root.join("vendor/src"), root.join("src")],
+            test_roots: vec![root.join("vendor/tests")],
+            excluded: vec![root.join("vendor"), PathBuf::from("/work/shared")],
+            ..Default::default()
+        };
+        assert_eq!(model.import_roots(root), vec![root.to_path_buf(), root.join("src")]);
+    }
 
     #[test]
     fn marks_are_exclusive_and_saved_relative() {
