@@ -139,6 +139,7 @@ mod markdown_preview_connected_tests;
 #[cfg(test)]
 mod menu_tests;
 mod native_skeleton_ui;
+mod interpreter_management;
 mod navigation;
 mod navigation_bar;
 mod navigation_history;
@@ -821,6 +822,7 @@ pub struct IdeApp {
     svg_jobs: crate::editor::svg_preview::SvgJobs,
     directory_comparison: Option<Box<directory_diff::DirectoryDiff>>,
     native_skeleton_ui: native_skeleton_ui::NativeSkeletonUi,
+    interpreter_management: interpreter_management::State,
     directory_diff_domain: rustpy_core::CancellationToken,
     directory_diff_draining: Vec<directory_diff::DirectoryJob>,
     directory_comparison_suspended: bool,
@@ -1068,6 +1070,7 @@ impl IdeApp {
             svg_jobs: crate::editor::svg_preview::SvgJobs::bundled(),
             directory_comparison: None,
             native_skeleton_ui: native_skeleton_ui::NativeSkeletonUi::default(),
+            interpreter_management: interpreter_management::State::default(),
             directory_diff_domain: rustpy_core::CancellationToken::new(),
             directory_diff_draining: Vec::new(),
             directory_comparison_suspended: false,
@@ -1740,7 +1743,8 @@ impl IdeApp {
         }
     }
 
-    fn select_interpreter(&mut self, i: Interpreter) {
+    fn select_interpreter(&mut self, mut i: Interpreter) {
+        self.remember_managed_interpreter(&mut i);
         let path = i.path.clone();
         if let Some(project) = &self.project {
             let mut model = project.tree.model();
@@ -5051,7 +5055,7 @@ impl IdeApp {
     /// popup that owns the keyboard is open (typing must not reach the
     /// document behind it).
     fn editor_controls_available(&self) -> bool {
-        self.editor_accessibility.owner.is_none()
+        !self.interpreter_management_active() && self.editor_accessibility.owner.is_none()
             && !self.project_view.modal_active()
             && !self.intention_menu.dialog_active()
             && !self.bg.problems.infrastructure.dialog
@@ -7387,6 +7391,7 @@ impl IdeApp {
                 if ui.add(egui::Label::new(egui::RichText::new(label).color(theme.text)).sense(Sense::click())).on_hover_text("Python interpreter — click to change").clicked() {
                     self.dialog = Dialog::InterpreterPicker;
                 }
+                self.interpreter_configuration_banner(ui);
                 self.index_status_widget(ui);
                 self.status_bar_tasks(ui);
             });
@@ -9611,51 +9616,7 @@ impl IdeApp {
             Dialog::UpdateProject(st) => self.update_project_dialog(ctx, st),
             Dialog::Push(st) => self.push_dialog(ctx, st),
             Dialog::Remotes(st) => self.remotes_dialog(ctx, st),
-            Dialog::InterpreterPicker => {
-                let mut open = true;
-                let theme = self.theme.clone();
-                let mut pick: Option<Interpreter> = None;
-                let interpreters = self
-                    .project
-                    .as_ref()
-                    .map(|p| p.interpreters.clone())
-                    .unwrap_or_default();
-                let current = self.project.as_ref().and_then(|p| p.interpreter.clone());
-                let discovering = self
-                    .project
-                    .as_ref()
-                    .is_some_and(|p| p.interpreter_rx.is_some());
-                egui::Window::new("Python Interpreter")
-                    .collapsible(false)
-                    .resizable(false)
-                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                    .open(&mut open)
-                    .show(ctx, |ui| {
-                        if discovering {
-                            ui.label("Discovering interpreters…");
-                        } else if interpreters.is_empty() {
-                            ui.label(
-                                egui::RichText::new(
-                                    "No Python interpreters found on this machine.",
-                                )
-                                .color(theme.warning),
-                            );
-                        }
-                        for i in &interpreters {
-                            let sel = current.as_ref().map(|c| c.path == i.path).unwrap_or(false);
-                            let text = format!("{}    {}", i.label(), i.path.display());
-                            if ui.selectable_label(sel, text).clicked() {
-                                pick = Some(i.clone());
-                            }
-                        }
-                    });
-                if let Some(i) = pick {
-                    self.select_interpreter(i);
-                    self.set_status("Interpreter changed");
-                } else if open {
-                    self.dialog = Dialog::InterpreterPicker;
-                }
-            }
+            Dialog::InterpreterPicker => self.open_interpreter_management(),
             Dialog::MakeWritable {
                 document,
                 mut request,
@@ -11766,6 +11727,7 @@ impl eframe::App for IdeApp {
         self.poll_directory_comparison(&ctx);
         self.poll_native_skeletons(&ctx);
         self.dialogs(&ctx);
+        self.interpreter_management_frame(&ctx);
         self.poll_directory_comparison(&ctx);
         self.draw_exit_prompt(&ctx);
         self.background_ui(&ctx);

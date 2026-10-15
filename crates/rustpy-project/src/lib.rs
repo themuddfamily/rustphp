@@ -3,6 +3,7 @@
 pub mod config;
 pub mod document_tools;
 pub mod env;
+pub mod environment_manager;
 pub mod files;
 pub mod framework_catalog;
 pub mod interpreter;
