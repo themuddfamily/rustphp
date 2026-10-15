@@ -11,6 +11,30 @@ use std::path::{Path, PathBuf};
 
 use rustpy_settings::Settings;
 use serde::{Deserialize, Serialize};
+mod timeline;
+pub use timeline::*;
+
+static POLICY: std::sync::RwLock<rustpy_settings::local_history::LocalHistorySettings> =
+    std::sync::RwLock::new(rustpy_settings::local_history::LocalHistorySettings {
+        enabled: true,
+        retention_days: 7,
+        max_size_mb: 512,
+        snapshots_per_file: KEEP as u16,
+    });
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub fn set_policy(policy: &rustpy_settings::local_history::LocalHistorySettings) {
+    if let Ok(mut current) = POLICY.write() {
+        if *current != *policy {
+            *current = policy.clone();
+        }
+    }
+}
+fn policy() -> rustpy_settings::local_history::LocalHistorySettings {
+    POLICY
+        .read()
+        .map(|policy| policy.clone())
+        .unwrap_or_default()
+}
 
 /// Snapshots kept per file.
 const KEEP: usize = 100;
@@ -141,6 +165,24 @@ fn store(
     label: &str,
     deleted: bool,
 ) -> bool {
+    store_with_policy(base, root, path, text, label, deleted, false, &policy())
+}
+fn store_with_policy(
+    base: &Path,
+    root: Option<&Path>,
+    path: &Path,
+    text: &str,
+    label: &str,
+    deleted: bool,
+    force: bool,
+    policy: &rustpy_settings::local_history::LocalHistorySettings,
+) -> bool {
+    if !policy.enabled || text.len() as u64 > MAX_FILE_BYTES {
+        return false;
+    }
+    let Ok(_guard) = WRITE_LOCK.lock() else {
+        return false;
+    };
     let dir = file_dir(base, root, path);
     let entries = list_entries(&dir);
     let unchanged = entries.first().is_some_and(|newest| {
@@ -159,24 +201,37 @@ fn store(
     if let Ok(json) = serde_json::to_string(&meta) {
         let _ = std::fs::write(dir.join("meta.json"), json);
     }
-    if unchanged {
+    if unchanged && !force {
         return false;
     }
     let safe_label: String = label
         .chars()
+        .take(40)
         .map(|c| if c.is_alphanumeric() { c } else { '-' })
         .collect();
     let mut ts = chrono::Local::now().timestamp_millis();
     if let Some(newest) = entries.first() {
         ts = ts.max(newest.time + 1);
     }
-    if std::fs::write(dir.join(format!("{ts}_{safe_label}.txt")), text).is_err() {
+    let snapshot = dir.join(format!("{ts}_{safe_label}.txt"));
+    let staging = snapshot.with_extension("staging");
+    if std::fs::write(&staging, text)
+        .and_then(|()| std::fs::rename(&staging, &snapshot))
+        .is_err()
+    {
+        let _ = std::fs::remove_file(staging);
         return false;
     }
-    for old in entries.iter().skip(KEEP - 1) {
+    let keep = usize::from(policy.snapshots_per_file.clamp(1, 1000));
+    for old in entries.iter().skip(keep - 1) {
         let _ = std::fs::remove_file(&old.file);
     }
     true
+}
+
+/// A named checkpoint remains visible even when the text has not changed.
+pub fn label_text(base: &Path, root: Option<&Path>, path: &Path, text: &str, label: &str) -> bool {
+    store_with_policy(base, root, path, text, label, false, true, &policy())
 }
 
 /// Snapshots the current disk content of `paths`, descending into directories

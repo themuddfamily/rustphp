@@ -7,6 +7,7 @@
 pub mod bundle;
 pub mod code_style_schemes;
 pub mod copyright;
+pub mod local_history;
 pub mod coverage;
 pub mod profiler;
 pub mod documentation;
@@ -897,6 +898,7 @@ pub struct Settings {
     pub profiler: profiler::ProfilerSettings,
     pub save_synchronization: save_synchronization::SaveSynchronizationSettings,
     pub vcs: VcsSettings,
+    pub local_history: local_history::LocalHistorySettings,
     /// Appearance & Behavior › System Settings › Updates.
     pub updates: UpdateSettings,
     /// Recorded editor macros: `(name, steps)` where a step is `action:<id>` or `text:<text>`.

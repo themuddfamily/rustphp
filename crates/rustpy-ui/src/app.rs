@@ -135,6 +135,7 @@ mod language_injections_connected_tests;
 mod language_injections_ui;
 mod layout;
 mod local_history;
+mod local_history_workflows;
 mod macro_ui;
 #[cfg(test)]
 mod markdown_preview_connected_tests;
@@ -834,6 +835,7 @@ pub struct IdeApp {
     interpreter_management: interpreter_management::State,
     run_workflows: run_configuration_workflows::State,
     run_console_state: run_console::State,
+    local_history_runtime: local_history_workflows::Runtime,
     directory_diff_domain: rustpy_core::CancellationToken,
     directory_diff_draining: Vec<directory_diff::DirectoryJob>,
     directory_comparison_suspended: bool,
@@ -1085,6 +1087,7 @@ impl IdeApp {
             interpreter_management: interpreter_management::State::default(),
             run_workflows: run_configuration_workflows::State::default(),
             run_console_state: run_console::State::default(),
+            local_history_runtime: local_history_workflows::Runtime::default(),
             directory_diff_domain: rustpy_core::CancellationToken::new(),
             directory_diff_draining: Vec::new(),
             directory_comparison_suspended: false,
@@ -5020,6 +5023,7 @@ impl IdeApp {
         pre_save_text: &str,
     ) {
         self.snapshot_text(&path, pre_save_text, "Before Save");
+        self.note_saved_history(&path);
         self.disk_revisions.insert(path.clone(), Some(revision));
         self.bind_file_permissions(i);
         let written_encoding = self.tabs[i].state.doc.encoding();
@@ -11179,6 +11183,7 @@ impl eframe::App for IdeApp {
             self.select_in(target, ctx);
         }
         self.observe_navigation();
+        self.observe_local_history(ctx);
         self.project_view_dialog(ctx);
         self.autoscroll_from_source();
         self.refresh_git(now);
@@ -11485,6 +11490,7 @@ impl eframe::App for IdeApp {
                             self.open_comparison_picker(Some(&path))
                         }
                         Some(TreeAction::LocalHistory(path)) => self.open_path_history(&path),
+                        Some(TreeAction::LocalHistoryLabel(path)) => self.begin_history_label(path),
                         Some(TreeAction::CopyPath(path)) => {
                             self.open_copy_path_target(copy_reference_paths::CopyTarget::path(
                                 path,
@@ -11619,6 +11625,7 @@ impl eframe::App for IdeApp {
         self.interpreter_management_frame(&ctx);
         self.poll_run_workflows(&ctx);
         self.run_console_dialog(&ctx);
+        self.history_auxiliary_dialogs(&ctx);
         self.poll_directory_comparison(&ctx);
         self.draw_exit_prompt(&ctx);
         self.background_ui(&ctx);

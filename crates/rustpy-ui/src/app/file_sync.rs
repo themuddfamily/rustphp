@@ -141,6 +141,7 @@ impl IdeApp {
     }
     pub(super) fn poll_fs_events(&mut self, now: f64) {
         let mut touched = Vec::new();
+        let mut history_events = Vec::new();
         let mut open_paths = Vec::new();
         let mut rescan = self.fs_overflow.swap(false, Ordering::AcqRel);
         let mut packages_changed = false;
@@ -157,6 +158,25 @@ impl IdeApp {
                         rescan = true;
                     }
                     Ok(event) => {
+                        let history_kind = match event.kind {
+                            notify::EventKind::Create(_) => {
+                                Some(crate::history_store::EventKind::Created)
+                            }
+                            notify::EventKind::Remove(_) => {
+                                Some(crate::history_store::EventKind::Deleted)
+                            }
+                            notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                                if event.paths.len() >= 2 =>
+                            {
+                                Some(crate::history_store::EventKind::Rename {
+                                    from: event.paths[0].clone(),
+                                })
+                            }
+                            notify::EventKind::Modify(_) => {
+                                Some(crate::history_store::EventKind::Changed)
+                            }
+                            _ => None,
+                        };
                         self.code_vision.note_fs_event(&event);
                         if matches!(event.kind, notify::EventKind::Access(_)) {
                             continue;
@@ -184,7 +204,17 @@ impl IdeApp {
                             }) {
                                 packages_changed |= code_insight::is_installed_package_entry(&path);
                             } else {
-                                if !self.safe_mode { self.test_panel.on_source_change(&path); }
+                                if let Some(kind) = &history_kind {
+                                    history_events.push(crate::history_store::HistoryEvent {
+                                        path: path.clone(),
+                                        kind: kind.clone(),
+                                        time: chrono::Local::now().timestamp_millis(),
+                                        label: "File system change".into(),
+                                    });
+                                }
+                                if !self.safe_mode {
+                                    self.test_panel.on_source_change(&path);
+                                }
                                 touched.push(rustpy_core::vfs::normalize_path(&path));
                             }
                         }
@@ -209,7 +239,18 @@ impl IdeApp {
             self.fs_dirty_since = Some(now);
         }
         if !touched.is_empty() {
+            self.note_history_disk_paths(&touched);
             self.invalidate_analysis_paths(&touched);
+        }
+        if !history_events.is_empty() {
+            let root = self.project.as_ref().map(|project| project.root.as_path());
+            if let Err(error) = crate::history_store::record_events(
+                &crate::history_store::base_dir(),
+                root,
+                &history_events,
+            ) {
+                self.set_status(format!("Local History: {error}"));
+            }
         }
         if !open_paths.is_empty() {
             for tab_path in self.tabs.iter().filter_map(|t| t.state.path.as_ref()) {

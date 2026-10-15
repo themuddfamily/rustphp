@@ -1354,7 +1354,7 @@ impl IdeApp {
                     SettingsPage::ProjectStructure => self.page_project_structure(ui),
                     SettingsPage::Notifications => self.page_notifications(ui),
                     SettingsPage::Terminal => self.page_terminal(ui),
-                    SettingsPage::VersionControl => self.page_vcs(ui),
+                    SettingsPage::VersionControl => {self.page_vcs(ui);self.local_history_settings(ui);},
                     SettingsPage::TrustedLocations => self.page_trusted_locations(ui),
                     SettingsPage::SharedIndexes => self.page_shared_indexes(ui),
                     SettingsPage::Coverage => self.coverage_settings_page(ui),

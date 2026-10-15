@@ -10,6 +10,7 @@ pub(super) struct LocalHistoryState {
     pub entries: Vec<HistoryEntry>,
     pub selected: usize,
     pub diff: Option<SideBySide>,
+    pub selection: Option<super::local_history_workflows::Selection>,
 }
 
 pub(super) struct DiffDialog {
@@ -36,6 +37,7 @@ pub(super) struct FolderHistoryState {
     pub selected_entry: usize,
     pub diff: Option<SideBySide>,
     pub deleted_only: bool,
+    pub events: Vec<history_store::HistoryEvent>,
 }
 
 fn format_time(ms: i64) -> String {
@@ -128,6 +130,7 @@ impl IdeApp {
                 selected_entry: 0,
                 diff: None,
                 deleted_only: false,
+                events:history_store::read_events(&base,root.as_deref()).into_iter().filter(|event|event.path.starts_with(path)||matches!(&event.kind,history_store::EventKind::Rename{from}if from.starts_with(path))).collect(),
             };
             if !st.files.is_empty() {
                 self.select_folder_file(&mut st, 0);
@@ -142,6 +145,7 @@ impl IdeApp {
             entries,
             selected: 0,
             diff: None,
+            selection: None,
         };
         self.select_history_entry(&mut st, 0);
         self.dialog = Dialog::LocalHistory(Box::new(st));
@@ -156,7 +160,7 @@ impl IdeApp {
             .unwrap_or_else(|| std::fs::read_to_string(path).unwrap_or_default())
     }
 
-    fn select_history_entry(&self, st: &mut LocalHistoryState, idx: usize) {
+    pub(super) fn select_history_entry(&self, st: &mut LocalHistoryState, idx: usize) {
         st.selected = idx;
         let Some(e) = st.entries.get(idx) else {
             st.diff = None;
@@ -164,7 +168,19 @@ impl IdeApp {
         };
         let old = std::fs::read_to_string(&e.file).unwrap_or_default();
         let current = self.current_text(&st.path);
-        st.diff = Some(SideBySide::new(&old, &current));
+        st.diff = Some(if let Some(selection) = &st.selection {
+            SideBySide::new(
+                &history_store::selection_text_at(
+                    &old,
+                    &selection.source,
+                    selection.first_line,
+                    selection.last_line,
+                ),
+                &selection.current,
+            )
+        } else {
+            SideBySide::new(&old, &current)
+        });
     }
 
     fn select_folder_file(&self, st: &mut FolderHistoryState, idx: usize) {
@@ -230,6 +246,28 @@ impl IdeApp {
                     .default_size(300.0)
                     .show(ui, |ui| {
                         ui.checkbox(&mut st.deleted_only, "Deleted files only");
+                        if ui.button("Put Label…").clicked() {
+                            self.begin_history_label(st.dir.clone());
+                        }
+                        ui.collapsing("Directory events", |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("folder-history-events")
+                                .max_height(140.0)
+                                .show(ui, |ui| {
+                                    for event in st.events.iter().rev().take(200) {
+                                        ui.label(format!(
+                                            "{} — {:?}: {}",
+                                            format_time(event.time),
+                                            event.kind,
+                                            event
+                                                .path
+                                                .strip_prefix(&st.dir)
+                                                .unwrap_or(&event.path)
+                                                .display()
+                                        ));
+                                    }
+                                });
+                        });
                         egui::ScrollArea::vertical()
                             .id_salt("fh_files_list")
                             .auto_shrink([false, false])
@@ -307,6 +345,18 @@ impl IdeApp {
                         .clicked()
                     {
                         open_file = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            file.is_some() && !st.entries.is_empty(),
+                            egui::Button::new("Create Patch…"),
+                        )
+                        .clicked()
+                    {
+                        if let (Some(file), Some(entry)) = (file, st.entries.get(st.selected_entry))
+                        {
+                            self.begin_history_patch(&file.path, entry);
+                        }
                     }
                     if let Some(d) = &st.diff {
                         ui.label(
@@ -416,6 +466,8 @@ impl IdeApp {
         let mut open = true;
         let mut select: Option<usize> = None;
         let mut revert = false;
+        let mut open_snapshot = false;
+        let mut selection_history = false;
         let mut esc = false;
         let title = format!(
             "Local History — {}",
@@ -439,9 +491,14 @@ impl IdeApp {
                 });
             });
             ui.horizontal(|ui| {
+                if ui.button("Put Label…").clicked(){self.begin_history_label(st.path.clone());}
+                if st.selection.is_none()&&ui.button("Show selection history").clicked(){selection_history=true;}
+                if st.selection.is_some(){ui.label("Selected lines");}
                 if ui.add_enabled(st.diff.is_some(), egui::Button::new("Revert to this snapshot")).clicked() {
                     revert = true;
                 }
+                if ui.add_enabled(st.diff.is_some(),egui::Button::new("Open snapshot")).clicked(){open_snapshot=true;}
+                if ui.add_enabled(st.diff.is_some(),egui::Button::new("Create Patch…")).clicked(){if let Some(entry)=st.entries.get(st.selected){self.begin_history_patch(&st.path,entry);}}
                 if let Some(d) = &st.diff {
                     ui.label(egui::RichText::new(format!("{} changed line(s)", d.changes)).color(theme.text_dim));
                 }
@@ -461,23 +518,51 @@ impl IdeApp {
         if revert {
             if let Some(e) = st.entries.get(st.selected).cloned() {
                 let path = st.path.clone();
-                self.restore_from_history(&path, &e);
-                let root = self.history_root();
-                st.entries = history_store::list_entries(&history_store::file_dir(
-                    &history_store::base_dir(),
-                    root.as_deref(),
-                    &path,
-                ));
-                let sel = st
-                    .entries
-                    .iter()
-                    .position(|x| x.file == e.file)
-                    .unwrap_or(0);
-                self.select_history_entry(&mut st, sel);
+                if let Some(selection) = &st.selection {
+                    if self.restore_history_selection(&path, &e, selection) {
+                        open = false;
+                    }
+                } else {
+                    self.restore_from_history(&path, &e);
+                    let root = self.history_root();
+                    st.entries = history_store::list_entries(&history_store::file_dir(
+                        &history_store::base_dir(),
+                        root.as_deref(),
+                        &path,
+                    ));
+                    let sel = st
+                        .entries
+                        .iter()
+                        .position(|x| x.file == e.file)
+                        .unwrap_or(0);
+                    self.select_history_entry(&mut st, sel);
+                }
+            }
+        }
+        if open_snapshot {
+            if let Some(entry) = st.entries.get(st.selected) {
+                if let Ok(text) = std::fs::read_to_string(&entry.file) {
+                    let path = crate::scratches::create(&crate::scratches::scratch_dir(), "txt");
+                    match path {
+                        Ok(path) => {
+                            if std::fs::write(&path, text).is_ok() {
+                                self.open_file(&path);
+                                open = false;
+                            }
+                        }
+                        Err(error) => {
+                            self.set_status(format!("Cannot open history snapshot: {error}"))
+                        }
+                    }
+                }
             }
         }
         if esc {
             open = false;
+        }
+        if selection_history {
+            self.open_selection_history();
+            return;
         }
         if open {
             self.dialog = Dialog::LocalHistory(st);
@@ -555,7 +640,11 @@ impl IdeApp {
             return false;
         }
         let text = self.tabs[i].state.doc.text();
-        let text = if self.tabs[i].state.language == Language::Rst { rustpy_syntax::rst_editing::preview_markdown(&text) } else {text};
+        let text = if self.tabs[i].state.language == Language::Rst {
+            rustpy_syntax::rst_editing::preview_markdown(&text)
+        } else {
+            text
+        };
         let base = self.settings.appearance.ui_font_size.max(11.0) + 1.0;
         let mut new_mode = mode;
         let render = |ui: &mut egui::Ui, new_mode: &mut MarkdownMode| {

@@ -57,6 +57,7 @@ pub enum TreeAction {
     MarkAs(PathBuf, Option<RootKind>),
     /// Local History › Show History (a folder lists deleted files too).
     LocalHistory(PathBuf),
+    LocalHistoryLabel(PathBuf),
     /// Find (false) / Replace (true) in Files scoped to a directory.
     FindInDirectory(PathBuf, bool),
     /// "Scratches and Consoles" › New Scratch File.
@@ -1922,6 +1923,7 @@ impl ProjectTree {
                     *action = Some(TreeAction::LocalHistory(entry.path.clone()));
                     ui.close();
                 }
+                if ui.button("Put Label…").clicked(){*action=Some(TreeAction::LocalHistoryLabel(entry.path.clone()));ui.close();}
             });
             if entry.is_dir && !is_root {
                 ui.menu_button("Mark Directory as", |ui| {
