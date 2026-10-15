@@ -1,11 +1,15 @@
 //! PAC loading, ECMAScript evaluation and ordered proxy transport failover.
 //! Standard helper semantics: Mozilla's Proxy Auto-Configuration PAC reference.
 use crate::{NetConfig, ProxyChoice, ProxyMode, ProxyServer, SocksVersion};
-use boa_engine::{js_string, Context, JsResult, JsString, JsValue, NativeFunction, Source};
+use boa_engine::{
+    js_string, module::IdleModuleLoader, Context, JsResult, JsString, JsValue, NativeFunction,
+    Source,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -241,7 +245,13 @@ pub fn evaluate(script: &str, target: &str) -> Result<String, String> {
             answers: HashMap::new(),
         }
     });
-    let mut context = Context::default();
+    // Do not inherit Boa's default filesystem module loader or permit
+    // Atomics.wait to suspend this synchronous PAC evaluation thread.
+    let mut context = Context::builder()
+        .module_loader(Rc::new(IdleModuleLoader))
+        .can_block(false)
+        .build()
+        .map_err(|error| format!("PAC context: {error}"))?;
     context.runtime_limits_mut().set_loop_iteration_limit(10000);
     context.runtime_limits_mut().set_recursion_limit(64);
     context.runtime_limits_mut().set_stack_size_limit(1024);
@@ -593,6 +603,35 @@ mod fixtures {
                 return 'DIRECT';
             }"#;
         assert_eq!(evaluate(script, "http://calendar.test/").unwrap(), "DIRECT");
+    }
+    #[test]
+    fn javascript_engine_upgrade_keeps_pac_capabilities_and_result_contract() {
+        let script = r#"function FindProxyForURL() {
+            if (typeof process !== 'undefined' || typeof require !== 'undefined' ||
+                typeof fetch !== 'undefined' || typeof readFile !== 'undefined')
+                throw Error('unexpected host capability');
+            return 'DIRECT';
+        }"#;
+        assert_eq!(evaluate(script, "https://sandbox.test/").unwrap(), "DIRECT");
+        // PAC is synchronous: promise results do not run queued module/jobs or
+        // get coerced into a valid proxy route by the embedding layer.
+        assert!(evaluate(
+            "async function FindProxyForURL(){ return 'DIRECT'; }",
+            "https://sandbox.test/"
+        )
+        .unwrap_err()
+        .contains("must return a string"));
+        assert!(evaluate(
+            "function FindProxyForURL(){ return 'x'.repeat(8193); }",
+            "https://sandbox.test/"
+        )
+        .unwrap_err()
+        .contains("exceeds 8 KiB"));
+        assert!(evaluate(
+            "function FindProxyForURL(){ return FindProxyForURL(); }",
+            "https://sandbox.test/"
+        )
+        .is_err());
     }
     #[test]
     fn malformed_and_unbounded_scripts_fail_without_implicit_direct() {
