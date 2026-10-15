@@ -459,7 +459,11 @@ impl IdeApp {
             self.stop_all_settings_sync();
             self.poll_settings_sync_retirement(ctx);
         }
+        if !self.coordinated_quit_committed && self.coordinated_quit.as_ref().is_some_and(|quit| quit.guard.is_none()) {
+            self.poll_remote_development_quit_io(ctx);
+        }
         if self.coordinated_quit_committed {
+            self.poll_remote_development_retirement(ctx);
             self.poll_branch_workspace_jobs(ctx);
             self.poll_data_files(ctx);
             self.poll_web_languages(ctx);
@@ -484,6 +488,7 @@ impl IdeApp {
                 || diagram_pending
                 || diagnostic_export_pending
                 || self.web_languages.is_running()
+                || !self.remote_development_pending().is_empty()
                 || self.collaboration_running()
                 || !self.ai_worker_ids().is_empty()
                 || self.settings_sync_busy()
@@ -700,6 +705,7 @@ impl IdeApp {
         labels.extend(self.web_languages.stamps());
         if self.collaboration_running() { labels.push("Code With Me session".into()); }
         labels.extend(self.settings_sync_pending().into_iter().map(|(_,name,_)|name));
+        labels.extend(self.remote_development_pending().into_iter().map(|(_,name,_)|name));
         if self.diagram_panel.capture_owner().is_some() { labels.push("Diagram model capture".into()); }
         if let Some((_, title)) = self.ide_capture_owner() { labels.push(title); }
         if self.diagnostic_export.stamp().is_some() { labels.push("Collecting diagnostic data (must finish before exit)".into()); }
@@ -764,7 +770,7 @@ impl IdeApp {
                             ),
                             (
                                 self.git_panel.branch_workspace.job_stamp(),
-                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending(),(self.database_process_stamp(),self.ide_capture_owner(),self.diagnostic_export.stamp(),self.diagram_panel.capture_owner(),self.settings_sync_pending(),(self.web_languages.stamps(),self.collaboration_stamp(),self.ai_worker_ids())))
+                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending(),(self.database_process_stamp(),self.ide_capture_owner(),self.diagnostic_export.stamp(),self.diagram_panel.capture_owner(),self.settings_sync_pending(),(self.web_languages.stamps(),self.collaboration_stamp(),self.ai_worker_ids(),self.remote_development_pending())))
                             )
                         )
                     )

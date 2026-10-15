@@ -17,6 +17,9 @@ impl IdeApp {
     }
     fn service_resources(&mut self) -> Vec<ResourceRow> {
         let mut resources = Vec::new();
+        for (id, name, stamp) in self.remote_development_pending() {
+            resources.push(ResourceRow { id:ServiceId::RemoteDevelopment(id,stamp), name,group:"Remote Development".into(),status:"connected or stopping".into(),running:true,restartable:false });
+        }
         let ai = self.ai_worker_ids();
         if !ai.is_empty() { resources.push(ResourceRow {id:ServiceId::AiWorkers(ai),name:"AI requests".into(),group:"AI Assistant".into(),status:"running or retiring".into(),running:true,restartable:false}); }
         if self.web_languages.is_running() { resources.push(ResourceRow {id:ServiceId::WebLanguages(self.web_languages.stamps()),name:"Web language servers".into(),group:"Web development".into(),status:"running".into(),running:true,restartable:false}); }
@@ -388,6 +391,7 @@ impl IdeApp {
             ServiceId::WebLanguages(stamps) => { if stamps==self.web_languages.stamps() { self.stop_web_languages(); } },
             ServiceId::Collaboration(stamp) => { if stamp==self.collaboration_stamp() { self.stop_collaboration(); } },
             ServiceId::AiWorkers(ids) => rustpy_ai::cancel_workers(&ids),
+            ServiceId::RemoteDevelopment(id, stamp) => { if self.remote_development_pending().iter().any(|owner| owner.0==id && owner.2==stamp) { self.stop_remote_development(id); } },
             ServiceId::DatabaseSession(id) => self.db_panel.stop_database(id),
             ServiceId::Notebook(id) => {
                 if let Some(notebook) = self
@@ -441,6 +445,7 @@ impl IdeApp {
             ServiceId::WebLanguages(_) => { self.dialog=Dialog::WebLanguages; },
             ServiceId::Collaboration(_) => { self.collaboration.visible=true; },
             ServiceId::AiWorkers(_) => self.ai_panel.visible=true,
+            ServiceId::RemoteDevelopment(_, _) => self.remote_development.open=true,
             ServiceId::DatabaseSession(_) => self.set_status("Open a new database console to reconnect a stopped session"),
             ServiceId::Database(id) => {
                 self.db_panel.set_database_execution_allowed(!self.project_safe_mode());
@@ -522,6 +527,7 @@ impl IdeApp {
             ServiceId::WebLanguages(_) => { self.dialog=Dialog::WebLanguages; },
             ServiceId::Collaboration(_) => { self.collaboration.visible=true; },
             ServiceId::AiWorkers(_) => self.ai_panel.visible=true,
+            ServiceId::RemoteDevelopment(_, _) => self.remote_development.open=true,
             ServiceId::DatabaseSession(id) => {
                 if self.db_panel.select_database_owner(id) { self.bottom = Some(BottomTool::Database); }
             }
@@ -650,6 +656,13 @@ impl IdeApp {
                 ui.label(if rustpy_ai::workers_running(&ids) {"AI request readers are still running or finishing cancellation"} else {"These AI requests have retired"});
                 if ui.button("Open AI Assistant").clicked() { self.ai_panel.visible=true; }
                 if ui.button("Cancel requests").clicked() { rustpy_ai::cancel_workers(&ids); }
+            }
+            ServiceId::RemoteDevelopment(id, stamp) => {
+                if self.remote_development_pending().iter().any(|owner| owner.0==id && owner.2==stamp) {
+                    ui.label("Remote workspace transport or port forward is active");
+                    if ui.button("Open Remote Development").clicked() { self.remote_development.open=true; }
+                    if ui.button("Disconnect / Stop forward").clicked() { self.stop_remote_development(id); }
+                } else { ui.label("This remote owner has retired."); }
             }
             ServiceId::DatabaseSession(id) => {
                 if let Some((_, name, busy, stopping)) = self.db_panel.database_owners().into_iter().find(|owner|owner.0==id) {

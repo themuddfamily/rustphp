@@ -11730,6 +11730,8 @@ impl eframe::App for IdeApp {
             self.diagram_panel.cancel_capture();
             let diagram_pending = self.diagram_panel.poll_capture();
             self.stop_ai_workers();
+            self.stop_all_remote_development();
+            self.poll_remote_development_retirement(&ctx);
             self.stop_web_languages();
             self.poll_web_languages(&ctx);
             self.stop_collaboration();
@@ -11757,6 +11759,7 @@ impl eframe::App for IdeApp {
                 || diagram_pending
                 || diagnostic_export_pending
                 || self.web_languages.is_running()
+                || !self.remote_development_pending().is_empty()
                 || self.collaboration_running()
                 || !self.ai_worker_ids().is_empty()
                 || self.settings_sync_busy()

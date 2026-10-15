@@ -55,6 +55,7 @@ pub enum ServiceId {
     WebLanguages(Vec<String>),
     Collaboration(String),
     AiWorkers(Vec<u64>),
+    RemoteDevelopment(u64, String),
     Notebook(u64),
     Console(u64),
     Terminal(u64),
