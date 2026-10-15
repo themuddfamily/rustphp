@@ -34,3 +34,13 @@ user guide and regenerate the [keymap reference](keymap.md) when changing public
 behavior. Review [release.md](release.md) before preparing artifacts. CI and release
 workflows are disabled source recipes; enabling them or publishing requires an
 explicit operator decision. No source-only contribution implies publication consent.
+
+For authorized final gates, use `python3 scripts/quality.py <stage> --execute`
+from the existing resource envelope. The wrapper refuses unallocated/user-profile
+`TMPDIR` paths, retains isolated child gate outputs, disables Cargo network access
+and Rustup automatic installation, and preserves the shared target. Provision
+reviewed dependencies, toolchains and the advisory database separately; a missing
+tool or corpus is a gate failure. Never grow tracked fuzz seeds in place.
+Native GUI captures must go through the unchanged `scripts/smoke.sh` Xvfb path,
+with isolated fixture settings and `RUSTPY_SMOKE_UNTRUSTED=1`; its fixed debug
+binary and software renderer are not hardware-rendering acceptance evidence.

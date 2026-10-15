@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import shlex
 import sys
+import tempfile
+import shutil
 
 ROOT = Path(__file__).resolve().parent.parent
 STAGES = {
@@ -19,10 +21,72 @@ STAGES = {
     "oracle-valid": ["cargo", "test", "--locked", "-p", "rustpy-syntax", "--test", "corpus", "corpus_stdlib_parses_without_errors", "--", "--ignored", "--test-threads=1"],
     "oracle-mutation": ["cargo", "test", "--locked", "-p", "rustpy-syntax", "--test", "corpus", "corpus_mutated_sources_never_panic", "--", "--ignored", "--test-threads=1"],
     "corpus": ["cargo", "test", "--manifest-path", "qa/Cargo.toml", "--test", "parser_sources", "--", "--ignored", "--test-threads=1"],
-    "deny": ["cargo", "deny", "--config", "qa/deny.toml", "check"],
+    "deny": ["cargo", "deny", "--config", "qa/deny.toml", "check", "--disable-fetch"],
     "bench": ["cargo", "bench", "--manifest-path", "qa/Cargo.toml", "--bench", "editor_pipeline"],
     "fuzz": ["cargo", "+nightly", "fuzz", "run", "--fuzz-dir", "qa/fuzz", "python", "--", "-max_total_time=60", "-max_len=65536", "-rss_limit_mb=2048", "-jobs=1", "-workers=1"],
 }
+
+
+def allocated_temporary(value):
+    path = Path(value).resolve()
+    # Only an existing nested directory under one already allocated RustPy root
+    # qualifies. /tmp itself, a top-level root and the user's profile fail closed.
+    if not path.is_dir() or not any(parent.parent == Path("/tmp") and "rustpy" in parent.name.lower() for parent in path.parents):
+        raise ValueError("TMPDIR must already exist inside an existing top-level RustPy temporary root, not /tmp or a user profile")
+    return path
+
+
+def admitted_corpus(value, extensions=(".py", ".pyi")):
+    if not value:
+        raise ValueError("explicit nonempty corpus roots required")
+    roots = value.split(os.pathsep)
+    for raw in roots:
+        if not raw:
+            raise ValueError("empty corpus path component is not a declared root")
+        root = Path(raw)
+        if not root.is_dir() or root.is_symlink():
+            raise ValueError(f"corpus root must be an existing non-symlink directory: {root}")
+        # Admission must not silently delegate an empty root to a permissive
+        # upstream test. Do not follow symlinks or admit FIFOs/devices.
+        found = False
+        for base, directories, files in os.walk(root,followlinks=False):
+            directories[:] = [name for name in directories if not (Path(base)/name).is_symlink()]
+            if any((Path(base)/name).suffix in extensions and not (Path(base)/name).is_symlink() and (Path(base)/name).is_file() for name in files):
+                found = True
+                break
+        if not found:
+            raise ValueError(f"declared corpus root has no regular {', '.join(extensions)} inputs: {root}")
+    return roots
+
+
+def gate_environment(environment, gate_directory):
+    env = environment.copy()
+    for key in ("CARGO_BUILD_JOBS", "RAYON_NUM_THREADS", "RUST_TEST_THREADS"):
+        env[key] = "2"
+    env["CARGO_NET_OFFLINE"] = "true"
+    env["RUSTUP_AUTO_INSTALL"] = "0"
+    env.pop("RUSTPY_TRUST_ALL",None)
+    env["CARGO_TARGET_DIR"] = str(Path(env["CARGO_TARGET_DIR"]).resolve())
+    for key, name in (("RUSTPY_CONFIG_DIR","config"),("RUSTPY_SYSTEM_DIR","system"),("RUSTPY_LOG_DIR","logs"),("XDG_CONFIG_HOME","xdg-config"),("XDG_CACHE_HOME","xdg-cache"),("XDG_DATA_HOME","xdg-data"),("XDG_STATE_HOME","xdg-state")):
+        directory = gate_directory/name
+        directory.mkdir()
+        env[key] = str(directory)
+    env["TMPDIR"] = str(gate_directory)
+    return env
+
+
+def fuzz_arguments(command, gate_directory):
+    corpus = gate_directory/"fuzz-corpus"
+    corpus.mkdir()
+    artifacts = gate_directory/"fuzz-artifacts"
+    artifacts.mkdir()
+    # libFuzzer writes only its first corpus; tracked seeds are a secondary
+    # read-only input. Never grow or minimize the repository seed directory.
+    command = list(command)
+    at = command.index("--") + 1
+    command[at:at] = [str(corpus), str(ROOT/"qa/fuzz/corpus/python")]
+    command.append("-artifact_prefix=" + str(artifacts) + os.sep)
+    return command
 
 
 def main():
@@ -40,19 +104,35 @@ def main():
     temporary = os.environ.get("TMPDIR")
     if not target or not temporary:
         parser.error("set existing shared CARGO_TARGET_DIR and isolated TMPDIR inside the existing RustPy temporary root")
-    if not Path(target).is_dir() or not Path(temporary).is_dir():
-        parser.error("target and temporary directories must already exist; this wrapper creates neither")
-    if args.stage == "corpus" and not os.environ.get("RUSTPY_VALID_CORPUS_DIRS"):
-        parser.error("set RUSTPY_VALID_CORPUS_DIRS to explicitly provisioned valid-source .py/.pyi roots")
-    if args.stage == "fuzz":
-        command.append("-artifact_prefix=" + str(Path(temporary).resolve()) + os.sep)
+    if not Path(target).is_dir():
+        parser.error("shared target directory must already exist")
+    try:
+        temporary = allocated_temporary(temporary)
+        if args.stage == "corpus":
+            admitted_corpus(os.environ.get("RUSTPY_VALID_CORPUS_DIRS"))
+        if args.stage.startswith("oracle-"):
+            admitted_corpus(os.environ.get("RUSTPY_CORPUS_DIRS"), (".py",))
+            python = os.environ.get("RUSTPY_CORPUS_PYTHON")
+            if not python or shutil.which(python) is None:
+                raise ValueError("set RUSTPY_CORPUS_PYTHON to an existing explicitly provisioned interpreter")
+        if args.stage == "fuzz":
+            admitted_corpus(str(ROOT/"qa/fuzz/corpus/python"))
+    except ValueError as error:
+        parser.error(str(error))
     cpus = sorted(os.sched_getaffinity(0))[:2]
     os.sched_setaffinity(0, cpus)
-    os.nice(10)
-    for key in ("CARGO_BUILD_JOBS", "RAYON_NUM_THREADS", "RUST_TEST_THREADS"):
-        os.environ[key] = "2"
+    if os.getpriority(os.PRIO_PROCESS,0) < 10:
+        os.nice(10-os.getpriority(os.PRIO_PROCESS,0))
+    # Preserve failed gate evidence; all new outputs stay under the admitted
+    # existing root, while Cargo continues using the one shared target/cache.
+    gate_directory = Path(tempfile.mkdtemp(prefix="quality-" + args.stage + "-",dir=temporary))
+    environment = gate_environment(os.environ,gate_directory)
+    if args.stage == "fuzz":
+        command = fuzz_arguments(command,gate_directory)
+    print("isolated outputs: " + str(gate_directory),flush=True)
+    print(shlex.join(command),flush=True)
     os.chdir(ROOT)
-    os.execvp(command[0], command)
+    os.execvpe(command[0], command, environment)
 
 
 if __name__ == "__main__":

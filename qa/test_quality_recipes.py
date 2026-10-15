@@ -49,5 +49,55 @@ class QualityRecipes(unittest.TestCase):
         with self.assertRaises(ValueError):
             generator.render('invalid schema')
 
+
+class QualityAdmissionContracts(unittest.TestCase):
+    """UNEXECUTED: isolated source fixtures; never invoke Cargo or tools."""
+    def test_temporary_root_rejects_desktop_and_top_level_paths(self):
+        from unittest.mock import patch
+        recipe = load('quality_admission', ROOT / 'scripts/quality.py')
+        with patch.object(Path, 'is_dir', return_value=True):
+            for path in ('/tmp','/tmp/rustpy-existing','/root/profile','/tmp/unrelated/child'):
+                with self.assertRaises(ValueError): recipe.allocated_temporary(path)
+            self.assertEqual(recipe.allocated_temporary('/tmp/rustpy-existing/final'),Path('/tmp/rustpy-existing/final'))
+
+    def test_each_declared_corpus_root_must_contribute_inputs(self):
+        from unittest.mock import patch
+        recipe = load('quality_corpus_admission', ROOT / 'scripts/quality.py')
+        with patch.object(Path,'is_dir',return_value=True), patch.object(Path,'is_symlink',return_value=False), patch.object(Path,'is_file',return_value=True):
+            with patch.object(recipe.os,'walk',side_effect=[[('/fixture/one',[],['valid.py'])],[('/fixture/empty',[],['readme.txt'])]]):
+                with self.assertRaises(ValueError): recipe.admitted_corpus('/fixture/one:/fixture/empty')
+            with patch.object(recipe.os,'walk',return_value=[('/fixture/stubs',[],['module.pyi'])]):
+                with self.assertRaises(ValueError): recipe.admitted_corpus('/fixture/stubs',('.py',))
+            with self.assertRaises(ValueError): recipe.admitted_corpus(':/fixture/one')
+        with patch.object(Path,'is_dir',return_value=True), patch.object(Path,'is_symlink',return_value=False), patch.object(Path,'is_file',return_value=False), patch.object(recipe.os,'walk',return_value=[('/fixture',[],['pipe.py'])]):
+            with self.assertRaises(ValueError): recipe.admitted_corpus('/fixture')
+
+    def test_fuzz_corpus_and_artifacts_are_isolated_from_tracked_seeds(self):
+        from unittest.mock import patch
+        recipe = load('quality_fuzz_admission', ROOT / 'scripts/quality.py')
+        with patch.object(Path,'mkdir'):
+            command = recipe.fuzz_arguments(recipe.STAGES['fuzz'],Path('/tmp/rustpy-root/final/gate'))
+        first = command[command.index('--')+1]
+        second = command[command.index('--')+2]
+        self.assertEqual(first,'/tmp/rustpy-root/final/gate/fuzz-corpus')
+        self.assertEqual(second,str(ROOT/'qa/fuzz/corpus/python'))
+        self.assertIn('-artifact_prefix=/tmp/rustpy-root/final/gate/fuzz-artifacts/',command)
+
+    def test_offline_app_paths_and_caps_override_real_user_environment(self):
+        from unittest.mock import patch
+        recipe = load('quality_environment', ROOT / 'scripts/quality.py')
+        before=dict(RUSTPY_CONFIG_DIR='/root/real-profile',CARGO_TARGET_DIR='/existing/shared-target',RAYON_NUM_THREADS='64',RUSTPY_TRUST_ALL='1')
+        with patch.object(Path,'mkdir'):
+            after=recipe.gate_environment(before,Path('/tmp/rustpy-root/final/gate'))
+        self.assertEqual(after['RUSTPY_CONFIG_DIR'],'/tmp/rustpy-root/final/gate/config')
+        self.assertEqual(after['CARGO_TARGET_DIR'],before['CARGO_TARGET_DIR'])
+        self.assertEqual(after['CARGO_NET_OFFLINE'],'true')
+        self.assertEqual(after['RUSTUP_AUTO_INSTALL'],'0')
+        self.assertNotIn('RUSTPY_TRUST_ALL',after)
+        for key in ('CARGO_BUILD_JOBS','RAYON_NUM_THREADS','RUST_TEST_THREADS'):
+            self.assertEqual(after[key],'2')
+        self.assertEqual(before['RAYON_NUM_THREADS'],'64')
+        self.assertIn('--disable-fetch',recipe.STAGES['deny'])
+
 if __name__ == '__main__':
     unittest.main()

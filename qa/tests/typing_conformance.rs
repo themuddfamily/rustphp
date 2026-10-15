@@ -30,7 +30,9 @@ fn inherited_constructor_preserves_receiver_type() {
 #[test]
 fn nullable_function_return_preserves_both_alternatives() {
     let ty = infer("def maybe() -> int | None:\n    return None\nmaybe()\n");
-    assert!(ty.contains("int") && ty.contains("None"), "{ty}");
+    let alternatives: std::collections::BTreeSet<_> = ty.split(" | ").collect();
+    let expected: std::collections::BTreeSet<_> = ["None", "int"].into_iter().collect();
+    assert_eq!(alternatives, expected, "{ty}");
 }
 #[test]
 fn constructor_result_respects_new_return_type() {
