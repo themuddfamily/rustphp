@@ -594,6 +594,7 @@ impl AnalysisScheduler {
 impl IdeApp {
     /// Inputs of the active editor's analysis from the settings.
     pub(super) fn analysis_inputs(&self) -> AnalysisInputs {
+        self.apply_documentation_policy();
         let s = &self.settings;
         let interpreter = self
             .project

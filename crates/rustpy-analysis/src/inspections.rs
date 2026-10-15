@@ -343,7 +343,7 @@ pub fn inspect_cancellable(
         token.check()?;
         naming::run(&inf, file, &style::settings(opts), &mut sink);
     }
-    if opts.missing_docstrings {
+    if opts.missing_docstrings && db.analyze_doc_comments() {
         naming::docstrings(file, &style::settings(opts), &mut sink);
     }
     if opts.deprecation {
@@ -363,7 +363,7 @@ pub fn inspect_cancellable(
         token.check()?;
         out.extend(style::pep8(file, opts, token));
     }
-    if opts.incorrect_docstrings {
+    if opts.incorrect_docstrings && db.analyze_doc_comments() {
         for (range, message) in rustpy_semantic::docstrings::docstring_problems(db, file) {
             out.push(Problem {
                 diagnostic: Diagnostic::new(

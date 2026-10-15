@@ -6,6 +6,7 @@
 
 pub mod bundle;
 pub mod copyright;
+pub mod documentation;
 pub mod editorconfig;
 pub mod inspection_profiles;
 pub mod macro_shortcuts;
@@ -890,6 +891,7 @@ pub struct Settings {
     pub passwords: PasswordSettings,
     /// Docstring format: "auto" | "plain" | "rest" | "epytext" | "google" | "numpy".
     pub docstring_format: String,
+    pub documentation: documentation::DocumentationSettings,
     pub recent_projects: Vec<PathBuf>,
     pub reopen_last_project: bool,
     pub confirm_exit: bool,

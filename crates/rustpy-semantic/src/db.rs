@@ -355,6 +355,7 @@ pub struct Analysis {
     runtime_types: RwLock<Arc<crate::runtime_types::RuntimeTypes>>,
     native_state: RwLock<Arc<crate::native_state::NativeState>>,
     runtime_docs: RwLock<Arc<crate::runtime_docs::RuntimeDocs>>,
+    analyze_doc_comments: AtomicBool,
     clock: Instant,
     max_files: AtomicUsize,
     max_bytes: AtomicUsize,
@@ -387,6 +388,7 @@ impl Analysis {
             hierarchy_index: RwLock::new(None),
             import_graph: RwLock::new(None),
             runtime_docs: RwLock::new(Arc::default()),
+            analyze_doc_comments: AtomicBool::new(true),
         }
     }
 
@@ -467,6 +469,9 @@ impl Analysis {
         *frozen.runtime_types.write() = self.runtime_types();
         *frozen.native_state.write() = self.native_state.read().clone();
         *frozen.runtime_docs.write() = self.runtime_docs();
+        frozen
+            .analyze_doc_comments
+            .store(self.analyze_doc_comments(), Ordering::Relaxed);
         {
             let mut files = frozen.files.write();
             for file in captured.into_values() {
@@ -507,6 +512,18 @@ impl Analysis {
 
     fn world_changed(&self) {
         self.revisions.lock().changed_by(None);
+    }
+
+    /// Whether structured DOC comments supply types and inspection contracts.
+    /// Type annotations and PEP 484 comments remain independent authorities.
+    pub fn analyze_doc_comments(&self) -> bool {
+        self.analyze_doc_comments.load(Ordering::Relaxed)
+    }
+    pub fn set_analyze_doc_comments(&self, enabled: bool) {
+        assert!(!self.frozen, "cannot mutate an analysis snapshot");
+        if self.analyze_doc_comments.swap(enabled, Ordering::Relaxed) != enabled {
+            self.world_changed();
+        }
     }
 
     /// Changes the bounds of the disk-file cache (applied on the next load).

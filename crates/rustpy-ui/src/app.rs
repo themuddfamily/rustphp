@@ -85,6 +85,7 @@ mod endpoint_package_accessibility_tests;
 #[cfg(test)]
 mod error_description_connected_tests;
 mod error_description_ui;
+mod documentation_preferences;
 mod extract_ui;
 mod file_comparisons;
 mod file_permissions;
@@ -1193,6 +1194,7 @@ impl IdeApp {
         self.forget_all_tabs();
         self.cancel_project_tasks();
         let analysis = Arc::new(Analysis::for_project(&root));
+        analysis.set_analyze_doc_comments(self.settings.documentation.effective(Some(&root), &self.settings.docstring_format).analyze_doc_comments);
         let run_configs = RunConfigStore::load(&root);
         // Trust lives in the IDE settings only and is decided before anything runs:
         // discovery probes (executes) the project's own venvs only once it is trusted.
@@ -1673,6 +1675,7 @@ impl IdeApp {
                 .with_excluded(p.tree.excluded.iter().cloned()),
         );
         // Re-sync open files into the new database.
+        analysis.set_analyze_doc_comments(self.documentation_preferences().analyze_doc_comments);
         let analysis = Arc::new(analysis);
         for tab in &mut self.tabs {
             tab.state.synced_version = None;
@@ -2556,6 +2559,7 @@ impl IdeApp {
 
     /// Pushes the active document's text into the analysis immediately (for chained refactorings).
     fn sync_analysis_now(&mut self) {
+        self.apply_documentation_policy();
         let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
             return;
         };
@@ -2578,6 +2582,7 @@ impl IdeApp {
     }
 
     fn analysis_file(&self, i: usize) -> Option<(Arc<Analysis>, Arc<rustpy_semantic::FileInfo>)> {
+        self.apply_documentation_policy();
         let analysis = self.project.as_ref()?.analysis.clone();
         // A large-file placeholder holds no text (not loaded): nothing to analyse.
         if self.is_large_file_placeholder(i) {
@@ -3612,25 +3617,15 @@ impl IdeApp {
 
     fn docstring_format(&self) -> rustpy_semantic::docstrings::DocstringFormat {
         use rustpy_semantic::docstrings::DocstringFormat as F;
-        match self.settings.docstring_format.as_str() {
+        let preferences = self.documentation_preferences();
+        match preferences.format_key() {
             "plain" => F::Plain,
             "rest" => F::ReStructuredText,
             "epytext" => F::Epytext,
             "google" => F::Google,
             "numpy" => F::NumPy,
             _ => {
-                // Auto-detect from the active file.
-                self.active
-                    .and_then(|i| self.tabs.get(i))
-                    .map(|t| rustpy_semantic::docstrings::detect(&t.state.doc.text()))
-                    .map(|f| {
-                        if f == F::Plain {
-                            F::ReStructuredText
-                        } else {
-                            f
-                        }
-                    })
-                    .unwrap_or(F::ReStructuredText)
+                self.detect_project_docstring_format()
             }
         }
     }

@@ -509,6 +509,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::PythonTools => {
             old.collect_runtime_types != new.collect_runtime_types
                 || old.docstring_format != new.docstring_format
+                || old.documentation != new.documentation
         }
         SettingsPage::Intentions => {
             old.disabled_intentions != new.disabled_intentions
@@ -1321,17 +1322,7 @@ impl IdeApp {
                         ui.heading("Debugger and code insight");
                         ui.checkbox(&mut self.settings.collect_runtime_types, "Collect run-time types information for code insight").on_hover_text("Runs Python scripts and modules under a profiler hook that records argument and return types into .rustpy/runtime_types.json; unannotated code then gets those types in completion, hints and inspections. Slows the program down while enabled.");
                         ui.add_space(8.0);
-                        ui.heading("Docstrings");
-                        ui.horizontal(|ui| {
-                            ui.label("Docstring format");
-                            for (label, v) in [("Auto-detect", "auto"), ("Plain", "plain"), ("reStructuredText", "rest"), ("Epytext", "epytext"), ("Google", "google"), ("NumPy", "numpy")] {
-                                let cur = if self.settings.docstring_format.is_empty() { "auto" } else { self.settings.docstring_format.as_str() };
-                                if ui.selectable_label(cur == v, label).clicked() {
-                                    self.settings.docstring_format = v.into();
-                                }
-                            }
-                        });
-                        ui.label(egui::RichText::new("Used by Generate Docstring, the `\"\"\"` + Enter stub and docstring inspections.").color(self.theme.text_dim).small());
+                        self.documentation_settings_page(ui);
                         ui.add_space(8.0);
                         ui.heading("Testing");
                         ui.label(egui::RichText::new("Default test runner: pytest when installed in the interpreter, otherwise unittest.").color(self.theme.text_dim));

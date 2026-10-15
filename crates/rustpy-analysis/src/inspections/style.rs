@@ -208,7 +208,7 @@ pub(super) fn run(
 ) {
     let config = settings(opts);
     patterns::run(inf, file, &config, sink);
-    if opts.incorrect_docstrings {
+    if opts.incorrect_docstrings && inf.db.analyze_doc_comments() {
         docstrings::run(inf, file, &config, sink)
     }
     metrics::run(inf.db, file, &config, sink);

@@ -50,7 +50,15 @@ pub fn build_analysis(model: &ProjectModel, interp: Option<&InterpreterInfo>) ->
         }
         None => ModuleResolver::new(roots, Vec::new(), (3, 12)),
     };
-    Analysis::new(resolver.with_stub_roots(Settings::load().python_stub_roots))
+    let settings = Settings::load();
+    let analysis = Analysis::new(resolver.with_stub_roots(settings.python_stub_roots.clone()));
+    analysis.set_analyze_doc_comments(
+        settings
+            .documentation
+            .effective(model.primary(), &settings.docstring_format)
+            .analyze_doc_comments,
+    );
+    analysis
 }
 
 /// Finds the interpreter for the project (slow: probing runs Python). The

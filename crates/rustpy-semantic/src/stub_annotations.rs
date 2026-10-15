@@ -185,6 +185,9 @@ impl Inferer<'_> {
                 }
             }
         }
+        if !self.db.analyze_doc_comments() {
+            return None;
+        }
         let doc = crate::docstrings::parse(&function.docstring()?.value());
         let (_, ty, _) = doc
             .params
@@ -203,6 +206,9 @@ impl Inferer<'_> {
             if let Some(ty) = self.stub_text_type(file, scope, result.trim()) {
                 return Some(ty);
             }
+        }
+        if !self.db.analyze_doc_comments() {
+            return None;
         }
         let doc = crate::docstrings::parse(&function.docstring()?.value());
         self.stub_text_type(file, scope, doc.returns?.0.as_deref()?)

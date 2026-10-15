@@ -17,7 +17,11 @@ enum HeaderKind {
 }
 
 fn headers(raw: &str) -> Vec<Header> {
-    let lines: Vec<_> = raw.lines().collect();
+    let mut normalized = raw.to_string();
+    if let Some(opening) = opening_quotes(raw) {
+        normalized.replace_range(..opening, &" ".repeat(opening));
+    }
+    let lines: Vec<_> = normalized.lines().collect();
     let base = lines
         .iter()
         .skip(1)
@@ -32,7 +36,7 @@ fn headers(raw: &str) -> Vec<Header> {
     for (index, line) in lines.iter().enumerate() {
         let indent = indent_of(line);
         let trimmed = line.trim_start();
-        if indent == base {
+        if indent == base || index == 0 {
             if let Some(section) = GOOGLE_SECTION.captures(line) {
                 google_args = matches!(
                     &section[2],
@@ -142,6 +146,18 @@ fn headers(raw: &str) -> Vec<Header> {
     out
 }
 
+fn opening_quotes(raw: &str) -> Option<usize> {
+    let prefix = raw.len() - raw.trim_start_matches(['r', 'R', 'u', 'U']).len();
+    let text = &raw[prefix..];
+    if text.starts_with("\"\"\"") || text.starts_with("'''") {
+        Some(prefix + 3)
+    } else if text.starts_with(['\'', '"']) {
+        Some(prefix + 1)
+    } else {
+        None
+    }
+}
+
 fn valid_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(rustpy_core::is_ident_start)
@@ -236,7 +252,9 @@ pub fn synchronize_signature(
         .map(|(name, _)| strip_stars(name))
         .collect();
     let mut edits = Vec::<(TextRange, String)>::new();
-    for header in headers(raw) {
+    let doc_headers = headers(raw);
+    let header_lines: HashSet<_> = doc_headers.iter().map(|header| header.line).collect();
+    for header in doc_headers {
         let line = lines[header.line];
         let remaining: Vec<_> = header
             .names
@@ -246,6 +264,8 @@ pub fn synchronize_signature(
         if remaining.is_empty() {
             let mut end = header.line + 1;
             while end < lines.len()
+                && !header_lines.contains(&end)
+                && !matches!(lines[end].trim(), "\"\"\"" | "'''")
                 && (lines[end].trim().is_empty() || indent_of(lines[end]) > header.indent)
             {
                 end += 1;
@@ -259,7 +279,11 @@ pub fn synchronize_signature(
                     TextSize::new(starts[header.line] as u32),
                     TextSize::new(stop as u32),
                 ),
-                String::new(),
+                if header.line == 0 {
+                    format!("{}\n", &raw[..opening_quotes(raw)?])
+                } else {
+                    String::new()
+                },
             ));
             continue;
         }
@@ -464,6 +488,7 @@ mod tests {
     #[test]
     fn structured_name_ranges_include_epytext_and_exclude_prose_and_other_sections() {
         for raw in [
+            "\"\"\":param café: café in prose\n    :type café: int\n    \"\"\"",
             "\"\"\"Summary.\n\n    @param café: café in prose\n    @type café: int\n    \"\"\"",
             "\"\"\"Summary.\n\n    :param int café: café in prose\n    :type café: int\n    \"\"\"",
         ] {
@@ -535,6 +560,27 @@ mod tests {
         assert!(replacement.contains(":type value: str\n"));
         assert!(replacement.contains(":rtype: bytes\n"));
         assert!(replacement.contains(":return: response\n"));
+    }
+
+    #[test]
+    fn removing_a_field_on_the_opening_quote_line_keeps_a_valid_docstring_literal() {
+        let source = "def f(kept):\n    \"\"\":param retired: removed\n    :param kept: retained\n    \"\"\"\n    return kept\n";
+        let (db, file) = fixture(source);
+        let edit = synchronize_signature(
+            &db,
+            &file,
+            TextSize::new(4),
+            &["retired".into(), "kept".into()],
+            StubOptions::default(),
+        )
+        .unwrap();
+        let output = crate::edit_helpers::apply_edits(source, &[edit]);
+        let parsed = rustpy_syntax::parse(&output);
+        let function = func_at(&parsed.syntax_node(), TextSize::new(4)).unwrap();
+        let doc = function.docstring().unwrap();
+        assert!(doc.value().contains("retained"), "{output}");
+        assert!(!doc.value().contains("retired"));
+        assert!(output.ends_with("    return kept\n"));
     }
 
     #[test]

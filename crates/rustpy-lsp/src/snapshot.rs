@@ -139,6 +139,16 @@ impl Snapshot {
                 .with_platform(&r.platform)
                 .with_stub_roots(r.stub_roots.iter().cloned()),
             );
+            analysis.set_analyze_doc_comments(
+                self.config
+                    .settings
+                    .documentation
+                    .effective(
+                        r.roots.first().map(PathBuf::as_path),
+                        &self.config.settings.docstring_format,
+                    )
+                    .analyze_doc_comments,
+            );
             analysis.set_cache_limits(self.analysis.cache_limits());
             analysis.set_runtime_types((*self.analysis.runtime_types()).clone());
             analysis.set_runtime_docs(self.analysis.runtime_docs());

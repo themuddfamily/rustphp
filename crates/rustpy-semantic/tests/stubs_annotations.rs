@@ -88,6 +88,45 @@ fn rest_google_and_numpy_docstrings_supply_parameter_and_return_types() {
     }
 }
 #[test]
+fn doc_analysis_policy_is_frozen_and_leaves_annotations_type_comments_and_docs_available() {
+    let directory = tempdir::TempDir::new("rustpy-doc-policy").unwrap();
+    let path = directory.path().join("module.py");
+    let source = "def documented(value):\n    \"\"\"Convert.\n\n    :type value: int\n    :rtype: str\n    \"\"\"\n    return value\n\ndef commented(value): # type: (int) -> str\n    return value\n\ndef annotated(value: int) -> str:\n    return str(value)\n";
+    let db = Analysis::for_project(directory.path());
+    let id = db.set_file_text(&path, source);
+    let file = db.file(id).unwrap();
+    let functions: Vec<_> = file
+        .parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::FuncDef::cast)
+        .collect();
+    let signature = Inferer::new(&db).signature(&file, &functions[0], None);
+    assert_eq!(signature.params[0].ty.to_string(), "int");
+    assert_eq!(signature.ret.to_string(), "str");
+    let revision = db.revision_excluding(&path);
+    db.set_analyze_doc_comments(false);
+    assert_ne!(db.revision_excluding(&path), revision);
+    let signature = Inferer::new(&db).signature(&file, &functions[0], None);
+    assert_eq!(signature.params[0].ty, Type::Unknown);
+    assert_eq!(signature.ret, Type::Unknown);
+    assert!(signature.docstring.as_ref().unwrap().contains("Convert."));
+    for function in &functions[1..] {
+        let signature = Inferer::new(&db).signature(&file, function, None);
+        assert_eq!(signature.params[0].ty.to_string(), "int");
+        assert_eq!(signature.ret.to_string(), "str");
+    }
+    let frozen = db
+        .snapshot(
+            std::slice::from_ref(&path),
+            &rustpy_core::CancellationToken::new(),
+        )
+        .unwrap();
+    db.set_analyze_doc_comments(true);
+    assert!(!frozen.analysis().analyze_doc_comments());
+    assert!(db.analyze_doc_comments());
+}
+#[test]
 fn type_comments_and_docstrings_retain_real_imports_but_ignore_prose_and_ignore_codes() {
     let directory = tempdir::TempDir::new("rustpy-stub-imports").unwrap();
     let path = directory.path().join("main.py");

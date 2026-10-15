@@ -468,7 +468,9 @@ pub fn project_analysis(
         ),
         None => Analysis::new(ModuleResolver::new(roots, Vec::new(), (3, 12))),
     };
-    let analysis = analysis.with_stub_roots(Settings::load().python_stub_roots);
+    let settings = Settings::load();
+    analysis.set_analyze_doc_comments(settings.documentation.effective(Some(project), &settings.docstring_format).analyze_doc_comments);
+    let analysis = analysis.with_stub_roots(settings.python_stub_roots);
     let rt = rustpy_semantic::runtime_types::RuntimeTypes::load(project);
     if !rt.is_empty() {
         analysis.set_runtime_types(rt);
@@ -744,6 +746,7 @@ pub fn run_with(
         }
     }
     let analysis = project_analysis(&project, &workspace, interpreter.as_ref());
+    analysis.set_analyze_doc_comments(settings.documentation.effective(Some(&project), &settings.docstring_format).analyze_doc_comments);
     let mut opts = inspection_options(
         &profile.groups,
         settings.editor.right_margin,
