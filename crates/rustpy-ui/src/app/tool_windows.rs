@@ -108,6 +108,9 @@ impl IdeApp {
         }
     }
     pub(super) fn hide_framework_tool(&mut self, id: &str) {
+        if matches!(tool_ref_by_id(id), Some(ToolRef::Bottom(BottomTool::WebPreview))) {
+            self.release_web_preview_native_parent();
+        }
         self.layout.tools.saved.open.retain(|open| open != id);
         match tool_ref_by_id(id) {
             Some(ToolRef::Ai) => self.ai_panel.visible = false,
@@ -125,7 +128,7 @@ impl IdeApp {
             match tool {
                 ToolRef::Ai => self.ai_panel.visible = true,
                 ToolRef::Learn => self.learn.visible = true,
-                ToolRef::Bottom(BottomTool::Terminal) => self.terminal_panel.set_auto_shell(true),
+                ToolRef::Bottom(BottomTool::Terminal) => self.terminal_panel.set_auto_shell(!self.project_safe_mode()),
                 _ => {}
             }
             if !self.layout.tools.saved.open.iter().any(|open| open == id) {

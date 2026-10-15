@@ -1514,8 +1514,6 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.36.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "55ad41fac6e3149abb4866e93df37dbd33baa95db525c3368c944584e95a5dc2"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -5765,6 +5763,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "pulldown-cmark",
+ "raw-window-handle",
  "regex",
  "resvg",
  "roxmltree 0.20.0",
@@ -5838,8 +5837,10 @@ name = "rustpy-vcs"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "git2",
+ "hmac",
  "log",
  "regex",
  "roxmltree 0.20.0",
@@ -5849,6 +5850,7 @@ dependencies = [
  "rustpy-settings",
  "serde",
  "serde_json",
+ "sha1",
  "similar 3.2.0",
  "tempfile",
  "ureq",

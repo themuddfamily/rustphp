@@ -64,6 +64,7 @@ similar.workspace = true
 regex.workspace = true
 egui.workspace = true
 eframe.workspace = true
+raw-window-handle = "0.6"
 anyhow.workspace = true
 log.workspace = true
 serde.workspace = true

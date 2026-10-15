@@ -54,7 +54,7 @@ impl Host {
     }
     pub fn navigate(
         &mut self,
-        frame: &eframe::Frame,
+        frame: &impl raw_window_handle::HasWindowHandle,
         url: &str,
         rect: egui::Rect,
         scale: f32,

@@ -17,7 +17,8 @@ pub(super) struct Workspace {
     retiring: Vec<Server>,
     host: Host,
     requested: Option<String>,
-    rect: Option<egui::Rect>,
+    rect: Option<(egui::ViewportId, egui::Rect)>,
+    parent: Option<egui::ViewportId>,
     owner: Option<PathBuf>,
     file: Option<PathBuf>,
     address: String,
@@ -42,6 +43,7 @@ impl Default for Workspace {
             host: Host::default(),
             requested: None,
             rect: None,
+            parent: None,
             owner: None,
             file: None,
             address: String::new(),
@@ -382,23 +384,30 @@ impl IdeApp {
             ui.label("Native engine is not included in this build. Enable native-web-preview; Windows needs WebView2, macOS uses WKWebView, Linux needs WebKitGTK on X11/XWayland. This tool window does not substitute a text preview.");
             return;
         }
-        if self.floating_bottom || ui.ctx().viewport_id() != egui::ViewportId::ROOT {
-            ui.label("Dock this tool window in the main window to host the native browser engine");
-            return;
-        }
         if self.web_preview.requested.is_none() && !self.web_preview.host.is_open() {
             ui.label("Open an HTML/Markdown file or URL to create a native browser view");
             return;
         }
         let size = ui.available_size().max(egui::vec2(1., 1.));
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        self.web_preview.rect = Some(rect);
+        self.web_preview.context = Some(ui.ctx().clone());
+        self.web_preview.rect = Some((ui.ctx().viewport_id(), rect));
     }
     pub(super) fn web_preview_begin_frame(&mut self, ctx: &egui::Context) {
         let project_safe_mode = self.project_safe_mode();
         self.web_preview.context = Some(ctx.clone());
         self.web_preview.rect = None;
         self.web_preview.host.hide();
+        if self
+            .web_preview
+            .parent
+            .is_some_and(|parent| eframe::native_window::get(ctx, parent).is_none())
+        {
+            self.web_preview.host.reset();
+            self.web_preview.parent = None;
+            self.web_preview.attempted = false;
+            self.web_preview.requested = Some(self.web_preview.address.clone());
+        }
         self.web_preview.host.pump();
         for server in &mut self.web_preview.retiring {
             server.reap();
@@ -455,7 +464,7 @@ impl IdeApp {
             }
         }
     }
-    pub(super) fn web_preview_frame(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
+    pub(super) fn web_preview_frame(&mut self, _frame: &eframe::Frame, ctx: &egui::Context) {
         let project_safe_mode = self.project_safe_mode();
         let visible = !project_safe_mode
             && matches!(self.dialog, Dialog::None)
@@ -464,15 +473,26 @@ impl IdeApp {
             && !self.coordinated_quit_active()
             && !self.coordinated_quit_committed;
         if visible {
-            if let Some(rect) = self.web_preview.rect {
+            if let Some((viewport, rect)) = self.web_preview.rect {
+                let Some(window) = eframe::native_window::get(ctx, viewport) else {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(30));
+                    return;
+                };
+                if self.web_preview.parent != Some(viewport) {
+                    self.web_preview.host.reset();
+                    self.web_preview.parent = Some(viewport);
+                    self.web_preview.requested = Some(self.web_preview.address.clone());
+                    self.web_preview.attempted = false;
+                }
+                let scale = window.scale_factor() as f32 * ctx.zoom_factor();
                 if !self.web_preview.attempted {
                     if let Some(url) = self.web_preview.requested.take() {
                         self.web_preview.attempted = true;
                         if let Err(error) = self.web_preview.host.navigate(
-                            frame,
+                            window.as_ref(),
                             &url,
                             rect,
-                            ctx.pixels_per_point(),
+                            scale,
                             self.settings.web_browsers.javascript,
                             self.web_preview.events.0.clone(),
                         ) {
@@ -480,11 +500,11 @@ impl IdeApp {
                         }
                     }
                 }
-                if let Err(error) = self.web_preview.host.show(
-                    rect,
-                    ctx.pixels_per_point(),
-                    self.settings.web_browsers.zoom,
-                ) {
+                if let Err(error) =
+                    self.web_preview
+                        .host
+                        .show(rect, scale, self.settings.web_browsers.zoom)
+                {
                     self.web_preview.message = error;
                 }
                 ctx.request_repaint_after(std::time::Duration::from_millis(30));
@@ -504,7 +524,22 @@ impl IdeApp {
         server.remove_override(path);
         server.note_saved(path);
     }
+    pub(super) fn release_web_preview_native_parent(&mut self) {
+        if self
+            .web_preview
+            .parent
+            .is_some_and(|parent| parent != egui::ViewportId::ROOT)
+        {
+            self.web_preview.host.reset();
+            self.web_preview.parent = None;
+            self.web_preview.attempted = false;
+            self.web_preview.requested =
+                (!self.web_preview.address.is_empty()).then(|| self.web_preview.address.clone());
+        }
+    }
+
     pub(super) fn cancel_web_preview_project(&mut self) {
+        self.web_preview.parent = None;
         self.web_preview.host.reset();
         self.web_preview.requested = None;
         self.web_preview.rect = None;

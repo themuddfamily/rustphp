@@ -24,7 +24,7 @@ chrono.workspace = true
 regex.workspace = true
 base64 = "=0.22.1"
 hmac = "=0.12.1"
-sha1 = "=0.10.6"
+sha1 = "=0.10.7"
 
 [dev-dependencies]
 tempfile.workspace = true
