@@ -222,24 +222,9 @@ impl IdeApp {
         }
     }
 
-    /// Opens `url` with the browser of Settings › Tools › Web Browsers (the
-    /// system's default when none is set; on Windows through `explorer`, which
-    /// unlike `cmd /C start` leaves `&` in a query string alone).
+    /// Shared configured browser routing for documentation and source hyperlinks.
     pub(super) fn open_url(&mut self, url: &str) {
-        let browser = self.settings.browser.trim().to_string();
-        let program = if !browser.is_empty() {
-            browser
-        } else if cfg!(target_os = "macos") {
-            "open".to_string()
-        } else if cfg!(windows) {
-            "explorer".to_string()
-        } else {
-            "xdg-open".to_string()
-        };
-        match std::process::Command::new(&program).arg(url).spawn() {
-            Ok(_) => self.set_status(format!("Opened {url}")),
-            Err(e) => self.set_status(format!("Cannot open the browser ({program}): {e}")),
-        }
+        self.open_web_url(url,None,false);
     }
 
     /// Settings › Tools › Python External Documentation: URL patterns per module.

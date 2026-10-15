@@ -534,11 +534,8 @@ impl IdeApp {
             }
             return;
         }
-        if action == Action::OpenInBrowser {
-            ctx.open_url(egui::OpenUrl::new_tab(format!(
-                "file://{}",
-                path.to_string_lossy().replace(' ', "%20")
-            )));
+        if matches!(action,Action::OpenInBrowser|Action::OpenWebPreview) {
+            self.open_web_file(&path,None,action==Action::OpenWebPreview);
             return;
         }
         if action == Action::MoveRefactoring {

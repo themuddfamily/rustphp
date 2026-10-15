@@ -694,6 +694,10 @@ impl IdeApp {
         ctx: &egui::Context,
         workspace: &mut Workspace,
     ) {
+        if let Some(file) = file {
+            self.open_web_file(file, None, false);
+            return;
+        }
         if self.safe_mode {
             workspace.message =
                 "Trust the project before opening enhanced previews with external assets".into();

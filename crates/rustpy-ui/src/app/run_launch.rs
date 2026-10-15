@@ -1136,6 +1136,9 @@ impl IdeApp {
         if let Some((id, host)) = self.shared_index_download_owner() {
             items.push(StopItem::SharedIndex(id, host));
         }
+        if self.web_preview_pending() {
+            items.push(StopItem::WebPreview(self.web_preview_stamps()));
+        }
         if !self.file_watcher_pending_labels().is_empty() {
             items.push(StopItem::FileWatchers(self.file_watcher_lifecycle_stamp()));
         }
@@ -1178,6 +1181,7 @@ impl IdeApp {
                 }
                 StopItem::BeforeLaunch(id, _) => self.stop_before_launch(id),
                 StopItem::SharedIndex(id, _) => self.stop_shared_index_download(Some(id)),
+                StopItem::WebPreview(stamps) => self.stop_web_preview(&stamps),
                 StopItem::FileWatchers(stamp) => {
                     if stamp == self.file_watcher_lifecycle_stamp() {
                         self.stop_file_watchers();

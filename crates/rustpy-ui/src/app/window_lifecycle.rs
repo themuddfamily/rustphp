@@ -435,6 +435,7 @@ impl IdeApp {
                 || self.github.busy()
                 || !self.git_panel.branch_workspace.pending.is_empty()
                 || self.svg_jobs.is_active()
+                || self.web_preview_pending()
                 || (self.directory_comparisons_pending()
                     || self.native_skeletons_pending()
                     || self.run_workflows_pending())
@@ -567,6 +568,7 @@ impl IdeApp {
         labels.extend(self.retained_measurement_labels());
         labels.extend(self.file_watcher_pending_labels());
         labels.extend(self.other_vcs_process_labels());
+        labels.extend(self.web_preview_labels());
         if let Some((_, host)) = self.shared_index_download_owner() {
             labels.push(format!("Shared index from {host}"));
         }
@@ -682,7 +684,7 @@ impl IdeApp {
                                 self.file_watcher_lifecycle_stamp(),
                                 (
                                     self.other_vcs_lifecycle_stamp(),
-                                    self.shared_index_download_stamp()
+                                    (self.shared_index_download_stamp(), self.web_preview_stamps())
                                 )
                             ),
                             (

@@ -98,6 +98,16 @@ impl IdeApp {
             });
         }
         resources.extend(self.measured_service_rows());
+        if self.web_preview_pending() {
+            resources.push(ResourceRow {
+                id: ServiceId::WebPreview(self.web_preview_stamps()),
+                name: "Web preview".into(),
+                group: "Web previews".into(),
+                status: self.web_preview_labels().join("; "),
+                running: true,
+                restartable: false,
+            });
+        }
         for execution in &self.http_panel.executions {
             resources.push(ResourceRow {
                 id: ServiceId::Http(execution.id),
@@ -328,6 +338,7 @@ impl IdeApp {
     }
     fn stop_service(&mut self, id: ServiceId) {
         match id {
+            ServiceId::WebPreview(stamps) => self.stop_web_preview(&stamps),
             ServiceId::Http(id) => {
                 self.stop_http_request(id);
             }
@@ -435,6 +446,11 @@ impl IdeApp {
     }
     fn show_service(&mut self, id: ServiceId) {
         match id {
+            ServiceId::WebPreview(stamps) => {
+                if stamps == self.web_preview_stamps() {
+                    self.bottom = Some(BottomTool::WebPreview);
+                }
+            }
             ServiceId::Http(id) => {
                 self.show_http_request(id);
             }
@@ -522,6 +538,13 @@ impl IdeApp {
             return;
         };
         match selected {
+            ServiceId::WebPreview(stamps) => {
+                if stamps == self.web_preview_stamps() {
+                    self.web_preview_tool(ui);
+                } else {
+                    ui.label("This web preview has closed or changed.");
+                }
+            }
             ServiceId::Http(id) => {
                 if self.http_panel.show_execution(id) {
                     self.http_panel.trusted = !self.safe_mode;

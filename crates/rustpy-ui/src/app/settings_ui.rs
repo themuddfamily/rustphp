@@ -561,7 +561,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::ExternalTools => old.external_tools != new.external_tools,
         SettingsPage::FileWatchers => old.file_watchers != new.file_watchers,
         SettingsPage::Markdown => old.markdown != new.markdown,
-        SettingsPage::WebBrowsers => old.browser != new.browser,
+        SettingsPage::WebBrowsers => old.browser != new.browser || old.web_browsers != new.web_browsers,
         SettingsPage::ExternalDocumentation => old.external_doc_urls != new.external_doc_urls,
         SettingsPage::AiAssistant => old.ai != new.ai,
         SettingsPage::Terminal => old.terminal != new.terminal,
@@ -1348,14 +1348,7 @@ impl IdeApp {
                         });
                         ui.checkbox(&mut ai.refusal_fallback, "Server-side refusal fallback (beta header; retries a declined request on a fallback model)");
                     }
-                    SettingsPage::WebBrowsers => {
-                        ui.heading("Web Browsers and Preview");
-                        ui.horizontal(|ui| {
-                            ui.label("Browser command");
-                            ui.add(egui::TextEdit::singleline(&mut self.settings.browser).hint_text("system default (xdg-open / open)").desired_width(300.0));
-                        });
-                        ui.label(egui::RichText::new("Tools → Open in Browser (Alt+F2) opens the current file with this command.").color(self.theme.text_dim).small());
-                    }
+                    SettingsPage::WebBrowsers => self.web_browsers_settings(ui),
                     SettingsPage::ExternalDocumentation => self.page_external_documentation(ui),
                     SettingsPage::PythonTools => {
                         ui.heading("Debugger and code insight");

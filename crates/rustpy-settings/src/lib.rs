@@ -5,6 +5,7 @@
 //! the shareable project structure in `<project>/.rustpy/project.json`.
 
 pub mod branches;
+pub mod web_browsers;
 pub mod bundle;
 pub mod code_style_schemes;
 pub mod concurrency;
@@ -1009,6 +1010,7 @@ pub struct Settings {
     pub plugin_catalog_url: String,
     /// Browser command for "Open in Browser" (empty = system default).
     pub browser: String,
+    pub web_browsers: web_browsers::Settings,
     /// External Documentation URL patterns that override the built-in ones.
     pub external_doc_urls: Vec<ExternalDocUrl>,
     /// Semantic highlighting of local variables and parameters ("rainbow").

@@ -126,6 +126,7 @@ const BOTTOM_TOOLS: &[BottomTool] = &[
     BottomTool::Coverage,
     BottomTool::Profiler,
     BottomTool::Concurrency,
+    BottomTool::WebPreview,
     BottomTool::HttpClient,
     BottomTool::Database,
     BottomTool::Diagram,
@@ -711,6 +712,7 @@ impl IdeApp {
         out.extend(self.retained_measurement_labels());
         out.extend(self.file_watcher_pending_labels());
         out.extend(self.other_vcs_process_labels());
+        out.extend(self.web_preview_labels());
         if let Some((_, host)) = self.shared_index_download_owner() {
             out.push(format!("Shared index from {host}"));
         }
@@ -929,6 +931,7 @@ impl IdeApp {
     }
 
     pub(super) fn terminate_processes(&mut self) {
+        self.cancel_web_preview_project();
         self.stop_shared_index_download(None);
         self.stop_file_watchers();
         self.stop_other_vcs_operations();

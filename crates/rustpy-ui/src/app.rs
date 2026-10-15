@@ -280,6 +280,7 @@ mod tasks_workspace_ui;
 mod textmate_bundles;
 mod tool_stripes;
 mod tools_ui;
+mod web_preview_ui;
 mod file_watchers;
 mod external_tool_sessions;
 mod undo_history;
@@ -499,6 +500,7 @@ struct ChoicePopup {
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum BottomTool {
+    WebPreview,
     Terminal,
     Run,
     Debug,
@@ -530,6 +532,7 @@ impl BottomTool {
     /// The tool window title in the UI language.
     fn title(self) -> &'static str {
         crate::i18n::tr_static(match self {
+            BottomTool::WebPreview => "Web Preview",
             BottomTool::Documentation => "Documentation",
             BottomTool::Notifications => "Notifications",
             BottomTool::Terminal => "Terminal",
@@ -567,6 +570,7 @@ enum LeftTool {
 }
 
 enum Dialog {
+    OpenWebUrl,
     GitHubModal,
     None,
     GoToLine(String),
@@ -949,6 +953,7 @@ pub struct IdeApp {
     floating_bottom: bool,
     bottom_maximized: bool,
     watcher_runtime: file_watchers::Runtime,
+    web_preview: web_preview_ui::Workspace,
     pending_tool: Option<rustpy_settings::ExternalTool>,
     external_tool_sessions: external_tool_sessions::Workspace,
     startup_tasks_done: bool,
@@ -1176,6 +1181,7 @@ impl IdeApp {
             floating_bottom: false,
             bottom_maximized: false,
             watcher_runtime: file_watchers::Runtime::default(),
+            web_preview: web_preview_ui::Workspace::default(),
             pending_tool: None,
             external_tool_sessions: Default::default(),
             startup_tasks_done: false,
@@ -5088,6 +5094,7 @@ impl IdeApp {
         self.persist_encoding_overrides();
         self.reconcile_document_markers();
         if disk_changed {
+            self.web_preview_saved(&path);
             let actions = self.save_actions_apply(&path);
             if actions && self.settings.save_actions.run_file_watchers { self.run_file_watchers(&path); }
             if !self.safe_mode { self.test_panel.on_source_change(&path); }
@@ -5922,34 +5929,10 @@ impl IdeApp {
                 self.settings.semantic_highlighting = !self.settings.semantic_highlighting;
                 let _ = self.settings.save();
             }
-            OpenInBrowser => {
-                if let Some(p) = self
-                    .active
-                    .and_then(|i| self.tabs.get(i))
-                    .and_then(|t| t.state.path.clone())
-                {
-                    let browser = self.settings.browser.trim().to_string();
-                    let cmd = if browser.is_empty() {
-                        if cfg!(target_os = "macos") {
-                            "open".to_string()
-                        } else if cfg!(windows) {
-                            "cmd".to_string()
-                        } else {
-                            "xdg-open".to_string()
-                        }
-                    } else {
-                        browser
-                    };
-                    let mut command = std::process::Command::new(&cmd);
-                    if cfg!(windows) && cmd == "cmd" {
-                        command.args(["/C", "start", ""]);
-                    }
-                    match command.arg(&p).spawn() {
-                        Ok(_) => self.set_status(format!("Opened {} in browser", p.display())),
-                        Err(e) => self.set_status(format!("Cannot open browser: {e}")),
-                    }
-                }
-            }
+            OpenInBrowser => self.open_current_web_preview(false),
+            OpenWebPreview => self.open_current_web_preview(true),
+            ToggleWebPreview => self.toggle_bottom(BottomTool::WebPreview),
+            OpenUrl => self.dialog=Dialog::OpenWebUrl,
             BuildSphinxDocs => self.build_sphinx_docs(),
             RunDocutilsTask => self.run_docutils_task(),
             OpenDocumentationPreview => self.open_documentation_preview(),
@@ -7236,7 +7219,7 @@ impl IdeApp {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
-                for a in [Action::OpenInBrowser, Action::BuildSphinxDocs, Action::RunDocutilsTask, Action::OpenDocumentationPreview, Action::RunManageTask, Action::AddRemoteInterpreter, Action::QuickList, Action::SaveFileAsTemplate] {
+                for a in [Action::OpenInBrowser, Action::OpenWebPreview, Action::ToggleWebPreview, Action::OpenUrl, Action::BuildSphinxDocs, Action::RunDocutilsTask, Action::OpenDocumentationPreview, Action::RunManageTask, Action::AddRemoteInterpreter, Action::QuickList, Action::SaveFileAsTemplate] {
                     item(ui, &mut pending, a);
                 }
                 item(ui, &mut pending, Action::CreateLauncherScript);
@@ -7740,6 +7723,7 @@ impl IdeApp {
             self.svg_preview_view(ui, i);
             return;
         }
+        self.web_browser_bar(ui,i);
         if matches!(
             self.tabs[i].state.language,
             Language::Markdown | Language::Rst
@@ -8726,6 +8710,7 @@ impl IdeApp {
                 BottomTool::Endpoints,
                 BottomTool::Notifications,
                 BottomTool::Documentation,
+                BottomTool::WebPreview,
             ] {
                 if ui.selectable_label(current == tool, tool.title()).clicked() {
                     self.bottom = Some(tool);
@@ -9092,6 +9077,7 @@ impl IdeApp {
                     }
                 }
             }
+            BottomTool::WebPreview => self.web_preview_tool(ui),
             BottomTool::Coverage => {
                 self.configure_coverage();
                 let mono = egui::FontId::new(
@@ -10165,6 +10151,7 @@ impl IdeApp {
                 }
             }
             Dialog::OpenTask(st) => self.draw_open_task(ctx, st),
+            Dialog::OpenWebUrl => self.web_url_dialog(ctx),
             Dialog::ToolPrompt(st) => self.tool_prompt_dialog(ctx, st),
             Dialog::NewFromTemplate(st) => self.new_from_template_dialog(ctx, st),
             Dialog::ManageSettings {
@@ -10973,6 +10960,7 @@ impl eframe::App for IdeApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.web_preview_begin_frame(ui.ctx());
         self.poll_vcs_mappings(ui.ctx());
         self.poll_other_vcs(ui.ctx());
         self.theme.bind_editor_scheme(&self.scheme);
@@ -12009,6 +11997,7 @@ impl eframe::App for IdeApp {
             }
         }
         if self.exit_requested {
+            self.cancel_web_preview_project();
             self.stop_svg_previews();
             self.cancel_directory_comparisons();
             self.cancel_native_skeletons();
@@ -12018,6 +12007,7 @@ impl eframe::App for IdeApp {
             self.poll_directory_comparison(&ctx);
             self.poll_native_skeletons(&ctx);
             if self.svg_jobs.is_active()
+                || self.web_preview_pending()
                 || (self.directory_comparisons_pending() || self.native_skeletons_pending() || self.run_workflows_pending())
             {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -12028,6 +12018,7 @@ impl eframe::App for IdeApp {
             let _ = self.settings_to_persist().save();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        self.web_preview_frame(_frame,ui.ctx());
     }
 
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {

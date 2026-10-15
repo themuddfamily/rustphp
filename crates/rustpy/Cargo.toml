@@ -11,6 +11,9 @@ default-run = "rustpy"
 name = "rustpy"
 path = "src/main.rs"
 
+[features]
+native-web-preview = ["rustpy-ui/native-web-preview"]
+
 [dependencies]
 rustpy-ui.workspace = true
 rustpy-lsp.workspace = true
