@@ -30,6 +30,7 @@ pub mod runtime_docs;
 pub mod runtime_types;
 pub mod scope;
 pub mod static_cond;
+mod stub_annotations;
 pub mod stub_docs;
 pub mod types;
 pub mod typeshed;

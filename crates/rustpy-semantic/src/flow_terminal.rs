@@ -31,6 +31,16 @@ impl Authority {
         self.modules.contains(module) && !self.retired_members.contains("Literal")
     }
 
+    pub(super) fn enum_match_coverage(
+        &self,
+        file: &FileInfo,
+        statement: &ast::MatchStmt,
+    ) -> Option<Vec<bool>> {
+        crate::match_support::finite_enum_coverage(file, statement, |from, binding| {
+            self.project_imports.get(&(from.id, binding)).cloned()
+        })
+    }
+
     /// Conservative retained-source weight for the per-Inferer cache.
     /// Shared Arcs are counted once within a capture and again across entries,
     /// so the aggregate cache limit cannot undercount shared dependencies.
@@ -91,6 +101,7 @@ impl Authority {
                     ))
                 .then_some(import.module.as_str())
             })
+            .chain(std::iter::once("builtins"))
             .collect();
         for module in required {
             let captured = db.module(module);

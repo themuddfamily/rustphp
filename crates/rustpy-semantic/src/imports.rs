@@ -109,6 +109,56 @@ fn unused_import_candidates_with_policy(
             }
         }
     }
+    // Type comments and structured docstring type fields are maintained type
+    // consumers too. Optimizing imports must not erase their dependencies.
+    let mut external_types = Vec::new();
+    use rustpy_syntax::ast::AstNode;
+    for function in file
+        .parse
+        .syntax_node()
+        .descendants()
+        .filter_map(rustpy_syntax::ast::FuncDef::cast)
+    {
+        if let Some(doc) = function.docstring() {
+            let parsed = crate::docstrings::parse(&doc.value());
+            external_types.extend(parsed.params.into_iter().filter_map(|(_, ty, _)| ty));
+            if let Some((Some(ty), _)) = parsed.returns {
+                external_types.push(ty);
+            }
+        }
+    }
+    for token in file
+        .parse
+        .syntax_node()
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+    {
+        if token.kind() != rustpy_syntax::SyntaxKind::COMMENT {
+            continue;
+        }
+        if let Some(value) = token
+            .text()
+            .trim_start_matches('#')
+            .trim_start()
+            .strip_prefix("type:")
+        {
+            let value = value.trim();
+            if value != "ignore" && !value.starts_with("ignore[") {
+                external_types.push(value.to_owned());
+            }
+        }
+    }
+    let external_names: std::collections::HashSet<String> = external_types
+        .iter()
+        .flat_map(|ty| ty.split(|c: char| !rustpy_core::is_ident_continue(c)))
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect();
+    for binding in &file.scopes.bindings {
+        if binding.scope == module_scope && external_names.contains(binding.name.as_str()) {
+            used_names.insert(binding.name.as_str());
+        }
+    }
     let mut out = Vec::new();
     for (i, b) in file.scopes.bindings.iter().enumerate() {
         let BindingKind::Import(info) = &b.kind else {

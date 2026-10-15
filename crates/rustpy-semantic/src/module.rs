@@ -59,6 +59,12 @@ impl ModuleSource {
     }
 }
 
+#[derive(Clone, Debug)]
+struct Resolution {
+    source: Option<ModuleSource>,
+    import_available: bool,
+}
+
 /// Resolves dotted module names to sources.
 #[derive(Debug)]
 pub struct ModuleResolver {
@@ -66,12 +72,14 @@ pub struct ModuleResolver {
     pub roots: Vec<PathBuf>,
     /// Interpreter search paths (site-packages, …).
     pub search_paths: Vec<PathBuf>,
+    /// User Python Stubs library roots, before project/interpreter fallbacks.
+    pub stub_roots: Vec<PathBuf>,
     excluded: Vec<PathBuf>,
     excluded_library_roots: Vec<PathBuf>,
     pub python_version: typeshed::PyVersion,
     /// `sys.platform` of the target interpreter (the host's by default).
     pub platform: String,
-    cache: RwLock<FxHashMap<String, Option<ModuleSource>>>,
+    cache: RwLock<FxHashMap<String, Resolution>>,
     frozen: bool,
     frozen_sources: FxHashMap<String, PathBuf>,
     missing_dependency: std::sync::atomic::AtomicBool,
@@ -88,6 +96,7 @@ impl ModuleResolver {
         Self {
             roots,
             search_paths,
+            stub_roots: Vec::new(),
             excluded: Vec::new(),
             excluded_library_roots: Vec::new(),
             python_version,
@@ -112,6 +121,7 @@ impl ModuleResolver {
             self.search_paths.clone(),
             self.python_version,
         )
+        .with_stub_roots(self.stub_roots.clone())
         .with_platform(&self.platform)
         .with_excluded(self.excluded.clone());
         frozen.excluded_library_roots = self.excluded_library_roots.clone();
@@ -121,7 +131,10 @@ impl ModuleResolver {
             catalogue.iter().map(|(_, path)| path.clone()).collect();
         for (name, _) in catalogue {
             token.check()?;
-            answers.insert(name.clone(), self.resolve(&name));
+            self.resolve(&name);
+            if let Some(answer) = self.cache.read().get(&name).cloned() {
+                answers.insert(name.clone(), answer);
+            }
             if let Some(path) = self.resolve_source(&name) {
                 let path = rustpy_core::vfs::normalize_path(&path);
                 if paths.contains(&path) {
@@ -129,7 +142,10 @@ impl ModuleResolver {
                 }
             }
         }
-        for source in answers.values_mut().flatten() {
+        for source in answers
+            .values_mut()
+            .filter_map(|answer| answer.source.as_mut())
+        {
             match source {
                 ModuleSource::File { path, .. }
                 | ModuleSource::Namespace(path)
@@ -148,6 +164,22 @@ impl ModuleResolver {
         !self
             .missing_dependency
             .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Attach user-provided Python Stubs libraries. Roots contain normal module
+    /// paths (`pkg/__init__.pyi`), not distribution metadata directory names.
+    pub fn with_stub_roots(mut self, roots: impl IntoIterator<Item = PathBuf>) -> Self {
+        assert!(
+            !self.frozen,
+            "cannot change stub libraries of a frozen resolver"
+        );
+        self.stub_roots = roots
+            .into_iter()
+            .map(|p| rustpy_core::vfs::normalize_path(&p))
+            .collect();
+        self.stub_roots.dedup();
+        self.invalidate();
+        self
     }
 
     /// Targets the interpreter's `sys.platform` (an empty value keeps the host's).
@@ -215,17 +247,26 @@ impl ModuleResolver {
         self.binaries.write().clear();
     }
 
+    /// Captured provider answer, without treating a known absence as a missing
+    /// snapshot dependency before an open project buffer can supply it.
+    pub(crate) fn cached_source(&self, name: &str) -> Option<Option<ModuleSource>> {
+        self.cache
+            .read()
+            .get(name)
+            .map(|answer| answer.source.clone())
+    }
+
     /// Resolves an absolute dotted name such as `os.path` or `pkg.mod`.
     pub fn resolve(&self, name: &str) -> Option<ModuleSource> {
         if name.is_empty() {
             return None;
         }
         if let Some(hit) = self.cache.read().get(name) {
-            if self.frozen && hit.is_none() {
+            if self.frozen && hit.source.is_none() {
                 self.missing_dependency
                     .store(true, std::sync::atomic::Ordering::Release);
             }
-            return hit.clone();
+            return hit.source.clone();
         }
         if self.frozen {
             let source = (typeshed::stub_for_module(name).is_some()
@@ -237,13 +278,100 @@ impl ModuleResolver {
             }
             return source;
         }
-        let result = self.resolve_uncached(name);
-        self.cache.write().insert(name.to_string(), result.clone());
-        result
+        let selected = self.resolve_uncached(name);
+        let available = selected.as_ref().is_some_and(|source| match source {
+            ModuleSource::Stub(module) => typeshed::is_stdlib(module),
+            _ => true,
+        });
+        let source = self.prefer_vendored_types(name, selected);
+        self.cache.write().insert(
+            name.to_owned(),
+            Resolution {
+                source: source.clone(),
+                import_available: available,
+            },
+        );
+        source
+    }
+
+    /// Runtime availability captured alongside the selected type source. Bundled
+    /// third-party types never imply that their runtime dependency is installed.
+    pub fn import_available(&self, name: &str) -> bool {
+        self.resolve(name);
+        if let Some(answer) = self.cache.read().get(name) {
+            return answer.import_available;
+        }
+        if self.frozen && !typeshed::is_stdlib(name) {
+            self.missing_dependency
+                .store(true, std::sync::atomic::Ordering::Release);
+            return false;
+        }
+        typeshed::is_stdlib(name) && typeshed::module_available(name, self.python_version)
+    }
+
+    fn prefer_vendored_types(
+        &self,
+        name: &str,
+        selected: Option<ModuleSource>,
+    ) -> Option<ModuleSource> {
+        if typeshed::is_stdlib(name)
+            || typeshed::stub_for_module(name).is_none()
+            || !typeshed::module_available(name, self.python_version)
+        {
+            return selected;
+        }
+        let Some(source) = selected.as_ref() else {
+            return selected;
+        };
+        let Some(path) = source.path() else {
+            return selected;
+        };
+        if self.stub_roots.iter().any(|root| path.starts_with(root))
+            || path.extension().is_some_and(|extension| extension == "pyi")
+        {
+            return selected;
+        }
+        // Use the most specific source root: an interpreter environment may be
+        // nested inside a project, and must not inherit project-source priority.
+        let project = self
+            .roots
+            .iter()
+            .filter(|root| path.starts_with(root))
+            .map(|root| root.components().count())
+            .max();
+        let library = self
+            .search_paths
+            .iter()
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| root.components().count());
+        let Some(root) = library else {
+            return selected;
+        };
+        if project.is_some_and(|depth| depth >= root.components().count()) {
+            return selected;
+        }
+        let mut parent = if matches!(source, ModuleSource::Namespace(_)) {
+            Some(path)
+        } else {
+            path.parent()
+        };
+        while let Some(directory) = parent {
+            if directory == root || !directory.starts_with(root) {
+                break;
+            }
+            if directory.join("py.typed").is_file() {
+                return selected;
+            }
+            parent = directory.parent();
+        }
+        Some(ModuleSource::Stub(name.to_owned()))
     }
 
     fn resolve_uncached(&self, name: &str) -> Option<ModuleSource> {
         let parts: Vec<&str> = name.split('.').collect();
+        if let Some((source, _)) = self.locate(&self.stub_roots, &parts) {
+            return Some(source);
+        }
         // Project files shadow the stdlib (like sys.path[0]), except for `builtins`/`typing` core modules.
         let protected = matches!(
             parts[0],
@@ -261,23 +389,42 @@ impl ModuleResolver {
         }
         // The typed stdlib stubs win over the interpreter's untyped sources
         // (its sys.path includes the stdlib directory itself).
-        if typeshed::stub_for_module(name).is_some()
-            && typeshed::module_available(name, self.python_version)
-        {
+        if typeshed::is_stdlib(name) && typeshed::module_available(name, self.python_version) {
             return Some(ModuleSource::Stub(name.to_string()));
         }
         if !protected {
-            // PEP 561: an installed stub-only package (`<name>-stubs`) shadows the
-            // runtime package. A partial one (no stub for this submodule, or only a
-            // namespace directory) falls through to the runtime package.
+            // A complete stub package owns its whole subtree. Only explicitly
+            // partial distributions merge missing modules with runtime sources;
+            // namespace stub portions remain open for other distributions.
             let stubs_top = format!("{}-stubs", parts[0]);
             let mut stub_parts = parts.clone();
             stub_parts[0] = &stubs_top;
             for root in &self.search_paths {
-                if let Some(src @ ModuleSource::File { .. }) =
-                    self.resolve_in_dir(root, &stub_parts)
-                {
-                    return Some(src);
+                let package = root.join(&stubs_top);
+                if self.is_excluded(&package) {
+                    continue;
+                }
+                let selected = self.resolve_in_dir(root, &stub_parts);
+                if matches!(selected, Some(ModuleSource::File { .. })) {
+                    return selected;
+                }
+                let mut ancestor = package;
+                let mut partial = false;
+                for component in 0..stub_parts.len() {
+                    if component > 0 {
+                        ancestor.push(stub_parts[component]);
+                    }
+                    partial |= std::fs::read_to_string(ancestor.join("py.typed"))
+                        .ok()
+                        .is_some_and(|marker| marker.lines().any(|line| line.trim() == "partial"));
+                    // Namespace portions may be distributed separately; a
+                    // regular child package still owns its descendants.
+                    if component + 1 < stub_parts.len()
+                        && ancestor.join("__init__.pyi").is_file()
+                        && !partial
+                    {
+                        return None;
+                    }
                 }
             }
         }
@@ -287,7 +434,13 @@ impl ModuleResolver {
             .chain(self.search_paths.iter())
             .cloned()
             .collect();
-        self.locate(&dirs, &parts).map(|(source, _)| source)
+        self.locate(&dirs, &parts)
+            .map(|(source, _)| source)
+            .or_else(|| {
+                (typeshed::stub_for_module(name).is_some()
+                    && typeshed::module_available(name, self.python_version))
+                .then(|| ModuleSource::Stub(name.to_owned()))
+            })
     }
 
     /// The Python source of `name` in the interpreter's search paths only
@@ -482,7 +635,12 @@ impl ModuleResolver {
         }
         let mut best: Option<(usize, Vec<String>)> = None;
         let mut fallback: Option<Vec<String>> = None;
-        for root in self.roots.iter().chain(self.search_paths.iter()) {
+        for root in self
+            .stub_roots
+            .iter()
+            .chain(self.roots.iter())
+            .chain(self.search_paths.iter())
+        {
             let Ok(rel) = file.strip_prefix(root) else {
                 continue;
             };
@@ -527,7 +685,10 @@ impl ModuleResolver {
                 .read()
                 .iter()
                 .filter_map(|(name, source)| {
-                    source.as_ref().and_then(|_| name.strip_prefix(&prefix))
+                    source
+                        .source
+                        .as_ref()
+                        .and_then(|_| name.strip_prefix(&prefix))
                 })
                 .filter(|name| !name.contains('.'))
                 .map(str::to_owned)
@@ -558,8 +719,9 @@ impl ModuleResolver {
             | Some(ModuleSource::Binary(_)) => {}
             Some(ModuleSource::Namespace(_)) => {
                 let roots: Vec<_> = self
-                    .roots
+                    .stub_roots
                     .iter()
+                    .chain(self.roots.iter())
                     .chain(self.search_paths.iter())
                     .cloned()
                     .collect();
@@ -595,12 +757,17 @@ impl ModuleResolver {
                 .cache
                 .read()
                 .iter()
-                .filter(|(name, source)| source.is_some() && !name.contains('.'))
+                .filter(|(name, source)| source.source.is_some() && !name.contains('.'))
                 .map(|(name, _)| name.clone())
                 .collect();
         }
         let mut out: Vec<String> = Vec::new();
-        for root in self.roots.iter().chain(self.search_paths.iter()) {
+        for root in self
+            .stub_roots
+            .iter()
+            .chain(self.roots.iter())
+            .chain(self.search_paths.iter())
+        {
             out.extend(list_dir_modules(root));
         }
         out.extend(
@@ -854,7 +1021,17 @@ mod tests {
                 is_package: false
             })
         );
-        // Partial stubs: modules without a stub come from the runtime package.
+        // Missing partial-stub modules use vendor types for an untyped package,
+        // then prefer the runtime package when it declares inline typing.
+        std::fs::write(site.join("requests-stubs/py.typed"), "partial\n").unwrap();
+        r.invalidate();
+        assert_eq!(
+            r.resolve("requests.adapters"),
+            Some(ModuleSource::Stub("requests.adapters".to_owned()))
+        );
+        assert!(r.import_available("requests.adapters"));
+        std::fs::write(site.join("requests/py.typed"), "").unwrap();
+        r.invalidate();
         assert_eq!(
             r.resolve("requests.adapters"),
             Some(ModuleSource::File {
@@ -985,6 +1162,61 @@ mod tests {
 #[cfg(test)]
 mod frozen_exclusion_policy_tests {
     use super::*;
+    #[test]
+    fn bundled_types_do_not_install_dependencies_or_invent_frozen_import_answers() {
+        let root = tempdir::TempDir::new("bundled-import-availability").unwrap();
+        let resolver = ModuleResolver::new(vec![root.path().to_path_buf()], vec![], (3, 12));
+        assert!(matches!(
+            resolver.resolve("requests"),
+            Some(ModuleSource::Stub(_))
+        ));
+        assert!(!resolver.import_available("requests"));
+        let frozen = resolver
+            .frozen_catalogue(std::iter::empty(), &rustpy_core::CancellationToken::new())
+            .unwrap();
+        assert!(!frozen.import_available("requests"));
+        assert!(frozen.import_available("json"));
+        assert!(frozen.snapshot_complete());
+
+        std::fs::write(root.path().join("requests.py"), "installed = True\n").unwrap();
+        assert!(!resolver.import_available("requests"));
+        resolver.invalidate();
+        assert!(resolver.import_available("requests"));
+        assert!(!frozen.import_available("requests"));
+        assert!(
+            frozen.snapshot_complete(),
+            "captured absence is still complete"
+        );
+
+        assert!(
+            frozen.resolve("yaml").is_some(),
+            "immutable type data remains available"
+        );
+        assert!(!frozen.import_available("yaml"));
+        assert!(
+            !frozen.snapshot_complete(),
+            "uncaptured dependency needs a fresh snapshot"
+        );
+
+        let installed = ModuleResolver::new(vec![], vec![root.path().to_path_buf()], (3, 12));
+        assert!(matches!(
+            installed.resolve("requests"),
+            Some(ModuleSource::Stub(_))
+        ));
+        assert!(installed.import_available("requests"));
+        let captured = installed
+            .frozen_catalogue(std::iter::empty(), &rustpy_core::CancellationToken::new())
+            .unwrap();
+        std::fs::remove_file(root.path().join("requests.py")).unwrap();
+        installed.invalidate();
+        assert!(!installed.import_available("requests"));
+        assert!(captured.import_available("requests"));
+        assert!(
+            captured.snapshot_complete(),
+            "captured installation stays immutable"
+        );
+    }
+
     #[test]
     #[should_panic(expected = "cannot change exclusions of a frozen resolver")]
     fn frozen_policy_builder_refuses_change_before_cached_answers_can_be_reused() {

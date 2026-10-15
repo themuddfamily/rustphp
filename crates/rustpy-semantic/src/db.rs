@@ -51,6 +51,14 @@ impl DiskStamp {
 /// before comparing its stamp again (explicit path lookups always compare).
 const RECHECK_MS: u64 = 1000;
 
+/// Import edges are keyed by immutable source versions and resolution generation.
+#[derive(Clone)]
+struct ImportGraph {
+    generation: u64,
+    sources: Vec<std::sync::Weak<FileInfo>>,
+    importers: FxHashMap<FileId, Vec<std::sync::Weak<FileInfo>>>,
+}
+
 /// Everything the analyzer knows about one file.
 #[derive(Debug)]
 pub struct FileInfo {
@@ -78,6 +86,9 @@ pub struct FileInfo {
     /// Names of this version's `@deprecated` definitions, computed on demand
     /// (`PyDeprecation` consults every loaded file on each inspection).
     pub(crate) deprecated_names: std::sync::OnceLock<Vec<smol_str::SmolStr>>,
+    /// Content-derived declarations, shared by hierarchy and navigation queries.
+    /// Lives on the immutable source version, so edits cannot reuse stale ranges.
+    class_declarations: std::sync::OnceLock<Vec<crate::types::ClassRef>>,
     /// When a disk copy was last looked up (database clock, ms): the cache
     /// drops the least recently used ones first.
     last_used: AtomicU64,
@@ -127,8 +138,25 @@ impl FileInfo {
             last_used: AtomicU64::new(0),
             flow: Default::default(),
             deprecated_names: std::sync::OnceLock::new(),
+            class_declarations: std::sync::OnceLock::new(),
         }
     }
+    /// Class declarations of this exact source version, including nested classes.
+    pub fn class_declarations(&self) -> &[crate::types::ClassRef] {
+        self.class_declarations.get_or_init(|| {
+            self.scopes
+                .bindings
+                .iter()
+                .filter(|binding| matches!(binding.kind, scope::BindingKind::Class))
+                .map(|binding| crate::types::ClassRef {
+                    file: self.id,
+                    range: binding.node_range,
+                    name: binding.name.clone(),
+                })
+                .collect()
+        })
+    }
+
     /// An unpublished view of candidate text with this file's semantic context.
     /// Parsing and version-dependent caches are fresh; no live database is changed.
     pub fn with_candidate_text(&self, text: String) -> Self {
@@ -150,6 +178,7 @@ impl FileInfo {
             last_used: AtomicU64::new(0),
             flow: Default::default(),
             deprecated_names: std::sync::OnceLock::new(),
+            class_declarations: std::sync::OnceLock::new(),
         }
     }
 
@@ -334,6 +363,8 @@ pub struct Analysis {
     frozen: bool,
     missing_dependency: AtomicBool,
     snapshot_next_id: AtomicU32,
+    import_graph: RwLock<Option<Arc<ImportGraph>>>,
+    pub(crate) hierarchy_index: RwLock<Option<Arc<crate::hierarchy::HierarchyIndex>>>,
 }
 
 impl Analysis {
@@ -353,8 +384,23 @@ impl Analysis {
             frozen: false,
             missing_dependency: AtomicBool::new(false),
             snapshot_next_id: AtomicU32::new(0),
+            hierarchy_index: RwLock::new(None),
+            import_graph: RwLock::new(None),
             runtime_docs: RwLock::new(Arc::default()),
         }
+    }
+
+    /// Configure explicit user stub roots before sharing this database. Resolver
+    /// resolution and frozen catalogues retain the same ordered roots.
+    pub fn with_stub_roots(mut self, roots: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.resolver = self.resolver.with_stub_roots(roots);
+        self.files.write().by_module.clear();
+        self.world_changed();
+        self
+    }
+
+    pub(crate) fn source_generation(&self) -> u64 {
+        self.revisions.lock().last
     }
 
     pub(crate) fn is_snapshot(&self) -> bool {
@@ -783,6 +829,25 @@ impl Analysis {
         let path = normalized.as_path();
         match self.cached(path) {
             Some(f) => self.fresh(f, true),
+            None if path.starts_with("<typeshed>") => {
+                // Browse the bundled library independently of import resolution.
+                // In particular, do not populate by_module: user stub roots and
+                // project modules must retain their ordinary precedence.
+                let relative = path.strip_prefix("<typeshed>").ok()?;
+                if relative
+                    .components()
+                    .any(|part| !matches!(part, std::path::Component::Normal(_)))
+                {
+                    return None;
+                }
+                let source = relative.to_str()?.strip_suffix(".pyi")?;
+                let module = source.replace(std::path::MAIN_SEPARATOR, ".");
+                if module.is_empty() || module.split('.').any(str::is_empty) {
+                    return None;
+                }
+                let text = crate::typeshed::stub_for_module(&module)?;
+                self.insert_virtual(path.to_path_buf(), Some(module), text.to_owned(), true)
+            }
             None => self.load(path, None),
         }
     }
@@ -962,13 +1027,25 @@ impl Analysis {
 
     /// The file implementing a dotted module name, if resolvable.
     pub fn module(&self, name: &str) -> Option<Arc<FileInfo>> {
+        // The name cache is populated by indexing and editor buffers as well as
+        // import resolution. Only the resolver-selected provider owns imports.
+        let src = if self.frozen {
+            // A captured open buffer can supply a module that does not exist
+            // on disk. Consult the captured provider without declaring it an
+            // uncaptured dependency before checking that buffer's authority.
+            self.resolver
+                .cached_source(name)
+                .unwrap_or_else(|| self.resolver.resolve(name))
+        } else {
+            self.resolver.resolve(name)
+        };
         let hit = self.files.read().by_module.get(name).copied();
         match hit {
             Some(None) => {
                 if self.frozen {
                     self.missing_dependency.store(true, Ordering::Release);
                 }
-                return None;
+                src.as_ref()?;
             }
             Some(Some(id)) => {
                 let cached = self.files.read().by_id.get(&id).cloned();
@@ -976,7 +1053,84 @@ impl Analysis {
                     Some(f) => self.fresh(f, false),
                     None => self.file(id),
                 } {
-                    if !self.resolver.is_excluded(&f.path) {
+                    let selected_path = match &src {
+                        Some(ModuleSource::File { path, .. })
+                        | Some(ModuleSource::Binary(path)) => Some(path.clone()),
+                        Some(ModuleSource::Namespace(path)) => Some(path.join("__init__.py")),
+                        Some(ModuleSource::Stub(stub)) => Some(PathBuf::from(format!(
+                            "<typeshed>/{}.pyi",
+                            stub.replace('.', "/")
+                        ))),
+                        None => None,
+                    };
+                    let selected = selected_path.as_ref().is_some_and(|path| {
+                        if self.frozen || path.starts_with("<typeshed>") {
+                            path == &f.path
+                        } else {
+                            normalize_path(path) == f.path
+                        }
+                    });
+                    // Unsaved source modules may not exist on disk yet. Retain
+                    // their project authority, but never override an explicit
+                    // stub library or a different selected project provider.
+                    let project_depth = self
+                        .resolver
+                        .roots
+                        .iter()
+                        .filter(|root| f.path.starts_with(root))
+                        .map(|root| root.components().count())
+                        .max();
+                    let library_depth = self
+                        .resolver
+                        .search_paths
+                        .iter()
+                        .chain(&self.resolver.stub_roots)
+                        .filter(|root| f.path.starts_with(root))
+                        .map(|root| root.components().count())
+                        .max();
+                    let project_buffer = f.is_open
+                        && project_depth.is_some_and(|depth| {
+                            library_depth.is_none_or(|library| depth > library)
+                        });
+                    let selected_priority = selected_path.as_ref().is_some_and(|path| {
+                        if self
+                            .resolver
+                            .stub_roots
+                            .iter()
+                            .any(|root| path.starts_with(root))
+                        {
+                            return true;
+                        }
+                        let project = self
+                            .resolver
+                            .roots
+                            .iter()
+                            .filter(|root| path.starts_with(root))
+                            .map(|root| root.components().count())
+                            .max();
+                        let library = self
+                            .resolver
+                            .search_paths
+                            .iter()
+                            .filter(|root| path.starts_with(root))
+                            .map(|root| root.components().count())
+                            .max();
+                        project.is_some_and(|depth| library.is_none_or(|library| depth >= library))
+                    });
+                    let protected = matches!(
+                        name.split('.').next(),
+                        Some(
+                            "builtins"
+                                | "typing"
+                                | "typing_extensions"
+                                | "_typeshed"
+                                | "collections"
+                                | "abc"
+                        )
+                    );
+                    if !self.resolver.is_excluded(&f.path)
+                        && (selected || (project_buffer && !selected_priority && !protected))
+                    {
                         return Some(f);
                     }
                 }
@@ -986,7 +1140,6 @@ impl Analysis {
             }
             None => {}
         }
-        let src = self.resolver.resolve(name);
         if self.frozen && src.is_none() {
             self.missing_dependency.store(true, Ordering::Release);
         }
@@ -1011,6 +1164,15 @@ impl Analysis {
             .by_module
             .insert(name.to_string(), result.as_ref().map(|f| f.id));
         result
+    }
+
+    /// Resolves an import target while preserving missing-dependency diagnostics
+    /// for bundled third-party type information. Open project buffers remain
+    /// valid import targets even before they have been saved to disk.
+    pub fn import_module(&self, name: &str) -> Option<Arc<FileInfo>> {
+        self.module(name).filter(|module| {
+            !module.path.starts_with("<typeshed>") || self.resolver.import_available(name)
+        })
     }
 
     fn insert_virtual(
@@ -1185,6 +1347,151 @@ impl Analysis {
             return None;
         }
         Some(files.by_id.values().cloned().collect())
+    }
+
+    /// Known direct importers, used only as background scheduling hints.
+    /// Broad candidate scans remain authoritative for ordering and fresh text.
+    pub fn importers_of(&self, target: FileId) -> Vec<Arc<FileInfo>> {
+        self.importers_of_cancellable(target, &|| false)
+            .unwrap_or_default()
+    }
+
+    pub fn importers_of_cancellable(
+        &self,
+        target: FileId,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Vec<Arc<FileInfo>>> {
+        if cancelled() {
+            return None;
+        }
+        let mut sources = self.all_files();
+        sources.sort_by_key(|file| file.id.0);
+        let generation = self.source_generation();
+        let cached = self
+            .import_graph
+            .read()
+            .as_ref()
+            .filter(|graph| {
+                graph.generation == generation
+                    && graph.sources.len() == sources.len()
+                    && graph
+                        .sources
+                        .iter()
+                        .zip(&sources)
+                        .all(|(previous, current)| {
+                            previous
+                                .upgrade()
+                                .is_some_and(|previous| Arc::ptr_eq(&previous, current))
+                        })
+            })
+            .cloned();
+        let graph = if let Some(graph) = cached {
+            graph
+        } else {
+            let mut importers: FxHashMap<FileId, Vec<std::sync::Weak<FileInfo>>> =
+                FxHashMap::default();
+            let modules: FxHashMap<_, _> = sources
+                .iter()
+                .filter_map(|file| file.module_name.as_deref().map(|name| (name, file.id)))
+                .collect();
+            for source in &sources {
+                if cancelled() {
+                    return None;
+                }
+                let mut add = |module: &str, level: usize, imported: Option<&str>| {
+                    let mut parts: Vec<_> = if level == 0 {
+                        Vec::new()
+                    } else {
+                        let mut parts: Vec<_> = source
+                            .module_name
+                            .as_deref()
+                            .unwrap_or("")
+                            .split('.')
+                            .filter(|part| !part.is_empty())
+                            .collect();
+                        let package = source
+                            .path
+                            .file_stem()
+                            .is_some_and(|name| name == "__init__")
+                            || source.path.starts_with("<typeshed>")
+                                && source
+                                    .module_name
+                                    .as_deref()
+                                    .is_some_and(crate::typeshed::is_package);
+                        if !package {
+                            parts.pop();
+                        }
+                        for _ in 1..level {
+                            parts.pop();
+                        }
+                        parts
+                    };
+                    parts.extend(
+                        module
+                            .trim_start_matches('.')
+                            .split('.')
+                            .filter(|part| !part.is_empty()),
+                    );
+                    let module = parts.join(".");
+                    let child = imported.filter(|name| *name != "*").map(|name| {
+                        if module.is_empty() {
+                            name.to_owned()
+                        } else {
+                            format!("{module}.{name}")
+                        }
+                    });
+                    for name in std::iter::once(module.as_str()).chain(child.as_deref()) {
+                        if let Some(target) = modules.get(name) {
+                            let entry = importers.entry(*target).or_default();
+                            if !entry.iter().any(|previous| {
+                                previous
+                                    .upgrade()
+                                    .is_some_and(|previous| previous.id == source.id)
+                            }) {
+                                entry.push(Arc::downgrade(source));
+                            }
+                        }
+                    }
+                };
+                for binding in &source.scopes.bindings {
+                    if cancelled() {
+                        return None;
+                    }
+                    if let scope::BindingKind::Import(import) = &binding.kind {
+                        add(&import.module, import.level, import.name.as_deref());
+                    }
+                }
+                for scope in &source.scopes.scopes {
+                    if cancelled() {
+                        return None;
+                    }
+                    for import in &scope.star_imports {
+                        add(&import.module, import.level, None);
+                    }
+                }
+            }
+            let graph = Arc::new(ImportGraph {
+                generation,
+                sources: sources.iter().map(Arc::downgrade).collect(),
+                importers,
+            });
+            if generation == self.source_generation() {
+                *self.import_graph.write() = Some(graph.clone());
+            }
+            graph
+        };
+        if cancelled() {
+            return None;
+        }
+        Some(
+            graph
+                .importers
+                .get(&target)
+                .into_iter()
+                .flatten()
+                .filter_map(std::sync::Weak::upgrade)
+                .collect(),
+        )
     }
 
     pub fn all_files(&self) -> Vec<Arc<FileInfo>> {
@@ -1956,6 +2263,47 @@ mod candidate_tests {
             .iter()
             .any(|binding| binding.name == "UNIX"));
         assert_eq!(&*live.text, "OLD = 1\n");
+    }
+    #[test]
+    fn import_graph_follows_aliases_stars_and_retires_changed_sources() {
+        let db = Analysis::for_project(Path::new("/import-index"));
+        let base = db.set_file_text(Path::new("/import-index/base.py"), "value=1\n");
+        let child = db.set_file_text(
+            Path::new("/import-index/child.py"),
+            "from base import value as renamed\n",
+        );
+        let star = db.set_file_text(Path::new("/import-index/star.py"), "from base import *\n");
+        let mut importers: Vec<_> = db.importers_of(base).iter().map(|file| file.id.0).collect();
+        importers.sort_unstable();
+        let mut expected = vec![child.0, star.0];
+        expected.sort_unstable();
+        assert_eq!(importers, expected);
+        db.set_file_text(Path::new("/import-index/child.py"), "renamed=2\n");
+        assert_eq!(
+            db.importers_of(base)
+                .iter()
+                .map(|file| file.id)
+                .collect::<Vec<_>>(),
+            [star]
+        );
+    }
+
+    #[test]
+    fn browsing_bundled_stub_does_not_replace_user_resolution() {
+        let dir = tempdir::TempDir::new("rustpy-user-stubs").unwrap();
+        std::fs::write(dir.path().join("typing.pyi"), "user_marker: int\n").unwrap();
+        let db = Analysis::new(ModuleResolver::new(Vec::new(), Vec::new(), (3, 12)))
+            .with_stub_roots([dir.path().to_path_buf()]);
+        let user = db.module("typing").unwrap();
+        let bundled = db
+            .file_for_path(Path::new("<typeshed>/typing.pyi"))
+            .unwrap();
+        assert_ne!(user.id, bundled.id);
+        assert!(bundled.text.contains("TypeVar"));
+        assert_eq!(db.module("typing").unwrap().id, user.id);
+        assert!(db
+            .file_for_path(Path::new("<typeshed>/../typing.pyi"))
+            .is_none());
     }
 }
 

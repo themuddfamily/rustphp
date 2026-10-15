@@ -37,7 +37,8 @@ pub const FORMAT_VERSION: u32 = 1;
 /// What symbol extraction records; part of the header so that indexes built
 /// by an older extractor are rebuilt.
 /// 2: every star import of a module is recorded (1 kept only the first).
-pub const SCHEMA_VERSION: u32 = 2;
+/// 3: receiver-assigned instance attributes are indexed as class members.
+pub const SCHEMA_VERSION: u32 = 3;
 const END: [u8; 4] = *b"END\0";
 /// Largest header metadata accepted.
 const MAX_META: u32 = 1 << 20;

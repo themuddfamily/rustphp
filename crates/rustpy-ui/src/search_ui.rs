@@ -1367,6 +1367,8 @@ impl SearchEverywhere {
             .iter()
             .filter(|s| !self.unsaved_paths.contains(&s.2))
             .chain(&self.unsaved)
+            // Nested symbols are searchable, not module-level import targets.
+            .filter(|symbol| !symbol.0.contains('.'))
     }
 
     /// The project's file index and scope (set by the application every frame).
@@ -1500,15 +1502,16 @@ impl SearchEverywhere {
                 if classes_only && !detail.is_empty() {
                     continue;
                 }
-                if let Some(s) = rustpy_search::fuzzy_score(name, q) {
+                let (container, leaf) = name.rsplit_once('.').unwrap_or(("", name.as_str()));
+                if let Some(s) = rustpy_search::fuzzy_score(leaf, q) {
                     items.push(NavItem::Symbol {
-                        name: name.clone(),
+                        name: leaf.to_owned(),
                         detail: detail.clone(),
                         path: path.clone(),
                         line: *line,
                         score: s + 20,
                         kind: None,
-                        container: String::new(),
+                        container: container.to_owned(),
                         location: String::new(),
                     });
                 }
@@ -1862,38 +1865,37 @@ pub fn scan_symbols_with_progress(root: &Path, progress: &ProgressReporter) -> V
 
 /// `def` / `class` names of one file's text: `(name, signature detail, path, line)`.
 pub fn symbols_in_text(path: &Path, text: &str) -> Vec<Symbol> {
-    let mut out = Vec::new();
-    for (i, line) in text.lines().enumerate() {
-        let t = line.trim_start();
-        let (kw, rest) = if let Some(r) = t.strip_prefix("def ") {
-            ("def", r)
-        } else if let Some(r) = t.strip_prefix("async def ") {
-            ("def", r)
-        } else if let Some(r) = t.strip_prefix("class ") {
-            ("class", r)
-        } else {
-            continue;
-        };
-        let name: String = rest
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect();
-        if name.is_empty() {
-            continue;
-        }
-        let detail = if kw == "def" {
-            rest[name.len()..]
-                .split(':')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_string()
-        } else {
-            String::new()
-        };
-        out.push((name, detail, path.to_path_buf(), i));
-    }
-    out
+    let extracted = rustpy_index::extract(text);
+    extracted
+        .symbols
+        .iter()
+        .filter(|symbol| symbol.kind.is_definition())
+        .map(|symbol| {
+            let mut name = symbol.name.clone();
+            let mut parent = symbol.parent;
+            let mut remaining = 16;
+            while let Some(index) = parent {
+                if remaining == 0 {
+                    break;
+                }
+                remaining -= 1;
+                let Some(owner) = extracted.symbols.get(index as usize) else {
+                    break;
+                };
+                name = format!("{}.{name}", owner.name);
+                parent = owner.parent;
+            }
+            // Existing navigation protocol: an empty detail identifies a class.
+            let detail = if symbol.kind == rustpy_index::SymbolKind::Class {
+                String::new()
+            } else if symbol.detail.is_empty() {
+                symbol.kind.label().to_owned()
+            } else {
+                symbol.detail.clone()
+            };
+            (name, detail, path.to_path_buf(), symbol.line as usize)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -2731,5 +2733,74 @@ mod tests {
             .expect("current pending query announcement");
         assert!(status.1.label().unwrap().contains("Searching;"));
         assert!(!status.1.label().unwrap().contains("Search error:"));
+    }
+    #[test]
+    fn unsaved_symbol_overlay_keeps_variables_and_receiver_attributes() {
+        let symbols = symbols_in_text(
+            Path::new("/unsaved-symbol-index/current.py"),
+            "value=1\nclass C:\n def __init__(this):\n  this.item=1\n def method(this): pass\n",
+        );
+        assert!(symbols
+            .iter()
+            .any(|(name, detail, _, line)| name == "value" && !detail.is_empty() && *line == 0));
+        assert!(symbols
+            .iter()
+            .any(|(name, detail, _, line)| name == "C" && detail.is_empty() && *line == 1));
+        assert!(symbols
+            .iter()
+            .any(|(name, detail, _, line)| name == "C.item" && !detail.is_empty() && *line == 3));
+        assert!(symbols
+            .iter()
+            .any(|(name, detail, _, _)| name == "C.method" && !detail.is_empty()));
+    }
+    #[test]
+    fn indexed_and_unsaved_member_queries_use_same_leaf_and_container() {
+        let source = "class C:\n def __init__(self):\n  self.item=1\n";
+        let scratch = Scratch::new("symbol-overlay-parity", &[("model.py", source)]);
+        let mut search = SearchEverywhere {
+            tab: EverywhereTab::Symbols,
+            query: "item".into(),
+            ..Default::default()
+        };
+        search.index = IndexSnapshot {
+            generation: 1,
+            project: Some(project_index(&scratch.0)),
+            ..Default::default()
+        };
+        let keymap = Keymap::default_keymap();
+        search.rebuild(&scratch.0, &keymap, &[]);
+        let indexed: Vec<_> = search
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                NavItem::Symbol {
+                    name,
+                    container,
+                    line,
+                    ..
+                } => Some((name.clone(), container.clone(), *line)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(indexed, [("item".to_owned(), "C".to_owned(), 2)]);
+        search.set_unsaved([(scratch.0.join("model.py"), source.to_owned())]);
+        search.rebuild(&scratch.0, &keymap, &[]);
+        let unsaved: Vec<_> = search
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                NavItem::Symbol {
+                    name,
+                    container,
+                    line,
+                    ..
+                } => Some((name.clone(), container.clone(), *line)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(unsaved, indexed);
+        assert!(search
+            .import_fix_symbols()
+            .all(|symbol| !symbol.0.contains('.')));
     }
 }

@@ -1843,19 +1843,39 @@ fn attached_root_changes_invalidate_lsp_cache_with_native_and_dynamic_clients() 
             }],
         });
         let query = |c: &mut Client, name: &str| -> bool {
-            let symbols: Option<WorkspaceSymbolResponse> = c
-                .request::<request::WorkspaceSymbolRequest>(WorkspaceSymbolParams {
+            let result = c.raw_request(
+                request::WorkspaceSymbolRequest::METHOD,
+                serde_json::to_value(WorkspaceSymbolParams {
                     query: name.into(),
                     work_done_progress_params: Default::default(),
                     partial_result_params: Default::default(),
-                });
+                })
+                .unwrap(),
+            );
+            let symbols: Option<WorkspaceSymbolResponse> = match result {
+                Ok(value) => serde_json::from_value(value).unwrap(),
+                // The watcher change this test is awaiting can retire a query
+                // already in flight. Retry only that protocol response within
+                // the same deadline; all other failures remain test failures.
+                Err(error) if error.code == lsp_server::ErrorCode::ContentModified as i32 => {
+                    return false;
+                }
+                Err(error) => panic!("workspace/symbol failed: {}", error.message),
+            };
             match symbols {
                 Some(WorkspaceSymbolResponse::Flat(v)) => v.iter().any(|s| s.name == name),
                 Some(WorkspaceSymbolResponse::Nested(v)) => v.iter().any(|s| s.name == name),
                 None => false,
             }
         };
-        assert!(query(&mut c, "existing_attached_scope_file"));
+        let initial_deadline = Instant::now() + Duration::from_secs(5);
+        while !query(&mut c, "existing_attached_scope_file") {
+            assert!(
+                Instant::now() < initial_deadline,
+                "attached root was not indexed"
+            );
+            std::thread::sleep(Duration::from_millis(30));
+        }
         std::fs::write(
             attached.path().join("new.py"),
             "def new_attached_scope_file(): pass\n",

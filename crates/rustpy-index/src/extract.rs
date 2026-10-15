@@ -3,7 +3,8 @@
 //! Recorded are the module-level classes, functions, variables and imported
 //! names (including those inside module-level `if`/`try`/`with` blocks), the
 //! members of classes (methods, nested classes, class variables) and the
-//! module's `__all__`. Function bodies are not entered: local definitions are
+//! module's `__all__` and instance attributes stored through method receivers.
+//! Other local definitions inside function bodies are
 //! not part of a module's API, and PyCharm's Go to Symbol does not list them
 //! either.
 //!
@@ -338,6 +339,132 @@ impl Extractor {
             cut(detail, MAX_DETAIL),
             String::new(),
         );
+        if let Some(class) = parent {
+            self.instance_attributes(f, class);
+        }
+    }
+
+    /// Instance stores belong to the class, not the method's local namespace.
+    /// Respect the actual receiver parameter and skip nested executable scopes.
+    fn instance_attributes(&mut self, function: &ast::FuncDef, class: u32) {
+        if function.decorators().any(|decorator| {
+            decorator.name_text().is_some_and(|name| {
+                matches!(
+                    name.rsplit('.').next(),
+                    Some("staticmethod" | "classmethod")
+                )
+            })
+        }) {
+            return;
+        }
+        let Some(receiver) = function
+            .params()
+            .and_then(|params| params.plain_params().next())
+            .map(|parameter| parameter.name_text())
+        else {
+            return;
+        };
+        let Some(body) = function.body() else {
+            return;
+        };
+        for node in body.syntax().descendants() {
+            if self.out.symbols.len() >= MAX_SYMBOLS_PER_FILE {
+                break;
+            }
+            if node
+                .ancestors()
+                .skip(1)
+                .take_while(|ancestor| ancestor != function.syntax())
+                .any(|ancestor| {
+                    matches!(
+                        ancestor.kind(),
+                        SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::LAMBDA_EXPR
+                    )
+                })
+            {
+                continue;
+            }
+            let (targets, annotation) =
+                if let Some(assignment) = ast::AssignStmt::cast(node.clone()) {
+                    (assignment.targets(), None)
+                } else if let Some(assignment) = ast::AnnAssignStmt::cast(node.clone()) {
+                    if assignment.value().is_none() {
+                        continue;
+                    }
+                    (
+                        assignment.target().into_iter().collect(),
+                        assignment.annotation(),
+                    )
+                } else if let Some(assignment) = ast::AugAssignStmt::cast(node.clone()) {
+                    (assignment.target().into_iter().collect(), None)
+                } else if let Some(iteration) = ast::ForStmt::cast(node.clone()) {
+                    (iteration.target().into_iter().collect(), None)
+                } else if let Some(item) = ast::WithItem::cast(node) {
+                    (item.target().into_iter().collect(), None)
+                } else {
+                    continue;
+                };
+            for target in targets {
+                self.instance_target(&target, &receiver, class, annotation.as_ref(), 0);
+            }
+        }
+    }
+
+    fn instance_target(
+        &mut self,
+        target: &ast::Expr,
+        receiver: &str,
+        class: u32,
+        annotation: Option<&ast::Expr>,
+        depth: usize,
+    ) {
+        if depth > 32 {
+            return;
+        }
+        match target.clone().unparen() {
+            ast::Expr::Attribute(attribute) => {
+                if !matches!(attribute.object().map(ast::Expr::unparen), Some(ast::Expr::Name(name)) if name.name_text() == receiver)
+                {
+                    return;
+                }
+                let Some(token) = attribute.attr() else {
+                    return;
+                };
+                let detail = annotation
+                    .map(|value| {
+                        cut(
+                            format!(": {}", compact(value.syntax(), MAX_DETAIL)),
+                            MAX_DETAIL,
+                        )
+                    })
+                    .unwrap_or_default();
+                self.push(
+                    token.text(),
+                    SymbolKind::Variable,
+                    0,
+                    token.text_range().start().into(),
+                    Some(class),
+                    detail,
+                    String::new(),
+                );
+            }
+            ast::Expr::Tuple(tuple) => {
+                for item in tuple.elements() {
+                    self.instance_target(&item, receiver, class, annotation, depth + 1);
+                }
+            }
+            ast::Expr::List(list) => {
+                for item in list.elements() {
+                    self.instance_target(&item, receiver, class, annotation, depth + 1);
+                }
+            }
+            ast::Expr::Star(star) => {
+                if let Some(item) = star.expr() {
+                    self.instance_target(&item, receiver, class, annotation, depth + 1);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn class(&mut self, c: &ast::ClassDef, parent: Option<u32>, depth: u32) {
@@ -586,6 +713,7 @@ pub(crate) mod tests {
                 ("size".into(), SymbolKind::Variable, Some(widget)),
                 ("LIMIT".into(), SymbolKind::Constant, Some(widget)),
                 ("__init__".into(), SymbolKind::Method, Some(widget)),
+                ("x".into(), SymbolKind::Variable, Some(widget)),
                 ("area".into(), SymbolKind::Method, Some(widget)),
                 ("Inner".into(), SymbolKind::Class, Some(widget)),
                 ("deep".into(), SymbolKind::Method, Some(inner)),
@@ -880,5 +1008,20 @@ pub(crate) mod tests {
                 exact: true
             })
         );
+    }
+    #[test]
+    fn instance_stores_use_actual_receiver_and_store_targets_only() {
+        let file = extract("class C:\n def __init__(this):\n  this.x=1\n  this.label: str='text'\n  (this.y,this.z)=(2,3)\n  this.items[this.not_stored]=1\n  def nested():\n   this.hidden=1\n @staticmethod\n def static(self):\n  self.fake=1\n @classmethod\n def class_method(cls):\n  cls.class_only=1\n");
+        let attributes: Vec<_> = file
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.parent.is_some() && symbol.kind == SymbolKind::Variable)
+            .map(|symbol| symbol.name.as_str())
+            .collect();
+        assert_eq!(attributes, ["x", "label", "y", "z"]);
+        assert_eq!(find(&file, "label").detail, ": str");
+        assert!(attributes
+            .iter()
+            .all(|name| !matches!(*name, "not_stored" | "hidden" | "fake" | "class_only")));
     }
 }

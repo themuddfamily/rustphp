@@ -35,7 +35,7 @@ pub fn doc_for_type(db: &Analysis, ty: &Type) -> Option<String> {
 /// range of the `def` / `class` statement (`None` for a module).
 pub(crate) fn definition_of(ty: &Type) -> Option<(rustpy_core::FileId, Option<TextRange>)> {
     match ty {
-        Type::Function(sig) | Type::BoundMethod(sig, _) => {
+        Type::Function(sig) | Type::Callable(sig) | Type::BoundMethod(sig, _) => {
             sig.def.as_ref().map(|d| (d.file, Some(d.range)))
         }
         Type::Overloaded(sigs) => sigs

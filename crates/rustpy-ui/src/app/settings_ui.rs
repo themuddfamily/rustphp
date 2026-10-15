@@ -38,6 +38,7 @@ pub(super) enum SettingsPage {
     TextMateBundles,
     Todo,
     Interpreter,
+    PythonStubs,
     ProjectStructure,
     Terminal,
     VersionControl,
@@ -80,6 +81,7 @@ impl SettingsPage {
             SettingsPage::TextMateBundles => "Editor › TextMate Bundles",
             SettingsPage::Todo => "Editor › TODO",
             SettingsPage::Interpreter => "Project › Python Interpreter",
+            SettingsPage::PythonStubs => "Project › Python Stubs",
             SettingsPage::ProjectStructure => "Project › Project Structure",
             SettingsPage::Terminal => "Tools › Terminal",
             SettingsPage::VersionControl => "Version Control › Git",
@@ -131,6 +133,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
         "Project",
         &[
             ("Python Interpreter", SettingsPage::Interpreter),
+            ("Python Stubs", SettingsPage::PythonStubs),
             ("Project Structure", SettingsPage::ProjectStructure),
         ],
     ),
@@ -223,6 +226,7 @@ pub(super) struct SettingsUi {
     pub ui_theme_file: String,
     pub ui_theme_entries: Option<Vec<(String, Result<rustpy_settings::ui_themes::Theme, String>)>>,
     pub interpreter_input: String,
+    pub stub_root_input: String,
     pub venv_status: Option<String>,
     /// Project-owned environment creation: target, progression and active command.
     pub venv_rx: Option<(
@@ -493,6 +497,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::ReaderMode => a.reader_mode != b.reader_mode,
         SettingsPage::Inspections => old.inspections != new.inspections,
         SettingsPage::CodeCompletion => old.completion != new.completion,
+        SettingsPage::PythonStubs => old.python_stub_roots != new.python_stub_roots,
         SettingsPage::PythonTools => {
             old.collect_runtime_types != new.collect_runtime_types
                 || old.docstring_format != new.docstring_format
@@ -1319,6 +1324,7 @@ impl IdeApp {
                     SettingsPage::TextMateBundles => self.page_textmate_bundles(ui),
                     SettingsPage::Todo => self.todo_settings(ui),
                     SettingsPage::Interpreter => self.page_interpreter(ui),
+                    SettingsPage::PythonStubs => self.page_python_stubs(ui),
                     SettingsPage::ProjectStructure => self.page_project_structure(ui),
                     SettingsPage::Notifications => self.page_notifications(ui),
                     SettingsPage::Terminal => self.page_terminal(ui),
@@ -1347,6 +1353,9 @@ impl IdeApp {
                 .map(|s| s.settings.clone())
             {
                 self.apply_netsec_settings(&old);
+                if old.python_stub_roots != self.settings.python_stub_roots {
+                    self.apply_interpreter_paths();
+                }
             }
             self.settings_ui.ui_theme_entries = None;
             self.take_settings_snapshot();
@@ -1361,6 +1370,9 @@ impl IdeApp {
                 .map(|s| s.settings.clone())
             {
                 self.apply_netsec_settings(&old);
+                if old.python_stub_roots != self.settings.python_stub_roots {
+                    self.apply_interpreter_paths();
+                }
             }
             self.settings_ui.snapshot = None;
             self.end_shortcut_capture();

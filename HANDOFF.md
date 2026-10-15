@@ -24,14 +24,22 @@ Evidence base: `/tmp/rustpy-tab-policy-source-preparation-20261013`.
 
 Check `git status` and remote Main before continuing; agents' next implementation changes can be dirty and are not covered by this checkpoint. Root alone commits/pushes explicit owned paths. Never `git add -A`.
 
-## Active implementation ownership
+## Latest roadmap batch
 
-- `restore_round_resume_sol`: remaining Narrowing patterns/exhaustiveness; owns `narrow_match.rs`, `match_support.rs`, `narrow.rs`, `flow.rs` and necessary flow helpers. Fix the earlier V2 field-writer/descriptor authority gaps; do not blindly install the blocked proposal. Coordinate enum API with Boundaries.
-- `foundation_boundaries`: actual enum provider values and shared pure captured enum identity model; owns `infer.rs`, new enum helpers. No raw integers as enum identity, no live Inferer in Flow. Integrates Indexes' precise stub-annotation bridge in its owned infer.rs.
-- `foundation_indexes`: complete Stubs row; owns `module.rs`, `typeshed.rs`, semantic `build.rs`, `stub_docs.rs`, imports helpers and new stub annotations. Implement complete-versus-partial PEP561 fallback, third-party bundles and missing comment/docstring annotation consumption.
-- Root: integration, `lib.rs` module registration, roadmap/HANDOFF/backlog and Git. No other agent edits these. Existing independent reviewers can review completed whole items briefly; no new agent/worktree is needed.
+Narrowing (223), Stubs (224), Project-wide index (225), and Second-press/cyclic completion (239) are complete and marked `[x]`. Independent whole-item source review accepted the implementations and corrective integrations. Strict workspace/all-target Clippy passed at `row163/semantic-rows-223-225-239-strict-v6`; final touched-crate verification `semantic-rows-223-225-239-item-verification-v9` passed **3,134 tests,0 failures,7 ignored across230 targets**, unfiltered. Formatting is clean. Earlier failed runs remain preserved; no full-workspace/native claim is made for this batch.
 
-Current roadmap counts: **145 complete,144 partial,2 not started**. Do not mark an entire row from a scoped fix or claim unrun checks passed. Mark implementation complete/verification pending explicitly when appropriate.
+Stubs select bundled third-party types for untyped interpreter packages while retaining project/custom/sibling/installed-stub/py.typed precedence and actual import availability. Cached files cannot bypass provider precedence; unsaved project buffers and frozen snapshots retain their authority. Missing dependencies keep install fixes; library docs keep distribution metadata. The LSP watcher test now retries only legitimate ContentModified responses within its existing deadlines. The UI test profile avoids optimization/full type debug information, reducing combined compilation from over7 minutes to2m39s; development/release profiles are unchanged.
+
+Current roadmap counts: **149 complete,140 partial,2 not started**. The overall291-item goal is unfinished. Before continuing, confirm publication of this batch on Main; Root alone commits/pushes explicit owned paths, never the unrelated CSV file.
+
+## Next implementation batch (outside Root)
+
+Base: `/tmp/rustpy-tab-policy-source-preparation-20261013/next-type-system-generics`.
+- `pending-type-system-item/type-system-item.patch`: whole Type-system221 candidate,34 files/22 regression functions. Canonical factories, descriptors/dynamic attributes, functools, LiteralString/ReadOnly, frozen/slots/Final/override/runtime protocols, Flag safeguards, pack variance. Independent Source review accepted after implicit special-method calls were separated from explicit attribute hooks. No runtime verification yet.
+- `pending-type-system-item/performance/performance-item.patch`: retained-result memory budget plus explicit ignored million-line project workload using substantial typed Python and normal inspections. Run the workload explicitly before marking227.
+- `pending-completion-items/completion-ui/completion-ui.patch`: Completion UI240. `basic-completion/basic-completion.patch` builds on it for237, with semantic/LSP providers, class-only import candidates, offline adapters and fixtures. Pending cls/nested-scope gathering and template view-context completion remain to finish. Apply patches, not whole-file proposal snapshots, to retain Root corrections.
+- `pending-type-system-item/highlight-whole-items.patch`:230/231/232/234 candidate with all35 Python keys/three-scheme upstream defaults, missing bundled language editor routes, preserved live TextMate import, advanced scheme UI/XML/JSON/effects/context consumers. Native is checking final exact default tables; do not claim acceptance before its final review and runtime checks.
+- Existing agents only: Boundaries owns type-system composition; Indexes completion; Nav highlighting/schemes; Restore delivered narrowing/performance; Native and Connected provide independent reviews. Keep at most about6 active. No Root source/doc edits during a Cargo/GUI/Git verification actor; prepare next changes outside Root while checks run. No new worktree/cache/agent needed.
 
 ## Temporary directories and disk use
 

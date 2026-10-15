@@ -144,6 +144,7 @@ mod project_structure;
 mod push_dialog;
 #[cfg(test)]
 mod python_console_accessibility_tests;
+mod python_stubs;
 #[cfg(test)]
 mod quick_documentation_connected_tests;
 mod quick_documentation_ui;
@@ -303,6 +304,16 @@ pub struct Project {
     /// Last VCS status refresh time and the branch name shown in the status bar.
     pub git_refreshed: f64,
     pub git_branch: Option<String>,
+}
+
+/// Cyclic completion stays attached to its exact editor, caret and edit.
+struct HippieCompletionState {
+    view: egui::Id,
+    caret: TextSize,
+    start: TextSize,
+    candidates: Vec<String>,
+    next: usize,
+    version: u64,
 }
 
 /// Code completion popup state.
@@ -739,7 +750,7 @@ pub struct IdeApp {
     document_markers: document_markers::MarkerState,
     /// Alt+/ hippie completion: (prefix start, candidates, next index, doc version).
     generate_methods: generate_methods_ui::GenerateMethodsUi,
-    hippie: Option<(TextSize, Vec<String>, usize, u64)>,
+    hippie: Option<HippieCompletionState>,
     context_info: Option<(String, f64)>,
     /// Expression candidates for the extract popup.
     extract_candidates: Vec<TextRange>,
@@ -1475,15 +1486,21 @@ impl IdeApp {
                     .as_ref()
                     .map(|p| {
                         (
-                            p.analysis.resolver.search_paths.as_slice(),
+                            p.analysis
+                                .resolver
+                                .search_paths
+                                .iter()
+                                .chain(&p.analysis.resolver.stub_roots)
+                                .cloned()
+                                .collect::<Vec<_>>(),
                             p.analysis.resolver.roots.as_slice(),
                         )
                     })
-                    .unwrap_or((&[], &[]));
+                    .unwrap_or((Vec::new(), &[]));
                 let mut state = EditorState::new(doc, Some(path.clone()));
                 crate::editor::doc_render::lock_library_file(
                     &mut state,
-                    search_paths,
+                    &search_paths,
                     roots,
                     self.settings.editor.reader_mode.protect_library_sources,
                 );
@@ -1614,6 +1631,7 @@ impl IdeApp {
         // source and content roots apply even without one.
         let analysis = Analysis::new(
             code_insight::resolver_for(roots, p.interpreter.as_ref())
+                .with_stub_roots(self.settings.python_stub_roots.iter().cloned())
                 .with_excluded(p.tree.excluded.iter().cloned()),
         );
         // Re-sync open files into the new database.
@@ -1623,12 +1641,21 @@ impl IdeApp {
             tab.state.semantic_version = None;
             crate::editor::doc_render::lock_library_file(
                 &mut tab.state,
-                &analysis.resolver.search_paths,
+                &analysis
+                    .resolver
+                    .search_paths
+                    .iter()
+                    .chain(&analysis.resolver.stub_roots)
+                    .cloned()
+                    .collect::<Vec<_>>(),
                 &analysis.resolver.roots,
                 self.settings.editor.reader_mode.protect_library_sources,
             );
         }
         if let Some(p) = &mut self.project {
+            p.tree.show_python_stubs = true;
+            p.tree.python_stub_roots = self.settings.python_stub_roots.clone();
+            p.tree.invalidate_all();
             p.analysis = analysis;
         }
         for index in 0..self.tabs.len() {
@@ -2746,7 +2773,14 @@ impl IdeApp {
         let import_scope =
             index_ui::import_completion_scope(explicit, second_press, items.is_empty(), prefix);
         if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
-            log::info!("debug-completion: open explicit={explicit} prefix={prefix:?} prefix_start={prefix_start} caret={caret:?} first={:?}", items.iter().take(3).map(|i| (i.label.to_string(), i.insert.clone())).collect::<Vec<_>>());
+            log::info!(
+                "debug-completion: open explicit={explicit} prefix={prefix:?} prefix_start={prefix_start} caret={caret:?} first={:?}",
+                items
+                    .iter()
+                    .take(3)
+                    .map(|i| (i.label.to_string(), i.insert.clone()))
+                    .collect::<Vec<_>>()
+            );
         }
         self.completion = CompletionPopup {
             visible: !items.is_empty(),
@@ -4775,15 +4809,20 @@ impl IdeApp {
         let version = tab.state.doc.version();
         let text = tab.state.doc.text();
         let (start, cands, idx) = match self.hippie.take() {
-            Some((start, cands, idx, v)) if v == version && !cands.is_empty() => {
-                (start, cands, idx)
+            Some(state)
+                if state.view == tab.view.id
+                    && state.caret == caret
+                    && state.version == version
+                    && !state.candidates.is_empty() =>
+            {
+                (state.start, state.candidates, state.next)
             }
             _ => {
                 let off = usize::from(caret).min(text.len());
                 let before = &text[..off];
                 let start = before
                     .rfind(|c: char| !rustpy_core::is_ident_continue(c))
-                    .map(|p| p + 1)
+                    .map(|p| p + before[p..].chars().next().map_or(0, char::len_utf8))
                     .unwrap_or(0);
                 let prefix = before[start..].to_string();
                 if prefix.is_empty() {
@@ -4844,12 +4883,14 @@ impl IdeApp {
             Some("Hippie completion"),
         );
         tab.state.last_op = crate::editor::state::LastOp::Other;
-        self.hippie = Some((
+        self.hippie = Some(HippieCompletionState {
+            view: tab.view.id,
+            caret: new_caret,
             start,
-            cands.clone(),
-            (idx + 1) % cands.len(),
-            tab.state.doc.version(),
-        ));
+            next: (idx + 1) % cands.len(),
+            candidates: cands,
+            version: tab.state.doc.version(),
+        });
     }
 
     /// Alt+Insert: choose the kind, then select actual fields and methods.
@@ -6853,7 +6894,11 @@ impl IdeApp {
     /// Re-reads settings from disk and re-applies theme, scheme, keymap and templates.
     fn reload_settings(&mut self, ctx: &egui::Context) {
         crate::plugin_host::reload();
+        let old_stub_roots = self.settings.python_stub_roots.clone();
         self.settings = Settings::load();
+        if old_stub_roots != self.settings.python_stub_roots {
+            self.apply_interpreter_paths();
+        }
         self.netsec_settings_reloaded();
         self.theme = UiTheme::for_name(&self.settings.appearance.theme);
         self.scheme = settings_ui::scheme_by_name(&self.settings.editor.color_scheme)
@@ -8370,7 +8415,10 @@ impl IdeApp {
                     .all(rustpy_core::is_ident_continue))
         {
             if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
-                log::info!("debug-completion: lookup closed focused={focused} on_lookup={on_lookup} caret={caret:?} prefix_start={:?}", self.completion.prefix_start);
+                log::info!(
+                    "debug-completion: lookup closed focused={focused} on_lookup={on_lookup} caret={caret:?} prefix_start={:?}",
+                    self.completion.prefix_start
+                );
             }
             self.completion.visible = false;
             self.import_completion = None;
@@ -8683,9 +8731,17 @@ impl IdeApp {
             egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Code completion")
         });
         if let Some(item) = items.get(selected) {
-            crate::a11y::announce(ui.ctx(), area.response.id, &format!(
-                "Completion {} of {}: {}, {}. Up and Down to select; Enter to insert; Escape to close",
-                selected + 1, items.len(), item.label, item.detail));
+            crate::a11y::announce(
+                ui.ctx(),
+                area.response.id,
+                &format!(
+                    "Completion {} of {}: {}, {}. Up and Down to select; Enter to insert; Escape to close",
+                    selected + 1,
+                    items.len(),
+                    item.label,
+                    item.detail
+                ),
+            );
         }
         self.completion.rect = Some(area.response.rect);
         if let Some(idx) = clicked {
@@ -11372,9 +11428,26 @@ impl IdeApp {
                         python.trim().to_string()
                     };
                     let script = match kind.as_str() {
-                        "ssh" => format!("#!/bin/sh\nexec ssh -o BatchMode=yes {} {} \"$@\"\n", target.trim(), py),
-                        "docker" => format!("#!/bin/sh\nexec docker run --rm -i -v {}:/work -w /work {} {} \"$@\"\n", root.display(), target.trim(), py),
-                        _ => format!("#!/bin/sh\nexec wsl.exe {} {} \"$@\"\n", if target.trim().is_empty() { String::new() } else { format!("-d {}", target.trim()) }, py),
+                        "ssh" => format!(
+                            "#!/bin/sh\nexec ssh -o BatchMode=yes {} {} \"$@\"\n",
+                            target.trim(),
+                            py
+                        ),
+                        "docker" => format!(
+                            "#!/bin/sh\nexec docker run --rm -i -v {}:/work -w /work {} {} \"$@\"\n",
+                            root.display(),
+                            target.trim(),
+                            py
+                        ),
+                        _ => format!(
+                            "#!/bin/sh\nexec wsl.exe {} {} \"$@\"\n",
+                            if target.trim().is_empty() {
+                                String::new()
+                            } else {
+                                format!("-d {}", target.trim())
+                            },
+                            py
+                        ),
                     };
                     let dir = Settings::config_dir().join("interpreters");
                     let _ = std::fs::create_dir_all(&dir);
@@ -12965,9 +13038,15 @@ fn file_template(kind: &str, file_name: &str) -> String {
         .collect();
     let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     match kind {
-        "python" => format!("\"\"\"{stem}.\n\nCreated on {date}.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n"),
-        "unittest" => format!("import unittest\n\n\nclass {class_name}(unittest.TestCase):\n    def test_something(self) -> None:\n        self.assertEqual(True, True)  # add assertion here\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"),
-        "pytest" => "import pytest\n\n\ndef test_something() -> None:\n    assert True\n".to_string(),
+        "python" => format!(
+            "\"\"\"{stem}.\n\nCreated on {date}.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n"
+        ),
+        "unittest" => format!(
+            "import unittest\n\n\nclass {class_name}(unittest.TestCase):\n    def test_something(self) -> None:\n        self.assertEqual(True, True)  # add assertion here\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+        ),
+        "pytest" => {
+            "import pytest\n\n\ndef test_something() -> None:\n    assert True\n".to_string()
+        }
         "stub" => "from typing import Any\n\ndef function(arg: Any) -> Any: ...\n".to_string(),
         "markdown" => format!("# {stem}\n\n"),
         "json" => "{\n}\n".to_string(),

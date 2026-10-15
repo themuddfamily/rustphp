@@ -1048,81 +1048,12 @@ pub struct ImportableName {
     pub kind: CompletionKind,
 }
 
-/// Stdlib modules whose public top-level names are offered by second-press completion.
-const STDLIB_MODULES: &[&str] = &[
-    "typing",
-    "collections",
-    "collections.abc",
-    "dataclasses",
-    "functools",
-    "itertools",
-    "os",
-    "os.path",
-    "sys",
-    "re",
-    "json",
-    "pathlib",
-    "datetime",
-    "enum",
-    "abc",
-    "contextlib",
-    "math",
-    "random",
-    "time",
-    "logging",
-    "subprocess",
-    "io",
-    "shutil",
-    "tempfile",
-    "uuid",
-    "copy",
-    "asyncio",
-    "unittest",
-    "threading",
-    "queue",
-    "operator",
-    "string",
-    "textwrap",
-    "decimal",
-    "fractions",
-    "statistics",
-    "pprint",
-    "heapq",
-    "bisect",
-    "hashlib",
-    "base64",
-    "struct",
-    "argparse",
-    "glob",
-    "fnmatch",
-    "pickle",
-    "platform",
-    "traceback",
-    "warnings",
-    "weakref",
-    "inspect",
-    "types",
-    "numbers",
-    "secrets",
-    "csv",
-    "sqlite3",
-    "socket",
-    "urllib.parse",
-    "urllib.request",
-    "http",
-    "zipfile",
-    "tarfile",
-    "configparser",
-    "signal",
-    "gzip",
-    "zlib",
-];
-
-/// `(module, name, kind)` for public top-level names of the curated stdlib modules.
+/// Public names from every bundled module, including third-party stubs.
+/// Built once on the import worker, never by painting the lookup.
 static STDLIB_NAMES: Lazy<Vec<(String, String, CompletionKind)>> = Lazy::new(|| {
     let mut out = Vec::new();
-    for module in STDLIB_MODULES {
-        let Some(src) = typeshed::stub_for_module(module) else {
+    for module in typeshed::all_modules() {
+        let Some(src) = typeshed::stub_for_module(&module) else {
             continue;
         };
         let parse = rustpy_syntax::parse(src);
@@ -1225,7 +1156,7 @@ pub fn second_press_complete_with(
     let offset = crate::clamp_offset(file, offset);
     let text: &str = &file.text;
     let (_, prefix) = typed_prefix(text, offset);
-    if prefix.is_empty() || !features::completion_context(text, offset).is_code() {
+    if !features::completion_context(text, offset).is_code() {
         return Vec::new();
     }
     let lower = prefix.to_lowercase();
@@ -1235,7 +1166,10 @@ pub fn second_press_complete_with(
     let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
     // Project modules.
     for path in project_files {
-        if path.extension().and_then(|e| e.to_str()) != Some("py") {
+        if !matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("py" | "pyi")
+        ) {
             continue;
         }
         let Some(module) = db.resolver.module_name_of(path) else {
@@ -1287,34 +1221,7 @@ pub fn second_press_complete_with(
             });
         }
     }
-    // Stdlib symbols.
-    for (module, name, kind) in STDLIB_NAMES.iter() {
-        if !features::matches_prefix(name, &lower)
-            || is_visible(db, file, scope, name)
-            || !seen.insert((module.clone(), name.clone()))
-        {
-            continue;
-        }
-        let insert = match kind {
-            CompletionKind::Function => format!("{name}()"),
-            _ => name.clone(),
-        };
-        let caret = (*kind == CompletionKind::Function).then_some(name.len() + 1);
-        out.push(ImportCompletion {
-            item: CompletionItem {
-                label: SmolStr::new(name),
-                kind: *kind,
-                detail: format!("from {module}"),
-                insert,
-                caret_offset: caret,
-                priority: 30,
-            },
-            module: module.clone(),
-            name: name.clone(),
-            is_module: false,
-        });
-    }
-    // Library symbols (packages and the stdlib beyond the curated modules).
+    // Installed metadata wins over bundled fallback kinds and signatures.
     for c in library {
         if c.name.starts_with('_')
             || file.module_name.as_deref() == Some(c.module.as_str())
@@ -1342,6 +1249,33 @@ pub fn second_press_complete_with(
             },
             module: c.module.clone(),
             name: c.name.clone(),
+            is_module: false,
+        });
+    }
+    // Bundled standard-library and third-party symbols.
+    for (module, name, kind) in STDLIB_NAMES.iter() {
+        if !features::matches_prefix(name, &lower)
+            || is_visible(db, file, scope, name)
+            || !seen.insert((module.clone(), name.clone()))
+        {
+            continue;
+        }
+        let insert = match kind {
+            CompletionKind::Function => format!("{name}()"),
+            _ => name.clone(),
+        };
+        let caret = (*kind == CompletionKind::Function).then_some(name.len() + 1);
+        out.push(ImportCompletion {
+            item: CompletionItem {
+                label: SmolStr::new(name),
+                kind: *kind,
+                detail: format!("from {module}"),
+                insert,
+                caret_offset: caret,
+                priority: if typeshed::is_stdlib(module) { 30 } else { 36 },
+            },
+            module: module.clone(),
+            name: name.clone(),
             is_module: false,
         });
     }
@@ -1904,5 +1838,38 @@ mod tests {
         assert!(t.is_empty());
         let (_, t) = import_edit_for(&f, "sys", "");
         assert_eq!(t, "import sys\n");
+    }
+}
+
+#[cfg(test)]
+mod all_module_completion_tests {
+    use super::*;
+    #[test]
+    fn all_bundled_modules_and_project_stubs_supply_import_edits() {
+        let db = Analysis::for_project(Path::new("/proj"));
+        let stub = PathBuf::from("/proj/contracts.pyi");
+        db.set_file_text(&stub, "class ZebraContract: ...\n");
+        let path = PathBuf::from("/proj/main.py");
+        for (prefix, module, name) in [
+            ("ZebraContr", "contracts", "ZebraContract"),
+            ("XMLPullPars", "xml.etree.ElementTree", "XMLPullParser"),
+            ("HTTPAdapt", "requests.adapters", "HTTPAdapter"),
+        ] {
+            let source = format!("value = {prefix}");
+            let file = db.file(db.set_file_text(&path, &source)).unwrap();
+            let items = second_press_complete(
+                &db,
+                &file,
+                TextSize::new(source.len() as u32),
+                std::slice::from_ref(&stub),
+            );
+            let item = items
+                .iter()
+                .find(|item| item.module == module && item.name == name)
+                .expect("all-module import candidate");
+            assert_eq!(item.item.label.as_str(), name);
+            let (_, edit) = import_edit_for(&file, &item.module, &item.name);
+            assert_eq!(edit, format!("from {module} import {name}\n"));
+        }
     }
 }

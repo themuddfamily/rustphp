@@ -209,6 +209,7 @@ pub fn target_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
         let via = via?;
         let module_file = db.module(&via)?;
         let origin = origin_of(db, &module_file, &via);
+        let path = documentation_path(db, &module_file, &via, origin);
         return Some(DocTarget {
             module: via.clone(),
             defined_in: via,
@@ -216,7 +217,7 @@ pub fn target_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
             kind: DocKind::Attribute,
             exception: false,
             origin,
-            path: module_file.path.clone(),
+            path,
         });
     };
     let def_file = db.file(def_file)?;
@@ -237,6 +238,7 @@ pub fn target_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
     };
     let origin = origin_of(db, &def_file, &defined_in);
     let module = public_module(db, &inf, &def_file, &defined_in, &qualname, via, origin);
+    let path = documentation_path(db, &def_file, &defined_in, origin);
     Some(DocTarget {
         module,
         defined_in,
@@ -244,7 +246,7 @@ pub fn target_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
         kind,
         exception,
         origin,
-        path: def_file.path.clone(),
+        path,
     })
 }
 
@@ -271,12 +273,23 @@ fn is_private(module: &str) -> bool {
         .any(|p| p.starts_with('_') && !(p.starts_with("__") && p.ends_with("__")))
 }
 
+fn documentation_path(db: &Analysis, file: &FileInfo, module: &str, origin: Origin) -> PathBuf {
+    if origin == Origin::Library && file.path.starts_with("<typeshed>") {
+        if let Some(source) = db.resolver.resolve_source(module) {
+            return source;
+        }
+    }
+    file.path.clone()
+}
+
 /// Whether the definition comes from the standard library, an installed
 /// package or the project.
 pub fn origin_of(db: &Analysis, file: &FileInfo, module: &str) -> Origin {
     if file.path.starts_with("<typeshed>") {
-        // Bundled stdlib stubs; a compiled package's placeholder lives under `@compiled`.
-        return if file.path.starts_with("<typeshed>/@compiled") {
+        // Third-party bundles and compiled placeholders are library definitions.
+        return if file.path.starts_with("<typeshed>/@compiled")
+            || !crate::typeshed::is_stdlib(module)
+        {
             Origin::Library
         } else {
             Origin::Stdlib
@@ -313,7 +326,7 @@ pub fn origin_of(db: &Analysis, file: &FileInfo, module: &str) -> Origin {
         && !db.resolver.roots.iter().any(|r| file.path.starts_with(r))
     {
         // The interpreter's own library directory holds the standard library sources.
-        return if crate::typeshed::stub_for_module(top(module)).is_some() {
+        return if crate::typeshed::is_stdlib(top(module)) {
             Origin::Stdlib
         } else {
             Origin::Library
@@ -341,7 +354,7 @@ fn stdlib_public_module(module: &str) -> String {
             Some(public)
                 if !m.starts_with("__")
                     && !m.contains('.')
-                    && crate::typeshed::stub_for_module(public).is_some() =>
+                    && crate::typeshed::is_stdlib(public) =>
             {
                 public
             }
@@ -365,7 +378,7 @@ fn public_module(
 ) -> String {
     if let Some(v) = via {
         let same_kind = match origin {
-            Origin::Stdlib => crate::typeshed::stub_for_module(&v).is_some(),
+            Origin::Stdlib => crate::typeshed::is_stdlib(&v),
             _ => top(&v) == top(defined_in),
         };
         if same_kind && !is_private(&v) {

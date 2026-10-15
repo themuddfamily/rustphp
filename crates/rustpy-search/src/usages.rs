@@ -89,37 +89,51 @@ pub fn search_usages(
             seen.insert((*p).clone()) && p.extension().and_then(|e| e.to_str()) == Some("py")
         })
         .collect();
+    let hints: HashSet<_> = query
+        .importer_paths(db, &|| progress.is_cancelled())
+        .ok_or(Cancelled)?
+        .into_iter()
+        .collect();
+    progress.check()?;
     let total = candidates.len();
+    let mut work: Vec<_> = candidates.into_iter().enumerate().collect();
+    work.sort_by_key(|(_, path)| !hints.contains(path.as_path()));
     let scanned = AtomicUsize::new(0);
-    let per_file: Vec<Vec<Usage>> = candidates
+    let mut per_file: Vec<(usize, Vec<Usage>)> = work
         .par_iter()
-        .map(|path| {
-            if progress.is_cancelled() {
-                return Vec::new();
-            }
-            let done = scanned.fetch_add(1, Ordering::Relaxed) + 1;
-            if done % 16 == 1 || done == total {
-                progress.set_step(done, total);
-                progress.set_details(path.display().to_string());
-            }
-            // Cheap text test before parsing: most files never mention the name.
-            let Some(text) = db.current_text(path) else {
-                return Vec::new();
-            };
-            if !text.contains(name.as_str()) {
-                return Vec::new();
-            }
-            if !callee_names.is_empty() && !callee_names.iter().any(|c| text.contains(c.as_str())) {
-                return Vec::new();
-            }
-            let Some(other) = db.file_for_path(path) else {
-                return Vec::new();
-            };
-            query.in_file(db, &other)
+        .map(|(index, path)| {
+            let usages = (|| {
+                if progress.is_cancelled() {
+                    return Vec::new();
+                }
+                let done = scanned.fetch_add(1, Ordering::Relaxed) + 1;
+                if done % 16 == 1 || done == total {
+                    progress.set_step(done, total);
+                    progress.set_details(path.display().to_string());
+                }
+                // Cheap text test before parsing: most files never mention the name.
+                let Some(text) = db.current_text(path) else {
+                    return Vec::new();
+                };
+                if !text.contains(name.as_str()) {
+                    return Vec::new();
+                }
+                if !callee_names.is_empty()
+                    && !callee_names.iter().any(|c| text.contains(c.as_str()))
+                {
+                    return Vec::new();
+                }
+                let Some(other) = db.file_for_path(path) else {
+                    return Vec::new();
+                };
+                query.in_file(db, &other)
+            })();
+            (*index, usages)
         })
         .collect();
     progress.check()?;
-    out.extend(per_file.into_iter().flatten());
+    per_file.sort_by_key(|(index, _)| *index);
+    out.extend(per_file.into_iter().flat_map(|(_, usages)| usages));
     Ok(out)
 }
 

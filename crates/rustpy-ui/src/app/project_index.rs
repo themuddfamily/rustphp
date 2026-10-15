@@ -24,6 +24,8 @@ pub(super) struct ProjectIndex {
         )>,
     >,
     todo_settings: Option<rustpy_settings::todo::TodoSettings>,
+    todo_editors: Vec<(PathBuf, rustpy_text::DocumentId, u64)>,
+    contents_changed: bool,
     /// A file or folder was created, removed or renamed since the last rebuild.
     pub structure_changed: bool,
     /// `.rustpy/project.json` changed on disk (a pull, an edit): reload the structure.
@@ -43,6 +45,7 @@ pub(super) struct ProjectIndex {
 impl ProjectIndex {
     /// Notes a file-system event; creations, deletions and renames change the file list.
     pub(super) fn note_fs_event(&mut self, kind: &notify::EventKind) {
+        self.contents_changed = true;
         if matches!(
             kind,
             notify::EventKind::Create(_)
@@ -121,6 +124,9 @@ impl IdeApp {
     /// After a burst of file-system events (debounced): reloads a changed
     /// `project.json` and rebuilds the file index when files came or went.
     pub(super) fn after_fs_changes(&mut self) {
+        if std::mem::take(&mut self.project_index.contents_changed) {
+            self.todo_refreshed = -100.0;
+        }
         if std::mem::take(&mut self.project_index.project_file_changed) {
             self.reload_project_structure();
         }
@@ -254,7 +260,22 @@ impl IdeApp {
 
     /// TODO tool window: rescans on a worker thread at most every 15 s while it is shown.
     pub(super) fn request_todo_scan(&mut self, now: f64) {
-        if self.project_index.todo_settings.as_ref() != Some(&self.settings.todo) {
+        let editor_versions: Vec<_> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                tab.state.path.as_ref().map(|path| {
+                    (
+                        path.clone(),
+                        tab.state.doc.identity(),
+                        tab.state.doc.version(),
+                    )
+                })
+            })
+            .collect();
+        if self.project_index.todo_settings.as_ref() != Some(&self.settings.todo)
+            || self.project_index.todo_editors != editor_versions
+        {
             self.todo_refreshed = -100.0;
             self.todo_items.clear();
             self.todo_colors.clear();
@@ -269,8 +290,27 @@ impl IdeApp {
         let settings = self.settings.todo.clone();
         let scope = self.project_scope();
         self.project_index.todo_settings = Some(settings.clone());
+        self.project_index.todo_editors = editor_versions;
+        let overrides: std::collections::HashMap<_, _> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                tab.state
+                    .path
+                    .as_ref()
+                    .map(|path| (path.clone(), tab.state.doc.text()))
+            })
+            .collect();
         std::thread::spawn(move || {
-            let items = scan_todos_with_colors(&files(), &settings);
+            let mut paths = files();
+            if let Some(scope) = &scope {
+                for path in overrides.keys() {
+                    if scope.contains(path) && !paths.contains(path) {
+                        paths.push(path.clone());
+                    }
+                }
+            }
+            let items = scan_todos_with_overrides(&paths, &settings, &overrides);
             let _ = tx.send((items, settings, scope));
         });
         self.project_index.todos_rx = Some(rx);
@@ -302,7 +342,23 @@ impl IdeApp {
         if let Some(rx) = &self.project_index.todos_rx {
             match rx.try_recv() {
                 Ok((items, settings, scope)) => {
-                    if settings == self.settings.todo && scope == self.project_scope() {
+                    let versions: Vec<_> = self
+                        .tabs
+                        .iter()
+                        .filter_map(|tab| {
+                            tab.state.path.as_ref().map(|path| {
+                                (
+                                    path.clone(),
+                                    tab.state.doc.identity(),
+                                    tab.state.doc.version(),
+                                )
+                            })
+                        })
+                        .collect();
+                    if settings == self.settings.todo
+                        && scope == self.project_scope()
+                        && versions == self.project_index.todo_editors
+                    {
                         (self.todo_items, self.todo_colors) = items.into_iter().unzip();
                     } else {
                         self.todo_refreshed = -100.0;
@@ -344,9 +400,18 @@ fn scan_todos_with_settings(
         .map(|(item, _)| item)
         .collect()
 }
+#[cfg(test)]
 fn scan_todos_with_colors(
     files: &[PathBuf],
     settings: &rustpy_settings::todo::TodoSettings,
+) -> ColoredTodoList {
+    scan_todos_with_overrides(files, settings, &Default::default())
+}
+
+fn scan_todos_with_overrides(
+    files: &[PathBuf],
+    settings: &rustpy_settings::todo::TodoSettings,
+    overrides: &std::collections::HashMap<PathBuf, String>,
 ) -> ColoredTodoList {
     let Ok(patterns) = crate::todo_patterns::Patterns::compile(settings) else {
         return Vec::new();
@@ -374,19 +439,41 @@ fn scan_todos_with_colors(
         ) {
             continue;
         }
-        let Ok(snapshot) = vfs.read(
-            path,
-            rustpy_core::vfs::ReadLimits {
-                max_file_bytes: 1024 * 1024,
-                max_cached_bytes: 0,
-                max_cached_files: 0,
-            },
-        ) else {
-            continue;
+        let snapshot;
+        let text = if let Some(text) = overrides.get(path) {
+            if text.len() > 1024 * 1024 {
+                continue;
+            }
+            text.as_str()
+        } else {
+            let Ok(read) = vfs.read(
+                path,
+                rustpy_core::vfs::ReadLimits {
+                    max_file_bytes: 1024 * 1024,
+                    max_cached_bytes: 0,
+                    max_cached_files: 0,
+                },
+            ) else {
+                continue;
+            };
+            snapshot = read;
+            let Ok(text) = std::str::from_utf8(&snapshot.bytes) else {
+                continue;
+            };
+            text
         };
-        let Ok(text) = std::str::from_utf8(&snapshot.bytes) else {
+        if let Some(items) = cached_todo_items(path, text, settings) {
+            out.extend(
+                items
+                    .into_iter()
+                    .take(5000usize.saturating_sub(out.len()))
+                    .map(|(line, text, color)| ((path.clone(), line, text), color)),
+            );
+            if out.len() >= 5000 {
+                break;
+            }
             continue;
-        };
+        }
         let comments = if matches!(ext, "py" | "pyi") {
             crate::todo_patterns::python_comments(text)
         } else {
@@ -404,18 +491,89 @@ fn scan_todos_with_colors(
                 })
                 .collect()
         };
-        for item in patterns.scan(text, &comments) {
-            out.push(((path.clone(), item.line, item.text), item.color));
-            if out.len() >= 5000 {
-                break;
-            }
-        }
+        let items: Vec<_> = patterns
+            .scan(text, &comments)
+            .into_iter()
+            .take(5000)
+            .map(|item| (item.line, item.text, item.color))
+            .collect();
+        store_todo_items(path, text, settings, items.clone());
+        out.extend(
+            items
+                .into_iter()
+                .take(5000usize.saturating_sub(out.len()))
+                .map(|(line, text, color)| ((path.clone(), line, text), color)),
+        );
         if out.len() >= 5000 {
             break;
         }
     }
     out.sort();
     out
+}
+
+type TodoRows = Vec<(usize, String, [u8; 3])>;
+struct TodoEntry {
+    text: Arc<str>,
+    settings: rustpy_settings::todo::TodoSettings,
+    rows: TodoRows,
+    bytes: usize,
+}
+#[derive(Default)]
+struct TodoCache {
+    entries: std::collections::HashMap<PathBuf, TodoEntry>,
+    bytes: usize,
+}
+fn todo_cache() -> &'static std::sync::Mutex<TodoCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<TodoCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+fn cached_todo_items(
+    path: &Path,
+    text: &str,
+    settings: &rustpy_settings::todo::TodoSettings,
+) -> Option<TodoRows> {
+    let cache = todo_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let entry = cache.entries.get(path)?;
+    (entry.text.as_ref() == text && entry.settings == *settings).then(|| entry.rows.clone())
+}
+fn store_todo_items(
+    path: &Path,
+    text: &str,
+    settings: &rustpy_settings::todo::TodoSettings,
+    rows: TodoRows,
+) {
+    let bytes = text.len()
+        + rows
+            .iter()
+            .map(|(_, text, _)| text.len() + std::mem::size_of::<(usize, String, [u8; 3])>())
+            .sum::<usize>();
+    const LIMIT: usize = 16 * 1024 * 1024;
+    if bytes > LIMIT {
+        return;
+    }
+    let mut cache = todo_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(previous) = cache.entries.remove(path) {
+        cache.bytes = cache.bytes.saturating_sub(previous.bytes);
+    }
+    if cache.entries.len() >= 2048 || cache.bytes.saturating_add(bytes) > LIMIT {
+        cache.entries.clear();
+        cache.bytes = 0;
+    }
+    cache.bytes += bytes;
+    cache.entries.insert(
+        path.to_path_buf(),
+        TodoEntry {
+            text: Arc::from(text),
+            settings: settings.clone(),
+            rows,
+            bytes,
+        },
+    );
 }
 
 #[cfg(test)]
@@ -774,5 +932,25 @@ mod tests {
             scan_todos_with_settings(std::slice::from_ref(&path), &settings),
             vec![(path, 1, "REVIEW π\nmore 😀".into())]
         );
+    }
+    #[test]
+    fn todo_index_tracks_unsaved_text_settings_and_source_reversion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("current.py");
+        std::fs::write(&path, "# TODO disk\n").unwrap();
+        let files = vec![path.clone()];
+        let settings = rustpy_settings::todo::TodoSettings::default();
+        let first = scan_todos_with_overrides(&files, &settings, &Default::default());
+        assert_eq!(first.len(), 1);
+        assert!(first[0].0 .2.contains("disk"));
+        let overrides =
+            std::collections::HashMap::from([(path.clone(), "# TODO editor\n".to_owned())]);
+        let edited = scan_todos_with_overrides(&files, &settings, &overrides);
+        assert_eq!(edited.len(), 1);
+        assert!(edited[0].0 .2.contains("editor"));
+        let reverted = scan_todos_with_overrides(&files, &settings, &Default::default());
+        assert_eq!(reverted, first);
+        std::fs::write(&path, "value = 'TODO not a comment'\n").unwrap();
+        assert!(scan_todos_with_overrides(&files, &settings, &Default::default()).is_empty());
     }
 }

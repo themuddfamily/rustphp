@@ -420,7 +420,7 @@ fn install_package_fix(db: &Analysis, file: &FileInfo, d: &Diagnostic) -> Option
         .strip_prefix("No module named '")?
         .strip_suffix('\'')?;
     let top = module.split('.').next().filter(|t| !t.is_empty())?;
-    if rustpy_semantic::typeshed::stub_for_module(top).is_some() {
+    if rustpy_semantic::typeshed::is_stdlib(top) {
         return None;
     }
     let provider = rustpy_packages::provider_for_module(module).or_else(|| {
@@ -435,7 +435,7 @@ fn install_package_fix(db: &Analysis, file: &FileInfo, d: &Diagnostic) -> Option
         let first = imp.aliases().next()?.name();
         rustpy_packages::provider_for_module(&format!("{module}.{first}"))
     })?;
-    if db.resolver.resolve(&provider.package).is_some() {
+    if db.import_module(&provider.package).is_some() {
         return None;
     }
     Some(QuickFix {

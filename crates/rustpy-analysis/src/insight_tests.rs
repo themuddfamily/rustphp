@@ -587,7 +587,16 @@ fn typeshed_stubs_win_over_interpreter_stdlib_sources() {
     let f = open(&db, &interp, "import re\nre.compile('a+')\n");
     assert_eq!(infer_last(&db, &f), "Pattern[str]");
     assert!(db.module("re").unwrap().path.starts_with("<typeshed>"));
-    // Third-party packages still come from the search paths.
+    // Untyped packages use bundled third-party types, with runtime availability
+    // retained. A package that provides inline types takes priority over them.
+    assert!(db
+        .module("requests")
+        .unwrap()
+        .path
+        .starts_with("<typeshed>"));
+    assert!(db.resolver.import_available("requests"));
+    std::fs::write(interp.lib.join("requests/py.typed"), "").unwrap();
+    db.invalidate_modules();
     assert_eq!(
         db.module("requests").unwrap().path,
         interp.lib.join("requests/__init__.py")

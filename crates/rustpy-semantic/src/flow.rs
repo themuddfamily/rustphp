@@ -1972,9 +1972,17 @@ impl<'a> Walker<'a> {
         if let Some(subject) = m.subject() {
             self.visit(subject.syntax(), &mut st)?;
         }
-        let coverage = crate::match_support::finite_integer_coverage(self.file, m, |module| {
+        let scalar = crate::match_support::finite_integer_coverage(self.file, m, |module| {
             self.authority.canonical_match_literal(module)
         });
+        let enums = self.authority.enum_match_coverage(self.file, m);
+        let structural = crate::match_support::structural_coverage(self.file, m, |module| {
+            self.authority.canonical_match_literal(module)
+        });
+        let coverage = crate::match_support::merge_coverage(
+            crate::match_support::merge_coverage(scalar, enums),
+            structural,
+        );
         let mut rest = Some(st);
         let mut ends = Vec::new();
         for (case_index, case) in m.cases().enumerate() {

@@ -698,6 +698,8 @@ pub struct Settings {
     pub docker_path: String,
     /// Run Python scripts/modules under the type collector (feeds code insight).
     pub collect_runtime_types: bool,
+    /// Custom Python stub directories, in resolution priority order.
+    pub python_stub_roots: Vec<PathBuf>,
     /// Settings › Build, Execution, Deployment › Python Debugger.
     pub debugger: DebuggerSettings,
     /// Settings › Tools › AI Assistant.

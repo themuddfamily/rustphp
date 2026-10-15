@@ -1477,14 +1477,34 @@ impl Unbound<'_, '_> {
                 return None;
             }
         }
-        let coverage =
-            rustpy_semantic::match_support::finite_integer_coverage(self.file, m, |module| {
-                self.inf.db.module(module).is_some_and(|owner| {
-                    owner.is_stub
-                        && owner.module_name.as_deref() == Some(module)
-                        && owner.path == std::path::Path::new(&format!("<typeshed>/{module}.pyi"))
-                })
+        let canonical = |module: &str| {
+            self.inf.db.module(module).is_some_and(|owner| {
+                owner.is_stub
+                    && owner.module_name.as_deref() == Some(module)
+                    && owner.path == std::path::Path::new(&format!("<typeshed>/{module}.pyi"))
+            })
+        };
+        let scalar =
+            rustpy_semantic::match_support::finite_integer_coverage(self.file, m, canonical);
+        let structural =
+            rustpy_semantic::match_support::structural_coverage(self.file, m, canonical);
+        let enums =
+            rustpy_semantic::match_support::finite_enum_coverage(self.file, m, |from, id| {
+                let rustpy_semantic::scope::BindingKind::Import(import) =
+                    &from.scopes.binding(id).kind
+                else {
+                    return None;
+                };
+                self.inf.db.module_relative(
+                    from,
+                    import.level,
+                    import.module.trim_start_matches('.'),
+                )
             });
+        let coverage = rustpy_semantic::match_support::merge_coverage(
+            rustpy_semantic::match_support::merge_coverage(scalar, enums),
+            structural,
+        );
         let mut out: Flow = None;
         let mut exhaustive = false;
         for (case_index, case) in m.cases().enumerate() {

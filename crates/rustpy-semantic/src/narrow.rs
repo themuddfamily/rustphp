@@ -294,10 +294,13 @@ impl Inferer<'_> {
     fn apply_preds(&self, file: &Arc<FileInfo>, ty: Type, preds: &[Pred], name: &str) -> Type {
         let mut ty = ty;
         for p in preds {
-            if let Some(cond) = expr_at(file, p.cond) {
-                ty = self.narrow_cond(file, &ty, &cond, p.positive, name, 0);
-            } else if let Some(pattern) = crate::match_support::pattern_at(file, p.cond) {
+            // A value pattern and its nested StringExpr can have identical
+            // ranges. Resolve the pattern first: it is an acquired-subject
+            // predicate, not a condition testing the string literal itself.
+            if let Some(pattern) = crate::match_support::pattern_at(file, p.cond) {
                 ty = self.narrow_match_predicate(file, &ty, &pattern, p.positive, name);
+            } else if let Some(cond) = expr_at(file, p.cond) {
+                ty = self.narrow_cond(file, &ty, &cond, p.positive, name, 0);
             }
         }
         ty
@@ -668,23 +671,37 @@ impl Inferer<'_> {
     }
 
     fn narrow_literal(&self, ty: &Type, lit: &LiteralValue, equal: bool) -> Type {
-        let members = members(ty);
-        let out: Vec<Type> = if equal {
-            members
+        let mut domain = Vec::new();
+        for member in members(ty) {
+            if let Type::Instance(class, _) = &member {
+                if let Some(values) = self.enum_member_values(class) {
+                    domain.extend(values);
+                    continue;
+                }
+            }
+            domain.push(member);
+        }
+        union_live(
+            domain
                 .into_iter()
-                .filter(|m| match m {
-                    Type::Literal(l) => l == lit,
-                    Type::None => false,
+                .filter(|member| match member {
+                    Type::Literal(value) => {
+                        let matches = if matches!(value, LiteralValue::EnumMember { .. })
+                            || matches!(lit, LiteralValue::EnumMember { .. })
+                        {
+                            self.enum_pattern_equal(value, lit, false)
+                        } else {
+                            Some(crate::match_support::literal_pattern_equal(
+                                value, lit, false,
+                            ))
+                        };
+                        matches.is_none_or(|matches| matches == equal)
+                    }
+                    Type::None => !equal,
                     _ => true,
                 })
-                .collect()
-        } else {
-            members
-                .into_iter()
-                .filter(|m| !matches!(m, Type::Literal(l) if l == lit))
-                .collect()
-        };
-        union_live(out)
+                .collect(),
+        )
     }
 
     fn narrow_callable(&self, ty: &Type, positive: bool) -> Type {

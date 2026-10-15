@@ -1068,6 +1068,7 @@ pub struct UsageQuery {
     seed_files: Vec<Arc<FileInfo>>,
     searches_project: bool,
     callee_names: Vec<String>,
+    importer_anchor: Option<rustpy_core::FileId>,
     constructor: Option<(Arc<FileInfo>, TextRange, TextRange)>,
 }
 
@@ -1080,7 +1081,7 @@ impl UsageQuery {
         };
         // Definition, then non-library origin: the search owner deduplicates
         // these against the caller file without changing their order.
-        let seed_files = match &sym {
+        let seed_files: Vec<Arc<FileInfo>> = match &sym {
             Symbol::Name { def, .. } => [
                 Some(def.file.clone()),
                 origin
@@ -1120,6 +1121,7 @@ impl UsageQuery {
             seed_files,
             searches_project,
             callee_names,
+            importer_anchor: origin.as_ref().map(|definition| definition.file.id),
             constructor,
         })
     }
@@ -1133,6 +1135,24 @@ impl UsageQuery {
     pub fn searches_project(&self) -> bool {
         self.searches_project
     }
+    /// Scheduling hints only: never remove candidates, serve cached text, or
+    /// change the caller's definition-first/project-input result order.
+    pub fn importer_paths(
+        &self,
+        db: &Analysis,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Vec<PathBuf>> {
+        let Some(anchor) = self.importer_anchor else {
+            return Some(Vec::new());
+        };
+        Some(
+            db.importers_of_cancellable(anchor, cancelled)?
+                .into_iter()
+                .map(|file| file.path.clone())
+                .collect(),
+        )
+    }
+
     pub fn callee_names(&self) -> &[String] {
         &self.callee_names
     }

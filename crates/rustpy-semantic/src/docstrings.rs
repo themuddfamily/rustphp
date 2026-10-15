@@ -363,7 +363,7 @@ fn parse_fields(lines: &[String], out: &mut ParsedDocstring) {
             continue;
         }
         match current {
-            Some((target, field_indent)) if indent_of(line) > field_indent || true => {
+            Some((target, field_indent)) if indent_of(line) > field_indent => {
                 let extra = line.trim().to_string();
                 let append = |s: &mut String| {
                     if !s.is_empty() {

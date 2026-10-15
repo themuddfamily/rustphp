@@ -391,7 +391,14 @@ impl super::IdeApp {
         if let Some(project) = &self.project {
             doc_render::lock_library_file(
                 &mut self.tabs[index].state,
-                &project.analysis.resolver.search_paths,
+                &project
+                    .analysis
+                    .resolver
+                    .search_paths
+                    .iter()
+                    .chain(&project.analysis.resolver.stub_roots)
+                    .cloned()
+                    .collect::<Vec<_>>(),
                 &project.analysis.resolver.roots,
                 self.settings.editor.reader_mode.protect_library_sources,
             );

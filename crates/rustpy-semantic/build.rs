@@ -28,6 +28,29 @@ fn main() {
         .unwrap();
     }
     writeln!(out, "];").unwrap();
+    let third_party = Path::new(&manifest).join("typeshed").join("stubs");
+    println!("cargo:rerun-if-changed={}", third_party.display());
+    let mut third_files = Vec::new();
+    collect(&third_party, &third_party, &mut third_files);
+    third_files.sort();
+    writeln!(out, "pub static TYPESHED_THIRD_PARTY: &[(&str, &str)] = &[").unwrap();
+    for rel in &third_files {
+        if !rel.ends_with(".pyi") {
+            continue;
+        }
+        let normalized = rel.replace('\\', "/");
+        let Some((_, module_path)) = normalized.split_once('/') else {
+            continue;
+        };
+        writeln!(
+            out,
+            "    ({:?}, include_str!({:?})),",
+            module_path,
+            third_party.join(rel).display().to_string()
+        )
+        .unwrap();
+    }
+    writeln!(out, "];").unwrap();
     let dest = Path::new(&std::env::var("OUT_DIR").unwrap()).join("typeshed_data.rs");
     std::fs::write(dest, out).unwrap();
 }

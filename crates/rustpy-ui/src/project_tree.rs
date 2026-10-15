@@ -183,6 +183,9 @@ pub struct ProjectTree {
     pub namespace_packages: HashSet<PathBuf>,
     /// Content roots besides `root`, shown as further top-level nodes.
     pub content_roots: Vec<PathBuf>,
+    /// Read-only stub library shown below project and scratch roots.
+    pub python_stub_roots: Vec<PathBuf>,
+    pub show_python_stubs: bool,
     pub selected: Option<PathBuf>,
     new_template_groups: Vec<(String, Vec<String>)>,
     pub show_hidden: bool,
@@ -230,6 +233,8 @@ impl ProjectTree {
             template_dirs: HashSet::new(),
             namespace_packages: HashSet::new(),
             content_roots: Vec::new(),
+            python_stub_roots: Vec::new(),
+            show_python_stubs: false,
             selected: None,
             new_template_groups: Vec::new(),
             show_hidden: false,
@@ -322,14 +327,21 @@ impl ProjectTree {
 
     /// The top-level node `path` is under: the project root or an extra content root.
     fn top_of(&self, path: &Path) -> Option<PathBuf> {
+        if self.show_python_stubs && path.starts_with("<typeshed>") {
+            return Some(PathBuf::from("<typeshed>"));
+        }
         std::iter::once(&self.root)
             .chain(self.content_roots.iter())
+            .chain(self.python_stub_roots.iter())
             .filter(|r| path.starts_with(r))
             .max_by_key(|r| r.components().count())
             .cloned()
     }
 
     pub fn reveal(&mut self, path: &Path) {
+        if self.show_python_stubs && self.is_stub_library_path(path) {
+            self.expanded.insert(PathBuf::from("<python-stubs>"));
+        }
         if let Some(top) = self.top_of(path) {
             let mut p = path.parent();
             while let Some(dir) = p {
@@ -351,28 +363,32 @@ impl ProjectTree {
         if let Some(c) = self.cache.get(dir) {
             return c.clone();
         }
-        let mut entries: Vec<Entry> = match std::fs::read_dir(dir) {
-            Ok(rd) => rd
-                .filter_map(|e| e.ok())
-                .filter_map(|e| {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false)
-                        || (e.file_type().map(|t| t.is_symlink()).unwrap_or(false)
-                            && e.path().is_dir());
-                    if !self.show_hidden
-                        && (HIDDEN_DIRS.contains(&name.as_str())
-                            || (name.starts_with('.') && is_dir && name != ".github"))
-                    {
-                        return None;
-                    }
-                    Some(Entry {
-                        path: e.path(),
-                        name,
-                        is_dir,
+        let mut entries: Vec<Entry> = if let Some(entries) = self.stub_children(dir) {
+            entries
+        } else {
+            match std::fs::read_dir(dir) {
+                Ok(rd) => rd
+                    .filter_map(|e| e.ok())
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false)
+                            || (e.file_type().map(|t| t.is_symlink()).unwrap_or(false)
+                                && e.path().is_dir());
+                        if !self.show_hidden
+                            && (HIDDEN_DIRS.contains(&name.as_str())
+                                || (name.starts_with('.') && is_dir && name != ".github"))
+                        {
+                            return None;
+                        }
+                        Some(Entry {
+                            path: e.path(),
+                            name,
+                            is_dir,
+                        })
                     })
-                })
-                .collect(),
-            Err(_) => Vec::new(),
+                    .collect(),
+                Err(_) => Vec::new(),
+            }
         };
         entries.sort_by(|a, b| {
             b.is_dir
@@ -424,6 +440,91 @@ impl ProjectTree {
         })
     }
 
+    fn stub_library_entry(&self) -> Option<Entry> {
+        self.show_python_stubs.then(|| Entry {
+            path: PathBuf::from("<python-stubs>"),
+            name: "Python Stubs".into(),
+            is_dir: true,
+        })
+    }
+
+    fn is_stub_library_path(&self, path: &Path) -> bool {
+        path.starts_with("<typeshed>")
+            || path.starts_with("<python-stubs>")
+            || self
+                .python_stub_roots
+                .iter()
+                .any(|root| path.starts_with(root))
+    }
+
+    fn stub_children(&self, dir: &Path) -> Option<Vec<Entry>> {
+        if dir == Path::new("<python-stubs>") {
+            return Some(
+                std::iter::once(Entry {
+                    path: PathBuf::from("<typeshed>"),
+                    name: "Bundled typeshed".into(),
+                    is_dir: true,
+                })
+                .chain(self.python_stub_roots.iter().map(|path| Entry {
+                    path: path.clone(),
+                    name: path.display().to_string(),
+                    is_dir: true,
+                }))
+                .collect(),
+            );
+        }
+        let relative = dir.strip_prefix("<typeshed>").ok()?;
+        let module = relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(".");
+        let prefix = if module.is_empty() {
+            String::new()
+        } else {
+            format!("{module}.")
+        };
+        let mut entries = HashMap::new();
+        for name in rustpy_semantic::typeshed::all_modules() {
+            if name == module {
+                let path = dir.with_extension("pyi");
+                entries.insert(
+                    path.clone(),
+                    Entry {
+                        path,
+                        name: "__init__.pyi".into(),
+                        is_dir: false,
+                    },
+                );
+                continue;
+            }
+            let Some(tail) = name.strip_prefix(&prefix) else {
+                continue;
+            };
+            let head = tail.split('.').next().unwrap_or(tail);
+            let child_module = format!("{prefix}{head}");
+            let is_dir = tail.contains('.') || rustpy_semantic::typeshed::is_package(&child_module);
+            let path = dir.join(if is_dir {
+                head.to_string()
+            } else {
+                format!("{head}.pyi")
+            });
+            entries.insert(
+                path.clone(),
+                Entry {
+                    path,
+                    name: if is_dir {
+                        head.to_string()
+                    } else {
+                        format!("{head}.pyi")
+                    },
+                    is_dir,
+                },
+            );
+        }
+        Some(entries.into_values().collect())
+    }
+
     /// The rows as shown, top to bottom.
     pub fn visible_rows(&mut self) -> Vec<VisibleRow> {
         let mut rows = Vec::new();
@@ -431,6 +532,9 @@ impl ProjectTree {
         self.collect_rows(&root, 0, true, &mut rows);
         if let Some(scratches) = self.scratches_entry() {
             self.collect_rows(&scratches, 0, true, &mut rows);
+        }
+        if let Some(stubs) = self.stub_library_entry() {
+            self.collect_rows(&stubs, 0, true, &mut rows);
         }
         rows
     }
@@ -553,7 +657,7 @@ impl ProjectTree {
                 }
             }
             TreeKey::Open if !row.is_dir => {
-                return Some(TreeAction::OpenFileDoubleClick(row.path.clone()))
+                return Some(TreeAction::OpenFileDoubleClick(row.path.clone()));
             }
             TreeKey::Open => {
                 if !self.expanded.remove(&row.path) {
@@ -561,11 +665,15 @@ impl ProjectTree {
                 }
             }
             TreeKey::Compare if !row.is_dir => {
-                return Some(TreeAction::CompareFile(row.path.clone()))
+                return Some(TreeAction::CompareFile(row.path.clone()));
             }
             TreeKey::Compare => {}
-            TreeKey::Delete if !row.is_root => return Some(TreeAction::Delete(row.path.clone())),
-            TreeKey::Rename if !row.is_root => return Some(TreeAction::Rename(row.path.clone())),
+            TreeKey::Delete if !row.is_root && !self.is_stub_library_path(&row.path) => {
+                return Some(TreeAction::Delete(row.path.clone()));
+            }
+            TreeKey::Rename if !row.is_root && !self.is_stub_library_path(&row.path) => {
+                return Some(TreeAction::Rename(row.path.clone()));
+            }
             TreeKey::Escape => return Some(TreeAction::FocusEditor),
             TreeKey::Delete | TreeKey::Rename | TreeKey::Backspace => {}
         }
@@ -697,6 +805,9 @@ impl ProjectTree {
                     self.in_scratches = true;
                     self.row(ui, theme, entry, 0, &mut action, true, focused);
                     self.in_scratches = false;
+                }
+                if let Some(entry) = self.stub_library_entry() {
+                    self.row(ui, theme, &entry, 0, &mut action, true, focused);
                 }
             });
         self.reveal = None;
@@ -896,6 +1007,9 @@ impl ProjectTree {
         } else {
             theme.text
         };
+        if !selected && !theme.high_contrast && self.is_stub_library_path(&entry.path) {
+            color = theme.text_dim;
+        }
         if !theme.high_contrast {
             if let Some(c) = kind.map(|k| root_kind_color(k, theme).unwrap_or(theme.text_disabled))
             {
@@ -959,6 +1073,10 @@ impl ProjectTree {
             if !entry.is_dir && ui.button("Open in Right Split").clicked() {
                 *action = Some(TreeAction::OpenInRightSplit(entry.path.clone()));
                 ui.close();
+            }
+            if self.is_stub_library_path(&entry.path) {
+                ui.label("Python Stubs library");
+                return;
             }
             if !entry.is_dir
                 && entry

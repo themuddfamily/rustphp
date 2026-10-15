@@ -136,7 +136,8 @@ impl Snapshot {
                     r.search_paths.clone(),
                     r.python_version,
                 )
-                .with_platform(&r.platform),
+                .with_platform(&r.platform)
+                .with_stub_roots(r.stub_roots.iter().cloned()),
             );
             analysis.set_cache_limits(self.analysis.cache_limits());
             analysis.set_runtime_types((*self.analysis.runtime_types()).clone());

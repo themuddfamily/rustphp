@@ -468,6 +468,7 @@ pub fn project_analysis(
         ),
         None => Analysis::new(ModuleResolver::new(roots, Vec::new(), (3, 12))),
     };
+    let analysis = analysis.with_stub_roots(Settings::load().python_stub_roots);
     let rt = rustpy_semantic::runtime_types::RuntimeTypes::load(project);
     if !rt.is_empty() {
         analysis.set_runtime_types(rt);
@@ -508,67 +509,71 @@ pub fn inspect_files(
             std::thread::Builder::new()
                 .name("rustpy-inspect".into())
                 .stack_size(16 * 1024 * 1024)
-                .spawn_scoped(s, || loop {
-                    let i = next.fetch_add(1, Ordering::SeqCst);
-                    let Some(path) = files.get(i) else { break };
-                    if let Ok(mut p) = progress.lock() {
-                        (*p)(path);
-                    }
-                    let (text, diags) = if is_python(path) {
-                        match analysis.file_for_path(path) {
-                            Some(file) => {
-                                let diags = match python_diagnostics(
-                                    analysis,
-                                    &file,
-                                    opts,
-                                    &profile.groups,
-                                    &dictionary,
-                                    &token,
-                                ) {
-                                    Ok(diags) => diags,
-                                    Err(error) => {
-                                        *errors.lock().expect("inspection errors lock poisoned") =
-                                            Some(error);
-                                        token.cancel();
-                                        break;
-                                    }
-                                };
-                                (file.text.to_string(), diags)
-                            }
-                            None => {
-                                let Some(error) = analysis.file_encoding_error(path) else {
-                                    continue;
-                                };
-                                // Report a source failure without pretending a decoded
-                                // empty file was successfully analyzed.
-                                (
-                                    String::new(),
-                                    vec![Diagnostic::new(
-                                        TextRange::empty(TextSize::new(0)),
-                                        Severity::Error,
-                                        "PySyntaxError",
-                                        format!("Cannot decode source: {error}"),
-                                    )],
-                                )
-                            }
+                .spawn_scoped(s, || {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::SeqCst);
+                        let Some(path) = files.get(i) else { break };
+                        if let Ok(mut p) = progress.lock() {
+                            (*p)(path);
                         }
-                    } else {
-                        match std::fs::read_to_string(path) {
-                            Ok(text) => {
-                                let diags =
-                                    markdown_diagnostics(&text, &profile.groups, &dictionary);
-                                (text, diags)
+                        let (text, diags) = if is_python(path) {
+                            match analysis.file_for_path(path) {
+                                Some(file) => {
+                                    let diags = match python_diagnostics(
+                                        analysis,
+                                        &file,
+                                        opts,
+                                        &profile.groups,
+                                        &dictionary,
+                                        &token,
+                                    ) {
+                                        Ok(diags) => diags,
+                                        Err(error) => {
+                                            *errors
+                                                .lock()
+                                                .expect("inspection errors lock poisoned") =
+                                                Some(error);
+                                            token.cancel();
+                                            break;
+                                        }
+                                    };
+                                    (file.text.to_string(), diags)
+                                }
+                                None => {
+                                    let Some(error) = analysis.file_encoding_error(path) else {
+                                        continue;
+                                    };
+                                    // Report a source failure without pretending a decoded
+                                    // empty file was successfully analyzed.
+                                    (
+                                        String::new(),
+                                        vec![Diagnostic::new(
+                                            TextRange::empty(TextSize::new(0)),
+                                            Severity::Error,
+                                            "PySyntaxError",
+                                            format!("Cannot decode source: {error}"),
+                                        )],
+                                    )
+                                }
                             }
-                            Err(_) => continue,
+                        } else {
+                            match std::fs::read_to_string(path) {
+                                Ok(text) => {
+                                    let diags =
+                                        markdown_diagnostics(&text, &profile.groups, &dictionary);
+                                    (text, diags)
+                                }
+                                Err(_) => continue,
+                            }
+                        };
+                        let index = LineIndex::new(&text);
+                        let found: Vec<Finding> = diags
+                            .iter()
+                            .filter_map(|d| finding(project, path, &text, &index, d, profile))
+                            .collect();
+                        if let Ok(mut r) = results.lock() {
+                            r.extend(found);
                         }
-                    };
-                    let index = LineIndex::new(&text);
-                    let found: Vec<Finding> = diags
-                        .iter()
-                        .filter_map(|d| finding(project, path, &text, &index, d, profile))
-                        .collect();
-                    if let Ok(mut r) = results.lock() {
-                        r.extend(found);
                     }
                 })
                 .expect("cannot start an inspection worker");
@@ -915,18 +920,46 @@ mod tests {
         let dictionary = rustpy_spell::Dictionary::bundled();
         let dir = tempfile::tempdir().unwrap();
         let analysis = Analysis::for_project(dir.path());
-        for source in [SOURCE, "# noinspection ALL\n# a apple recieve\nimport re\nre.compile(r'[')\n", "# noinspection PyDocstring\ndef f(x):\n    \"\"\"Args:\n        ghost: value\n    \"\"\"\n    return x\n"] {
+        for source in [
+            SOURCE,
+            "# noinspection ALL\n# a apple recieve\nimport re\nre.compile(r'[')\n",
+            "# noinspection PyDocstring\ndef f(x):\n    \"\"\"Args:\n        ghost: value\n    \"\"\"\n    return x\n",
+        ] {
             for name in ["fixture.py", "fixture.pyi"] {
                 let id = analysis.set_file_text(&dir.path().join(name), source);
                 let file = analysis.file(id).unwrap();
                 for grammar in [false, true] {
                     for spelling in [false, true] {
                         for incorrect_docstrings in [false, true] {
-                            let groups = InspectionSettings { grammar, spelling, ..Default::default() };
-                            let opts = InspectionOptions { incorrect_docstrings, ..inspection_options(&groups, 120, (3, 12)) };
-                            let expected = legacy_python_diagnostics(&analysis, &file, &opts, &groups, &dictionary);
-                            let actual = python_diagnostics(&analysis, &file, &opts, &groups, &dictionary, &CancellationToken::new()).unwrap();
-                            assert_eq!(actual, expected, "{name} grammar={grammar} spelling={spelling} incorrect_docstrings={incorrect_docstrings}");
+                            let groups = InspectionSettings {
+                                grammar,
+                                spelling,
+                                ..Default::default()
+                            };
+                            let opts = InspectionOptions {
+                                incorrect_docstrings,
+                                ..inspection_options(&groups, 120, (3, 12))
+                            };
+                            let expected = legacy_python_diagnostics(
+                                &analysis,
+                                &file,
+                                &opts,
+                                &groups,
+                                &dictionary,
+                            );
+                            let actual = python_diagnostics(
+                                &analysis,
+                                &file,
+                                &opts,
+                                &groups,
+                                &dictionary,
+                                &CancellationToken::new(),
+                            )
+                            .unwrap();
+                            assert_eq!(
+                                actual, expected,
+                                "{name} grammar={grammar} spelling={spelling} incorrect_docstrings={incorrect_docstrings}"
+                            );
                         }
                     }
                 }

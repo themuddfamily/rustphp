@@ -133,48 +133,91 @@ pub fn supertypes(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Opti
     build(db, &inf, &class, 0)
 }
 
-/// Direct subclasses of `class` across `files` (project files, plus open files).
-pub fn direct_subclasses(
-    db: &Analysis,
-    class: &ClassRef,
-    files: &[Arc<FileInfo>],
-) -> Vec<ClassRef> {
+/// Resolved edges and override declarations for one captured project catalogue.
+/// Weak source guards avoid retaining evicted parse trees through this index.
+#[derive(Clone)]
+pub(crate) struct HierarchyIndex {
+    generation: u64,
+    sources: Vec<std::sync::Weak<FileInfo>>,
+    subclasses: rustc_hash::FxHashMap<ClassRef, Vec<ClassRef>>,
+    declarations: rustc_hash::FxHashMap<ClassRef, rustc_hash::FxHashSet<String>>,
+}
+
+impl HierarchyIndex {
+    fn matches(&self, db: &Analysis, files: &[Arc<FileInfo>]) -> bool {
+        self.generation == db.source_generation()
+            && self.sources.len() == files.len()
+            && self.sources.iter().zip(files).all(|(cached, current)| {
+                cached
+                    .upgrade()
+                    .is_some_and(|cached| Arc::ptr_eq(&cached, current))
+            })
+    }
+}
+
+fn hierarchy_index(db: &Analysis, files: &[Arc<FileInfo>]) -> Arc<HierarchyIndex> {
+    if let Some(index) = db
+        .hierarchy_index
+        .read()
+        .as_ref()
+        .filter(|index| index.matches(db, files))
+        .cloned()
+    {
+        return index;
+    }
+    let generation = db.source_generation();
     let inf = Inferer::new(db);
-    let mut out = Vec::new();
-    for f in files {
-        let root = f.parse.syntax_node();
-        for node in root
-            .descendants()
-            .filter(|n| n.kind() == SyntaxKind::CLASS_DEF)
-        {
-            let Some(def) = ast::ClassDef::cast(node.clone()) else {
+    let mut index = HierarchyIndex {
+        generation,
+        sources: files.iter().map(Arc::downgrade).collect(),
+        subclasses: Default::default(),
+        declarations: Default::default(),
+    };
+    for file in files {
+        let root = file.parse.syntax_node();
+        for candidate in file.class_declarations() {
+            let Some(info) = inf.class_info(candidate) else {
                 continue;
             };
-            let candidate = ClassRef {
-                file: f.id,
-                range: node.text_range(),
-                name: def.name_text().into(),
-            };
-            if candidate == *class {
-                continue;
-            }
-            let Some(info) = inf.class_info(&candidate) else {
-                continue;
-            };
+            index.declarations.insert(
+                candidate.clone(),
+                info.members.keys().map(ToString::to_string).collect(),
+            );
             for base in &info.base_exprs {
-                let Some(expr) = expr_at_range(&root, *base) else {
+                let Some(expression) = expr_at_range(&root, *base) else {
                     continue;
                 };
-                if let Type::Class(bc, _) = inf.type_of_expr(f, &expr) {
-                    if bc == *class {
-                        out.push(candidate.clone());
-                        break;
+                if let Type::Class(parent, _) = inf.type_of_expr(file, &expression) {
+                    if parent != *candidate {
+                        let children = index.subclasses.entry(parent).or_default();
+                        if !children.contains(candidate) {
+                            children.push(candidate.clone());
+                        }
                     }
                 }
             }
         }
     }
-    out
+    // Source or import-resolution changes during construction cannot publish a
+    // reusable stale graph. The current query still uses its captured sources.
+    let index = Arc::new(index);
+    if generation == db.source_generation() {
+        *db.hierarchy_index.write() = Some(index.clone());
+    }
+    index
+}
+
+/// Direct subclasses, from source-version guarded resolved project edges.
+pub fn direct_subclasses(
+    db: &Analysis,
+    class: &ClassRef,
+    files: &[Arc<FileInfo>],
+) -> Vec<ClassRef> {
+    hierarchy_index(db, files)
+        .subclasses
+        .get(class)
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// Subtypes tree rooted at the class at `offset`.
@@ -292,6 +335,8 @@ pub fn implementations(
 ) -> Vec<Location> {
     let offset = crate::clamp_offset(file, offset);
     let files = load_files(db, project_files);
+    let graph = hierarchy_index(db, &files);
+    let declarations = &graph.declarations;
     if let Some((class, name)) = method_at(db, file, offset) {
         let is_method_name = features::ident_at(file, offset).is_some_and(|t| t.text() == name);
         if is_method_name {
@@ -304,9 +349,14 @@ pub fn implementations(
                     break;
                 }
                 for sub in direct_subclasses(db, &c, &files) {
-                    if let Some(loc) = member_location(db, &sub, &name) {
-                        if !out.contains(&loc) {
-                            out.push(loc);
+                    if declarations
+                        .get(&sub)
+                        .is_some_and(|members| members.contains(&name))
+                    {
+                        if let Some(loc) = member_location(db, &sub, &name) {
+                            if !out.contains(&loc) {
+                                out.push(loc);
+                            }
                         }
                     }
                     stack.push(sub);
@@ -320,7 +370,11 @@ pub fn implementations(
     };
     let mut out = Vec::new();
     let mut stack = vec![class];
+    let mut visited = rustc_hash::FxHashSet::default();
     while let Some(c) = stack.pop() {
+        if !visited.insert(c.clone()) {
+            continue;
+        }
         for sub in direct_subclasses(db, &c, &files) {
             if let Some(f) = db.file(sub.file) {
                 let loc = Location {
@@ -507,4 +561,38 @@ pub fn callees(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Hie
         });
     }
     out
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+
+    #[test]
+    fn resolved_subclass_index_retires_edges_after_source_edits() {
+        let db = Analysis::for_project(std::path::Path::new("/hierarchy-index"));
+        let base = db.set_file_text(
+            std::path::Path::new("/hierarchy-index/base.py"),
+            "class Base: pass\n",
+        );
+        let child = db.set_file_text(
+            std::path::Path::new("/hierarchy-index/child.py"),
+            "from base import Base as Parent\nclass Child(Parent): pass\n",
+        );
+        let base_file = db.file(base).unwrap();
+        let class = base_file.class_declarations()[0].clone();
+        let files = vec![base_file.clone(), db.file(child).unwrap()];
+        assert_eq!(
+            direct_subclasses(&db, &class, &files)
+                .iter()
+                .map(|class| class.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Child"]
+        );
+        db.set_file_text(
+            std::path::Path::new("/hierarchy-index/child.py"),
+            "class Child: pass\n",
+        );
+        let files = vec![base_file, db.file(child).unwrap()];
+        assert!(direct_subclasses(&db, &class, &files).is_empty());
+    }
 }

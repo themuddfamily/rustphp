@@ -273,6 +273,10 @@ fn module_symbols(
         if k % 4096 == 0 {
             progress.check()?;
         }
+        // Qualified class members belong in navigation, never `from m import`.
+        if name.contains('.') {
+            continue;
+        }
         if let Some(m) = modules
             .entry(path.as_path())
             .or_insert_with(|| db.resolver.module_name_of(path))

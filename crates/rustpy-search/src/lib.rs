@@ -10,6 +10,7 @@ pub mod code_vision;
 mod index;
 pub mod structural;
 pub mod usages;
+mod words;
 
 pub use index::FileIndex;
 // Compatibility exports: implementation and policy belong to rustpy-project.
@@ -338,6 +339,10 @@ fn search_here(
                 }
             },
         };
+        if opts.whole_words && !opts.regex && !words::may_match(path, text, query, &re) {
+            control.files_done.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         let mut local = Vec::new();
         for (i, (_, line)) in lines_with_offsets(text).enumerate() {
             for m in re.find_iter(line) {

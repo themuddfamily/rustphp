@@ -737,6 +737,9 @@ impl<'a> Inferer<'a> {
                         return declared;
                     }
                 }
+                if let Some(declared) = self.stub_binding_type(file, b) {
+                    return declared;
+                }
                 match b.value {
                     Some(v) => self.widen(self.type_of_range(file, v)),
                     None => self.unpacked_target_type(file, b),
@@ -820,6 +823,33 @@ impl<'a> Inferer<'a> {
             };
         }
         let scope = file.scopes.scope(b.scope);
+        let function = file
+            .parse
+            .syntax_node()
+            .token_at_offset(b.range.start())
+            .right_biased()
+            .and_then(|token| {
+                token
+                    .parent_ancestors()
+                    .take(64)
+                    .find_map(ast::FuncDef::cast)
+            });
+        if let Some(t) = function
+            .as_ref()
+            .and_then(|function| self.stub_parameter_type(file, function, &b.name))
+        {
+            return match b.kind {
+                BindingKind::StarParam => Type::Instance(
+                    self.builtin_class("tuple").unwrap_or_else(unknown_class),
+                    vec![t],
+                ),
+                BindingKind::StarStarParam => Type::Instance(
+                    self.builtin_class("dict").unwrap_or_else(unknown_class),
+                    vec![self.instance_of("str"), t],
+                ),
+                _ => t,
+            };
+        }
         // First parameter of a method: self / cls.
         if b.kind == BindingKind::Param && scope.kind == ScopeKind::Function {
             let first = scope.bindings.values().flatten().next().copied();
@@ -3039,7 +3069,17 @@ impl<'a> Inferer<'a> {
                     false,
                 )
             }
-            None => (self.infer_return_type(file, f), true),
+            None => match self.stub_return_type(file, f) {
+                Some(t) => (
+                    if f.is_async() && !has_own_yield(f) {
+                        self.wrap_coroutine(t)
+                    } else {
+                        t
+                    },
+                    false,
+                ),
+                None => (self.infer_return_type(file, f), true),
+            },
         };
         let sig = Arc::new(Signature {
             params,
@@ -3067,6 +3107,11 @@ impl<'a> Inferer<'a> {
         class: Option<&ClassRef>,
         is_method: bool,
     ) -> Vec<Param> {
+        let function = list
+            .syntax()
+            .ancestors()
+            .take(32)
+            .find_map(ast::FuncDef::cast);
         let mut out = Vec::new();
         let mut kw_only = false;
         let mut seen_slash_pos = None;
@@ -3095,16 +3140,22 @@ impl<'a> Inferer<'a> {
             };
             let mut ty = match p.annotation() {
                 Some(a) => self.annotation_type(file, &a),
-                None => match p.default() {
-                    Some(d) => {
-                        let t = self.widen(self.type_of_expr(file, &d));
-                        if t.is_none() {
-                            Type::Unknown
-                        } else {
-                            t
+                None => match function
+                    .as_ref()
+                    .and_then(|function| self.stub_parameter_type(file, function, &name))
+                {
+                    Some(t) => t,
+                    None => match p.default() {
+                        Some(d) => {
+                            let t = self.widen(self.type_of_expr(file, &d));
+                            if t.is_none() {
+                                Type::Unknown
+                            } else {
+                                t
+                            }
                         }
-                    }
-                    None => Type::Unknown,
+                        None => Type::Unknown,
+                    },
                 },
             };
             if i == 0 && is_method && p.annotation().is_none() {

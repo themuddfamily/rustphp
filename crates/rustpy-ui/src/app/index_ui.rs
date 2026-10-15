@@ -31,7 +31,7 @@ pub(super) fn import_completion_scope(
     found_nothing: bool,
     prefix: &str,
 ) -> Option<bool> {
-    if !explicit || prefix.is_empty() {
+    if !explicit || (prefix.is_empty() && !second_press) {
         return None;
     }
     if second_press {
@@ -92,6 +92,7 @@ fn project_import_inputs(
         analysis.resolver.python_version,
     )
     .with_platform(&analysis.resolver.platform)
+    .with_stub_roots(analysis.resolver.stub_roots.iter().cloned())
     .with_excluded(analysis.resolver.excluded_paths().iter().cloned());
     let snapshot = Analysis::new(resolver);
     snapshot.set_runtime_types((*analysis.runtime_types()).clone());
@@ -703,7 +704,8 @@ mod tests {
         // A first press with results, completion while typing, no prefix: nothing to import.
         assert_eq!(import_completion_scope(true, false, false, "Fanc"), None);
         assert_eq!(import_completion_scope(false, false, true, "Fanc"), None);
-        assert_eq!(import_completion_scope(true, true, true, ""), None);
+        assert_eq!(import_completion_scope(true, true, true, ""), Some(true));
+        assert_eq!(import_completion_scope(true, false, true, ""), None);
     }
 
     #[test]
