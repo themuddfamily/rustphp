@@ -18,9 +18,10 @@ fn key(ctx: &Context) -> egui::Id {
 }
 /// Start a viewport frame. Editor rectangles are registered as they are painted.
 pub fn begin_frame(ctx: &Context, ide: u8, editor: u8) {
+    let key = key(ctx);
     ctx.data_mut(|data| {
         data.insert_temp(
-            key(ctx),
+            key,
             Controls {
                 ide: ide.min(3),
                 editor: editor.min(3),
@@ -39,8 +40,9 @@ pub fn editor_galley(
     color: egui::Color32,
 ) {
     let ctx = painter.ctx();
+    let key = key(ctx);
     if ctx.data(|data| {
-        data.get_temp::<Controls>(key(ctx))
+        data.get_temp::<Controls>(key)
             .is_none_or(|controls| controls.ide == controls.editor)
     }) {
         painter.galley(pos, galley, color);
@@ -48,21 +50,27 @@ pub fn editor_galley(
     }
     let owned = Arc::new((*galley).clone());
     ctx.data_mut(|data| {
-        if let Some(mut controls) = data.get_temp::<Controls>(key(ctx)) {
+        if let Some(mut controls) = data.get_temp::<Controls>(key) {
             controls.editors.insert(Arc::as_ptr(&owned) as usize);
-            data.insert_temp(key(ctx), controls);
+            data.insert_temp(key, controls);
         }
     });
     painter.galley(pos, owned, color);
 }
-pub fn prepare_shapes(
+pub fn prepare_shapes(ctx: &Context, shapes: Vec<ClippedShape>, opaque: bool) -> Vec<ClippedShape> {
+    prepare_shapes_for_viewport(ctx, ctx.viewport_id(), shapes, opaque)
+}
+/// The renderer calls this after end_pass has restored the parent viewport.
+/// Keep the completed viewport's coverage and editor identities explicit.
+pub fn prepare_shapes_for_viewport(
     ctx: &Context,
+    viewport: egui::ViewportId,
     mut shapes: Vec<ClippedShape>,
     opaque: bool,
 ) -> Vec<ClippedShape> {
     ctx.data_mut(|data| data.insert_temp(egui::Id::new("rustpy-glow-text-coverage"), true));
     let mut controls = ctx
-        .data(|data| data.get_temp::<Controls>(key(ctx)))
+        .data(|data| data.get_temp::<Controls>(egui::Id::new(("rustpy-text-coverage", viewport))))
         .unwrap_or_default();
     if !opaque {
         if controls.ide >= 2 {
@@ -169,18 +177,62 @@ pub(crate) fn coverage_runs(mesh: &egui::Mesh) -> Vec<(usize, usize, bool)> {
 mod tests {
     use super::*;
     #[test]
+    fn completed_child_coverage_uses_explicit_viewport_after_parent_resumes() {
+        let ctx = Context::default();
+        let child = egui::ViewportId::from_hash_of("child-project");
+        let shape = text_fixture(&ctx, "e\u{301}日本語");
+        begin_frame(&ctx, 0, 0);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::new(("rustpy-text-coverage", child)),
+                Controls {
+                    ide: 1,
+                    ..Default::default()
+                },
+            )
+        });
+        let tagged = prepare_shapes_for_viewport(
+            &ctx,
+            child,
+            vec![ClippedShape {
+                clip_rect: egui::Rect::EVERYTHING,
+                shape,
+            }],
+            true,
+        );
+        let Shape::Text(text) = &tagged[0].shape else {
+            panic!()
+        };
+        assert!(
+            text.galley.rows.iter().any(|row| row
+                .visuals
+                .mesh
+                .vertices
+                .iter()
+                .any(|v| v.uv.x < 0.0))
+        );
+        assert_eq!(
+            ctx.data(|data| data.get_temp::<Controls>(egui::Id::new((
+                "rustpy-text-coverage",
+                egui::ViewportId::ROOT
+            ))))
+            .unwrap()
+            .ide,
+            0
+        );
+    }
+    #[test]
     fn viewport_controls_do_not_leak_between_frames() {
         let ctx = Context::default();
         begin_frame(&ctx, 1, 2);
+        let key = key(&ctx);
         ctx.data_mut(|data| {
-            let mut controls = data.get_temp::<Controls>(key(&ctx)).unwrap();
+            let mut controls = data.get_temp::<Controls>(key).unwrap();
             controls.editors.insert(42);
-            data.insert_temp(key(&ctx), controls);
+            data.insert_temp(key, controls);
         });
         begin_frame(&ctx, 0, 0);
-        let controls = ctx
-            .data(|data| data.get_temp::<Controls>(key(&ctx)))
-            .unwrap();
+        let controls = ctx.data(|data| data.get_temp::<Controls>(key)).unwrap();
         assert!(controls.editors.is_empty());
         assert_eq!(controls.ide, 0);
     }

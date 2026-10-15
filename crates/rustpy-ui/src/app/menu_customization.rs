@@ -157,12 +157,9 @@ impl IdeApp {
                 .background
                 .update(ctx, &self.settings.menus.appearance.background);
         }
-        ctx.data_mut(|data| {
-            data.insert_temp(
-                egui::Id::new("native-project-window-merge"),
-                self.native_project_window_merge_available(),
-            )
-        });
+        let merge_key = egui::Id::new(("native-project-window-merge", ctx.viewport_id()));
+        let merge_available = self.native_project_window_merge_available();
+        ctx.data_mut(|data| data.insert_temp(merge_key, merge_available));
         crate::custom_menus::configure(
             ctx,
             &self.settings.menus,
@@ -173,11 +170,8 @@ impl IdeApp {
             .with_plugin::<crate::custom_menus::AppearancePlugin, _>(|_| ())
             .is_none()
         {
-            ctx.add_plugin(crate::custom_menus::AppearancePlugin::default());
+            ctx.add_plugin(crate::custom_menus::AppearancePlugin);
         }
-        ctx.with_plugin::<crate::custom_menus::AppearancePlugin, _>(|plugin| {
-            plugin.settings = self.settings.menus.clone()
-        });
     }
     pub(super) fn page_menus_toolbars(&mut self, ui: &mut egui::Ui) {
         ui.heading(crate::i18n::tr_static("Menus and Toolbars"));

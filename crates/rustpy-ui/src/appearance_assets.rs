@@ -33,8 +33,8 @@ struct Paint {
     texture: egui::TextureHandle,
     preferences: Background,
 }
-fn key() -> egui::Id {
-    egui::Id::new("appearance-background-image")
+fn key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::new(("appearance-background-image", ctx.viewport_id()))
 }
 impl BackgroundAsset {
     pub fn cancel(&mut self) {
@@ -85,6 +85,7 @@ impl BackgroundAsset {
         self.loading.is_some() || self.waiting
     }
     pub fn update(&mut self, ctx: &egui::Context, preferences: &Background) {
+        let key = key(ctx);
         self.poll_retiring(ctx);
         if self.requested != preferences.path {
             self.cancel();
@@ -93,7 +94,7 @@ impl BackgroundAsset {
             self.error = None;
             self.cancelled = false;
             self.waiting = !self.requested.trim().is_empty();
-            ctx.data_mut(|data| data.remove::<Paint>(key()));
+            ctx.data_mut(|data| data.remove::<Paint>(key));
         }
         if self.waiting {
             if DECODING
@@ -142,14 +143,14 @@ impl BackgroundAsset {
         ctx.data_mut(|data| {
             if let Some(texture) = &self.texture {
                 data.insert_temp(
-                    key(),
+                    key,
                     Paint {
                         texture: texture.clone(),
                         preferences: preferences.clone(),
                     },
                 );
             } else {
-                data.remove::<Paint>(key());
+                data.remove::<Paint>(key);
             }
         });
     }
@@ -197,7 +198,8 @@ fn decode(path: &str, cancelled: &impl Fn() -> bool) -> Result<egui::ColorImage,
     ))
 }
 pub fn paint(ctx: &egui::Context, painter: &egui::Painter, rect: Rect, editor: bool) {
-    let Some(image) = ctx.data(|data| data.get_temp::<Paint>(key())) else {
+    let key = key(ctx);
+    let Some(image) = ctx.data(|data| data.get_temp::<Paint>(key)) else {
         return;
     };
     let p = &image.preferences;
@@ -252,9 +254,11 @@ mod tests {
     use super::*;
     #[test]
     fn non_image_paths_are_rejected_before_opening() {
-        assert!(decode("never-open-user-data.csv", &|| false)
-            .unwrap_err()
-            .contains("Choose a local"));
+        assert!(
+            decode("never-open-user-data.csv", &|| false)
+                .unwrap_err()
+                .contains("Choose a local")
+        );
     }
     #[test]
     fn cancellation_retains_the_worker_until_its_actual_result() {

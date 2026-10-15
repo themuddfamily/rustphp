@@ -7,13 +7,18 @@ struct Snapshot {
     keymap: Keymap,
     owner_available: bool,
 }
-fn key() -> egui::Id {
-    egui::Id::new("custom-menu-settings")
+fn key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::new(("custom-menu-settings", ctx.viewport_id()))
+}
+fn snapshot(ctx: &egui::Context) -> Option<Snapshot> {
+    let key = key(ctx);
+    ctx.data(|data| data.get_temp::<Snapshot>(key))
 }
 pub fn configure(ctx: &egui::Context, settings: &Settings, keymap: &Keymap, owner_available: bool) {
+    let key = key(ctx);
     ctx.data_mut(|data| {
         data.insert_temp(
-            key(),
+            key,
             Snapshot {
                 settings: settings.clone(),
                 keymap: keymap.clone(),
@@ -38,7 +43,7 @@ pub fn render(
     location: &str,
     mut action: impl FnMut(&mut egui::Ui, Action),
 ) -> bool {
-    let snapshot = ui.ctx().data(|data| data.get_temp::<Snapshot>(key()));
+    let snapshot = snapshot(ui.ctx());
     let Some(snapshot) = snapshot else {
         return false;
     };
@@ -68,14 +73,13 @@ pub fn render(
                 }
                 Entry::Action { id, icon } => {
                     if let Some(value) = Keymap::action_by_id(id) {
+                        let merge_key =
+                            egui::Id::new(("native-project-window-merge", ui.ctx().viewport_id()));
                         if id == "MergeAllProjectWindows"
                             && (!cfg!(target_os = "macos")
-                                || !ui.ctx().data(|data| {
-                                    data.get_temp::<bool>(egui::Id::new(
-                                        "native-project-window-merge",
-                                    ))
-                                    .unwrap_or(false)
-                                }))
+                                || !ui
+                                    .ctx()
+                                    .data(|data| data.get_temp::<bool>(merge_key).unwrap_or(false)))
                         {
                             ui.add_enabled(false, egui::Button::new(value.text()));
                             continue;
@@ -118,7 +122,7 @@ pub fn render(
     true
 }
 pub fn action_button(ui: &mut egui::Ui, action: Action) -> egui::Response {
-    let snapshot = ui.ctx().data(|data| data.get_temp::<Snapshot>(key()));
+    let snapshot = snapshot(ui.ctx());
     let mut button = egui::Button::new(action.text());
     if let Some(snapshot) = snapshot {
         button = button.shortcut_text(snapshot.keymap.shortcut_text(action));
@@ -126,7 +130,7 @@ pub fn action_button(ui: &mut egui::Ui, action: Action) -> egui::Response {
     ui.add(button)
 }
 pub fn mnemonic(response: &egui::Response, source: &str) {
-    let Some(snapshot) = response.ctx.data(|data| data.get_temp::<Snapshot>(key())) else {
+    let Some(snapshot) = snapshot(&response.ctx) else {
         return;
     };
     if !snapshot.settings.appearance.menu_mnemonics
@@ -169,15 +173,16 @@ pub fn mnemonic(response: &egui::Response, source: &str) {
     }
 }
 #[derive(Default)]
-pub struct AppearancePlugin {
-    pub settings: Settings,
-}
+pub struct AppearancePlugin;
 impl egui::plugin::Plugin for AppearancePlugin {
     fn debug_name(&self) -> &'static str {
         "Menu appearance"
     }
     fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
-        let settings = &self.settings;
+        let Some(snapshot) = snapshot(ui.ctx()) else {
+            return;
+        };
+        let settings = &snapshot.settings;
         let aa = &settings.appearance;
         eframe::text_rendering::begin_frame(
             ui.ctx(),
@@ -720,27 +725,56 @@ pub fn run_action_allowed(action: Action) -> bool {
     )
 }
 pub fn tooltip_shortcuts(ctx: &egui::Context) -> bool {
-    ctx.data(|data| data.get_temp::<Snapshot>(key()))
-        .is_none_or(|snapshot| snapshot.settings.appearance.tooltip_shortcuts)
+    snapshot(ctx).is_none_or(|snapshot| snapshot.settings.appearance.tooltip_shortcuts)
 }
 
 pub fn tree_indent(ctx: &egui::Context) -> (f32, bool) {
-    ctx.data(|data| data.get_temp::<Snapshot>(key()))
-        .map_or((14.0, false), |s| {
-            (
-                if s.settings.appearance.compact_tree_indents {
-                    10.0
-                } else {
-                    14.0
-                },
-                s.settings.appearance.tree_indent_guides,
-            )
-        })
+    snapshot(ctx).map_or((14.0, false), |s| {
+        (
+            if s.settings.appearance.compact_tree_indents {
+                10.0
+            } else {
+                14.0
+            },
+            s.settings.appearance.tree_indent_guides,
+        )
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn separate_project_viewports_retain_their_own_menu_snapshots() {
+        let ctx = egui::Context::default();
+        let keymap = Keymap::default_keymap();
+        for (name, enabled) in [("first-project", true), ("second-project", false)] {
+            let viewport = egui::ViewportId::from_hash_of(name);
+            let mut input = egui::RawInput {
+                viewport_id: viewport,
+                ..Default::default()
+            };
+            input.viewports.insert(viewport, Default::default());
+            let output = ctx.run(input, |ui| {
+                let mut settings = Settings::default();
+                settings.appearance.tooltip_shortcuts = enabled;
+                configure(ui.ctx(), &settings, &keymap, true);
+                assert_eq!(tooltip_shortcuts(ui.ctx()), enabled);
+            });
+            output.drop_without_applying_deltas();
+        }
+        for (name, enabled) in [("first-project", true), ("second-project", false)] {
+            let key = egui::Id::new(("custom-menu-settings", egui::ViewportId::from_hash_of(name)));
+            assert_eq!(
+                ctx.data(|data| data.get_temp::<Snapshot>(key))
+                    .unwrap()
+                    .settings
+                    .appearance
+                    .tooltip_shortcuts,
+                enabled
+            );
+        }
+    }
     #[test]
     fn missing_override_uses_native_provider_and_explicit_empty_override_replaces_it() {
         let ctx = egui::Context::default();
