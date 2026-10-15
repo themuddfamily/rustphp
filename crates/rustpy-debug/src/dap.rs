@@ -2,11 +2,11 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{bounded, Receiver, Sender};
 use serde_json::{json, Value};
 
 /// An incoming protocol message.
@@ -30,12 +30,14 @@ pub enum Message {
     },
     /// The adapter could not be reached; nothing else arrives.
     ConnectFailed(String),
+    TransportError(String),
 }
 
 /// A connection to a debug adapter. It is made in the background: requests
 /// sent before it is up wait in a queue and go out once it is.
 pub struct DapClient {
     seq: u64,
+    queued_bytes: Arc<AtomicUsize>,
     /// Encoded messages for the writer thread.
     outgoing: Sender<Vec<u8>>,
     pub incoming: Receiver<Message>,
@@ -69,8 +71,10 @@ impl DapClient {
         let socket = Arc::new(Mutex::new(None::<TcpStream>));
         let peer_listener = listener.clone();
         let peer_socket = socket.clone();
-        let (in_tx, incoming) = unbounded();
-        let (outgoing, out_rx) = unbounded::<Vec<u8>>();
+        let (in_tx, incoming) = bounded(16);
+        let (outgoing, out_rx) = bounded::<Vec<u8>>(4096);
+        let queued_bytes = Arc::new(AtomicUsize::new(0));
+        let write_budget = queued_bytes.clone();
         let connected = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicBool::new(false));
         let (addr, up, stop) = (addr.to_string(), connected.clone(), closed.clone());
@@ -113,21 +117,33 @@ impl DapClient {
                     }
                 };
                 up.store(true, Ordering::SeqCst);
+                let write_errors = in_tx.clone();
+                let write_up = up.clone();
+                let _ = writer.set_write_timeout(Some(Duration::from_secs(5)));
                 std::thread::spawn(move || {
                     for frame in out_rx {
+                        write_budget.fetch_sub(frame.len(), Ordering::AcqRel);
                         if writer
                             .write_all(&frame)
                             .and_then(|_| writer.flush())
                             .is_err()
                         {
+                            write_up.store(false, Ordering::SeqCst);
+                            let _ = write_errors.try_send(Message::TransportError(
+                                "DAP transport write failed or timed out".into(),
+                            ));
                             return;
                         }
                     }
                 });
-                read_messages(stream, &in_tx);
+                if let Err(error) = read_messages(stream, &in_tx) {
+                    let _ = in_tx.try_send(Message::TransportError(error.to_string()));
+                }
+                up.store(false, Ordering::SeqCst);
             })?;
         Ok(DapClient {
             seq: 0,
+            queued_bytes,
             outgoing,
             incoming,
             connected,
@@ -167,11 +183,34 @@ impl DapClient {
 
     fn send(&mut self, msg: &Value) -> anyhow::Result<()> {
         let body = serde_json::to_vec(msg)?;
+        anyhow::ensure!(
+            body.len() <= MAX_FRAME_BYTES,
+            "DAP request exceeds frame size limit"
+        );
         let mut frame = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
         frame.extend_from_slice(&body);
-        self.outgoing
-            .send(frame)
-            .map_err(|_| anyhow::anyhow!("the connection to the debug adapter is closed"))
+        let size = frame.len();
+        let mut reserved = self.queued_bytes.load(Ordering::Acquire);
+        loop {
+            anyhow::ensure!(
+                reserved.saturating_add(size) <= 16 * 1024 * 1024,
+                "DAP outgoing queue exceeds byte limit"
+            );
+            match self.queued_bytes.compare_exchange_weak(
+                reserved,
+                reserved + size,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(current) => reserved = current,
+            }
+        }
+        if self.outgoing.try_send(frame).is_err() {
+            self.queued_bytes.fetch_sub(size, Ordering::AcqRel);
+            anyhow::bail!("DAP outgoing queue is full or closed");
+        }
+        Ok(())
     }
 }
 
@@ -234,7 +273,26 @@ fn accept_until(
 fn connect_until(addr: &str, timeout: Duration, closed: &AtomicBool) -> Result<TcpStream, String> {
     let start = Instant::now();
     loop {
-        match TcpStream::connect(addr) {
+        if closed.load(Ordering::SeqCst) {
+            return Err(format!("stopped connecting to the debug adapter at {addr}"));
+        }
+        let attempt = (|| {
+            use std::net::ToSocketAddrs;
+            let mut last = None;
+            for address in addr.to_socket_addrs()? {
+                if closed.load(Ordering::SeqCst) {
+                    break;
+                }
+                match TcpStream::connect_timeout(&address, Duration::from_millis(250)) {
+                    Ok(stream) => return Ok(stream),
+                    Err(error) => last = Some(error),
+                }
+            }
+            Err(last.unwrap_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::NotFound, "No adapter address resolved")
+            }))
+        })();
+        match attempt {
             Ok(stream) => {
                 let _ = stream.set_nodelay(true);
                 return Ok(stream);
@@ -252,55 +310,131 @@ fn connect_until(addr: &str, timeout: Duration, closed: &AtomicBool) -> Result<T
     }
 }
 
-/// Forwards the messages read from `stream` until it closes.
-fn read_messages(stream: TcpStream, tx: &Sender<Message>) {
-    let mut reader = BufReader::new(stream);
+pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+const MAX_HEADER_BYTES: usize = 8192;
+/// A strict bounded frame decoder. Header bytes and declared body lengths are
+/// checked before allocating, including duplicate/malformed lengths and UTF-8.
+pub fn read_frame(reader: &mut impl BufRead) -> std::io::Result<Value> {
+    use std::io::{Error, ErrorKind};
+    let invalid = |message: &str| Error::new(ErrorKind::InvalidData, message);
+    let mut length = None;
+    let mut header_bytes = 0;
     loop {
-        let mut content_length: Option<usize> = None;
+        let mut line = Vec::new();
         loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => return,
-                Ok(_) => {}
+            let buffer = reader.fill_buf()?;
+            if buffer.is_empty() {
+                return Err(Error::new(
+                    ErrorKind::UnexpectedEof,
+                    "DAP transport closed during frame header",
+                ));
             }
-            let line = line.trim_end();
-            if line.is_empty() {
+            let count = buffer
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map(|index| index + 1)
+                .unwrap_or(buffer.len());
+            if header_bytes + line.len() + count > MAX_HEADER_BYTES {
+                return Err(invalid("DAP header exceeds limit"));
+            }
+            line.extend_from_slice(&buffer[..count]);
+            reader.consume(count);
+            if line.ends_with(b"\n") {
                 break;
             }
-            if let Some(v) = line.strip_prefix("Content-Length:") {
-                content_length = v.trim().parse().ok();
+        }
+        header_bytes += line.len();
+        let line = std::str::from_utf8(&line)
+            .map_err(|_| invalid("DAP header is not UTF-8"))?
+            .trim_end_matches(['\r', '\n']);
+        if line.is_empty() {
+            break;
+        }
+        let (name, value) = line
+            .split_once(':')
+            .ok_or_else(|| invalid("Malformed DAP header"))?;
+        if name.eq_ignore_ascii_case("Content-Length") {
+            if length.is_some() {
+                return Err(invalid("Duplicate DAP Content-Length"));
             }
+            let value = value.trim();
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(invalid("Invalid DAP Content-Length"));
+            }
+            let size = value
+                .parse::<usize>()
+                .map_err(|_| invalid("Invalid DAP Content-Length"))?;
+            if size == 0 || size > MAX_FRAME_BYTES {
+                return Err(invalid("DAP frame exceeds size limit"));
+            }
+            length = Some(size);
         }
-        let Some(len) = content_length else { return };
-        let mut body = vec![0u8; len];
-        if reader.read_exact(&mut body).is_err() {
-            return;
-        }
-        let Ok(v) = serde_json::from_slice::<Value>(&body) else {
-            continue;
+    }
+    let length = length.ok_or_else(|| invalid("Missing DAP Content-Length"))?;
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body)?;
+    let value: Value =
+        serde_json::from_slice(&body).map_err(|_| invalid("Invalid DAP JSON body"))?;
+    if !value.is_object() {
+        return Err(invalid("DAP message must be an object"));
+    }
+    Ok(value)
+}
+fn read_messages(stream: TcpStream, tx: &Sender<Message>) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream);
+    loop {
+        let value = read_frame(&mut reader)?;
+        let string = |key: &str| {
+            value[key].as_str().map(str::to_owned).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("Missing DAP {key}"),
+                )
+            })
         };
-        let msg = match v.get("type").and_then(Value::as_str) {
+        let message = match value["type"].as_str() {
             Some("event") => Message::Event {
-                event: v["event"].as_str().unwrap_or("").to_string(),
-                body: v.get("body").cloned().unwrap_or(Value::Null),
+                event: string("event")?,
+                body: value.get("body").cloned().unwrap_or(Value::Null),
             },
             Some("response") => Message::Response {
-                request_seq: v["request_seq"].as_u64().unwrap_or(0),
-                command: v["command"].as_str().unwrap_or("").to_string(),
-                success: v["success"].as_bool().unwrap_or(false),
-                message: v.get("message").and_then(Value::as_str).map(str::to_owned),
-                body: v.get("body").cloned().unwrap_or(Value::Null),
+                request_seq: value["request_seq"]
+                    .as_u64()
+                    .filter(|id| *id > 0)
+                    .ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "Invalid DAP request_seq",
+                        )
+                    })?,
+                command: string("command")?,
+                success: value["success"].as_bool().ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "Missing DAP success")
+                })?,
+                message: value["message"].as_str().map(str::to_owned),
+                body: value.get("body").cloned().unwrap_or(Value::Null),
             },
             Some("request") => Message::Request {
-                seq: v["seq"].as_u64().unwrap_or(0),
-                command: v["command"].as_str().unwrap_or("").to_string(),
-                arguments: v.get("arguments").cloned().unwrap_or(Value::Null),
+                seq: value["seq"].as_u64().filter(|id| *id > 0).ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid DAP sequence")
+                })?,
+                command: string("command")?,
+                arguments: value.get("arguments").cloned().unwrap_or(Value::Null),
             },
-            _ => continue,
+            _ => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Unknown DAP message type",
+                ))
+            }
         };
-        if tx.send(msg).is_err() {
-            return;
-        }
+        tx.send_timeout(message, Duration::from_secs(2))
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "DAP event queue is full or closed",
+                )
+            })?;
     }
 }
 
@@ -494,5 +628,55 @@ mod reverse_listener_ownership_tests {
         let rebound =
             TcpListener::bind(address).expect("cancelled reverse debugger must release port");
         drop(rebound);
+    }
+}
+
+#[cfg(test)]
+mod bounded_codec_tests {
+    use super::*;
+    use std::io::Cursor;
+    fn framed(value: &Value) -> Vec<u8> {
+        let body = serde_json::to_vec(value).unwrap();
+        let mut frame = format!(
+            "content-length: {}\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        frame.extend(body);
+        frame
+    }
+    #[test]
+    fn decoder_handles_lowercase_headers_unicode_and_coalesced_frames() {
+        let first = json!({"seq":1,"type":"event","event":"output","body":{"output":"π 🌍"}});
+        let second = json!({"seq":2,"type":"event","event":"terminated"});
+        let mut bytes = framed(&first);
+        bytes.extend(framed(&second));
+        let mut reader = Cursor::new(bytes);
+        assert_eq!(super::read_frame(&mut reader).unwrap(), first);
+        assert_eq!(super::read_frame(&mut reader).unwrap(), second);
+    }
+    #[test]
+    fn decoder_rejects_oversized_lengths_before_reading_or_allocating_body() {
+        for header in [
+            format!("Content-Length: {}\r\n\r\n", MAX_FRAME_BYTES + 1),
+            "Content-Length: 184467440737095516160\r\n\r\n".into(),
+            "Content-Length: -1\r\n\r\n".into(),
+            "Content-Length: 0\r\n\r\n".into(),
+        ] {
+            assert!(super::read_frame(&mut Cursor::new(header)).is_err());
+        }
+    }
+    #[test]
+    fn decoder_rejects_duplicate_missing_truncated_and_non_json_frames() {
+        for frame in [
+            b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}".as_slice(),
+            b"Content-Type: json\r\n\r\n{}",
+            b"Content-Length: 3\r\n\r\n{}",
+            b"Content-Length: 2\r\n\r\n[]",
+            b"Content-Length: 2\r\n\r\nxx",
+        ] {
+            assert!(super::read_frame(&mut Cursor::new(frame)).is_err());
+        }
+        assert!(super::read_frame(&mut Cursor::new(vec![b'a'; MAX_HEADER_BYTES + 1])).is_err());
     }
 }

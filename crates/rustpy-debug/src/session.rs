@@ -146,6 +146,11 @@ enum Pending {
     ExceptionInfo,
     Control,
     Disconnect,
+    Protocol {
+        command: String,
+        epoch: Option<u64>,
+        key: Option<i64>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -192,6 +197,7 @@ pub struct DebugSession {
     /// Incremented on every suspension; variable references are only valid within one.
     pub stop_epoch: u64,
     pub started: Instant,
+    pub protocol: crate::protocol::ProtocolState,
     child: Option<Child>,
     client: Option<DapClient>,
     pending: HashMap<u64, Pending>,
@@ -287,8 +293,18 @@ impl DebugSession {
         let (_, rx) = unbounded();
         let mut pending = HashMap::new();
         pending.insert(seq, Pending::Initialize);
+        let mut protocol = crate::protocol::ProtocolState::default();
+        protocol.endpoint = Some((host.to_string(), port, adapter_id.to_string()));
+        protocol.deadlines.insert(
+            seq,
+            (
+                Instant::now() + Duration::from_secs(if listen { 86_400 } else { 20 }),
+                "initialize".into(),
+            ),
+        );
         Ok(Self {
             id: 0,
+            protocol,
             name: "Python Console".into(),
             config: RunConfig::default(),
             state: DebugState::Starting,
@@ -406,6 +422,7 @@ impl DebugSession {
             .collect::<Vec<_>>()
             .join(" ");
         let mut session = DebugSession {
+            protocol: Default::default(),
             id,
             name: cfg.name.clone(),
             config: cfg.clone(),
@@ -463,12 +480,35 @@ impl DebugSession {
         if std::env::var("RUSTPY_DAP_TRACE").is_ok() {
             eprintln!("DAP -> {command} {args}");
         }
+        if self.pending.len() >= 4096 {
+            self.errors
+                .push("Too many pending debugger requests".into());
+            return;
+        }
+        self.protocol.log("→", command, &args);
         if let Some(c) = &mut self.client {
             match c.request(command, args) {
                 Ok(seq) => {
                     self.pending.insert(seq, pending);
+                    let waiting = command == "attach"
+                        && self
+                            .config
+                            .type_options
+                            .as_ref()
+                            .is_some_and(|spec| spec.listen);
+                    self.protocol.deadlines.insert(
+                        seq,
+                        (
+                            Instant::now() + Duration::from_secs(if waiting { 86_400 } else { 30 }),
+                            command.into(),
+                        ),
+                    );
                 }
-                Err(e) => log::error!("dap request {command} failed: {e}"),
+                Err(e) => {
+                    self.errors.push(format!("{command}: {e}"));
+                    log::error!("dap request {command} failed: {e}");
+                    self.handle_failure(pending, command, e.to_string());
+                }
             }
         }
     }
@@ -551,6 +591,8 @@ impl DebugSession {
                     let remaining = Duration::from_secs(20).saturating_sub(self.started.elapsed());
                     let mut client = DapClient::connect(&address, remaining)?;
                     let seq = client.request("initialize", json!({ "clientID": "rustpy", "clientName": "RustPy", "adapterID": "debugpy", "pathFormat": "path", "linesStartAt1": true, "columnsStartAt1": true, "supportsVariableType": true, "supportsVariablePaging": false, "supportsRunInTerminalRequest": false, "locale": "en" }))?;
+                    self.protocol.endpoint=address.rsplit_once(':').and_then(|(host,port)|Some((host.trim_matches(['[',']']).to_string(),port.parse().ok()?,"debugpy".into())));
+                    self.protocol.deadlines.insert(seq,(Instant::now()+remaining,"initialize".into()));
                     self.pending.insert(seq, Pending::Initialize);
                     Ok(client)
                 });
@@ -581,6 +623,20 @@ impl DebugSession {
                 .and_then(|c| c.try_wait().ok().flatten())
             {
                 self.fail_before_connecting(status.code());
+                changed = true;
+            }
+        }
+        let expired = self
+            .protocol
+            .deadlines
+            .iter()
+            .filter(|(_, (deadline, _))| Instant::now() >= *deadline)
+            .map(|(id, (_, command))| (*id, command.clone()))
+            .collect::<Vec<_>>();
+        for (id, command) in expired {
+            self.protocol.deadlines.remove(&id);
+            if let Some(pending) = self.pending.remove(&id) {
+                self.handle_failure(pending, &command, format!("{command} timed out"));
                 changed = true;
             }
         }
@@ -623,6 +679,7 @@ impl DebugSession {
         self.variables.clear();
         self.vars_in_flight.clear();
         self.exception_info = None;
+        self.protocol.custom_results.remove("dataBreakpointInfo");
         self.hover_result = None;
         self.completions = None;
         self.step_in_targets = None;
@@ -633,7 +690,10 @@ impl DebugSession {
             eprintln!("DAP <- {m:?}");
         }
         match m {
-            Message::Event { event, body } => self.handle_event(&event, body),
+            Message::Event { event, body } => {
+                self.protocol.log("event", &event, &body);
+                self.handle_event(&event, body)
+            }
             Message::Response {
                 request_seq,
                 command,
@@ -641,6 +701,8 @@ impl DebugSession {
                 message,
                 body,
             } => {
+                self.protocol.deadlines.remove(&request_seq);
+                self.protocol.log("←", &command, &body);
                 let Some(pending) = self.pending.remove(&request_seq) else {
                     return;
                 };
@@ -660,6 +722,13 @@ impl DebugSession {
                 // Reverse requests we don't support.
                 if let Some(c) = &mut self.client {
                     let _ = c.respond(seq, &command, false, json!({}));
+                }
+            }
+            Message::TransportError(error) => {
+                if self.is_active() {
+                    self.errors.push(error.clone());
+                    self.state = DebugState::Failed(error);
+                    self.end_suspension();
                 }
             }
             Message::ConnectFailed(e) => {
@@ -722,6 +791,34 @@ impl DebugSession {
 
     fn handle_event(&mut self, event: &str, body: Value) {
         match event {
+            "capabilities" => self.protocol.update_capabilities(&body["capabilities"]),
+            "module" => {
+                let module = &body["module"];
+                let id = module["id"].to_string();
+                if body["reason"] == "removed" {
+                    self.protocol.modules.remove(&id);
+                } else if self.protocol.modules.len() < 1024 && module.to_string().len() <= 65_536 {
+                    self.protocol.modules.insert(id, module.clone());
+                }
+            }
+            "process" => self.protocol.process = Some(body.clone()),
+            "loadedSource" => {
+                let source = &body["source"];
+                self.protocol.sources.retain(|old| {
+                    old["sourceReference"] != source["sourceReference"]
+                        || old["path"] != source["path"]
+                });
+                if body["reason"] != "removed"
+                    && self.protocol.sources.len() < 1024
+                    && source.to_string().len() <= 65_536
+                {
+                    self.protocol.sources.push(source.clone());
+                }
+            }
+            "invalidated" => {
+                self.variables.clear();
+                self.request_scopes();
+            }
             "debugpyWaitingForServer" => {
                 self.output.push(OutputChunk {
                     kind: OutputKind::System,
@@ -735,6 +832,16 @@ impl DebugSession {
             "initialized" => {
                 self.initialized = true;
                 self.send_all_breakpoints();
+                if self.protocol.supports("supportsFunctionBreakpoints")
+                    && !self.protocol.function_breakpoints.is_empty()
+                {
+                    self.set_function_breakpoints(self.protocol.function_breakpoints.clone());
+                }
+                if self.protocol.supports("supportsDataBreakpoints")
+                    && !self.protocol.data_breakpoints.is_empty()
+                {
+                    self.set_data_breakpoints(self.protocol.data_breakpoints.clone());
+                }
                 self.send_exception_breakpoints();
                 self.maybe_configuration_done();
             }
@@ -804,7 +911,7 @@ impl DebugSession {
                         .filter(|hit| Some(hit) != run_to.as_ref())
                         .collect()
                 });
-                if is_exception {
+                if is_exception && self.protocol.supports("supportsExceptionInfoRequest") {
                     // Learn the exception type first: SystemExit/KeyboardInterrupt are auto-continued.
                     self.request(
                         "exceptionInfo",
@@ -866,6 +973,26 @@ impl DebugSession {
                 self.end_suspension();
             }
             "breakpoint" => {
+                for command in ["setFunctionBreakpoints", "setDataBreakpoints"] {
+                    if let Some(points) = self
+                        .protocol
+                        .custom_results
+                        .get_mut(command)
+                        .and_then(|result| result["breakpoints"].as_array_mut())
+                    {
+                        let id = body["breakpoint"]["id"].as_i64();
+                        if let Some(id) = id {
+                            if body["reason"] == "removed" {
+                                points.retain(|point| point["id"].as_i64() != Some(id));
+                            } else if let Some(point) = points
+                                .iter_mut()
+                                .find(|point| point["id"].as_i64() == Some(id))
+                            {
+                                *point = body["breakpoint"].clone();
+                            }
+                        }
+                    }
+                }
                 let bp = &body["breakpoint"];
                 let id = bp["id"].as_i64();
                 let reported = bp["source"]["path"]
@@ -899,6 +1026,7 @@ impl DebugSession {
     fn handle_response(&mut self, pending: Pending, body: Value) {
         match pending {
             Pending::Initialize => {
+                self.protocol.negotiate(body.clone());
                 let mut files: Vec<PathBuf> = self
                     .breakpoints
                     .iter()
@@ -946,6 +1074,20 @@ impl DebugSession {
                             }
                         }
                         _ => {}
+                    }
+                    if !self.is_javascript_adapter() {
+                        for key in [
+                            "justMyCode",
+                            "showReturnValue",
+                            "rules",
+                            "variablePresentation",
+                            "debugOptions",
+                            "options",
+                        ] {
+                            if let Some(value) = spec.debug_options.get(key) {
+                                args[key] = value.clone();
+                            }
+                        }
                     }
                     if !spec.path_mappings.is_empty() {
                         args["pathMappings"] = spec
@@ -1025,10 +1167,16 @@ impl DebugSession {
                     return;
                 }
                 if let Some(arr) = body["stackFrames"].as_array() {
+                    self.protocol.frame_sources = arr
+                        .iter()
+                        .filter_map(|frame| Some((frame["id"].as_i64()?, frame["source"].clone())))
+                        .collect();
                     self.frames = arr
                         .iter()
                         .map(|f| {
-                            let path = f["source"]["path"].as_str().map(PathBuf::from);
+                            let path = f["source"]["path"]
+                                .as_str()
+                                .map(|path| self.local_source_path(path));
                             let is_library = f["source"]["presentationHint"].as_str()
                                 == Some("deemphasize")
                                 || path
@@ -1285,6 +1433,11 @@ impl DebugSession {
                     self.request_stack_trace(thread_id);
                 }
             }
+            Pending::Protocol {
+                command,
+                epoch,
+                key,
+            } => self.protocol_response(&command, epoch, key, body),
             Pending::Goto(_) | Pending::Control | Pending::Disconnect => {}
         }
     }
@@ -1347,7 +1500,11 @@ impl DebugSession {
             && matches!(self.state, DebugState::Running | DebugState::Starting)
         {
             self.config_done = true;
-            self.request("configurationDone", json!({}), Pending::ConfigurationDone);
+            if !self.protocol.negotiated
+                || self.protocol.supports("supportsConfigurationDoneRequest")
+            {
+                self.request("configurationDone", json!({}), Pending::ConfigurationDone);
+            }
         }
     }
 
@@ -1440,6 +1597,12 @@ impl DebugSession {
         if self.initialized && self.is_active() {
             self.send_all_breakpoints();
             self.send_exception_breakpoints();
+            if self.protocol.supports("supportsFunctionBreakpoints") {
+                self.set_function_breakpoints(self.protocol.function_breakpoints.clone());
+            }
+            if self.protocol.supports("supportsDataBreakpoints") {
+                self.set_data_breakpoints(self.protocol.data_breakpoints.clone());
+            }
         }
     }
 
@@ -1733,6 +1896,11 @@ impl DebugSession {
 
     /// Set Value: assigns `value` (a Python expression) to `name` in the container `reference`.
     pub fn set_variable(&mut self, reference: i64, name: &str, value: &str) {
+        if self.protocol.negotiated && !self.protocol.supports("supportsSetVariable") {
+            self.errors
+                .push("Adapter does not support supportsSetVariable".into());
+            return;
+        }
         if !self.is_stopped() {
             return;
         }
@@ -1766,6 +1934,11 @@ impl DebugSession {
     /// Asks for debug console completions of `text` with a UTF-8 byte cursor;
     /// the answer arrives in `completions`.
     pub fn request_completions(&mut self, text: &str, cursor: usize) {
+        if self.protocol.negotiated && !self.protocol.supports("supportsCompletionsRequest") {
+            self.errors
+                .push("Adapter does not support supportsCompletionsRequest".into());
+            return;
+        }
         let Some(frame) = self.frames.get(self.selected_frame) else {
             return;
         };
@@ -1789,6 +1962,11 @@ impl DebugSession {
     /// Smart Step Into: asks which calls of the current statement can be entered
     /// (answer in `step_in_targets`).
     pub fn request_step_in_targets(&mut self) {
+        if self.protocol.negotiated && !self.protocol.supports("supportsStepInTargetsRequest") {
+            self.errors
+                .push("Adapter does not support supportsStepInTargetsRequest".into());
+            return;
+        }
         let Some(frame) = self.frames.first() else {
             return;
         };
@@ -1820,6 +1998,11 @@ impl DebugSession {
     /// Jump to Cursor / Set Next Statement: continues the top frame at `line`
     /// of `path` without running the code in between.
     pub fn jump_to_line(&mut self, path: &Path, line: usize) {
+        if self.protocol.negotiated && !self.protocol.supports("supportsGotoTargetsRequest") {
+            self.errors
+                .push("Adapter does not support supportsGotoTargetsRequest".into());
+            return;
+        }
         if !self.is_stopped() {
             return;
         }
@@ -3393,3 +3576,5 @@ mod port_handoff_tests;
 
 #[cfg(test)]
 mod bootstrap_tests;
+
+mod protocol_requests;
