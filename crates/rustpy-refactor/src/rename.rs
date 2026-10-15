@@ -98,6 +98,7 @@ impl RenameCheck {
     /// Whether the symbol can be renamed to `new_name`.
     pub fn check(&self, new_name: &str) -> Result<(), String> {
         check_identifier(new_name)?;
+        protected_name(&self.old_name, new_name)?;
         if new_name != self.old_name {
             if let Some((_, why)) = self.taken.iter().find(|(n, _)| n == new_name) {
                 return Err(why.clone());
@@ -326,6 +327,17 @@ pub fn rename_edits<'a>(
     by_file
 }
 
+/// Special-method names participate in Python protocols, not ordinary calls.
+pub fn protected_name(old: &str, new: &str) -> Result<(), String> {
+    if old != new
+        && ((old.starts_with("__") && old.ends_with("__"))
+            || (new.starts_with("__") && new.ends_with("__")))
+    {
+        return Err("Python protocol dunder names are protected; change the implementation instead of renaming the protocol".into());
+    }
+    Ok(())
+}
+
 /// Whether `new_name` can name a Python symbol (an identifier, not a keyword).
 pub fn check_new_name(new_name: &str) -> Result<(), String> {
     if !rustpy_core::is_ident_start(new_name.chars().next().unwrap_or(' '))
@@ -355,6 +367,7 @@ pub fn rename_plan(
     let sym = symbol_at(db, file, offset).ok_or("Cannot find a symbol to rename")?;
     check_rename_target(db, &sym)?;
     let old_name = sym.name().to_string();
+    protected_name(&old_name, new_name)?;
     if old_name == new_name {
         return Err(format!("The symbol is already named '{new_name}'"));
     }

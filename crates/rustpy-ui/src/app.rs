@@ -174,6 +174,7 @@ mod refactoring_preferences;
 mod related_navigation;
 mod remotes_dialog;
 mod rename_ui;
+mod rename_framework_ui;
 mod run_launch;
 mod save_pipeline;
 #[cfg(test)]
@@ -526,6 +527,7 @@ enum Dialog {
     Rename(Box<rename_ui::RenameDialogState>),
     /// Refactoring Preview of a rename.
     RenamePreview(Box<rename_ui::RenamePreviewState>),
+    FrameworkRename(Box<rename_framework_ui::FrameworkRenameState>),
     RefactoringPreview(Box<refactoring_infrastructure::PreviewState>),
     UndoWorkspaceRefactoring(usize),
     EvaluateExpression(String),
@@ -9695,6 +9697,7 @@ impl IdeApp {
             }
             Dialog::Rename(st) => self.rename_dialog(ctx, st),
             Dialog::RenamePreview(st) => self.rename_preview_dialog(ctx, st),
+            Dialog::FrameworkRename(st) => self.framework_rename_dialog(ctx, st),
             Dialog::RefactoringPreview(st) => self.refactoring_preview_dialog(ctx, st),
             Dialog::UndoWorkspaceRefactoring(index) => {
                 self.workspace_refactoring_undo_dialog(ctx, index)

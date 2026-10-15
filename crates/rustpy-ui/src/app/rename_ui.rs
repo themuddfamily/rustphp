@@ -12,7 +12,10 @@
 use super::*;
 use crate::refactor_preview::{GroupKind, PreviewItem, RefactorPreview};
 use rustpy_refactor::refactor2::FileOp;
-use rustpy_refactor::rename::{self, RenameConflict, RenameOptions, RenamePlan};
+use rustpy_refactor::rename::{self, RenameConflict, RenamePlan};
+use rustpy_refactor::rename_family::{self, FamilyOptions, FamilyPlan, HierarchyChoice};
+use rustpy_settings::scopes::{PredefinedScope, ScopeSelection};
+use rustpy_syntax::ast::AstNode;
 
 /// Where Rename started: the symbol at `offset` in `path`, at document `version`.
 #[derive(Clone, Debug)]
@@ -29,6 +32,9 @@ pub(super) struct RenameDialogState {
     what: String,
     name: String,
     search_in_comments: bool,
+    family: FamilyOptions,
+    scope: ScopeSelection,
+    hierarchy_count: usize,
     error: Option<String>,
     /// The name is selected once the text field exists.
     select_name: bool,
@@ -43,6 +49,7 @@ pub(super) struct RenamePreviewState {
     /// Why the preview opened instead of renaming at once.
     reasons: Vec<(String, bool)>,
     error: Option<String>,
+    family: Option<FamilyPlan>,
 }
 
 fn plural(n: usize, what: &str) -> String {
@@ -216,7 +223,10 @@ fn rename_outcome(
     } else {
         format!("{} files were", failed.len())
     };
-    Err(format!("Rename of '{old_name}' to '{new_name}' is incomplete: {what} not changed ({}). The other files were renamed; Local History keeps their 'Before Rename' versions", failed.join("; ")))
+    Err(format!(
+        "Rename of '{old_name}' to '{new_name}' is incomplete: {what} not changed ({}). The other files were renamed; Local History keeps their 'Before Rename' versions",
+        failed.join("; ")
+    ))
 }
 
 /// The status bar while an in-place rename is typed (short enough not to
@@ -228,6 +238,115 @@ impl IdeApp {
             .position(|t| t.state.path.as_deref() == Some(path))
     }
 
+    pub(super) fn sync_rename_text_sources(&self) {
+        if let Some(analysis) = self.analysis_handle() {
+            for tab in &self.tabs {
+                if tab.state.language == Language::Python || tab.state.doc.is_read_only() {
+                    continue;
+                }
+                if let Some(path) = &tab.state.path {
+                    if !self.bg.large_files.contains_key(path) {
+                        analysis.set_file_text(path, &tab.state.doc.text());
+                    }
+                }
+            }
+        }
+    }
+    fn rename_module_target(
+        &mut self,
+        analysis: &Analysis,
+        file: &std::sync::Arc<rustpy_semantic::db::FileInfo>,
+        offset: TextSize,
+        symbol: &usages::Symbol,
+    ) -> bool {
+        if let usages::Symbol::Name { def, .. } = symbol {
+            if usages::is_renaming_alias(def.binding()) {
+                return false;
+            }
+        }
+        if rename::check_rename_target(analysis, symbol).is_ok() {
+            return false;
+        }
+        let root = file.parse.syntax_node();
+        let token = root
+            .token_at_offset(offset)
+            .right_biased()
+            .or_else(|| root.token_at_offset(offset).left_biased());
+        let expression = token.and_then(|token| {
+            token
+                .parent_ancestors()
+                .find_map(rustpy_syntax::ast::Expr::cast)
+        });
+        let Some(expression) = expression else {
+            return false;
+        };
+        if let rustpy_semantic::types::Type::Module(id) =
+            rustpy_semantic::infer::Inferer::new(analysis).type_of_expr(file, &expression)
+        {
+            if let Some(module) = analysis.file(id) {
+                if usages::is_library_file(analysis, &module) {
+                    return false;
+                }
+                let path = module.path.clone();
+                let name = if module.is_package_init() {
+                    path.parent()
+                        .and_then(|path| path.file_name())
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                } else {
+                    path.file_stem()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                };
+                self.dialog = Dialog::RenameModule { path, name };
+                return true;
+            }
+        }
+        false
+    }
+    fn apply_family_rename(
+        &mut self,
+        family: &FamilyPlan,
+        places: Vec<(PathBuf, TextRange)>,
+    ) -> Result<(), String> {
+        self.sync_open_tabs_now();
+        self.sync_rename_text_sources();
+        for (path, original) in &family.snapshots {
+            let current = if let Some(index) = self.tab_index_of(path) {
+                self.tabs[index].state.doc.text()
+            } else {
+                std::fs::read_to_string(path).map_err(|error| error.to_string())?
+            };
+            if &current != original {
+                return Err(format!(
+                    "{} changed since Rename was planned; reopen Rename",
+                    path.display()
+                ));
+            }
+        }
+        let analysis = self.analysis_handle().ok_or("No project analysis")?;
+        let files = self.project_files();
+        let root = self
+            .project
+            .as_ref()
+            .map(|project| project.root.clone())
+            .unwrap_or_default();
+        let operations = rename_family::transaction(&analysis, family, places, &files, &root)?;
+        if !family.extra.is_empty() {
+            self.preview_file_ops(operations, "Rename related symbols/files");
+            return Ok(());
+        }
+        let failures = self.apply_file_ops_failures(operations, "Rename");
+        if !failures.is_empty() {
+            return Err(failures.join("\n"));
+        }
+        self.set_status(format!(
+            "Renamed '{}' to '{}'",
+            family.primary.old_name, family.primary.new_name
+        ));
+        Ok(())
+    }
+
     /// The Rename dialog (`force_dialog`, or when the rename cannot be done
     /// in place), else an in-place rename through main's engine
     /// (`inplace_rename.rs`), which checks the new name when it ends.
@@ -235,7 +354,7 @@ impl IdeApp {
         self.sync_open_tabs_now();
         let Some(i) = self.active else { return };
         if self.tabs[i].state.language != Language::Python {
-            self.set_status("Rename works on Python symbols");
+            self.open_framework_rename(i);
             return;
         }
         let Some((analysis, file)) = self.analysis_file(i) else {
@@ -244,9 +363,32 @@ impl IdeApp {
         };
         let caret = self.tabs[i].state.primary().head();
         let Some(sym) = usages::symbol_at(&analysis, &file, caret) else {
-            self.set_status("Place the caret on a symbol to rename");
+            self.open_framework_rename(i);
             return;
         };
+        if self.rename_module_target(&analysis, &file, caret, &sym) {
+            return;
+        }
+        let files = self.project_files();
+        let hierarchy_count = rename_family::hierarchy_targets(
+            &analysis,
+            &file,
+            caret,
+            &files,
+            HierarchyChoice::EntireHierarchy,
+        )
+        .len();
+        let extended = hierarchy_count > 0
+            || !rename_family::semantic_strings(&analysis, &sym, &files).is_empty()
+            || match rustpy_refactor::rename_framework::related_edits(
+                &analysis,
+                &sym,
+                "__rename_probe",
+                &files,
+            ) {
+                Ok(edits) => !edits.is_empty(),
+                Err(_) => true,
+            };
         if let Err(e) = rename::check_rename_target(&analysis, &sym) {
             self.set_status(e);
             return;
@@ -258,6 +400,7 @@ impl IdeApp {
                 || self.settings.refactoring.rename_variables_in_place)
             && !self.settings.refactoring.preview_refactoring
             && !force_dialog
+            && !extended
         {
             let files = self.project_files();
             if let (Some(r), Ok(check)) = (
@@ -290,13 +433,16 @@ impl IdeApp {
             what: format!("{} '{old_name}'", sym.kind()),
             name: seed.unwrap_or(old_name),
             search_in_comments,
+            family: FamilyOptions::default(),
+            scope: ScopeSelection::Predefined(PredefinedScope::AllPlaces),
+            hierarchy_count,
             error: None,
             select_name: true,
         }));
     }
 
     /// The rename the dialog describes, computed on the current editor texts.
-    fn plan_rename(&mut self, st: &RenameDialogState) -> Result<RenamePlan, String> {
+    fn plan_rename(&mut self, st: &RenameDialogState) -> Result<FamilyPlan, String> {
         self.sync_open_tabs_now();
         let i = self
             .tab_index_of(&st.origin.path)
@@ -309,16 +455,45 @@ impl IdeApp {
         let (analysis, file) = self
             .analysis_file(i)
             .ok_or("The file is not part of the project's analysis")?;
-        let files = self.project_files();
-        rename::rename_plan(
+        self.sync_rename_text_sources();
+        let mut files = self.project_files();
+        files.extend(self.tabs.iter().filter_map(|tab| tab.state.path.clone()));
+        files.sort();
+        files.dedup();
+        let mut context = self.capture_scope_context();
+        if context.project_files.is_empty() {
+            let scope = self.project_scope();
+            context.project_files = std::sync::Arc::new(
+                files
+                    .iter()
+                    .filter(|path| scope.as_ref().is_some_and(|scope| scope.contains(path)))
+                    .cloned()
+                    .collect(),
+            );
+        }
+        let compiled = self.settings.scopes.compile(&st.scope)?;
+        let mut options = st.family.clone();
+        options.base.search_in_comments = st.search_in_comments;
+        options.reference_scope = Some(
+            files
+                .iter()
+                .filter(|path| compiled.matches(path, &context))
+                .cloned()
+                .collect(),
+        );
+        let root = self
+            .project
+            .as_ref()
+            .map(|project| project.root.clone())
+            .unwrap_or_default();
+        rename_family::plan(
             &analysis,
             &file,
             st.origin.offset,
             st.name.trim(),
             &files,
-            RenameOptions {
-                search_in_comments: st.search_in_comments,
-            },
+            &root,
+            &options,
         )
     }
 
@@ -341,10 +516,16 @@ impl IdeApp {
                     // A read-only editor (a library file) would refuse its edits after
                     // the others were changed: nothing is renamed instead.
                     if self.tabs[t].state.doc.is_read_only() {
-                        return Err(format!("{} is read-only: nothing was renamed. Make it writable (the status bar's lock) to rename there too", file_label(path)));
+                        return Err(format!(
+                            "{} is read-only: nothing was renamed. Make it writable (the status bar's lock) to rename there too",
+                            file_label(path)
+                        ));
                     }
                     if !holds_old_name(&self.tabs[t].state.doc, edits, old_name) {
-                        return Err(format!("{} changed since the usages were found: nothing was renamed. Run Rename again", file_label(path)));
+                        return Err(format!(
+                            "{} changed since the usages were found: nothing was renamed. Run Rename again",
+                            file_label(path)
+                        ));
                     }
                 }
                 None => check_closed_file(path, edits, old_name)?,
@@ -389,6 +570,17 @@ impl IdeApp {
                 refactor = true;
             }
             ui.checkbox(&mut st.search_in_comments, "Search in comments and strings").on_hover_text("Also rename whole-word occurrences in comments and string literals (shown in the preview)");
+            ui.checkbox(&mut st.family.search_references,"Search for references");
+            let names=self.scope_names();super::scope_ui::scope_selector(ui,&mut st.scope,&names,"rename-reference-scope");
+            if st.hierarchy_count>0 {ui.label(format!("{} related method/parameter declarations",st.hierarchy_count));egui::ComboBox::from_id_salt("rename-hierarchy").selected_text(match st.family.hierarchy {HierarchyChoice::Declaration=>"Only this declaration",HierarchyChoice::Overrides=>"This declaration and overrides",HierarchyChoice::EntireHierarchy=>"Base and overriding declarations"}).show_ui(ui,|ui|{ui.selectable_value(&mut st.family.hierarchy,HierarchyChoice::Declaration,"Only this declaration");ui.selectable_value(&mut st.family.hierarchy,HierarchyChoice::Overrides,"This declaration and overrides");ui.selectable_value(&mut st.family.hierarchy,HierarchyChoice::EntireHierarchy,"Base and overriding declarations");});}
+            ui.checkbox(&mut st.family.dynamic_strings,"Canonical getattr/setattr and metadata string references");
+            ui.checkbox(&mut st.family.text_files,"Text occurrences in non-Python files (opt in)");
+            ui.checkbox(&mut st.family.related_tests,"Rename related test names and test files");
+            ui.checkbox(&mut st.family.similar_variables,"Rename similarly named variables of this class");
+            ui.checkbox(&mut st.family.rename_inheritors,"Rename similarly named inheritor classes");
+            ui.checkbox(&mut st.family.rename_matching_file,"Rename matching module file and paired stub");
+            ui.checkbox(&mut st.family.django,"Related Django context/URL names and template references");
+
             if let Some(e) = &st.error {
                 ui.label(egui::RichText::new(e).color(theme.error));
             }
@@ -422,7 +614,7 @@ impl IdeApp {
             self.settings.refactoring.search_in_comments = st.search_in_comments;
             let _ = self.settings.save();
         }
-        let plan = match self.plan_rename(&st) {
+        let family = match self.plan_rename(&st) {
             Ok(plan) => plan,
             Err(e) => {
                 st.error = Some(e);
@@ -430,15 +622,23 @@ impl IdeApp {
                 return;
             }
         };
-        if preview || self.settings.refactoring.preview_refactoring || plan.needs_preview() {
-            let (tree, reasons) = rename_preview(&plan);
+        let plan = &family.primary;
+        if preview
+            || self.settings.refactoring.preview_refactoring
+            || plan.needs_preview()
+            || !family.extra.is_empty()
+            || !family.notes.is_empty()
+        {
+            let (tree, mut reasons) = rename_preview(plan);
+            reasons.extend(family.notes.iter().cloned().map(|note| (note, false)));
             self.dialog = Dialog::RenamePreview(Box::new(RenamePreviewState {
-                old_name: plan.old_name,
-                new_name: plan.new_name,
+                old_name: plan.old_name.clone(),
+                new_name: plan.new_name.clone(),
                 what: st.what.clone(),
                 preview: tree,
                 reasons,
                 error: None,
+                family: Some(family),
             }));
             return;
         }
@@ -447,7 +647,7 @@ impl IdeApp {
             .iter()
             .map(|u| (u.path.clone(), u.range))
             .collect();
-        match self.apply_rename_changes(&plan.old_name, &plan.new_name, places) {
+        match self.apply_family_rename(&family, places) {
             Ok(_) => self.focus_editor = true,
             Err(e) => {
                 st.error = Some(e);
@@ -542,7 +742,13 @@ impl IdeApp {
                 .checked()
                 .map(|i| (i.path.clone(), i.range))
                 .collect();
-            match self.apply_rename_changes(&st.old_name, &st.new_name, places) {
+            let result = if let Some(family) = &st.family {
+                self.apply_family_rename(family, places)
+            } else {
+                self.apply_rename_changes(&st.old_name, &st.new_name, places)
+                    .map(|_| ())
+            };
+            match result {
                 Ok(_) => {
                     self.focus_editor = true;
                     return;
@@ -561,6 +767,26 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dialog_exposes_hierarchy_scope_and_related_name_choices_without_editing_source() {
+        let root=tempfile::tempdir().unwrap();let path=root.path().join("main.py");
+        let source="class Base:\n    def run(self): pass\nclass Child(Base):\n    def run(self): pass\n";
+        std::fs::write(&path,source).unwrap();let mut settings=Settings::default();settings.trust_project(root.path());
+        let mut app=IdeApp::new(settings,Some(root.path().to_owned()));app.open_file(&path);
+        let index=app.active.unwrap();app.tabs[index].state.set_carets(vec![crate::editor::Caret::at(TextSize::new(source.find("run(self)").unwrap() as u32))]);
+        app.open_rename(true,None);
+        let Dialog::Rename(state)=std::mem::replace(&mut app.dialog,Dialog::None) else {panic!("missing Rename dialog")};
+        assert!(state.hierarchy_count>0);assert!(state.family.search_references);assert!(!state.family.text_files);
+        assert_eq!(state.scope,ScopeSelection::Predefined(PredefinedScope::AllPlaces));
+        let mut state=Some(state);let context=egui::Context::default();crate::theme::install_fonts(&context);
+        let output=context.run(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1400.0,1200.0))),..Default::default()},|context|{if let Some(state)=state.take(){app.rename_dialog(context,state);}});
+        for label in ["Search for references","Base and overriding declarations","Rename related test names and test files","Rename similarly named variables of this class"] {
+            assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text().contains(label))),"{label}");
+        }
+        output.drop_without_applying_deltas();assert_eq!(app.tabs[index].state.doc.text(),source);
+    }
+
 
     #[test]
     fn edits_are_grouped_and_checked_before_anything_changes() {
@@ -646,9 +872,11 @@ mod tests {
         let edits = vec![(r(17), "go".to_string()), (r(21), "go".to_string())];
         assert_eq!(check_closed_file(&path, &edits, "run"), Ok(()));
         // Changed since the usages were found, or gone: nothing is renamed.
-        assert!(check_closed_file(&path, &edits, "jog")
-            .unwrap_err()
-            .contains("changed since the usages were found: nothing was renamed"));
+        assert!(
+            check_closed_file(&path, &edits, "jog")
+                .unwrap_err()
+                .contains("changed since the usages were found: nothing was renamed")
+        );
         assert!(
             check_closed_file(&dir.path().join("gone.py"), &edits, "run")
                 .unwrap_err()

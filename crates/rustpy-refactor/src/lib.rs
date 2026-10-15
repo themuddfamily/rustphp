@@ -7,6 +7,8 @@ pub mod extraction;
 pub mod refactor;
 pub mod refactor2;
 pub mod rename;
+pub mod rename_family;
+pub mod rename_framework;
 pub mod safe_delete;
 
 #[cfg(test)]
