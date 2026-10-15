@@ -652,8 +652,12 @@ impl Analysis {
                 .is_none_or(|name| match self.resolver.resolve(name) {
                     Some(crate::module::ModuleSource::File { path: selected, .. }) => {
                         selected == path
+                            || (self.project_buffer_has_import_authority(&path, name)
+                                && !self.selected_path_has_import_priority(&selected, name))
                     }
-                    Some(crate::module::ModuleSource::Stub(_)) => false,
+                    Some(crate::module::ModuleSource::Stub(_)) => {
+                        self.project_buffer_has_import_authority(&path, name)
+                    }
                     _ => true,
                 });
         let mut files = self.files.write();
@@ -1074,6 +1078,46 @@ impl Analysis {
         Some(info)
     }
 
+    fn project_buffer_has_import_authority(&self, path: &Path, name: &str) -> bool {
+        let resolver = self.resolver.for_path(path);
+        if resolver.is_excluded(path)
+            || resolver.stub_roots.iter().any(|root| path.starts_with(root))
+            || matches!(
+                name.split('.').next(),
+                Some(
+                    "builtins" | "typing" | "typing_extensions" | "_typeshed" | "collections" | "abc"
+                )
+            )
+        {
+            return false;
+        }
+        let project = resolver
+            .roots
+            .iter()
+            .filter(|root| path.starts_with(root))
+            .map(|root| root.components().count())
+            .max();
+        let library = resolver
+            .search_paths
+            .iter()
+            .filter(|root| path.starts_with(root))
+            .map(|root| root.components().count())
+            .max();
+        // A search path equal to the project root remains project source;
+        // a more specific nested interpreter environment remains a library.
+        project.is_some_and(|depth| library.is_none_or(|library| depth >= library))
+    }
+
+    fn selected_path_has_import_priority(&self, path: &Path, name: &str) -> bool {
+        if path.starts_with("<typeshed>") {
+            return false;
+        }
+        let resolver = self.resolver.for_path(path);
+        path.extension().is_some_and(|extension| extension == "pyi")
+            || resolver.stub_roots.iter().any(|root| path.starts_with(root))
+            || self.project_buffer_has_import_authority(path, name)
+    }
+
     /// The file implementing a dotted module name, if resolvable.
     pub fn module(&self, name: &str) -> Option<Arc<FileInfo>> {
         // The name cache is populated by indexing and editor buffers as well as
@@ -1122,63 +1166,13 @@ impl Analysis {
                     // Unsaved source modules may not exist on disk yet. Retain
                     // their project authority, but never override an explicit
                     // stub library or a different selected project provider.
-                    let project_depth = self
-                        .resolver
-                        .roots
-                        .iter()
-                        .filter(|root| f.path.starts_with(root))
-                        .map(|root| root.components().count())
-                        .max();
-                    let library_depth = self
-                        .resolver
-                        .search_paths
-                        .iter()
-                        .chain(&self.resolver.stub_roots)
-                        .filter(|root| f.path.starts_with(root))
-                        .map(|root| root.components().count())
-                        .max();
                     let project_buffer = f.is_open
-                        && project_depth.is_some_and(|depth| {
-                            library_depth.is_none_or(|library| depth > library)
-                        });
-                    let selected_priority = selected_path.as_ref().is_some_and(|path| {
-                        if self
-                            .resolver
-                            .stub_roots
-                            .iter()
-                            .any(|root| path.starts_with(root))
-                        {
-                            return true;
-                        }
-                        let project = self
-                            .resolver
-                            .roots
-                            .iter()
-                            .filter(|root| path.starts_with(root))
-                            .map(|root| root.components().count())
-                            .max();
-                        let library = self
-                            .resolver
-                            .search_paths
-                            .iter()
-                            .filter(|root| path.starts_with(root))
-                            .map(|root| root.components().count())
-                            .max();
-                        project.is_some_and(|depth| library.is_none_or(|library| depth >= library))
-                    });
-                    let protected = matches!(
-                        name.split('.').next(),
-                        Some(
-                            "builtins"
-                                | "typing"
-                                | "typing_extensions"
-                                | "_typeshed"
-                                | "collections"
-                                | "abc"
-                        )
-                    );
+                        && self.project_buffer_has_import_authority(&f.path, name);
+                    let selected_priority = selected_path
+                        .as_ref()
+                        .is_some_and(|path| self.selected_path_has_import_priority(path, name));
                     if !self.resolver.is_excluded(&f.path)
-                        && (selected || (project_buffer && !selected_priority && !protected))
+                        && (selected || (project_buffer && !selected_priority))
                     {
                         return Some(f);
                     }

@@ -258,12 +258,23 @@ fn overwritten_values(file: &FileInfo, sink: &mut Sink) {
                 // Conditional/nested blocks are alternatives, not a guaranteed
                 // overwrite. RHS reads of the next assignment still use old.
                 let root = file.parse.syntax_node();
-                let old_node =
-                    rustpy_semantic::edit_helpers::node_with_range(&root, old.node_range);
-                let new_node =
-                    rustpy_semantic::edit_helpers::node_with_range(&root, new.node_range);
+                // Import bindings own an alias and with-target bindings own a
+                // WITH_ITEM. Compare their executing statements, rather than
+                // treating those nested binding nodes as sibling statements.
+                let statement = |range| {
+                    rustpy_semantic::edit_helpers::node_with_range(&root, range)
+                        .and_then(|node| rustpy_semantic::edit_helpers::stmt_of(&node))
+                        .map(|statement| statement.syntax().clone())
+                };
+                let old_node = statement(old.node_range);
+                let new_node = statement(new.node_range);
                 let target_overwrite = matches!(old.kind, BindingKind::For | BindingKind::With)
-                    && old.node_range.contains_range(new.node_range);
+                    && old_node.as_ref().zip(new_node.as_ref()).is_some_and(|(a, b)| {
+                        // A conditional/nested block may keep the acquired
+                        // value; only an immediate suite write guarantees the
+                        // overwrite before the next read.
+                        b.parent().and_then(|body| body.parent()).as_ref() == Some(a)
+                    });
                 if !target_overwrite
                     && !old_node
                         .zip(new_node)

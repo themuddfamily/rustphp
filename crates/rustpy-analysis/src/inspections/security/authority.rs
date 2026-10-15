@@ -90,7 +90,7 @@ fn resolve(
                 match &binding.kind {
                     BindingKind::Import(i) if i.level == 0 => {
                         let module = i.module.to_string();
-                        if let Some(owner) = inf.db.module(&module) {
+                        if let Some(owner) = inf.db.module_from(file, &module) {
                             if !owner.path.starts_with("<typeshed>")
                                 && inf
                                     .db
