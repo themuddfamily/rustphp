@@ -164,6 +164,9 @@ pub(crate) enum Chunk {
     Progress(String),
 }
 
+const POLL_CHUNKS: usize = 128;
+const POLL_BYTES: usize = 256 * 1024;
+
 /// Splits a byte stream into lines (`\n`, `\r\n`) and progress updates (a lone `\r`).
 fn pump(mut stream: impl Read, tx: Sender<Chunk>) {
     let mut buf: Vec<u8> = Vec::new();
@@ -332,13 +335,24 @@ impl GitJob {
     /// has passed.
     pub fn poll(&mut self) -> Vec<String> {
         let mut new = Vec::new();
-        loop {
+        let mut bytes = 0usize;
+        // Never let an always-ready producer starve process/Stop polling. A
+        // single indivisible line may exceed the byte budget; leave every
+        // subsequent chunk queued rather than dropping or splitting output.
+        for _ in 0..POLL_CHUNKS {
+            if bytes >= POLL_BYTES {
+                break;
+            }
             match self.rx.try_recv() {
                 Ok(Chunk::Line(l)) => {
+                    bytes = bytes.saturating_add(l.len());
                     self.progress = None;
                     new.push(l);
                 }
-                Ok(Chunk::Progress(p)) => self.progress = Some(p),
+                Ok(Chunk::Progress(p)) => {
+                    bytes = bytes.saturating_add(p.len());
+                    self.progress = Some(p);
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     self.readers_done = true;
@@ -617,6 +631,72 @@ pub fn is_auth_failure(output: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn output_job(rx: Receiver<Chunk>) -> GitJob {
+        GitJob {
+            builtin: None,
+            command_line: String::new(),
+            started: Instant::now(),
+            lines: Vec::new(),
+            progress: None,
+            child: None,
+            owner: None,
+            readers: Vec::new(),
+            rx,
+            readers_done: false,
+            ended: Some((0, Instant::now())),
+            exit: None,
+            stopped_at: None,
+            killed_hard: false,
+            stop_grace: STOP_GRACE,
+            reservation: None,
+        }
+    }
+
+    #[test]
+    fn ready_producer_output_is_budgeted_and_retained_until_disconnected() {
+        let (tx, rx) = channel();
+        let count = POLL_CHUNKS * 3;
+        std::thread::spawn(move || {
+            for index in 0..count {
+                tx.send(Chunk::Line(index.to_string())).unwrap();
+            }
+        })
+        .join()
+        .unwrap();
+        let mut job = output_job(rx);
+        for pass in 0..3 {
+            let output = job.poll();
+            assert_eq!(output.len(), POLL_CHUNKS);
+            assert_eq!(output[0], (pass * POLL_CHUNKS).to_string());
+            assert!(!job.readers_done, "budget exhaustion is not EOF");
+            assert!(job.exit.is_none(), "queued output retains completion");
+        }
+        assert!(job.poll().is_empty());
+        assert!(job.readers_done);
+        assert_eq!(job.exit, Some(0));
+        assert_eq!(
+            job.lines,
+            (0..count).map(|i| i.to_string()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn progress_bytes_share_budget_without_discarding_following_lines() {
+        let (tx, rx) = channel();
+        tx.send(Chunk::Progress("p".repeat(POLL_BYTES))).unwrap();
+        tx.send(Chunk::Line("after progress".into())).unwrap();
+        drop(tx);
+        let mut job = output_job(rx);
+        assert!(job.poll().is_empty());
+        assert_eq!(job.progress.as_ref().unwrap().len(), POLL_BYTES);
+        assert!(!job.readers_done);
+        assert!(job.exit.is_none());
+        assert_eq!(job.poll(), vec!["after progress"]);
+        assert!(job.progress.is_none());
+        assert!(job.readers_done);
+        assert_eq!(job.exit, Some(0));
+    }
 
     fn chunks(input: &[u8]) -> Vec<String> {
         let (tx, rx) = channel();
