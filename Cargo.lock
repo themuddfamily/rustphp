@@ -5012,10 +5012,13 @@ dependencies = [
  "rustpy-core",
  "rustpy-net",
  "rustpy-settings",
+ "rustpy-syntax",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
+ "toml",
+ "url",
  "which",
 ]
 
@@ -5247,6 +5250,7 @@ dependencies = [
  "dirs 6.0.0",
  "eframe",
  "egui",
+ "flate2",
  "fontdb",
  "gtk",
  "ignore",

@@ -217,6 +217,8 @@ actions! {
     ShowIntentionActions => ("ShowIntentionActions", "Show Context Actions", ["Alt+Enter"]),
     CodeCompletion => ("CodeCompletion", "Basic Completion", ["Ctrl+Space"]),
     ParameterInfo => ("ParameterInfo", "Parameter Info", ["Ctrl+P"]),
+    DataFileTools => ("DataFile.Tools", "Data File Tools…", []),
+    CopyJsonPath => ("Json.CopyPath", "Copy JSON Path", []),
     QuickDocumentation => ("QuickJavaDoc", "Quick Documentation", ["Ctrl+Q"]),
     ExternalDocumentation => ("ExternalJavaDoc", "External Documentation", ["Shift+F1"]),
     EmmetPreview => ("EmmetPreview", "Emmet Preview…", []),

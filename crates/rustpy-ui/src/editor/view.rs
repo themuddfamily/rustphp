@@ -2236,6 +2236,7 @@ pub fn show(
             if is_python {
                 for action in [Action::CoverageContext, Action::ProfileContext, Action::ModifyContextConfiguration, Action::CreateContextConfiguration] { run(ui, action); }
             }
+            if !is_python {run(ui,Action::DataFileTools);if state.language==super::Language::Json{run(ui,Action::CopyJsonPath);}}
             if is_python {
                 run(ui, Action::ExecuteInConsole);
                 run(ui, Action::RunFileInConsole);

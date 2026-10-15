@@ -1250,3 +1250,5 @@ impl super::IdeApp {
         self.dialog = super::Dialog::Settings;
     }
 }
+
+impl super::IdeApp {pub(super) fn data_find_plugin(&mut self,query:String){self.settings_ui.plugins.tab=PluginsTab::Marketplace;self.settings_ui.plugins.search=query;self.settings_ui.page=super::settings_ui::SettingsPage::Plugins;self.dialog=super::Dialog::Settings;}}

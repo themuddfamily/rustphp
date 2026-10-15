@@ -584,6 +584,7 @@ impl IdeApp {
 
     /// Stops the work that belongs to the open project (closing it).
     pub(super) fn cancel_project_tasks(&mut self) {
+        self.cancel_data_files_project();
         self.cancel_web_preview_project();
         if let Some(project) = &self.project {
             self.http_panel.stop_project(&project.root);

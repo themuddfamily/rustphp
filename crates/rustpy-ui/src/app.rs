@@ -36,6 +36,8 @@ mod accessibility_connected_tests;
 mod analysis_jobs;
 mod background;
 mod basic_completion_ui;
+mod data_files_ui;
+mod data_file_completion;
 #[cfg(test)]
 mod binary_view_connected_tests;
 mod bookmark_lists_ui;
@@ -573,6 +575,7 @@ enum LeftTool {
 
 enum Dialog {
     OpenWebUrl,
+    DataFiles,
     GitHubModal,
     None,
     GoToLine(String),
@@ -864,6 +867,7 @@ pub struct IdeApp {
     extract_candidates: Vec<TextRange>,
     location_choices: Vec<features::Location>,
     structure_ui: structure_ui::State,
+    data_files:data_files_ui::State,
     pending_select_in: Option<usize>,
     /// Dialog to open after the current one closes (set from inside a dialog closure).
     pending_dialog: Option<Dialog>,
@@ -1140,6 +1144,7 @@ impl IdeApp {
             extract_candidates: Vec::new(),
             location_choices: Vec::new(),
             structure_ui: structure_ui::State::default(),
+            data_files:Default::default(),
             pending_select_in: None,
             pending_dialog: None,
             fs_watcher: None,
@@ -1453,6 +1458,7 @@ impl IdeApp {
         };
         let path = normalized.as_path();
         self.record_recent(path);
+        if path.extension().is_some_and(|extension|extension.eq_ignore_ascii_case("zip")){self.open_data_archive(path);return;}
         let preferred_group = self
             .active
             .and_then(|index| self.tabs.get(index))
@@ -1994,6 +2000,8 @@ impl IdeApp {
     /// Lines of the active editor that show a ▶ gutter icon.
     fn run_lines(&mut self, i: usize) -> Vec<usize> {
         let tab = &mut self.tabs[i];
+        if matches!(tab.state.language,Language::Shell|Language::Dockerfile){return vec![0];}
+        if tab.state.language==Language::Requirements{if tab.state.is_large_file()||usize::from(tab.state.doc.len())>2*1024*1024{return Vec::new();}return rustpy_packages::parse_requirements(&tab.state.doc.text()).into_iter().map(|requirement|requirement.line.saturating_sub(1)).collect();}
         if tab.state.language == Language::Http {
             let text = tab.state.doc.text();
             return rustpy_http::parse(&text)
@@ -2791,6 +2799,7 @@ impl IdeApp {
     }
 
     fn open_completion(&mut self, explicit: bool) {
+        if self.open_data_completion(explicit){return;}
         if self.open_doctest_completion(explicit){return;}
         if self.open_rst_completion(explicit) { return; }
         if self.open_editorconfig_completion(explicit) { return; }
@@ -3612,6 +3621,7 @@ impl IdeApp {
                             reattach = true;
                         }
                     });
+                    self.data_files_toolbar(ui, i);
                     let controls_available = self.non_text_controls_available(ui.ctx())
                         && !self.detached_tab_drag.is_dragging();
                     if ui
@@ -3807,10 +3817,7 @@ impl IdeApp {
         };
         if !self.refresh_file_permissions(index) { return; }
         let tab = &self.tabs[index];
-        if tab.state.language != Language::Python {
-            self.set_status("Reformat Code is available for Python files only");
-            return;
-        }
+        if tab.state.language != Language::Python {self.data_format_active();return;}
         if self.selected_formatter() != "builtin" {
             if tab.state.primary().has_selection() { self.request_reformat(true); return; }
             if self.external_format_enabled(index, false) {
@@ -5725,6 +5732,8 @@ impl IdeApp {
                     }
                 }
             }
+            DataFileTools => self.open_data_files(),
+            CopyJsonPath => self.data_copy_json_path(ctx),
             GitHubPullRequests => self.open_github(),
             GitHubAccounts => self.open_settings_page("github"),
             GitHubShareProject => self.handle_github_event(crate::github_panel::Event::NewShare),
@@ -7208,6 +7217,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Tools", |ui| {
+                item(ui,&mut pending,Action::DataFileTools);
                 item(ui, &mut pending, Action::AnalyzeStackTrace);
                 ui.menu_button("Python formatters", |ui| {
                     for (label, tool) in [("Black", "black"), ("Ruff", "ruff"), ("isort", "isort"), ("autopep8", "autopep8"), ("yapf", "yapf")] {
@@ -7709,6 +7719,7 @@ impl IdeApp {
             return;
         }
         let controls_available = self.non_text_controls_available(ui.ctx());
+        self.data_files_toolbar(ui,i);
         if ui
             .add_enabled_ui(controls_available, |ui| self.csv_table_area(ui, i))
             .inner
@@ -9315,6 +9326,7 @@ impl IdeApp {
         let dialog = std::mem::replace(&mut self.dialog, Dialog::None);
         match dialog {
             Dialog::EncodingReload(request) => self.encoding_reload_dialog(ctx, request),
+            Dialog::DataFiles => self.data_files_dialog(ctx),
             Dialog::None => {}
             Dialog::StringPaste(prompt) => self.draw_string_paste(ctx, prompt),
             Dialog::GoToLine(mut text) => {
@@ -11088,6 +11100,7 @@ impl eframe::App for IdeApp {
         let now = ctx.input(|i| i.time);
         self.poll_interpreters();
         self.poll_background(&ctx);
+        self.poll_data_files(&ctx);
         self.poll_diagnostic_export();
         self.poll_debug_sessions(&ctx);
         self.poll_debug(&ctx);
@@ -12003,6 +12016,7 @@ impl eframe::App for IdeApp {
             }
         }
         if self.exit_requested {
+            self.data_files.cancel();
             let notebooks_pending = self.poll_notebook_retirement(&ctx);
             self.cancel_web_preview_project();
             self.stop_svg_previews();
@@ -12014,6 +12028,7 @@ impl eframe::App for IdeApp {
             self.poll_directory_comparison(&ctx);
             self.poll_native_skeletons(&ctx);
             if self.svg_jobs.is_active()
+                || self.data_files.busy()
                 || notebooks_pending
                 || self.web_preview_pending()
                 || (self.directory_comparisons_pending() || self.native_skeletons_pending() || self.run_workflows_pending())

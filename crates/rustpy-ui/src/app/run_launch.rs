@@ -820,6 +820,8 @@ impl IdeApp {
     /// The ▶ of `line` in tab `i` was used: run it in `mode`.
     pub(super) fn gutter_run(&mut self, i: usize, line: usize, mode: RunMode) {
         let language = self.tabs[i].state.language;
+        if matches!(language,Language::Shell|Language::Dockerfile){self.data_run_file(i);return;}
+        if language==Language::Requirements{self.data_requirement_gutter(i,line);return;}
         if language == Language::Http {
             self.run_http_at(i, line);
             return;
@@ -1139,6 +1141,9 @@ impl IdeApp {
         if self.web_preview_pending() {
             items.push(StopItem::WebPreview(self.web_preview_stamps()));
         }
+        if self.data_files.busy() {
+            items.push(StopItem::DataFiles(self.data_files.stamp()));
+        }
         if !self.file_watcher_pending_labels().is_empty() {
             items.push(StopItem::FileWatchers(self.file_watcher_lifecycle_stamp()));
         }
@@ -1182,6 +1187,13 @@ impl IdeApp {
                 StopItem::BeforeLaunch(id, _) => self.stop_before_launch(id),
                 StopItem::SharedIndex(id, _) => self.stop_shared_index_download(Some(id)),
                 StopItem::WebPreview(stamps) => self.stop_web_preview(&stamps),
+                StopItem::DataFiles(stamp) => {
+                    if stamp == self.data_files.stamp() {
+                        self.data_files.cancel();
+                    } else {
+                        self.set_status("Data-file operation changed; open Stop again");
+                    }
+                }
                 StopItem::FileWatchers(stamp) => {
                     if stamp == self.file_watcher_lifecycle_stamp() {
                         self.stop_file_watchers();

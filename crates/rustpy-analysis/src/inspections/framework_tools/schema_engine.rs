@@ -79,7 +79,7 @@ pub(super) fn inspect(
     let resources = snapshot
         .values
         .iter()
-        .take(12)
+        .take(44)
         .filter_map(|(url, source)| {
             if source.len() > 2 * 1024 * 1024 {
                 return None;

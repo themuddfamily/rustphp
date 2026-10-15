@@ -52,3 +52,5 @@ pub use state::{Caret, EditOptions, EditorState, Language};
 
 #[cfg(test)]
 mod appearance_command_tests;
+
+pub mod data_documents;

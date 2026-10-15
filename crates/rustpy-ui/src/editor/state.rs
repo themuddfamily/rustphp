@@ -74,6 +74,9 @@ impl Language {
         if matches!(name, "Makefile" | "makefile" | "GNUmakefile") {
             return Language::Makefile;
         }
+        if matches!(name,"Pipfile"|"poetry.lock"|"uv.lock"){return Language::Toml;}
+        if name=="Pipfile.lock"{return Language::Json;}
+        if name==".flake8"{return Language::Ini;}
         if name == ".editorconfig" {
             return Language::Ini;
         }
@@ -117,7 +120,7 @@ impl Language {
         {
             Some("py" | "pyi" | "pyw") => Language::Python,
             Some("md" | "markdown") => Language::Markdown,
-            Some("json" | "ipynb") => Language::Json,
+            Some("json" | "json5" | "jsonc" | "jsonl" | "ndjson" | "ipynb") => Language::Json,
             Some("toml") => Language::Toml,
             Some("yml" | "yaml") => Language::Yaml,
             Some("ini" | "cfg" | "flake8" | "editorconfig") => Language::Ini,
@@ -1548,6 +1551,7 @@ impl EditorState {
     }
 
     pub fn structure(&mut self) -> Vec<StructureItem> {
+        if self.language!=Language::Python&&self.language!=Language::Cython {if usize::from(self.doc.len())>2*1024*1024||self.is_large_file(){return Vec::new();}if let Some(path)=&self.path{return super::data_documents::outline(&self.doc.text(),path);}}
         self.ensure_syntax();
         let (_, parse, _) = self.syntax.as_ref().unwrap();
         let doc = &self.doc;

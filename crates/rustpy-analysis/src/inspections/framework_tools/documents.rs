@@ -52,6 +52,48 @@ pub fn inspect_with_inputs(source: &str, path: &Path, inputs: &Inputs) -> Vec<Pr
 
     if (name.starts_with("requirements") && name.ends_with(".txt")) || name == "constraints.txt" {
         let parsed = rustpy_packages::requirements_file::parse(source);
+        let requirements = rustpy_packages::parse_requirements(source);
+        let mut exact = HashMap::<String, (rustpy_packages::version::Version, usize)>::new();
+        for requirement in &requirements {
+            let Some(specifier) = requirement.specifier.as_deref() else {
+                continue;
+            };
+            if requirement.marker.is_some() {
+                continue;
+            }
+            let Some(pin) = specifier
+                .strip_prefix("==")
+                .filter(|value| !value.contains([',', '*']))
+            else {
+                continue;
+            };
+            let name = rustpy_packages::normalize_name(&requirement.name);
+            let version = rustpy_packages::version::parse_version(pin);
+            if let Some((previous, line)) = exact.get(&name) {
+                if previous != &version {
+                    push(
+                        &mut out,
+                        position(source, requirement.line),
+                        "PyRequirementConflict",
+                        format!(
+                            "Conflicting exact pins for {} (also line {})",
+                            requirement.name, line
+                        ),
+                    );
+                }
+            } else {
+                exact.insert(name, (version, requirement.line));
+            }
+        }
+        for (line, text) in source.lines().enumerate() {
+            if text.contains("#egg=")
+                || text.trim_start().starts_with("--install-option")
+                || text.contains("--use-deprecated=legacy-resolver")
+            {
+                push(&mut out,position(source,line+1),"PyDeprecatedRequirementSpecifier","Deprecated pip requirement syntax; use a PEP 508 named direct reference and current build settings");
+            }
+        }
+
         if let Some(installed) = &inputs.installed {
             for requirement in rustpy_packages::parse_requirements(source)
                 .into_iter()
@@ -112,6 +154,37 @@ pub fn inspect_with_inputs(source: &str, path: &Path, inputs: &Inputs) -> Vec<Pr
     {
         django_template(source, inputs, &mut out);
     }
+    if matches!(
+        ext,
+        "json" | "json5" | "jsonc" | "jsonl" | "ndjson" | "yaml" | "yml" | "toml"
+    ) {
+        if let Some(resource) = rustpy_project::data_schemas::resource(
+            source,
+            path,
+            &inputs.schema_mappings,
+            inputs.root.as_deref(),
+        ) {
+            rustpy_project::schema_store::request_resource(&resource, inputs.trusted);
+            if let (Ok(parsed), Some(schema)) = (
+                rustpy_project::data_formats::value(source, path),
+                rustpy_project::data_schemas::schema(&resource, &inputs.schemas.values),
+            ) {
+                if parsed.nonfinite {
+                    push(&mut out,TextRange::empty(TextSize::new(0)),"JsonSchemaNonFinite","JSON5 non-finite numbers cannot be represented in JSON Schema's finite-number data model");
+                } else {
+                    for mut problem in super::schema_engine::inspect(
+                        &parsed.value.to_string(),
+                        &schema,
+                        Some(&resource),
+                        &inputs.schemas,
+                    ) {
+                        problem.diagnostic.range = TextRange::empty(TextSize::new(0));
+                        out.push(problem);
+                    }
+                }
+            }
+        }
+    }
     if ext == "toml" {
         match toml::from_str::<toml::Value>(source) {
             Err(error) => {
@@ -128,46 +201,6 @@ pub fn inspect_with_inputs(source: &str, path: &Path, inputs: &Inputs) -> Vec<Pr
             }
             Ok(value) if name == "pyproject.toml" => pyproject(source, &value, &mut out),
             _ => {}
-        }
-    }
-    if ext == "json" {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(source) {
-            let named_schema = match name {
-                "package.json" => Some("https://json.schemastore.org/package.json"),
-                "tsconfig.json" | "jsconfig.json" => {
-                    Some("https://json.schemastore.org/tsconfig.json")
-                }
-                ".eslintrc.json" => Some("https://json.schemastore.org/eslintrc.json"),
-                _ => None,
-            };
-            let url = value
-                .get("$schema")
-                .and_then(|v| v.as_str())
-                .or(named_schema);
-            if let Some(schema) = url
-                .and_then(|url| inputs.schemas.values.iter().find(|(key, _)| key == url))
-                .and_then(|(_, text)| serde_json::from_str::<serde_json::Value>(text).ok())
-            {
-                out.extend(super::schema_engine::inspect(
-                    source,
-                    &schema,
-                    url,
-                    &inputs.schemas,
-                ));
-            }
-
-            if let Some(schema) = value.get("$schema").and_then(|v| v.as_str()) {
-                // Explicit local schemas only: URLs use a client's already-cached
-                // SchemaStore document through inspect_json_schema below.
-                let schema_path = Path::new(schema);
-                if schema_path.components().count() == 1 && !schema.contains(':') {
-                    if let Some(text) = path.parent().and_then(|p| read(&p.join(schema_path))) {
-                        if let Ok(schema) = serde_json::from_str(&text) {
-                            out.extend(inspect_json_schema(source, &schema));
-                        }
-                    }
-                }
-            }
         }
     }
     if matches!(ext, "yaml" | "yml") && path.components().any(|p| p.as_os_str() == ".github") {
@@ -428,11 +461,25 @@ fn duplicates(source: &str, ignore: bool, out: &mut Vec<Problem>) {
     }
 }
 fn editorconfig(source: &str, out: &mut Vec<Problem>) {
-    for issue in rustpy_settings::editorconfig::document::parse(source).issues.into_iter().filter(|issue| !issue.error) {
-        let range = TextRange::new(TextSize::new(issue.range.start as u32), TextSize::new(issue.range.end as u32));
+    for issue in rustpy_settings::editorconfig::document::parse(source)
+        .issues
+        .into_iter()
+        .filter(|issue| !issue.error)
+    {
+        let range = TextRange::new(
+            TextSize::new(issue.range.start as u32),
+            TextSize::new(issue.range.end as u32),
+        );
         out.push(Problem {
             diagnostic: rustpy_core::Diagnostic::warning(range, "EditorConfig", issue.message),
-            fixes: issue.replacement.map(|text| super::super::QuickFix { title: "Use supported EditorConfig value".into(), edits: vec![(range, text)] }).into_iter().collect(),
+            fixes: issue
+                .replacement
+                .map(|text| super::super::QuickFix {
+                    title: "Use supported EditorConfig value".into(),
+                    edits: vec![(range, text)],
+                })
+                .into_iter()
+                .collect(),
         });
     }
 }
@@ -724,5 +771,31 @@ fn django_template(source: &str, inputs: &Inputs, out: &mut Vec<Problem>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod data_document_fixtures {
+    use super::*;
+    #[test]
+    fn requirement_conflicts_are_normalized_and_conditional_pins_not_conflated() {
+        let issues=inspect("my_pkg==1.0\nmy-pkg==2\nconditional==1; sys_platform == 'win32'\nconditional==2; sys_platform == 'linux'\n",Path::new("requirements.txt"));
+        assert_eq!(
+            issues
+                .iter()
+                .filter(|issue| issue.diagnostic.code.as_str() == "PyRequirementConflict")
+                .count(),
+            1
+        );
+    }
+    #[test]
+    fn pip_legacy_url_requirement_is_reported_without_execution() {
+        let issues = inspect(
+            "git+https://example.invalid/project#egg=old\n",
+            Path::new("requirements.txt"),
+        );
+        assert!(issues
+            .iter()
+            .any(|issue| issue.diagnostic.code.as_str() == "PyDeprecatedRequirementSpecifier"));
     }
 }

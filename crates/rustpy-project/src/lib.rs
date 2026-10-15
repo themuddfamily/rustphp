@@ -29,3 +29,7 @@ pub use scope::ProjectScope;
 pub use workspace::WorkspaceSnapshot;
 
 pub mod sphinx;
+
+pub mod data_formats;
+
+pub mod data_schemas;

@@ -958,6 +958,7 @@ impl Default for UpdateSettings {
 pub struct Settings {
     pub scientific: scientific::ScientificSettings,
     pub shared_indexes: shared_indexes::SharedIndexesSettings,
+    pub data_files:data_files::DataFileSettings,
     pub vcs_operations: vcs_operations::Settings,
     pub appearance: AppearanceSettings,
     pub editor: EditorSettings,
@@ -2560,3 +2561,4 @@ pub mod shared_indexes;
 #[cfg(test)]
 #[path = "keymap_workspace_fixtures.rs"]
 mod keymap_workspace_fixtures;
+pub mod data_files;

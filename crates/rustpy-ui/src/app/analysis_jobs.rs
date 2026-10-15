@@ -654,6 +654,7 @@ impl IdeApp {
             interpreter,
             installed,
             vulnerabilities,
+            schema_mappings:s.data_files.schemas.iter().filter(|mapping|mapping.enabled).map(|mapping|(mapping.pattern.clone(),mapping.schema.clone())).collect(),
             schemas: rustpy_analysis::inspections::framework_tools::SchemaSnapshot {
                 generation: schema_generation,
                 values: schema_values,

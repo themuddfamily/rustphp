@@ -1,4 +1,4 @@
-//! Read-only CSV table surface selected by a validated enabled-plugin contribution.
+//! CSV table parser and serializer selected by a validated enabled-plugin contribution.
 //! Parsing happens on document/version changes, never inside the paint loop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
@@ -16,6 +16,9 @@ const MAX_COLUMNS: usize = 1024;
 /// Strict comma-separated text; quoted newlines and doubled quotes are preserved.
 /// Empty input has no rows. Ragged records remain visible rather than silently padded.
 pub fn parse(source: &str) -> Result<Table, CsvError> {
+    parse_delimited(source, ',')
+}
+pub fn parse_delimited(source: &str, delimiter: char) -> Result<Table, CsvError> {
     let bom_bytes = if source.starts_with('\u{feff}') { 3 } else { 0 };
     let fail = |byte, message| CsvError {
         byte: byte + bom_bytes,
@@ -49,7 +52,7 @@ pub fn parse(source: &str) -> Result<Table, CsvError> {
             }
             continue;
         }
-        if ch == ',' || ch == '\r' || ch == '\n' {
+        if ch == delimiter || ch == '\r' || ch == '\n' {
             cells += 1;
             if cells > MAX_CELLS || row.len() >= MAX_COLUMNS {
                 return Err(fail(
@@ -59,7 +62,7 @@ pub fn parse(source: &str) -> Result<Table, CsvError> {
             }
             row.push(std::mem::take(&mut cell));
             closed = false;
-            if ch != ',' {
+            if ch != delimiter {
                 if ch == '\r' && chars.peek().is_some_and(|(_, c)| *c == '\n') {
                     chars.next();
                 }
@@ -173,5 +176,84 @@ mod tests {
             egui::Shape::Text(text) if text.galley.job.text == "🙂 first↵\"second\"")));
         assert_eq!(t, before);
         output.drop_without_applying_deltas();
+    }
+}
+
+pub fn delimiter(source: &str) -> char {
+    let preview = source.lines().take(32).collect::<Vec<_>>().join("\n");
+    [',', '\t', ';', '|']
+        .into_iter()
+        .filter_map(|delimiter| {
+            parse_delimited(&preview, delimiter).ok().map(|table| {
+                let width = table.rows.first().map(Vec::len).unwrap_or(1);
+                let consistent = table.rows.iter().filter(|row| row.len() == width).count();
+                (
+                    delimiter,
+                    if width > 1 {
+                        consistent * 100 + width.min(99)
+                    } else {
+                        0
+                    },
+                )
+            })
+        })
+        .filter(|(_, score)| *score > 0)
+        .max_by_key(|(_, score)| *score)
+        .map(|(delimiter, _)| delimiter)
+        .filter(|_| !preview.is_empty())
+        .unwrap_or(',')
+}
+pub fn serialize(table: &Table, delimiter: char, ending: &str) -> String {
+    let mut text = table
+        .rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|cell| {
+                    if cell.contains([delimiter, '"', '\r', '\n'])
+                        || cell.starts_with(char::is_whitespace)
+                        || cell.ends_with(char::is_whitespace)
+                    {
+                        format!("\"{}\"", cell.replace('"', "\"\""))
+                    } else {
+                        cell.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(&delimiter.to_string())
+        })
+        .collect::<Vec<_>>()
+        .join(ending);
+    if !table.rows.is_empty() {
+        text.push_str(ending);
+    }
+    text
+}
+#[cfg(test)]
+mod delimiter_fixtures {
+    use super::*;
+    #[test]
+    fn tsv_roundtrip_preserves_quoted_tabs_and_newlines() {
+        let source = "name\tvalue\n\"a\tb\"\t\"two\nlines\"\n";
+        assert_eq!(delimiter(source), '\t');
+        let table = parse_delimited(source, '\t').unwrap();
+        assert_eq!(table.rows[1][0], "a\tb");
+        assert_eq!(
+            parse_delimited(&serialize(&table, '\t', "\n"), '\t').unwrap(),
+            table
+        );
+    }
+}
+
+#[cfg(test)]
+mod edit_fixtures {
+    use super::*;
+    #[test]
+    fn table_edit_round_trip_retains_quotes_unicode_and_multiline_fields() {
+        let mut table = parse_delimited("name\tvalue\r\nπ\t\"a\tb\"\r\n", '\t').unwrap();
+        table.rows[1][1] = "edited\n\"quoted\"".into();
+        let output = serialize(&table, '\t', "\r\n");
+        assert_eq!(parse_delimited(&output, '\t').unwrap(), table);
+        assert!(output.contains("\"\"quoted\"\""));
     }
 }

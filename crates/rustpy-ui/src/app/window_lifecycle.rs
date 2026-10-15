@@ -406,6 +406,7 @@ impl IdeApp {
         }
         self.cancel_startup_terminal();
         self.cancel_project_tasks();
+        self.data_files.cancel();
         self.cancel_interpreter_management();
         self.git_panel.branch_workspace.cancel_jobs();
         self.github.cancel();
@@ -426,6 +427,7 @@ impl IdeApp {
         self.search_everywhere_gesture.reset();
         if self.coordinated_quit_committed {
             self.poll_branch_workspace_jobs(ctx);
+            self.poll_data_files(ctx);
             self.poll_github(ctx);
             self.poll_svg_previews(ctx);
             self.poll_directory_comparison(ctx);
@@ -434,6 +436,7 @@ impl IdeApp {
             let notebooks_pending = self.poll_notebook_retirement(ctx);
             if self.shell_defer_committed_close
                 || notebooks_pending
+                || self.data_files.busy()
                 || self.github.busy()
                 || !self.git_panel.branch_workspace.pending.is_empty()
                 || self.svg_jobs.is_active()
@@ -542,6 +545,7 @@ impl IdeApp {
         if !self.git_panel.branch_workspace.pending.is_empty() {
             labels.push("Branch workspace operation".into());
         }
+        if self.data_files.busy(){labels.push("Data-file operation".into());}
         if self.github.busy() {
             labels.push("Code hosting request".into());
         }
@@ -684,7 +688,7 @@ impl IdeApp {
                             ),
                             (
                                 self.git_panel.branch_workspace.job_stamp(),
-                                self.github.stamp()
+                                (self.github.stamp(),self.data_files.stamp())
                             )
                         )
                     )

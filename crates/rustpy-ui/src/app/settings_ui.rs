@@ -53,6 +53,7 @@ pub(super) enum SettingsPage {
     PythonConsole,
     Scientific,
     Jupyter,
+    DataFiles,
     Coverage,
     Profiler,
     Plugins,
@@ -101,6 +102,7 @@ impl SettingsPage {
             SettingsPage::DiffMerge => "Version Control › Diff & Merge",
             SettingsPage::TrustedLocations => "Build, Execution, Deployment › Trusted Locations",
             SettingsPage::SharedIndexes => "Tools › Shared Indexes",
+            SettingsPage::DataFiles => "Languages & Frameworks › Data File Editors",
             SettingsPage::PythonConsole => "Build, Execution, Deployment › Python Console",
             SettingsPage::Scientific => "Tools › Python Scientific",
             SettingsPage::Jupyter => "Tools › Jupyter",
@@ -187,6 +189,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
         &[
             ("Terminal", SettingsPage::Terminal),
             ("Python Scientific", SettingsPage::Scientific),
+            ("Data File Editors",SettingsPage::DataFiles),
             ("Python Integrated Tools", SettingsPage::PythonTools),
             ("Jupyter",SettingsPage::Jupyter),
             ("External Tools", SettingsPage::ExternalTools),
@@ -583,6 +586,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::Scientific => old.scientific != new.scientific,
         SettingsPage::SharedIndexes => old.shared_indexes != new.shared_indexes,
         SettingsPage::Jupyter=>old.jupyter!=new.jupyter,
+        SettingsPage::DataFiles => old.data_files != new.data_files,
         SettingsPage::Coverage => old.coverage != new.coverage,
         SettingsPage::Profiler => old.profiler != new.profiler,
         SettingsPage::Concurrency => old.concurrency != new.concurrency,
@@ -1380,6 +1384,7 @@ impl IdeApp {
                     SettingsPage::Profiler => self.profiler_settings_page(ui),
                     SettingsPage::Scientific => self.scientific_settings(ui),
                     SettingsPage::Jupyter=>self.jupyter_settings_page(ui),
+                    SettingsPage::DataFiles => self.data_file_settings(ui),
                     SettingsPage::PythonConsole => {
                         let s = &mut self.settings.python_console;
                         ui.checkbox(&mut s.use_ipython, "Use IPython if available");

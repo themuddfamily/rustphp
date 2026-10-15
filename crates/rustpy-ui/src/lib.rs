@@ -105,3 +105,4 @@ mod scientific_export;
 mod scientific_panel;
 
 mod shared_index_download;
+mod data_archive;

@@ -37,6 +37,7 @@ pub struct Inputs {
     pub warn_non_ascii_paths: bool,
     pub check_unused_ignore_patterns: bool,
     pub schemas: SchemaSnapshot,
+    pub schema_mappings:Vec<(String,String)>,
     pub document_tools_generation: u64,
     pub project_revision: u64,
     pub sql_dialect: Option<String>,
