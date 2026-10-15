@@ -139,6 +139,7 @@ impl DeployUi {
                         let output = rustpy_deploy::exec::run_checked(
                             &spec,
                             std::time::Duration::from_secs(180),
+                            |_| None,
                         )
                         .map(|out| rustpy_deploy::kubernetes::redact(&out.stdout))
                         .unwrap_or_else(|error| format!("Command failed: {error}"));
