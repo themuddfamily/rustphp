@@ -3,6 +3,7 @@
 pub mod change_signature;
 pub mod generation;
 pub mod extraction;
+pub mod members;
 pub mod refactor;
 pub mod refactor2;
 pub mod rename;
