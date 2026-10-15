@@ -6,10 +6,10 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use rustpy_syntax::ast::{self, AstNode, Stmt};
 use rustpy_syntax::SyntaxToken;
+use rustpy_syntax::ast::{self, AstNode, Stmt};
 
-use crate::discover::{is_test_file, SKIP_DIRS};
+use crate::discover::SKIP_DIRS;
 
 /// A related file and, when the symbol at the caret has a counterpart there,
 /// where that counterpart is.
@@ -44,9 +44,9 @@ pub fn subject_module_name(test: &Path) -> Option<String> {
 }
 
 /// True when `path` is a test module (`test_*.py`, `*_test.py`, or a module in
-/// a `tests` directory; see [`is_test_file`]).
+/// a `tests` directory; see [`crate::is_test_file`]).
 pub fn is_test_module(root: &Path, path: &Path) -> bool {
-    is_test_file(path.strip_prefix(root).unwrap_or(path))
+    crate::is_test_file_in(root, path)
 }
 
 fn python_files(root: &Path) -> Vec<PathBuf> {
@@ -468,8 +468,14 @@ mod tests {
     #[test]
     fn finds_tests_for_a_source_file_and_symbol() {
         let dir = project(&[
-            ("pkg/calc.py", "class Calculator:\n    def add(self, a, b):\n        return a + b\n\ndef parse(s):\n    return int(s)\n"),
-            ("tests/pkg/test_calc.py", "from pkg.calc import Calculator, parse\n\nclass TestCalculator:\n    def test_add_numbers(self):\n        assert Calculator().add(1, 2) == 3\n\ndef test_parse():\n    assert parse('1') == 1\n"),
+            (
+                "pkg/calc.py",
+                "class Calculator:\n    def add(self, a, b):\n        return a + b\n\ndef parse(s):\n    return int(s)\n",
+            ),
+            (
+                "tests/pkg/test_calc.py",
+                "from pkg.calc import Calculator, parse\n\nclass TestCalculator:\n    def test_add_numbers(self):\n        assert Calculator().add(1, 2) == 3\n\ndef test_parse():\n    assert parse('1') == 1\n",
+            ),
             ("tests/test_calc.py", "def test_other():\n    pass\n"),
             ("other/calc_test.py", "def test_x():\n    pass\n"),
             ("pkg/test_unrelated.py", ""),
@@ -517,8 +523,14 @@ mod tests {
     #[test]
     fn finds_the_subject_of_a_test() {
         let dir = project(&[
-            ("src/shop/cart.py", "class Cart:\n    def total(self):\n        return 0\n\ndef make_cart():\n    return Cart()\n"),
-            ("tests/test_cart.py", "class TestCart:\n    def test_total_is_zero(self):\n        pass\n\ndef test_make_cart_works():\n    pass\n"),
+            (
+                "src/shop/cart.py",
+                "class Cart:\n    def total(self):\n        return 0\n\ndef make_cart():\n    return Cart()\n",
+            ),
+            (
+                "tests/test_cart.py",
+                "class TestCart:\n    def test_total_is_zero(self):\n        pass\n\ndef test_make_cart_works():\n    pass\n",
+            ),
             ("tests/cart.py", ""),
         ]);
         let root = dir.path();
@@ -563,7 +575,10 @@ mod tests {
         assert_eq!(import_path(root, &src), "app.core");
         assert_eq!(import_path(root, &root.join("src/lib/__init__.py")), "lib");
         let (text, line) = new_test_source("app.core", &["run"], true);
-        assert_eq!(text, "from app.core import run\n\n\ndef test_run() -> None:\n    assert False  # add assertion here\n");
+        assert_eq!(
+            text,
+            "from app.core import run\n\n\ndef test_run() -> None:\n    assert False  # add assertion here\n"
+        );
         assert_eq!(line, 4);
         let (text, _) = new_test_source("app.core", &["Engine", "start"], true);
         assert!(

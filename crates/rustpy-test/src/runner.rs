@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,10 @@ pub enum Framework {
     Pytest,
     Unittest,
     Doctest,
+    Nose,
+    Nose2,
+    Lettuce,
+    Tox,
     /// behave (BDD): `python -m behave` with a JSON report; features are
     /// suites, scenarios (and outline rows) tests.
     Behave,
@@ -35,6 +39,10 @@ impl Framework {
             Framework::Pytest => "pytest",
             Framework::Unittest => "unittest",
             Framework::Doctest => "doctest",
+            Framework::Nose => "nose",
+            Framework::Nose2 => "nose2",
+            Framework::Lettuce => "lettuce",
+            Framework::Tox => "tox",
             Framework::Behave => "behave",
             Framework::Trial => "trial",
         }
@@ -117,17 +125,49 @@ pub(crate) fn file_has_ini_section(path: &Path, expected: &str) -> bool {
 
 /// Config-file evidence that the project is set up for pytest.
 pub fn project_uses_pytest(root: &Path) -> bool {
-    root.join("pytest.ini").is_file()
-        || root.join("conftest.py").is_file()
-        || file_contains(&root.join("pyproject.toml"), "[tool.pytest")
-        || file_has_ini_section(&root.join("tox.ini"), "pytest")
-        || file_has_ini_section(&root.join("setup.cfg"), "tool:pytest")
+    crate::PytestConfiguration::load(root).path.is_some() || root.join("conftest.py").is_file()
+}
+
+impl Framework {
+    pub const ALL: [Self; 9] = [
+        Self::Pytest,
+        Self::Unittest,
+        Self::Doctest,
+        Self::Nose,
+        Self::Nose2,
+        Self::Trial,
+        Self::Tox,
+        Self::Behave,
+        Self::Lettuce,
+    ];
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|framework| framework.label().eq_ignore_ascii_case(key))
+    }
+}
+/// Pure configured preference; automatic probing remains the caller's background job.
+pub fn configured_framework(root: &Path, preference: &str) -> Option<Framework> {
+    Framework::from_key(preference).or_else(|| {
+        if project_uses_pytest(root) {
+            Some(Framework::Pytest)
+        } else if root.join("nose2.cfg").is_file() || root.join("unittest.cfg").is_file() {
+            Some(Framework::Nose2)
+        } else if file_has_ini_section(&root.join("setup.cfg"), "nosetests") {
+            Some(Framework::Nose)
+        } else {
+            None
+        }
+    })
 }
 
 /// pytest if the project is configured for it or the interpreter can import
 /// it (falls back to `python3`/`python` on PATH when no interpreter is given);
 /// otherwise unittest.
 pub fn detect_framework(root: &Path, interpreter: Option<&Path>) -> Framework {
+    if let Some(framework) = configured_framework(root, "auto") {
+        return framework;
+    }
     if project_uses_pytest(root) {
         return Framework::Pytest;
     }
@@ -290,8 +330,11 @@ impl TestResult {
 }
 
 /// Process options of a test run, usually taken from a run configuration.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TestRunOptions {
+    /// False starts from an empty process environment before explicit options.
+    pub inherit_environment: bool,
     /// Environment variables applied over the defaults. A `PYTHONPATH` here
     /// replaces the default (project root + inherited `PYTHONPATH`); runner
     /// directories that Twisted Trial needs are still put in front of it.
@@ -302,6 +345,17 @@ pub struct TestRunOptions {
     pub cwd: Option<PathBuf>,
     /// Interpreter options placed before the runner (`-X dev`, `-W error`).
     pub interpreter_options: Vec<String>,
+}
+
+impl Default for TestRunOptions {
+    fn default() -> Self {
+        Self {
+            inherit_environment: true,
+            env: Vec::new(),
+            cwd: None,
+            interpreter_options: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -361,8 +415,22 @@ impl Summary {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TestMetadata {
+    pub id: String,
+    pub markers: Vec<String>,
+    pub fixtures: Vec<(String, PathBuf, usize)>,
+    pub logs: String,
+    pub parameter_id: Option<String>,
+    pub worker: Option<String>,
+    pub environment: Option<String>,
+    pub hypothesis: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TestEvent {
+    Metadata(TestMetadata),
     /// A test was collected (before it runs). `path` is absolute when known.
     Collected {
         id: String,
@@ -530,7 +598,13 @@ impl TestRun {
             .collect();
         let mut extra_pythonpath: Vec<PathBuf> = Vec::new();
         let reporter_cwd = match framework {
-            Framework::Pytest | Framework::Unittest | Framework::Doctest => options
+            Framework::Pytest
+            | Framework::Unittest
+            | Framework::Doctest
+            | Framework::Nose
+            | Framework::Nose2
+            | Framework::Lettuce
+            | Framework::Tox => options
                 .cwd
                 .as_ref()
                 .filter(|d| !d.as_os_str().is_empty())
@@ -545,7 +619,13 @@ impl TestRun {
             Framework::Behave | Framework::Trial => None,
         };
         let (args, mode, pending) = match framework {
-            Framework::Pytest | Framework::Unittest | Framework::Doctest => {
+            Framework::Pytest
+            | Framework::Unittest
+            | Framework::Doctest
+            | Framework::Nose
+            | Framework::Nose2
+            | Framework::Lettuce
+            | Framework::Tox => {
                 let script = reporter_dir.path().join("rustpy_test_reporter.py");
                 std::fs::write(&script, REPORTER).context("cannot write the test reporter")?;
                 std::fs::write(
@@ -553,6 +633,16 @@ impl TestRun {
                     include_str!("doctest_reporter.py"),
                 )
                 .context("cannot write the doctest adapter")?;
+                std::fs::write(
+                    reporter_dir.path().join("rustpy_legacy_reporter.py"),
+                    include_str!("legacy_reporter.py"),
+                )
+                .context("cannot write legacy test adapters")?;
+                std::fs::write(
+                    reporter_dir.path().join("rustpy_pytest_plugin.py"),
+                    include_str!("pytest_plugin.py"),
+                )
+                .context("cannot write pytest worker plugin")?;
                 if targets.is_empty()
                     && framework == Framework::Unittest
                     && !unittest_discovery_requested(extra_args)
@@ -590,7 +680,11 @@ impl TestRun {
                     args.extend(extra_args.iter().cloned());
                 } else {
                     args.extend(extra_args.iter().cloned());
-                    args.extend(targets);
+                    if framework == Framework::Tox && !targets.is_empty() {
+                        args.extend(["-e".into(), targets.join(",")]);
+                    } else {
+                        args.extend(targets);
+                    }
                 }
                 (args, Mode::Reporter, Vec::new())
             }
@@ -632,7 +726,11 @@ impl TestRun {
             Some((_, v)) => v.clone(),
             None => {
                 let mut pp = project_root.to_string_lossy().into_owned();
-                if let Ok(existing) = std::env::var("PYTHONPATH") {
+                if let Some(existing) = options
+                    .inherit_environment
+                    .then(|| std::env::var("PYTHONPATH").ok())
+                    .flatten()
+                {
                     if !existing.is_empty() {
                         pp.push(sep);
                         pp.push_str(&existing);
@@ -666,6 +764,9 @@ impl TestRun {
             .join(" ");
 
         let mut cmd = Command::new(interpreter);
+        if !options.inherit_environment {
+            cmd.env_clear();
+        }
         cmd.args(&args)
             .current_dir(reporter_cwd.as_deref().unwrap_or(project_root))
             .envs(&envs)
@@ -820,6 +921,23 @@ impl TestRun {
                     }
                     std::thread::sleep(Duration::from_millis(150));
                 }
+                #[cfg(windows)]
+                {
+                    if let Ok(mut killer) = Command::new("taskkill.exe")
+                        .args(["/F", "/T", "/PID", &c.id().to_string()])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                    {
+                        let deadline = Instant::now() + Duration::from_millis(250);
+                        while matches!(killer.try_wait(), Ok(None)) && Instant::now() < deadline {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        let _ = killer.kill();
+                        let _ = killer.wait();
+                    }
+                }
                 let _ = c.kill();
             }
         }
@@ -890,6 +1008,16 @@ fn parse_reporter_event(json: &str, project_root: &Path) -> Option<TestEvent> {
                 line,
             })
         }
+        "metadata" => serde_json::from_value::<TestMetadata>(v)
+            .ok()
+            .map(|mut metadata| {
+                for (_, path, _) in &mut metadata.fixtures {
+                    if path.is_relative() {
+                        *path = project_root.join(&*path);
+                    }
+                }
+                TestEvent::Metadata(metadata)
+            }),
         "start" => Some(TestEvent::Started(id())),
         "result" => serde_json::from_value::<TestResult>(v)
             .ok()
@@ -1371,6 +1499,7 @@ def test_never_runs_with_x():
             ],
             cwd: Some(PathBuf::from("workdir")),
             interpreter_options: vec!["-X".into(), "dev".into()],
+            ..Default::default()
         };
         // `-x` stops at the first failure: the last test never runs.
         let mut run = TestRun::start_with(
@@ -1445,6 +1574,7 @@ def test_never_runs_with_x():
             ],
             cwd: Some(root.join("workdir")),
             interpreter_options: vec!["-X".into(), "dev".into()],
+            ..Default::default()
         };
         let mut run =
             TestRun::start_with(22, Framework::Unittest, &py, &root, &[], &[], &options).unwrap();
@@ -1624,9 +1754,11 @@ class Case(unittest.TestCase):
             err.message.contains("does_not_exist") || err.traceback.contains("does_not_exist"),
             "{err:?}"
         );
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, TestEvent::Done(s) if s.errors == 1)));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, TestEvent::Done(s) if s.errors == 1))
+        );
     }
 
     const KEYWORD_ASSERTS: &str = r#"import unittest
@@ -2385,23 +2517,29 @@ def test_teardown_error(broken_teardown):
             .is_success(),
             "runners that report no exit code"
         );
-        assert!(!Summary {
-            failed: 1,
-            exit_code: Some(1),
-            ..passed.clone()
-        }
-        .is_success());
+        assert!(
+            !Summary {
+                failed: 1,
+                exit_code: Some(1),
+                ..passed.clone()
+            }
+            .is_success()
+        );
         // pytest: "ERROR: not found" (usage error) and "no tests collected".
-        assert!(!Summary {
-            exit_code: Some(4),
-            ..Default::default()
-        }
-        .is_success());
-        assert!(!Summary {
-            exit_code: Some(5),
-            ..Default::default()
-        }
-        .is_success());
+        assert!(
+            !Summary {
+                exit_code: Some(4),
+                ..Default::default()
+            }
+            .is_success()
+        );
+        assert!(
+            !Summary {
+                exit_code: Some(5),
+                ..Default::default()
+            }
+            .is_success()
+        );
         assert!(
             !Summary {
                 exit_code: Some(0),
@@ -2411,11 +2549,13 @@ def test_teardown_error(broken_teardown):
             "unittest exits 0 when it ran nothing"
         );
         // Interrupted or crashed after some passes.
-        assert!(!Summary {
-            exit_code: Some(2),
-            ..passed
-        }
-        .is_success());
+        assert!(
+            !Summary {
+                exit_code: Some(2),
+                ..passed
+            }
+            .is_success()
+        );
     }
 
     /// QA: the gutter ▶ of a method ran `file::method` (no class); pytest
@@ -2567,8 +2707,96 @@ def test_teardown_error(broken_teardown):
         )
         .unwrap();
         let events = run_to_end(&mut missing);
-        assert!(events
-            .iter()
-            .any(|event| matches!(event,TestEvent::Done(summary)if summary.errors==1)));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event,TestEvent::Done(summary)if summary.errors==1))
+        );
+    }
+}
+
+/// Provision the same adapter for Debug/Coverage/Profile process launchers.
+/// Call only after project trust admission; returns the executable script path.
+pub fn provision_reporter(directory: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(directory)?;
+    for (name, content) in [
+        ("rustpy_test_reporter.py", REPORTER),
+        (
+            "rustpy_doctest_reporter.py",
+            include_str!("doctest_reporter.py"),
+        ),
+        (
+            "rustpy_legacy_reporter.py",
+            include_str!("legacy_reporter.py"),
+        ),
+        ("rustpy_pytest_plugin.py", include_str!("pytest_plugin.py")),
+    ] {
+        let target = directory.join(name);
+        if std::fs::read(&target).is_ok_and(|bytes| bytes == content.as_bytes()) {
+            continue;
+        }
+        use std::io::Write;
+        let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+        staged.write_all(content.as_bytes())?;
+        staged.as_file().sync_all()?;
+        staged.persist(&target).map_err(|error| error.error)?;
+    }
+    Ok(directory.join("rustpy_test_reporter.py"))
+}
+
+#[cfg(test)]
+mod framework_protocol_tests {
+    use super::*;
+    #[test]
+    fn pytest_worker_metadata_keeps_param_markers_fixtures_logs_and_hypothesis() {
+        let json = r#"{"event":"metadata","id":"tests/test_sample.py::test_value[custom id]","markers":["slow","parametrize"],"fixtures":[["database","tests/conftest.py",12]],"logs":"WARNING captured log","parameter_id":"custom id","worker":"gw1","hypothesis":"Falsifying example: value=0"}"#;
+        let Some(TestEvent::Metadata(metadata)) = parse_reporter_event(json, Path::new("/project"))
+        else {
+            panic!("metadata not decoded")
+        };
+        assert_eq!(metadata.parameter_id.as_deref(), Some("custom id"));
+        assert_eq!(
+            metadata.fixtures[0],
+            (
+                "database".into(),
+                PathBuf::from("/project/tests/conftest.py"),
+                12
+            )
+        );
+        assert_eq!(metadata.worker.as_deref(), Some("gw1"));
+        assert!(metadata.hypothesis.contains("Falsifying example"));
+    }
+    #[test]
+    fn subtest_child_and_tox_environment_records_share_live_tree_protocol() {
+        let root = Path::new("/project");
+        assert!(matches!(
+            parse_reporter_event(
+                r#"{"event":"collected","id":"test_a.py::Case::test_one::subTest(i=2)","name":"subTest i=2","line":9}"#,
+                root
+            ),
+            Some(TestEvent::Collected { .. })
+        ));
+        assert!(
+            matches!(parse_reporter_event(r#"{"event":"result","id":"tox::py311","outcome":"failed","message":"environment failed","stdout":"real tox output"}"#,root),Some(TestEvent::Result(result))if result.id=="tox::py311"&&result.outcome==Outcome::Failed)
+        );
+        assert!(
+            matches!(parse_reporter_event(r#"{"event":"metadata","id":"tox::py311","environment":"py311"}"#,root),Some(TestEvent::Metadata(metadata))if metadata.environment.as_deref()==Some("py311"))
+        );
+    }
+}
+
+#[cfg(test)]
+mod inheritance_tests {
+    use super::*;
+    #[test]
+    fn historical_run_options_inherit_unless_explicitly_disabled() {
+        let old: TestRunOptions =
+            serde_json::from_str(r#"{"env":[],"cwd":null,"interpreter_options":[]}"#).unwrap();
+        assert!(old.inherit_environment);
+        let isolated: TestRunOptions =
+            serde_json::from_str(r#"{"inherit_environment":false,"env":[["ONLY_THIS","yes"]]}"#)
+                .unwrap();
+        assert!(!isolated.inherit_environment);
+        assert_eq!(isolated.env, vec![("ONLY_THIS".into(), "yes".into())]);
     }
 }

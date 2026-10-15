@@ -1338,7 +1338,16 @@ impl IdeApp {
                         self.sphinx_settings_page(ui);
                         ui.add_space(8.0);
                         ui.heading("Testing");
-                        ui.label(egui::RichText::new("Default test runner: pytest when installed in the interpreter, otherwise unittest.").color(self.theme.text_dim));
+                        let testing = &mut self.settings.python_testing;
+                        egui::ComboBox::from_id_salt("default-test-framework").selected_text(&testing.runner).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut testing.runner, "auto".into(), "Auto-detect");
+                            for framework in rustpy_test::Framework::ALL { ui.selectable_value(&mut testing.runner, framework.label().into(), framework.label()); }
+                        });
+                        ui.label("Pytest additional arguments"); ui.text_edit_singleline(&mut testing.pytest_arguments);
+                        ui.label("Path to pytest package/module directory (optional)"); ui.text_edit_singleline(&mut testing.pytest_path);
+                        ui.label("unittest discovery pattern"); ui.text_edit_singleline(&mut testing.unittest_pattern);
+                        ui.label("New test file naming pattern ({module})"); ui.text_edit_singleline(&mut testing.test_file_pattern);
+                        ui.label("New test method prefix"); ui.text_edit_singleline(&mut testing.test_method_prefix);
                     }
                     SettingsPage::Inspections => self.page_inspections(ui),
                     SettingsPage::LiveTemplates => self.page_live_templates(ui),

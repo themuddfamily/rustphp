@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use rustpy_syntax::ast::{self, AstNode, Expr, Stmt};
 use rustpy_syntax::SyntaxToken;
+use rustpy_syntax::ast::{self, AstNode, Expr, Stmt};
 use serde::{Deserialize, Serialize};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -109,7 +109,13 @@ pub fn discover_parsed_in(
 ) -> Vec<TestItem> {
     let rel = path.strip_prefix(root).unwrap_or(path);
     let prefix = rel.to_string_lossy().replace('\\', "/");
-    discover_tree(&prefix, path, text, parse)
+    discover_tree_with_config(
+        &prefix,
+        path,
+        text,
+        parse,
+        &crate::PytestConfiguration::load(root),
+    )
 }
 
 fn discover_with_prefix(prefix: &str, path: &Path, text: &str) -> Vec<TestItem> {
@@ -122,6 +128,21 @@ fn discover_tree(
     text: &str,
     parse: &rustpy_syntax::Parse,
 ) -> Vec<TestItem> {
+    discover_tree_with_config(
+        prefix,
+        path,
+        text,
+        parse,
+        &crate::PytestConfiguration::default(),
+    )
+}
+fn discover_tree_with_config(
+    prefix: &str,
+    path: &Path,
+    text: &str,
+    parse: &rustpy_syntax::Parse,
+    config: &crate::PytestConfiguration,
+) -> Vec<TestItem> {
     let Some(module) = ast::Module::cast(parse.syntax_node()) else {
         return Vec::new();
     };
@@ -132,7 +153,7 @@ fn discover_tree(
         .collect();
     let mut out = Vec::new();
     for stmt in module.statements() {
-        collect_stmt(&stmt, prefix, path, &lines, &mut out);
+        collect_stmt(&stmt, prefix, path, &lines, &mut out, config);
     }
     out
 }
@@ -144,11 +165,18 @@ fn block_stmts(block: Option<ast::Block>) -> Vec<Stmt> {
         .collect()
 }
 
-fn collect_stmt(stmt: &Stmt, prefix: &str, path: &Path, lines: &[usize], out: &mut Vec<TestItem>) {
+fn collect_stmt(
+    stmt: &Stmt,
+    prefix: &str,
+    path: &Path,
+    lines: &[usize],
+    out: &mut Vec<TestItem>,
+    config: &crate::PytestConfiguration,
+) {
     match stmt {
         Stmt::FuncDef(f) => {
             let name = f.name_text();
-            if is_test_name(&name) {
+            if config.matches("python_functions", &name, &["test*"]) {
                 out.push(TestItem {
                     id: format!("{prefix}::{name}"),
                     name,
@@ -160,23 +188,23 @@ fn collect_stmt(stmt: &Stmt, prefix: &str, path: &Path, lines: &[usize], out: &m
             }
         }
         Stmt::ClassDef(c) => {
-            if let Some(item) = collect_class(c, prefix, path, lines) {
+            if let Some(item) = collect_class(c, prefix, path, lines, config) {
                 out.push(item);
             }
         }
         // Tests guarded by conditions (`if sys.platform == ...:`) are still shown.
         Stmt::If(i) => {
             for s in block_stmts(i.body()) {
-                collect_stmt(&s, prefix, path, lines, out);
+                collect_stmt(&s, prefix, path, lines, out, config);
             }
             for clause in i.elif_clauses() {
                 for s in block_stmts(clause.body()) {
-                    collect_stmt(&s, prefix, path, lines, out);
+                    collect_stmt(&s, prefix, path, lines, out, config);
                 }
             }
             if let Some(e) = i.else_clause() {
                 for s in block_stmts(e.body()) {
-                    collect_stmt(&s, prefix, path, lines, out);
+                    collect_stmt(&s, prefix, path, lines, out, config);
                 }
             }
         }
@@ -189,8 +217,9 @@ fn collect_class(
     prefix: &str,
     path: &Path,
     lines: &[usize],
+    config: &crate::PytestConfiguration,
 ) -> Option<TestItem> {
-    if !is_test_class(c) {
+    if !is_test_class(c, config) {
         return None;
     }
     let name = c.name_text();
@@ -200,7 +229,12 @@ fn collect_class(
         match &stmt {
             Stmt::FuncDef(f) => {
                 let mname = f.name_text();
-                if is_test_name(&mname) {
+                if config.matches("python_functions", &mname, &["test*"])
+                    || (mname.starts_with("test")
+                        && c.bases().iter().any(|base| {
+                            base_name(base).is_some_and(|name| name.ends_with("TestCase"))
+                        }))
+                {
                     children.push(TestItem {
                         id: format!("{id}::{mname}"),
                         name: mname,
@@ -212,7 +246,7 @@ fn collect_class(
                 }
             }
             Stmt::ClassDef(inner) => {
-                if let Some(item) = collect_class(inner, &id, path, lines) {
+                if let Some(item) = collect_class(inner, &id, path, lines, config) {
                     children.push(item);
                 }
             }
@@ -229,14 +263,9 @@ fn collect_class(
     })
 }
 
-/// pytest's default `python_functions = test*` / unittest's `testMethodPrefix = "test"`.
-fn is_test_name(name: &str) -> bool {
-    name.starts_with("test")
-}
-
 /// `Test*` classes (pytest) or subclasses of `*TestCase` (unittest).
-fn is_test_class(c: &ast::ClassDef) -> bool {
-    if c.name_text().starts_with("Test") {
+fn is_test_class(c: &ast::ClassDef, config: &crate::PytestConfiguration) -> bool {
+    if config.matches("python_classes", &c.name_text(), &["Test*"]) {
         return true;
     }
     c.bases()
@@ -286,7 +315,7 @@ pub fn discover_project(root: &Path) -> Vec<TestItem> {
         .flatten()
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
         .map(|e| e.into_path())
-        .filter(|p| is_test_file(p.strip_prefix(root).unwrap_or(p)))
+        .filter(|p| crate::is_test_file_in(root, p))
         .collect();
     files.sort();
     let mut out = Vec::new();
@@ -480,7 +509,10 @@ class AsyncCase(unittest.IsolatedAsyncioTestCase):
 
     #[test]
     fn conditional_tests_are_found() {
-        let items = discover_file(Path::new("t.py"), "import sys\nif sys.platform == 'linux':\n    def test_linux():\n        pass\nelse:\n    def test_other():\n        pass\n");
+        let items = discover_file(
+            Path::new("t.py"),
+            "import sys\nif sys.platform == 'linux':\n    def test_linux():\n        pass\nelse:\n    def test_other():\n        pass\n",
+        );
         let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, vec!["t.py::test_linux", "t.py::test_other"]);
         assert_eq!(items[1].line, 6);

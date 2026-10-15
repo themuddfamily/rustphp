@@ -1794,13 +1794,16 @@ impl IdeApp {
             return;
         };
         let root = p.root.clone();
-        let framework = rustpy_test::detect_framework_for(&root, &targets, Some(&interp));
+        let framework = if targets.iter().any(|target| target.split("::").next().unwrap_or(target).contains(".feature")) {
+            if self.settings.python_testing.runner == "lettuce" {rustpy_test::Framework::Lettuce} else {rustpy_test::Framework::Behave}
+        } else {self.preferred_test_framework(&root).unwrap_or_else(|| rustpy_test::detect_framework_for(&root, &targets, Some(&interp)))};
         let mut args = Vec::new();
         if !keywords.trim().is_empty() && framework == rustpy_test::Framework::Pytest {
             args.push("-k".to_string());
             args.push(keywords.trim().to_string());
         }
-        let options = self.default_test_options();
+        let mut options = self.default_test_options();
+        self.apply_test_preferences(framework, &mut args, &mut options);
         match self
             .test_panel
             .start_with(framework, &interp, &root, targets, args, options)
