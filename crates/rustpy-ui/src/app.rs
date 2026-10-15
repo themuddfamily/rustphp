@@ -12612,7 +12612,7 @@ impl eframe::App for IdeApp {
             let screenshot_deadline = 20.0_f64.max(screenshot_delay + 15.0);
             if elapsed > screenshot_delay
                 && self.actions_on_start.is_empty()
-                && self.frame_count % 7 == 0
+                && self.frame_count.is_multiple_of(7)
                 && !self.screenshot_requested
                 && !self.bg.analysis.has_job()
                 && !self.find_in_files.is_searching()

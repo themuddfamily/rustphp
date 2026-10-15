@@ -306,7 +306,7 @@ impl ConcurrencyPanel {
                         egui::pos2(rect.left(), y),
                         Vec2::new(size.x, row_height),
                     );
-                    if row % 2 == 0 {
+                    if row.is_multiple_of(2) {
                         ui.painter()
                             .rect_filled(lane_rect, 0.0, theme.panel_bg_darker);
                     }

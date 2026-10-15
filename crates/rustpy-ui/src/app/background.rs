@@ -270,7 +270,7 @@ fn module_symbols(
     let mut modules: HashMap<&Path, Option<String>> = HashMap::new();
     let mut out = Vec::with_capacity(symbols.len());
     for (k, (name, _, path, _)) in symbols.iter().enumerate() {
-        if k % 4096 == 0 {
+        if k.is_multiple_of(4096) {
             progress.check()?;
         }
         // Qualified class members belong in navigation, never `from m import`.

@@ -2096,7 +2096,7 @@ pub fn scan_symbols_with_progress(root: &Path, progress: &ProgressReporter) -> V
         if progress.is_cancelled() {
             break;
         }
-        if done % 16 == 0 {
+        if done.is_multiple_of(16) {
             progress.set_step(done, files.len());
             progress.set_details(
                 path.strip_prefix(root)

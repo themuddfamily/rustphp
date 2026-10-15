@@ -333,7 +333,7 @@ pub(crate) fn highlights(source: &str, injection: &Injection) -> Vec<Span> {
 /// or unsupported decoding instead of replacing the host value on edited apply.
 pub(super) fn valid_decoding(raw: &str, is_raw: bool) -> bool {
     if is_raw {
-        return raw.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 0;
+        return raw.bytes().rev().take_while(|b| *b == b'\\').count().is_multiple_of(2);
     }
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {

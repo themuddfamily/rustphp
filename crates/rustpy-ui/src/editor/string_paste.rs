@@ -99,7 +99,7 @@ pub(crate) fn prepare(state: &EditorState, clipboard: &str) -> Option<StringPast
         && !value.contains('\r')
         && !value.contains('\0')
         && (quote.len() == 3 || !value.contains('\n'))
-        && value.chars().rev().take_while(|c| *c == '\\').count() % 2 == 0
+        && value.chars().rev().take_while(|c| *c == '\\').count().is_multiple_of(2)
     {
         choice(
             range,

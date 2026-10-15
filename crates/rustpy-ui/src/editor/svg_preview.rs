@@ -192,7 +192,7 @@ pub(crate) fn rasterize_cancellable(
     }
     // tiny-skia stores premultiplied RGBA; unpremultiply for egui's established constructor.
     let mut rgba = pixels.data().to_vec();
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0.iter_mut() {
         let alpha = u32::from(pixel[3]);
         for component in &mut pixel[..3] {
             if let Some(value) = (u32::from(*component) * 255 + alpha / 2).checked_div(alpha) {
@@ -258,7 +258,7 @@ mod tests {
     fn unicode_text_is_font_rendered_not_discarded() {
         let raster =
             rasterize(&svg("<text x='2' y='22' font-size='18'>πé</text>"), fonts()).unwrap();
-        assert!(raster.rgba.chunks_exact(4).any(|pixel| pixel[3] != 0));
+        assert!(raster.rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
         let other =
             rasterize(&svg("<text x='2' y='22' font-size='18'>AB</text>"), fonts()).unwrap();
         assert_ne!(raster.rgba, other.rgba);
