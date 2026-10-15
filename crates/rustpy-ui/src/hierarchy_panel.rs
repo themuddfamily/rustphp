@@ -514,7 +514,7 @@ mod accessibility_tests {
         let child = HierarchyNode {
             name: "childπ".into(),
             path: PathBuf::from("π.py"),
-            range,
+            range: TextRange::new(TextSize::new(3), TextSize::new(5)),
             detail: String::new(),
             children: vec![],
         };
@@ -568,17 +568,24 @@ mod accessibility_tests {
         let id = *id;
         // Find the actual registered response through its node ID on real Tab.
         let mut reached = false;
-        for _ in 0..12 {
+        let mut cycle_start = None;
+        // Traverse a real focus cycle: toolbar controls precede the lazy tree.
+        // The cap guards against a broken cycle, without assuming its length.
+        for _ in 0..128 {
             paint(key(egui::Key::Tab));
-            if ctx
-                .memory(|memory| memory.focused())
-                .is_some_and(|focus| focus.accesskit_id() == id)
-            {
+            let focused = ctx.memory(|memory| memory.focused());
+            if focused.is_some_and(|focus| focus.accesskit_id() == id) {
                 reached = true;
                 break;
             }
+            if let Some(focused) = focused {
+                if cycle_start == Some(focused) {
+                    break;
+                }
+                cycle_start.get_or_insert(focused);
+            }
         }
-        assert!(reached);
+        assert!(reached, "a complete Tab cycle must reach the lazy root row");
         let collapsed = paint(key(egui::Key::ArrowLeft));
         assert_eq!(
             collapsed

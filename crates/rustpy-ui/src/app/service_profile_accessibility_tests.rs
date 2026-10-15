@@ -20,6 +20,15 @@ fn fixture() -> Fixture {
     ctx.enable_accesskit();
     Fixture { app, ctx, root }
 }
+fn retain_docker_catalog(f: &mut Fixture) {
+    // Model the host admission normally performed by the update loop, then
+    // pause refreshes so rendering the injected catalog cannot start a daemon.
+    f.app.services_panel.docker_enabled = true;
+    f.app.services_panel.docker.set_admission(true, f.root.path());
+    f.app.services_panel.docker.cancel();
+    assert!(f.app.services_panel.docker.admitted());
+    assert!(f.app.services_panel.docker.pending().is_none());
+}
 fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
     vec![
         egui::Event::ModifiersChanged(modifiers),
@@ -54,6 +63,10 @@ fn frame(f: &mut Fixture, events: Vec<egui::Event>) -> egui::accesskit::TreeUpda
             egui::CentralPanel::default().show(ui, |ui| f.app.bottom_panel(ui));
             f.app.dialogs(ui.ctx());
         },
+    );
+    assert!(
+        f.app.services_panel.docker.pending().is_none(),
+        "retained catalog keyboard fixtures must never launch Docker"
     );
     let update = output.platform_output.accesskit_update.clone().unwrap();
     output.drop_without_applying_deltas();
@@ -115,6 +128,7 @@ fn actual_profiler_selection_has_keyboard_source_navigation_and_builtin_refusal(
 fn actual_services_keyboard_menu_checks_catalog_membership_and_modal_ownership() {
     let mut f = fixture();
     f.app.bottom = Some(BottomTool::Services);
+    retain_docker_catalog(&mut f);
     f.app.services_panel.docker.snapshot = Some(Ok(rustpy_docker::Snapshot {
         containers: vec![rustpy_docker::Container {
             id: "catalog-container".into(),
@@ -228,6 +242,7 @@ fn actual_services_keyboard_menu_checks_catalog_membership_and_modal_ownership()
 fn actual_services_image_header_and_actions_are_keyboard_reachable() {
     let mut f = fixture();
     f.app.bottom = Some(BottomTool::Services);
+    retain_docker_catalog(&mut f);
     f.app.services_panel.docker.snapshot = Some(Ok(rustpy_docker::Snapshot {
         images: vec![rustpy_docker::Image {
             id: "catalog-image".into(),

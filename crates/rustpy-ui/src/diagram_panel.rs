@@ -496,11 +496,12 @@ impl DiagramPanel {
                         c.name,
                         c.bases
                             .iter()
-                            .filter_map(|base| self
-                                .classes
-                                .iter()
-                                .find(|class| &class.id == base)
-                                .map(|class| class.name.as_str()))
+                            .map(|base| {
+                                self.classes
+                                    .iter()
+                                    .find(|class| &class.id == base)
+                                    .map_or(base.as_str(), |class| class.name.as_str())
+                            })
                             .collect::<Vec<_>>()
                             .join(", "),
                         c.fields.join(", "),
