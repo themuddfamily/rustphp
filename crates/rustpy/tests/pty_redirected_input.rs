@@ -43,8 +43,10 @@ fn pty_keeps_output_terminal_and_reads_binary_file_to_eof_without_shell_argument
         &args,
         dir.path(),
         &env,
-        false,
-        Some(&input),
+        rustpy_run::process::PtyInput {
+            inherit_environment: false,
+            path: Some(&input),
+        },
     );
     assert!(!session.accepts_stdin());
     // Console input cannot replace or append to the selected file.
@@ -79,8 +81,10 @@ fn disappearing_input_fails_before_target_runs_and_never_falls_back_to_console_i
         &args,
         dir.path(),
         &BTreeMap::new(),
-        true,
-        Some(Path::new("missing input.txt")),
+        rustpy_run::process::PtyInput {
+            inherit_environment: true,
+            path: Some(Path::new("missing input.txt")),
+        },
     );
     finish(&mut session);
     assert_eq!(
