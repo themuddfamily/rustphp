@@ -253,10 +253,28 @@ mod tests {
         };
         let text = "x".repeat(600_000);
         assert!(store_with_policy(
-            base, None, file, &text, "old", false, true, &settings
+            base,
+            None,
+            file,
+            &text,
+            "old",
+            SnapshotMode {
+                deleted: false,
+                force: true
+            },
+            &settings
         ));
         assert!(store_with_policy(
-            base, None, file, &text, "new", false, true, &settings
+            base,
+            None,
+            file,
+            &text,
+            "new",
+            SnapshotMode {
+                deleted: false,
+                force: true
+            },
+            &settings
         ));
         let result = prune(base, &settings, chrono::Local::now().timestamp_millis()).unwrap();
         assert_eq!(result.removed, 1);
