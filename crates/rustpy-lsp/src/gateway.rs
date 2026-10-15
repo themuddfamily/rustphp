@@ -421,16 +421,12 @@ impl Session {
             vec![],
             self.python,
         ));
-        catalogue(
-            &self.root,
-            &self.root,
-            0,
-            &db,
-            &mut paths,
-            &mut bytes,
-            &mut truncated,
+        Catalogue {
+            root: &self.root,
+            db: &db,
             cancel,
-        )?;
+        }
+        .collect(&mut paths, &mut bytes, &mut truncated)?;
         db.set_file_text(&file, text);
         if !paths.contains(&file) {
             paths.push(file.clone());
@@ -453,11 +449,16 @@ impl Session {
                 json!({"locations":locations})
             }
             Query::Diagnostics => {
-                let mut options = rustpy_analysis::inspections::InspectionOptions::default();
-                options.editorconfig_enabled = false;
-                options.python_version = self.python;
-                options.style.interpreter = None;
-                options.style.pep8_backend = "builtin".into();
+                let options = rustpy_analysis::inspections::InspectionOptions {
+                    editorconfig_enabled: false,
+                    python_version: self.python,
+                    style: rustpy_settings::style_inspections::StyleInspections {
+                        interpreter: None,
+                        pep8_backend: "builtin".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
                 let options = rustpy_analysis::file_analysis::FileAnalysisOptions {
                     inspections: &options,
                     grammar: false,
@@ -478,75 +479,88 @@ impl Session {
         Ok(json!({"version":version,"query":query,"truncated":truncated,"payload":result}))
     }
 }
-fn catalogue(
-    root: &Path,
-    path: &Path,
-    depth: usize,
-    db: &rustpy_semantic::Analysis,
-    paths: &mut Vec<PathBuf>,
-    bytes: &mut usize,
-    truncated: &mut bool,
-    cancel: &CancellationToken,
-) -> Result<(), String> {
-    cancel.check().map_err(|e| e.to_string())?;
-    if depth > 32 || paths.len() >= 5000 || *bytes >= 32 * 1024 * 1024 {
-        *truncated = true;
-        return Ok(());
+/// One request's admitted root, analysis snapshot builder and cancellation.
+struct Catalogue<'a> {
+    root: &'a Path,
+    db: &'a rustpy_semantic::Analysis,
+    cancel: &'a CancellationToken,
+}
+impl Catalogue<'_> {
+    fn collect(
+        &self,
+        paths: &mut Vec<PathBuf>,
+        bytes: &mut usize,
+        truncated: &mut bool,
+    ) -> Result<(), String> {
+        self.walk(self.root, 0, paths, bytes, truncated)
     }
-    for entry in std::fs::read_dir(path).map_err(|e| e.to_string())? {
-        cancel.check().map_err(|e| e.to_string())?;
-        let entry = entry.map_err(|e| e.to_string())?;
-        let metadata = entry.file_type().map_err(|e| e.to_string())?;
-        if metadata.is_symlink() {
-            continue;
+    fn walk(
+        &self,
+        path: &Path,
+        depth: usize,
+        paths: &mut Vec<PathBuf>,
+        bytes: &mut usize,
+        truncated: &mut bool,
+    ) -> Result<(), String> {
+        self.cancel.check().map_err(|e| e.to_string())?;
+        if depth > 32 || paths.len() >= 5000 || *bytes >= 32 * 1024 * 1024 {
+            *truncated = true;
+            return Ok(());
         }
-        let path = entry.path();
-        if metadata.is_dir() {
-            let name = entry.file_name();
-            if [
-                ".git",
-                ".venv",
-                "venv",
-                "node_modules",
-                "__pycache__",
-                ".rustpy",
-            ]
-            .iter()
-            .any(|skip| name == *skip)
-            {
+        for entry in std::fs::read_dir(path).map_err(|e| e.to_string())? {
+            self.cancel.check().map_err(|e| e.to_string())?;
+            let entry = entry.map_err(|e| e.to_string())?;
+            let metadata = entry.file_type().map_err(|e| e.to_string())?;
+            if metadata.is_symlink() {
                 continue;
             }
-            catalogue(root, &path, depth + 1, db, paths, bytes, truncated, cancel)?;
-        } else if path
-            .extension()
-            .is_some_and(|extension| extension == "py" || extension == "pyi")
-            && entry
-                .metadata()
-                .is_ok_and(|metadata| metadata.len() <= MAX_FILE as u64)
-        {
-            if paths.len() >= 5000 || *bytes >= 32 * 1024 * 1024 {
-                *truncated = true;
-                break;
-            }
-            let mut text = String::new();
-            if std::fs::File::open(&path)
-                .and_then(|file| file.take(MAX_FILE as u64 + 1).read_to_string(&mut text))
-                .is_ok()
-                && text.len() <= MAX_FILE
-                && *bytes + text.len() <= 32 * 1024 * 1024
+            let path = entry.path();
+            if metadata.is_dir() {
+                let name = entry.file_name();
+                if [
+                    ".git",
+                    ".venv",
+                    "venv",
+                    "node_modules",
+                    "__pycache__",
+                    ".rustpy",
+                ]
+                .iter()
+                .any(|skip| name == *skip)
+                {
+                    continue;
+                }
+                self.walk(&path, depth + 1, paths, bytes, truncated)?;
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "py" || extension == "pyi")
+                && entry
+                    .metadata()
+                    .is_ok_and(|metadata| metadata.len() <= MAX_FILE as u64)
             {
-                *bytes += text.len();
-                let normalized = text
-                    .trim_start_matches('\u{feff}')
-                    .replace("\r\n", "\n")
-                    .replace('\r', "\n");
-                db.set_file_text(&path, &normalized);
-                paths.push(path);
+                if paths.len() >= 5000 || *bytes >= 32 * 1024 * 1024 {
+                    *truncated = true;
+                    break;
+                }
+                let mut text = String::new();
+                if std::fs::File::open(&path)
+                    .and_then(|file| file.take(MAX_FILE as u64 + 1).read_to_string(&mut text))
+                    .is_ok()
+                    && text.len() <= MAX_FILE
+                    && *bytes + text.len() <= 32 * 1024 * 1024
+                {
+                    *bytes += text.len();
+                    let normalized = text
+                        .trim_start_matches('\u{feff}')
+                        .replace("\r\n", "\n")
+                        .replace('\r', "\n");
+                    self.db.set_file_text(&path, &normalized);
+                    paths.push(path);
+                }
             }
         }
+        Ok(())
     }
-    let _ = root;
-    Ok(())
 }
 /// Invoked only by the explicit headless remote-server CLI command.
 pub fn run_stdio(root: PathBuf, admit_client: bool) -> Result<(), String> {
