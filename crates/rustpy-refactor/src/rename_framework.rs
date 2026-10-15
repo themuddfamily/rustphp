@@ -469,6 +469,13 @@ fn url_edits(
     }
     Ok(result)
 }
+/// Ordered identity for parsed byte ranges; TextRange deliberately has no Ord.
+fn root_use_offsets(document: &template::Document<'_>, name: &str) -> BTreeSet<(usize, usize)> {
+    root_uses(document, name)
+        .into_iter()
+        .map(|range| (usize::from(range.start()), usize::from(range.end())))
+        .collect()
+}
 pub fn related_edits(
     db: &Analysis,
     symbol: &Symbol,
@@ -591,9 +598,7 @@ pub fn related_edits(
                 // Attribute chains carry actual context-value types. Django's
                 // fallback method invocation/dict-key rules never grant identity.
                 let context_type = Inferer::new(db).type_of_expr(&file, &value);
-                let context_roots = root_uses(&document, &key_name)
-                    .into_iter()
-                    .collect::<BTreeSet<_>>();
+                let context_roots = root_use_offsets(&document, &key_name);
                 for (index, region) in
                     document.regions.iter().enumerate().filter(|(_, region)| {
                         matches!(region.kind, Kind::Expression | Kind::Statement)
@@ -606,7 +611,7 @@ pub fn related_edits(
                     for root_index in 0..words.len() {
                         if words[root_index].1 != key_name
                             || !context_roots
-                                .contains(&rng(words[root_index].0.start, words[root_index].0.end))
+                                .contains(&(words[root_index].0.start, words[root_index].0.end))
                         {
                             continue;
                         }
@@ -1189,5 +1194,23 @@ mod tests {
         assert!(related_edits(&db, &symbol, "account", &paths)
             .unwrap()
             .is_empty());
+    }
+    #[test]
+    fn context_root_identity_uses_utf8_byte_ranges_and_excludes_shadowed_members() {
+        let source = "π {{ profile.name }} {{ item.profile.name }} {% for profile in people %}{{ profile.name }}{% endfor %}{{ profile.name }}";
+        let document = template::parse(source, Dialect::Django);
+        let roots = root_use_offsets(&document, "profile");
+        let first = source.find("profile.name").unwrap();
+        let last = source.rfind("profile.name").unwrap();
+        assert_eq!(
+            roots,
+            BTreeSet::from([
+                (first, first + "profile".len()),
+                (last, last + "profile".len())
+            ])
+        );
+        for (start, end) in roots {
+            assert_eq!(&source[start..end], "profile");
+        }
     }
 }

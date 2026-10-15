@@ -196,7 +196,7 @@ fn immutable(expr: &ast::Expr) -> bool {
     match expr {
         ast::Expr::Literal(_) | ast::Expr::String(_) | ast::Expr::ConcatString(_) => true,
         ast::Expr::Tuple(t) => t.elements().all(|e| immutable(&e)),
-        ast::Expr::Paren(p) => p.expr().is_some_and(|e| immutable(&e)),
+        ast::Expr::Paren(p) => p.inner().is_some_and(|e| immutable(&e)),
         ast::Expr::Unary(u) => u.operand().is_some_and(|e| immutable(&e)),
         _ => false,
     }
@@ -1484,5 +1484,38 @@ mod tests {
             InlineOptions::default()
         )
         .is_err());
+    }
+    #[test]
+    fn nested_parentheses_preserve_literal_repeatability_and_effect_rejection() {
+        let source = "def f():\n    token = (((1)))\n    return token + token\n";
+        let (db, file, files) = setup(source);
+        let result = plan(
+            &db,
+            &file,
+            at(source, "token ="),
+            &files,
+            InlineOptions::default(),
+        )
+        .unwrap();
+        let changed = output(&file, &result);
+        assert!(!changed.contains("token"));
+        assert_eq!(changed.matches("(((1)))").count(), 2);
+        assert!(rustpy_syntax::parse(&changed).errors().is_empty());
+        assert_eq!(
+            file.text.as_ref(),
+            source,
+            "Planning must not mutate the captured source"
+        );
+        let source = "def f():\n    token = ((produce()))\n    return token + token\n";
+        let (db, file, files) = setup(source);
+        assert!(plan(
+            &db,
+            &file,
+            at(source, "token ="),
+            &files,
+            InlineOptions::default()
+        )
+        .is_err());
+        assert_eq!(file.text.as_ref(), source);
     }
 }

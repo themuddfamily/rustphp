@@ -6,7 +6,7 @@ use rustpy_semantic::{
     db::{Analysis, FileInfo},
     edit_helpers::{
         after_last_line, ancestor_at, apply_edits, deletion_range, indent_at, is_identifier,
-        line_start, next_line_start, reindent, rng, slice, stmt_lines, Edit,
+        line_start, reindent, rng, slice, stmt_lines, Edit,
     },
     infer::Inferer,
     scope::BindingKind,
