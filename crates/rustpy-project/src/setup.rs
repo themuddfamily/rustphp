@@ -715,11 +715,26 @@ mod tests {
     fn managed_interpreter_path_drives_installation_and_selection() {
         let root = PathBuf::from("/project");
         let python = PathBuf::from("/outside/project environment/bin/python");
-        let mut setup = Setup::new(root.clone(), "/base/python".into(), vec![Step::InstallRequirements, Step::SelectEnv]);
+        let mut setup = Setup::new(
+            root.clone(),
+            "/base/python".into(),
+            vec![Step::InstallRequirements, Step::SelectEnv],
+        );
         setup.set_environment(python.clone());
-        assert_eq!(setup.next_action(false, None), Some(SetupAction::InstallRequirements {interpreter:python.clone(),requirements:root.join("requirements.txt")}));
+        assert_eq!(
+            setup.next_action(false, None),
+            Some(SetupAction::InstallRequirements {
+                interpreter: python.clone(),
+                requirements: root.join("requirements.txt")
+            })
+        );
         setup.complete(Ok(()));
-        assert_eq!(setup.next_action(false, None), Some(SetupAction::SelectEnvironment {interpreter:python}));
+        assert_eq!(
+            setup.next_action(false, None),
+            Some(SetupAction::SelectEnvironment {
+                interpreter: python
+            })
+        );
     }
 
     #[test]

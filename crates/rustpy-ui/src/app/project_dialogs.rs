@@ -188,7 +188,7 @@ impl FileBrowser {
 /// `.rustpy/.gitignore` RustPy writes keeps them): `project.json` (content
 /// roots and folder marks, so teammates who clone get the same layout), the
 /// run configurations and the data sources.
-pub(super) const NEW_PROJECT_GITIGNORE: &str = ".venv/\n__pycache__/\n*.pyc\n# RustPy: per-user files; the project structure, run configurations and data sources are shared\n.rustpy/*\n!.rustpy/project.json\n!.rustpy/runConfigurations.json\n!.rustpy/dataSources.json\n";
+pub(super) const NEW_PROJECT_GITIGNORE: &str = ".venv/\n__pycache__/\n*.pyc\nnode_modules/\ndist/\n# RustPy: shared project settings\n.rustpy/*\n!.rustpy/project.json\n!.rustpy/runConfigurations.json\n!.rustpy/dataSources.json\n!.rustpy/code-style.json\n!.rustpy/inspectionProfiles/\n!.rustpy/inspectionProfiles/**\n!.rustpy/codeStyles/\n!.rustpy/codeStyles/**\n!.rustpy/runConfigurations/\n!.rustpy/runConfigurations/**\n!.rustpy/dictionaries/\n!.rustpy/dictionaries/**\n";
 
 fn dirs_home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
@@ -651,6 +651,7 @@ impl IdeApp {
         egui::Window::new("New Project")
             .collapsible(false)
             .resizable(true)
+            .vscroll(true)
             .default_size([680.0, 520.0])
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
@@ -717,14 +718,12 @@ impl IdeApp {
                     st.manager_executable.clear();
                 }
                 st.environment_manager = Some(manager);
-                ui.horizontal(|ui| {
-                    ui.label(if manager == Manager::System {
-                        "Interpreter executable"
-                    } else {
-                        "Environment location"
+                if manager != Manager::System {
+                    ui.horizontal(|ui| {
+                        ui.label("Environment location");
+                        ui.text_edit_singleline(&mut st.environment_location);
                     });
-                    ui.text_edit_singleline(&mut st.environment_location);
-                });
+                }
                 if !matches!(manager, Manager::Virtualenv | Manager::System) {
                     ui.horizontal(|ui| {
                         ui.label("Manager executable (PATH when empty)");
@@ -937,11 +936,10 @@ impl IdeApp {
         }
         std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
         let root = root.canonicalize().map_err(|error| error.to_string())?;
-        template.write_new(&root).map_err(|error| error.to_string())?;
-        if st.git_init {
-            std::fs::write(root.join(".gitignore"), NEW_PROJECT_GITIGNORE)
-                .map_err(|error| error.to_string())?;
-        }
+        template
+            .write_new(&root)
+            .map_err(|error| error.to_string())?;
+
         let mut store = RunConfigStore::load(&root);
         for run in &template.runs {
             let (kind, arguments) = match &run.program {
@@ -1010,7 +1008,7 @@ impl IdeApp {
         if !template.runs.is_empty() {
             store.save(&root).map_err(|error| error.to_string())?;
         }
-        if !st.create_venv {
+        if !st.create_venv && manager == Manager::System {
             if let Some(interpreter) = &base {
                 Workspace {
                     interpreter: Some(interpreter.clone()),
@@ -1118,7 +1116,9 @@ impl IdeApp {
         let trusted = !self.safe_mode;
         let Some(p) = &mut self.project else { return };
         p.interpreter_rx = Some(rustpy_project::interpreter::discovery_receiver(
-            Some(p.root.clone()), trusted, preferred,
+            Some(p.root.clone()),
+            trusted,
+            preferred,
         ));
     }
 
@@ -1407,6 +1407,72 @@ mod tests {
         ] {
             assert!(ignored(per_user), "{per_user} stays out of version control");
         }
+    }
+
+    fn captured_wizard(parent: &Path, name: &str, kind: ProjectKind) -> NewProjectState {
+        NewProjectState {
+            browser: FileBrowser::new(parent.into()),
+            name: name.into(),
+            kind,
+            create_venv: false,
+            use_uv: false,
+            uv: None,
+            inherit_site_packages: false,
+            base_interpreter: None,
+            interpreters: Vec::new(),
+            interp_rx: None,
+            create_main: false,
+            git_init: false,
+            environment_manager: Some(rustpy_project::environment_manager::Manager::System),
+            environment_location: ".venv".into(),
+            manager_executable: String::new(),
+            python_version: "3.13".into(),
+            make_available_all: false,
+            install_requirements: false,
+            template_options: Default::default(),
+            error: None,
+        }
+    }
+    #[test]
+    fn actual_wizard_creates_custom_flask_and_sdk_bound_run_configuration() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("website");
+        let mut state = captured_wizard(parent.path(), "website", ProjectKind::Flask);
+        state.template_options.flask_templates_dir = "site-templates".into();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.create_project(&root, &state).unwrap();
+        assert!(root.join("app.py").is_file());
+        assert!(root.join("site-templates/index.html").is_file());
+        assert!(!root.join("main.py").exists());
+        let configs = RunConfigStore::load(&root);
+        assert!(configs.configs.iter().any(|config| matches!(&config.kind, rustpy_project::RunConfigKind::PythonModule {module} if module == "flask")));
+        assert!(app.pending_venv.is_none());
+        assert_eq!(app.project.as_ref().unwrap().root, root);
+    }
+    #[test]
+    fn actual_frontend_wizard_preserves_python_free_setup_and_package_commands() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("frontend");
+        let mut state = captured_wizard(parent.path(), "frontend", ProjectKind::React);
+        state.create_venv = true;
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.create_project(&root, &state).unwrap();
+        assert!(root.join("package.json").is_file());
+        assert!(root.join("src/main.jsx").is_file());
+        assert!(!root.join(".venv").exists());
+        assert!(app.pending_venv.is_none());
+        let configs = RunConfigStore::load(&root);
+        assert!(configs.configs.iter().any(|config| matches!(&config.kind, rustpy_project::RunConfigKind::Program {args,..} if args == &["run", "dev"])));
+    }
+    #[test]
+    fn wizard_rejects_escape_names_before_creating_or_replacing_files() {
+        let parent = tempfile::tempdir().unwrap();
+        let state = captured_wizard(parent.path(), "../outside", ProjectKind::Pure);
+        let target = parent.path().join("uncreated");
+        let mut app = IdeApp::new(Settings::default(), None);
+        assert!(app.create_project(&target, &state).is_err());
+        assert!(!target.exists());
+        assert!(app.project.is_none());
     }
 }
 
