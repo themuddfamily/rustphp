@@ -179,6 +179,22 @@ impl Default for Templates {
     }
 }
 impl Templates {
+    fn key(configuration: &RunConfig) -> &'static str {
+        use crate::RunConfigKind;
+        configuration
+            .type_options
+            .as_ref()
+            .map(|spec| spec.label())
+            .unwrap_or_else(|| match &configuration.kind {
+                RunConfigKind::Python { .. } => "Python script",
+                RunConfigKind::PythonModule { module } if module == "doctest" => "Doctests",
+                RunConfigKind::PythonModule { .. } => "Python module",
+                RunConfigKind::Pytest { .. } => "pytest",
+                RunConfigKind::Unittest { .. } => "Unittests",
+                RunConfigKind::ShellScript { .. } => "Shell Script",
+                RunConfigKind::Program { .. } => "Program",
+            })
+    }
     pub fn path(root: &Path) -> PathBuf {
         root.join(".rustpy/runConfigurations/templates.json")
     }
@@ -206,7 +222,11 @@ impl Templates {
         std::fs::rename(stage, path).map_err(|error| error.to_string())
     }
     pub fn apply(&self, configuration: &RunConfig) -> RunConfig {
-        let Some(default) = self.defaults.get(configuration.kind_label()) else {
+        let Some(default) = self
+            .defaults
+            .get(Self::key(configuration))
+            .or_else(|| self.defaults.get(configuration.kind_label()))
+        else {
             return configuration.clone();
         };
         let mut result = default.clone();
@@ -224,7 +244,7 @@ impl Templates {
     }
     pub fn remember(&mut self, configuration: &RunConfig) {
         self.defaults
-            .insert(configuration.kind_label().into(), configuration.clone());
+            .insert(Self::key(configuration).into(), configuration.clone());
     }
     pub fn trim_temporary(&self, configurations: &mut Vec<RunConfig>, selected: Option<&str>) {
         let limit = self.temporary_limit.clamp(1, 100);

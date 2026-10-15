@@ -512,10 +512,12 @@ impl IdeApp {
             rewrote,
             id,
         });
+        let history_root=self.project.as_ref().map(|project|project.root.clone()).unwrap_or_else(||root.clone());
         std::thread::spawn(move || {
             let result = reservation.run(|| {
                 let repo = GitRepo::discover(&root)
                     .ok_or_else(|| "Repository is no longer available".to_string())?;
+                crate::git_panel::snapshot_working_tree(&repo,&history_root,"Before commit",false);
                 repo.commit_with_policy(&paths, &message, amend, &env)
                     .map_err(|e| e.to_string())
             });

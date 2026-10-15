@@ -260,6 +260,10 @@ impl IdeApp {
     /// `RunConfigStore::resolve_temporary`); the launcher stores `cfg` before
     /// its macros are expanded, so it is not saved here.
     pub(super) fn run_config_in_console(&mut self, cfg: &RunConfig) -> bool {
+        if self.safe_mode {
+            self.set_status("Trust the project before running a Python Console configuration");
+            return true;
+        }
         let RunConfigKind::Python { script } = &cfg.kind else {
             return false;
         };
@@ -269,15 +273,63 @@ impl IdeApp {
         if !self.save_all() {
             return false;
         }
-        if !self.console_for_editor_code() {
-            return true;
-        }
         let root = self
             .project
             .as_ref()
             .map(|p| p.root.clone())
             .unwrap_or_default();
         let wdir = cfg.working_dir.clone().unwrap_or(root);
+        let interpreter = cfg
+            .interpreter
+            .clone()
+            .or_else(|| {
+                self.project.as_ref().and_then(|project| {
+                    project
+                        .interpreter
+                        .as_ref()
+                        .map(|interpreter| interpreter.path.clone())
+                })
+            })
+            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
+        let options = RunConfig::split_args(&cfg.interpreter_options);
+        if self.py_console.is_running()
+            && (!self
+                .py_console
+                .configuration_matches(cfg, &interpreter, &options)
+                || cfg.workflow.allow_parallel
+                || !self.settings.python_console.use_existing_console)
+        {
+            self.py_console.add(&cfg.name);
+        }
+        if !self.py_console.is_running() {
+            if self.safe_mode {
+                self.set_status("Trust the project before running a Python Console configuration");
+                return true;
+            }
+            let mut preferences = self.settings.python_console.clone();
+            preferences.add_content_roots = cfg.add_content_roots;
+            preferences.add_source_roots = cfg.add_source_roots;
+            self.py_console.configure(&preferences);
+            let environment = cfg
+                .env
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<Vec<_>>();
+            let project_root = self
+                .project
+                .as_ref()
+                .map(|project| project.root.clone())
+                .unwrap_or_default();
+            self.py_console.start_with_launch_options(
+                &interpreter,
+                &wdir,
+                &environment,
+                &project_root,
+                cfg.workflow.inherit_environment,
+                &options,
+            );
+        }
+        self.bottom = Some(BottomTool::PythonConsole);
         let script = if script.is_absolute() {
             script.clone()
         } else {
@@ -289,7 +341,13 @@ impl IdeApp {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        self.py_console.run_file(&script, &args, Some(&wdir), &env);
+        self.py_console.run_file_with_environment(
+            &script,
+            &args,
+            Some(&wdir),
+            &env,
+            cfg.workflow.inherit_environment,
+        );
         true
     }
 }

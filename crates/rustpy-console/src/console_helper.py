@@ -227,7 +227,7 @@ def do_exec(req, silent=False):
 _MISSING = object()
 
 
-def runfile(filename, args=None, wdir=None, env=None):
+def runfile(filename, args=None, wdir=None, env=None, inherit_environment=True):
     """Runs a script in the console namespace, like PyCharm's ``runfile``.
 
     ``__file__`` and ``sys.argv`` (``[filename] + args``; ``args`` may be a
@@ -241,8 +241,6 @@ def runfile(filename, args=None, wdir=None, env=None):
     filename = os.path.abspath(filename)
     if isinstance(args, str):
         args = shlex.split(args)
-    for key, val in (env or {}).items():
-        os.environ[str(key)] = str(val)
     with open(filename, "rb") as f:
         source = f.read()
     code = compile(source, filename, "exec", dont_inherit=True)
@@ -253,9 +251,17 @@ def runfile(filename, args=None, wdir=None, env=None):
     old_argv = sys.argv
     NAMESPACE["__file__"] = filename
     sys.argv = [filename] + [str(a) for a in (args or ())]
+    old_environment = dict(os.environ) if not inherit_environment else None
     try:
+        if old_environment is not None:
+            os.environ.clear()
+        for key, val in (env or {}).items():
+            os.environ[str(key)] = str(val)
         exec(code, NAMESPACE)
     finally:
+        if old_environment is not None:
+            os.environ.clear()
+            os.environ.update(old_environment)
         sys.argv = old_argv
         if old_file is _MISSING:
             NAMESPACE.pop("__file__", None)
@@ -268,7 +274,7 @@ def do_runfile(req):
     STDOUT.request_id = STDERR.request_id = rid
     error = None
     try:
-        _, error = run_reporting(lambda: runfile(req.get("path") or "", req.get("args") or [], req.get("wdir"), req.get("env") or {}))
+        _, error = run_reporting(lambda: runfile(req.get("path") or "", req.get("args") or [], req.get("wdir"), req.get("env") or {}, req.get("inherit_environment", True)))
     finally:
         VALUES.changed()
         capture_plots(rid)

@@ -226,6 +226,17 @@ impl PythonConsole {
         env: &[(String, String)],
         project_root: &Path,
     ) {
+        self.start_with_launch_options(interpreter, cwd, env, project_root, true, &[]);
+    }
+    pub fn start_with_launch_options(
+        &mut self,
+        interpreter: &Path,
+        cwd: &Path,
+        env: &[(String, String)],
+        project_root: &Path,
+        inherit_environment: bool,
+        interpreter_options: &[String],
+    ) {
         self.retire_variable_focus();
         self.start_attempted = true;
         self.start_requested = false;
@@ -258,7 +269,14 @@ impl PythonConsole {
         let _ = std::fs::create_dir_all(&hist_dir);
         self.history = History::load(&hist_dir);
         self.history_dir = Some(hist_dir);
-        match ConsoleSession::start(interpreter, cwd, env, &startup) {
+        match ConsoleSession::start_with_launch_options(
+            interpreter,
+            cwd,
+            env,
+            &startup,
+            inherit_environment,
+            interpreter_options,
+        ) {
             Ok(mut s) => {
                 s.use_ipython(self.preferences.use_ipython);
                 s.set_plot_capture(true);
@@ -319,6 +337,31 @@ impl PythonConsole {
         wdir: Option<&Path>,
         env: &[(String, String)],
     ) -> bool {
+        self.run_file_with_environment(path, args, wdir, env, true)
+    }
+    pub fn launch_matches(&self, interpreter: &Path, options: &[String], inherit: bool) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.launch_matches(interpreter, options, inherit))
+    }
+    pub fn configuration_matches(
+        &self,
+        cfg: &rustpy_project::RunConfig,
+        interpreter: &Path,
+        options: &[String],
+    ) -> bool {
+        self.launch_matches(interpreter, options, cfg.workflow.inherit_environment)
+            && self.preferences.add_content_roots == cfg.add_content_roots
+            && self.preferences.add_source_roots == cfg.add_source_roots
+    }
+    pub fn run_file_with_environment(
+        &mut self,
+        path: &Path,
+        args: &[String],
+        wdir: Option<&Path>,
+        env: &[(String, String)],
+        inherit_environment: bool,
+    ) -> bool {
         if self.session.is_none() {
             return false;
         }
@@ -334,7 +377,8 @@ impl PythonConsole {
         );
         self.lines.push(Line::Input(command.clone()));
         self.history.push(&command);
-        self.pending_exec = Some(s.run_file(path, args, wdir, env));
+        self.pending_exec =
+            Some(s.run_file_with_environment(path, args, wdir, env, inherit_environment));
         true
     }
 

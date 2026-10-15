@@ -480,3 +480,62 @@ fn lazy_pages_edit_handles_and_rectangular_data_share_namespace() {
         event => panic!("unexpected data response {event:?}"),
     }
 }
+
+#[test]
+fn explicit_console_launch_options_and_failed_runfile_preserve_environment_boundaries() {
+    let Some(python) = python() else {
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let options = vec!["-O".to_string()];
+    let mut session = ConsoleSession::start_with_launch_options(
+        &python,
+        directory.path(),
+        &[("CONSOLE_ONLY".into(), "present".into())],
+        "import os, sys",
+        false,
+        &options,
+    )
+    .unwrap();
+    wait_event(&mut session, |event| {
+        matches!(event, ConsoleEvent::Ready { .. })
+    });
+    assert!(session.launch_matches(&python, &options, false));
+    assert!(!session.launch_matches(&python, &[], false));
+    let request = session
+        .exec("(sys.flags.optimize, os.environ.get('PATH'), os.environ.get('CONSOLE_ONLY'))");
+    assert_eq!(
+        wait_result(&mut session, request).0.as_deref(),
+        Some("(1, None, 'present')")
+    );
+    let script = directory.path().join("failed.py");
+    std::fs::write(&script,"import os\nif 'CONSOLE_ONLY' in os.environ: raise RuntimeError('leaked console environment')\nif os.environ.get('SCRIPT_ONLY') != 'yes': raise RuntimeError('missing explicit environment')\nraise RuntimeError('intentional failure after environment checks')\n").unwrap();
+    let request = session.run_file_with_environment(
+        &script,
+        &[],
+        Some(directory.path()),
+        &[("SCRIPT_ONLY".into(), "yes".into())],
+        false,
+    );
+    let result = wait_result(&mut session, request);
+    assert!(result
+        .1
+        .unwrap_or_default()
+        .contains("intentional failure after environment checks"));
+    let request = session.exec("(os.environ.get('CONSOLE_ONLY'), os.environ.get('SCRIPT_ONLY'))");
+    assert_eq!(
+        wait_result(&mut session, request).0.as_deref(),
+        Some("('present', None)")
+    );
+    session.restart();
+    wait_event(&mut session, |event| {
+        matches!(event, ConsoleEvent::Ready { .. })
+    });
+    let request = session
+        .exec("(sys.flags.optimize, os.environ.get('PATH'), os.environ.get('CONSOLE_ONLY'))");
+    assert_eq!(
+        wait_result(&mut session, request).0.as_deref(),
+        Some("(1, None, 'present')")
+    );
+    session.stop();
+}

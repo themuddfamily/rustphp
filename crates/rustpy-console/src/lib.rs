@@ -167,6 +167,8 @@ struct StartParams {
     cwd: PathBuf,
     env: Vec<(String, String)>,
     startup_code: String,
+    inherit_environment: bool,
+    interpreter_options: Vec<String>,
 }
 
 /// An interactive Python session backed by the helper process.
@@ -192,13 +194,30 @@ impl ConsoleSession {
         env: &[(String, String)],
         startup_code: &str,
     ) -> anyhow::Result<ConsoleSession> {
+        Self::start_with_launch_options(interpreter, cwd, env, startup_code, true, &[])
+    }
+    pub fn start_with_launch_options(
+        interpreter: &Path,
+        cwd: &Path,
+        env: &[(String, String)],
+        startup_code: &str,
+        inherit_environment: bool,
+        interpreter_options: &[String],
+    ) -> anyhow::Result<Self> {
         let params = StartParams {
             interpreter: interpreter.to_path_buf(),
             cwd: cwd.to_path_buf(),
             env: env.to_vec(),
             startup_code: startup_code.to_string(),
+            inherit_environment,
+            interpreter_options: interpreter_options.to_vec(),
         };
         Self::spawn(params)
+    }
+    pub fn launch_matches(&self, interpreter: &Path, options: &[String], inherit: bool) -> bool {
+        self.params.interpreter == interpreter
+            && self.params.interpreter_options == options
+            && self.params.inherit_environment == inherit
     }
 
     fn spawn(params: StartParams) -> anyhow::Result<ConsoleSession> {
@@ -210,6 +229,10 @@ impl ConsoleSession {
         std::fs::write(dir.join("console_values.py"), VALUE_ENGINE_SOURCE)?;
 
         let mut cmd = Command::new(&params.interpreter);
+        if !params.inherit_environment {
+            cmd.env_clear();
+        }
+        cmd.args(&params.interpreter_options);
         cmd.arg("-u")
             .arg(&helper_path)
             .current_dir(&params.cwd)
@@ -314,11 +337,21 @@ impl ConsoleSession {
         wdir: Option<&Path>,
         env: &[(String, String)],
     ) -> u64 {
+        self.run_file_with_environment(path, args, wdir, env, true)
+    }
+    pub fn run_file_with_environment(
+        &mut self,
+        path: &Path,
+        args: &[String],
+        wdir: Option<&Path>,
+        env: &[(String, String)],
+        inherit_environment: bool,
+    ) -> u64 {
         let env: serde_json::Map<String, serde_json::Value> = env
             .iter()
             .map(|(k, v)| (k.clone(), serde_json::Value::from(v.as_str())))
             .collect();
-        self.request(serde_json::json!({ "op": "runfile", "path": path.to_string_lossy(), "args": args, "wdir": wdir.map(|w| w.to_string_lossy()), "env": env }))
+        self.request(serde_json::json!({ "op": "runfile", "path": path.to_string_lossy(), "args": args, "wdir": wdir.map(|w| w.to_string_lossy()), "env": env, "inherit_environment":inherit_environment }))
     }
 
     /// Requests completions for the dotted name ending at byte `cursor` of `code`.

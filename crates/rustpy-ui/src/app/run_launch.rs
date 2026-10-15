@@ -230,6 +230,18 @@ impl IdeApp {
         let mut persist_error = None;
         let cfg = match &mut self.project {
             Some(p) => {
+                let cfg = if reuse
+                    && cfg.temporary
+                    && !p
+                        .run_configs
+                        .configs
+                        .iter()
+                        .any(|stored| stored.same_target(&cfg, &p.root))
+                {
+                    rustpy_project::run_workflow::Templates::load(&p.root).apply(&cfg)
+                } else {
+                    cfg
+                };
                 let mut cfg = p.run_configs.resolve_temporary(cfg, reuse, &p.root);
                 // Scratch files run from the project root (with the project
                 // interpreter) so they can import its modules.
@@ -400,7 +412,7 @@ impl IdeApp {
             let root = self.project_root();
             let mut console = launch.clone();
             console.working_dir = Some(launch.working_dir_in(&root));
-            console.env = cfg.load_env(&root).0;
+            console.env = launch.load_env(&root).0;
             self.run_config_in_console(&console);
             return;
         }
