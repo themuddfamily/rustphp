@@ -1,22 +1,30 @@
 //! macOS process host: each real project viewport retains an independent
 //! IdeShell, authenticated endpoint, workspace token, document graph and process
 //! owners. The hidden root is transport/render infrastructure, not a participant.
+#[cfg(target_os = "macos")]
 use eframe::App as _;
+#[cfg(target_os = "macos")]
 use rustpy_cli::{
     args::{OpenArgs, OpenTarget},
     ipc::Incoming,
 };
+use std::path::Path;
+#[cfg(target_os = "macos")]
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
 };
+#[cfg(target_os = "macos")]
 mod platform;
+#[cfg(target_os = "macos")]
 const MAX_WINDOWS: usize = 64;
+#[cfg(target_os = "macos")]
 const QUEUE: usize = 64;
+#[cfg(target_os = "macos")]
 #[derive(Debug)]
 enum Command {
     Open {
@@ -26,18 +34,24 @@ enum Command {
     Close(egui::ViewportId),
     Merge(egui::ViewportId),
 }
+#[cfg(target_os = "macos")]
 struct Mailbox {
     config: PathBuf,
     sender: SyncSender<Command>,
     ctx: egui::Context,
 }
+#[cfg(target_os = "macos")]
 static MAILBOX: Mutex<Option<Mailbox>> = Mutex::new(None);
 #[derive(Clone)]
 pub(crate) struct Binding {
+    #[cfg(target_os = "macos")]
     viewport: egui::ViewportId,
+    #[cfg(target_os = "macos")]
     sender: SyncSender<Command>,
+    #[cfg(target_os = "macos")]
     closing: Arc<AtomicBool>,
 }
+#[cfg(target_os = "macos")]
 impl Binding {
     pub(crate) fn close(&self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -55,11 +69,13 @@ impl Binding {
             .map_err(|_| "The native project host is busy".to_string())
     }
 }
+#[cfg(target_os = "macos")]
 pub(crate) fn available() -> bool {
     cfg!(target_os = "macos") && MAILBOX.lock().is_ok_and(|mailbox| mailbox.is_some())
 }
 /// Return None only when this process is not hosting native project windows.
 /// Queue errors never fall through to spawning an unrelated process.
+#[cfg(target_os = "macos")]
 pub(crate) fn open_project(root: &Path) -> Option<Result<(), String>> {
     let mailbox = match MAILBOX.lock() {
         Ok(mailbox) => mailbox,
@@ -86,6 +102,7 @@ pub(crate) fn open_project(root: &Path) -> Option<Result<(), String>> {
     mailbox.ctx.request_repaint_of(egui::ViewportId::ROOT);
     Some(result)
 }
+#[cfg(target_os = "macos")]
 pub(crate) fn merge(binding: Option<&Binding>) -> Result<(), String> {
     binding
         .ok_or("This window does not belong to a native project host")?
@@ -474,7 +491,7 @@ impl eframe::App for Host {
                         );
                     }
                 }
-                Err(error)
+                Err(_)
                     if attempt < 30
                         && projects
                             .iter()
@@ -527,7 +544,7 @@ impl eframe::App for Host {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod fixtures {
     use super::*;
     #[test]
@@ -565,4 +582,21 @@ mod fixtures {
         binding.close(&ctx);
         assert!(matches!(receiver.try_recv().unwrap(),Command::Close(actual) if actual==id));
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl Binding {
+    pub(crate) fn close(&self, _ctx: &egui::Context) {}
+}
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn available() -> bool {
+    false
+}
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn open_project(_root: &Path) -> Option<Result<(), String>> {
+    None
+}
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn merge(_binding: Option<&Binding>) -> Result<(), String> {
+    Err("Native project window tab groups require macOS".into())
 }
