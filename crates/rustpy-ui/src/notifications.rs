@@ -48,6 +48,8 @@ impl NotificationKind {
 /// What a notification link does; the application carries it out.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NotificationAction {
+    GitContinuation{root:PathBuf,operation:String,action:String},
+    GitLog {root:PathBuf,revision:String},
     RetrySetupWorkspace,
     RestoreBranch { root: PathBuf, name: String, oid: String },
     /// Open a file (at a 0-based line).

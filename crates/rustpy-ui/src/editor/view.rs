@@ -345,8 +345,11 @@ pub struct ViewConfig<'a> {
 }
 
 /// Things the editor cannot handle itself and hands to the application.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum BlameIntent {Log,Diff,Previous,Options}
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewEvent {
+    BlameCommit {revision:String,intent:BlameIntent},
     GutterIntent(super::gutter_actions::Intent),
     CodeVisionFindUsages(super::code_vision_view::FindUsagesTarget),
     Action(Action),
@@ -1585,6 +1588,14 @@ pub fn show(
                 painter.rect_filled(Rect::from_min_size(r.min, Vec2::new(3.0, line_h)), 0.0, band_colors[*band as usize % band_colors.len()]);
                 let clip_p = painter.with_clip_rect(r);
                 clip_p.text(Pos2::new(r.left() + 8.0, y0 + line_h / 2.0), Align2::LEFT_CENTER, text, ann_font.clone(), rgb(cfg.scheme.editor.line_number));
+                let annotation=ui.interact(r,view.id.with(("git-annotation",line)),Sense::click());
+                if annotation.contains_pointer()&&ui.input(|input|input.pointer.any_pressed()){gutter_pointer=true;view.gutter_press_owned=true;}
+                let revision=tip.split_whitespace().next().unwrap_or("");
+                crate::a11y::bound_keyboard_context_menu(&annotation,cfg.keyboard,view.id.with(("git-annotation-owner",line))).show(|ui|{
+                    if !revision.is_empty(){for (label,intent) in [("Show commit in Git Log",BlameIntent::Log),("Show diff",BlameIntent::Diff),("Annotate previous revision",BlameIntent::Previous)]{if ui.button(label).clicked(){events.push(ViewEvent::BlameCommit{revision:revision.into(),intent});ui.close();}}if ui.button("Copy revision").clicked(){ui.ctx().copy_text(revision.into());ui.close();}}
+                    if ui.button("Annotation options…").clicked(){events.push(ViewEvent::BlameCommit{revision:revision.into(),intent:BlameIntent::Options});ui.close();}
+                    if ui.button("Hide annotations").clicked(){events.push(ViewEvent::Action(Action::Annotate));ui.close();}
+                });
                 if !tip.is_empty() && ui.rect_contains_pointer(r) {
                     egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.id().with(("blame", line)), egui::PopupAnchor::Pointer).show(|ui| {
                         ui.label(tip);

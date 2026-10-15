@@ -683,6 +683,13 @@ impl Workspace {
     }
 }
 impl GitPanel {
+    pub fn reveal_log_root(&mut self, root: PathBuf, revision: String) {
+        self.log_workspace.active_root = Some(root.clone());
+        self.log_workspace.indexed_root = PathBuf::new();
+        self.selected_commit =
+            GitRepo::discover(&root).and_then(|repo| repo.resolve_log_revision(&revision).ok());
+        self.tab = GitTab::Log;
+    }
     pub fn cancel_log_project(&mut self) {
         let mut job = self.log_workspace.job.take();
         if let Some(job) = &mut job {
@@ -888,10 +895,22 @@ impl GitPanel {
                 reload = true;
             }
             if ui.button("Fetch").clicked() {
-                events.push(GitEvent::Fetch);
+                events.push(GitEvent::Run(crate::git_jobs::GitOp::BranchNetwork {
+                    root: repo.root().to_path_buf(),
+                    label: "Fetch".into(),
+                    args: vec![
+                        "fetch".into(),
+                        "--all".into(),
+                        "--prune".into(),
+                        "--progress".into(),
+                    ],
+                }));
             }
             if ui.button("Update").clicked() {
-                events.push(GitEvent::Update);
+                events.push(GitEvent::Invoke {
+                    root: repo.root().to_path_buf(),
+                    action: crate::actions::Action::UpdateProject,
+                });
             }
         });
         ui.horizontal_wrapped(|ui| {

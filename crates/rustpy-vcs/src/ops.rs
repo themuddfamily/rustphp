@@ -117,6 +117,9 @@ impl GitRepo {
     /// Blame an actual editor buffer, including unsaved/uncommitted lines. The
     /// repository's committed history supplies authors; buffer bytes supply rows.
     pub fn blame_contents(&self, path: &Path, content: &[u8]) -> anyhow::Result<Vec<BlameLine>> {
+        self.blame_contents_with_options(path,content,false)
+    }
+    pub fn blame_contents_with_options(&self,path:&Path,content:&[u8],ignore_whitespace:bool)->anyhow::Result<Vec<BlameLine>> {
         let rel = self
             .rel(path)
             .ok_or_else(|| anyhow!("{} is outside the repository", path.display()))?;
@@ -131,6 +134,7 @@ impl GitRepo {
             is_uncommitted: true,
         };
         let mut opts = git2::BlameOptions::new();
+        opts.ignore_whitespace(ignore_whitespace);
         opts.track_copies_same_file(false);
         let committed = match self.repo.blame_file(&rel, Some(&mut opts)) {
             Ok(b) => b,

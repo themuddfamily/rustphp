@@ -2,6 +2,7 @@
 //! (roadmap §4.1).
 
 mod log_workspace;
+mod operations_workspace;
 
 pub mod branch_workspace;
 use std::collections::{HashMap, HashSet};
@@ -149,12 +150,16 @@ pub enum GitTab {
     LocalChanges,
     Branches,
     Log,
+    Shelf,
     /// Git commands the IDE ran and their output.
     Console,
 }
 
 pub enum GitEvent {
     BranchWorkspace(branch_workspace::Event),
+    Invoke{root:PathBuf,action:crate::actions::Action},
+    OpenRepository(PathBuf),
+    OperationsSettings(rustpy_settings::vcs_operations::Settings),
     OpenFile(PathBuf),
     ApplyDiff(crate::diff_view::ApplyEdit),
     CommitWorkspace(commit_workspace::Event),
@@ -203,6 +208,7 @@ struct PendingTag {
 }
 
 pub struct GitPanel {
+    pub operations_workspace: operations_workspace::Workspace,
     pub log_workspace: log_workspace::Workspace,
     pub commit_workspace: commit_workspace::Workspace,
     pub branch_workspace: branch_workspace::Workspace,
@@ -271,6 +277,7 @@ impl Default for GitPanel {
         Self {
             commit_workspace: commit_workspace::Workspace::initial(),
             accessibility_owner: true,
+            operations_workspace: operations_workspace::Workspace::default(),
             log_workspace: log_workspace::Workspace::default(),
             tab: GitTab::LocalChanges,
             graph: Vec::new(),
@@ -677,6 +684,7 @@ impl GitPanel {
                 .color(theme.warning),
             );
         }
+        if ui.button("Operations…").clicked() {self.open_operations(repo.root().to_path_buf(),self.operations_workspace.file.clone(),self.operations_workspace.selection,self.operations_workspace.preferences.clone());}
         ui.horizontal(|ui| {
             if ui
                 .selectable_label(
@@ -693,6 +701,9 @@ impl GitPanel {
                 .clicked()
             {
                 self.tab = GitTab::Log;
+            }
+            if ui.selectable_label(self.tab == GitTab::Shelf, "Shelf").clicked() {
+                self.tab = GitTab::Shelf;
             }
             if ui
                 .selectable_label(self.tab == GitTab::Console, "Console")
@@ -753,9 +764,11 @@ impl GitPanel {
             }
             GitTab::Log => self.log_workspace_ui(ui, theme, repo, &mut events),
             GitTab::Branches => events.extend(self.branch_workspace.ui(ui, theme, repo, now).into_iter().map(GitEvent::BranchWorkspace)),
+            GitTab::Shelf => self.operation_shelf_ui(ui, repo, now, &mut events),
             GitTab::Console => self.git_jobs.console_ui(ui, theme),
         }
         self.confirm_window(ui.ctx(), theme, repo, now, &mut events);
+        self.operations_ui(ui,theme,repo,&mut events);
         events
     }
 

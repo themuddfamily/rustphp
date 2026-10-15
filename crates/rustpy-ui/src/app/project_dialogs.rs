@@ -252,6 +252,7 @@ impl NewProjectState {
 }
 
 pub(super) struct CloneState {
+    pub recurse_submodules: bool,
     pub url: String,
     pub dir: String,
     /// The running `git clone`: job id (for ask-pass), process, target directory.
@@ -264,6 +265,7 @@ pub(super) struct CloneState {
 impl CloneState {
     pub fn new(dir: PathBuf) -> CloneState {
         CloneState {
+            recurse_submodules:true,
             url: String::new(),
             dir: dir.display().to_string(),
             job: None,
@@ -1201,6 +1203,7 @@ impl IdeApp {
                     ui.end_row();
                 });
             });
+            ui.add_enabled_ui(!running,|ui|{ui.checkbox(&mut st.recurse_submodules,"Initialize submodules recursively");});
             if let Some((_, job, target)) = &st.job {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -1240,13 +1243,14 @@ impl IdeApp {
                 url,
                 target.display().to_string(),
             ];
+            if st.recurse_submodules {args.insert(1,"--recurse-submodules".into());}
             let prior = clone_prior(&target);
             if self.settings.vcs.preferences.shallow_depth>0 {args.insert(1,format!("--depth={}",self.settings.vcs.preferences.shallow_depth));}
             match rustpy_vcs::GitJob::spawn(&cwd, &args, &env) {
                 Ok(job) => {
                     self.git_panel.git_jobs.log(
                         crate::git_jobs::ConsoleKind::Command,
-                        format!("$ {}", job.command_line),
+                        crate::git_jobs::copyable_command(&args),
                     );
                     st.job = Some((id, job, target));
                     st.prior = prior;

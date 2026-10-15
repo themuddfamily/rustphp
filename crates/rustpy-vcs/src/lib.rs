@@ -16,6 +16,8 @@ mod job;
 pub mod local_history;
 pub mod mapping;
 pub mod log_workspace;
+pub mod operations_workspace;
+pub mod operation_inspection;
 mod merge_text;
 mod operation;
 mod ops;

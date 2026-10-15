@@ -12,6 +12,16 @@ use rustpy_vcs::{GitEnv, GitJob, PushRequest};
 
 use crate::theme::UiTheme;
 
+pub fn copyable_command(args:&[String])->String {
+    fn quote(value:&str)->String {
+        #[cfg(windows)]{format!("'{}'",value.replace('\'',"''"))}
+        #[cfg(not(windows))]{format!("'{}'",value.replace('\'',"'\\''"))}
+    }
+    let command=std::iter::once(rustpy_vcs::git_program()).chain(args.iter().cloned()).map(|value|quote(&value)).collect::<Vec<_>>().join(" ");
+    #[cfg(windows)]{format!("& {command}")}
+    #[cfg(not(windows))]{command}
+}
+
 /// What a background job is for (decides what happens when it ends).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitOp {
@@ -81,6 +91,7 @@ struct PendingPrompt {
 /// Background Git jobs plus the ask-pass bridge (kept by the Git tool window).
 #[derive(Default)]
 pub struct GitJobs {
+    hide_commands:bool,
     pub running: Option<RunningJob>,
     pub console: VecDeque<ConsoleLine>,
     server: Option<AskpassServer>,
@@ -106,6 +117,8 @@ impl GitJobs {
         self.background.push((id, rx));
         (env, tx)
     }
+    pub fn set_show_commands(&mut self,show:bool){self.hide_commands=!show;}
+
     /// Id and environment for a new git process: its prompts come to this IDE.
     pub fn new_job(&mut self) -> (u64, GitEnv) {
         self.next_id += 1;
@@ -138,7 +151,7 @@ impl GitJobs {
         }
         let (id, env) = self.new_job();
         let job = GitJob::spawn(cwd, &args, &env).map_err(|e| format!("{e:#}"))?;
-        self.log(ConsoleKind::Command, format!("$ {}", job.command_line));
+        self.log(ConsoleKind::Command, copyable_command(&args));
         self.running = Some(RunningJob {
             id,
             op,
@@ -160,6 +173,7 @@ impl GitJobs {
     }
 
     pub fn log(&mut self, kind: ConsoleKind, text: String) {
+        if self.hide_commands&&kind==ConsoleKind::Command{return;}
         self.console.push_back(ConsoleLine { kind, text });
         while self.console.len() > CONSOLE_LIMIT {
             self.console.pop_front();
@@ -431,6 +445,7 @@ impl GitJobs {
             if ui.small_button("Clear").clicked() {
                 self.console.clear();
             }
+            if ui.small_button("Copy all").clicked(){ui.ctx().copy_text(self.console.iter().map(|line|line.text.as_str()).collect::<Vec<_>>().join("\n"));}
         });
         ui.separator();
         egui::ScrollArea::vertical()
@@ -453,7 +468,8 @@ impl GitJobs {
                         ConsoleKind::Success => theme.success,
                         ConsoleKind::Failure => theme.error,
                     };
-                    ui.label(egui::RichText::new(&l.text).monospace().color(color));
+                    let response=ui.label(egui::RichText::new(&l.text).monospace().color(color));
+                    response.context_menu(|ui|{if ui.button("Copy").clicked(){ui.ctx().copy_text(l.text.clone());ui.close();}});
                 }
             });
     }

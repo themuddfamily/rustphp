@@ -6,12 +6,15 @@
 
 use super::*;
 use crate::git_jobs::GitOp;
-use rustpy_vcs::{is_protected_branch, is_valid_branch_name, CommitInfo, PushRequest, PushTags};
+use rustpy_vcs::{CommitInfo, PushRequest, PushTags, is_protected_branch, is_valid_branch_name};
 
 /// Commits listed in the dialog (more are counted as "and more").
 const COMMIT_LIMIT: usize = 300;
 
 pub(super) struct PushState {
+    root: PathBuf,
+    run_hooks: bool,
+    use_lease: bool,
     local_branch: String,
     /// `(remote, branch)` the local branch tracks.
     upstream: Option<(String, String)>,
@@ -42,6 +45,9 @@ impl PushState {
             .ok_or("Nothing to push: check out a branch that has commits")?;
         let remotes = repo.remotes_with_urls().unwrap_or_default();
         let mut st = PushState {
+            root: repo.root().to_path_buf(),
+            run_hooks: true,
+            use_lease: true,
             local_branch: t.local_branch,
             upstream: t.upstream,
             remotes,
@@ -144,7 +150,11 @@ impl IdeApp {
             return;
         };
         match PushState::new(g) {
-            Ok(st) => self.dialog = Dialog::Push(Box::new(st)),
+            Ok(mut st) => {
+                st.run_hooks = self.settings.vcs_operations.push_hooks;
+                st.use_lease = self.settings.vcs_operations.push_force_with_lease;
+                self.dialog = Dialog::Push(Box::new(st));
+            }
             Err(e) => self.set_status(e),
         }
     }
@@ -181,11 +191,39 @@ impl IdeApp {
     /// Runs a push in the background (the result goes to the status bar and
     /// the Git console).
     pub(super) fn start_push(&mut self, request: PushRequest, commits: Option<usize>) {
-        rustpy_vcs::set_git_program(&self.settings.vcs.git_executable);
-        let Some(root) = self.git_repo().map(|g| g.root().to_path_buf()) else {
+        self.git_panel.operations_workspace.auto_retries = 0;
+        let Some(root) = self.git_repo().map(|repo| repo.root().to_path_buf()) else {
             return;
         };
-        let args = request.args();
+        self.start_push_at_root(
+            root,
+            request,
+            commits,
+            self.settings.vcs_operations.push_hooks,
+            self.settings.vcs_operations.push_force_with_lease,
+        );
+    }
+    pub(super) fn start_push_at_root(
+        &mut self,
+        root: PathBuf,
+        request: PushRequest,
+        commits: Option<usize>,
+        run_hooks: bool,
+        use_lease: bool,
+    ) {
+        rustpy_vcs::set_git_program(&self.settings.vcs.git_executable);
+        if request.force_with_lease && is_protected_branch(&request.remote_branch) {
+            self.set_status("Force push to a protected branch is disabled");
+            return;
+        }
+        let mut args = request.args();
+        if !run_hooks {
+            args.insert(1, "--no-verify".into());
+        }
+        if request.force_with_lease && !use_lease {
+            args.retain(|arg| !arg.starts_with("--force-with-lease"));
+            args.insert(1, "--force".into());
+        }
         let status = format!(
             "Pushing {} to {}…",
             request.local_branch,
@@ -197,15 +235,24 @@ impl IdeApp {
             .start(GitOp::Push { request, commits }, &root, args)
         {
             Ok(()) => self.set_status(status),
-            Err(e) => self.set_status(format!("Cannot push: {e}")),
+            Err(error) => self.set_status(format!("Cannot push: {error}")),
         }
     }
 
     pub(super) fn push_dialog(&mut self, ctx: &egui::Context, mut st: Box<PushState>) {
         let theme = self.theme.clone();
-        let Some(repo) = self.project.as_ref().and_then(|p| p.git.as_ref()) else {
+        let mut next_root = None;
+        let roots = self
+            .vcs_workspace
+            .mappings
+            .roots
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let Some(repository) = GitRepo::discover(&st.root) else {
             return;
         };
+        let repo = &repository;
         st.refresh(repo);
         let title = format!(
             "Push Commits to {}",
@@ -290,18 +337,21 @@ impl IdeApp {
                 }
             });
             ui.separator();
-            // Options.
+            ui.horizontal(|ui| {
+                ui.label("Repository:");
+                egui::ComboBox::from_id_salt("push-root").selected_text(st.root.display().to_string()).show_ui(ui,|ui|{for root in &roots{if ui.selectable_label(root==&st.root,root.display().to_string()).clicked(){next_root=Some(root.clone());}}});
+            });
+            ui.checkbox(&mut st.run_hooks,"Run hooks");
+            ui.checkbox(&mut st.use_lease,"Use --force-with-lease for force push");
             ui.horizontal(|ui| {
                 ui.label("Push tags:");
                 egui::ComboBox::from_id_salt("push_tags").selected_text(st.tags.label()).show_ui(ui, |ui| {
-                    for t in [PushTags::None, PushTags::CurrentBranch, PushTags::All] {
-                        ui.selectable_value(&mut st.tags, t, t.label());
-                    }
+                    for t in [PushTags::None, PushTags::CurrentBranch, PushTags::All] {ui.selectable_value(&mut st.tags,t,t.label());}
                 });
             });
             let protected = is_protected_branch(st.remote_branch.trim());
             ui.add_enabled_ui(!protected, |ui| {
-                ui.checkbox(&mut st.force, "Force push with lease").on_hover_text("git push --force-with-lease: overwrites the remote branch, unless it moved since the last fetch").on_disabled_hover_text("Force push to a protected branch (main, master) is not allowed");
+                ui.checkbox(&mut st.force, if st.use_lease {"Force push with lease"}else{"Force push (overwrite remote history)"}).on_hover_text(if st.use_lease {"Refuses to overwrite a remote branch that moved since the last fetch"}else{"Overwrites remote branch history without checking its previous revision"}).on_disabled_hover_text("Force push to a protected branch (main, master) is not allowed");
             });
             if protected {
                 st.force = false;
@@ -347,10 +397,24 @@ impl IdeApp {
                 Err(e) => st.error = Some(e.to_string()),
             }
         }
+        if let Some(root) = next_root {
+            if let Some(repo) = GitRepo::discover(&root) {
+                match PushState::new(&repo) {
+                    Ok(mut next) => {
+                        next.run_hooks = st.run_hooks;
+                        next.use_lease = st.use_lease;
+                        self.dialog = Dialog::Push(Box::new(next));
+                    }
+                    Err(error) => self.set_status(error),
+                }
+            }
+            return;
+        }
         if push {
             let commits = (!st.more).then_some(st.commits.len());
             let req = st.request();
-            self.start_push(req, commits);
+            self.git_panel.operations_workspace.auto_retries = 0;
+            self.start_push_at_root(st.root.clone(), req, commits, st.run_hooks, st.use_lease);
             self.focus_editor = true;
         } else if open && !cancel {
             self.dialog = Dialog::Push(st);

@@ -1089,9 +1089,7 @@ impl IdeApp {
         // Publish editor/navigation/index side effects only after every write
         // and recoverable poststate capture succeeded.
         for (from, to) in moves {
-            if let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) {
-                let _ = git.track_move(&from, &to);
-            }
+            self.vcs_file_moved(&from,&to);
             for tab in &mut self.tabs {
                 if let Some(rest) = tab
                     .state

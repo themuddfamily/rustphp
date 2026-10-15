@@ -79,10 +79,11 @@ impl IdeApp {
                 crate::git_panel::snapshot_working_tree(g, &project_root, "Before update", false);
             }
         }
+        if !self.prepare_operation_cli(&op,&root){self.git_panel.operation_failed();return;}
         let status = format!("{}…", op.title());
         match self.git_panel.git_jobs.start(op, &root, args) {
             Ok(()) => self.set_status(status),
-            Err(e) => self.set_status(e),
+            Err(e) => {self.git_panel.operation_failed();self.set_status(e);},
         }
     }
 
@@ -105,6 +106,7 @@ impl IdeApp {
         if self.git_panel.git_jobs.is_busy() || self.git_panel.git_jobs.has_prompt() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
+        self.poll_operation_queue();
         let theme = self.theme.clone();
         self.git_panel.git_jobs.prompt_window(ctx, &theme);
     }
@@ -174,6 +176,7 @@ impl IdeApp {
                 }
             }
         }
+        self.finish_operation_cli(&done);
         // The whole output is in the Git tool window › Console.
         let failure = |what: &str| {
             format!(

@@ -454,6 +454,8 @@ impl IdeApp {
         action: Action,
         ctx: &egui::Context,
     ) {
+        if action==Action::ShowFileHistory {self.show_operation_history(path);return;}
+        if action==Action::VcsPopup {self.open_git_operations();if let Some(root)=self.vcs_workspace.mappings.root_for(&path).cloned(){self.git_panel.open_operations(root,Some(path),None,self.settings.vcs_operations.clone());}return;}
         if let Some(project) = &mut self.project {
             project.tree.selected = Some(path.clone());
         }

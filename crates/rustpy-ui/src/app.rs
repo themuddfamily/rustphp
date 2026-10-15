@@ -110,6 +110,7 @@ mod git_accessibility_tests;
 mod git_ops;
 mod vcs_mapping_ui;
 mod vcs_oauth;
+mod vcs_operations;
 mod git_workflows;
 mod grammar_policy;
 mod gutter_actions;
@@ -2224,37 +2225,11 @@ impl IdeApp {
         {
             return;
         }
-        let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) else {
+        let Some(git)=self.vcs_workspace.mappings.root_for(&path).and_then(|root|GitRepo::discover(root)) else {
             return;
         };
-        let lines = git.blame(&path).unwrap_or_default();
-        let mut bands: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
-        let mut out: Vec<(String, u8, String)> = Vec::new();
-        for l in lines {
-            let band = if l.is_uncommitted {
-                0
-            } else {
-                let n = bands.len() as u8;
-                *bands.entry(l.commit.clone()).or_insert(n % 6)
-            };
-            let date = chrono::DateTime::from_timestamp(l.time, 0)
-                .map(|d| d.format("%Y-%m-%d").to_string())
-                .unwrap_or_default();
-            let text = if l.is_uncommitted {
-                "(uncommitted)".to_string()
-            } else {
-                format!("{date}  {}", l.author)
-            };
-            let tip = if l.is_uncommitted {
-                String::new()
-            } else {
-                format!("{} {}\n{}", l.commit, l.author, l.summary)
-            };
-            while out.len() + 1 < l.line {
-                out.push((String::new(), 0, String::new()));
-            }
-            out.push((text, band, tip));
-        }
+        let lines = git.blame_contents_with_options(&path,tab.state.doc.text().as_bytes(),self.settings.vcs_operations.blame_ignore_whitespace).unwrap_or_default();
+        let out=vcs_operations::format_blame_annotations(&git,lines,&self.settings.vcs_operations);
         self.blame = Some((path, version, out));
     }
 
@@ -3287,7 +3262,10 @@ impl IdeApp {
         ops: Vec<rustpy_refactor::refactor2::FileOp>,
         title: &str,
     ) -> Vec<String> {
-        self.apply_file_ops_atomically(ops, title)
+        let changes=ops.iter().filter_map(|operation|match operation {rustpy_refactor::refactor2::FileOp::Create(path,_)=>Some((path.clone(),false)),rustpy_refactor::refactor2::FileOp::Delete(path)=>Some((path.clone(),true)),_=>None}).collect::<Vec<_>>();
+        let failures=self.apply_file_ops_atomically(ops, title);
+        if failures.is_empty(){for (path,removed) in changes {if removed {self.vcs_file_deleted(&path);}else{self.vcs_file_created(&path);}}}
+        failures
     }
 
     fn apply_multi(&mut self, r: Result<rustpy_refactor::refactor2::MultiFileRefactoring, String>) {
@@ -5137,7 +5115,7 @@ impl IdeApp {
     /// popup that owns the keyboard is open (typing must not reach the
     /// document behind it).
     fn editor_controls_available(&self) -> bool {
-        !self.diff_controls_owned() && !self.git_panel.log_modal_active() && !self.git_panel.commit_modal_active() && !self.stack_trace_state.active() && !self.interpreter_management_active() && !self.run_panel.modal_active() && !self.run_console_state.modal_active() && !self.local_history_runtime.modal_active() && self.editor_accessibility.owner.is_none()
+        !self.diff_controls_owned() && !self.git_panel.operations_modal_active() && !self.git_panel.log_modal_active() && !self.git_panel.commit_modal_active() && !self.stack_trace_state.active() && !self.interpreter_management_active() && !self.run_panel.modal_active() && !self.run_console_state.modal_active() && !self.local_history_runtime.modal_active() && self.editor_accessibility.owner.is_none()
             && !self.project_view.modal_active()
             && !self.intention_menu.dialog_active()
             && !self.bg.problems.infrastructure.dialog
@@ -5682,19 +5660,7 @@ impl IdeApp {
                     self.annotate_enabled = false;
                 }
             }
-            ShowFileHistory => {
-                let path = self
-                    .active
-                    .and_then(|i| self.tabs.get(i))
-                    .and_then(|t| t.state.path.clone());
-                match (path, self.project.as_ref().and_then(|p| p.git.as_ref())) {
-                    (Some(p), Some(git)) => {
-                        self.git_panel.show_file_history(git, &p);
-                        self.bottom = Some(BottomTool::Git);
-                    }
-                    _ => self.set_status("Show History needs a file in a Git repository"),
-                }
-            }
+            ShowFileHistory=>{if let Some(path)=self.active.and_then(|i|self.tabs.get(i)).and_then(|tab|tab.state.path.clone()){self.show_operation_history(path);}else{self.set_status("Show History needs a file or directory in a Git repository");}}
             StashChanges => {
                 self.git_panel.tab = crate::git_panel::GitTab::Log;
                 self.bottom = Some(BottomTool::Git);
@@ -6414,8 +6380,8 @@ impl IdeApp {
             ChooseRunConfiguration => self.open_run_chooser(false),
             ChooseDebugConfiguration => self.open_run_chooser(true),
             ToggleBranchesView => self.toggle_bottom(BottomTool::Branches),
-            VcsPopup => self.dialog=Dialog::Branches,
             ToggleGitView => self.toggle_bottom(BottomTool::Git),
+            VcsPopup => self.open_git_operations(),
             // Alt+0 shows or hides the Commit view (layout.rs); Ctrl+K always shows it.
             ToggleCommitView => {
                 self.save_for_vcs();
@@ -7903,6 +7869,7 @@ impl IdeApp {
         let ctx = ui.ctx().clone();
         for ev in events {
             match ev {
+                ViewEvent::BlameCommit{revision,intent}=>self.open_blame_context(i,revision,intent),
                 ViewEvent::Action(a) => {
                     // A context menu belongs to this rendered editor, including an inactive split.
                     if a == Action::Paste {
@@ -8757,6 +8724,7 @@ impl IdeApp {
                     let workspace_root=self.project.as_ref().and_then(|project|project.git.as_ref()).map(|repo|repo.root().to_path_buf()).unwrap_or_else(||root.clone());
                     self.git_panel.workspace_task(&workspace_root,task);
                     self.git_panel.commit_workspace.unsaved=self.tabs.iter().filter(|tab|tab.has_unsaved_changes()).filter_map(|tab|tab.state.path.clone()).collect();
+                    self.configure_operations_context();
                     let menu_owner = self.component_menu_owner_available(false);
                     self.git_panel.set_accessibility_owner(menu_owner);
                     let git = self.project.as_ref().and_then(|p| p.git.as_ref());
@@ -8767,6 +8735,9 @@ impl IdeApp {
                 for ev in events {
                     match ev {
                         GitEvent::BranchWorkspace(event) => self.handle_branch_workspace_event(event),
+                        GitEvent::Invoke{root,action} => self.invoke_operation_action(root,action,ui.ctx()),
+                        GitEvent::OpenRepository(root) => self.request_open_project(&root),
+                        GitEvent::OperationsSettings(settings) => {self.settings.vcs_operations=settings;self.blame=None;let _=self.settings.save();},
                         GitEvent::OpenFile(p) => self.open_file(&p),
                         GitEvent::ApplyDiff(edit) => {let path=edit.path.clone();let text=edit.replacement.clone();if self.apply_diff_request(edit){self.git_panel.acknowledge_diff_apply(&path,text);}},
                         GitEvent::CommitWorkspace(event) => self.commit_workspace_event(event),
@@ -8775,7 +8746,7 @@ impl IdeApp {
                             self.git_panel.selected_commit = Some(id);
                         }
                         GitEvent::ResolveConflict(p) => {
-                            if let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) {
+                            if let Some(git) = GitRepo::discover(&p) {
                                 match git.conflict_sides(&p) {
                                     Ok((base, ours, theirs)) => {
                                         let diff =
@@ -9763,6 +9734,7 @@ impl IdeApp {
                             }
                             if let Some(p) = open_path {
                                 self.open_file(&p);
+                                self.vcs_file_created(&p);
                             }
                         }
                         Err(e) => self.set_status(format!("Cannot create: {e}")),
@@ -9814,13 +9786,12 @@ impl IdeApp {
                     let renamed = rustpy_vcs::RepositoryOperation::enter(&path, "Renaming file")
                         .and_then(|_operation| {
                             std::fs::rename(&path, &new_path)?;
-                            if let Some(g) = self.project.as_ref().and_then(|p| p.git.as_ref()) {
-                                let _ = g.track_move(&path, &new_path);
-                            }
+
                             Ok(())
                         });
                     match renamed {
                         Ok(()) => {
+                            self.vcs_file_moved(&path,&new_path);
                             for t in &mut self.tabs {
                                 if let Some(rest) = t
                                     .state
@@ -10760,11 +10731,8 @@ impl IdeApp {
                         }
                     });
                 if let Some(content) = resolve {
-                    if let Some((git, root)) = self
-                        .project
-                        .as_ref()
-                        .and_then(|p| p.git.as_ref().map(|g| (g, &p.root)))
-                    {
+                    if let Some(git)=GitRepo::discover(&path) {
+                        let root=git.root();
                         crate::history_store::snapshot_paths(
                             &crate::history_store::base_dir(),
                             Some(root),

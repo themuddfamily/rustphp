@@ -36,6 +36,7 @@ pub mod tab_policy;
 pub mod tasks;
 pub mod todo;
 pub mod ui_themes;
+pub mod vcs_operations;
 pub mod window_session_store;
 pub mod workspace_store;
 pub use workspace_store::{
@@ -953,6 +954,7 @@ impl Default for UpdateSettings {
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub vcs_operations: vcs_operations::Settings,
     pub appearance: AppearanceSettings,
     pub editor: EditorSettings,
     pub keymap: String,

@@ -14,12 +14,15 @@ impl IdeApp {
             .map(|name| name.to_string_lossy().into_owned());
         let tab = self.active.and_then(|index| self.tabs.get(index));
         let file = tab.map(|tab| tab.state.title());
-        let title = editor_title::window_title(
+        let mut title = editor_title::window_title(
             project.as_deref(),
             tab.and_then(|tab| tab.state.path.as_deref()),
             file.as_deref(),
         );
-        let title = match self.project.as_ref().and_then(|project|project.git_branch.as_deref()) { Some(branch) => format!("{title} [{branch}]"), None => title };
+        if let Some(branch) = self.project.as_ref().and_then(|project| project.git_branch.as_deref()) {
+            title.push_str(&format!(" [{branch}]"));
+        }
+        if self.annotate_enabled&&self.settings.vcs_operations.annotate_title {title.push_str(" [Git annotations]");}
         if self.window_title != title {
             self.window_title = title.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));

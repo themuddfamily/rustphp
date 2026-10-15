@@ -305,6 +305,8 @@ impl IdeApp {
             NotificationEvent::Action(NotificationAction::RetrySetupWorkspace) => {
                 self.retry_setup_workspace_choice();
             }
+            NotificationEvent::Action(NotificationAction::GitLog{root,revision})=>{self.git_panel.reveal_log_root(root,revision);self.bottom=Some(BottomTool::Git);}
+            NotificationEvent::Action(NotificationAction::GitContinuation{root,operation,action})=>{if self.vcs_workspace.mappings.roots.contains(&root){match rustpy_vcs::operations_workspace::Request::continuation(&operation,&action){Ok(request)=>self.git_panel.operations_workspace.queue.push_back(crate::git_jobs::GitOp::BranchNetwork{root,label:request.label,args:request.args}),Err(error)=>self.set_status(error.to_string())}}else{self.set_status("Open the operation's project before continuing it");}}
             NotificationEvent::Action(NotificationAction::OpenFile(path, line)) => match line {
                 Some(l) => self.goto_file_line(&path, l),
                 None => self.open_file(&path),

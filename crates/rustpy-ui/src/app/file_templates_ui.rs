@@ -729,6 +729,7 @@ impl IdeApp {
                         p.tree.expanded.insert(st.dir.clone());
                     }
                     self.open_file(path);
+                    self.vcs_file_created(path);
                     self.start_file_template_fields(&created);
                     self.focus_editor = true;
                 }

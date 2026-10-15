@@ -586,6 +586,7 @@ impl IdeApp {
     pub(super) fn cancel_project_tasks(&mut self) {
         self.git_panel.cancel_log_project();
         self.git_panel.cancel_commit_project();
+        self.git_panel.cancel_operation_project();
         self.git_panel.branch_workspace.cancel_project();
         self.cancel_run_workflows();
         self.cancel_measurement_project();

@@ -20,6 +20,7 @@ pub(super) fn file_change<R>(
 
 /// Options of the Update Project dialog (saved to Settings › Version Control › Git).
 pub(super) struct UpdateDialog {
+    all_roots:bool,submodules:bool,cleanup:u8,branch_default:bool,
     method: UpdateMethod,
     autostash: bool,
     dont_ask: bool,
@@ -57,13 +58,13 @@ pub(super) fn describe_sync(what: &str, out: &SyncOutcome) -> String {
     }
 }
 
-fn update_information(
+pub(super) fn update_information(
     repo: &GitRepo,
     before: Option<&str>,
     filter: &str,
-    out: &SyncOutcome,
+    summary: &str,
 ) -> String {
-    let mut message = describe_sync("Update Project", out);
+    let mut message = summary.to_owned();
     if let Some(before) = before {
         if let Ok(files) = repo.diff_commits(before, "HEAD") {
             let paths = files
@@ -563,6 +564,7 @@ impl IdeApp {
             );
         } else {
             self.dialog = Dialog::UpdateProject(UpdateDialog {
+                all_roots:self.settings.vcs_operations.update_all_roots,submodules:self.settings.vcs_operations.update_submodules,cleanup:self.settings.vcs_operations.update_cleanup.min(1),branch_default:self.settings.vcs_operations.update_branch_default,
                 method: UpdateMethod::from_setting(&vcs.update_method),
                 autostash: vcs.update_autostash,
                 dont_ask: false,
@@ -571,54 +573,7 @@ impl IdeApp {
     }
 
     fn run_update(&mut self, method: UpdateMethod, autostash: bool) {
-        if self.vcs_workspace.mappings.all_roots {
-            let roots = self.vcs_workspace.mappings.operation_roots();
-            let project = self
-                .project
-                .as_ref()
-                .map(|p| p.root.clone())
-                .unwrap_or_default();
-            let filter = self.settings.vcs.preferences.update_path_filter.clone();
-            let (env, auth_finished) = self.git_panel.git_jobs.new_background_job();
-            self.save_for_vcs();
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let mut messages = Vec::new();
-                for root in roots {
-                    let Some(repo) = GitRepo::discover(&root) else {
-                        messages.push(format!("{}: repository unavailable", root.display()));
-                        continue;
-                    };
-                    let repo = repo.with_git_environment(env.clone());
-                    crate::git_panel::snapshot_working_tree(
-                        &repo,
-                        &project,
-                        "Before update",
-                        false,
-                    );
-                    let before = repo.code_vision_head().ok().flatten();
-                    let message = match repo.update(method, autostash) {
-                        Ok(out) => update_information(&repo, before.as_deref(), &filter, &out),
-                        Err(e) => e.to_string(),
-                    };
-                    messages.push(format!("{}: {message}", root.display()));
-                }
-                let output = messages.join("\n");
-                let _ = auth_finished.send(output.clone());
-                let _ = tx.send(output);
-            });
-            self.git_panel.jobs.push(rx);
-            self.set_status("Updating all mapped roots…");
-            return;
-        }
-        let filter = self.settings.vcs.preferences.update_path_filter.clone();
-        self.spawn_git_job("Updating project…", "Before update", move |repo| {
-            let before = repo.code_vision_head().ok().flatten();
-            match repo.update(method, autostash) {
-                Ok(out) => update_information(repo, before.as_deref(), &filter, &out),
-                Err(e) => format!("Update Project failed: {}", short_error(&e)),
-            }
-        });
+        self.queue_update_project(method==UpdateMethod::Rebase,autostash);
     }
 
     pub(super) fn update_project_dialog(&mut self, ctx: &egui::Context, mut st: UpdateDialog) {
@@ -643,6 +598,10 @@ impl IdeApp {
             ui.radio_value(&mut st.method, UpdateMethod::Rebase, "Rebase the current branch on top of incoming changes");
             ui.add_space(4.0);
             ui.checkbox(&mut st.autostash, "Stash local changes before updating and restore them afterwards");
+            ui.checkbox(&mut st.branch_default,"Use each branch's configured merge/rebase default");
+            ui.checkbox(&mut st.all_roots,"Update all mapped Git roots");
+            ui.checkbox(&mut st.submodules,"Initialize and update submodules");
+            ui.add_enabled_ui(st.autostash,|ui|{ui.radio_value(&mut st.cleanup,0,"Stash tracked changes automatically");ui.radio_value(&mut st.cleanup,1,"Shelve index/worktree/untracked changes with recovery reference");});
             ui.checkbox(&mut st.dont_ask, "Don't show again (Settings › Version Control › Git)");
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -651,6 +610,7 @@ impl IdeApp {
             });
         });
         if go {
+            self.settings.vcs_operations.update_all_roots=st.all_roots;self.settings.vcs_operations.update_submodules=st.submodules;self.settings.vcs_operations.update_cleanup=st.cleanup;self.settings.vcs_operations.update_branch_default=st.branch_default;
             let vcs = &mut self.settings.vcs;
             vcs.update_method = st.method.setting().to_string();
             vcs.update_autostash = st.autostash;
