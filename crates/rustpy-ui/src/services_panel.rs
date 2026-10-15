@@ -96,6 +96,7 @@ pub struct ServicesPanel {
     filter: String,
     show_finished: bool,
     pub debug_input: String,
+    pub debug_inputs: std::collections::HashMap<u64, String>,
 }
 
 /// Docker node of the Services tool window (refreshed in the background).

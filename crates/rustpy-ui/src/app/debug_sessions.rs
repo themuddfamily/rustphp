@@ -57,6 +57,35 @@ impl IdeApp {
             )
         )
     }
+    pub(super) fn debug_session_mut(&mut self, id: u64) -> Option<&mut DebugSession> {
+        if self.debug.as_ref().is_some_and(|session| session.id == id) {
+            return self.debug.as_mut();
+        }
+        self.debug_sessions
+            .iter_mut()
+            .find(|(session, _)| session.id == id)
+            .map(|(session, _)| session)
+    }
+    pub(super) fn select_debug_session(&mut self, id: u64) -> bool {
+        if self.debug.as_ref().is_some_and(|session| session.id == id) {
+            return true;
+        }
+        let Some(index) = self
+            .debug_sessions
+            .iter()
+            .position(|(session, _)| session.id == id)
+        else {
+            return false;
+        };
+        let (session, panel) = self.debug_sessions.remove(index);
+        self.retain_debug_session();
+        self.debug = Some(session);
+        self.debug_panel = panel;
+        self.exec_point = None;
+        self.exec_point_column = None;
+        self.debug_was_stopped = false;
+        true
+    }
     pub(super) fn retain_debug_session(&mut self) {
         if let Some(session) = self.debug.take() {
             let panel = std::mem::take(&mut self.debug_panel);

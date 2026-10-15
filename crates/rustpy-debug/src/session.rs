@@ -1237,7 +1237,9 @@ impl DebugSession {
                 if !self.is_javascript_adapter() {
                     self.debugger_system_info();
                 }
-                self.state = DebugState::Running;
+                if !self.is_stopped() {
+                    self.state = DebugState::Running;
+                }
                 self.maybe_configuration_done();
             }
             Pending::SetBreakpoints(path, lines) => {

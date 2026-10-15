@@ -68,7 +68,11 @@ impl IdeApp {
                 restartable: true,
             });
         }
-        if let Some(debug) = &self.debug {
+        for debug in self
+            .debug
+            .iter()
+            .chain(self.debug_sessions.iter().map(|(session, _)| session))
+        {
             resources.push(ResourceRow {
                 id: ServiceId::Debug(debug.id),
                 name: debug.name.clone(),
@@ -310,7 +314,7 @@ impl IdeApp {
                 }
             }
             ServiceId::Debug(id) => {
-                if let Some(debug) = self.debug.as_mut().filter(|debug| debug.id == id) {
+                if let Some(debug) = self.debug_session_mut(id) {
                     debug.stop();
                 }
             }
@@ -355,7 +359,7 @@ impl IdeApp {
         match id {
             ServiceId::Process(id) => self.rerun_session(id),
             ServiceId::Debug(id) => {
-                if self.debug.as_ref().is_some_and(|debug| debug.id == id) {
+                if self.select_debug_session(id) {
                     self.debugger_action(Action::RestartDebug);
                 }
             }
@@ -417,7 +421,7 @@ impl IdeApp {
                 }
             }
             ServiceId::Debug(id) => {
-                if self.debug.as_ref().is_some_and(|debug| debug.id == id) {
+                if self.select_debug_session(id) {
                     self.bottom = Some(BottomTool::Debug);
                 }
             }
@@ -586,7 +590,18 @@ impl IdeApp {
                 }
             }
             ServiceId::Debug(id) => {
-                if let Some(debug) = self.debug.as_mut().filter(|debug| debug.id == id) {
+                if let Some(debug) =
+                    self.debug
+                        .as_mut()
+                        .filter(|debug| debug.id == id)
+                        .or_else(|| {
+                            self.debug_sessions
+                                .iter_mut()
+                                .find(|(debug, _)| debug.id == id)
+                                .map(|(debug, _)| debug)
+                        })
+                {
+                    let debug_input = self.services_panel.debug_inputs.entry(id).or_default();
                     ui.heading(format!("{} — {:?}", debug.name, debug.state));
                     egui::ScrollArea::vertical()
                         .id_salt(("service_debug_output", id))
@@ -620,7 +635,7 @@ impl IdeApp {
                     ui.horizontal(|ui| {
                         let response = ui.add_enabled(
                             debug.is_stopped(),
-                            egui::TextEdit::singleline(&mut self.services_panel.debug_input)
+                            egui::TextEdit::singleline(&mut *debug_input)
                                 .hint_text("Evaluate in the selected suspended frame…")
                                 .desired_width(f32::INFINITY),
                         );
@@ -628,13 +643,14 @@ impl IdeApp {
                             && ui.input(|input| input.key_pressed(egui::Key::Enter));
                         if debug.is_stopped()
                             && (submit || ui.button("Evaluate").clicked())
-                            && !self.services_panel.debug_input.trim().is_empty()
+                            && !debug_input.trim().is_empty()
                         {
-                            let source = std::mem::take(&mut self.services_panel.debug_input);
+                            let source = std::mem::take(&mut *debug_input);
                             rustpy_console::debugger::evaluate_in_console(debug, &source);
                         }
                     });
                     if ui.button("Show Debugger").clicked() {
+                        self.select_debug_session(id);
                         self.bottom = Some(BottomTool::Debug);
                     }
                 } else {
