@@ -13,6 +13,7 @@ pub mod copyright;
 pub mod coverage;
 pub mod jupyter;
 pub mod debugger_workspace;
+pub mod diagnostics;
 pub mod diff_merge;
 pub mod documentation;
 pub mod editorconfig;
@@ -959,6 +960,7 @@ impl Default for UpdateSettings {
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub diagnostics: diagnostics::Settings,
     pub scientific: scientific::ScientificSettings,
     pub shared_indexes: shared_indexes::SharedIndexesSettings,
     pub data_files:data_files::DataFileSettings,
