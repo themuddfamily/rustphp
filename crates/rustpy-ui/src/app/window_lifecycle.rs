@@ -459,6 +459,7 @@ impl IdeApp {
         self.cancel_dialog_workspace_job();
         self.poll_dialog_workspace_retirement(ctx);
         let native_ui_pending = self.retire_native_ui(ctx);
+        let appearance_pending = self.retire_appearance_asset(ctx);
         let plugins_pending = self.retire_plugin_runtime(ctx);
         // Ordinary shortcut dispatch is bypassed while this modal owns input.
         // Cancel must not revive a Shift tap from before the consent prompt.
@@ -498,6 +499,7 @@ impl IdeApp {
                 || self.web_languages.is_running()
                 || plugins_pending
                 || native_ui_pending
+                || appearance_pending
                 || self.dialog_workspace_pending().is_some()
                 || !self.remote_development_pending().is_empty()
                 || self.collaboration_running()

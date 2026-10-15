@@ -130,7 +130,14 @@ pub fn write_bundle(snapshot: &Snapshot, path: &Path) -> anyhow::Result<()> {
 fn fields(selection: &Selection) -> Vec<&'static str> {
     let mut fields = Vec::new();
     if selection.appearance {
-        fields.extend(["appearance", "notifications", "chrome", "accessibility"]);
+        fields.extend([
+            "appearance",
+            "notifications",
+            "chrome",
+            "accessibility",
+            "menus",
+            "native_ui",
+        ]);
     }
     if selection.editor {
         fields.extend([
@@ -184,7 +191,12 @@ fn allowed(key: &str) -> bool {
         return matches!(first, "colors" | "ui-themes" | "keymaps") && path.ends_with(".json")
             || matches!(
                 path,
-                "live_templates.json" | "fileTemplates.json" | "structural-templates.json" | "dialog-policies.json" | "new-project-preferences.json" | "new-project-run-templates.json"
+                "live_templates.json"
+                    | "fileTemplates.json"
+                    | "structural-templates.json"
+                    | "dialog-policies.json"
+                    | "new-project-preferences.json"
+                    | "new-project-run-templates.json"
             );
     }
     false
@@ -227,6 +239,10 @@ pub fn capture(
                         vim_enabled: settings.plugins.vim_enabled,
                         ..Default::default()
                     })?
+                } else if field == "menus" {
+                    let mut portable = settings.menus.clone();
+                    portable.appearance.background.path.clear();
+                    serde_json::to_value(portable)?
                 } else {
                     value.clone()
                 },
@@ -235,7 +251,9 @@ pub fn capture(
     }
     let mut files = Vec::new();
     if selection.appearance {
-        if config.join("dialog-policies.json").is_file(){files.push(config.join("dialog-policies.json"));}
+        if config.join("dialog-policies.json").is_file() {
+            files.push(config.join("dialog-policies.json"));
+        }
         for name in ["colors", "ui-themes"] {
             collect(config, &config.join(name), 0, &mut files, cancel)?;
         }
@@ -478,7 +496,9 @@ pub fn apply(
         }
     }
     let local_plugin_authority = settings.plugins.clone();
+    let local_background_path = settings.menus.appearance.background.path.clone();
     settings = serde_json::from_value(object)?;
+    settings.menus.appearance.background.path = local_background_path;
     let portable_plugin_preferences = settings.plugins.clone();
     settings.plugins = local_plugin_authority;
     // A remote bundle cannot grant code execution, trust a publisher, weaken
@@ -625,6 +645,7 @@ mod tests {
             .publishers
             .insert("local-publisher".into(), "local-public-key".into());
         local.plugins.scripting_interpreter = "/local/approved-python".into();
+        local.menus.appearance.background.path = "/local/chosen-background.png".into();
         std::fs::write(
             directory.path().join("settings.json"),
             serde_json::to_vec(&local).unwrap(),
@@ -643,6 +664,9 @@ mod tests {
         assert!(exported.runtime_grants.is_empty());
         assert!(exported.publishers.is_empty());
         assert!(exported.scripting_interpreter.is_empty());
+        let exported_menus: crate::menus::Settings =
+            serde_json::from_value(expected.entries["settings/menus"].clone()).unwrap();
+        assert!(exported_menus.appearance.background.path.is_empty());
         let mut incoming = crate::plugins::Settings::default();
         incoming
             .runtime_grants
@@ -658,6 +682,13 @@ mod tests {
             "settings/plugins".into(),
             serde_json::to_value(&incoming).unwrap(),
         );
+        let mut incoming_menus = crate::menus::Settings::default();
+        incoming_menus.appearance.background.path = "/remote/unapproved-background.png".into();
+        incoming_menus.appearance.background.opacity = 0.45;
+        hostile.entries.insert(
+            "settings/menus".into(),
+            serde_json::to_value(&incoming_menus).unwrap(),
+        );
         apply(directory.path(), &hostile, &expected, &|| false).unwrap();
         let saved: crate::Settings =
             serde_json::from_slice(&std::fs::read(directory.path().join("settings.json")).unwrap())
@@ -671,14 +702,21 @@ mod tests {
         );
         assert!(!saved.plugins.builtin_enabled("database"));
         assert!(saved.plugins.vim_enabled);
+        assert_eq!(
+            saved.menus.appearance.background.path,
+            local.menus.appearance.background.path
+        );
+        assert_eq!(saved.menus.appearance.background.opacity, 0.45);
         let mut live = local.clone();
         let mut remote = crate::Settings::default();
         remote.plugins = incoming;
+        remote.menus = incoming_menus;
         copy_selected_preferences(&mut live, &remote, &Selection::default());
         assert_eq!(
             live.plugins, saved.plugins,
             "in-memory application preserves the same local authorities as disk import"
         );
+        assert_eq!(live.menus, saved.menus);
     }
     #[test]
     fn import_is_bound_to_the_selected_configuration_and_preserves_local_fields() {
@@ -940,7 +978,10 @@ pub fn copy_selected_preferences(
 ) {
     macro_rules! copy {($($field:ident),*)=>{$(destination.$field=source.$field.clone();)*};}
     if selection.appearance {
-        copy!(appearance, notifications, chrome, accessibility);
+        copy!(appearance, notifications, chrome, accessibility, native_ui);
+        let local_background_path = destination.menus.appearance.background.path.clone();
+        destination.menus = source.menus.clone();
+        destination.menus.appearance.background.path = local_background_path;
     }
     if selection.editor {
         copy!(

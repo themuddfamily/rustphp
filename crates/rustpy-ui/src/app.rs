@@ -11714,6 +11714,7 @@ impl eframe::App for IdeApp {
             self.cancel_window_operations();
             self.poll_dialog_workspace_retirement(&ctx);
             let native_ui_pending = self.retire_native_ui(&ctx);
+            let appearance_pending = self.retire_appearance_asset(&ctx);
             self.stop_all_settings_sync();
             self.poll_settings_sync_retirement(&ctx);
             let vault_retirement = self.network_security_retire(&ctx).and_then(|pending| {
@@ -11769,6 +11770,7 @@ impl eframe::App for IdeApp {
                 || self.web_languages.is_running()
                 || plugins_pending
                 || native_ui_pending
+                || appearance_pending
                 || self.dialog_workspace_pending().is_some()
                 || !self.remote_development_pending().is_empty()
                 || self.collaboration_running()

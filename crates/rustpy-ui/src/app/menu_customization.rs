@@ -121,6 +121,18 @@ fn rows(
     }
 }
 impl IdeApp {
+    pub(super) fn appearance_asset_jobs(&self) -> Vec<(u64, String)> {
+        self.menu_customization.background.jobs()
+    }
+    pub(super) fn stop_appearance_asset(&mut self, id: u64) {
+        self.menu_customization.background.stop(id);
+    }
+    pub(super) fn cancel_appearance_asset(&mut self) {
+        self.menu_customization.background.cancel();
+    }
+    pub(super) fn retire_appearance_asset(&mut self, ctx: &egui::Context) -> bool {
+        self.menu_customization.background.retire(ctx)
+    }
     pub(super) fn menus_frame(&mut self, ctx: &egui::Context) {
         if self.settings.menus.appearance.sync_with_os {
             if let Some(theme) = ctx.system_theme() {
@@ -134,9 +146,11 @@ impl IdeApp {
                 }
             }
         }
-        self.menu_customization
-            .background
-            .update(ctx, &self.settings.menus.appearance.background);
+        if !self.exit_requested {
+            self.menu_customization
+                .background
+                .update(ctx, &self.settings.menus.appearance.background);
+        }
         ctx.data_mut(|data| {
             data.insert_temp(
                 egui::Id::new("native-project-window-merge"),

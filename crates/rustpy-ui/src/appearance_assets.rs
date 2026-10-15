@@ -1,11 +1,7 @@
 //! Local, bounded appearance assets; source/editor documents are never rewritten.
 use egui::{Pos2, Rect};
 use rustpy_settings::menus::Background;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    mpsc::{sync_channel, Receiver},
-    Arc,
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 static DECODING: AtomicBool = AtomicBool::new(false);
 struct DecodeLease;
 impl Drop for DecodeLease {
@@ -15,18 +11,18 @@ impl Drop for DecodeLease {
 }
 struct Loading {
     path: String,
-    cancel: Arc<AtomicBool>,
-    receiver: Receiver<Result<egui::ColorImage, String>>,
+    task: rustpy_core::TaskHandle<egui::ColorImage>,
 }
 impl Drop for Loading {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.task.cancel();
     }
 }
 #[derive(Default)]
 pub struct BackgroundAsset {
     requested: String,
     loading: Option<Loading>,
+    retiring: Vec<Loading>,
     texture: Option<egui::TextureHandle>,
     pub error: Option<String>,
     cancelled: bool,
@@ -42,17 +38,57 @@ fn key() -> egui::Id {
 }
 impl BackgroundAsset {
     pub fn cancel(&mut self) {
-        self.loading = None;
+        if let Some(load) = self.loading.take() {
+            load.task.cancel();
+            self.retiring.push(load);
+        }
+        for load in &self.retiring {
+            load.task.cancel();
+        }
         self.waiting = false;
         self.cancelled = true;
+    }
+    pub fn jobs(&self) -> Vec<(u64, String)> {
+        self.loading
+            .iter()
+            .chain(self.retiring.iter())
+            .map(|load| (load.task.id(), "Background image decoding".into()))
+            .collect()
+    }
+    pub fn stop(&mut self, id: u64) {
+        if self
+            .loading
+            .as_ref()
+            .is_some_and(|load| load.task.id() == id)
+        {
+            self.cancel();
+        }
+        for load in &self.retiring {
+            if load.task.id() == id {
+                load.task.cancel();
+            }
+        }
+    }
+    fn poll_retiring(&mut self, ctx: &egui::Context) {
+        self.retiring
+            .retain_mut(|load| load.task.try_result().is_none());
+        if !self.retiring.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(25));
+        }
+    }
+    pub fn retire(&mut self, ctx: &egui::Context) -> bool {
+        self.cancel();
+        self.poll_retiring(ctx);
+        !self.retiring.is_empty()
     }
     pub fn loading(&self) -> bool {
         self.loading.is_some() || self.waiting
     }
     pub fn update(&mut self, ctx: &egui::Context, preferences: &Background) {
+        self.poll_retiring(ctx);
         if self.requested != preferences.path {
+            self.cancel();
             self.requested = preferences.path.clone();
-            self.loading = None;
             self.texture = None;
             self.error = None;
             self.cancelled = false;
@@ -66,38 +102,25 @@ impl BackgroundAsset {
             {
                 self.waiting = false;
                 let lease = DecodeLease;
-                let path = self.requested.clone();
-                let task_path = path.clone();
-                let cancel = Arc::new(AtomicBool::new(false));
-                let worker_cancel = cancel.clone();
-                let (tx, rx) = sync_channel(1);
-                let repaint = ctx.clone();
-                match std::thread::Builder::new()
-                    .name("appearance-image".into())
-                    .spawn(move || {
+                let task_path = self.requested.clone();
+                let task = rustpy_core::TaskManager::global()
+                    .task("Background image decoding")
+                    .spawn(move |reporter| {
                         let _lease = lease;
-                        let result = decode(&task_path, &worker_cancel);
-                        if !worker_cancel.load(Ordering::Relaxed) {
-                            let _ = tx.send(result);
-                            repaint.request_repaint();
-                        }
-                    }) {
-                    Ok(_) => {
-                        self.loading = Some(Loading {
-                            path,
-                            cancel,
-                            receiver: rx,
-                        })
-                    }
-                    Err(error) => self.error = Some(error.to_string()),
-                }
+                        decode(&task_path, &|| reporter.is_cancelled())
+                            .map_err(rustpy_core::TaskError::Failed)
+                    });
+                self.loading = Some(Loading {
+                    path: self.requested.clone(),
+                    task,
+                });
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
         }
-        if let Some(load) = &self.loading {
-            match load.receiver.try_recv() {
-                Ok(result) => {
+        if let Some(load) = &mut self.loading {
+            match load.task.try_result() {
+                Some(result) => {
                     let path = load.path.clone();
                     self.loading = None;
                     if path == self.requested && !self.cancelled {
@@ -109,15 +132,11 @@ impl BackgroundAsset {
                                     egui::TextureOptions::LINEAR_REPEAT,
                                 ))
                             }
-                            Err(error) => self.error = Some(error),
+                            Err(error) => self.error = Some(format!("{error:?}")),
                         }
                     }
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.loading = None;
-                    self.error = Some("Background image worker stopped".into());
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                None => ctx.request_repaint_after(std::time::Duration::from_millis(25)),
             }
         }
         ctx.data_mut(|data| {
@@ -138,7 +157,7 @@ impl BackgroundAsset {
         self.requested = String::new();
     }
 }
-fn decode(path: &str, cancel: &AtomicBool) -> Result<egui::ColorImage, String> {
+fn decode(path: &str, cancelled: &impl Fn() -> bool) -> Result<egui::ColorImage, String> {
     use std::io::Read;
     let path = std::path::Path::new(path);
     if !path.extension().and_then(|s| s.to_str()).is_some_and(|e| {
@@ -149,7 +168,7 @@ fn decode(path: &str, cancel: &AtomicBool) -> Result<egui::ColorImage, String> {
     }) {
         return Err("Choose a local PNG, JPEG, GIF, BMP, WebP or ICO image".into());
     }
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let file = rustpy_core::vfs::open_regular_file(path).map_err(|e| e.to_string())?;
     if file.metadata().map_err(|e| e.to_string())?.len() > 16 * 1024 * 1024 {
         return Err("Background images are limited to 16 MiB".into());
     }
@@ -157,7 +176,7 @@ fn decode(path: &str, cancel: &AtomicBool) -> Result<egui::ColorImage, String> {
     file.take(16 * 1024 * 1024 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if bytes.len() > 16 * 1024 * 1024 || cancel.load(Ordering::Relaxed) {
+    if bytes.len() > 16 * 1024 * 1024 || cancelled() {
         return Err("Background image cancelled or too large".into());
     }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
@@ -169,7 +188,7 @@ fn decode(path: &str, cancel: &AtomicBool) -> Result<egui::ColorImage, String> {
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
     let image = reader.decode().map_err(|e| e.to_string())?.to_rgba8();
-    if cancel.load(Ordering::Relaxed) {
+    if cancelled() {
         return Err("Background image cancelled".into());
     }
     Ok(egui::ColorImage::from_rgba_unmultiplied(
@@ -233,19 +252,45 @@ mod tests {
     use super::*;
     #[test]
     fn non_image_paths_are_rejected_before_opening() {
-        assert!(decode("never-open-user-data.csv", &AtomicBool::new(false))
+        assert!(decode("never-open-user-data.csv", &|| false)
             .unwrap_err()
             .contains("Choose a local"));
     }
     #[test]
-    fn dropping_owned_worker_requests_cancellation() {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (_, rx) = sync_channel(1);
-        drop(Loading {
-            path: "image.png".into(),
-            cancel: cancel.clone(),
-            receiver: rx,
+    fn cancellation_retains_the_worker_until_its_actual_result() {
+        let manager = rustpy_core::TaskManager::new();
+        let (release, wait) = std::sync::mpsc::channel();
+        let task = manager.spawn("Held image decoder", move |_| {
+            wait.recv_timeout(std::time::Duration::from_secs(2))
+                .map_err(|error| rustpy_core::TaskError::Failed(error.to_string()))?;
+            Ok(egui::ColorImage::from_rgba_unmultiplied(
+                [1, 1],
+                &[255, 255, 255, 255],
+            ))
         });
-        assert!(cancel.load(Ordering::Relaxed));
+        let token = task.token().clone();
+        let id = task.id();
+        let mut asset = BackgroundAsset {
+            loading: Some(Loading {
+                path: "image.png".into(),
+                task,
+            }),
+            ..Default::default()
+        };
+        asset.cancel();
+        assert!(token.is_cancelled());
+        assert_eq!(
+            asset.jobs().iter().map(|job| job.0).collect::<Vec<_>>(),
+            vec![id]
+        );
+        let ctx = egui::Context::default();
+        assert!(asset.retire(&ctx));
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while asset.retire(&ctx) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(asset.jobs().is_empty());
     }
 }
