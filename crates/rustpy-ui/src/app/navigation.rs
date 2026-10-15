@@ -31,6 +31,24 @@ const TOOL_WINDOWS: &[(&str, Action)] = &[
     ("TODO", Action::ToggleTodoView),
     ("Services", Action::ToggleServicesView),
     ("Notifications", Action::ToggleNotificationsView),
+    ("AI Assistant",Action::ToggleAiAssistant),
+    ("Learn",Action::LearnIdeFeatures),
+    ("Python Packages",Action::TogglePythonPackages),
+    ("Tests",Action::ToggleTestsView),
+    ("Coverage",Action::ToggleCoverageView),
+    ("Profiler",Action::ToggleProfilerView),
+    ("Concurrency Diagram",Action::ToggleConcurrencyView),
+    ("HTTP Client",Action::ToggleHttpClientView),
+    ("Database",Action::ToggleDatabaseView),
+    ("Web Preview",Action::ToggleWebPreview),
+    ("Endpoints",Action::ToggleEndpointsView),
+    ("Diagram",Action::ToggleDiagramView),
+    ("Documentation",Action::ToggleDocumentationView),
+    ("SciView",Action::ToggleSciView),
+    ("Branches",Action::ToggleBranchesView),
+    ("Pull Requests",Action::GitHubPullRequests),
+    ("Other VCS",Action::ToggleOtherVcsView),
+    ("Hierarchy",Action::ToggleHierarchyView),
 ];
 
 /// What a row of a navigation chooser (`ChoiceKind::Nav`) does.
@@ -222,7 +240,7 @@ impl IdeApp {
         TOOL_WINDOWS
             .iter()
             .map(|(label, a)| ToolEntry {
-                label: (*label).to_string(),
+                label:Self::framework_tool_for_action(*a).map(layout::tool_ref_id).map(|id|self.layout.tools.saved.placement(&id).title).filter(|title|!title.trim().is_empty()).unwrap_or_else(||(*label).to_string()),
                 shortcut: self.keymap.shortcut_text(*a),
             })
             .collect()
@@ -416,6 +434,7 @@ impl IdeApp {
 
     /// Shows a tool window (the Switcher and Recent Files never toggle one off).
     fn show_tool_window(&mut self, action: Action) {
+        if let Some(tool)=Self::framework_tool_for_action(action){self.open_framework_tool(&layout::tool_ref_id(tool));}
         let bottom = match action {
             Action::ToggleFindView => Some(BottomTool::Find),
             Action::ToggleRunView => Some(BottomTool::Run),
@@ -447,7 +466,7 @@ impl IdeApp {
         if let Some(l) = left {
             self.left_tool = l;
             self.layout.left_visible = true;
-        }
+        }else if let Some(layout::ToolRef::Bottom(tool))=Self::framework_tool_for_action(action){self.bottom=Some(tool);}
     }
 
     /// Draws Recent Files, the Switcher and Recent Locations at the top level

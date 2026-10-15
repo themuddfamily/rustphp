@@ -323,6 +323,11 @@ impl NotificationCenter {
         theme: &UiTheme,
         now: f64,
     ) -> Vec<NotificationEvent> {
+        self.show_balloons_at(ctx,theme,now,None)
+    }
+
+    /// Anchor the notification stack to the owning tool's actual stripe button.
+    pub fn show_balloons_at(&mut self,ctx:&egui::Context,theme:&UiTheme,now:f64,anchor:Option<Pos2>)->Vec<NotificationEvent> {
         self.expire(now);
         let mut events = Vec::new();
         if self.balloons.is_empty() {
@@ -335,7 +340,9 @@ impl NotificationCenter {
             .iter()
             .filter_map(|b| self.get(b.id).cloned())
             .collect();
-        egui::Area::new(egui::Id::new("notification_balloons")).order(egui::Order::Foreground).anchor(Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -34.0)).show(ctx, |ui| {
+        let area=egui::Area::new(egui::Id::new("notification_balloons")).order(egui::Order::Foreground);
+        let area=if let Some(pos)=anchor {area.fixed_pos(pos).constrain(true)}else{area.anchor(Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -34.0))};
+        area.show(ctx, |ui| {
             ui.set_width(BALLOON_WIDTH);
             for n in &shown {
                 let accent = n.kind.color(theme);

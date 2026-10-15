@@ -13,6 +13,8 @@ use rustpy_settings::ToolWindowLayout;
 /// A tool window, for Jump to Last Tool Window.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum ToolRef {
+    Ai,
+    Learn,
     Left(LeftTool),
     Bottom(BottomTool),
 }
@@ -36,6 +38,7 @@ const SAFE_MODE_TERMINAL_NOTE: &str = "Safe mode: no shell was started for this 
 /// Tool windows that are shown (stashed by Hide All Tool Windows and the view modes).
 #[derive(Clone, Debug, PartialEq)]
 struct Shown {
+    extra: Vec<String>,
     left: bool,
     bottom: Option<BottomTool>,
     ai: bool,
@@ -44,7 +47,7 @@ struct Shown {
 
 impl Shown {
     fn any(&self) -> bool {
-        self.left || self.bottom.is_some() || self.ai || self.learn
+        self.left || self.bottom.is_some() || self.ai || self.learn || !self.extra.is_empty()
     }
 }
 
@@ -77,6 +80,7 @@ pub(super) struct ExitPrompt {
 }
 
 pub(super) struct LayoutState {
+    pub tools: super::tool_windows::State,
     /// The left tool window (Project, Structure or Bookmarks) is shown.
     pub left_visible: bool,
     /// Sizes saved with the project; applied as the panels' sizes when it opens.
@@ -99,6 +103,7 @@ pub(super) struct LayoutState {
 impl Default for LayoutState {
     fn default() -> Self {
         Self {
+            tools: Default::default(),
             left_visible: true,
             left_width: 260.0,
             bottom_height: 300.0,
@@ -115,7 +120,7 @@ impl Default for LayoutState {
 }
 
 /// Bottom tool windows a saved layout can name (by title).
-const BOTTOM_TOOLS: &[BottomTool] = &[
+pub(super) const BOTTOM_TOOLS: &[BottomTool] = &[
     BottomTool::Terminal,
     BottomTool::Run,
     BottomTool::Debug,
@@ -144,17 +149,17 @@ const BOTTOM_TOOLS: &[BottomTool] = &[
     BottomTool::SciView,
 ];
 
-const LEFT_TOOLS: [(LeftTool, &str); 3] = [
+pub(super) const LEFT_TOOLS: [(LeftTool, &str); 3] = [
     (LeftTool::Project, "Project"),
     (LeftTool::Structure, "Structure"),
     (LeftTool::Bookmarks, "Bookmarks"),
 ];
 
 pub(super) fn bottom_tool_by_title(title: &str) -> Option<BottomTool> {
-    BOTTOM_TOOLS.iter().copied().find(|t| t.title() == title)
+    BOTTOM_TOOLS.iter().copied().find(|t| t.title() == title || t.stable_name()==title)
 }
 
-fn left_tool_name(tool: LeftTool) -> &'static str {
+pub(super) fn left_tool_name(tool: LeftTool) -> &'static str {
     LEFT_TOOLS
         .iter()
         .find(|(t, _)| *t == tool)
@@ -166,14 +171,16 @@ fn left_tool_by_name(name: &str) -> Option<LeftTool> {
     LEFT_TOOLS.iter().find(|(_, n)| *n == name).map(|(t, _)| *t)
 }
 
-fn tool_ref_id(t: ToolRef) -> String {
+pub(super) fn tool_ref_id(t: ToolRef) -> String {
     match t {
+        ToolRef::Ai=>"right:AI Assistant".into(),ToolRef::Learn=>"right:Learn".into(),
         ToolRef::Left(l) => format!("left:{}", left_tool_name(l)),
-        ToolRef::Bottom(b) => format!("bottom:{}", b.title()),
+        ToolRef::Bottom(b) => format!("bottom:{}", b.stable_name()),
     }
 }
 
-fn tool_ref_by_id(id: &str) -> Option<ToolRef> {
+pub(super) fn tool_ref_by_id(id: &str) -> Option<ToolRef> {
+    match id {"right:AI Assistant"=>return Some(ToolRef::Ai),"right:Learn"=>return Some(ToolRef::Learn),_=>{}}
     if let Some(name) = id.strip_prefix("left:") {
         return left_tool_by_name(name).map(ToolRef::Left);
     }
@@ -331,6 +338,12 @@ pub(super) fn format_memory(bytes: u64) -> String {
 impl IdeApp {
     fn shown_tool_windows(&self) -> Shown {
         Shown {
+            extra: {
+                let mut extra=self.layout.tools.saved.open.clone();
+                if self.ai_panel.visible{extra.push(tool_ref_id(ToolRef::Ai));}
+                if self.learn.visible{extra.push(tool_ref_id(ToolRef::Learn));}
+                extra.sort();extra.dedup();extra
+            },
             left: self.layout.left_visible,
             bottom: self.bottom,
             ai: self.ai_panel.visible,
@@ -339,6 +352,7 @@ impl IdeApp {
     }
 
     fn show_tool_windows(&mut self, s: &Shown) {
+        self.layout.tools.saved.open = s.extra.clone();
         self.layout.left_visible = s.left;
         self.bottom = s.bottom;
         self.ai_panel.visible = s.ai;
@@ -347,6 +361,7 @@ impl IdeApp {
 
     fn hide_tool_windows(&mut self) {
         self.show_tool_windows(&Shown {
+            extra: Vec::new(),
             left: false,
             bottom: None,
             ai: false,
@@ -369,6 +384,11 @@ impl IdeApp {
             _ => None,
         });
         ToolWindowLayout {
+            framework: {
+                let mut framework = self.layout.tools.saved.clone();
+                framework.open = shown.extra.clone();
+                framework
+            },
             project_visible: shown.left,
             project_width: self.layout.left_width,
             structure_visible: self.left_tool == LeftTool::Structure,
@@ -376,7 +396,7 @@ impl IdeApp {
             bottom_height: self.layout.bottom_height,
             bottom_tab: bottom_tab
                 .unwrap_or(BottomTool::Terminal)
-                .title()
+                .stable_name()
                 .to_string(),
             left_tool: left_tool_name(self.left_tool).to_string(),
             bottom_floating: self.floating_bottom,
@@ -397,6 +417,12 @@ impl IdeApp {
 
     /// Applies a project's saved layout (when the project opens).
     pub(super) fn restore_tool_window_layout(&mut self, l: &ToolWindowLayout) {
+        let debug_tabs=std::mem::take(&mut self.layout.tools.debug_tabs);
+        self.layout.tools = super::tool_windows::State::restore(l.framework.clone());
+        self.layout.tools.debug_tabs=debug_tabs;
+        if l.bottom_maximized || l.framework.maximized.is_some(){self.focus_editor=false;}
+        self.ai_panel.visible=self.layout.tools.saved.open.contains(&tool_ref_id(ToolRef::Ai));
+        self.learn.visible=self.layout.tools.saved.open.contains(&tool_ref_id(ToolRef::Learn));
         self.layout.view_mode = ViewMode::Normal;
         self.layout.mode_stash = None;
         self.layout.hidden_all = None;
@@ -414,6 +440,15 @@ impl IdeApp {
         self.documentation.docked =
             bottom_tool_by_title(&l.bottom_tab) == Some(BottomTool::Documentation);
         self.floating_bottom = l.bottom_floating && self.bottom.is_some();
+        if self.floating_bottom {
+            if let Some(tool)=self.bottom {
+                let id=tool_ref_id(ToolRef::Bottom(tool));
+                if self.layout.tools.saved.placement(&id).mode.docked() {
+                    self.layout.tools.saved.placement_mut(&id).mode=rustpy_settings::tool_windows::Mode::Float;
+                }
+                if l.bottom_maximized {self.layout.tools.saved.window_maximized.insert(id);}
+            }
+        }
         self.bottom_maximized = l.bottom_maximized;
         self.layout.left_width = if l.project_width.is_finite() {
             l.project_width.clamp(140.0, 1200.0)
@@ -464,11 +499,16 @@ impl IdeApp {
 
     /// F12: opens and focuses the tool window used last (Project when none was).
     pub(super) fn jump_to_last_tool_window(&mut self) {
+        let last=self.layout.last_tool.unwrap_or(ToolRef::Left(LeftTool::Project));
+        let id=tool_ref_id(last);let slot=self.layout.tools.saved.placement(&id).slot;
+        self.layout.tools.saved.selected.insert(slot,id.clone());self.layout.tools.focused=Some(id);
         match self
             .layout
             .last_tool
             .unwrap_or(ToolRef::Left(LeftTool::Project))
         {
+            ToolRef::Ai=>self.ai_panel.visible=true,
+            ToolRef::Learn=>self.learn.visible=true,
             ToolRef::Left(t) => {
                 self.left_tool = t;
                 self.layout.left_visible = true;
@@ -613,6 +653,8 @@ impl IdeApp {
             ctx.data_mut(|d| {
                 d.remove::<egui::containers::panel::PanelState>(egui::Id::new("project_panel"));
                 d.remove::<egui::containers::panel::PanelState>(egui::Id::new("bottom_tools"));
+                d.remove::<egui::containers::panel::PanelState>(egui::Id::new("right_tools"));
+                d.remove::<egui::containers::panel::PanelState>(egui::Id::new("top_tools"));
             });
         }
     }
@@ -620,6 +662,7 @@ impl IdeApp {
     /// Start of a frame (before anything reads the keyboard): the exit question
     /// takes its keys, Escape leaves a view mode, and restored panel sizes take effect.
     pub(super) fn layout_frame_start(&mut self, ctx: &egui::Context) {
+        self.tool_window_frame_start(ctx);
         self.exit_prompt_keys(ctx);
         self.prepare_tool_panel_sizes(ctx);
         if self.layout.view_mode != ViewMode::Normal

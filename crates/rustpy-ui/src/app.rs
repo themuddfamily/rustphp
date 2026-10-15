@@ -291,6 +291,10 @@ mod tasks_ui;
 mod tasks_workspace_ui;
 mod textmate_bundles;
 mod tool_stripes;
+mod tool_windows;
+mod tool_window_contents;
+mod tool_window_tabs;
+mod tool_window_right_contents;
 mod tools_ui;
 mod web_preview_ui;
 mod file_watchers;
@@ -544,7 +548,10 @@ enum BottomTool {
 impl BottomTool {
     /// The tool window title in the UI language.
     fn title(self) -> &'static str {
-        crate::i18n::tr_static(match self {
+        crate::i18n::tr_static(self.stable_name())
+    }
+    fn stable_name(self)-> &'static str {
+        match self {
             BottomTool::WebPreview => "Web Preview",
             BottomTool::Documentation => "Documentation",
             BottomTool::Notifications => "Notifications",
@@ -571,7 +578,7 @@ impl BottomTool {
             BottomTool::Database => "Database",
             BottomTool::Diagram => "Diagram",
             BottomTool::Endpoints => "Endpoints",
-        })
+        }
     }
 }
 
@@ -1449,7 +1456,11 @@ impl IdeApp {
             }
         }
         self.start_indexing();
-        self.restore_tool_window_layout(&ws.tool_windows);
+        let has_saved_layout=self.project.as_ref().is_some_and(|project|rustpy_settings::Workspace::path_for(&project.root).is_file());
+        let startup_layout = if self.settings.tool_window_layouts.restore_on_startup && has_saved_layout {
+            ws.tool_windows.clone()
+        } else { self.settings.tool_window_layouts.default_layout.clone().unwrap_or_default() };
+        self.restore_tool_window_layout(&startup_layout);
         self.rebuild_file_index();
         self.acknowledge_loaded_workspace_roots();
         self.report_workspace_error();
@@ -5376,6 +5387,7 @@ impl IdeApp {
     // ----- actions -----------------------------------------------------------
 
     fn handle_action(&mut self, action: Action, ctx: &egui::Context) {
+        if self.tool_window_action(action,ctx) {return;}
         if self.project_view_shortcut(action, ctx) {
             return;
         }
@@ -5403,6 +5415,7 @@ impl IdeApp {
         }
         use Action::*;
         match action {
+            Action::StretchToolWindowLeft|Action::StretchToolWindowRight|Action::StretchToolWindowUp|Action::StretchToolWindowDown|Action::WidenToolWindow|Action::HideActiveToolWindow=>{},
             SortTabsByFilename => self.sort_tabs_by_filename(),
             FocusToolWindowControls => self.request_tool_controls_focus(ctx),
             IncreaseLeftToolWidth | DecreaseLeftToolWidth => self.resize_tool_window_keyboard(
@@ -6643,6 +6656,7 @@ impl IdeApp {
     // ----- UI --------------------------------------------------------------
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
+        if ui.input(|input| input.viewport().focused == Some(false)) { return; }
         self.sync_shared_editors();
         if self.notebook_global_shortcuts(ui){return;}
         if self.stack_trace_keys(ui.ctx()) {return;}
@@ -6983,6 +6997,18 @@ impl IdeApp {
                 && !matches!(
                     action,
                     Action::ToggleTerminal
+                        | Action::HideActiveToolWindow
+                        | Action::ToggleToolWindowMaximized
+                        | Action::ToggleToolWindowFloating
+                        | Action::WidenToolWindow
+                        | Action::StretchToolWindowLeft
+                        | Action::StretchToolWindowRight
+                        | Action::StretchToolWindowUp
+                        | Action::StretchToolWindowDown
+                        | Action::MoveElementLeft
+                        | Action::MoveElementRight
+                        | Action::VcsShowNextChangeMarker
+                        | Action::VcsShowPrevChangeMarker
                         | Action::FocusToolWindowControls
                         | Action::HideAllToolWindows
                         | Action::ToggleProjectView
@@ -7287,6 +7313,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Window", |ui| {
+                self.tool_window_layout_menu(ui);
                 for a in [Action::NextTab, Action::PreviousTab, Action::PinActiveTab, Action::SortTabsByFilename, Action::CloseAllButPinned, Action::CloseTabsToTheLeft, Action::CloseTabsToTheRight, Action::SplitVertically, Action::SplitHorizontally, Action::SplitAndMoveRight, Action::SplitAndMoveDown, Action::OpenInOppositeGroup, Action::ChangeSplitOrientation, Action::EnlargeFirstSplit, Action::ShrinkFirstSplit, Action::EqualizeSplits, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::FocusToolWindowControls, Action::IncreaseLeftToolWidth, Action::DecreaseLeftToolWidth, Action::IncreaseBottomToolHeight, Action::DecreaseBottomToolHeight, Action::ToggleToolWindowFloating, Action::ToggleToolWindowMaximized, Action::Unsplit, Action::UnsplitAll, Action::DetachTab, Action::ReattachTab, Action::ShowBackgroundTasks] {
                     item(ui, &mut pending, a);
                 }
@@ -8713,6 +8740,7 @@ impl IdeApp {
     }
 
     fn bottom_panel(&mut self, ui: &mut egui::Ui) {
+        self.tool_window_gear(ui, layout::ToolRef::Bottom(self.bottom.unwrap_or(BottomTool::Run)));
         let terminal_announcement_owner =
             self.component_menu_owner_available(false) && self.editor_accessibility.owner.is_none();
         self.terminal_panel
@@ -8740,25 +8768,7 @@ impl IdeApp {
         ui.set_min_height(ui.available_height());
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
-            for tool in [
-                BottomTool::Terminal,
-                BottomTool::PythonConsole,
-                BottomTool::SciView,
-                BottomTool::Run,
-                BottomTool::Debug,
-                BottomTool::Tests,
-                BottomTool::Packages,
-                BottomTool::Services,
-                BottomTool::Git,
-                BottomTool::OtherVcs,
-                BottomTool::Find,
-                BottomTool::Problems,
-                BottomTool::Todo,
-                BottomTool::Endpoints,
-                BottomTool::Notifications,
-                BottomTool::Documentation,
-                BottomTool::WebPreview,
-            ] {
+            for tool in self.legacy_bottom_tool_tabs() {
                 if ui.selectable_label(current == tool, tool.title()).clicked() {
                     self.bottom = Some(tool);
                 }
@@ -11338,6 +11348,7 @@ impl eframe::App for IdeApp {
         self.navigation_bar(ui);
         // Reserve persistent edge bars before any dock consumes editor space.
         self.left_tool_stripe(ui);
+        self.top_tool_stripe(ui);
         self.right_tool_stripe(ui);
         self.bottom_tool_stripe(ui);
         if let Some((crate::ai_panel::Redirect::CommitMessage, text)) = self.ai_panel.poll(ui.ctx())
@@ -11345,379 +11356,10 @@ impl eframe::App for IdeApp {
             self.git_panel.message = text;
             self.set_status("Commit message generated");
         }
-        if self.ai_panel.visible {
-            let theme = self.theme.clone();
-            let cfg = self.ai_config();
-            let has_key = cfg.resolved_key().is_some();
-            let events = egui::Panel::right("ai_panel")
-                .resizable(true)
-                .default_size(380.0)
-                .min_size(260.0)
-                .show(ui, |ui| self.ai_panel.ui(ui, &theme, &cfg, has_key))
-                .inner;
-            for ev in events {
-                match ev {
-                    crate::ai_panel::AiPanelEvent::Send(text) => {
-                        let context = if self.ai_panel.include_context {
-                            self.ai_editor_context().map(|(code, file, language, _)| {
-                                rustpy_ai::ContextSnippet {
-                                    file,
-                                    selection: code,
-                                    language,
-                                }
-                            })
-                        } else {
-                            None
-                        };
-                        let history = self.ai_panel.history();
-                        let req = rustpy_ai::chat(&history, &text, context);
-                        self.ai_panel.redirect = None;
-                        self.ai_panel.start(&cfg, req, text, None);
-                    }
-                    crate::ai_panel::AiPanelEvent::InsertAtCaret(code) => {
-                        if self.non_text_source_hidden() {
-                            self.set_status("Choose Source to insert AI text");
-                        } else if let Some(i) = self.active {
-                            let opts = self.edit_options();
-                            self.tabs[i].state.paste(&code, &opts);
-                            self.focus_editor = true;
-                        }
-                    }
-                    crate::ai_panel::AiPanelEvent::ReplaceSelection(code) => {
-                        if self.non_text_source_hidden() {
-                            self.set_status("Choose Source to replace text");
-                        } else if let Some(i) = self.active {
-                            let st = &mut self.tabs[i].state;
-                            let r = st.primary().range();
-                            st.apply_text_edits(vec![(r, code)], "AI: replace selection");
-                            self.focus_editor = true;
-                        }
-                    }
-                    crate::ai_panel::AiPanelEvent::OpenSettings => {
-                        self.settings_ui.page = settings_ui::SettingsPage::AiAssistant;
-                        self.dialog = Dialog::Settings;
-                    }
-                }
-            }
-        }
-        if self.learn.visible {
-            let theme = self.theme.clone();
-            let keymap = self.keymap.clone();
-            let ev = egui::Panel::right("learn_panel")
-                .resizable(true)
-                .default_size(340.0)
-                .min_size(240.0)
-                .show(ui, |ui| self.learn.ui(ui, &theme, &keymap))
-                .inner;
-            match ev {
-                Some(crate::learn_panel::LearnEvent::Start(i)) => self.start_lesson(i),
-                Some(crate::learn_panel::LearnEvent::Close) => self.learn.visible = false,
-                None => {}
-            }
-            // Document-state expectations of the active lesson.
-            if let Some(i) = self.active {
-                let tab = &self.tabs[i];
-                if tab
-                    .state
-                    .path
-                    .as_deref()
-                    .is_some_and(|p| self.learn.is_lesson_file(p))
-                    && self.learn_seen_version != Some(tab.state.doc.version())
-                {
-                    self.learn_seen_version = Some(tab.state.doc.version());
-                    let text = tab.state.doc.text();
-                    if self.learn.observe_text(&text) {
-                        self.lesson_completed();
-                    }
-                }
-            }
-        }
-        if self.layout.left_visible && self.project.is_some() {
-            let theme = self.theme.clone();
-            egui::Panel::left("project_panel")
-                .resizable(true)
-                .default_size(self.layout.left_width)
-                .min_size(140.0)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .selectable_label(
-                                self.left_tool == LeftTool::Project,
-                                egui::RichText::new(crate::i18n::tr_static("Project")).strong(),
-                            )
-                            .clicked()
-                        {
-                            self.left_tool = LeftTool::Project;
-                        }
-                        if ui
-                            .selectable_label(
-                                self.left_tool == LeftTool::Structure,
-                                egui::RichText::new(crate::i18n::tr_static("Structure")).strong(),
-                            )
-                            .clicked()
-                        {
-                            self.left_tool = LeftTool::Structure;
-                        }
-                        if ui
-                            .selectable_label(
-                                self.left_tool == LeftTool::Bookmarks,
-                                egui::RichText::new(crate::i18n::tr_static("Bookmarks")).strong(),
-                            )
-                            .clicked()
-                        {
-                            self.left_tool = LeftTool::Bookmarks;
-                        }
-                    });
-                    if self.left_tool == LeftTool::Project {
-                        ui.horizontal(|ui| {
-                            self.project_navigation_options(ui);
-                            ui.add_space(4.0);
-                            if ui.small_button("⟳").icon_hint("Refresh").clicked() {
-                                if let Some(p) = &mut self.project {
-                                    p.tree.invalidate_all();
-                                }
-                                self.refresh_project_files();
-                            }
-                            if ui
-                                .small_button("⊙")
-                                .icon_hint("Select Opened File (Alt+F1)")
-                                .clicked()
-                            {
-                                let ctx2 = ui.ctx().clone();
-                                self.handle_action(Action::SelectInProjectView, &ctx2);
-                            }
-                            if ui.small_button("⊟").icon_hint("Collapse All").clicked() {
-                                if let Some(p) = &mut self.project {
-                                    let root = p.root.clone();
-                                    p.tree.expanded.clear();
-                                    p.tree.expanded.insert(root);
-                                }
-                            }
-                        });
-                    }
-                    ui.separator();
-                    if self.left_tool == LeftTool::Structure {
-                        if !self.notebook_structure_view(ui){self.structure_view(ui);}
-                        return;
-                    }
-                    if self.left_tool == LeftTool::Bookmarks {
-                        self.bookmarks_view(ui);
-                        return;
-                    }
-                    ui.checkbox(
-                        &mut self.settings.editor.structure.show_members_in_project,
-                        "Show Members in Project View",
-                    );
-                    self.project_members_view(ui);
-                    self.project_view_toolbar(ui);
-                    let mut action = None;
-                    let keyboard = self.editor_controls_available();
-                    if let Some(p) = &mut self.project {
-                        p.tree.scratch_languages = self.settings_ui.textmate.scratch_languages();
-                        let owner = crate::run_context::ProjectOwner {root:p.root.clone(),session:self.file_session};
-                        ui.data_mut(|data| data.insert_temp(crate::run_context::tree_owner_key(), owner));
-                        action = p.tree.ui(ui, &theme, &self.keymap, keyboard);
-                    }
-                    self.autoscroll_to_source(ui.ctx());
-                    match action {
-                        Some(TreeAction::Invoke(path, action)) => {
-                            self.project_path_action(path, action, ui.ctx())
-                        }
-                        Some(TreeAction::InvokeMany(paths, action)) => {
-                            self.project_many_actions(paths, action)
-                        }
-                        Some(TreeAction::Transfer(paths, target, copy)) => {
-                            self.project_transfer_dialog(paths, target, copy)
-                        }
-                        Some(TreeAction::Clipboard(paths, cut)) => {
-                            self.project_clipboard(paths, cut, ui.ctx())
-                        }
-                        Some(TreeAction::Paste(target)) => self.project_paste(target, ui.ctx()),
-                        Some(TreeAction::DeleteMany(paths)) => self.project_delete_many(paths),
-                        Some(TreeAction::Analyze(path, kind)) => self.project_analyze(path, kind),
-                        Some(TreeAction::OpenAssociated(path)) => {
-                            self.project_open_associated(path)
-                        }
-                        Some(TreeAction::Encoding(path, encoding)) => {
-                            self.project_encoding(path, encoding)
-                        }
-                        Some(TreeAction::LineEndings(path, ending)) => {
-                            self.project_line_endings(path, ending)
-                        }
-                        Some(TreeAction::CreateGist(path)) => {
-                            self.project_create_gist(path, ui.ctx())
-                        }
-                        Some(TreeAction::OpenFile(path)) => {
-                            if self.settings.editor.open_in_preview_tab {
-                                self.open_preview(&path);
-                            } else {
-                                self.open_file(&path);
-                            }
-                            // A single click keeps the keyboard in the Project view.
-                            self.focus_editor = false;
-                        }
-                        Some(TreeAction::GenerateNativeStub(path)) => {
-                            if let Some(project) = &mut self.project {
-                                project.tree.selected = Some(path);
-                            }
-                            self.generate_native_stub();
-                        }
-                        Some(TreeAction::OpenInRightSplit(path)) => self.open_in_right_split(&path),
-                        Some(TreeAction::FocusEditor) => self.focus_editor = true,
-                        Some(TreeAction::OpenFileDoubleClick(path)) => {
-                            self.open_file(&path);
-                            if let Some(t) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                                t.preview = false;
-                            }
-                        }
-                        Some(TreeAction::NewFromTemplate(dir, name)) => {
-                            self.project_new_template(dir, name)
-                        }
-                        Some(TreeAction::EditFileTemplates) => self.project_edit_templates(),
-                        Some(TreeAction::NewDataSource(dir)) => self.project_new_data_source(&dir),
-                        Some(TreeAction::NewFile(dir, kind)) => {
-                            self.dialog = Dialog::NewFileKind {
-                                dir,
-                                kind,
-                                name: crate::plugin_host::default_file_name(kind)
-                                    .unwrap_or_else(|| default_name_for(kind).into()),
-                            }
-                        }
-                        Some(TreeAction::NewDirectory(dir)) => {
-                            self.dialog = Dialog::NewFileKind {
-                                dir,
-                                kind: "directory",
-                                name: "new_dir".into(),
-                            }
-                        }
-                        Some(TreeAction::NewPackage(dir)) => {
-                            self.dialog = Dialog::NewFileKind {
-                                dir,
-                                kind: "package",
-                                name: "new_package".into(),
-                            }
-                        }
-                        Some(TreeAction::Rename(path)) => self.open_tree_rename(path),
-                        Some(TreeAction::Delete(path)) => self.open_tree_delete(path),
-                        Some(TreeAction::CompareFile(path)) => {
-                            self.open_comparison_picker(Some(&path))
-                        }
-                        Some(TreeAction::LocalHistory(path)) => self.open_path_history(&path),
-                        Some(TreeAction::LocalHistoryLabel(path)) => self.begin_history_label(path),
-                        Some(TreeAction::CopyPath(path)) => {
-                            self.open_copy_path_target(copy_reference_paths::CopyTarget::path(
-                                path,
-                            ));
-                        }
-                        Some(TreeAction::CopyReference(path)) => {
-                            self.copy_reference_target(copy_reference_paths::CopyTarget::path(
-                                path,
-                            ));
-                        }
-                        Some(TreeAction::ContextRun(request)) => self.project_context_request(request),
-                        Some(TreeAction::Run(path)) => {
-                            self.launch_path(&path, crate::run_context::RunMode::Run)
-                        }
-                        Some(TreeAction::Debug(path)) => {
-                            self.launch_path(&path, crate::run_context::RunMode::Debug)
-                        }
-                        Some(TreeAction::NewScratch) => {
-                            self.dialog = Dialog::NewScratch(String::new(), 0)
-                        }
-                        Some(TreeAction::ChangeScratchLanguage(path, ext)) => {
-                            self.change_scratch_language(&path, &ext)
-                        }
-                        Some(TreeAction::OpenInTerminal(dir)) => {
-                            self.bottom = Some(BottomTool::Terminal);
-                            let env = crate::terminal_panel::terminal_env(
-                                self.settings.terminal.activate_virtualenv,
-                                self.project.as_ref().and_then(|p| p.interpreter.as_ref()),
-                            );
-                            if let Err(e) = self.terminal_panel.open(&dir, &env) {
-                                self.set_status(format!("Cannot open terminal: {e}"));
-                            }
-                        }
-                        Some(TreeAction::AddToGitignore(path)) => {
-                            if let Some(root) = self.vcs_workspace.mappings.root_for(&path).cloned().or_else(||self.project.as_ref().and_then(|p|p.git.as_ref()).map(|g|g.root().to_path_buf())) {
-                                let rel = path
-                                    .strip_prefix(&root)
-                                    .unwrap_or(&path)
-                                    .display()
-                                    .to_string();
-                                match rustpy_vcs::add_to_gitignore(&root, &rel) {
-                                    Ok(()) => {
-                                        self.set_status(format!("Added '{rel}' to .gitignore"))
-                                    }
-                                    Err(e) => self.set_status(e.to_string()),
-                                }
-                                if let Some(p) = &mut self.project {
-                                    p.git_refreshed = -100.0;
-                                }
-                            }
-                        }
-                        Some(TreeAction::MarkAs(path, kind)) => self.mark_directory(&path, kind),
-                        Some(TreeAction::RevealInFiles(path)) => {
-                            let dir = if path.is_dir() {
-                                path.clone()
-                            } else {
-                                path.parent().map(Path::to_path_buf).unwrap_or(path.clone())
-                            };
-                            let opener = if cfg!(target_os = "macos") {
-                                "open"
-                            } else if cfg!(windows) {
-                                "explorer"
-                            } else {
-                                "xdg-open"
-                            };
-                            match std::process::Command::new(opener).arg(&dir).spawn() {
-                                Ok(_) => self.set_status(format!("Opened {}", dir.display())),
-                                Err(e) => self.set_status(format!("Cannot open file manager: {e}")),
-                            }
-                        }
-                        Some(TreeAction::FindInDirectory(dir, replace)) => {
-                            let seed = self.selected_text_seed();
-                            self.find_in_files.open_in_directory(dir, replace, seed);
-                        }
-                        Some(TreeAction::SelectDir(_)) | None => {}
-                    }
-                });
-        }
         self.sync_tool_window_maximized();
+        self.tool_windows_docks(ui);
         // A maximized docked tool window takes the editor's place.
         let editor_hidden = self.editor_behind_tool_window();
-        if self.bottom.is_some() {
-            if self.floating_bottom {
-                let title = self
-                    .bottom
-                    .map(|t| t.title().to_string())
-                    .unwrap_or_default();
-                let mut dock = false;
-                let vp_id = egui::ViewportId::from_hash_of("floating_tool_window");
-                ui.ctx().show_viewport_immediate(
-                    vp_id,
-                    egui::ViewportBuilder::default()
-                        .with_title(format!("{title} – RustPy"))
-                        .with_inner_size([1000.0, 420.0])
-                        .with_maximized(self.bottom_maximized),
-                    |ctx, _class| {
-                        if ctx.input(|i| i.viewport().close_requested()) {
-                            dock = true;
-                        }
-                        let theme = self.theme.clone();
-                        egui::CentralPanel::default()
-                            .frame(egui::Frame::new().fill(theme.panel_bg))
-                            .show(ctx, |ui| self.bottom_panel(ui));
-                    },
-                );
-                if dock {
-                    self.floating_bottom = false;
-                    self.bottom_maximized = false;
-                }
-            } else {
-                let maximized = self.bottom_maximized;
-                bottom_dock::show_bottom_dock(ui, maximized, |ui| self.bottom_panel(ui));
-            }
-        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(rgb(self.scheme.editor.background)))
             .show(ui, |ui| {

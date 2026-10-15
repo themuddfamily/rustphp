@@ -231,42 +231,6 @@ impl IdeApp {
         }
     }
     pub(super) fn debug_session_tabs(&mut self, ui: &mut egui::Ui) {
-        let mut select = None;
-        let mut remove = None;
-        ui.horizontal_wrapped(|ui| {
-            if let Some(session) = &self.debug {
-                ui.strong(format!("{} [{:?}]", session.name, session.state));
-            }
-            for (index, (session, _)) in self.debug_sessions.iter().enumerate() {
-                if ui
-                    .selectable_label(false, format!("{} [{:?}]", session.name, session.state))
-                    .clicked()
-                {
-                    select = Some(index);
-                }
-            }
-            if !self.debug_sessions.is_empty() {
-                ui.menu_button("Close session", |ui| {
-                    for (index, (session, _)) in self.debug_sessions.iter().enumerate() {
-                        if ui.button(&session.name).clicked() {
-                            remove = Some(index);
-                            ui.close();
-                        }
-                    }
-                });
-            }
-        });
-        if let Some(index) = select {
-            let (session, panel) = self.debug_sessions.remove(index);
-            self.retain_debug_session();
-            self.debug = Some(session);
-            self.debug_panel = panel;
-            self.exec_point = None;
-            self.exec_point_column = None;
-            self.debug_was_stopped = false;
-        } else if let Some(index) = remove {
-            let (mut session, _) = self.debug_sessions.remove(index);
-            session.stop();
-        }
+        self.debug_tool_content_tabs(ui);
     }
 }

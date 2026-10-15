@@ -6,6 +6,7 @@
 
 pub mod branches;
 pub mod help;
+pub mod tool_windows;
 pub mod web_browsers;
 pub mod bundle;
 pub mod settings_sync;
@@ -963,6 +964,7 @@ impl Default for UpdateSettings {
 #[serde(default)]
 pub struct Settings {
     pub diagnostics: diagnostics::Settings,
+    pub tool_window_layouts: tool_windows::Layouts,
     pub scientific: scientific::ScientificSettings,
     pub shared_indexes: shared_indexes::SharedIndexesSettings,
     pub data_files:data_files::DataFileSettings,
@@ -1737,6 +1739,7 @@ pub(crate) fn deserialize_editor_layout<'de, D: serde::Deserializer<'de>>(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolWindowLayout {
+    pub framework: tool_windows::Framework,
     /// The left tool window (`left_tool`) is shown.
     pub project_visible: bool,
     /// Width of the left tool window.
@@ -1759,6 +1762,7 @@ pub struct ToolWindowLayout {
 impl Default for ToolWindowLayout {
     fn default() -> Self {
         Self {
+            framework: Default::default(),
             project_visible: true,
             project_width: 260.0,
             structure_visible: false,

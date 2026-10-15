@@ -59,6 +59,8 @@ pub struct RunPanel {
 
 #[derive(Default)]
 struct TabState {
+    title: String,
+    color: Option<[u8; 3]>,
     console: ConsoleView,
     external_links: Option<crate::external_tool_workspace::ConsoleLinks>,
     input: String,
@@ -121,7 +123,13 @@ impl Default for RunPanel {
 }
 
 impl RunPanel {
-    pub(crate) fn set_external_tool_links(&mut self,id:u64,links:crate::external_tool_workspace::ConsoleLinks){self.tabs.entry(id).or_default().external_links=Some(links);}
+    pub(crate) fn set_external_tool_links(
+        &mut self,
+        id: u64,
+        links: crate::external_tool_workspace::ConsoleLinks,
+    ) {
+        self.tabs.entry(id).or_default().external_links = Some(links);
+    }
     pub(crate) fn claims_context_menu(
         &self,
         ctx: &egui::Context,
@@ -385,16 +393,54 @@ impl RunPanel {
                     "{}{}{}",
                     if session.is_running() { "▶ " } else { "" },
                     if pinned { "📌 " } else { "" },
-                    session.name
+                    self.tabs
+                        .get(&session.id)
+                        .filter(|tab| !tab.title.is_empty())
+                        .map(|tab| tab.title.as_str())
+                        .unwrap_or(&session.name)
                 );
                 let response = ui.selectable_label(
                     self.active == Some(session.id),
-                    egui::RichText::new(label).color(if session.is_running() {
-                        theme.success
-                    } else {
-                        theme.text
-                    }),
+                    egui::RichText::new(label).color(
+                        if let Some(color) = self.tabs.get(&session.id).and_then(|tab| tab.color) {
+                            egui::Color32::from_rgb(color[0], color[1], color[2])
+                        } else if session.is_running() {
+                            theme.success
+                        } else {
+                            theme.text
+                        },
+                    ),
                 );
+                response.context_menu(|ui| {
+                    let tab = self.tabs.entry(session.id).or_default();
+                    ui.checkbox(&mut tab.pinned, "Pin tab");
+                    ui.label("Rename tab");
+                    ui.text_edit_singleline(&mut tab.title);
+                    let mut color = tab.color.unwrap_or([120, 160, 220]);
+                    if ui.color_edit_button_srgb(&mut color).changed() {
+                        tab.color = Some(color);
+                    }
+                    if ui.button("Reset color").clicked() {
+                        tab.color = None;
+                    }
+                    if ui.button("Close Other Tabs (finished only)").clicked() {
+                        events.extend(
+                            self.sessions
+                                .iter()
+                                .filter(|other| {
+                                    other.id != session.id
+                                        && !other.is_running()
+                                        && !self.tabs.get(&other.id).is_some_and(|tab| tab.pinned)
+                                })
+                                .map(|other| RunPanelEvent::Close(other.id)),
+                        );
+                        ui.close();
+                    }
+                    if ui.button("Close").clicked() {
+                        events.push(RunPanelEvent::Close(session.id));
+                        ui.close();
+                    }
+                });
                 if response.clicked() {
                     self.active = Some(session.id);
                     self.tabs.entry(session.id).or_default().background = false;
@@ -607,8 +653,12 @@ impl RunPanel {
                 (ui.available_height() / height).max(4.0) as u16,
             );
         }
-        let mut console_settings=self.settings.clone();
-        if let Some(links)=&tab.external_links{let mut filters=links.filters.clone();filters.extend(console_settings.link_filters);console_settings.link_filters=filters;}
+        let mut console_settings = self.settings.clone();
+        if let Some(links) = &tab.external_links {
+            let mut filters = links.filters.clone();
+            filters.extend(console_settings.link_filters);
+            console_settings.link_filters = filters;
+        }
         tab.console.configure(&console_settings);
         tab.console.set_announcement_owner(self.announcement_owner);
         let buffer = tab.paused.as_ref().unwrap_or(&session.console);
@@ -627,11 +677,25 @@ impl RunPanel {
         for action in actions {
             match action {
                 ConsoleAction::OpenFile(path, line) => {
-                    if let Some(path)=tab.external_links.as_ref().map(|links|crate::external_tool_workspace::output_path(&path,links)).unwrap_or(Some(path)){events.push(RunPanelEvent::OpenFile(path,line));}
+                    if let Some(path) = tab
+                        .external_links
+                        .as_ref()
+                        .map(|links| crate::external_tool_workspace::output_path(&path, links))
+                        .unwrap_or(Some(path))
+                    {
+                        events.push(RunPanelEvent::OpenFile(path, line));
+                    }
                 }
                 ConsoleAction::OpenUrl(url) => events.push(RunPanelEvent::OpenUrl(url)),
                 ConsoleAction::SelectInProject(path) => {
-                    if let Some(path)=tab.external_links.as_ref().map(|links|crate::external_tool_workspace::output_path(&path,links)).unwrap_or(Some(path)){events.push(RunPanelEvent::SelectInProject(path));}
+                    if let Some(path) = tab
+                        .external_links
+                        .as_ref()
+                        .map(|links| crate::external_tool_workspace::output_path(&path, links))
+                        .unwrap_or(Some(path))
+                    {
+                        events.push(RunPanelEvent::SelectInProject(path));
+                    }
                 }
                 ConsoleAction::ClearAll => {
                     session.clear_output();

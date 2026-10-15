@@ -36,7 +36,7 @@ const BOTTOM: &[(BottomTool, Action)] = &[
     (BottomTool::Terminal, Action::ToggleTerminal),
     (BottomTool::PythonConsole, Action::TogglePythonConsole),
     (BottomTool::SciView, Action::ToggleSciView),
-    (BottomTool::Documentation,Action::ToggleDocumentationView),
+    (BottomTool::Documentation, Action::ToggleDocumentationView),
     (BottomTool::Run, Action::ToggleRunView),
     (BottomTool::Debug, Action::ToggleDebugView),
     (BottomTool::Tests, Action::ToggleTestsView),
@@ -62,6 +62,44 @@ const BOTTOM: &[(BottomTool, Action)] = &[
 ];
 
 impl IdeApp {
+    pub(super) fn framework_tool_for_action(action: Action) -> Option<layout::ToolRef> {
+        LEFT.iter()
+            .chain(RIGHT)
+            .find(|(_, _, candidate)| *candidate == action)
+            .and_then(|(tool, _, _)| Self::stripe_id(*tool))
+            .and_then(|id| layout::tool_ref_by_id(&id))
+            .or_else(|| {
+                BOTTOM
+                    .iter()
+                    .find(|(_, candidate)| *candidate == action)
+                    .map(|(tool, _)| layout::ToolRef::Bottom(*tool))
+            })
+    }
+    fn placed_stripe_tools(&self, edge: usize) -> Vec<(StripeTool, &'static str, Action)> {
+        LEFT.iter()
+            .copied()
+            .chain(RIGHT.iter().copied())
+            .chain(
+                BOTTOM
+                    .iter()
+                    .map(|(tool, action)| (StripeTool::Bottom(*tool), tool.title(), *action)),
+            )
+            .filter(|(tool, _, _)| {
+                Self::stripe_id(*tool).is_some_and(|id| {
+                    let p = self.layout.tools.saved.placement(&id);
+                    p.sidebar && p.slot.edge() == edge
+                })
+            })
+            .collect()
+    }
+    fn stripe_id(tool: StripeTool) -> Option<String> {
+        match tool {
+            StripeTool::Left(tool) => Some(layout::tool_ref_id(layout::ToolRef::Left(tool))),
+            StripeTool::Bottom(tool) => Some(layout::tool_ref_id(layout::ToolRef::Bottom(tool))),
+            StripeTool::Ai => Some(layout::tool_ref_id(layout::ToolRef::Ai)),
+            StripeTool::Learn => Some(layout::tool_ref_id(layout::ToolRef::Learn)),
+        }
+    }
     fn shows_tool_stripes(&self) -> bool {
         self.project.is_some()
             && self.shows_chrome()
@@ -70,10 +108,18 @@ impl IdeApp {
 
     fn stripe_selected(&self, tool: StripeTool) -> bool {
         match tool {
-            StripeTool::Left(t) => self.layout.left_visible && self.left_tool == t,
-            StripeTool::Bottom(t) => self.bottom == Some(t),
-            StripeTool::Ai => self.ai_panel.visible,
-            StripeTool::Learn => self.learn.visible,
+            StripeTool::Left(t) => self
+                .framework_visible()
+                .contains(&layout::tool_ref_id(layout::ToolRef::Left(t))),
+            StripeTool::Bottom(t) => self
+                .framework_visible()
+                .contains(&layout::tool_ref_id(layout::ToolRef::Bottom(t))),
+            StripeTool::Ai => self
+                .framework_visible()
+                .contains(&layout::tool_ref_id(layout::ToolRef::Ai)),
+            StripeTool::Learn => self
+                .framework_visible()
+                .contains(&layout::tool_ref_id(layout::ToolRef::Learn)),
         }
     }
 
@@ -82,18 +128,31 @@ impl IdeApp {
         // Python Console always opens. A selected stripe button always hides.
         if self.stripe_selected(tool) {
             match tool {
-                StripeTool::Left(_) => self.layout.left_visible = false,
-                StripeTool::Bottom(_) => self.bottom = None,
-                StripeTool::Ai | StripeTool::Learn => self.handle_action(action, ctx),
+                StripeTool::Left(_) | StripeTool::Bottom(_) => {
+                    if let Some(id) = Self::stripe_id(tool) {
+                        self.hide_framework_tool(&id);
+                    }
+                }
+                StripeTool::Ai | StripeTool::Learn => {
+                    if let Some(id) = Self::stripe_id(tool) {
+                        self.hide_framework_tool(&id);
+                    }
+                }
             }
             self.focus_editor = true;
         } else {
             self.handle_action(action, ctx);
+            if let Some(id) = Self::stripe_id(tool) {
+                let slot = self.layout.tools.saved.placement(&id).slot;
+                self.layout.tools.saved.selected.insert(slot, id.clone());
+                self.layout.tools.focused = Some(id);
+            }
             self.focus_editor = false;
             match tool {
                 StripeTool::Left(t) => self.layout.last_tool = Some(layout::ToolRef::Left(t)),
                 StripeTool::Bottom(t) => self.layout.last_tool = Some(layout::ToolRef::Bottom(t)),
-                StripeTool::Ai | StripeTool::Learn => {}
+                StripeTool::Ai => self.layout.last_tool = Some(layout::ToolRef::Ai),
+                StripeTool::Learn => self.layout.last_tool = Some(layout::ToolRef::Learn),
             }
         }
     }
@@ -104,11 +163,12 @@ impl IdeApp {
             return;
         }
         let theme = self.theme.clone();
+        let tools = self.placed_stripe_tools(0);
         egui::Panel::left("persistent_left_tool_stripe")
             .resizable(false)
             .exact_size(24.0)
             .frame(egui::Frame::new().fill(theme.panel_bg))
-            .show(ui, |ui| self.vertical_tool_stripe(ui, LEFT, false));
+            .show(ui, |ui| self.vertical_tool_stripe(ui, &tools, false));
     }
 
     /// Call before AI/Learn right panels; both buttons remain independently usable.
@@ -117,11 +177,12 @@ impl IdeApp {
             return;
         }
         let theme = self.theme.clone();
+        let tools = self.placed_stripe_tools(1);
         egui::Panel::right("persistent_right_tool_stripe")
             .resizable(false)
             .exact_size(24.0)
             .frame(egui::Frame::new().fill(theme.panel_bg))
-            .show(ui, |ui| self.vertical_tool_stripe(ui, RIGHT, true));
+            .show(ui, |ui| self.vertical_tool_stripe(ui, &tools, true));
     }
 
     fn vertical_tool_stripe(
@@ -150,6 +211,9 @@ impl IdeApp {
                         egui::vec2(ui.available_width(), galley.size().x + 16.0),
                         egui::Sense::click(),
                     );
+                    if let Some(id) = Self::stripe_id(tool) {
+                        self.layout.tools.stripes.insert(id, rect);
+                    }
                     let response = response.on_hover_text(format!(
                         "{} {}",
                         if selected { "Hide" } else { "Show" },
@@ -218,6 +282,7 @@ impl IdeApp {
             return;
         }
         let theme = self.theme.clone();
+        let tools = self.placed_stripe_tools(3);
         egui::Panel::bottom("persistent_bottom_tool_stripe")
             .resizable(false)
             .exact_size(self.settings.appearance.ui_font_size + 12.0)
@@ -226,12 +291,12 @@ impl IdeApp {
                 ui.horizontal(|ui| {
                     // Reserve room for the overflow control before fitting tabs.
                     let mut remaining = (ui.available_width() - 75.0).max(0.0);
-                    let mut first_hidden = BOTTOM.len();
-                    for (index, &(tool, action)) in BOTTOM.iter().enumerate() {
+                    let mut first_hidden = tools.len();
+                    for (index, &(tool, name, action)) in tools.iter().enumerate() {
                         let width = ui
                             .painter()
                             .layout_no_wrap(
-                                crate::i18n::tr_static(tool.title()).to_string(),
+                                crate::i18n::tr_static(name).to_string(),
                                 egui::FontId::proportional(self.settings.appearance.ui_font_size),
                                 theme.text,
                             )
@@ -243,15 +308,15 @@ impl IdeApp {
                             break;
                         }
                         remaining -= width + ui.spacing().item_spacing.x;
-                        self.bottom_stripe_button(ui, tool, action);
+                        self.horizontal_stripe_button(ui, tool, name, action);
                     }
-                    if first_hidden < BOTTOM.len() {
+                    if first_hidden < tools.len() {
                         let overflow = ui.menu_button("More…", |ui| {
                             egui::ScrollArea::vertical()
                                 .max_height(400.0)
                                 .show(ui, |ui| {
-                                    for &(tool, action) in &BOTTOM[first_hidden..] {
-                                        if self.bottom_stripe_button(ui, tool, action) {
+                                    for &(tool, name, action) in &tools[first_hidden..] {
+                                        if self.horizontal_stripe_button(ui, tool, name, action) {
                                             ui.close();
                                         }
                                     }
@@ -266,28 +331,50 @@ impl IdeApp {
             });
     }
 
-    fn bottom_stripe_button(
+    fn horizontal_stripe_button(
         &mut self,
         ui: &mut egui::Ui,
-        tool: BottomTool,
+        tool: StripeTool,
+        name: &'static str,
         action: Action,
     ) -> bool {
-        let selected = self.stripe_selected(StripeTool::Bottom(tool));
+        let selected = self.stripe_selected(tool);
         let response = ui
-            .selectable_label(selected, crate::i18n::tr_static(tool.title()))
+            .selectable_label(selected, crate::i18n::tr_static(name))
             .on_hover_text(format!(
                 "{} {}",
                 if selected { "Hide" } else { "Show" },
-                tool.title()
+                name
             ));
         #[cfg(test)]
-        remember_hit(ui.ctx(), Some(StripeTool::Bottom(tool)), response.rect);
+        remember_hit(ui.ctx(), Some(tool), response.rect);
+        if let Some(id) = Self::stripe_id(tool) {
+            self.layout.tools.stripes.insert(id, response.rect);
+        }
         if response.clicked() {
-            self.activate_stripe(StripeTool::Bottom(tool), action, ui.ctx());
+            self.activate_stripe(tool, action, ui.ctx());
             true
         } else {
             false
         }
+    }
+    pub(super) fn top_tool_stripe(&mut self, ui: &mut egui::Ui) {
+        if !self.shows_tool_stripes() {
+            return;
+        }
+        let tools = self.placed_stripe_tools(2);
+        if tools.is_empty() {
+            return;
+        }
+        egui::Panel::top("persistent_top_tool_stripe")
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (tool, name, action) in tools {
+                        self.horizontal_stripe_button(ui, tool, name, action);
+                    }
+                });
+            });
     }
 }
 

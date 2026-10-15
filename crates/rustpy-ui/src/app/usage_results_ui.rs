@@ -10,6 +10,9 @@ pub(super) struct Target {
 }
 #[derive(Clone, Default)]
 struct Saved {
+    alias: String,
+    color: Option<[u8; 3]>,
+    protected: bool,
     session: Session,
     target: Option<Target>,
     options: Options,
@@ -76,6 +79,9 @@ impl UsageUi {
         if let Some(index) = self.active_pin {
             if let Some(saved) = self.pinned.get_mut(index) {
                 *saved = Saved {
+                    alias: saved.alias.clone(),
+                    color: saved.color,
+                    protected: saved.protected,
                     session: self.session.clone(),
                     target: self.target.clone(),
                     options: self.options.clone(),
@@ -103,16 +109,15 @@ impl UsageUi {
     }
     fn pin(&mut self) {
         self.store_active_pin();
-        if self.pinned.len() == 8 {
-            self.pinned.remove(0);
-            self.active_pin = self.active_pin.and_then(|index| index.checked_sub(1));
-        }
+        if self.pinned.len()>=64{return;}
         self.pinned.push(Saved {
+            protected: true,
             session: self.session.clone(),
             target: self.target.clone(),
             options: self.options.clone(),
             scope_choice: self.scope_choice,
             scope_paths: self.scope_paths.clone(),
+            ..Default::default()
         });
         self.active_pin = Some(self.pinned.len() - 1);
     }
@@ -215,7 +220,7 @@ impl IdeApp {
             }
             if ui
                 .add_enabled(
-                    !state.session.hits.is_empty() && !state.searching,
+                    !state.session.hits.is_empty() && !state.searching && state.pinned.len()<64,
                     egui::Button::new("Pin search tab"),
                 )
                 .clicked()
@@ -229,13 +234,38 @@ impl IdeApp {
         });
         let mut select_pin = None;
         let mut close_pin = None;
+        let mut close_others = None;
         ui.horizontal_wrapped(|ui| {
-            for (index, saved) in state.pinned.iter().enumerate() {
+            for (index, saved) in state.pinned.iter_mut().enumerate() {
                 ui.push_id(("pinned_usage", index), |ui| {
-                    if ui
-                        .selectable_label(false, format!("📌 {}", saved.session.title))
-                        .clicked()
-                    {
+                    let title = if saved.alias.is_empty() {
+                        &saved.session.title
+                    } else {
+                        &saved.alias
+                    };
+                    let mut text = egui::RichText::new(format!(
+                        "{}{}",
+                        if saved.protected { "📌 " } else { "" },
+                        title
+                    ));
+                    if let Some(color) = saved.color {
+                        text = text.color(egui::Color32::from_rgb(color[0], color[1], color[2]));
+                    }
+                    let response = ui.selectable_label(false, text);
+                    response.context_menu(|ui| {
+                        ui.checkbox(&mut saved.protected, "Pin tab");
+                        ui.label("Rename tab");
+                        ui.text_edit_singleline(&mut saved.alias);
+                        let mut color = saved.color.unwrap_or([120, 160, 220]);
+                        if ui.color_edit_button_srgb(&mut color).changed() {
+                            saved.color = Some(color);
+                        }
+                        if ui.button("Close Other Tabs").clicked() {
+                            close_others = Some(index);
+                            ui.close();
+                        }
+                    });
+                    if response.clicked() {
                         select_pin = Some(index);
                     }
                     if ui
@@ -248,6 +278,24 @@ impl IdeApp {
                 });
             }
         });
+        if let Some(keep) = close_others {
+            state.store_active_pin();
+            let active = state.active_pin;
+            let mut retained = Vec::new();
+            let mut next_active = None;
+            for (index, saved) in state.pinned.drain(..).enumerate() {
+                if index == keep || saved.protected {
+                    if active == Some(index) {
+                        next_active = Some(retained.len());
+                    }
+                    retained.push(saved);
+                }
+            }
+            state.pinned = retained;
+            state.active_pin = next_active;
+            select_pin = None;
+            close_pin = None;
+        }
         if let Some(index) = select_pin {
             state.store_active_pin();
             let saved = state.pinned[index].clone();
@@ -308,7 +356,9 @@ impl IdeApp {
         }
         ui.horizontal_wrapped(|ui| {
             ui.label("Filter:");
-            ui.text_edit_singleline(&mut state.filter);
+            let speed=crate::tool_tabs::type_to_filter(ui.ctx(),state.row_focus.as_ref().map(|(_,id)|*id),&mut state.filter);
+            let search=ui.text_edit_singleline(&mut state.filter);
+            if speed{search.request_focus();}
             egui::ComboBox::from_id_salt("usage_group")
                 .selected_text(format!("{:?}", state.group))
                 .show_ui(ui, |ui| {

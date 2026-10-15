@@ -313,6 +313,7 @@ pub(super) struct SettingsUi {
 
 /// What the Settings dialog can change in place: restored on Cancel.
 pub(super) struct SettingsSnapshot {
+    pub tool_bar_options:(bool,bool),
     pub settings: Settings,
     pub project_watchers: Vec<rustpy_settings::FileWatcher>,
     pub watcher_root: Option<PathBuf>,
@@ -830,6 +831,7 @@ impl IdeApp {
     fn take_settings_snapshot(&mut self) {
         self.load_file_watchers();
         self.settings_ui.snapshot = Some(Box::new(SettingsSnapshot {
+            tool_bar_options:(self.layout.tools.saved.side_by_side,self.layout.tools.saved.group_tabs),
             settings: self.settings.clone(),
             project_watchers: self.watcher_runtime.project.clone(),
             watcher_root: self.project.as_ref().map(|p| p.root.clone()),
@@ -848,6 +850,8 @@ impl IdeApp {
         };
         if self.project.as_ref().map(|p| p.root.clone()) == snap.watcher_root {
             self.watcher_runtime.project = snap.project_watchers;
+            self.layout.tools.saved.side_by_side=snap.tool_bar_options.0;
+            self.layout.tools.saved.group_tabs=snap.tool_bar_options.1;
         }
         self.settings = snap.settings;
         self.scheme = snap.scheme;
@@ -1125,6 +1129,7 @@ impl IdeApp {
                 .filter(|p| {
                     (*p == SettingsPage::FileWatchers
                         && s.project_watchers != self.watcher_runtime.project)
+                        || (*p == SettingsPage::Appearance && (s.tool_bar_options!=(self.layout.tools.saved.side_by_side,self.layout.tools.saved.group_tabs)||s.settings.tool_window_layouts!=self.settings.tool_window_layouts))
                         || page_modified(*p, &s.settings, &self.settings)
                         || (*p == SettingsPage::ColorScheme && s.scheme != self.scheme)
                 })
@@ -1715,6 +1720,7 @@ impl IdeApp {
     }
 
     fn page_appearance(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.tool_window_bars_settings(ui);
         ui.heading(tr_static("Theme"));
         ui.horizontal(|ui| {
             let current = self.settings.appearance.theme.clone();

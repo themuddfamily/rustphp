@@ -73,12 +73,13 @@ pub(super) fn set_keyboard_height(ctx: &egui::Context, height: f32) {
 impl IdeApp {
     /// Whether a maximized docked tool window covers the editor area.
     pub(super) fn editor_behind_tool_window(&self) -> bool {
-        self.bottom.is_some() && !self.floating_bottom && self.bottom_maximized
+        self.layout.tools.saved.maximized.as_ref().is_some_and(|id|self.framework_visible().contains(id)) || (self.bottom.is_some() && !self.floating_bottom && self.bottom_maximized)
     }
 
     /// A maximized tool window gives the editor back when it is hidden, and when
     /// something wants the editor (navigation to a file, Escape to the editor).
     pub(super) fn sync_tool_window_maximized(&mut self) {
+        if self.focus_editor && !self.tabs.is_empty() {self.layout.tools.saved.maximized=None;}
         if self.bottom.is_none()
             || (self.editor_behind_tool_window() && self.focus_editor && !self.tabs.is_empty())
         {

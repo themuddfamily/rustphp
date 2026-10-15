@@ -285,9 +285,10 @@ impl IdeApp {
     pub(super) fn draw_notifications(&mut self, ctx: &egui::Context) {
         self.sync_notification_groups();
         let theme = self.theme.clone();
+        let anchor=self.tool_notification_anchor(ctx);
         for ev in self
             .notifications
-            .show_balloons(ctx, &theme, notification_clock())
+            .show_balloons_at(ctx, &theme, notification_clock(),anchor)
         {
             self.handle_notification_event(ev, ctx);
         }

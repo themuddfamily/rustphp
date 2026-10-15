@@ -72,6 +72,7 @@ pub mod terminal_panel;
 pub mod test_panel;
 pub mod text_selection;
 pub mod theme;
+mod tool_tabs;
 mod todo_patterns;
 
 /// Run as `GIT_ASKPASS`/`SSH_ASKPASS` by a git process of the IDE: forwards

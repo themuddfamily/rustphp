@@ -8,6 +8,7 @@ use rustpy_project::{RunConfig, RunConfigKind};
 use rustpy_run::SessionStatus;
 
 use crate::theme::UiTheme;
+mod tabs;
 
 pub enum ServicesEvent {
     Select(ServiceId),
@@ -91,6 +92,7 @@ pub struct ServicesInput<'a> {
 
 #[derive(Default)]
 pub struct ServicesPanel {
+    tabs: Vec<(ServiceId,crate::tool_tabs::Appearance)>,
     accessibility_blocked: bool,
     menu_owner: Option<(egui::Id, bool, String)>,
     pub selected_config: Option<String>,
@@ -442,6 +444,7 @@ impl ServicesPanel {
         input: ServicesInput<'_>,
     ) -> Vec<ServicesEvent> {
         let mut events = Vec::new();
+        self.content_tabs(ui,&input,&mut events);
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("+ Add service", |ui| {
                 for (label, service) in [
@@ -471,7 +474,9 @@ impl ServicesPanel {
                 });
             ui.checkbox(&mut self.show_finished, "Show finished");
         });
-        ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter services…"));
+        let speed=crate::tool_tabs::type_to_filter(ui.ctx(),self.menu_owner.as_ref().map(|(id,_,_)|*id),&mut self.filter);
+        let search=ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter services…"));
+        if speed{search.request_focus();}
         egui::ScrollArea::vertical()
             .id_salt("services_scroll")
             .auto_shrink([false, false])
