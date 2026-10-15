@@ -53,6 +53,9 @@ pub(crate) struct Binding {
 }
 #[cfg(target_os = "macos")]
 impl Binding {
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
+    }
     pub(crate) fn close(&self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         if !self.closing.swap(true, Ordering::AcqRel) {
@@ -309,6 +312,10 @@ impl Host {
             .or(self.focused)
             .or_else(|| self.windows.keys().next().copied());
         if let Some(id) = selected {
+            if self.windows[&id].app.native_project_is_closing() {
+                incoming.reject("Busy: this native project window is retiring");
+                return;
+            }
             if self.windows.get_mut(&id).unwrap().accept_request(incoming) {
                 ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
@@ -399,14 +406,35 @@ impl eframe::App for Host {
             }
         }
         for (id, shell) in &mut self.windows {
-            shell.serve_on(ctx, *id);
+            if shell.app.native_project_is_closing() {
+                // Close was approved for the captured documents/process owners.
+                // Durable retirement may retry; never accept a new document in
+                // that interval. Guarded Quit controls and wait handles remain owned.
+                shell.drive_quit();
+                for _ in 0..QUEUE {
+                    let Some(request) = shell
+                        .server
+                        .as_ref()
+                        .and_then(rustpy_cli::ipc::Server::try_recv)
+                    else {
+                        break;
+                    };
+                    request.reject("Busy: this native project window is retiring");
+                }
+            } else {
+                shell.serve_on(ctx, *id);
+            }
             shell.request_global_quit();
             if shell.app.coordinated_quit_active() {
                 ctx.request_repaint_of(*id);
             }
         }
         self.drain(ctx);
-        if !self.windows.values().any(|shell| shell.frozen()) {
+        if !self
+            .windows
+            .values()
+            .any(|shell| shell.frozen() || shell.app.native_project_is_closing())
+        {
             if let Some(shell) = self.focused.and_then(|id| self.windows.get_mut(&id)) {
                 shell
                     .app
@@ -444,7 +472,7 @@ impl eframe::App for Host {
                     // Immediate viewports bypass eframe's root App input
                     // hook. Route this viewport's actual events to its own
                     // app before any editor/shortcut consumer sees them.
-                    if !shell.frozen() {
+                    if !shell.frozen() && !shell.app.native_project_is_closing() {
                         let mut input = ui.ctx().input(|state| state.raw.clone());
                         shell.raw_input_hook(ui.ctx(), &mut input);
                         ui.ctx().input_mut(|state| {
@@ -456,7 +484,12 @@ impl eframe::App for Host {
                     if ui.input(|input| input.viewport().focused == Some(true)) {
                         focused = Some(*id);
                     }
-                    shell.ui(ui, frame);
+                    if shell.app.native_project_is_closing() && !shell.app.coordinated_quit_active()
+                    {
+                        shell.app.native_project_retirement_ui(ui);
+                    } else {
+                        shell.ui(ui, frame);
+                    }
                 },
             );
             if !self.configured.contains(id) {
@@ -523,7 +556,9 @@ impl eframe::App for Host {
     }
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         if let Some(shell) = self.windows.get_mut(&input.viewport_id) {
-            shell.raw_input_hook(ctx, input);
+            if !shell.app.native_project_is_closing() {
+                shell.raw_input_hook(ctx, input);
+            }
         }
     }
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -557,7 +592,12 @@ mod fixtures {
             closing: Arc::new(AtomicBool::new(false)),
         };
         let ctx = egui::Context::default();
+        assert!(!binding.is_closing());
         binding.close(&ctx);
+        assert!(
+            binding.is_closing(),
+            "Admission freezes before the host drains its queue"
+        );
         binding.close(&ctx);
         assert!(matches!(receiver.try_recv().unwrap(),Command::Close(actual) if actual==id));
         assert!(
@@ -586,6 +626,9 @@ mod fixtures {
 
 #[cfg(not(target_os = "macos"))]
 impl Binding {
+    pub(crate) fn is_closing(&self) -> bool {
+        false
+    }
     pub(crate) fn close(&self, _ctx: &egui::Context) {}
 }
 #[cfg(not(target_os = "macos"))]
