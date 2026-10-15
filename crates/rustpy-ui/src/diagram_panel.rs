@@ -11,6 +11,8 @@ use crate::theme::UiTheme;
 
 #[derive(Clone, Debug)]
 pub struct DiagramClass {
+    /// Stable physical class identity, independent of its display name.
+    pub id: String,
     pub name: String,
     pub path: PathBuf,
     pub range: TextRange,
@@ -28,6 +30,13 @@ pub struct DiagramPanel {
     pub title: String,
     pub classes: Vec<DiagramClass>,
     pub show_members: bool,
+    pub show_fields: bool,
+    pub show_methods: bool,
+    pub show_dependencies: bool,
+    pub show_implementations: bool,
+    pub dependencies: Vec<(String, String)>,
+    pub implementations: Vec<(String, String)>,
+    export_message: Option<String>,
     pub zoom: f32,
     pub pan: Vec2,
     pub positions: HashMap<String, Pos2>,
@@ -46,6 +55,13 @@ impl DiagramPanel {
         self.zoom = 1.0;
         self.pan = Vec2::ZERO;
         self.show_members = true;
+        self.show_fields = true;
+        self.show_methods = true;
+        self.show_dependencies = true;
+        self.show_implementations = true;
+        self.dependencies.clear();
+        self.implementations.clear();
+        self.export_message = None;
         self.layout();
     }
 
@@ -56,7 +72,7 @@ impl DiagramPanel {
 
     /// Layered layout: depth = longest path to a root (class without known bases).
     fn layout(&mut self) {
-        let names: Vec<String> = self.classes.iter().map(|c| c.name.clone()).collect();
+        let names: Vec<String> = self.classes.iter().map(|c| c.id.clone()).collect();
         let mut depth: HashMap<String, usize> = HashMap::new();
         fn depth_of(
             name: &str,
@@ -72,11 +88,11 @@ impl DiagramPanel {
             }
             let d = classes
                 .iter()
-                .find(|c| c.name == name)
+                .find(|c| c.id == name)
                 .map(|c| {
                     c.bases
                         .iter()
-                        .filter(|b| classes.iter().any(|x| &x.name == *b))
+                        .filter(|b| classes.iter().any(|x| &x.id == *b))
                         .map(|b| depth_of(b, classes, memo, guard + 1) + 1)
                         .max()
                         .unwrap_or(0)
@@ -105,6 +121,91 @@ impl DiagramPanel {
         }
     }
 
+    /// Standalone vector image of the current layout, with the same relationship/member filters.
+    pub fn svg_image(&self) -> String {
+        fn escape(text: &str) -> String {
+            text.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+                .replace('\'', "&apos;")
+        }
+        let max_x = self
+            .positions
+            .values()
+            .map(|pos| pos.x + 240.0)
+            .fold(300.0_f32, f32::max);
+        let max_y = self
+            .positions
+            .values()
+            .map(|pos| pos.y + 380.0)
+            .fold(200.0_f32, f32::max);
+        let min_x = self
+            .positions
+            .values()
+            .map(|pos| pos.x - 10.0)
+            .fold(0.0_f32, f32::min);
+        let min_y = self
+            .positions
+            .values()
+            .map(|pos| pos.y - 10.0)
+            .fold(0.0_f32, f32::min);
+        let mut image = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{min_x} {min_y} {} {}\"><title>{}</title><defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto-start-reverse\"><path d=\"M0 0 L10 5 L0 10 z\" fill=\"white\" stroke=\"#333\"/></marker></defs>", max_x-min_x, max_y-min_y, escape(&self.title));
+        for class in &self.classes {
+            let from = self.positions.get(&class.id).copied().unwrap_or_default();
+            for base in &class.bases {
+                let implementation = self
+                    .implementations
+                    .contains(&(class.id.clone(), base.clone()));
+                if implementation && !self.show_implementations {
+                    continue;
+                }
+                if let Some(to) = self.positions.get(base) {
+                    image.push_str(&format!("<path d=\"M{} {} L{} {}\" fill=\"none\" stroke=\"#333\" {} marker-end=\"url(#arrow)\"/>", from.x+105.0, from.y, to.x+105.0, to.y+26.0, if implementation { "stroke-dasharray=\"5 3\"" } else { "" }));
+                }
+            }
+        }
+        if self.show_dependencies {
+            for (source, target) in &self.dependencies {
+                if let (Some(from), Some(to)) =
+                    (self.positions.get(source), self.positions.get(target))
+                {
+                    image.push_str(&format!("<path d=\"M{} {} L{} {}\" stroke=\"#4682b4\" stroke-dasharray=\"3 3\" marker-end=\"url(#arrow)\"/>",from.x+210.0,from.y+13.0,to.x,to.y+13.0));
+                }
+            }
+        }
+        for class in &self.classes {
+            let pos = self.positions.get(&class.id).copied().unwrap_or_default();
+            let fields = if self.show_members && self.show_fields {
+                class.fields.iter().take(8).collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            let methods = if self.show_members && self.show_methods {
+                class.methods.iter().take(10).collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            image.push_str(&format!("<rect x=\"{}\" y=\"{}\" width=\"210\" height=\"{}\" fill=\"white\" stroke=\"#333\"/><g font-family=\"sans-serif\" font-size=\"12\" fill=\"#111\"><text x=\"{}\" y=\"{}\" font-weight=\"bold\">{}</text>",pos.x,pos.y,32+16*(fields.len()+methods.len()),pos.x+8.0,pos.y+18.0,escape(&class.name)));
+            for (index, member) in fields
+                .into_iter()
+                .map(|name| format!("- {name}"))
+                .chain(methods.into_iter().map(|name| format!("+ {name}()")))
+                .enumerate()
+            {
+                image.push_str(&format!(
+                    "<text x=\"{}\" y=\"{}\">{}</text>",
+                    pos.x + 8.0,
+                    pos.y + 38.0 + index as f32 * 16.0,
+                    escape(&member)
+                ));
+            }
+            image.push_str("</g>");
+        }
+        image.push_str("</svg>");
+        image
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme) -> Vec<DiagramEvent> {
         let mut events = Vec::new();
         if self.classes.is_empty() {
@@ -115,7 +216,22 @@ impl DiagramPanel {
         let mut keyboard_navigation = false;
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(&self.title).strong());
-            ui.checkbox(&mut self.show_members, "Members");
+            ui.checkbox(&mut self.show_fields, "Fields");
+            ui.checkbox(&mut self.show_methods, "Methods");
+            ui.checkbox(&mut self.show_dependencies, "Dependencies");
+            ui.checkbox(&mut self.show_implementations, "Implementations");
+            if ui.button("Export image…").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("SVG image", &["svg"])
+                    .set_file_name("class-diagram.svg")
+                    .save_file()
+                {
+                    self.export_message = Some(match std::fs::write(&path, self.svg_image()) {
+                        Ok(()) => format!("Exported {}", path.display()),
+                        Err(error) => format!("Export failed: {error}"),
+                    });
+                }
+            }
             if ui.button("Fit").clicked() {
                 self.zoom = 1.0;
                 self.pan = Vec2::ZERO;
@@ -126,6 +242,9 @@ impl DiagramPanel {
                     .small(),
             );
         });
+        if let Some(message) = &self.export_message {
+            ui.label(message);
+        }
         ui.horizontal_wrapped(|ui| {
             if ui.button("Previous class").clicked() {
                 self.selected = (self.selected + self.classes.len() - 1) % self.classes.len();
@@ -158,7 +277,7 @@ impl DiagramPanel {
                     .range(-100_000.0..=100_000.0)
                     .prefix("Vertical: "),
             );
-            let name = &self.classes[self.selected].name;
+            let name = &self.classes[self.selected].id;
             if let Some(pos) = self.positions.get_mut(name) {
                 ui.label("Selected class position");
                 ui.add(
@@ -194,29 +313,57 @@ impl DiagramPanel {
         for c in &self.classes {
             let pos = self
                 .positions
-                .get(&c.name)
+                .get(&c.id)
                 .copied()
                 .unwrap_or(Pos2::new(40.0, 40.0));
             let rows = if self.show_members {
-                1 + c.fields.len().min(8) + c.methods.len().min(10) + 2
+                1 + if self.show_fields {
+                    c.fields.len().min(8)
+                } else {
+                    0
+                } + if self.show_methods {
+                    c.methods.len().min(10)
+                } else {
+                    0
+                } + 2
             } else {
                 1
             };
             let h = row_h * rows as f32 + 8.0 * zoom;
             rects.insert(
-                c.name.clone(),
+                c.id.clone(),
                 Rect::from_min_size(origin + pos.to_vec2() * zoom, Vec2::new(box_w, h)),
             );
         }
         // Edges (inheritance arrows from subclass top to base bottom).
         for c in &self.classes {
             for b in &c.bases {
-                let (Some(r), Some(br)) = (rects.get(&c.name), rects.get(b)) else {
+                if self.implementations.contains(&(c.id.clone(), b.clone()))
+                    && !self.show_implementations
+                {
+                    continue;
+                }
+                let (Some(r), Some(br)) = (rects.get(&c.id), rects.get(b)) else {
                     continue;
                 };
                 let from = Pos2::new(r.center().x, r.top());
                 let to = Pos2::new(br.center().x, br.bottom());
-                painter.line_segment([from, to], Stroke::new(1.5, theme.text_dim));
+                if self.implementations.contains(&(c.id.clone(), b.clone())) {
+                    let length = from.distance(to);
+                    let direction = (to - from).normalized();
+                    for segment in 0..(length / 8.0).ceil() as usize {
+                        let start = segment as f32 * 8.0;
+                        painter.line_segment(
+                            [
+                                from + direction * start,
+                                from + direction * (start + 4.0).min(length),
+                            ],
+                            Stroke::new(1.5, theme.text_dim),
+                        );
+                    }
+                } else {
+                    painter.line_segment([from, to], Stroke::new(1.5, theme.text_dim));
+                }
                 let dir = (to - from).normalized();
                 let tip = to;
                 let left = tip - dir * 10.0 + dir.rot90() * 5.0;
@@ -228,12 +375,24 @@ impl DiagramPanel {
                 ));
             }
         }
+        if self.show_dependencies {
+            for (source, target) in &self.dependencies {
+                let (Some(from), Some(to)) = (rects.get(source), rects.get(target)) else {
+                    continue;
+                };
+                painter.arrow(
+                    from.right_center(),
+                    to.left_center() - from.right_center(),
+                    Stroke::new(1.0, theme.accent),
+                );
+            }
+        }
         // Boxes.
         let mut navigate: Option<(PathBuf, TextRange)> = None;
         let mut drag_update: Option<(String, Vec2)> = None;
         for c in &self.classes {
-            let r = rects[&c.name];
-            let id = ui.id().with(("uml", &c.name));
+            let r = rects[&c.id];
+            let id = ui.id().with(("uml", &c.id));
             let box_resp = ui.interact(r, id, Sense::click_and_drag());
             box_resp.widget_info(|| {
                 egui::WidgetInfo::labeled(
@@ -242,17 +401,25 @@ impl DiagramPanel {
                     format!(
                         "Class {}. Bases: {}. Fields: {}. Methods: {}",
                         c.name,
-                        c.bases.join(", "),
+                        c.bases
+                            .iter()
+                            .filter_map(|base| self
+                                .classes
+                                .iter()
+                                .find(|class| &class.id == base)
+                                .map(|class| class.name.as_str()))
+                            .collect::<Vec<_>>()
+                            .join(", "),
                         c.fields.join(", "),
                         c.methods.join(", ")
                     ),
                 )
             });
             if box_resp.drag_started() {
-                self.dragging = Some(c.name.clone());
+                self.dragging = Some(c.id.clone());
             }
             if box_resp.dragged() {
-                drag_update = Some((c.name.clone(), box_resp.drag_delta() / zoom));
+                drag_update = Some((c.id.clone(), box_resp.drag_delta() / zoom));
             }
             if box_resp.drag_stopped() {
                 self.dragging = None;
@@ -297,7 +464,7 @@ impl DiagramPanel {
             );
             if self.show_members {
                 let mut y = header.bottom() + 2.0 * zoom;
-                for f in c.fields.iter().take(8) {
+                for f in c.fields.iter().take(if self.show_fields { 8 } else { 0 }) {
                     painter.text(
                         Pos2::new(r.left() + 8.0 * zoom, y + row_h / 2.0),
                         egui::Align2::LEFT_CENTER,
@@ -307,14 +474,22 @@ impl DiagramPanel {
                     );
                     y += row_h;
                 }
-                if !c.fields.is_empty() && !c.methods.is_empty() {
+                if self.show_fields
+                    && self.show_methods
+                    && !c.fields.is_empty()
+                    && !c.methods.is_empty()
+                {
                     painter.line_segment(
                         [Pos2::new(r.left(), y + 2.0), Pos2::new(r.right(), y + 2.0)],
                         Stroke::new(1.0, theme.border),
                     );
                     y += 4.0 * zoom;
                 }
-                for m in c.methods.iter().take(10) {
+                for m in c
+                    .methods
+                    .iter()
+                    .take(if self.show_methods { 10 } else { 0 })
+                {
                     painter.text(
                         Pos2::new(r.left() + 8.0 * zoom, y + row_h / 2.0),
                         egui::Align2::LEFT_CENTER,
@@ -324,7 +499,15 @@ impl DiagramPanel {
                     );
                     y += row_h;
                 }
-                let more = c.fields.len().saturating_sub(8) + c.methods.len().saturating_sub(10);
+                let more = if self.show_fields {
+                    c.fields.len().saturating_sub(8)
+                } else {
+                    0
+                } + if self.show_methods {
+                    c.methods.len().saturating_sub(10)
+                } else {
+                    0
+                };
                 if more > 0 {
                     painter.text(
                         Pos2::new(r.left() + 8.0 * zoom, y + row_h / 2.0),
@@ -366,6 +549,7 @@ mod accessibility_tests {
         panel.set(
             "Unicode diagram".into(),
             vec![DiagramClass {
+                id: "unicode-class".into(),
                 name: "πClass".into(),
                 path: PathBuf::from("π.py"),
                 range,
@@ -419,5 +603,43 @@ mod accessibility_tests {
             .any(|(_, n)| n.label() == Some("Open selected class")));
         assert_eq!(panel.classes[0].range, range);
         assert_eq!(panel.zoom, 1.0);
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    #[test]
+    fn diagram_export_preserves_physical_identity_filters_and_xml_escaping() {
+        let class = |id: &str| DiagramClass {
+            id: id.into(),
+            name: "Same<&".into(),
+            path: PathBuf::from(format!("{id}.py")),
+            range: TextRange::empty(0.into()),
+            bases: Vec::new(),
+            fields: vec!["payload".into()],
+            methods: vec!["run".into()],
+        };
+        let mut panel = DiagramPanel::default();
+        let mut child = class("child");
+        child.bases.push("base".into());
+        panel.set("Diagram<&".into(), vec![class("base"), child]);
+        panel.dependencies.push(("base".into(), "child".into()));
+        panel.implementations.push(("child".into(), "base".into()));
+        assert_eq!(panel.positions.len(), 2);
+        let image = panel.svg_image();
+        assert!(image.contains("Same&lt;&amp;"));
+        assert!(image.contains("payload"));
+        assert!(image.contains("run()"));
+        assert!(image.contains("marker-end"));
+        panel.show_fields = false;
+        panel.show_methods = false;
+        panel.show_dependencies = false;
+        panel.show_implementations = false;
+        let image = panel.svg_image();
+        assert!(!image.contains("payload"));
+        assert!(!image.contains("run()"));
+        assert!(!image.contains("marker-end="));
     }
 }

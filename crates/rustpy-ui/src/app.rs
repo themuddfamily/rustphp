@@ -104,6 +104,7 @@ mod grammar_policy;
 mod gutter_actions;
 mod gutter_actions_ui;
 mod hidden_source_actions;
+mod hierarchy_ui;
 mod image_grid;
 mod indent_status;
 mod index_ui;
@@ -232,7 +233,7 @@ use project_dialogs::{CloneState, FileBrowser, NewProjectState};
 use crate::coverage_panel::{CoverageEvent, CoveragePanel};
 use crate::db_panel::{DbEvent, DbPanel};
 use crate::debug_panel::{DebugEvent, DebugPanel};
-use crate::diagram_panel::{DiagramClass, DiagramEvent, DiagramPanel};
+use crate::diagram_panel::{DiagramEvent, DiagramPanel};
 use crate::git_panel::{GitEvent, GitPanel};
 use crate::hierarchy_panel::{HierarchyEvent, HierarchyKind, HierarchyPanel};
 use crate::http_panel::{HttpEvent, HttpPanel};
@@ -2530,106 +2531,6 @@ impl IdeApp {
         }
     }
 
-    fn show_hierarchy(&mut self, kind: HierarchyKind) {
-        let Some(i) = self.active else { return };
-        if self.analysis_file(i).is_none() {
-            self.set_status("Hierarchies are available for Python files in a project");
-            return;
-        }
-        self.sync_analysis_now();
-        let Some((_, file)) = self.analysis_file(i) else {
-            return;
-        };
-        let caret = self.tabs[i].state.primary().head();
-        let files = self.project_files();
-        let name = self.tabs[i]
-            .state
-            .doc
-            .word_range_at(caret)
-            .map(|r| self.tabs[i].state.doc.slice(r))
-            .unwrap_or_default();
-        let analysis = self.project.as_ref().map(|p| p.analysis.clone()).unwrap();
-        let roots: Vec<hierarchy::HierarchyNode> = match kind {
-            HierarchyKind::Supertypes => hierarchy::supertypes(&analysis, &file, caret)
-                .into_iter()
-                .collect(),
-            HierarchyKind::Subtypes => hierarchy::subtypes(&analysis, &file, caret, &files)
-                .into_iter()
-                .collect(),
-            HierarchyKind::Method => hierarchy::method_hierarchy(&analysis, &file, caret, &files)
-                .into_iter()
-                .collect(),
-            HierarchyKind::Callers => {
-                let path = file.path.clone();
-                vec![hierarchy::HierarchyNode {
-                    name: name.clone(),
-                    path,
-                    range: self.tabs[i]
-                        .state
-                        .doc
-                        .word_range_at(caret)
-                        .unwrap_or(TextRange::empty(caret)),
-                    detail: String::new(),
-                    children: rustpy_search::usages::callers(&analysis, &file, caret, &files),
-                }]
-            }
-            HierarchyKind::Callees => {
-                let path = file.path.clone();
-                vec![hierarchy::HierarchyNode {
-                    name: name.clone(),
-                    path,
-                    range: self.tabs[i]
-                        .state
-                        .doc
-                        .word_range_at(caret)
-                        .unwrap_or(TextRange::empty(caret)),
-                    detail: String::new(),
-                    children: hierarchy::callees(&analysis, &file, caret),
-                }]
-            }
-        };
-        if roots.is_empty() {
-            self.set_status(format!("{}: nothing found at the caret", kind.title()));
-            return;
-        }
-        self.hierarchy_panel
-            .set(kind, format!("{} of {name}", kind.title()), roots);
-        if let Some(r) = self.hierarchy_panel.roots.first() {
-            let key = (r.path.clone(), r.range);
-            self.hierarchy_panel.expanded_calls.insert(key);
-        }
-        self.bottom = Some(BottomTool::Hierarchy);
-    }
-
-    fn expand_call_node(&mut self, path: &Path, range: TextRange, kind: HierarchyKind) {
-        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
-            return;
-        };
-        let file = match analysis.file_for_path(path) {
-            Some(f) => f,
-            None => {
-                let Ok(text) = std::fs::read_to_string(path) else {
-                    return;
-                };
-                analysis.set_file_text(path, &text);
-                let Some(f) = analysis.file_for_path(path) else {
-                    return;
-                };
-                f
-            }
-        };
-        let files = self.project_files();
-        let children = match kind {
-            HierarchyKind::Callers => {
-                rustpy_search::usages::callers(&analysis, &file, range.start(), &files)
-            }
-            HierarchyKind::Callees => hierarchy::callees(&analysis, &file, range.start()),
-            _ => Vec::new(),
-        };
-        self.hierarchy_panel
-            .set_children(&path.to_path_buf(), range, children);
-    }
-
     /// Pushes the active document's text into the analysis immediately (for chained refactorings).
     fn sync_analysis_now(&mut self) {
         let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
@@ -3508,108 +3409,6 @@ impl IdeApp {
             "Refactor This".into(),
             items,
         ));
-    }
-
-    /// Navigate → Show Diagram: UML class diagram of the active file (plus direct bases from other files).
-    fn show_diagram(&mut self) {
-        let Some(i) = self.active else { return };
-        self.sync_analysis_now();
-        let Some((analysis, file)) = self.analysis_file(i) else {
-            self.set_status("Show Diagram works for Python files in a project");
-            return;
-        };
-        use rustpy_syntax::SyntaxKind;
-        let inf = rustpy_semantic::infer::Inferer::new(&analysis);
-        let root = file.parse.syntax_node();
-        let mut classes: Vec<DiagramClass> = Vec::new();
-        let mut queue: Vec<rustpy_semantic::types::ClassRef> = Vec::new();
-        for node in root
-            .descendants()
-            .filter(|n| n.kind() == SyntaxKind::CLASS_DEF)
-        {
-            if let Some(def) = rustpy_syntax::ast::ClassDef::cast(node.clone()) {
-                queue.push(rustpy_semantic::types::ClassRef {
-                    file: file.id,
-                    range: node.text_range(),
-                    name: def.name_text().into(),
-                });
-            }
-        }
-        let mut seen: Vec<rustpy_semantic::types::ClassRef> = Vec::new();
-        while let Some(c) = queue.pop() {
-            if seen.contains(&c) || seen.len() > 60 {
-                continue;
-            }
-            seen.push(c.clone());
-            let Some(info) = inf.class_info(&c) else {
-                continue;
-            };
-            let Some(cfile) = analysis.file(c.file) else {
-                continue;
-            };
-            let mut bases = Vec::new();
-            for (bc, _) in inf.mro_with_args(&c, &[]).into_iter().skip(1).take(8) {
-                // Direct bases only: those whose MRO is the tail of ours.
-                let direct = info.base_exprs.iter().any(|r| {
-                    cfile
-                        .text
-                        .get(usize::from(r.start())..usize::from(r.end()))
-                        .is_some_and(|t| {
-                            t.trim_end_matches(']')
-                                .rsplit(['.', '['])
-                                .next()
-                                .is_some_and(|n| n == bc.name.as_str())
-                                || t == bc.name.as_str()
-                        })
-                });
-                if direct && bc.name.as_str() != "object" {
-                    bases.push(bc.name.to_string());
-                    if cfile.path == file.path || !cfile.path.starts_with("<typeshed>") {
-                        queue.push(bc.clone());
-                    }
-                }
-            }
-            let mut fields = Vec::new();
-            let mut methods = Vec::new();
-            for (name, m) in info.members.iter() {
-                match m.kind {
-                    rustpy_semantic::classes::MemberKind::Method
-                    | rustpy_semantic::classes::MemberKind::StaticMethod
-                    | rustpy_semantic::classes::MemberKind::ClassMethod => {
-                        methods.push(name.to_string())
-                    }
-                    rustpy_semantic::classes::MemberKind::NestedClass => {}
-                    _ => fields.push(name.to_string()),
-                }
-            }
-            let name_range = {
-                let r = cfile.parse.syntax_node();
-                r.covering_element(c.range)
-                    .into_node()
-                    .and_then(|n| {
-                        n.children_with_tokens()
-                            .filter_map(|e| e.into_token())
-                            .find(|t| t.kind() == SyntaxKind::IDENT)
-                            .map(|t| t.text_range())
-                    })
-                    .unwrap_or(c.range)
-            };
-            classes.push(DiagramClass {
-                name: c.name.to_string(),
-                path: cfile.path.clone(),
-                range: name_range,
-                bases,
-                fields,
-                methods,
-            });
-        }
-        if classes.is_empty() {
-            self.set_status("No classes in this file");
-            return;
-        }
-        let title = format!("Classes in {}", self.tabs[i].state.title());
-        self.diagram_panel.set(title, classes);
-        self.bottom = Some(BottomTool::Diagram);
     }
 
     /// Code → Update Copyright: apply the configured profile for this file.
@@ -5253,12 +5052,19 @@ impl IdeApp {
         match ev {
             NavEvent::SearchMemory(memory) => {
                 self.settings.navigation_search = memory;
-                if let Err(error) = self.settings.save() { self.set_status(format!("Cannot save search preferences: {error}")); }
+                if let Err(error) = self.settings.save() {
+                    self.set_status(format!("Cannot save search preferences: {error}"));
+                }
             }
-            NavEvent::SearchDestination(destination) => self.handle_search_destination(destination, ctx),
+            NavEvent::SearchDestination(destination) => {
+                self.handle_search_destination(destination, ctx)
+            }
             NavEvent::OpenFile { path, line, column } => {
                 if path.is_dir() {
-                    if let Some(project) = &mut self.project { project.tree.reveal(&path); project.tree.selected = Some(path); }
+                    if let Some(project) = &mut self.project {
+                        project.tree.reveal(&path);
+                        project.tree.selected = Some(path);
+                    }
                     self.left_tool = LeftTool::Project;
                     self.layout.left_visible = true;
                     return;
@@ -9809,7 +9615,17 @@ impl IdeApp {
                         HierarchyEvent::Expand(path, range, kind) => {
                             self.expand_call_node(&path, range, kind)
                         }
-                        HierarchyEvent::SwitchKind(kind) => self.show_hierarchy(kind),
+                        HierarchyEvent::SwitchKind(kind) => self.refresh_hierarchy(kind),
+                        HierarchyEvent::Refresh => {
+                            if let Some(kind) = self.hierarchy_panel.kind {
+                                self.refresh_hierarchy(kind);
+                            }
+                        }
+                        HierarchyEvent::Rebase(path, range) => {
+                            if let Some(kind) = self.hierarchy_panel.kind {
+                                self.show_hierarchy_at(kind, path, range);
+                            }
+                        }
                     }
                 }
             }

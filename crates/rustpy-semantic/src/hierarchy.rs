@@ -474,7 +474,8 @@ pub fn method_hierarchy(
     project_files: &[PathBuf],
 ) -> Option<HierarchyNode> {
     let offset = crate::clamp_offset(file, offset);
-    let (class, name) = method_at(db, file, offset)?;
+    let (class, name) =
+        referenced_method(db, file, offset).or_else(|| method_at(db, file, offset))?;
     let files = load_files(db, project_files);
     fn build(
         db: &Analysis,
@@ -558,6 +559,12 @@ pub fn caller_in_file(f: &FileInfo, u: &usages::Usage) -> Option<HierarchyNode> 
         return None;
     }
     let caller = enclosing_function_name(f, u.range);
+    let range = tok
+        .parent_ancestors()
+        .find_map(ast::FuncDef::cast)
+        .and_then(|function| function.name())
+        .map(|name| name.text_range())
+        .unwrap_or(u.range);
     let detail = format!(
         "{}:{}  {}",
         u.path
@@ -570,33 +577,101 @@ pub fn caller_in_file(f: &FileInfo, u: &usages::Usage) -> Option<HierarchyNode> 
     Some(HierarchyNode {
         name: caller,
         path: u.path.clone(),
-        range: u.range,
+        range,
         detail,
         children: Vec::new(),
     })
 }
 
 /// Callees of the function at `offset`: resolved call targets inside its body.
-pub fn callees(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<HierarchyNode> {
+/// Physical callable at a declaration, reference, or inside its body.
+/// Resolution of a reference precedes falling back to its containing function.
+pub fn callable_root(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+) -> Option<HierarchyNode> {
     let offset = crate::clamp_offset(file, offset);
+    let mut target = None;
+    for location in features::definition_at(db, file, offset) {
+        let Some(owner) = db.file_for_path(&location.path) else {
+            continue;
+        };
+        let root = owner.parse.syntax_node();
+        let Some(token) = root.token_at_offset(location.range.start()).right_biased() else {
+            continue;
+        };
+        let Some(function) = token.parent().and_then(ast::FuncDef::cast) else {
+            continue;
+        };
+        let Some(name) = function.name() else {
+            continue;
+        };
+        if name.text_range() != location.range {
+            continue;
+        }
+        target = Some(HierarchyNode {
+            name: function.name_text().to_string(),
+            path: owner.path.clone(),
+            range: name.text_range(),
+            detail: String::new(),
+            children: Vec::new(),
+        });
+    }
+    if target.is_some() {
+        return target;
+    }
     let root = file.parse.syntax_node();
-    let Some(tok) = root
+    let token = root
         .token_at_offset(offset)
         .left_biased()
-        .or_else(|| root.token_at_offset(offset).right_biased())
+        .or_else(|| root.token_at_offset(offset).right_biased())?;
+    let function = token.parent_ancestors().find_map(ast::FuncDef::cast)?;
+    Some(HierarchyNode {
+        name: function.name_text().to_string(),
+        path: file.path.clone(),
+        range: function.name()?.text_range(),
+        detail: String::new(),
+        children: Vec::new(),
+    })
+}
+
+pub fn callees(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<HierarchyNode> {
+    let Some(target) = callable_root(db, file, offset) else {
+        return Vec::new();
+    };
+    let Some(file) = db.file_for_path(&target.path) else {
+        return Vec::new();
+    };
+    let root = file.parse.syntax_node();
+    let Some(func) = root
+        .token_at_offset(target.range.start())
+        .right_biased()
+        .and_then(|token| token.parent())
+        .filter(|node| node.kind() == SyntaxKind::FUNC_DEF)
     else {
         return Vec::new();
     };
-    let Some(func) = tok
-        .parent_ancestors()
-        .find(|n| n.kind() == SyntaxKind::FUNC_DEF)
-    else {
+    let Some(body) = ast::FuncDef::cast(func.clone()).and_then(|function| function.body()) else {
         return Vec::new();
     };
     let mut out: Vec<HierarchyNode> = Vec::new();
-    for call in func
+    for call in body
+        .syntax()
         .descendants()
         .filter(|n| n.kind() == SyntaxKind::CALL_EXPR)
+        .filter(|node| {
+            node.ancestors()
+                .skip(1)
+                .find(|parent| {
+                    matches!(
+                        parent.kind(),
+                        SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::LAMBDA_EXPR
+                    )
+                })
+                .as_ref()
+                == Some(&func)
+        })
     {
         let Some(c) = ast::CallExpr::cast(call.clone()) else {
             continue;
@@ -613,7 +688,7 @@ pub fn callees(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Hie
         };
         let name =
             file.text[usize::from(name_range.start())..usize::from(name_range.end())].to_string();
-        let locs = features::definition_at(db, file, name_range.start());
+        let locs = features::definition_at(db, &file, name_range.start());
         let Some(loc) = locs.first() else { continue };
         if out
             .iter()
