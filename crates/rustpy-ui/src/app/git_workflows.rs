@@ -437,6 +437,10 @@ impl IdeApp {
                 return;
             }
         };
+        if let Err(error) = self.prepare_notebooks_for_commit() {
+            self.report_git_status(format!("Commit cancelled: {error}"));
+            return;
+        }
         let unsaved = self.save_for_vcs();
         let changed = in_commit(&self.git_panel, &unsaved.changed_on_disk);
         if !changed.is_empty() {

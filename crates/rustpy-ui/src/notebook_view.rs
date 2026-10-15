@@ -12,6 +12,8 @@ use rustpy_highlight::{ColorScheme, HighlightTag};
 use rustpy_notebook::{Cell, CellKind, CellRunner, CellStatus, KernelState, Notebook, Output};
 
 use crate::theme::{rgb, UiTheme};
+mod workspace;
+use workspace::{ansi_job, Workspace};
 
 /// One notebook model/kernel authority, independently presented by split editors.
 pub struct NotebookTab {
@@ -21,10 +23,12 @@ pub struct NotebookTab {
     seen_revision: u64,
     seen_output_revision: u64,
     pub keys_enabled: bool,
+    pub editable: bool,
 }
 #[derive(Default)]
 struct NotebookPresentation {
     selected: usize,
+    caret: usize,
     editing: Option<usize>,
     focus_cell: Option<usize>,
     textures: HashMap<(String, usize), egui::TextureHandle>,
@@ -34,6 +38,7 @@ struct NotebookPresentation {
 impl NotebookPresentation {
     fn swap(&mut self, data: &mut NotebookData) {
         std::mem::swap(&mut self.selected, &mut data.selected);
+        std::mem::swap(&mut self.caret, &mut data.workspace.caret);
         std::mem::swap(&mut self.editing, &mut data.editing);
         std::mem::swap(&mut self.focus_cell, &mut data.focus_cell);
         std::mem::swap(&mut self.textures, &mut data.textures);
@@ -49,18 +54,15 @@ fn notebook_view_id() -> egui::Id {
     ))
 }
 impl NotebookTab {
-    /// Append through the shared notebook authority so every split observes the edit.
-    pub fn append_markdown(&mut self, source: String) -> Result<(), String> {
-        let mut data = self.data.lock().expect("notebook authority poisoned");
-        let index = data.nb.cells.len();
-        data.nb.insert_cell(index, Cell::markdown(source));
-        data.dirty = true;
-        data.revision = data.revision.wrapping_add(1);
-        Ok(())
-    }
     pub(crate) fn service_snapshot(&self) -> Option<(u64, KernelState)> {
         let data = self.data.lock().expect("notebook authority poisoned");
-        Some((data.process_epoch, data.kernel.as_ref()?.state()))
+        if let Some(task) = data.workspace.task.as_ref().filter(|task| task.running()) {
+            return Some((task.id, KernelState::Busy));
+        }
+        let kernel = data.kernel.as_ref()?;
+        kernel
+            .owns_process()
+            .then_some((data.process_epoch, kernel.state()))
     }
     pub(crate) fn restart_service(&mut self) {
         let mut data = self.data.lock().expect("notebook authority poisoned");
@@ -77,6 +79,7 @@ impl NotebookTab {
             seen_revision: 0,
             seen_output_revision: 0,
             keys_enabled: true,
+            editable: true,
         }
     }
     pub fn open(path: &Path) -> anyhow::Result<Self> {
@@ -88,6 +91,7 @@ impl NotebookTab {
             seen_revision: 0,
             seen_output_revision: 0,
             keys_enabled: true,
+            editable: true,
         })
     }
     pub fn split_view(&self) -> Self {
@@ -101,6 +105,7 @@ impl NotebookTab {
             seen_revision: self.seen_revision,
             seen_output_revision: self.seen_output_revision,
             keys_enabled: self.keys_enabled,
+            editable: self.editable,
         }
     }
     /// Stable per-instance owner of a cell editor, independent of tab indices.
@@ -121,11 +126,13 @@ impl NotebookTab {
             .clone()
     }
     pub fn text(&self) -> String {
-        self.data
-            .lock()
-            .expect("notebook authority poisoned")
-            .nb
-            .to_string()
+        let data = self.data.lock().expect("notebook authority poisoned");
+        if data.workspace.json_mode {
+            if let Some(text) = &data.workspace.json_text {
+                return text.clone();
+            }
+        }
+        data.nb.to_string()
     }
     pub fn to_json(&self) -> serde_json::Value {
         self.data
@@ -164,6 +171,7 @@ impl NotebookTab {
         self.presentation.selected
     }
     pub fn select(&mut self, index: usize) {
+        self.presentation.scroll_to_selected = true;
         self.presentation.selected = index.min(
             self.data
                 .lock()
@@ -252,7 +260,7 @@ impl NotebookTab {
         data.keys_enabled = self.keys_enabled;
         let events = ui
             .push_id(self.view_id, |ui| {
-                ui.add_enabled_ui(self.keys_enabled, |ui| {
+                ui.add_enabled_ui(self.editable, |ui| {
                     data.ui(ui, theme, scheme, mono, interpreter, cwd, path)
                 })
                 .inner
@@ -266,6 +274,7 @@ impl NotebookTab {
 }
 
 struct NotebookData {
+    workspace: Workspace,
     pub nb: Notebook,
     revision: u64,
     output_revision: u64,
@@ -292,7 +301,32 @@ struct NotebookData {
 }
 
 pub enum NotebookEvent {
-    Debugger { host: String, port: u16 },
+    Breakpoints {
+        path: PathBuf,
+        lines: Vec<usize>,
+    },
+    Trust,
+    Console(String),
+    Terminal,
+    ImportPython(String),
+    Data(rustpy_console::DataPage),
+    RichOutput {
+        mime: String,
+        data: Vec<u8>,
+        trusted: bool,
+        title: String,
+    },
+    Semantic {
+        kind: String,
+        cell: usize,
+        offset: usize,
+        value: String,
+    },
+
+    Debugger {
+        host: String,
+        port: u16,
+    },
     Status(String),
 }
 
@@ -392,7 +426,14 @@ impl NotebookData {
             "{:?}",
             (
                 self.process_epoch,
-                self.kernel.as_ref().map(|owner| owner as *const _)
+                (
+                    self.kernel.as_ref().map(|owner| owner as *const _),
+                    self.workspace
+                        .task
+                        .as_ref()
+                        .filter(|task| task.running())
+                        .map(|task| (task.id, &task.label))
+                )
             )
         )
     }
@@ -400,7 +441,14 @@ impl NotebookData {
         self.shutdown();
     }
     pub(crate) fn owns_quit_process(&self) -> bool {
-        self.kernel.is_some()
+        self.kernel
+            .as_ref()
+            .is_some_and(|kernel| kernel.owns_process())
+            || self
+                .workspace
+                .task
+                .as_ref()
+                .is_some_and(|task| task.running())
     }
 
     pub fn open(path: &Path) -> anyhow::Result<NotebookData> {
@@ -423,6 +471,7 @@ impl NotebookData {
 
     pub fn from_notebook(nb: Notebook) -> NotebookData {
         NotebookData {
+            workspace: Workspace::default(),
             nb,
             revision: 0,
             output_revision: 0,
@@ -444,27 +493,109 @@ impl NotebookData {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.kernel.as_ref().is_some_and(|k| k.is_busy())
+        self.kernel
+            .as_ref()
+            .is_some_and(|kernel| kernel.is_busy() || kernel.state() == KernelState::Starting)
+            || self
+                .workspace
+                .task
+                .as_ref()
+                .is_some_and(|task| task.running())
     }
 
     /// Drains kernel events into the model; returns true when cells changed.
     pub fn poll(&mut self) -> bool {
+        let task_changed = self.workspace.task.as_mut().is_some_and(|task| task.poll());
         let Some(k) = &mut self.kernel else {
-            return false;
+            return task_changed;
         };
         let changed = k.poll(&mut self.nb);
         for event in k.take_events() {
-            if let rustpy_console::ConsoleEvent::Debugger {
-                host, port, error, ..
-            } = event
-            {
-                self.debugger_endpoint = Some(match error {
-                    Some(error) => Err(error),
-                    None => Ok((host, port)),
-                });
+            match event {
+                rustpy_console::ConsoleEvent::Debugger {
+                    host, port, error, ..
+                } => {
+                    self.debugger_endpoint = Some(match error {
+                        Some(error) => Err(error),
+                        None => Ok((host, port)),
+                    })
+                }
+                rustpy_console::ConsoleEvent::Vars { items, .. }
+                | rustpy_console::ConsoleEvent::Children { items, .. } => {
+                    self.workspace.variables = items
+                }
+                rustpy_console::ConsoleEvent::Data { table, error, .. } => {
+                    self.workspace.table = table;
+                    if let Some(error) = error {
+                        self.workspace.logs.push_str(&error);
+                    }
+                }
+                rustpy_console::ConsoleEvent::Completions { id, items, .. } => {
+                    if self.workspace.completion_owner.as_ref().is_some_and(
+                        |(request, key, source, _)| {
+                            *request == id
+                                && self.nb.cells.iter().enumerate().any(|(index, cell)| {
+                                    cell_key(cell, index) == *key && cell.source == *source
+                                })
+                        },
+                    ) {
+                        self.workspace.completions =
+                            items.into_iter().map(|item| item.name).collect();
+                    }
+                }
+                rustpy_console::ConsoleEvent::Stdout(text)
+                | rustpy_console::ConsoleEvent::Stderr(text) => {
+                    self.workspace.logs.push_str(&text);
+                    self.workspace.console_log.push_str(&text);
+                }
+                _ => {}
             }
         }
-        self.note_output_changes(&changed)
+        if self.workspace.logs.len() > 256 * 1024 {
+            let mut start = self.workspace.logs.len() - 256 * 1024;
+            while !self.workspace.logs.is_char_boundary(start) {
+                start += 1;
+            }
+            self.workspace.logs.drain(..start);
+        }
+        for index in &changed {
+            if let Some(cell) = self.nb.cells.get(*index) {
+                let id = cell_key(cell, *index);
+                let text = cell
+                    .outputs
+                    .iter()
+                    .map(|output| match output {
+                        Output::Stream { text, .. } => text.clone(),
+                        Output::ExecuteResult { data, .. } | Output::DisplayData { data, .. } => {
+                            data.get("text/plain").cloned().unwrap_or_default()
+                        }
+                        Output::Error { traceback, .. } => traceback.join("\n"),
+                        _ => String::new(),
+                    })
+                    .collect::<String>();
+                let seen = self.workspace.console_seen.entry(id).or_default();
+                let mut start = (*seen).min(text.len());
+                while !text.is_char_boundary(start) {
+                    start -= 1;
+                }
+                self.workspace.console_log.push_str(&text[start..]);
+                *seen = text.len();
+            }
+        }
+        if self.workspace.console_log.len() > 256 * 1024 {
+            let mut start = self.workspace.console_log.len() - 256 * 1024;
+            while !self.workspace.console_log.is_char_boundary(start) {
+                start += 1;
+            }
+            self.workspace.console_log.drain(..start);
+        }
+        if !changed.is_empty() && self.workspace.settings.autoscroll {
+            if let Some(index) = k.running_cell(&self.nb) {
+                self.selected = index;
+                self.scroll_to_selected = true;
+            }
+        }
+        self.note_output_changes(&changed) || task_changed
     }
 
     fn note_output_changes(&mut self, changed: &[usize]) -> bool {
@@ -483,11 +614,31 @@ impl NotebookData {
     }
 
     fn ensure_kernel(&mut self, interpreter: &Path, cwd: &Path) -> bool {
-        if self.kernel.is_some() {
-            return true;
+        if !self.workspace.execution_allowed {
+            self.kernel_error =
+                Some("Trust the project before starting notebook kernels or servers".into());
+            return false;
         }
-        match CellRunner::start(interpreter, cwd, &[], "") {
-            Ok(k) => {
+        if let Some(kernel) = &self.kernel {
+            if kernel.state() != KernelState::Dead {
+                return true;
+            }
+            if kernel.owns_process() {
+                self.kernel_error = Some("Kernel is stopping; wait before starting another".into());
+                return false;
+            }
+        }
+        self.kernel = None;
+        let env = rustpy_net::proxy_env_vars();
+        match CellRunner::start_with_connection(
+            interpreter,
+            cwd,
+            &env,
+            "",
+            self.workspace.connection.clone(),
+        ) {
+            Ok(mut k) => {
+                k.set_output_limit(self.workspace.settings.max_output_bytes);
                 self.process_epoch = crate::app::window_lifecycle::next_process_owner();
                 self.kernel = Some(k);
                 self.kernel_error = None;
@@ -501,6 +652,21 @@ impl NotebookData {
     }
 
     fn run(&mut self, indices: Vec<usize>, interpreter: &Path, cwd: &Path) {
+        if !indices.iter().any(|index| {
+            self.nb
+                .cells
+                .get(*index)
+                .is_some_and(|cell| cell.is_code() && !cell.source.trim().is_empty())
+        }) {
+            for index in indices {
+                if let Some(cell) = self.nb.cells.get_mut(index).filter(|cell| cell.is_code()) {
+                    cell.clear_outputs();
+                    self.dirty = true;
+                }
+            }
+            self.editing = None;
+            return;
+        }
         if !self.ensure_kernel(interpreter, cwd) {
             return;
         }
@@ -512,6 +678,7 @@ impl NotebookData {
     }
 
     fn insert(&mut self, at: usize, kind: CellKind) {
+        self.record_edit();
         let at = at.min(self.nb.cells.len());
         self.nb.insert_cell(at, Cell::new(kind, ""));
         self.selected = at;
@@ -522,17 +689,23 @@ impl NotebookData {
     }
 
     fn delete_selected(&mut self) {
+        self.record_edit();
+        if self.nb.cells.is_empty() {
+            self.insert(0, CellKind::Code);
+            return;
+        }
         if self.nb.cells.len() <= 1 {
             self.nb.cells[0] = Cell::code("");
         } else {
             self.nb.delete_cell(self.selected);
-            self.selected = self.selected.min(self.nb.cells.len() - 1);
+            self.selected = self.selected.min(self.nb.cells.len().saturating_sub(1));
         }
         self.dirty = true;
         self.revision = self.revision.wrapping_add(1);
     }
 
     fn set_kind(&mut self, kind: CellKind) {
+        self.record_edit();
         if let Some(c) = self.nb.cells.get_mut(self.selected) {
             if c.kind != kind {
                 let source = std::mem::take(&mut c.source);
@@ -552,11 +725,22 @@ impl NotebookData {
         if let Some(t) = self.textures.get(&key) {
             return Some(t.clone());
         }
+        if b64.len() > self.workspace.settings.max_output_bytes.saturating_mul(4) / 3 + 1024 {
+            return None;
+        }
         let clean: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(clean)
             .ok()?;
-        let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        reader.limits(limits);
+        let img = reader.decode().ok()?.to_rgba8();
         let size = [img.width() as usize, img.height() as usize];
         let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
         let tex = ctx.load_texture(
@@ -579,7 +763,7 @@ impl NotebookData {
         cwd: &Path,
         path: &Path,
     ) -> Vec<NotebookEvent> {
-        let mut events = Vec::new();
+        let mut events = std::mem::take(&mut self.workspace.pending_events);
         if let Some(endpoint) = self.debugger_endpoint.take() {
             match endpoint {
                 Ok((host, port)) => events.push(NotebookEvent::Debugger { host, port }),
@@ -596,6 +780,60 @@ impl NotebookData {
         let n = self.nb.cells.len();
         self.selected = self.selected.min(n.saturating_sub(1));
 
+        self.workspace_toolbar(ui, &python, cwd, path, &mut events);
+        if let Some((source, line)) = &self.workspace.debug_snapshot {
+            egui::CollapsingHeader::new(format!(
+                "Captured debugger source · line {line} (live cell changed)"
+            ))
+            .default_open(true)
+            .show(ui, |ui| {
+                for (index, text) in source
+                    .lines()
+                    .enumerate()
+                    .filter(|(index, _)| index.abs_diff(line.saturating_sub(1)) <= 3)
+                {
+                    ui.monospace(format!(
+                        "{} {:>4} {}",
+                        if index + 1 == *line { "▶" } else { " " },
+                        index + 1,
+                        text
+                    ));
+                }
+            });
+        }
+
+        self.workspace_keys(ui);
+        if self.workspace.json_mode {
+            let mut text = self
+                .workspace
+                .json_text
+                .clone()
+                .unwrap_or_else(|| self.nb.to_string());
+            if ui
+                .add(
+                    egui::TextEdit::multiline(&mut text)
+                        .code_editor()
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(30),
+                )
+                .changed()
+            {
+                self.workspace.json_text = Some(text.clone());
+                self.workspace.trust_cache = None;
+                self.dirty = true;
+                match text.parse() {
+                    Ok(model) => {
+                        self.nb = model;
+                        self.dirty = true;
+                        self.revision = self.revision.wrapping_add(1);
+                    }
+                    Err(error) => {
+                        events.push(NotebookEvent::Status(format!("Notebook JSON: {error}")))
+                    }
+                }
+            }
+            return events;
+        }
         // ---- keyboard ----------------------------------------------------------
         let run_next =
             self.keys_enabled && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
@@ -656,7 +894,7 @@ impl NotebookData {
                     self.pending_d = true;
                 }
             } else if pressed(Key::J) || pressed(Key::ArrowDown) {
-                self.selected = (self.selected + 1).min(self.nb.cells.len() - 1);
+                self.selected = (self.selected + 1).min(self.nb.cells.len().saturating_sub(1));
                 self.scroll_to_selected = true;
             } else if pressed(Key::K) || pressed(Key::ArrowUp) {
                 self.selected = self.selected.saturating_sub(1);
@@ -680,7 +918,15 @@ impl NotebookData {
                 }
             }
             if ui
-                .add_enabled(!self.is_busy(), egui::Button::new("Debug Cell"))
+                .add_enabled(
+                    !self.is_busy()
+                        && self
+                            .nb
+                            .cells
+                            .get(self.selected)
+                            .is_some_and(|cell| cell.is_code() && !cell.source.trim().is_empty()),
+                    egui::Button::new("Debug Cell"),
+                )
                 .clicked()
             {
                 if self.ensure_kernel(&python, cwd) {
@@ -801,6 +1047,7 @@ impl NotebookData {
         let mut select: Option<usize> = None;
         let mut edit_started: Option<usize> = None;
         let mut edited = false;
+        let mut cell_action = None;
         egui::ScrollArea::vertical().id_salt(("nb_scroll", path)).auto_shrink([false, false]).show(ui, |ui| {
             for i in 0..self.nb.cells.len() {
                 let status = self.kernel.as_ref().map(|k| k.cell_status(&self.nb.cells[i])).unwrap_or(CellStatus::Idle);
@@ -817,11 +1064,13 @@ impl NotebookData {
                             (CellKind::Markdown, _) => "md".to_string(),
                             (CellKind::Raw, _) => "raw".to_string(),
                         };
-                        ui.add_sized([44.0, 18.0], egui::Label::new(RichText::new(prompt).font(mono.clone()).color(if status == CellStatus::Running { theme.warning } else { theme.text_dim })));
+                        ui.add_sized([44.0, 18.0], egui::Label::new(RichText::new(prompt).font(mono.clone()).color(if status == CellStatus::Running { theme.warning } else if cell.outputs.iter().any(|output|matches!(output,Output::Error{..})){theme.error}else { theme.text_dim })));
                         ui.vertical(|ui| {
+                            ui.horizontal(|ui|{ui.menu_button("Cell toolbar",|ui|{for(label,action)in [("Run cell","run"),("Run and advance","advance"),("Run above","above"),("Run below","below"),("Debug cell","debug"),("Add above","add-above"),("Add below","add-below"),("Delete","delete"),("Move up","up"),("Move down","down"),("Split at cursor","split"),("Merge below","merge"),("Convert to code","code"),("Convert to Markdown","markdown"),("Convert to raw","raw"),("Clear outputs","clear")]{if ui.button(label).clicked(){cell_action=Some((i,action));ui.close();}}});let mut selected=self.workspace.selection.contains(&i);if ui.checkbox(&mut selected,"Selected").changed(){if selected{self.workspace.selection.insert(i);}else{self.workspace.selection.remove(&i);}}let collapsed=self.nb.cells[i].metadata.get("collapsed").and_then(|value|value.as_bool()).unwrap_or(false);if ui.small_button(if collapsed{"Expand input"}else{"Collapse input"}).clicked(){self.nb.cells[i].metadata.insert("collapsed".into(),(!collapsed).into());self.dirty=true;}let hidden=self.nb.cells[i].metadata.get("outputs_hidden").and_then(|value|value.as_bool()).unwrap_or(self.workspace.settings.collapse_outputs);if ui.small_button(if hidden{"Expand output"}else{"Collapse output"}).clicked(){self.nb.cells[i].metadata.insert("outputs_hidden".into(),(!hidden).into());self.dirty=true;}if ui.small_button("Clear cell output").clicked(){self.nb.cells[i].clear_outputs();self.dirty=true;}});
+                            let input_collapsed=self.nb.cells[i].metadata.get("collapsed").and_then(|value|value.as_bool()).unwrap_or(false);
                             let kind = self.nb.cells[i].kind;
                             let editing_this = self.editing == Some(i) || self.focus_cell == Some(i);
-                            if kind == CellKind::Markdown && !editing_this && !self.nb.cells[i].source.trim().is_empty() {
+                            if input_collapsed {ui.label("Input collapsed");} else if kind == CellKind::Markdown && self.workspace.settings.markdown_preview && !editing_this && !self.nb.cells[i].source.trim().is_empty() {
                                 // A clickable response may consume Enter itself. Observe the
                                 // still-unclaimed key before registering this cell interaction.
                                 let edit_key = self.keys_enabled && ui.input(|input|
@@ -833,6 +1082,7 @@ impl NotebookData {
                                 let r = ui.push_id(("notebook-markdown", path, cell_key(cell, i), &cell.source),
                                     |ui| crate::markdown_view::render_markdown(ui, theme, &cell.source, 13.0))
                                     .response.interact(egui::Sense::click());
+                                if self.workspace.trusted && (cell.source.contains('$')||cell.source.contains("\\(")){if ui.small_button("Typeset Markdown / LaTeX in web viewer").clicked(){events.push(NotebookEvent::RichOutput{mime:"text/html".into(),data:workspace::markdown_web(&cell.source).into_bytes(),trusted:true,title:format!("Notebook Markdown cell {}",i+1)});}}
                                 let label = format!("Markdown cell {}. Enter edits. {}", i + 1,
                                     cell.source.chars().take(160).collect::<String>());
                                 r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button,
@@ -862,7 +1112,8 @@ impl NotebookData {
                                     ui.fonts_mut(|f| f.layout_job(job))
                                 };
                                 let te = egui::TextEdit::multiline(&mut self.nb.cells[i].source).id(egui::Id::new(("nb_cell", self.view_id, path, i))).code_editor().interactive(self.keys_enabled).desired_width(wrap).desired_rows(1).lock_focus(true).layouter(&mut layouter);
-                                let r = ui.add_enabled(self.keys_enabled, te);
+                                let mut output=te.show(ui);if let Some((cell,cursor,line))=self.workspace.debug_cursor.filter(|(cell,_,_)|*cell==i){output.state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(cursor))));output.state.store(ui.ctx(),output.response.id);ui.label(RichText::new(format!("▶ Debugger stopped at cell line {line}")).color(theme.warning));self.workspace.debug_cursor=None;let _=cell;}let r=output.response;if r.has_focus(){if let Some(cursor)=output.cursor_range{let char_offset=cursor.primary.index;self.workspace.caret=self.nb.cells[i].source.char_indices().nth(char_offset).map(|(offset,_)|offset).unwrap_or(self.nb.cells[i].source.len());}}
+                                if self.workspace.settings.show_line_numbers {ui.horizontal_wrapped(|ui|{for line in 1..=self.nb.cells[i].source.lines().count().max(1){let active=self.nb.cells[i].metadata.get("rustpy_breakpoints").and_then(|value|value.as_array()).is_some_and(|values|values.iter().any(|value|value.as_u64()==Some(line as u64)));if ui.small_button(format!("{}{}",if active{"●"}else{""},line)).on_hover_text("Toggle cell breakpoint").clicked(){let value=self.nb.cells[i].metadata.entry("rustpy_breakpoints").or_insert_with(||serde_json::json!([]));if !value.is_array(){*value=serde_json::json!([]);}let values=value.as_array_mut().unwrap();if active{values.retain(|value|value.as_u64()!=Some(line as u64));}else{values.push((line as u64).into());}let lines=values.iter().filter_map(|value|value.as_u64().map(|line|line as usize)).collect();if let Some(kernel)=&self.kernel{events.push(NotebookEvent::Breakpoints{path:PathBuf::from(kernel.debug_source_path(self.nb.cells[i].id.as_deref().unwrap_or_default())),lines});}self.dirty=true;}}});}
                                 if self.keys_enabled && self.focus_cell == Some(i) {
                                     r.request_focus();
                                     edit_started = Some(i);
@@ -878,14 +1129,16 @@ impl NotebookData {
                             // Outputs.
                             let outputs = self.nb.cells[i].outputs.clone();
                             let key = cell_key(&self.nb.cells[i], i);
-                            for (oi, out) in outputs.iter().enumerate() {
+                            let outputs_hidden=self.nb.cells[i].metadata.get("outputs_hidden").and_then(|value|value.as_bool()).unwrap_or(self.workspace.settings.collapse_outputs);
+                            for (oi, out) in outputs.iter().enumerate().filter(|_|!outputs_hidden) {
                                 match out {
                                     Output::Stream { name, text, .. } => {
                                         let color = if name == "stderr" { theme.error } else { theme.text };
-                                        ui.label(RichText::new(strip_ansi(text).trim_end_matches('\n')).font(mono.clone()).color(color));
+                                        ui.label(ansi_job(text,mono.clone(),color));
                                     }
                                     Output::DisplayData { data, .. } | Output::ExecuteResult { data, .. } => {
-                                        if let Some(png) = data.get("image/png").or_else(|| data.get("image/jpeg")) {
+                                        self.rich_output_controls(ui,data,i,&mut events);
+                                        if let Some(png) = data.get("image/png").or_else(|| data.get("image/jpeg")).filter(|_|self.workspace.settings.plots) {
                                             if let Some(tex) = self.image_texture(ui.ctx(), (key.clone(), oi), png) {
                                                 let size = tex.size_vec2();
                                                 let scale = (wrap / size.x).min(1.0);
@@ -893,7 +1146,7 @@ impl NotebookData {
                                                 continue;
                                             }
                                         }
-                                        let text = data.get("text/plain").cloned().or_else(|| data.get("text/markdown").cloned()).or_else(|| data.get("text/html").map(|h| html_to_text(h))).unwrap_or_default();
+                                        let text = data.get("text/plain").cloned().or_else(|| data.get("text/markdown").cloned()).or_else(|| data.get("text/html").map(|h| if h.len()>65536{format!("HTML output ({} bytes)",h.len())}else{html_to_text(h)})).unwrap_or_default();
                                         if let Some(md) = data.get("text/markdown") {
                                             crate::markdown_view::render_markdown(ui, theme, md, 13.0);
                                         } else {
@@ -946,6 +1199,11 @@ impl NotebookData {
                 }
             });
         });
+        if let Some((index, action)) = cell_action {
+            self.cell_action(index, action, &python, cwd);
+            select = None;
+            edit_started = None;
+        }
         if let Some(i) = edit_started {
             self.editing = Some(i);
             self.selected = i;
@@ -960,12 +1218,34 @@ impl NotebookData {
             self.dirty = true;
             self.revision = self.revision.wrapping_add(1);
         }
+        if self.workspace.split_console {
+            ui.separator();
+            ui.label("Notebook console (same kernel)");
+            egui::ScrollArea::vertical()
+                .max_height(120.0)
+                .show(ui, |ui| {
+                    ui.monospace(&self.workspace.console_log);
+                });
+            ui.horizontal(|ui| {
+                ui.text_edit_singleline(&mut self.workspace.console_input);
+                if ui.button("Execute in notebook kernel").clicked() {
+                    let source = self.workspace.console_input.clone();
+                    self.record_edit();
+                    let index = self.nb.insert_cell(self.nb.cells.len(), Cell::code(source));
+                    self.run(vec![index], &python, cwd);
+                    self.workspace.console_input.clear();
+                }
+            });
+        }
         events
     }
 
     /// Kernel shutdown when the tab closes.
     pub fn shutdown(&mut self) {
-        if let Some(mut k) = self.kernel.take() {
+        if let Some(task) = &self.workspace.task {
+            task.cancel();
+        }
+        if let Some(k) = &mut self.kernel {
             k.shutdown();
         }
     }

@@ -19,7 +19,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use rustpy_console::{ConsoleEvent, ConsoleSession};
+use crate::session::{Connection, Session};
+use rustpy_console::ConsoleEvent;
 use serde::Deserialize;
 
 use crate::model::{random_u64, Cell, CellKind, JsonMap, MimeBundle, Notebook, Output};
@@ -68,15 +69,53 @@ struct Running {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum KernelMessage {
     ExecuteResult {
+        #[serde(default)]
+        execution_count: Option<u32>,
         data: MimeBundle,
         #[serde(default)]
         metadata: JsonMap,
     },
     DisplayData {
+        #[serde(default)]
+        transient: JsonMap,
         data: MimeBundle,
         #[serde(default)]
         metadata: JsonMap,
     },
+    UpdateDisplayData {
+        data: MimeBundle,
+        #[serde(default)]
+        metadata: JsonMap,
+        #[serde(default)]
+        transient: JsonMap,
+    },
+    ClearOutput {
+        #[serde(default)]
+        wait: bool,
+    },
+    CommOpen {
+        comm_id: String,
+        data: serde_json::Value,
+    },
+    CommMsg {
+        comm_id: String,
+        data: serde_json::Value,
+    },
+    CommClose {
+        comm_id: String,
+    },
+    KernelSpecs {
+        names: Vec<String>,
+    },
+    ServerInfo {
+        url: String,
+        token: String,
+    },
+    Resources {
+        memory_bytes: u64,
+        cpu_seconds: f64,
+    },
+
     Error {
         ename: String,
         evalue: String,
@@ -95,7 +134,7 @@ enum KernelMessage {
 /// up to half a second to exit before killing it): call [`CellRunner::poll`] regularly (e.g.
 /// every frame) to collect output.
 pub struct CellRunner {
-    session: ConsoleSession,
+    session: Session,
     /// Prefix of helper messages on stdout (carries a random per-runner token).
     marker: String,
     queue: VecDeque<Queued>,
@@ -114,6 +153,16 @@ pub struct CellRunner {
     /// [`CellRunner::take_events`].
     events: Vec<ConsoleEvent>,
     debug_pending: Option<(u64, Queued)>,
+    pub widgets: HashMap<String, serde_json::Value>,
+    pub kernels: Vec<String>,
+    pub server_info: Option<(String, String)>,
+    pub resources: Option<(u64, f64)>,
+    pub debug_sources: HashMap<String, String>,
+    debug_generation: u64,
+    pending_queries: HashSet<u64>,
+    displays: HashMap<String, (String, usize)>,
+    output_limit: usize,
+    clear_wait: HashSet<String>,
 }
 
 impl CellRunner {
@@ -127,6 +176,15 @@ impl CellRunner {
         env: &[(String, String)],
         startup_code: &str,
     ) -> anyhow::Result<CellRunner> {
+        Self::start_with_connection(interpreter, cwd, env, startup_code, Connection::embedded())
+    }
+    pub fn start_with_connection(
+        interpreter: &Path,
+        cwd: &Path,
+        env: &[(String, String)],
+        startup_code: &str,
+        connection: Connection,
+    ) -> anyhow::Result<CellRunner> {
         let token = format!("{:016x}", random_u64());
         let mut env = env.to_vec();
         if !env.iter().any(|(key, _)| key == "MPLBACKEND")
@@ -134,8 +192,14 @@ impl CellRunner {
         {
             env.push(("MPLBACKEND".into(), "Agg".into()));
         }
-        let session =
-            ConsoleSession::start(interpreter, cwd, &env, &startup(&token, startup_code))?;
+        let session = Session::start(
+            interpreter,
+            cwd,
+            &env,
+            &startup(&token, startup_code),
+            connection,
+            format!("##rustpy-nb-{token}## "),
+        )?;
         Ok(CellRunner {
             session,
             marker: format!("##rustpy-nb-{token}## "),
@@ -151,6 +215,16 @@ impl CellRunner {
             changed: Vec::new(),
             events: Vec::new(),
             debug_pending: None,
+            widgets: HashMap::new(),
+            kernels: Vec::new(),
+            server_info: None,
+            resources: None,
+            debug_sources: HashMap::new(),
+            debug_generation: 0,
+            pending_queries: HashSet::new(),
+            displays: HashMap::new(),
+            output_limit: 4 * 1024 * 1024,
+            clear_wait: HashSet::new(),
         })
     }
 
@@ -190,6 +264,15 @@ impl CellRunner {
         queued
     }
 
+    pub fn debug_source_path(&self, id: &str) -> String {
+        format!(
+            "<debug-cell-{}-{}-{id}>",
+            self.marker
+                .trim_start_matches("##rustpy-nb-")
+                .trim_end_matches("## "),
+            self.debug_generation
+        )
+    }
     /// Debug one cell in the same kernel namespace. Execution starts only after
     /// debugpy has supplied an endpoint, and waits for the IDE attach handshake.
     pub fn debug_cell(&mut self, nb: &mut Notebook, index: usize) -> bool {
@@ -207,7 +290,12 @@ impl CellRunner {
         let Some(id) = cell.id.clone() else {
             return false;
         };
-        let filename = serde_json::to_string(&format!("<debug-cell-{id}>")).unwrap();
+        let path = self.debug_source_path(&id);
+        if self.debug_sources.len() >= 16 {
+            self.debug_sources.clear();
+        }
+        self.debug_sources.insert(path.clone(), cell.source.clone());
+        let filename = serde_json::to_string(&path).unwrap();
         let source=format!("import debugpy as _rustpy_debugpy\nimport linecache as _rustpy_debug_linecache\n_rustpy_debug_source = {}\n_rustpy_debug_linecache.cache[{filename}] = (len(_rustpy_debug_source), None, _rustpy_debug_source.splitlines(True), {filename})\n_rustpy_debugpy.wait_for_client()\n_rustpy_debugpy.breakpoint()\nexec(compile(_rustpy_debug_source, {filename}, 'exec'), globals())",serde_json::to_string(&cell.source).unwrap());
 
         cell.clear_outputs();
@@ -281,7 +369,7 @@ impl CellRunner {
     /// Interrupts the running cell (`KeyboardInterrupt`; Unix only) and cancels the queued ones.
     pub fn interrupt(&mut self) {
         self.cancel_queued();
-        if self.current.is_some() {
+        if self.current.is_some() || !self.pending_queries.is_empty() {
             self.session.interrupt();
         }
     }
@@ -299,11 +387,13 @@ impl CellRunner {
     /// the running cell stops (keeping the output it produced, without an execution count) and
     /// execution counts start again at 1.
     pub fn restart(&mut self) {
+        if !self.session.restart() {
+            return;
+        }
         self.cancel_queued();
         if let Some(run) = self.current.take() {
             self.changed.push(run.id);
         }
-        self.session.restart();
         self.counter = 0;
         self.ready = false;
         self.dead = false;
@@ -311,6 +401,12 @@ impl CellRunner {
         self.executable = None;
         self.last_cell = None;
         self.events.clear();
+        self.widgets.clear();
+        self.displays.clear();
+        self.clear_wait.clear();
+        self.resources = None;
+        self.debug_generation = self.debug_generation.saturating_add(1);
+        self.pending_queries.clear();
     }
 
     /// Stops the kernel process (the next run starts a new one).
@@ -320,17 +416,24 @@ impl CellRunner {
             self.changed.push(run.id);
         }
         self.session.stop();
+        self.pending_queries.clear();
         self.dead = true;
         self.ready = false;
     }
 
+    pub fn owns_process(&self) -> bool {
+        self.session.owns_process()
+    }
     pub fn state(&self) -> KernelState {
         if self.dead {
             KernelState::Dead
-        } else if self.debug_pending.is_some() || self.current.is_some() {
-            KernelState::Busy
         } else if !self.ready {
             KernelState::Starting
+        } else if self.debug_pending.is_some()
+            || self.current.is_some()
+            || !self.pending_queries.is_empty()
+        {
+            KernelState::Busy
         } else {
             KernelState::Idle
         }
@@ -338,7 +441,10 @@ impl CellRunner {
 
     /// Whether a cell is running or queued.
     pub fn is_busy(&self) -> bool {
-        self.debug_pending.is_some() || self.current.is_some() || !self.queue.is_empty()
+        self.debug_pending.is_some()
+            || self.current.is_some()
+            || !self.queue.is_empty()
+            || !self.pending_queries.is_empty()
     }
 
     pub fn cell_status(&self, cell: &Cell) -> CellStatus {
@@ -391,19 +497,36 @@ impl CellRunner {
     /// Requests a snapshot of the kernel's variables (answered by a [`ConsoleEvent::Vars`] in
     /// [`CellRunner::take_events`] once the running cells finished).
     pub fn request_vars(&mut self) -> u64 {
-        self.session.request_vars()
+        let id = self.session.request_vars();
+        self.pending_queries.insert(id);
+        id
     }
 
     /// Requests completions at byte `cursor` of `code` ([`ConsoleEvent::Completions`]).
     pub fn complete(&mut self, code: &str, cursor: usize) -> u64 {
-        self.session.complete(code, cursor)
+        let id = self.session.complete(code, cursor);
+        self.pending_queries.insert(id);
+        id
     }
 
     /// Requests the children of the value of `expr` ([`ConsoleEvent::Children`]).
     pub fn inspect(&mut self, expr: &str) -> u64 {
-        self.session.inspect(expr)
+        let id = self.session.inspect(expr);
+        self.pending_queries.insert(id);
+        id
     }
 
+    pub fn request_data(&mut self, name: &str, row: usize, col: usize) -> u64 {
+        let id = self.session.data(name, row, col);
+        self.pending_queries.insert(id);
+        id
+    }
+    pub fn widget_update(&mut self, id: &str, state: serde_json::Value) {
+        self.session.widget(id, state)
+    }
+    pub fn widget_event(&mut self, id: &str, event: serde_json::Value) {
+        self.session.widget_event(id, event)
+    }
     /// Answers to [`request_vars`](Self::request_vars), [`complete`](Self::complete) and
     /// [`inspect`](Self::inspect) received by [`poll`](Self::poll), plus kernel output that
     /// belongs to no cell ([`ConsoleEvent::Stdout`] / [`ConsoleEvent::Stderr`], e.g. an error in
@@ -413,6 +536,9 @@ impl CellRunner {
     }
 
     fn start_next(&mut self, nb: &mut Notebook) {
+        if !self.ready || self.dead {
+            return;
+        }
         while self.current.is_none() {
             let Some(next) = self.queue.pop_front() else {
                 return;
@@ -430,11 +556,7 @@ impl CellRunner {
             }
             cell.clear_outputs();
             self.counter += 1;
-            let request = self.session.exec(&format!(
-                "__rustpy_nb__.run({}, {})",
-                self.counter,
-                python_str(&next.source)
-            ));
+            let request = self.session.exec_cell(self.counter, &next.source, &next.id);
             self.current = Some(Running {
                 id: next.id,
                 request,
@@ -449,8 +571,18 @@ impl CellRunner {
         match event {
             ConsoleEvent::Stdout(text) => self.on_stdout(nb, &text),
             ConsoleEvent::Stderr(text) => self.route_stream(nb, "stderr", &text),
-            ConsoleEvent::Result { id, error, .. } => {
+            ConsoleEvent::Result {
+                id, error, value, ..
+            } => {
+                self.pending_queries.remove(&id);
                 if self.current.as_ref().is_some_and(|run| run.request == id) {
+                    if let Some(count) = value.as_ref().and_then(|value| value.parse::<u32>().ok())
+                    {
+                        if let Some(current) = &mut self.current {
+                            current.count = count;
+                        }
+                        self.counter = self.counter.max(count);
+                    }
                     self.finish_current(nb, error);
                 }
             }
@@ -466,8 +598,29 @@ impl CellRunner {
                 self.kernel_died(nb, &format!("the kernel process exited with code {code}"))
             }
             ConsoleEvent::Failed(message) => self.kernel_died(nb, &message),
+            event @ (ConsoleEvent::Vars { id, .. }
+            | ConsoleEvent::Children { id, .. }
+            | ConsoleEvent::Completions { id, .. }
+            | ConsoleEvent::Data { id, .. }) => {
+                self.pending_queries.remove(&id);
+                self.events.push(event);
+            }
             event @ ConsoleEvent::Debugger { .. } => {
                 if let ConsoleEvent::Debugger { id, error, .. } = &event {
+                    if !self
+                        .debug_pending
+                        .as_ref()
+                        .is_some_and(|(request, queued)| {
+                            request == id
+                                && nb.cells.iter().any(|cell| {
+                                    cell.id.as_ref() == Some(&queued.id) && cell.is_code()
+                                })
+                        })
+                    {
+                        self.debug_pending = None;
+                        return;
+                    }
+
                     if self
                         .debug_pending
                         .as_ref()
@@ -504,7 +657,19 @@ impl CellRunner {
         }
     }
 
+    pub fn set_output_limit(&mut self, limit: usize) {
+        self.output_limit = limit.clamp(1024, 64 * 1024 * 1024);
+    }
     fn on_message(&mut self, nb: &mut Notebook, json: &str) {
+        if json.len() > self.output_limit {
+            self.route_stream(
+                nb,
+                "stderr",
+                "[Rich output exceeds notebook output limit]\n",
+            );
+            return;
+        }
+
         let message = match serde_json::from_str::<KernelMessage>(json) {
             Ok(message) => message,
             Err(e) => {
@@ -512,9 +677,118 @@ impl CellRunner {
                 return;
             }
         };
+        if matches!(
+            &message,
+            KernelMessage::ExecuteResult { .. }
+                | KernelMessage::DisplayData { .. }
+                | KernelMessage::Error { .. }
+        ) {
+            self.flush_clear(nb);
+        }
+        let mut display_id = None;
+        let mut output_owner = None;
         let output = match message {
-            KernelMessage::ExecuteResult { data, metadata } => {
-                let execution_count = self.current.as_ref().map(|run| run.count);
+            KernelMessage::Resources {
+                memory_bytes,
+                cpu_seconds,
+            } => {
+                self.resources = Some((memory_bytes, cpu_seconds));
+                return;
+            }
+            KernelMessage::KernelSpecs { names } => {
+                self.kernels = names;
+                return;
+            }
+            KernelMessage::ServerInfo { url, token } => {
+                self.server_info = Some((url, token));
+                return;
+            }
+            KernelMessage::ClearOutput { wait } => {
+                if wait {
+                    if let Some(id) = self
+                        .current
+                        .as_ref()
+                        .map(|current| current.id.clone())
+                        .or_else(|| self.last_cell.clone())
+                    {
+                        self.clear_wait.insert(id);
+                    }
+                } else if let Some(cell) = self.output_cell(nb) {
+                    cell.outputs.clear();
+                }
+                return;
+            }
+            KernelMessage::CommOpen { comm_id, data }
+            | KernelMessage::CommMsg { comm_id, data } => {
+                if data.to_string().len() > 1024 * 1024 {
+                    return;
+                }
+                if self.widgets.len() >= 256 && !self.widgets.contains_key(&comm_id) {
+                    return;
+                }
+                for cell in &nb.cells {
+                    if cell.outputs.iter().any(|output| match output {
+                        Output::DisplayData { data, .. } | Output::ExecuteResult { data, .. } => {
+                            data.get("application/vnd.jupyter.widget-view+json")
+                                .is_some_and(|text| text.contains(&comm_id))
+                        }
+                        _ => false,
+                    }) {
+                        if let Some(id) = &cell.id {
+                            self.changed.push(id.clone());
+                        }
+                    }
+                }
+                let state = data.get("state").cloned().unwrap_or_default();
+                let current = self
+                    .widgets
+                    .entry(comm_id)
+                    .or_insert_with(|| serde_json::json!({}));
+                if let (Some(current), Some(state)) = (current.as_object_mut(), state.as_object()) {
+                    current.extend(state.clone());
+                }
+                return;
+            }
+            KernelMessage::CommClose { comm_id } => {
+                self.widgets.remove(&comm_id);
+                return;
+            }
+            KernelMessage::UpdateDisplayData {
+                data,
+                metadata,
+                transient,
+            } => {
+                if let Some((id, index)) = transient
+                    .get("display_id")
+                    .and_then(|value| value.as_str())
+                    .and_then(|id| self.displays.get(id))
+                    .cloned()
+                {
+                    if let Some(cell) = nb
+                        .cells
+                        .iter_mut()
+                        .find(|cell| cell.id.as_ref() == Some(&id))
+                    {
+                        if let Some(output) = cell.outputs.get_mut(index) {
+                            *output = Output::DisplayData {
+                                data,
+                                metadata,
+                                extra: JsonMap::new(),
+                            };
+                            self.changed.push(id);
+                        }
+                    }
+                }
+                return;
+            }
+
+            KernelMessage::ExecuteResult {
+                data,
+                metadata,
+                execution_count,
+            } => {
+                let execution_count =
+                    execution_count.or_else(|| self.current.as_ref().map(|run| run.count));
                 Output::ExecuteResult {
                     execution_count,
                     data,
@@ -522,11 +796,25 @@ impl CellRunner {
                     extra: JsonMap::new(),
                 }
             }
-            KernelMessage::DisplayData { data, metadata } => Output::DisplayData {
+            KernelMessage::DisplayData {
                 data,
                 metadata,
-                extra: JsonMap::new(),
-            },
+                transient,
+            } => {
+                output_owner = metadata
+                    .get("rustpy_cell_id")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned);
+                display_id = transient
+                    .get("display_id")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned);
+                Output::DisplayData {
+                    data,
+                    metadata,
+                    extra: JsonMap::new(),
+                }
+            }
             KernelMessage::Error {
                 ename,
                 evalue,
@@ -538,17 +826,75 @@ impl CellRunner {
                 Output::error(ename, evalue, traceback)
             }
         };
-        if let Some(cell) = self.output_cell(nb) {
-            cell.outputs.push(output);
+        let output_limit = self.output_limit;
+        let location = if let Some(cell) = if let Some(id) = output_owner {
+            self.changed.push(id.clone());
+            nb.cells
+                .iter_mut()
+                .find(|cell| cell.id.as_ref() == Some(&id))
+        } else {
+            self.output_cell(nb)
+        } {
+            let location = cell.id.clone().map(|id| (id, cell.outputs.len()));
+            let used = cell.outputs.iter().map(output_size).sum::<usize>();
+            if used.saturating_add(output_size(&output)) <= output_limit
+                && cell.outputs.len() < 1000
+            {
+                cell.outputs.push(output);
+            }
+            location
+        } else {
+            None
+        };
+        if let Some((display, location)) = display_id.zip(location) {
+            self.displays.insert(display, location);
         }
     }
 
+    fn flush_clear(&mut self, nb: &mut Notebook) {
+        if let Some(id) = self
+            .current
+            .as_ref()
+            .map(|current| current.id.clone())
+            .or_else(|| self.last_cell.clone())
+        {
+            if self.clear_wait.remove(&id) {
+                if let Some(cell) = nb
+                    .cells
+                    .iter_mut()
+                    .find(|cell| cell.id.as_ref() == Some(&id))
+                {
+                    cell.outputs.clear();
+                    self.changed.push(id);
+                }
+            }
+        }
+    }
     fn route_stream(&mut self, nb: &mut Notebook, name: &str, text: &str) {
         if text.is_empty() {
             return;
         }
+        self.flush_clear(nb);
+        let limit = self.output_limit;
         match self.output_cell(nb) {
-            Some(cell) => cell.append_stream(name, text),
+            Some(cell) => {
+                let used = cell
+                    .outputs
+                    .iter()
+                    .map(|output| match output {
+                        Output::Stream { text, .. } => text.len(),
+                        _ => 0,
+                    })
+                    .sum::<usize>();
+                let available = limit.saturating_sub(used);
+                let mut end = text.len().min(available);
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                if end > 0 {
+                    cell.append_stream(name, &text[..end]);
+                }
+            }
             None if name == "stderr" => self.events.push(ConsoleEvent::Stderr(text.to_owned())),
             None => self.events.push(ConsoleEvent::Stdout(text.to_owned())),
         }
@@ -621,9 +967,26 @@ impl CellRunner {
             self.last_cell = Some(run.id);
         }
         self.cancel_queued();
+        self.pending_queries.clear();
         if first {
             log::info!("notebook kernel stopped: {message}");
         }
+    }
+}
+
+fn output_size(output: &Output) -> usize {
+    match output {
+        Output::Stream { text, .. } => text.len(),
+        Output::DisplayData { data, .. } | Output::ExecuteResult { data, .. } => {
+            data.values().map(String::len).sum()
+        }
+        Output::Error {
+            ename,
+            evalue,
+            traceback,
+            ..
+        } => ename.len() + evalue.len() + traceback.iter().map(String::len).sum::<usize>(),
+        Output::Unknown(value) => value.to_string().len(),
     }
 }
 
@@ -859,5 +1222,31 @@ mod tests {
         cell.append_stream("stderr", "unrelated\n");
         strip_stderr_echo(&mut cell, "KeyboardInterrupt");
         assert_eq!(cell.outputs, vec![Output::stream("stderr", "unrelated\n")]);
+    }
+}
+#[cfg(test)]
+mod jupyter_protocol_fixtures {
+    use super::*;
+    #[test]
+    fn native_protocol_keeps_execution_counts_display_ids_and_widget_state() {
+        let result:KernelMessage=serde_json::from_value(serde_json::json!({"type":"execute_result","execution_count":19,"data":{"text/plain":"42"}})).unwrap();
+        assert!(matches!(
+            result,
+            KernelMessage::ExecuteResult {
+                execution_count: Some(19),
+                ..
+            }
+        ));
+        let display:KernelMessage=serde_json::from_value(serde_json::json!({"type":"update_display_data","data":{"text/plain":"updated"},"transient":{"display_id":"display-1"},"metadata":{"rustpy_cell_id":"captured-cell"}})).unwrap();
+        assert!(
+            matches!(display,KernelMessage::UpdateDisplayData{transient,..}if transient["display_id"]=="display-1")
+        );
+        let widget:KernelMessage=serde_json::from_value(serde_json::json!({"type":"comm_msg","comm_id":"widget-1","data":{"method":"update","state":{"value":5}}})).unwrap();
+        assert!(
+            matches!(widget,KernelMessage::CommMsg{comm_id,data}if comm_id=="widget-1"&&data["state"]["value"]==5)
+        );
+        let clear: KernelMessage =
+            serde_json::from_str(r#"{"type":"clear_output","wait":true}"#).unwrap();
+        assert!(matches!(clear, KernelMessage::ClearOutput { wait: true }));
     }
 }

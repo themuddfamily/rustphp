@@ -52,6 +52,7 @@ pub(super) enum SettingsPage {
     Concurrency,
     PythonConsole,
     Scientific,
+    Jupyter,
     Coverage,
     Profiler,
     Plugins,
@@ -102,6 +103,7 @@ impl SettingsPage {
             SettingsPage::SharedIndexes => "Tools › Shared Indexes",
             SettingsPage::PythonConsole => "Build, Execution, Deployment › Python Console",
             SettingsPage::Scientific => "Tools › Python Scientific",
+            SettingsPage::Jupyter => "Tools › Jupyter",
             SettingsPage::Coverage => "Build, Execution, Deployment › Python Coverage",
             SettingsPage::Profiler => "Build, Execution, Deployment › Python Profiler",
             SettingsPage::Concurrency => {
@@ -186,6 +188,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("Terminal", SettingsPage::Terminal),
             ("Python Scientific", SettingsPage::Scientific),
             ("Python Integrated Tools", SettingsPage::PythonTools),
+            ("Jupyter",SettingsPage::Jupyter),
             ("External Tools", SettingsPage::ExternalTools),
             ("File Watchers", SettingsPage::FileWatchers),
             ("Markdown", SettingsPage::Markdown),
@@ -579,6 +582,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::PythonConsole => old.python_console != new.python_console,
         SettingsPage::Scientific => old.scientific != new.scientific,
         SettingsPage::SharedIndexes => old.shared_indexes != new.shared_indexes,
+        SettingsPage::Jupyter=>old.jupyter!=new.jupyter,
         SettingsPage::Coverage => old.coverage != new.coverage,
         SettingsPage::Profiler => old.profiler != new.profiler,
         SettingsPage::Concurrency => old.concurrency != new.concurrency,
@@ -1375,6 +1379,7 @@ impl IdeApp {
                     SettingsPage::Coverage => self.coverage_settings_page(ui),
                     SettingsPage::Profiler => self.profiler_settings_page(ui),
                     SettingsPage::Scientific => self.scientific_settings(ui),
+                    SettingsPage::Jupyter=>self.jupyter_settings_page(ui),
                     SettingsPage::PythonConsole => {
                         let s = &mut self.settings.python_console;
                         ui.checkbox(&mut s.use_ipython, "Use IPython if available");

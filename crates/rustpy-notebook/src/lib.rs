@@ -52,3 +52,10 @@ pub use model::{
 };
 pub use runner::{CellRunner, CellStatus, KernelState};
 pub use rustpy_console::ConsoleEvent;
+
+mod session;
+pub use session::Connection;
+
+pub mod virtual_file;
+
+pub mod tasks;

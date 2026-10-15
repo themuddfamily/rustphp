@@ -4956,11 +4956,15 @@ name = "rustpy-notebook"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "crossbeam-channel",
+ "libc",
  "log",
+ "pulldown-cmark",
  "rustpy-console",
  "serde",
  "serde_json",
  "tempfile",
+ "url",
  "which",
 ]
 
@@ -5237,6 +5241,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "base64 0.22.1",
+ "blake3",
  "chrono",
  "crossbeam-channel",
  "dirs 6.0.0",

@@ -431,7 +431,9 @@ impl IdeApp {
             self.poll_directory_comparison(ctx);
             self.poll_native_skeletons(ctx);
             self.poll_run_workflows(ctx);
+            let notebooks_pending = self.poll_notebook_retirement(ctx);
             if self.shell_defer_committed_close
+                || notebooks_pending
                 || self.github.busy()
                 || !self.git_panel.branch_workspace.pending.is_empty()
                 || self.svg_jobs.is_active()
@@ -621,14 +623,7 @@ impl IdeApp {
         if self.packages_panel.is_running() {
             labels.push("Package operation".into());
         }
-        let mut notebook_owners = std::collections::HashSet::new();
-        for tab in &self.tabs {
-            if tab.notebook.as_ref().is_some_and(|notebook| {
-                notebook.owns_quit_process() && notebook_owners.insert(notebook.authority_id())
-            }) {
-                labels.push(format!("Notebook '{}'", tab.state.title()));
-            }
-        }
+        labels.extend(self.notebook_process_labels());
         labels
     }
     fn quit_process_stamp(&self) -> String {

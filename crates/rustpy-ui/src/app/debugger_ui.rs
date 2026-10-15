@@ -37,6 +37,7 @@ impl IdeApp {
         column: usize,
         encoding: rustpy_debug::ColumnEncoding,
     ) {
+        if self.navigate_notebook_debug_frame(path,line,column,encoding){return;}
         let mapped = self.injected_debug_location(path, line);
         let (path, line, column) = mapped
             .as_ref()

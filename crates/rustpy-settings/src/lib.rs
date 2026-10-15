@@ -11,6 +11,7 @@ pub mod code_style_schemes;
 pub mod concurrency;
 pub mod copyright;
 pub mod coverage;
+pub mod jupyter;
 pub mod debugger_workspace;
 pub mod diff_merge;
 pub mod documentation;
@@ -974,7 +975,8 @@ pub struct Settings {
     pub inspections: InspectionSettings,
     pub terminal: TerminalSettings,
     pub python_console: python_console::PythonConsoleSettings,
-    pub coverage: coverage::CoverageSettings,
+    pub jupyter:jupyter::Settings,
+    pub coverage:coverage::CoverageSettings,
     pub run_console: run_console::Settings,
     pub python_testing: python_testing::PythonTestingSettings,
     pub profiler: profiler::ProfilerSettings,

@@ -5,7 +5,8 @@ impl IdeApp {
         if self.safe_mode {
             return;
         }
-        let setup = self.debug_launch_setup();
+        let mut setup = self.debug_launch_setup();
+        setup.breakpoints.extend(self.notebook_debug_breakpoints());
         match DebugSession::attach_endpoint(&host, port, setup.options, setup.breakpoints) {
             Ok(mut session) => {
                 session.id = self.next_session_id;

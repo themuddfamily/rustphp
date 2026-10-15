@@ -171,6 +171,39 @@ impl GitRepo {
             self.repo.find_blob(entry.id)?.content().to_vec(),
         )?)
     }
+    /// Update only the captured staged version; unstaged edits and other entries stay intact.
+    pub fn workspace_replace_index_text(
+        &self,
+        path: &Path,
+        expected: &str,
+        replacement: &str,
+    ) -> anyhow::Result<()> {
+        let relative = path
+            .strip_prefix(self.root())
+            .context("File outside repository")?;
+        if relative
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            bail!("Invalid staged file path");
+        }
+        let mut index = self.repo.index()?;
+        index.read(true)?;
+        let entry = index
+            .get_path(relative, 0)
+            .context("File is not in the index")?;
+        if self.repo.find_blob(entry.id)?.content() != expected.as_bytes() {
+            bail!(
+                "Staged file changed while preparing commit: {}",
+                path.display()
+            );
+        }
+        if expected != replacement {
+            index.add_frombuffer(&entry, replacement.as_bytes())?;
+            index.write()?;
+        }
+        Ok(())
+    }
     pub fn workspace_revision(&self) -> String {
         self.repo
             .head()
@@ -248,6 +281,45 @@ impl GitRepo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn staged_cleanup_preserves_unstaged_text_and_unrelated_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let repo = GitRepo::init(directory.path()).unwrap();
+        let path = directory.path().join("notebook.ipynb");
+        let other = directory.path().join("other.py");
+        std::fs::write(&path, "staged notebook outputs").unwrap();
+        std::fs::write(&other, "other staged text").unwrap();
+        let mut index = repo.repo.index().unwrap();
+        index.add_path(Path::new("notebook.ipynb")).unwrap();
+        index.add_path(Path::new("other.py")).unwrap();
+        index.write().unwrap();
+        std::fs::write(&path, "unstaged cell edit").unwrap();
+        repo.workspace_replace_index_text(
+            &path,
+            "staged notebook outputs",
+            "staged notebook cleared",
+        )
+        .unwrap();
+        assert_eq!(
+            repo.workspace_index_text(&path).unwrap(),
+            "staged notebook cleared"
+        );
+        assert_eq!(
+            repo.workspace_index_text(&other).unwrap(),
+            "other staged text"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "unstaged cell edit"
+        );
+        assert!(repo
+            .workspace_replace_index_text(&path, "staged notebook outputs", "stale replacement")
+            .is_err());
+        assert_eq!(
+            repo.workspace_index_text(&path).unwrap(),
+            "staged notebook cleared"
+        );
+    }
     #[test]
     fn index_patch_does_not_change_worktree_and_rejects_stale_context() {
         let directory = tempfile::tempdir().unwrap();

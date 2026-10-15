@@ -713,6 +713,7 @@ impl IdeApp {
         out.extend(self.file_watcher_pending_labels());
         out.extend(self.other_vcs_process_labels());
         out.extend(self.web_preview_labels());
+        out.extend(self.notebook_process_labels());
         if let Some((_, host)) = self.shared_index_download_owner() {
             out.push(format!("Shared index from {host}"));
         }
@@ -931,6 +932,9 @@ impl IdeApp {
     }
 
     pub(super) fn terminate_processes(&mut self) {
+        for notebook in self.tabs.iter_mut().filter_map(|tab| tab.notebook.as_mut()) {
+            notebook.stop_quit_process();
+        }
         self.cancel_web_preview_project();
         self.stop_shared_index_download(None);
         self.stop_file_watchers();

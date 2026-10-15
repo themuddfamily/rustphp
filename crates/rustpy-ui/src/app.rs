@@ -119,6 +119,7 @@ mod gutter_context;
 mod gutter_actions_ui;
 mod test_frameworks;
 mod stack_trace_ui;
+mod jupyter_workspace;
 mod commit_workspace;
 mod diff_workspace;
 mod diff_assets;
@@ -5008,12 +5009,8 @@ impl IdeApp {
             self.settings.editor.font_size.max(10.0),
             crate::theme::mono_family(false, false),
         );
-        let interpreter = self
-            .project
-            .as_ref()
-            .and_then(|p| p.interpreter.as_ref())
-            .map(|i| i.path.clone());
         let path = self.tabs[i].state.path.clone().unwrap_or_default();
+        let interpreter=self.project.as_ref().and_then(|project|project.tree.model().sdk_for(&path).map(Path::to_path_buf).or_else(||project.interpreter.as_ref().map(|interpreter|interpreter.path.clone())));
         let cwd = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let keys_enabled = self.editor_keyboard()
             && self.component_menu_owner_available(false)
@@ -5043,10 +5040,14 @@ impl IdeApp {
         }
         if let Some(nb) = self.tabs[i].notebook.as_mut() {
             nb.set_synced_version(Some(version));
+            let hash=nb.trust_digest();let trusted=self.settings.jupyter.trusted.get(&path.to_string_lossy().into_owned())==Some(&hash);
+            nb.configure_workspace(&self.settings.jupyter,trusted,!self.safe_mode);
         }
+        let notebook_editable=!self.tabs[i].state.doc.is_read_only();
         let events = match self.tabs[i].notebook.as_mut() {
             Some(nb) => {
                 nb.keys_enabled = keys_enabled;
+                nb.editable=notebook_editable;
                 nb.ui(
                     ui,
                     &theme,
@@ -5059,12 +5060,7 @@ impl IdeApp {
             }
             None => Vec::new(),
         };
-        for ev in events {
-            match ev {
-                crate::notebook_view::NotebookEvent::Debugger{host,port}=>self.attach_notebook_debugger(host,port),
-                crate::notebook_view::NotebookEvent::Status(m) => self.set_status(m),
-            }
-        }
+        for event in events { self.notebook_event(i,&path,event); }
         let now = ui.input(|inp| inp.time);
         if self.tabs[i].notebook.as_ref().is_some_and(|n| n.is_dirty())
             && now - self.notebook_synced > 0.5
@@ -6612,6 +6608,7 @@ impl IdeApp {
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
         self.sync_shared_editors();
+        if self.notebook_global_shortcuts(ui){return;}
         if self.stack_trace_keys(ui.ctx()) {return;}
         if self.diff_controls_owned(){return;}
         if self.http_editor_events(ui){return;}
@@ -11161,6 +11158,7 @@ impl eframe::App for IdeApp {
                 nb.poll();
                 if let Some(endpoint)=nb.take_debugger_endpoint(){notebook_debuggers.push(endpoint);}
                 nb_busy |= nb.is_busy();
+                if nb.owns_quit_process(){ctx.request_repaint_after(std::time::Duration::from_millis(250));}
             }
         }
         for endpoint in notebook_debuggers{match endpoint{Ok((host,port))=>self.attach_notebook_debugger(host,port),Err(error)=>self.set_status(error),}}
@@ -11437,7 +11435,7 @@ impl eframe::App for IdeApp {
                     }
                     ui.separator();
                     if self.left_tool == LeftTool::Structure {
-                        self.structure_view(ui);
+                        if !self.notebook_structure_view(ui){self.structure_view(ui);}
                         return;
                     }
                     if self.left_tool == LeftTool::Bookmarks {
@@ -12005,6 +12003,7 @@ impl eframe::App for IdeApp {
             }
         }
         if self.exit_requested {
+            let notebooks_pending = self.poll_notebook_retirement(&ctx);
             self.cancel_web_preview_project();
             self.stop_svg_previews();
             self.cancel_directory_comparisons();
@@ -12015,6 +12014,7 @@ impl eframe::App for IdeApp {
             self.poll_directory_comparison(&ctx);
             self.poll_native_skeletons(&ctx);
             if self.svg_jobs.is_active()
+                || notebooks_pending
                 || self.web_preview_pending()
                 || (self.directory_comparisons_pending() || self.native_skeletons_pending() || self.run_workflows_pending())
             {

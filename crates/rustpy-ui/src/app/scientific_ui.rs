@@ -277,7 +277,7 @@ impl IdeApp {
             }
         }
     }
-    pub(super) fn scientific_event(&mut self, event: Event, ctx: &egui::Context) {
+    pub(super) fn scientific_event(&mut self, event: Event, _ctx: &egui::Context) {
         match event {
             Event::Settings => {
                 self.settings_ui.page = settings_ui::SettingsPage::Scientific;
@@ -309,9 +309,7 @@ impl IdeApp {
                                     let old = self.scientific.web_files.remove(0);
                                     let _ = std::fs::remove_file(old);
                                 }
-                                if let Ok(url) = url::Url::from_file_path(&path) {
-                                    ctx.open_url(egui::OpenUrl::new_tab(url.to_string()));
-                                }
+                                self.open_web_file(&path, None, true);
                             }
                             Err(error) => {
                                 self.set_status(format!("Cannot open interactive plot: {error}"))

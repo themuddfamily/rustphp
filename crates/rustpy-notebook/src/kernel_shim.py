@@ -189,6 +189,26 @@ def _bundle(obj):
             pass
     if "text/plain" not in data:
         data["text/plain"] = repr(obj)
+    try:
+        module = type(obj).__module__
+        if module.startswith("plotly") and hasattr(obj, "to_plotly_json"):
+            import plotly.io
+            data["text/html"] = plotly.io.to_html(obj, include_plotlyjs=True, full_html=True)
+        elif module.startswith("bokeh"):
+            from bokeh.embed import file_html
+            from bokeh.resources import INLINE
+            data["text/html"] = file_html(obj, INLINE)
+        elif module.startswith("altair") and hasattr(obj, "to_html"):
+            data["text/html"] = obj.to_html(inline=True)
+        elif module.startswith("pandas") and hasattr(obj, "columns") and hasattr(obj, "iloc"):
+            cache = _USER_NS.setdefault("__rustpy_table_results__", {})  # noqa: F821
+            if len(cache) >= 32:
+                cache.pop(next(iter(cache)))
+            key = str(id(obj))
+            cache[key] = obj
+            data["application/vnd.rustpy.table+json"] = json.dumps(dict(expression="__rustpy_table_results__[%r]" % key,kind="dataframe",columns=[str(c) for c in obj.columns[:20]],index=[str(i) for i in obj.index[:100]],rows=[[str(v) for v in row] for row in obj.iloc[:100,:20].itertuples(index=False,name=None)],row_start=0,col_start=0,total_rows=len(obj),total_cols=len(obj.columns),truncated=len(obj)>100 or len(obj.columns)>20))
+    except Exception:
+        pass
     return data, metadata
 
 
