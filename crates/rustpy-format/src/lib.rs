@@ -597,19 +597,18 @@ fn check_equivalent(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
     Ok(())
 }
 
-/// Comment payload multiplicities survive formatting. Whitespace normalized by
-/// Black is canonicalized, while meaningful body text and duplicate comments
-/// remain distinct. Strings containing `#` are never treated as comments.
+/// Normalized comment payloads retain their source order and multiplicity.
+/// Formatting may adjust comment whitespace and placement, but moving a body
+/// past another body can change directive scope or the meaning of documentation.
+/// Strings containing `#` are never treated as comments.
 pub fn comments_preserved(source: &str, formatted: &str) -> bool {
-    fn payloads(source: &str) -> std::collections::BTreeMap<String, usize> {
+    fn payloads(source: &str) -> Vec<String> {
         let (tokens, _) = rustpy_syntax::tokenize(source);
-        let mut result = std::collections::BTreeMap::new();
-        for token in tokens.iter().filter(|token| token.kind == COMMENT) {
-            let text = &source[token.range];
-            let normalized = black::normalized_comment(text);
-            *result.entry(normalized).or_default() += 1;
-        }
-        result
+        tokens
+            .iter()
+            .filter(|token| token.kind == COMMENT)
+            .map(|token| black::normalized_comment(&source[token.range]))
+            .collect()
     }
     payloads(source) == payloads(formatted)
 }
@@ -1936,7 +1935,7 @@ fn render(toks: &[Tok]) -> String {
 fn fits(s: &str, max: usize) -> bool {
     let first = s.split('\n').next().unwrap_or("");
     let last = s.rsplit('\n').next().unwrap_or("");
-    first.chars().count() <= max && last.chars().count() <= max
+    black::str_width(first) <= max && black::str_width(last) <= max
 }
 
 fn render_indent(columns: usize, block_columns: usize, opts: &FormatOptions) -> String {

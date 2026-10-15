@@ -154,6 +154,7 @@ pub(super) fn finish(
         }
         output = lines.concat();
     }
+    output = wrap_with_headers(&output, options)?;
     output = wrap_expressions(&output, options)?;
     output = wrap_from_imports(&output, options)?;
     if options.python.dict_alignment != "none" {
@@ -209,7 +210,7 @@ fn align_dicts(source: &str, options: &FormatOptions) -> Result<String, FormatEr
                 colon.text_range(),
                 key.text_range().end(),
                 value.text_range().start(),
-                source[line..end].chars().count(),
+                visual_width(&source[line..end], options),
             ));
         }
         let width = entries
@@ -237,46 +238,201 @@ fn align_dicts(source: &str, options: &FormatOptions) -> Result<String, FormatEr
     apply_checked(source, edits)
 }
 
+/// Width uses the same Unicode table as the Black engine; tab stops describe
+/// indentation columns rather than counting a tab as one scalar character.
+fn visual_width(text: &str, options: &FormatOptions) -> usize {
+    let tab = options.tabs.map_or(4, |tabs| tabs.width).clamp(1, 256);
+    let mut column = 0;
+    for character in text.chars() {
+        if character == '\t' {
+            column += tab - column % tab;
+        } else {
+            let mut buffer = [0; 4];
+            column += crate::black::str_width(character.encode_utf8(&mut buffer));
+        }
+    }
+    column
+}
+fn multiline_literal(source: &str, tokens: &[Token]) -> bool {
+    tokens.iter().any(|token| {
+        matches!(
+            token.kind,
+            STRING | FSTRING_START | FSTRING_MIDDLE | TSTRING_START | TSTRING_MIDDLE
+        ) && source[token.range].contains('\n')
+    })
+}
 fn explicit_continuations(source: &str, options: &FormatOptions) -> Result<String, FormatError> {
     let root = rustpy_syntax::parse(source).syntax_node();
     let mut edits = Vec::new();
+    let mut covered = 0;
     for node in root.descendants().take(100000) {
-        if !matches!(node.kind(), PAREN_EXPR | WITH_STMT) {
+        if node.kind() != PAREN_EXPR || usize::from(node.text_range().start()) < covered {
+            continue;
+        }
+        let Some(group) = ast::ParenExpr::cast(node.clone()) else {
+            continue;
+        };
+        let Some(inner_node) = group.inner() else {
+            continue;
+        };
+        // These forms depend on their grouping grammar, unlike an ordinary
+        // binary/call expression containing a nested comma.
+        if matches!(
+            inner_node.syntax().kind(),
+            TUPLE_EXPR | GENERATOR_EXPR | NAMED_EXPR | YIELD_EXPR
+        ) {
+            continue;
+        }
+        // Removing grouping inside a larger expression can change precedence,
+        // call/subscript grammar or conditional ownership. Keep such grouping;
+        // the preference applies only to a complete statement expression.
+        if !node.parent().is_some_and(|parent| {
+            matches!(
+                parent.kind(),
+                ASSIGN_STMT | ANN_ASSIGN_STMT | AUG_ASSIGN_STMT | RETURN_STMT | EXPR_STMT
+            )
+        }) {
             continue;
         }
         let text = node.text().to_string();
-        if !text.contains('\n') || text.contains('#') {
+        if !text.contains('\n') {
             continue;
         }
-        // Replace redundant expression grouping only. Container/call parentheses
-        // and tuple commas retain their grammar and are not backslash candidates.
-        if node.kind() == PAREN_EXPR {
-            let mut tokens = node
-                .descendants_with_tokens()
-                .filter_map(|element| element.into_token())
-                .filter(|token| !matches!(token.kind(), WHITESPACE | NL | NEWLINE));
-            let Some(first) = tokens.next() else { continue };
-            let Some(last) = tokens.last() else { continue };
-            if first.kind() != L_PAREN || last.kind() != R_PAREN {
-                continue;
-            }
-            let inner = &source
-                [usize::from(first.text_range().end())..usize::from(last.text_range().start())];
-            if inner.contains(',') {
-                continue;
-            }
-            let mut replacement = String::new();
-            for (line_index, line) in inner.trim().lines().enumerate() {
-                if line_index > 0 {
-                    replacement.push_str(&format!(
-                        " \\\n{}",
-                        " ".repeat(options.python.indents.continuation)
-                    ));
-                }
-                replacement.push_str(line.trim())
-            }
-            edits.push((node.text_range(), replacement));
+        let (tokens, _) = rustpy_syntax::tokenize(&text);
+        if tokens.iter().any(|token| token.kind == COMMENT) || multiline_literal(&text, &tokens) {
+            continue;
         }
+        let Some(first) = node.first_token().filter(|token| token.kind() == L_PAREN) else {
+            continue;
+        };
+        let Some(last) = node.last_token().filter(|token| token.kind() == R_PAREN) else {
+            continue;
+        };
+        let inner =
+            &source[usize::from(first.text_range().end())..usize::from(last.text_range().start())];
+        let start = usize::from(node.text_range().start());
+        let line = source[..start].rfind('\n').map_or(0, |index| index + 1);
+        let base = source[line..start]
+            .chars()
+            .take_while(|character| matches!(character, ' ' | '\t'))
+            .collect::<String>();
+        let pad =
+            " ".repeat(visual_width(&base, options) + options.python.indents.continuation.min(256));
+        let mut replacement = String::new();
+        for (index, line) in inner.trim().lines().enumerate() {
+            if index > 0 {
+                replacement.push_str(" \\\n");
+                replacement.push_str(&pad);
+            }
+            replacement.push_str(line.trim());
+        }
+        covered = usize::from(node.text_range().end());
+        edits.push((node.text_range(), replacement));
+    }
+    apply_checked(source, edits)
+}
+
+/// Context-manager items come from the CST, so parentheses and commas inside
+/// calls/targets do not get confused with separators between managers.
+fn wrap_with_headers(source: &str, options: &FormatOptions) -> Result<String, FormatError> {
+    let rule = options.python.wrap("with");
+    if rule.mode == "inherit" && !options.python.explicit_continuation {
+        return Ok(source.into());
+    }
+    let root = rustpy_syntax::parse(source).syntax_node();
+    let mut edits = Vec::new();
+    for statement in root
+        .descendants()
+        .filter_map(ast::WithStmt::cast)
+        .take(10000)
+    {
+        let Some(colon) = statement
+            .syntax()
+            .children_with_tokens()
+            .filter_map(|element| element.into_token())
+            .find(|token| token.kind() == COLON)
+        else {
+            continue;
+        };
+        let start = usize::from(statement.text_range().start());
+        let end = usize::from(colon.text_range().start());
+        let header = &source[start..end];
+        let (tokens, _) = rustpy_syntax::tokenize(header);
+        if tokens.iter().any(|token| token.kind == COMMENT) || multiline_literal(header, &tokens) {
+            continue;
+        }
+        let prefix = if statement.is_async() {
+            "async with"
+        } else {
+            "with"
+        };
+        let items = statement
+            .items()
+            .map(|item| {
+                item.syntax()
+                    .text()
+                    .to_string()
+                    .lines()
+                    .map(str::trim)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect::<Vec<_>>();
+        if items.is_empty() {
+            continue;
+        }
+        let line = source[..start].rfind('\n').map_or(0, |index| index + 1);
+        let base = visual_width(&source[line..start], options);
+        let one = format!("{prefix} {}", items.join(", "));
+        let multiline = rule.mode != "never"
+            && (rule.mode == "always"
+                || base + visual_width(&one, options) > options.max_line_length
+                || (options.python.explicit_continuation && header.contains('\n')));
+        if rule.mode == "inherit" && !header.contains('\n') {
+            continue;
+        }
+        let replacement = if !multiline {
+            one
+        } else {
+            let column = if rule.align {
+                base + prefix.len() + 2
+            } else if options.python.indents.in_parentheses {
+                base + options.python.indents.continuation.min(256)
+            } else {
+                base
+            };
+            let pad = " ".repeat(column.min(4096));
+            if options.python.explicit_continuation {
+                if items.len() < 2 {
+                    continue;
+                }
+                format!("{prefix} {}", items.join(&format!(", \\\n{pad}")))
+            } else {
+                let close = if options.python.indents.hanging_closing {
+                    pad.clone()
+                } else {
+                    " ".repeat(base.min(4096))
+                };
+                format!(
+                    "{prefix} ({}{}{})",
+                    if rule.newline_after_open {
+                        format!("\n{pad}")
+                    } else {
+                        String::new()
+                    },
+                    items.join(&format!(",\n{pad}")),
+                    if rule.closing_on_newline {
+                        format!("\n{close}")
+                    } else {
+                        String::new()
+                    }
+                )
+            }
+        };
+        edits.push((
+            TextRange::new(statement.text_range().start(), colon.text_range().start()),
+            replacement,
+        ));
     }
     apply_checked(source, edits)
 }
@@ -609,7 +765,6 @@ fn wrap_expressions(source: &str, options: &FormatOptions) -> Result<String, For
                     "chains"
                 }
                 LAMBDA_EXPR => "lambdas",
-                WITH_STMT => "with",
                 _ => continue,
             }
         };
@@ -619,7 +774,7 @@ fn wrap_expressions(source: &str, options: &FormatOptions) -> Result<String, For
         }
         let mut text = &source[start..end];
         let mut edit_range = node.text_range();
-        if key != "with" && key != "comprehensions" {
+        if key != "comprehensions" {
             if node.kind() == PAREN_EXPR {
                 if let Some(inner) = text
                     .trim()
@@ -633,37 +788,28 @@ fn wrap_expressions(source: &str, options: &FormatOptions) -> Result<String, For
                 edit_range = parent.text_range();
             }
         }
-        if key == "with" {
-            let Some(colon) = node
-                .children_with_tokens()
-                .filter_map(|element| element.into_token())
-                .find(|token| token.kind() == COLON)
-            else {
-                continue;
-            };
-            text = &source[start..usize::from(colon.text_range().start())];
-            edit_range = TextRange::new(node.text_range().start(), colon.text_range().start());
-        }
-        if text.contains('#') || text.contains("\\\n") {
-            continue;
-        }
         let (tokens, _) = rustpy_syntax::tokenize(text);
-        if tokens.iter().any(|token| {
-            matches!(token.kind, STRING | FSTRING_START) && text[token.range].contains('\n')
-        }) {
+        if tokens.iter().any(|token| token.kind == COMMENT)
+            || multiline_literal(text, &tokens)
+            || text.contains("\\\n")
+        {
             continue;
         }
-        let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
-        let column = source[line_start..start].chars().count();
+        let layout_start = usize::from(edit_range.start());
+        let line_start = source[..layout_start].rfind('\n').map_or(0, |at| at + 1);
+        let column = visual_width(&source[line_start..layout_start], options);
         let width = text
             .lines()
-            .map(|line| line.chars().count())
+            .enumerate()
+            .map(|(index, line)| visual_width(line, options) + if index == 0 { column } else { 0 })
             .max()
-            .unwrap_or(0)
-            + column;
+            .unwrap_or(0);
         if rule.mode == "never" {
             if text.contains('\n') {
-                let replacement = text.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+                let mut replacement = text.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+                if node.kind() == PAREN_EXPR || edit_range != node.text_range() {
+                    replacement = format!("({replacement})");
+                }
                 edits.push((edit_range, replacement));
                 covered = end;
             }
@@ -674,70 +820,96 @@ fn wrap_expressions(source: &str, options: &FormatOptions) -> Result<String, For
         }
         let mut depth = 0usize;
         let mut points = Vec::new();
-        let mut after_with = 0;
+        let text_start = text.as_ptr() as usize - source.as_ptr() as usize;
+        let mut previous_parent = None;
+        let mut previous_kind = None;
         for token in &tokens {
+            if matches!(
+                token.kind,
+                WHITESPACE | NL | NEWLINE | INDENT | DEDENT | EOF
+            ) {
+                continue;
+            }
+            let absolute = TextSize::new((text_start + usize::from(token.range.start())) as u32);
+            let syntax = root.token_at_offset(absolute).right_biased();
+            let owner = syntax.as_ref().and_then(|token| token.parent());
+            let parent = owner.as_ref().map(|node| node.kind());
             if matches!(token.kind, L_PAREN | L_BRACK | L_BRACE) {
                 depth += 1;
+                previous_parent = parent;
+                previous_kind = Some(token.kind);
                 continue;
             }
             if matches!(token.kind, R_PAREN | R_BRACK | R_BRACE) {
                 depth = depth.saturating_sub(1);
+                previous_parent = parent;
+                previous_kind = Some(token.kind);
                 continue;
             }
             let at = usize::from(token.range.start());
             let split = match key {
-                "comprehensions" => depth == 1 && matches!(token.kind, FOR_KW | IF_KW | ASYNC_KW),
+                "comprehensions" => {
+                    depth == 1
+                        && ((parent == Some(COMP_FOR) && token.kind == ASYNC_KW)
+                            || (parent == Some(COMP_FOR)
+                                && token.kind == FOR_KW
+                                && previous_kind != Some(ASYNC_KW))
+                            || (parent == Some(COMP_IF) && token.kind == IF_KW))
+                }
                 "chains" => depth == 0 && token.kind == DOT,
                 "lambdas" => depth == 0 && token.kind == COLON,
-                "with" => {
-                    if token.kind == WITH_KW {
-                        after_with = usize::from(token.range.end())
-                    }
-                    depth == 0 && token.kind == COMMA
-                }
                 _ => {
                     depth == 0
-                        && matches!(
-                            token.kind,
-                            PLUS | MINUS
-                                | STAR
-                                | SLASH
-                                | SLASH_SLASH
-                                | PIPE
-                                | AMP
-                                | CARET
-                                | AND_KW
-                                | OR_KW
-                                | EQ_EQ
-                                | NOT_EQ
-                                | LT
-                                | GT
-                                | LT_EQ
-                                | GT_EQ
-                        )
+                        && ((parent == Some(BINARY_EXPR)
+                            && matches!(
+                                token.kind,
+                                PLUS | MINUS
+                                    | STAR
+                                    | SLASH
+                                    | SLASH_SLASH
+                                    | PERCENT
+                                    | AT
+                                    | PIPE
+                                    | AMP
+                                    | CARET
+                                    | SHL
+                                    | SHR
+                                    | STAR_STAR
+                            ))
+                            || (parent == Some(BOOL_OP_EXPR)
+                                && matches!(token.kind, AND_KW | OR_KW))
+                            || (parent == Some(COMPARE_OP) && previous_parent != Some(COMPARE_OP)))
                 }
             };
             if split && at > 0 {
-                points.push(if matches!(key, "with" | "lambdas") {
+                points.push(if key == "lambdas" {
                     usize::from(token.range.end())
-                } else {
-                    if options.python.space("operator_at_line_end", false)
-                        && matches!(key, "binary" | "conditions")
-                    {
-                        usize::from(token.range.end())
+                } else if options.python.space("operator_at_line_end", false)
+                    && matches!(key, "binary" | "conditions")
+                {
+                    if parent == Some(COMPARE_OP) {
+                        owner
+                            .as_ref()
+                            .map(|owner| usize::from(owner.text_range().end()) - text_start)
+                            .unwrap_or(usize::from(token.range.end()))
                     } else {
-                        at
+                        usize::from(token.range.end())
                     }
+                } else {
+                    at
                 });
             }
+            previous_parent = parent;
+            previous_kind = Some(token.kind);
         }
         if points.is_empty() {
             continue;
         }
-        let base = source[line_start..start]
+        let leading = source[line_start..layout_start]
             .chars()
-            .take_while(|character| character.is_whitespace())
-            .count();
+            .take_while(|character| matches!(character, ' ' | '\t'))
+            .collect::<String>();
+        let base = visual_width(&leading, options);
         let continuation = if !options.python.indents.in_parentheses {
             base
         } else if rule.align {
@@ -747,7 +919,7 @@ fn wrap_expressions(source: &str, options: &FormatOptions) -> Result<String, For
         };
         let pad = " ".repeat(continuation.min(4096));
         let mut parts = Vec::new();
-        let mut at = if key == "with" { after_with } else { 0 };
+        let mut at = 0;
         for point in points {
             if point > at {
                 parts.push(text[at..point].trim().to_string());
@@ -768,12 +940,6 @@ fn wrap_expressions(source: &str, options: &FormatOptions) -> Result<String, For
                 body.insert_str(end, &format!("\n{}", " ".repeat(base)));
             }
             body
-        } else if key == "with" {
-            format!(
-                "{} (\n{pad}{body}\n{})",
-                text[..after_with].trim_end(),
-                " ".repeat(base)
-            )
         } else {
             format!(
                 "({}{body}{})",
@@ -826,7 +992,9 @@ fn wrap_from_imports(source: &str, options: &FormatOptions) -> Result<String, Fo
             .map_or(0, |at| at + 1);
         let pad = &source[line_start..usize::from(statement.text_range().start())];
         let wrap = rule.mode == "always"
-            || rule.mode != "never" && one.chars().count() + pad.len() > options.max_line_length;
+            || rule.mode != "never"
+                && visual_width(&one, options) + visual_width(pad, options)
+                    > options.max_line_length;
         let replacement = if wrap {
             let indent = if rule.align {
                 " ".repeat(pad.len() + head.len() + 1)

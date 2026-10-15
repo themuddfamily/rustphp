@@ -19,7 +19,7 @@ mod width_table;
 pub use lines::Mode;
 pub use parser::ParseError;
 pub(crate) use strings::{
-    normalize_numeric_literal, normalize_unicode_escape_sequences, py_splitlines, py_strip,
+    normalize_numeric_literal, normalize_unicode_escape_sequences, py_splitlines, py_strip, str_width,
 };
 
 use linegen::{Feat, Fmt, LgFeat};
