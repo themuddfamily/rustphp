@@ -166,6 +166,7 @@ mod python_stubs;
 mod quick_documentation_connected_tests;
 mod quick_documentation_ui;
 mod refactor_ui;
+mod move_ui;
 mod refactoring_infrastructure;
 mod extract_ui;
 mod refactoring_preferences;
@@ -584,7 +585,7 @@ enum Dialog {
         new_name: String,
         error: Option<String>,
     },
-    MoveSymbolPick(Box<FileBrowser>),
+    Move(Box<move_ui::MoveState>),
     /// Very large clipboard paste awaiting confirmation.
     ConfirmPaste(String),
     StringPaste(string_paste_prompt::Prompt),
@@ -6284,19 +6285,7 @@ impl IdeApp {
                     None => self.set_status("Open the package's __init__.py first"),
                 }
             }
-            MoveSymbol => {
-                let Some(i) = self.active else { return };
-                if self.analysis_file(i).is_none() {
-                    self.set_status("Move works for Python files in a project");
-                    return;
-                }
-                let start = self
-                    .project
-                    .as_ref()
-                    .map(|p| p.root.clone())
-                    .unwrap_or_default();
-                self.dialog = Dialog::MoveSymbolPick(Box::new(FileBrowser::new(start)));
-            }
+            MoveSymbol => self.open_move_dialog(),
             RenameModule => {
                 let path = self
                     .active
@@ -10643,59 +10632,7 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
-            Dialog::MoveSymbolPick(mut b) => {
-                let theme = self.theme.clone();
-                let mut open = true;
-                let mut chosen: Option<PathBuf> = None;
-                let mut cancel = false;
-                egui::Window::new("Move Symbol to Module").collapsible(false).resizable(true).default_size([640.0, 460.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label(egui::RichText::new("Choose the target module (.py); double-click a file, or type a new path and press Enter.").color(theme.text_dim));
-                    if let Some(p) = b.ui(ui, &theme, true, 340.0) {
-                        chosen = Some(p);
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Move").clicked() {
-                            chosen = b.selected.clone().or_else(|| Some(PathBuf::from(b.path_input.trim())).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py")));
-                        }
-                        if ui.button("Cancel").clicked() {
-                            cancel = true;
-                        }
-                    });
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        cancel = true;
-                    }
-                });
-                if let Some(target) = chosen {
-                    let Some(i) = self.active else { return };
-                    self.sync_analysis_now();
-                    if let Some((analysis, file)) = self.analysis_file(i) {
-                        let caret = self.tabs[i].state.primary().head();
-                        let root = self
-                            .project
-                            .as_ref()
-                            .map(|p| p.root.clone())
-                            .unwrap_or_default();
-                        let files = self.project_files();
-                        match rustpy_refactor::refactor2::move_symbol_with_import_style(
-                            &analysis,
-                            &file,
-                            caret,
-                            &target,
-                            &root,
-                            &files,
-                            self.settings.refactoring.prefer_from_imports,
-                        ) {
-                            Ok(ops) => self.apply_file_ops(ops, "Move symbol"),
-                            Err(e) => self.set_status(format!("Cannot move: {e}")),
-                        }
-                    }
-                    self.focus_editor = true;
-                } else if open && !cancel {
-                    self.dialog = Dialog::MoveSymbolPick(b);
-                } else {
-                    self.focus_editor = true;
-                }
-            }
+            Dialog::Move(state)=>self.draw_move_dialog(ctx,state),
             Dialog::RenameModule { path, mut name } => {
                 let mut open = true;
                 let mut go = false;

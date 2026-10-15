@@ -4,7 +4,7 @@
 //! and Delete in the Project view, and Move (F6).
 
 use super::*;
-use rustpy_refactor::refactor::{MoveTarget, SafeDeleteError};
+use rustpy_refactor::refactor::SafeDeleteError;
 use rustpy_refactor::refactor2::{self, FileOp};
 
 /// Safe Delete found usages: offer "Delete Anyway".
@@ -356,30 +356,7 @@ impl IdeApp {
 
     /// F6: lifts a nested function to the module level, or moves the
     /// top-level function / class around the caret to another module.
-    pub(super) fn move_refactoring(&mut self) {
-        let Some(i) = self.active else { return };
-        let Some((_, file)) = self.analysis_file(i) else {
-            self.set_status("Move works for Python files in a project");
-            return;
-        };
-        let caret = self.tabs[i].state.primary().head();
-        match refactor::move_target_at(&file, caret) {
-            Some(MoveTarget::NestedFunction(_)) => {
-                let r = refactor::move_to_top_level(&file, caret);
-                self.apply_refactoring(r);
-            }
-            Some(MoveTarget::TopLevel(name)) => {
-                let start = self
-                    .project
-                    .as_ref()
-                    .map(|p| p.root.clone())
-                    .unwrap_or_default();
-                self.dialog = Dialog::MoveSymbolPick(Box::new(FileBrowser::new(start)));
-                self.set_status(format!("Move '{name}': choose the target module"));
-            }
-            None => self.set_status("Place the caret in a function or class to move it"),
-        }
-    }
+    pub(super) fn move_refactoring(&mut self) {self.open_move_dialog();}
 
     // ----- Project view: Rename / Delete -------------------------------------
 
