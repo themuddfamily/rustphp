@@ -1742,6 +1742,16 @@ mod tests {
             "root = true\n[*.py]\nij_formatter_enabled = false\n",
         )
         .unwrap();
+        // The write bypasses the IDE save/watcher routes that invalidate this cache.
+        rustpy_settings::editorconfig::invalidate_cache();
+        assert_eq!(
+            app.settings
+                .editor
+                .editorconfig_for(app.tabs[0].state.path.as_ref().unwrap())
+                .ide
+                .formatter_enabled,
+            Some(false)
+        );
         let before = app.tabs[0].state.doc.current_history();
         app.code_cleanup();
         assert_eq!(app.tabs[0].state.doc.text(), source);

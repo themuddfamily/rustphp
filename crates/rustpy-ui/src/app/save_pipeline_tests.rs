@@ -636,7 +636,7 @@ fn save_action_strip_caret_editorconfig_matrix_uses_only_caret_heads() {
     }
 }
 #[test]
-fn final_newline_precedence_is_independent_and_false_keeps_existing_newlines() {
+fn final_newline_precedence_is_independent_and_explicit_false_removes_newlines() {
     for setting in [false, true] {
         for ec_final in [None, Some(false), Some(true)] {
             let ec = format!(
@@ -663,6 +663,16 @@ fn final_newline_precedence_is_independent_and_false_keeps_existing_newlines() {
         "root=true\n[*]\ninsert_final_newline=false\n",
     );
     app.settings.editor.ensure_newline_at_eof = true;
+    assert!(app.save_tab(0));
+    // EditorConfig false enforces no final newline; an absent property preserves
+    // existing newlines when the IDE's insertion preference is disabled.
+    assert_eq!(std::fs::read(&path).unwrap(), b"nonempty");
+    let (_directory, mut app, path) = fixture(
+        "unconstrained.txt",
+        b"nonempty\n\n\n",
+        "root=true\n[*]\n",
+    );
+    app.settings.editor.ensure_newline_at_eof = false;
     assert!(app.save_tab(0));
     assert_eq!(std::fs::read(&path).unwrap(), b"nonempty\n\n\n");
 }

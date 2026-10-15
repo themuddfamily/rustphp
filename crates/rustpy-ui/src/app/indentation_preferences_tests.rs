@@ -5,7 +5,7 @@ use rustpy_text::{util::IndentStyle, Document};
 fn fixture() -> (tempfile::TempDir, IdeApp, PathBuf) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("main.py");
-    std::fs::write(directory.path().join(".editorconfig"), "root = true\n[*]\nindent_style = space\nindent_size = 2\nmax_line_length = 79\ntrim_trailing_whitespace = true\n").unwrap();
+    std::fs::write(directory.path().join(".editorconfig"), "root = true\n[*]\nindent_style = space\nindent_size = 2\ntab_width = 4\nmax_line_length = 79\ntrim_trailing_whitespace = true\n").unwrap();
     std::fs::write(&path, "def f():\n    return 1\n").unwrap();
     let mut settings = Settings::default();
     settings.editor.detect_indents = false;
@@ -70,6 +70,7 @@ fn custom_file_indent_overrides_editorconfig_and_conversion_is_undoable() {
     app.tabs[0].state.indent_override = Some(IndentStyle::Tabs);
     let options = app.edit_options_for(0);
     assert!(options.use_tabs);
+    assert_eq!(options.tab_size, 4);
     let original = app.tabs[0].state.doc.text();
     app.tabs[0].state.convert_indents(true, &options);
     assert!(app.tabs[0].state.doc.text().contains("\n\treturn 1\n"));
