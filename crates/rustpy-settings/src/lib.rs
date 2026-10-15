@@ -4,6 +4,7 @@
 //! lives in `<project>/.rustpy/workspace.json` (the `.idea` equivalent), and
 //! the shareable project structure in `<project>/.rustpy/project.json`.
 
+pub mod project_directory;
 pub mod accessibility;
 pub mod native_ui;
 pub mod menus;
@@ -1103,6 +1104,8 @@ pub struct Settings {
     pub concurrency: concurrency::ConcurrencySettings,
     pub github: github::GitHubSettings,
     pub recent_projects: Vec<PathBuf>,
+    /// Machine-local creation default; never included in portable Settings Sync.
+    pub default_project_directory: Option<PathBuf>,
     pub reopen_last_project: bool,
     pub confirm_exit: bool,
     pub show_tips_on_startup: bool,

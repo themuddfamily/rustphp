@@ -18,6 +18,11 @@ pub(super) struct FileBrowser {
 impl FileBrowser {
     pub fn new(dir: PathBuf) -> Self {
         let dir = if dir.is_dir() { dir } else { dirs_home() };
+        Self::for_creation(dir)
+    }
+
+    /// Preserve an explicitly chosen parent even before it exists.
+    pub fn for_creation(dir: PathBuf) -> Self {
         Self {
             path_input: dir.display().to_string(),
             dir,
@@ -88,7 +93,12 @@ impl FileBrowser {
             );
             if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 let p = PathBuf::from(self.path_input.trim());
-                if p.is_dir() {
+                if !pick_files && rustpy_settings::project_directory::validate(&p).is_ok() {
+                    self.dir = p;
+                    self.path_input = self.dir.display().to_string();
+                    self.selected = None;
+                    self.dirty = true;
+                } else if p.is_dir() {
                     self.go(p);
                 } else if p.is_file() && pick_files {
                     chosen = Some(p);
@@ -227,7 +237,7 @@ impl NewProjectState {
         let rx = rustpy_project::interpreter::discovery_receiver(None, true, None);
         let uv = super::project_setup::find_on_path("uv");
         Self {
-            browser: FileBrowser::new(start),
+            browser: FileBrowser::for_creation(start),
             name: "pythonProject".into(),
             kind: ProjectKind::Pure,
             create_venv: true,
@@ -373,6 +383,14 @@ pub(super) fn looks_like_project(dir: &Path) -> bool {
 }
 
 impl IdeApp {
+    pub(super) fn project_creation_directory(&self) -> PathBuf {
+        rustpy_settings::project_directory::creation_directory(
+            self.settings.default_project_directory.as_deref(),
+            self.project.as_ref().map(|project| project.root.as_path()),
+            dirs::home_dir(),
+        )
+    }
+
     pub(super) fn welcome_screen(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
         let rect = ui.available_rect_before_wrap();
@@ -402,7 +420,7 @@ impl IdeApp {
                             .clicked()
                         {
                             self.dialog =
-                                Dialog::NewProject(Box::new(NewProjectState::new(dirs_home())));
+                                Dialog::NewProject(Box::new(NewProjectState::new(self.project_creation_directory())));
                         }
                         if ui
                             .add(egui::Button::new("Open").min_size(Vec2::new(150.0, 34.0)))
@@ -414,7 +432,7 @@ impl IdeApp {
                             .add(egui::Button::new("Get from VCS").min_size(Vec2::new(150.0, 34.0)))
                             .clicked()
                         {
-                            self.dialog = Dialog::CloneRepo(Box::new(CloneState::new(dirs_home())));
+                            self.dialog = Dialog::CloneRepo(Box::new(CloneState::new(self.project_creation_directory())));
                         }
                     });
                     ui.add_space(18.0);
@@ -836,7 +854,11 @@ impl IdeApp {
             });
         if create||cancel||!open{if let Some(response)=response{self.dialog_workspace.remember_size("new-project",response.response.rect.size().into());}}
         if create {
-            let root = st.browser.dir.join(st.name.trim());
+            let parent = match rustpy_settings::project_directory::validate(Path::new(st.browser.path_input.trim())) {
+                Ok(parent) => parent,
+                Err(error) => { st.error = Some(error); self.dialog = Dialog::NewProject(st); return; }
+            };
+            let root = parent.join(st.name.trim());
             match self.create_project(&root, &st) {
                 Ok(()) => {
                     self.focus_editor = true;
@@ -1244,13 +1266,17 @@ impl IdeApp {
         if github_picker {self.github.clone_directory=Some(PathBuf::from(&st.dir));self.open_github_repositories(true);return;}
         if start {
             let url = st.url.trim().to_string();
-            let parent = PathBuf::from(st.dir.trim());
-            let target = parent.join(clone_dir_name(&url));
-            let cwd = if parent.is_dir() {
-                parent.clone()
-            } else {
-                dirs_home()
+            let parent = match rustpy_settings::project_directory::validate(Path::new(st.dir.trim())) {
+                Ok(parent) => parent,
+                Err(error) => { st.log = error; self.dialog = Dialog::CloneRepo(st); return; }
             };
+            if let Err(error) = std::fs::create_dir_all(&parent) {
+                st.log = format!("Cannot create clone parent: {error}");
+                self.dialog = Dialog::CloneRepo(st);
+                return;
+            }
+            let target = parent.join(clone_dir_name(&url));
+            let cwd = parent;
             let (id, env) = self.git_panel.git_jobs.new_job();
             let mut args = vec![
                 "clone".to_string(),
@@ -1624,5 +1650,19 @@ mod clone_tests {
         assert_eq!(clone_dir_name("git@host:repo"), "repo");
         assert_eq!(clone_dir_name("/srv/git/project.git/"), "project");
         assert_eq!(clone_dir_name(""), "repo");
+    }
+}
+
+#[cfg(test)]
+mod creation_directory_regressions {
+    use super::*;
+
+    #[test]
+    fn creation_browser_preserves_a_missing_explicit_parent() {
+        let parent = PathBuf::from("/explicit/not-created/rustpy-projects");
+        let browser = FileBrowser::for_creation(parent.clone());
+        assert_eq!(browser.dir, parent);
+        assert_eq!(browser.path_input, parent.display().to_string());
+        assert!(browser.selected.is_none());
     }
 }

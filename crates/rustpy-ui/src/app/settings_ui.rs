@@ -556,6 +556,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
             old.appearance != new.appearance
                 || old.menus.appearance != new.menus.appearance
                 || old.native_ui != new.native_ui
+                || old.default_project_directory != new.default_project_directory
                 || old.reopen_last_project != new.reopen_last_project
                 || old.confirm_exit != new.confirm_exit
                 || old.save_synchronization != new.save_synchronization
@@ -1916,6 +1917,25 @@ impl IdeApp {
         ui.checkbox(&mut a.compact_mode, "Compact mode");
         ui.add_space(8.0);
         ui.heading(tr_static("System Settings"));
+        ui.horizontal(|ui| {
+            ui.label("Default project directory:");
+            let mut directory = self.settings.default_project_directory.as_ref()
+                .map(|p| p.display().to_string()).unwrap_or_default();
+            if ui.add(egui::TextEdit::singleline(&mut directory)
+                .hint_text("Unset: active project parent or home")).changed() {
+                self.settings.default_project_directory = if directory.trim().is_empty() {
+                    None
+                } else { Some(PathBuf::from(directory)) };
+            }
+            if ui.small_button("Reset").clicked() { self.settings.default_project_directory = None; }
+        });
+        ui.small("Machine-local. Missing directories are created only by Create or Clone.");
+        if let Some(path) = &self.settings.default_project_directory {
+            if let Err(error) = rustpy_settings::project_directory::validate(path) {
+                ui.colored_label(egui::Color32::RED, error);
+            }
+        }
+
         ui.checkbox(
             &mut self.settings.reopen_last_project,
             "Reopen projects on startup",

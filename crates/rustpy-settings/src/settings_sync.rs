@@ -798,13 +798,16 @@ mod tests {
         current.ai.api_key = "session-only-secret".into();
         current.recent_projects = vec!["/private/project".into()];
         current.docker_path = "/local/docker".into();
+        current.default_project_directory = Some("/local/projects".into());
         let mut incoming = crate::Settings::default();
+        incoming.default_project_directory = Some("/other-machine/projects".into());
         incoming.editor.font_size = 19.0;
         incoming.ai.api_key = "must-not-replace".into();
         copy_selected_preferences(&mut current, &incoming, &Selection::default());
         assert_eq!(current.editor.font_size, 19.0);
         assert_eq!(current.ai.api_key, "session-only-secret");
         assert_eq!(current.docker_path, "/local/docker");
+        assert_eq!(current.default_project_directory, Some(PathBuf::from("/local/projects")));
         assert_eq!(
             current.recent_projects,
             vec![PathBuf::from("/private/project")]

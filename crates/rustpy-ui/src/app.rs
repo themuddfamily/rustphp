@@ -6103,22 +6103,12 @@ impl IdeApp {
                 self.open_path_chooser(start);
             }
             NewProject => {
-                let start = self
-                    .project
-                    .as_ref()
-                    .and_then(|p| p.root.parent().map(Path::to_path_buf))
-                    .or_else(dirs::home_dir)
-                    .unwrap_or_else(|| PathBuf::from("/"));
+                let start = self.project_creation_directory();
                 self.dialog = Dialog::NewProject(Box::new(NewProjectState::new(start)));
             }
             CloseProject => self.close_project(),
             GetFromVcs => {
-                let dir = self
-                    .project
-                    .as_ref()
-                    .and_then(|p| p.root.parent().map(Path::to_path_buf))
-                    .or_else(dirs::home_dir)
-                    .unwrap_or_else(|| PathBuf::from("/"));
+                let dir = self.project_creation_directory();
                 self.dialog = Dialog::CloneRepo(Box::new(CloneState::new(dir)));
             }
             CodeCleanup => self.request_cleanup(),
