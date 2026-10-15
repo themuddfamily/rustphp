@@ -40,7 +40,7 @@ The current `roadmap/type-completion-highlighting` source has already passed the
 
 ## Feature branches and workers
 
-All source worktrees are nested under `/tmp/rustpy-tab-policy-source-preparation-20261013/worktrees/`; no build/cache copies. The following eight feature implementations have been merged one at a time into `integration/roadmap-feature-buildout`, with final verification deferred:
+All source worktrees are nested under `/tmp/rustpy-tab-policy-source-preparation-20261013/worktrees/`; no build/cache copies. The following nine feature implementations have been merged one at a time into `integration/roadmap-feature-buildout`, with final verification deferred:
 - Inspection infrastructure245: HEAD424cf9bb (af0fbdfb plus supplemental suppression, effective highlighting, explicit-run Apply-all fixes).
 - Syntax/compatibility246: HEADa3c20843, modern feature versions, legacy APIs and compiler context; fourteen grouped fixture functions.
 - Import intentions255: HEAD85b787f2, alias capture/rebinding, shared-line, globals, exports, namespace and symlink controls.
@@ -49,10 +49,11 @@ All source worktrees are nested under `/tmp/rustpy-tab-policy-source-preparation
 - Implementation/Super/Type264: HEADcec64efa, including exact declaration identity and method-kind controls.
 - Structural search272: HEADba614abd, saved templates, filters, matching/replacement/inspection routes.
 - External formatters296: HEAD8abbc647, five tool adapters, settings/actions, cancellable publication/Ruff diagnostics/save integration.
+- File Structure268: HEAD5b0baad5, shared popup/tool model, inherited members, sorting/filtering/grouping/autoscroll and Project view members.
 
-Root resolved all merge conflicts, preserving both providers, inspection policy plus structural library fingerprint, batch/apply-all structural inputs, per-file highlighting level and external diagnostic state. Root is finishing registry/suppression integration for the new compiler-context codes and updating implementation-merged roadmap notes. No test suites, Cargo checks, GUI or performance workloads have run for these eight integrations. They remain partial until final verification; Source changes and fixtures are committed locally, not claimed runtime accepted.
+Root resolved all merge conflicts, preserving both providers, inspection policy plus structural library fingerprint, batch/apply-all structural inputs, per-file highlighting level and external diagnostic state. Root registered new compatibility inspection codes, retained unsuppressible compiler errors in Syntax highlighting, and preserved structural-rule inputs during Apply-all. A meaningful cross-feature fixture was added without executing it. Integration hooks are committed as7c68e275. No test suites, Cargo checks, GUI or performance workloads have run for these nine integrations. They remain partial until final verification; source changes and fixtures are committed locally, not claimed runtime accepted.
 
-Maintain five useful source-only workers plus Root, GPT-6.1-sol only. Current jobs: Boundaries references/names247; Indexes control-flow intentions257; Nav Search Everywhere265; Native Structure268; Restore Find Usages270. Twelve initial linked source worktrees plus references-names exist inside the same temporary root. Root owns integration, roadmap/HANDOFF, conflicts and pushes. Agents commit explicit owned paths and never edit Root. Only the shared Cargo target may be used for future resource-capped final verification.
+Maintain five useful source-only workers plus Root, GPT-6.1-sol only. Current jobs: Boundaries references/names247; Indexes control-flow intentions257; Nav Search Everywhere265; Native related navigation266; Restore Find Usages270. Fourteen linked source worktrees exist inside the same temporary root; they contain no build directories. Root owns integration, roadmap/HANDOFF, conflicts and pushes. Agents commit explicit owned paths and never edit Root. Only the shared Cargo target may be used for future resource-capped final verification.
 
 ## Temporary directories and disk use
 
