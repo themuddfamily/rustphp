@@ -259,6 +259,7 @@ struct NotebookData {
     focus_cell: Option<usize>,
     kernel: Option<CellRunner>,
     process_epoch: u64,
+    debugger_endpoint: Option<Result<(String, u16), String>>,
     pub kernel_error: Option<String>,
     /// The model changed since the document text was last synced.
     pub dirty: bool,
@@ -274,6 +275,7 @@ struct NotebookData {
 }
 
 pub enum NotebookEvent {
+    Debugger { host: String, port: u16 },
     Status(String),
 }
 
@@ -413,6 +415,7 @@ impl NotebookData {
             focus_cell: None,
             kernel: None,
             process_epoch: 0,
+            debugger_endpoint: None,
             kernel_error: None,
             dirty: false,
             textures: HashMap::new(),
@@ -433,6 +436,17 @@ impl NotebookData {
             return false;
         };
         let changed = k.poll(&mut self.nb);
+        for event in k.take_events() {
+            if let rustpy_console::ConsoleEvent::Debugger {
+                host, port, error, ..
+            } = event
+            {
+                self.debugger_endpoint = Some(match error {
+                    Some(error) => Err(error),
+                    None => Ok((host, port)),
+                });
+            }
+        }
         self.note_output_changes(&changed)
     }
 
@@ -549,6 +563,12 @@ impl NotebookData {
         path: &Path,
     ) -> Vec<NotebookEvent> {
         let mut events = Vec::new();
+        if let Some(endpoint) = self.debugger_endpoint.take() {
+            match endpoint {
+                Ok((host, port)) => events.push(NotebookEvent::Debugger { host, port }),
+                Err(error) => events.push(NotebookEvent::Status(error)),
+            }
+        }
         let python: PathBuf = interpreter
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
@@ -640,6 +660,16 @@ impl NotebookData {
                 let i = self.selected;
                 if self.nb.cells.get(i).is_some_and(|c| c.is_code()) {
                     self.run(vec![i], &python, cwd);
+                }
+            }
+            if ui
+                .add_enabled(!self.is_busy(), egui::Button::new("Debug Cell"))
+                .clicked()
+            {
+                if self.ensure_kernel(&python, cwd) {
+                    if let Some(kernel) = &mut self.kernel {
+                        kernel.debug_cell(&mut self.nb, self.selected);
+                    }
                 }
             }
             if ui.button("Run All").clicked() {

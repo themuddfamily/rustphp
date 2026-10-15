@@ -5031,6 +5031,10 @@ impl IdeApp {
         };
         for ev in events {
             match ev {
+                crate::notebook_view::NotebookEvent::Debugger{host,port}=>{
+                    let setup=self.debug_launch_setup();
+                    match DebugSession::attach_endpoint(&host,port,setup.options,setup.breakpoints){Ok(mut session)=>{session.id=self.next_session_id;self.next_session_id+=1;session.name="Notebook cell".into();self.retain_debug_session();self.debug=Some(session);self.debug_panel=DebugPanel::default();self.bottom=Some(BottomTool::Debug);},Err(error)=>self.set_status(format!("Cannot attach notebook debugger: {error}")),}
+                }
                 crate::notebook_view::NotebookEvent::Status(m) => self.set_status(m),
             }
         }

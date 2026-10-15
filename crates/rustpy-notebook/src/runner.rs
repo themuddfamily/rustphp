@@ -113,6 +113,7 @@ pub struct CellRunner {
     /// Completion/variable/inspection answers and output outside cells, for
     /// [`CellRunner::take_events`].
     events: Vec<ConsoleEvent>,
+    debug_pending: Option<(u64, Queued)>,
 }
 
 impl CellRunner {
@@ -149,6 +150,7 @@ impl CellRunner {
             durations: HashMap::new(),
             changed: Vec::new(),
             events: Vec::new(),
+            debug_pending: None,
         })
     }
 
@@ -186,6 +188,33 @@ impl CellRunner {
         }
         self.start_next(nb);
         queued
+    }
+
+    /// Debug one cell in the same kernel namespace. Execution starts only after
+    /// debugpy has supplied an endpoint, and waits for the IDE attach handshake.
+    pub fn debug_cell(&mut self, nb: &mut Notebook, index: usize) -> bool {
+        if self.is_busy() || self.dead || self.debug_pending.is_some() {
+            return false;
+        }
+        nb.ensure_cell_ids();
+        let Some(cell) = nb
+            .cells
+            .get_mut(index)
+            .filter(|cell| cell.is_code() && !cell.source.trim().is_empty())
+        else {
+            return false;
+        };
+        let Some(id) = cell.id.clone() else {
+            return false;
+        };
+        let filename = serde_json::to_string(&format!("<debug-cell-{id}>")).unwrap();
+        let source=format!("import debugpy as _rustpy_debugpy\nimport linecache as _rustpy_debug_linecache\n_rustpy_debug_source = {}\n_rustpy_debug_linecache.cache[{filename}] = (len(_rustpy_debug_source), None, _rustpy_debug_source.splitlines(True), {filename})\n_rustpy_debugpy.wait_for_client()\n_rustpy_debugpy.breakpoint()\nexec(compile(_rustpy_debug_source, {filename}, 'exec'), globals())",serde_json::to_string(&cell.source).unwrap());
+
+        cell.clear_outputs();
+        self.changed.push(id.clone());
+        let request = self.session.request_debugger();
+        self.debug_pending = Some((request, Queued { id, source }));
+        true
     }
 
     /// Queues one cell; false when it is not a non-empty code cell.
@@ -259,6 +288,9 @@ impl CellRunner {
 
     /// Cancels the queued cells; the running one continues.
     pub fn cancel_queued(&mut self) {
+        if let Some((_, queued)) = self.debug_pending.take() {
+            self.changed.push(queued.id);
+        }
         let cancelled: Vec<String> = self.queue.drain(..).map(|q| q.id).collect();
         self.changed.extend(cancelled);
     }
@@ -306,7 +338,7 @@ impl CellRunner {
 
     /// Whether a cell is running or queued.
     pub fn is_busy(&self) -> bool {
-        self.current.is_some() || !self.queue.is_empty()
+        self.debug_pending.is_some() || self.current.is_some() || !self.queue.is_empty()
     }
 
     pub fn cell_status(&self, cell: &Cell) -> CellStatus {
@@ -429,9 +461,32 @@ impl CellRunner {
                 self.kernel_died(nb, &format!("the kernel process exited with code {code}"))
             }
             ConsoleEvent::Failed(message) => self.kernel_died(nb, &message),
-            event @ (ConsoleEvent::Completions { .. }
-            | ConsoleEvent::Vars { .. }
-            | ConsoleEvent::Children { .. }) => self.events.push(event),
+            event @ ConsoleEvent::Debugger { .. } => {
+                if let ConsoleEvent::Debugger { id, error, .. } = &event {
+                    if self
+                        .debug_pending
+                        .as_ref()
+                        .is_some_and(|(request, _)| request == id)
+                    {
+                        if let Some((_, queued)) = self.debug_pending.take() {
+                            if error.is_none() {
+                                self.queue.push_back(queued);
+                            } else {
+                                self.route_stream(
+                                    nb,
+                                    "stderr",
+                                    &format!(
+                                        "Cannot debug cell: {}\n",
+                                        error.as_deref().unwrap_or("unknown error")
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+                self.events.push(event);
+            }
+            event => self.events.push(event),
         }
     }
 
