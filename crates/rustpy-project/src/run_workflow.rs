@@ -81,7 +81,7 @@ pub enum Task {
 }
 #[derive(Clone, Debug)]
 pub enum Planned {
-    Configuration(RunConfig),
+    Configuration(Box<RunConfig>),
     Task(Task),
 }
 /// The same configuration may be requested twice. Only ancestors constitute
@@ -146,7 +146,7 @@ pub fn before_plan(
                 if output.len() >= 128 {
                     return Err("Before-launch plan exceeds 128 tasks".into());
                 }
-                output.push(Planned::Configuration(configuration.clone()));
+                output.push(Planned::Configuration(Box::new(configuration.clone())));
             }
         }
         stack.remove(&configuration.name);

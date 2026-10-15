@@ -207,10 +207,8 @@ fn references(base: &str, source: &str) -> Vec<String> {
                     work.extend(values.values());
                 }
             }
-            serde_json::Value::Array(values) => {
-                if work.len() + values.len() <= 4096 {
-                    work.extend(values);
-                }
+            serde_json::Value::Array(values) if work.len() + values.len() <= 4096 => {
+                work.extend(values);
             }
             _ => {}
         }

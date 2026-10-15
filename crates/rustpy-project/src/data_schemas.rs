@@ -98,7 +98,7 @@ pub fn resource(
     key.map(|key| format!("rustpy://schemas/{key}"))
         .or_else(|| crate::schema_store::schema_url(source, path))
 }
-pub fn schema<'a>(resource: &str, values: &'a [(String, String)]) -> Option<serde_json::Value> {
+pub fn schema(resource: &str, values: &[(String, String)]) -> Option<serde_json::Value> {
     values
         .iter()
         .find(|(key, _)| key == resource)

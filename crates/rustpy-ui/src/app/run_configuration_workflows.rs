@@ -333,6 +333,7 @@ impl IdeApp {
         for entry in plan {
             let (label, action) = match entry {
                 Planned::Configuration(cfg) => {
+                    let cfg = *cfg;
                     if cfg
                         .type_options
                         .as_ref()

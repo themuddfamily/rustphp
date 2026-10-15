@@ -36,7 +36,7 @@ pub fn command_output(mut command: Command, timeout: Duration) -> Result<Vec<u8>
             .take(1024 * 1024 + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| ProbeError::InvalidOutput)
-            .and_then(|_| {
+            .and({
                 if bytes.len() > 1024 * 1024 {
                     Err(ProbeError::OutputLimit)
                 } else {

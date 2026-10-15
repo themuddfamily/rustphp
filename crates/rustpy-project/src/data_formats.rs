@@ -581,7 +581,7 @@ pub fn format_json(source: &str, mode: JsonMode) -> Result<String, Error> {
     if mode == JsonMode::Lines {
         return source
             .lines()
-            .map(|line| compact(line))
+            .map(compact)
             .collect::<Vec<_>>()
             .join("\n")
             .pipe_newline();
@@ -619,7 +619,7 @@ pub fn format_json(source: &str, mode: JsonMode) -> Result<String, Error> {
             }
             out.push_str("//");
             chars.next();
-            while let Some(c) = chars.next() {
+            for c in chars.by_ref() {
                 out.push(c);
                 if c == '\n' {
                     break;
@@ -636,7 +636,7 @@ pub fn format_json(source: &str, mode: JsonMode) -> Result<String, Error> {
             out.push_str("/*");
             chars.next();
             let mut previous = ' ';
-            while let Some(c) = chars.next() {
+            for c in chars.by_ref() {
                 out.push(c);
                 if previous == '*' && c == '/' {
                     break;

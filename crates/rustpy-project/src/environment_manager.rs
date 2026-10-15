@@ -8,8 +8,9 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Manager {
+    #[default]
     Virtualenv,
     Conda,
     Pipenv,
@@ -18,11 +19,6 @@ pub enum Manager {
     Hatch,
     Pdm,
     System,
-}
-impl Default for Manager {
-    fn default() -> Self {
-        Self::Virtualenv
-    }
 }
 impl Manager {
     pub const ALL: [Self; 8] = [
