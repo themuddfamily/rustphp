@@ -518,6 +518,7 @@ impl IdeApp {
             .filter(|session| session.is_running())
             .map(|session| format!("Run '{}'", session.name))
             .collect();
+        if let Some(job)=self.git_panel.log_job_label(){labels.push(format!("Git Log: {job}"));}
         if self.svg_jobs.is_active() {
             labels.push("SVG preview".into());
         }
@@ -605,7 +606,7 @@ impl IdeApp {
                     (
                         self.directory_comparison_stamps(),
                         self.native_skeleton_stamps(),
-                        (self.interpreter_management_stamps(), self.run_workflow_stamps())
+                        (self.interpreter_management_stamps(), self.run_workflow_stamps(),self.git_panel.log_lifecycle_stamp())
                     )
                 ),
                 self.tabs

@@ -4546,6 +4546,7 @@ dependencies = [
  "chrono",
  "git2",
  "log",
+ "regex",
  "rustpy-core",
  "rustpy-settings",
  "serde",

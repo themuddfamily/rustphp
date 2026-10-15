@@ -1,6 +1,8 @@
 //! Git tool window: Local Changes (commit), Log, and branch operations
 //! (roadmap §4.1).
 
+mod log_workspace;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -195,6 +197,7 @@ struct PendingTag {
 }
 
 pub struct GitPanel {
+    pub log_workspace: log_workspace::Workspace,
     accessibility_owner: bool,
     /// Grammar hints under the commit message (Settings › Inspections › Grammar).
     pub check_grammar: bool,
@@ -259,6 +262,7 @@ impl Default for GitPanel {
     fn default() -> Self {
         Self {
             accessibility_owner: true,
+            log_workspace: log_workspace::Workspace::default(),
             tab: GitTab::LocalChanges,
             graph: Vec::new(),
             all_branches: false,
@@ -507,6 +511,10 @@ impl GitPanel {
     }
 
     fn reload_log(&mut self, repo: &GitRepo) {
+        if self.log_workspace.has_query() {
+            self.log_workspace.reload(repo.root(), self.log_limit);
+            return;
+        }
         match &self.log_filter {
             Some(path) => {
                 self.log = repo.file_history(path, self.log_limit).unwrap_or_default();
@@ -724,7 +732,7 @@ impl GitPanel {
                     });
                 }
             }
-            GitTab::Log => self.log_ui(ui, theme, repo, &mut events),
+            GitTab::Log => self.log_workspace_ui(ui, theme, repo, &mut events),
             GitTab::Console => self.git_jobs.console_ui(ui, theme),
         }
         self.confirm_window(ui.ctx(), theme, repo, now, &mut events);
@@ -1413,6 +1421,7 @@ impl GitPanel {
                 .checkbox(&mut self.all_branches, "All branches")
                 .changed()
             {
+                self.log_workspace.set_all(self.all_branches);
                 self.reload_log(repo);
             }
             ui.add(
@@ -1441,7 +1450,7 @@ impl GitPanel {
             ui.checkbox(&mut self.stash_untracked, "untracked");
             if ui.small_button("Stash changes").clicked() {
                 let msg = self.stash_message.trim().to_string();
-                snapshot_working_tree(repo, &self.root, "Before stash", self.stash_untracked);
+                snapshot_working_tree(repo, &root, "Before stash", self.stash_untracked);
                 events.push(GitEvent::Status(
                     match repo.stash_push(
                         Some(msg.as_str()).filter(|m| !m.is_empty()),
@@ -1461,7 +1470,7 @@ impl GitPanel {
                     format!("stash@{{{}}}: {}", st.index, truncate(&st.message, 28)),
                     |ui| {
                         if ui.button("Pop").clicked() {
-                            snapshot_working_tree(repo, &self.root, "Before unstash", false);
+                            snapshot_working_tree(repo, &root, "Before unstash", false);
                             events.push(GitEvent::Status(match repo.stash_pop(st.index) {
                                 Ok(()) => "Stash popped".into(),
                                 Err(e) => e.to_string(),
@@ -1471,7 +1480,7 @@ impl GitPanel {
                             ui.close();
                         }
                         if ui.button("Apply").clicked() {
-                            snapshot_working_tree(repo, &self.root, "Before unstash", false);
+                            snapshot_working_tree(repo, &root, "Before unstash", false);
                             events.push(GitEvent::Status(match repo.stash_apply(st.index) {
                                 Ok(()) => "Stash applied".into(),
                                 Err(e) => e.to_string(),
@@ -1504,7 +1513,11 @@ impl GitPanel {
                 let Some(c) = self.log.iter().find(|c| c.id == id).cloned() else {
                     return;
                 };
-                ui.label(egui::RichText::new(&c.message).color(theme.text));
+                if let Some(files) = self.log_workspace.details_header(ui, repo, &c) {
+                    self.commit_files = files;
+                    self.selected_file = None;
+                    self.diff_text.clear();
+                }
                 ui.label(
                     egui::RichText::new(format!(
                         "{} <{}> · {} · {}",
@@ -1517,31 +1530,16 @@ impl GitPanel {
                     .small(),
                 );
                 ui.separator();
-                let mut pick: Option<PathBuf> = None;
-                for f in &self.commit_files {
-                    let rel = f
-                        .path
-                        .strip_prefix(&root)
-                        .unwrap_or(&f.path)
-                        .display()
-                        .to_string();
-                    let color = status_color(f.status, theme).unwrap_or(theme.text);
-                    let resp = ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(format!(
-                                "{rel}   +{} −{}",
-                                f.additions, f.deletions
-                            ))
-                            .color(color),
-                        )
-                        .sense(Sense::click()),
-                    );
-                    if resp.clicked() {
-                        pick = Some(f.path.clone());
-                    }
-                }
+                let pick = self.log_workspace.changed_files_ui(
+                    ui,
+                    theme,
+                    repo,
+                    &id,
+                    &self.commit_files,
+                    events,
+                );
                 if let Some(p) = pick {
-                    self.diff_text = repo.commit_file_diff(&id, &p).unwrap_or_default();
+                    self.diff_text = self.log_workspace.file_diff(repo, &id, &p);
                     self.local_diff = None;
                     self.selected_file = Some(p);
                 }
@@ -1565,8 +1563,9 @@ impl GitPanel {
                 let mut pick: Option<String> = None;
                 let mut op: Option<(String, LogOp)> = None;
                 let lane_w = 14.0;
-                // A filtered list skips rows, so its lanes would not connect: no graph then.
-                let filtering = !self.log_query.trim().is_empty();
+                // Index results carry their own lanes; hide stale lanes during a new query.
+                let filtering = self.log_workspace.collapsed
+                    || !self.log_workspace.graph_ready(&self.log_query);
                 let graph_w = if self.graph.is_empty() || filtering {
                     0.0
                 } else {
@@ -1592,11 +1591,26 @@ impl GitPanel {
                 let row_gap = ui.spacing().item_spacing.y;
                 let mut above: Option<&[(usize, usize)]> = None;
                 let mut shown = 0usize;
-                for c in self
+                let visible_commits = self
                     .log
                     .iter()
-                    .filter(|c| commit_matches(c, &self.log_query))
-                {
+                    .filter(|c| self.log_workspace.matches(c, &self.log_query))
+                    .filter(|c| {
+                        !self.log_workspace.collapsed
+                            || !self.log_query.is_empty()
+                            || !c.refs.is_empty()
+                            || c.parents.len() != 1
+                            || self.selected_commit.as_deref() == Some(c.id.as_str())
+                            || self
+                                .log
+                                .iter()
+                                .filter(|child| child.parents.contains(&c.id))
+                                .count()
+                                != 1
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                for c in &visible_commits {
                     shown += 1;
                     let selected = self.selected_commit.as_deref() == Some(c.id.as_str());
                     let (rect, _) = ui
@@ -1606,6 +1620,9 @@ impl GitPanel {
                         ui.id().with(("git-commit", &root, &c.id)),
                         Sense::click(),
                     );
+                    if self.log_workspace.take_scroll(&c.id) {
+                        resp.scroll_to_me(Some(egui::Align::Center));
+                    }
                     resp.widget_info(|| {
                         egui::WidgetInfo::selected(
                             egui::WidgetType::SelectableLabel,
@@ -1639,14 +1656,55 @@ impl GitPanel {
                     let graph_row = graph_by_id.get(c.id.as_str()).copied();
                     if let Some(g) = graph_row {
                         let lane_x = |lane: usize| rect.left() + 8.0 + lane as f32 * lane_w;
-                        for (segment, lane) in graph_row_segments(
-                            above,
-                            &g.lanes_in,
-                            lane_x,
-                            y,
-                            rect.top() - row_gap / 2.0,
-                            rect.bottom() + row_gap / 2.0,
-                        ) {
+                        let segments = if self.log_workspace.long_edges {
+                            graph_row_segments(
+                                above,
+                                &g.lanes_in,
+                                lane_x,
+                                y,
+                                rect.top() - row_gap / 2.0,
+                                rect.bottom() + row_gap / 2.0,
+                            )
+                        } else {
+                            let mut segments = Vec::new();
+                            let position = self
+                                .graph
+                                .iter()
+                                .position(|row| row.id == g.id)
+                                .unwrap_or(0);
+                            if let Some(previous) =
+                                position.checked_sub(1).and_then(|n| self.graph.get(n))
+                            {
+                                if previous.parents.contains(&g.id) {
+                                    segments.push((
+                                        [
+                                            egui::Pos2::new(
+                                                (lane_x(previous.lane) + lane_x(g.lane)) / 2.0,
+                                                rect.top() - row_gap / 2.0,
+                                            ),
+                                            egui::Pos2::new(lane_x(g.lane), y),
+                                        ],
+                                        g.lane,
+                                    ));
+                                }
+                            }
+                            if let Some(next) = self.graph.get(position + 1) {
+                                if g.parents.contains(&next.id) {
+                                    segments.push((
+                                        [
+                                            egui::Pos2::new(lane_x(g.lane), y),
+                                            egui::Pos2::new(
+                                                (lane_x(g.lane) + lane_x(next.lane)) / 2.0,
+                                                rect.bottom() + row_gap / 2.0,
+                                            ),
+                                        ],
+                                        next.lane,
+                                    ));
+                                }
+                            }
+                            segments
+                        };
+                        for (segment, lane) in segments {
                             ui.painter().line_segment(
                                 segment,
                                 egui::Stroke::new(
@@ -1708,20 +1766,15 @@ impl GitPanel {
                                 op = Some((c.id.clone(), LogOp::Tag));
                                 ui.close();
                             }
+                            self.log_workspace.extended_context(ui, repo, c);
                             if ui.button("Copy Revision Number").clicked() {
                                 ui.ctx().copy_text(c.id.clone());
                                 ui.close();
                             }
                         },
                     );
-                    for r in &c.refs {
-                        let bg = if theme.high_contrast {
-                            theme.panel_bg
-                        } else if r.starts_with("origin/") || r.contains('/') {
-                            Color32::from_rgb(0x4A, 0x6F, 0x4A)
-                        } else {
-                            Color32::from_rgb(0x4A, 0x88, 0xC7)
-                        };
+                    for r in &self.log_workspace.refs(c) {
+                        let bg = self.log_workspace.reference_color(c, r, theme);
                         let galley = ui.fonts_mut(|f| {
                             f.layout_no_wrap(
                                 r.clone(),
@@ -1754,7 +1807,17 @@ impl GitPanel {
                         x += w + 4.0;
                     }
                     let summary_w = rect.width() - (x - rect.left()) - 380.0;
-                    let mut summary = c.summary.clone();
+                    let mut summary = if self.log_workspace.columns[0] {
+                        c.summary.clone()
+                    } else {
+                        String::new()
+                    };
+                    if self.log_workspace.root_names {
+                        summary = format!(
+                            "[{}] {summary}",
+                            root.file_name().unwrap_or_default().to_string_lossy()
+                        );
+                    }
                     let max_chars = (summary_w / 7.0).max(10.0) as usize;
                     if summary.chars().count() > max_chars {
                         summary = summary
@@ -1768,26 +1831,38 @@ impl GitPanel {
                         egui::Align2::LEFT_CENTER,
                         summary,
                         egui::FontId::proportional(13.0),
-                        theme.text,
+                        self.log_workspace.color(c, theme),
                     );
                     ui.painter().text(
                         egui::Pos2::new(rect.right() - 290.0, y),
                         egui::Align2::LEFT_CENTER,
-                        &c.author,
+                        if self.log_workspace.columns[1] {
+                            c.author.as_str()
+                        } else {
+                            ""
+                        },
                         egui::FontId::proportional(12.0),
                         theme.text_dim,
                     );
                     ui.painter().text(
                         egui::Pos2::new(rect.right() - 175.0, y),
                         egui::Align2::LEFT_CENTER,
-                        c.date_string(),
+                        if self.log_workspace.columns[2] {
+                            self.log_workspace.date(c)
+                        } else {
+                            String::new()
+                        },
                         egui::FontId::proportional(12.0),
                         theme.text_dim,
                     );
                     ui.painter().text(
                         egui::Pos2::new(rect.right() - 6.0, y),
                         egui::Align2::RIGHT_CENTER,
-                        &c.short_id,
+                        if self.log_workspace.columns[3] {
+                            c.short_id.as_str()
+                        } else {
+                            ""
+                        },
                         egui::FontId::monospace(12.0),
                         theme.text_dim,
                     );
@@ -1814,7 +1889,7 @@ impl GitPanel {
                         LogOp::Reset(_) | LogOp::Tag => "",
                     };
                     if !label.is_empty() {
-                        snapshot_working_tree(repo, &self.root, label, false);
+                        snapshot_working_tree(repo, &root, label, false);
                     }
                     let result = match op {
                         LogOp::Tag => {

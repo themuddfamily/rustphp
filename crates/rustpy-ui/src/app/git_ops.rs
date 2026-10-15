@@ -79,6 +79,12 @@ impl IdeApp {
     /// Every frame: applies the Git executable setting, collects the
     /// running job's output, and shows the ask-pass dialog.
     pub(super) fn poll_git_console_jobs(&mut self, ctx: &egui::Context) {
+        for event in self.git_panel.poll_log_job(){match event{
+            GitEvent::Status(message)=>self.report_git_status(message),
+            GitEvent::FilesChanged=>{self.reload_changed_files();self.reload_analysis_from_disk();self.git_panel.last_refresh=-100.0;if let Some(project)=&mut self.project{project.git_refreshed=-100.0;}},
+            _=>{},
+        }}
+        if self.git_panel.log_job_label().is_some(){ctx.request_repaint_after(std::time::Duration::from_millis(100));}
         rustpy_vcs::set_git_program(&self.settings.vcs.git_executable);
         for notice in self.git_panel.git_jobs.poll_prompts() {
             self.set_status(notice);

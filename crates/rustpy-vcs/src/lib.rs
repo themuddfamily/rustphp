@@ -13,6 +13,7 @@ mod graph;
 mod job;
 pub mod local_history;
 pub mod mapping;
+pub mod log_workspace;
 mod merge_text;
 mod operation;
 mod ops;

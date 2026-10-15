@@ -584,6 +584,7 @@ impl IdeApp {
 
     /// Stops the work that belongs to the open project (closing it).
     pub(super) fn cancel_project_tasks(&mut self) {
+        self.git_panel.stop_log_job();
         self.cancel_run_workflows();
         self.stop_svg_previews();
         self.cancel_directory_comparisons();

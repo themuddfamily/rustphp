@@ -905,6 +905,7 @@ impl IdeApp {
     }
 
     pub(super) fn terminate_processes(&mut self) {
+        self.git_panel.stop_log_job();
         for s in self
             .run_panel
             .sessions
