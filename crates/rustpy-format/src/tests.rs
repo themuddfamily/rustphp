@@ -1582,3 +1582,15 @@ fn black_directive_statement_ownership_does_not_disable_surrounding_formatting()
         "def convert(value):  # first  # second\n    return value\n",
     );
 }
+
+#[test]
+fn black_standalone_directives_do_not_claim_following_statement_comments() {
+    check(
+        "#!not shebang\nx=1 #trailing\n",
+        "#!not shebang\nx = 1  # trailing\n",
+    );
+    check(
+        "def f():\n    # noqa\n    x=1 #trailing\n",
+        "def f():\n    # noqa\n    x = 1  # trailing\n",
+    );
+}

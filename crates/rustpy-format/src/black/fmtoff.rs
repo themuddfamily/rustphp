@@ -50,6 +50,11 @@ fn preserve_directive_ownership(tree: &mut Tree, root: Id) {
         let comments = tree
             .leaves(statement)
             .into_iter()
+            // The first token's prefix belongs before this statement. Its
+            // first comment can look inline to list_comments (which has no
+            // preceding-token context), but is actually standalone source.
+            // Only later-token prefixes can own this statement's inline code.
+            .skip(1)
             .flat_map(|leaf| list_comments(tree.prefix(leaf), tree.ty(leaf) == ENDMARKER))
             .filter(|comment| comment.ty == COMMENT)
             .collect::<Vec<_>>();
