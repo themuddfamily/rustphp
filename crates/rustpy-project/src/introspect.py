@@ -101,6 +101,27 @@ def main():
                 parts.append('/')
         return ', '.join(parts)
 
+    doc_bytes = 0
+    def doc_literal(value, mapping=False):
+        nonlocal doc_bytes
+        try:
+            doc = vars(value).get('__doc__') if mapping else value.__doc__
+        except Exception:
+            return None
+        if not isinstance(doc, str) or not doc.strip():
+            return None
+        doc = inspect.cleandoc(doc)[:8192]
+        rendered = repr(doc)
+        size = len(rendered.encode('utf-8'))
+        if doc_bytes + size > 512 * 1024:
+            return None
+        doc_bytes += size
+        return rendered
+
+    module_doc = doc_literal(module, True)
+    if module_doc:
+        lines.insert(0, module_doc)
+
     def members(mapping, indent='', method=False):
         nonlocal count
         if len(mapping) > MAX_MEMBERS:
@@ -127,13 +148,21 @@ def main():
                 is_method = 'cls'
                 lines.append(indent + '@classmethod')
             if isinstance(value, (types.ClassMethodDescriptorType, types.BuiltinFunctionType, types.FunctionType, types.MethodDescriptorType, types.WrapperDescriptorType)):
-                lines.append(indent + 'def ' + key + '(' + signature(value, is_method) + ') -> Any: ...')
+                header = indent + 'def ' + key + '(' + signature(value, is_method) + ') -> Any:'
+                documentation = doc_literal(value)
+                if documentation:
+                    lines.extend((header, indent + '    ' + documentation, indent + '    ...'))
+                else:
+                    lines.append(header + ' ...')
             elif isinstance(value, type) and not method:
                 if value.__module__ != name:
                     unsupported.append('imported class skipped: ' + key)
                     continue
                 lines.append('class ' + key + ':')
                 start = len(lines)
+                documentation = doc_literal(value, True)
+                if documentation:
+                    lines.append('    ' + documentation)
                 members(vars(value), '    ', True)
                 if len(lines) == start:
                     lines.append('    ...')

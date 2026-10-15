@@ -947,6 +947,9 @@ impl IdeApp {
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme)
             .unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
+        let mut documentation = quick_documentation_ui::DocumentationUi::default();
+        documentation.font_size = f32::from(settings.documentation.font_size.clamp(10,24));
+        documentation.auto_update = settings.documentation.auto_update;
         let mut app = Self {
             settings,
             theme,
@@ -967,7 +970,7 @@ impl IdeApp {
             completion_ui: Default::default(),
             basic_completion_ui: Default::default(),
             import_completion: None,
-            documentation: Default::default(),
+            documentation,
             emmet_ui: Default::default(),
             editor_accessibility: Default::default(),
             intentions_accessibility: Default::default(),
@@ -7069,6 +7072,10 @@ impl IdeApp {
                 });
             });
             ui.menu_button("View", |ui| {
+                if ui.checkbox(&mut self.settings.editor.documentation_on_hover,"Quick Documentation on hover").changed() {
+                    let _ = self.settings.save();
+                }
+                ui.separator();
                 ui.menu_button("Inlay Hints", |ui| {
                     for a in [Action::ToggleInlayParameterHints, Action::ToggleInlayTypeHints, Action::ToggleMarkdownPreview, Action::ToggleSemanticHighlighting] {
                         item(ui, &mut pending, a);

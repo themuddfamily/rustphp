@@ -28,11 +28,13 @@ pub(super) struct DocumentationUi {
     index: usize,
     pub docked: bool,
     pub pinned: bool,
+    pub auto_update: bool,
     pub font_size: f32,
     rendered: bool,
     hover: Option<(HoverTarget, f64)>,
     shown_hover: Option<HoverTarget>,
     last_caret: Option<HoverTarget>,
+    unavailable: bool,
 }
 impl Default for DocumentationUi {
     fn default() -> Self {
@@ -41,16 +43,19 @@ impl Default for DocumentationUi {
             index: 0,
             docked: false,
             pinned: false,
+            auto_update: true,
             font_size: 13.0,
             rendered: true,
             hover: None,
             shown_hover: None,
             last_caret: None,
+            unavailable: false,
         }
     }
 }
 impl DocumentationUi {
     fn push(&mut self, entry: Entry) {
+        self.unavailable = false;
         if self
             .history
             .get(self.index)
@@ -213,8 +218,15 @@ impl IdeApp {
         self.open_documentation_at(i, offset, true);
     }
     fn open_documentation_at(&mut self, i: usize, offset: TextSize, explicit: bool) {
-        if self.documentation.pinned && !explicit {
+        if !explicit
+            && (self.documentation.pinned
+                || (self.documentation.docked && !self.documentation.auto_update))
+        {
             return;
+        }
+        if explicit {
+            self.documentation.shown_hover = None;
+            self.documentation.hover = None;
         }
         self.documentation.last_caret = Some(HoverTarget {
             editor: self.tabs[i].view.id,
@@ -223,11 +235,17 @@ impl IdeApp {
             offset: self.tabs[i].state.primary().head(),
         });
         let Some(entry) = self.documentation_entry(i, offset) else {
+            if self.documentation.docked && !self.documentation.pinned {
+                self.documentation.unavailable = true;
+                self.quick_doc = None;
+                self.docs.quick_doc_url = None;
+            }
             if explicit {
                 self.set_status("No documentation found");
             }
             return;
         };
+        self.documentation.unavailable = false;
         self.quick_doc = Some(entry.info.clone());
         self.docs.quick_doc_url = entry.external.clone();
         self.quick_doc_at = Some((
@@ -248,6 +266,14 @@ impl IdeApp {
         delay_ms: u64,
     ) {
         if !enabled || self.documentation.pinned || self.active != Some(i) {
+            if self.documentation.shown_hover.is_some()
+                && !self.documentation.pinned
+                && !self.documentation.docked
+            {
+                self.quick_doc = None;
+                self.quick_doc_at = None;
+                self.docs.quick_doc_url = None;
+            }
             self.documentation.hover = None;
             self.documentation.shown_hover = None;
             return;
@@ -293,7 +319,8 @@ impl IdeApp {
         }
     }
     pub(super) fn refresh_documentation_tool(&mut self) {
-        if self.documentation.docked && !self.documentation.pinned {
+        if self.documentation.docked && self.documentation.auto_update && !self.documentation.pinned
+        {
             if let Some(i) = self.active {
                 let target = HoverTarget {
                     editor: self.tabs[i].view.id,
@@ -353,6 +380,10 @@ impl IdeApp {
             self.set_status("Unsupported documentation link");
             return;
         };
+        if self.documentation.unavailable {
+            ui.label("No documentation at the caret");
+            return;
+        }
         let Some(entry) = self.documentation.current().cloned() else {
             return;
         };
@@ -430,12 +461,21 @@ impl IdeApp {
     }
     fn documentation_content(&mut self, ui: &mut egui::Ui) {
         let mut follow = None;
+        let before = (self.documentation.font_size, self.documentation.auto_update);
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(self.documentation.index > 0, egui::Button::new("←"))
+                .add_enabled(
+                    self.documentation.index > 0
+                        || (self.documentation.unavailable
+                            && !self.documentation.history.is_empty()),
+                    egui::Button::new("←"),
+                )
                 .clicked()
             {
-                self.documentation.index -= 1;
+                if !self.documentation.unavailable {
+                    self.documentation.index -= 1;
+                }
+                self.documentation.unavailable = false;
             }
             if ui
                 .add_enabled(
@@ -445,6 +485,7 @@ impl IdeApp {
                 .clicked()
             {
                 self.documentation.index += 1;
+                self.documentation.unavailable = false;
             }
             ui.checkbox(&mut self.documentation.pinned, "Pin");
             if ui.small_button("−").clicked() {
@@ -456,7 +497,14 @@ impl IdeApp {
             }
             ui.checkbox(&mut self.documentation.docked, "Dock");
             ui.checkbox(&mut self.documentation.rendered, "Render documentation");
+            ui.checkbox(&mut self.documentation.auto_update, "Auto-update");
         });
+        if before != (self.documentation.font_size, self.documentation.auto_update) {
+            self.settings.documentation.font_size =
+                self.documentation.font_size.clamp(10.0, 24.0) as u8;
+            self.settings.documentation.auto_update = self.documentation.auto_update;
+            let _ = self.settings.save();
+        }
         let Some(entry) = self.documentation.current().cloned() else {
             ui.label("No documentation selected");
             return;
@@ -589,6 +637,9 @@ impl IdeApp {
         self.quick_doc_at = None;
         self.docs.quick_doc_url = None;
         self.documentation = Default::default();
+        self.documentation.font_size =
+            f32::from(self.settings.documentation.font_size.clamp(10, 24));
+        self.documentation.auto_update = self.settings.documentation.auto_update;
     }
     /// Actual bottom-dock content; Root registers Documentation tool routing.
     pub(super) fn documentation_tool_ui(&mut self, ui: &mut egui::Ui) {
@@ -684,6 +735,69 @@ pub(super) mod tests {
         )
         .drop_without_applying_deltas();
         frame(app, ctx, time + 0.02, vec![event(false)]).drop_without_applying_deltas();
+    }
+    #[test]
+    fn documentation_auto_update_freeze_pin_and_empty_caret_keep_history_authority() {
+        let (_root, mut app, source) = fixture();
+        let index = app.active.unwrap();
+        app.open_documentation_at(
+            index,
+            TextSize::new(source.rfind("first('").unwrap() as u32),
+            true,
+        );
+        assert!(app
+            .documentation
+            .current()
+            .unwrap()
+            .info
+            .signature
+            .contains("first"));
+        app.documentation.docked = true;
+        app.documentation.auto_update = false;
+        app.tabs[index]
+            .state
+            .set_carets(vec![Caret::at(TextSize::new(
+                source.find("second():").unwrap() as u32,
+            ))]);
+        app.refresh_documentation_tool();
+        assert!(app
+            .documentation
+            .current()
+            .unwrap()
+            .info
+            .signature
+            .contains("first"));
+        app.documentation.auto_update = true;
+        app.refresh_documentation_tool();
+        assert!(app
+            .documentation
+            .current()
+            .unwrap()
+            .info
+            .signature
+            .contains("second"));
+        app.documentation.pinned = true;
+        app.tabs[index]
+            .state
+            .set_carets(vec![Caret::at(TextSize::new(source.len() as u32))]);
+        app.refresh_documentation_tool();
+        assert!(!app.documentation.unavailable);
+        app.documentation.pinned = false;
+        app.refresh_documentation_tool();
+        assert!(app.documentation.unavailable);
+        assert!(app.quick_doc.is_none());
+        assert!(app.documentation.history.len() >= 2);
+    }
+    #[test]
+    fn persisted_documentation_preferences_survive_project_reset_and_clamp_font() {
+        let (_root, mut app, _) = fixture();
+        app.settings.documentation.auto_update = false;
+        app.settings.documentation.font_size = 255;
+        app.reset_documentation();
+        assert!(!app.documentation.auto_update);
+        assert_eq!(app.documentation.font_size, 24.0);
+        assert!(!app.documentation.pinned);
+        assert!(app.documentation.history.is_empty());
     }
     #[test]
     fn actual_popup_signature_module_path_formats_and_links_navigate_without_editing() {
