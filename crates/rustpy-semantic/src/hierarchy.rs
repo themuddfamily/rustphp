@@ -340,11 +340,17 @@ fn referenced_method(
         let Some(method) = method_at(db, &target, location.range.start()) else {
             continue;
         };
-        // Only the actual method name is a method declaration target.
-        if features::ident_at(&target, location.range.start())
-            .is_some_and(|name| name.text() == method.1)
-            && !methods.contains(&method)
-        {
+        // A same-spelled local or parameter inside this method is not its
+        // declaration. Require the physical FuncDef's actual name token.
+        let physical_name = features::ident_at(&target, location.range.start())
+            .filter(|name| name.text_range() == location.range)
+            .and_then(|name| {
+                let function = name.parent().and_then(ast::FuncDef::cast)?;
+                function
+                    .name()
+                    .filter(|declaration| declaration.text_range() == name.text_range())
+            });
+        if physical_name.is_some() && !methods.contains(&method) {
             methods.push(method);
         }
     }
@@ -359,6 +365,15 @@ fn member_location(db: &Analysis, class: &ClassRef, name: &str) -> Option<Locati
     let inf = Inferer::new(db);
     let info = inf.class_info(class)?;
     let m = info.members.get(name)?;
+    if !matches!(
+        m.kind,
+        crate::classes::MemberKind::Method
+            | crate::classes::MemberKind::StaticMethod
+            | crate::classes::MemberKind::ClassMethod
+            | crate::classes::MemberKind::Property
+    ) {
+        return None;
+    }
     let f = db.file(m.file)?;
     Some(Location {
         path: f.path.clone(),

@@ -72,3 +72,52 @@ fn nested_functions_and_same_named_data_are_not_overriding_methods() {
     let nested = TextSize::new(source.find("def nested").unwrap() as u32 + 5);
     assert!(hierarchy::super_methods(&db, &file, nested).is_empty());
 }
+
+#[test]
+fn same_spelled_local_and_parameter_references_are_not_method_declarations() {
+    let db = Analysis::for_project(Path::new("/physical-method-name"));
+    let path = Path::new("/physical-method-name/main.py");
+    let source = "class Base:\n    def run(self): pass\n    def execute(self): pass\nclass Middle(Base):\n    def run(self):\n        run = 1\n        return run\n    def execute(self, execute:int):\n        return execute\nclass Child(Middle):\n    def run(self): pass\n    def execute(self): pass\n";
+    let file = db.file(db.set_file_text(path, source)).unwrap();
+    assert!(file.parse.errors().is_empty());
+    for needle in ["return run", "return execute"] {
+        let offset = TextSize::new((source.find(needle).unwrap() + "return ".len()) as u32);
+        assert!(
+            hierarchy::implementations(&db, &file, offset, &[path.to_path_buf()]).is_empty(),
+            "{needle}"
+        );
+    }
+    let declaration = TextSize::new(
+        (source.find("    def run(self):\n        run").unwrap() + "    def ".len()) as u32,
+    );
+    let targets = hierarchy::implementations(&db, &file, declaration, &[path.to_path_buf()]);
+    assert_eq!(targets.len(), 1);
+    assert!(targets[0].range.start() > TextSize::new(source.find("class Child").unwrap() as u32));
+}
+
+#[test]
+fn super_method_targets_exclude_data_but_preserve_method_and_property_kinds() {
+    let db = Analysis::for_project(Path::new("/super-member-kinds"));
+    let path = Path::new("/super-member-kinds/main.py");
+    let source = "class Base:\n    data = 1\n    def method(self): pass\n    @property\n    def value(self): return 1\n    @staticmethod\n    def static(): pass\n    @classmethod\n    def factory(cls): pass\nclass Child(Base):\n    def data(self): pass\n    def method(self): pass\n    @property\n    def value(self): return 2\n    @staticmethod\n    def static(): pass\n    @classmethod\n    def factory(cls): pass\n";
+    let file = db.file(db.set_file_text(path, source)).unwrap();
+    assert!(file.parse.errors().is_empty());
+    for (name, expected) in [
+        ("data", 0),
+        ("method", 1),
+        ("value", 1),
+        ("static", 1),
+        ("factory", 1),
+    ] {
+        let needle = format!("def {name}(");
+        let offset = TextSize::new((source.rfind(&needle).unwrap() + 4) as u32);
+        let targets = hierarchy::super_methods(&db, &file, offset);
+        assert_eq!(targets.len(), expected, "{name}");
+        for target in targets {
+            assert_eq!(&source[target.range], name);
+            assert!(
+                target.range.start() < TextSize::new(source.find("class Child").unwrap() as u32)
+            );
+        }
+    }
+}
