@@ -86,3 +86,6 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
 }
 
 pub mod stack_trace;
+
+// Early headless process entrypoints used by the desktop launcher.
+pub use rustpy_run::redirect_input::{helper_main as redirected_input_helper_main, register_host as register_run_host};

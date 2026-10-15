@@ -64,7 +64,7 @@ pub fn spawn_collecting(
         project_root,
     );
     let mut session = if cfg.emulate_terminal {
-        RunSession::spawn_pty_command_with_environment(
+        RunSession::spawn_pty_command_with_input(
             id,
             &cfg.name,
             &program,
@@ -72,6 +72,7 @@ pub fn spawn_collecting(
             &cwd,
             &env,
             cfg.workflow.inherit_environment,
+            cfg.input_file(project_root).as_deref(),
         )
     } else {
         RunSession::spawn_command_with_environment(

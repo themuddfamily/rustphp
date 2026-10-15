@@ -277,7 +277,7 @@ impl IdeApp {
 
     /// Why `cfg` cannot be launched in `mode`: safe mode, or (like PyCharm) a
     /// missing "Redirect input from" file, which an emulated terminal does not use.
-    fn launch_problem(&self, cfg: &RunConfig, mode: RunMode) -> Option<String> {
+    fn launch_problem(&self, cfg: &RunConfig, _mode: RunMode) -> Option<String> {
         let codec = cfg
             .env
             .get("PYTHONIOENCODING")
@@ -289,7 +289,7 @@ impl IdeApp {
         if self.safe_mode {
             return Some(SAFE_MODE.into());
         }
-        if is_test_kind(cfg) || (mode == RunMode::Run && cfg.emulate_terminal) {
+        if is_test_kind(cfg) {
             return None;
         }
         cfg.input_problem(&self.project_root())

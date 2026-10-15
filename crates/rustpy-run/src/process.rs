@@ -75,6 +75,7 @@ pub struct RunSession {
     rx: Receiver<OutputChunk>,
     status_rx: Receiver<SessionStatus>,
     stdin: Option<Arc<Mutex<std::process::ChildStdin>>>,
+    redirected_input: bool,
 }
 
 struct PtySession {
@@ -211,7 +212,7 @@ impl RunSession {
     ) -> RunSession {
         let (program, args, cwd, env) = Self::command_for(cfg, interpreter, project_root);
         let mut session = if cfg.emulate_terminal {
-            Self::spawn_pty_command_with_environment(
+            Self::spawn_pty_command_with_input(
                 id,
                 &cfg.name,
                 &program,
@@ -219,6 +220,7 @@ impl RunSession {
                 &cwd,
                 &env,
                 cfg.workflow.inherit_environment,
+                cfg.input_file(project_root).as_deref(),
             )
         } else {
             Self::spawn_command_with_environment(
@@ -317,6 +319,7 @@ impl RunSession {
             rx,
             status_rx,
             stdin: None,
+            redirected_input: false,
         };
         let mut cmd = Command::new(program);
         if !inherit_environment {
@@ -468,7 +471,7 @@ impl RunSession {
             })
     }
     pub fn accepts_stdin(&self) -> bool {
-        self.stdin.is_some() || self.pty.is_some()
+        !self.redirected_input && (self.stdin.is_some() || self.pty.is_some())
     }
     pub fn is_pty(&self) -> bool {
         self.pty.is_some()
@@ -548,6 +551,18 @@ impl RunSession {
         env: &BTreeMap<String, String>,
         inherit_environment: bool,
     ) -> RunSession {
+        Self::spawn_pty_command_with_input(id, name, program, args, cwd, env, inherit_environment, None)
+    }
+    pub fn spawn_pty_command_with_input(
+        id: u64,
+        name: &str,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+        inherit_environment: bool,
+        input: Option<&Path>,
+    ) -> RunSession {
         let command_line = std::iter::once(program.display().to_string())
             .chain(args.iter().cloned())
             .collect::<Vec<_>>()
@@ -584,8 +599,13 @@ impl RunSession {
             rx,
             status_rx,
             stdin: None,
+            redirected_input: false,
         };
+        session.redirected_input = input.is_some();
         let result = (|| -> anyhow::Result<PtySession> {
+            let redirected = input.map(|input| crate::redirect_input::command(program, args, input)).transpose()?;
+            let (program, args) = redirected.as_ref().map(|(program, args)| (program.as_path(), args.as_slice()))
+                .unwrap_or((program, args));
             #[cfg(windows)]
             let parts = crate::windows_pty::spawn(program, args, cwd, env, inherit_environment)?;
             #[cfg(not(windows))]
@@ -805,12 +825,14 @@ impl RunSession {
     /// failed, closing the fallback pipe delivers EOF without depending on NUL.
     pub(crate) fn close_redirected_stdin(&mut self, cfg: &RunConfig, project_root: &Path) {
         if cfg.input_file(project_root).is_some() {
+            self.redirected_input = true;
             self.stdin.take();
         }
     }
 
     /// Writes to the process's stdin.
     pub fn write_stdin(&mut self, text: &str) {
+        if self.redirected_input { return; }
         if let Some(stdin) = &self.stdin {
             if let Ok(mut s) = stdin.lock() {
                 let _ = s.write_all(&self.input_encoding.encode(text));

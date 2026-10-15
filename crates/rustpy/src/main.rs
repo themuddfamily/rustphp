@@ -13,6 +13,12 @@ fn main() -> ExitCode {
     // Covers every mode, including askpass and failures before CLI dispatch.
     // Reports are local and the hook never writes to protocol stdout.
     rustpy_cli::diagnostics::install_panic_hook();
+    if let Some(code) = rustpy_ui::redirected_input_helper_main() {
+        return exit(code);
+    }
+    if let Ok(executable) = std::env::current_exe() {
+        rustpy_ui::register_run_host(executable);
+    }
     // Started by git or ssh as the ask-pass program: answer the prompt through
     // the running IDE and exit, without logging or opening a window.
     if let Some(code) = rustpy_ui::askpass_helper_main() {

@@ -3868,8 +3868,11 @@ dependencies = [
  "rustpy-cli",
  "rustpy-core",
  "rustpy-lsp",
+ "rustpy-run",
  "rustpy-settings",
  "rustpy-ui",
+ "tempfile",
+ "which",
 ]
 
 [[package]]

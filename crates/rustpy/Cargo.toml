@@ -70,3 +70,8 @@ assets = [
 python3 = "*"
 "libxkbcommon-x11.so.0()(64bit)" = "*"
 "(libEGL.so.1()(64bit) or libGL.so.1()(64bit))" = ""
+
+[dev-dependencies]
+rustpy-run.workspace = true
+tempfile.workspace = true
+which.workspace = true

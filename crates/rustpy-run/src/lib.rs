@@ -10,6 +10,7 @@ pub mod coverage_suites;
 pub mod docs;
 pub use rustpy_project::interpreter;
 pub mod process;
+pub mod redirect_input;
 mod process_tree;
 #[cfg(windows)]
 mod windows_pty;
