@@ -829,7 +829,7 @@ mod tests {
                 },
             );
         }
-        let output = ctx.run_ui(input, |ui| {
+        let mut output = ctx.run_ui(input, |ui| {
             assert_eq!(appearance_owner(ui.ctx()), Some(first));
             assert!(tooltip_shortcuts(ui.ctx()));
             assert!(ui
@@ -837,6 +837,9 @@ mod tests {
                 .tessellation_options(|options| options.round_text_to_pixels));
             ui.label("Floating e\u{301}日本語");
         });
+        // This headless fixture consumes shapes without a renderer uploading
+        // the generated font atlas. Retire its texture payload before assertions.
+        output.textures_delta.clear();
         let shapes =
             eframe::text_rendering::prepare_shapes_for_viewport(&ctx, nested, output.shapes, true);
         assert!(shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text)

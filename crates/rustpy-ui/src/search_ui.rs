@@ -317,6 +317,13 @@ impl FindInFiles {
         self.selected = 0;
         self.skipped.clear();
         self.context = None;
+        // This run captures all query inputs, including explicit starts outside
+        // the debounce path. The next frame must not restart identical work.
+        self.last_query = self.query.clone();
+        self.last_options = self.options.clone();
+        self.last_scope = self.scope;
+        self.last_directory = self.directory.clone();
+        self.last_feature_key = self.feature_key();
         if self.query.is_empty() {
             return;
         }
@@ -644,7 +651,7 @@ impl FindInFiles {
                     if self.focus_query {
                         resp.request_focus();
                         crate::theme::select_all_text(ui, &resp, &self.query);
-                        self.focus_query = false;
+                        self.focus_query = !ui.is_visible();
                     }
                     if resp.has_focus() {
                         self.keyboard_field = Some(resp.id);
@@ -1859,10 +1866,10 @@ impl SearchEverywhere {
                 // Tab switches the result tab: take it before egui's focus
                 // traversal moves the keyboard off the query field.
                 let tab = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
-                let resp = ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(f32::INFINITY).hint_text(hint).font(egui::FontId::proportional(15.0)).lock_focus(true));
+                let resp = ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(f32::INFINITY).hint_text(hint).font(egui::FontId::proportional(15.0)).lock_focus(true).return_key(None));
                 if self.focus || tab {
                     resp.request_focus();
-                    self.focus = false;
+                    self.focus = !ui.is_visible();
                 }
                 let (up, down, enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
                 let (up, down, enter) = (up && resp.has_focus(), down && resp.has_focus(), enter && resp.has_focus());
@@ -2916,6 +2923,8 @@ mod tests {
         };
         paint(&mut popup, 0.0, None);
         paint(&mut popup, 0.1, None);
+        assert!(popup.pending_since.is_none(), "an explicit completed search already captured these inputs");
+        assert!(popup.job.is_none(), "painting must not restart identical search work");
         let (update, _) = paint(&mut popup, 0.2, Some(egui::Key::ArrowDown));
         assert_eq!(popup.selected, 1);
         let status = update
