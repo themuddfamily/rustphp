@@ -9,6 +9,8 @@ use egui::{Sense, Vec2};
 use rustpy_packages::{InstalledPackage, PackageInfo, PipTask, PypiProject};
 
 use crate::theme::UiTheme;
+mod workflows;
+use rustpy_packages::project::{LockWatcher, Preferences};
 
 /// `(name, installed, latest)` rows from `pip list --outdated`.
 type OutdatedResult = Result<Vec<(String, String, String)>, String>;
@@ -22,10 +24,30 @@ type VulnResult = Result<Vec<(String, Vec<rustpy_packages::Vulnerability>)>, Str
 
 #[derive(Default)]
 pub struct PackagesPanel {
+    project_root: Option<PathBuf>,
+    project_default_interpreter: Option<PathBuf>,
+    lock_notice_pending: bool,
+    known_interpreters: Vec<PathBuf>,
+    preferences: Preferences,
+    lock_watcher: LockWatcher,
+    lock_poll: Option<std::time::Instant>,
+    lock_changes: Vec<PathBuf>,
+    show_preferences: bool,
+    show_dependencies: bool,
+    install_options: String,
+    install_file: String,
+    bulk: String,
+    setup_task: String,
+    repository_new: String,
+    conda_channel_new: String,
+    project_trusted: bool,
+    catalogs: HashMap<PathBuf, Vec<InstalledPackage>>,
+    search_results: Vec<rustpy_packages::PypiSummary>,
+    search_rx: Option<Receiver<Result<Vec<rustpy_packages::PypiSummary>, String>>>,
     accessibility_blocked: bool,
     pub interpreter: Option<PathBuf>,
     installed: Vec<InstalledPackage>,
-    installed_rx: Option<Receiver<Result<Vec<InstalledPackage>, String>>>,
+    installed_rx: Option<Receiver<Result<(Vec<InstalledPackage>, bool), String>>>,
     loaded_for: Option<PathBuf>,
     error: Option<String>,
     filter: String,
@@ -148,12 +170,32 @@ impl PackagesPanel {
             return;
         };
         self.loaded_for = Some(interp.clone());
-        self.externally_managed = rustpy_packages::is_externally_managed(&interp);
+        self.error = None;
+        let mut preferences = self.preferences.clone();
+        preferences.manager = rustpy_packages::project::effective_manager(
+            self.project_root.as_deref().unwrap_or(Path::new(".")),
+            &interp,
+            &preferences,
+        );
+        let conda = preferences.manager == rustpy_packages::project::Manager::Conda;
         let (tx, rx) = crossbeam_channel::unbounded();
         std::thread::spawn(move || {
-            let _ = tx.send(rustpy_packages::list_installed(&interp).map_err(|e| e.to_string()));
+            let items = if preferences.manager == rustpy_packages::project::Manager::Conda {
+                rustpy_packages::project::conda_installed(&interp, &preferences)
+            } else {
+                rustpy_packages::list_installed(&interp)
+            };
+            let result = items
+                .map(|items| (items, rustpy_packages::is_externally_managed(&interp)))
+                .map_err(|e| e.to_string());
+            let _ = tx.send(result);
         });
         self.installed_rx = Some(rx);
+        if conda {
+            self.outdated.clear();
+            self.outdated_rx = None;
+            return;
+        }
         let (tx2, rx2) = crossbeam_channel::unbounded();
         let interp2 = self.interpreter.clone().unwrap();
         std::thread::spawn(move || {
@@ -193,6 +235,11 @@ impl PackagesPanel {
     /// Installs `spec` (`name` or `name==version`) in the background; the
     /// error message when pip cannot be started.
     pub fn install(&mut self, spec: &str) -> Option<String> {
+        if self.project_root.is_some() {
+            return self.project_operation(rustpy_packages::project::Operation::Install(vec![
+                spec.into(),
+            ]));
+        }
         let Some(interp) = self.interpreter.clone() else {
             return Some("No Python interpreter configured for the project".into());
         };
@@ -212,6 +259,11 @@ impl PackagesPanel {
     }
 
     pub fn install_requirements(&mut self, path: &Path) -> Option<String> {
+        if self.project_root.is_some() {
+            return self.project_operation(rustpy_packages::project::Operation::InstallFile(
+                path.into(),
+            ));
+        }
         let interp = self.interpreter.clone()?;
         let args: Vec<String> = if self.allow_break_system {
             vec![rustpy_packages::BREAK_SYSTEM_PACKAGES.into()]
@@ -253,6 +305,7 @@ impl PackagesPanel {
 
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
+        changed |= self.poll_project_workflows();
         if let Some(rx) = &self.vulns_rx {
             if let Ok(res) = rx.try_recv() {
                 match res {
@@ -281,7 +334,10 @@ impl PackagesPanel {
         if let Some(rx) = &self.installed_rx {
             if let Ok(res) = rx.try_recv() {
                 match res {
-                    Ok(list) => self.installed = list,
+                    Ok((list, managed)) => {
+                        self.installed = list;
+                        self.externally_managed = managed;
+                    }
                     Err(e) => self.error = Some(e),
                 }
                 self.installed_rx = None;
@@ -315,7 +371,16 @@ impl PackagesPanel {
             if let Ok(res) = rx.try_recv() {
                 match res {
                     Ok(p) => {
-                        self.install_version = p.versions.first().cloned();
+                        self.install_version = p
+                            .versions
+                            .iter()
+                            .find(|version| {
+                                self.preferences.prereleases || {
+                                    let parsed = rustpy_packages::parse_version(version);
+                                    parsed.pre.is_none() && parsed.dev.is_none()
+                                }
+                            })
+                            .cloned();
                         self.pypi = Some(p);
                         self.pypi_error = None;
                     }
@@ -402,6 +467,7 @@ impl PackagesPanel {
         mono: egui::FontId,
     ) -> Vec<PackagesEvent> {
         let mut events = Vec::new();
+        self.workflows_ui(ui, theme, &mut events);
         let Some(interp) = self.interpreter.clone() else {
             ui.label(
                 egui::RichText::new("No Python interpreter configured for this project.")
@@ -426,7 +492,7 @@ impl PackagesPanel {
             let enter = (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui.button("Look up on PyPI").clicked() || enter) && !self.filter.trim().is_empty() {
                 let q = self.filter.trim().to_string();
-                self.lookup_pypi(&q);
+                self.search_packages(&q);
             }
             if ui.button("⟳").on_hover_text("Refresh").clicked() {
                 self.refresh();
@@ -613,21 +679,16 @@ impl PackagesPanel {
                 if let Some(n) = select {
                     self.select(&n);
                 }
-                let args: Vec<String> = if self.allow_break_system {
-                    vec![rustpy_packages::BREAK_SYSTEM_PACKAGES.into()]
-                } else {
-                    Vec::new()
-                };
                 if let Some(n) = upgrade {
-                    if let Some(e) =
-                        self.start_task(rustpy_packages::upgrade_with(&interp, &n, &args))
+                    if let Some(e) = self
+                        .project_operation(rustpy_packages::project::Operation::Upgrade(vec![n]))
                     {
                         events.push(PackagesEvent::Status(e));
                     }
                 }
                 if let Some(n) = uninstall {
-                    if let Some(e) =
-                        self.start_task(rustpy_packages::uninstall_with(&interp, &n, &args))
+                    if let Some(e) = self
+                        .project_operation(rustpy_packages::project::Operation::Uninstall(vec![n]))
                     {
                         events.push(PackagesEvent::Status(e));
                     }
@@ -647,11 +708,12 @@ impl PackagesPanel {
                 if !p.summary.is_empty() {
                     ui.label(&p.summary);
                 }
+                if !p.home_page.is_empty(){ui.hyperlink_to("Documentation / project homepage", &p.home_page);}
                 ui.horizontal(|ui| {
                     ui.label("Version:");
                     let cur = self.install_version.clone().unwrap_or_default();
                     egui::ComboBox::from_id_salt("pypi_version").selected_text(&cur).show_ui(ui, |ui| {
-                        for v in p.versions.iter().take(60) {
+                        for v in p.versions.iter().filter(|v|self.preferences.prereleases || {let version=rustpy_packages::parse_version(v);version.pre.is_none()&&version.dev.is_none()}).take(100) {
                             if ui.selectable_label(cur == *v, v).clicked() {
                                 self.install_version = Some(v.clone());
                             }
@@ -678,8 +740,7 @@ impl PackagesPanel {
                 ui.separator();
             }
             if let Some(spec) = install {
-                let args: Vec<String> = if self.allow_break_system { vec![rustpy_packages::BREAK_SYSTEM_PACKAGES.into()] } else { Vec::new() };
-                if let Some(e) = self.start_task(rustpy_packages::install(&interp, &spec, &args)) {
+                if let Some(e) = self.install(&spec) {
                     events.push(PackagesEvent::Status(e));
                 }
             }
@@ -691,6 +752,7 @@ impl PackagesPanel {
                     if !info.summary.is_empty() {
                         ui.label(&info.summary);
                     }
+                    if !info.home_page.is_empty(){ui.hyperlink_to("Documentation / project homepage", &info.home_page);}
                     for (k, v) in [("Author", &info.author), ("License", &info.license), ("Home page", &info.home_page)] {
                         if !v.is_empty() {
                             ui.horizontal(|ui| {
@@ -752,8 +814,7 @@ impl PackagesPanel {
                 }
             }
             if let Some((name, version)) = vuln_upgrade {
-                let args: Vec<String> = if self.allow_break_system { vec![rustpy_packages::BREAK_SYSTEM_PACKAGES.into()] } else { Vec::new() };
-                if let Some(e) = self.start_task(rustpy_packages::install(&interp, &format!("{name}=={version}"), &args)) {
+                if let Some(e) = self.install(&format!("{name}=={version}")) {
                     events.push(PackagesEvent::Status(e));
                 }
             }

@@ -213,6 +213,18 @@ impl IdeApp {
     /// A pip task of the Python Packages tool window that failed. A New Project
     /// setup waiting for its `pip install -r` reports the failure itself.
     fn poll_package_failures(&mut self) {
+        if let Some(files) = self.packages_panel.take_lock_notification() {
+            self.notify(
+                NotificationKind::Info,
+                "Python Packages",
+                "Dependency files changed",
+                format!("{files} changed. Install or sync the project dependencies?"),
+                vec![(
+                    "Review and install dependencies".into(),
+                    NotificationAction::ShowToolWindow("Python Packages"),
+                )],
+            );
+        }
         if self
             .pending_venv
             .as_ref()

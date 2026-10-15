@@ -4,9 +4,51 @@
 use super::*;
 
 impl IdeApp {
+    pub(super) fn package_workflow_action(&mut self, action: Action) {
+        self.configure_package_context();
+        self.bottom = Some(BottomTool::Packages);
+        if let Some(error) = self.packages_panel.open_workflow(
+            action == Action::ShowPythonDependencies,
+            action == Action::BuildPythonDistribution,
+        ) {
+            self.set_status(error);
+        }
+    }
+    pub(super) fn configure_package_context(&mut self) {
+        let root = self.project.as_ref().map(|p| p.root.clone());
+        let interpreters = self
+            .project
+            .as_ref()
+            .map(|p| p.interpreters.iter().map(|i| i.path.clone()).collect())
+            .unwrap_or_default();
+        let selected = self
+            .project
+            .as_ref()
+            .and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()));
+        self.packages_panel
+            .set_project_context(root, interpreters, selected, !self.safe_mode);
+    }
+
+    pub(super) fn package_settings(&mut self, ui: &mut egui::Ui) {
+        self.configure_package_context();
+        let theme = self.theme.clone();
+        let mono = egui::FontId::new(
+            self.settings.editor.font_size.max(10.0),
+            crate::theme::mono_family(false, false),
+        );
+        if ui.button("Manage Python Packages").clicked() {
+            self.bottom = Some(BottomTool::Packages);
+        }
+        for event in self.packages_panel.settings_ui(ui, &theme, mono) {
+            match event {
+                PackagesEvent::Status(message) => self.set_status(message),
+            }
+        }
+    }
     /// Installs the distribution `dist` into the project interpreter, with the
     /// output in the Python Packages tool window.
     pub(super) fn install_package(&mut self, dist: &str) {
+        self.configure_package_context();
         // The interpreter may be a project-local environment.
         if self.safe_mode {
             self.set_status(

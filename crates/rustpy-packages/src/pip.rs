@@ -10,6 +10,7 @@ use anyhow::{bail, Context, Result};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PipTaskKind {
+    Command { label: String },
     Install { spec: String },
     Uninstall { name: String },
     Upgrade { name: String },
@@ -20,6 +21,7 @@ impl PipTaskKind {
     /// Short description for the UI, e.g. `Installing requests`.
     pub fn label(&self) -> String {
         match self {
+            PipTaskKind::Command { label } => label.clone(),
             PipTaskKind::Install { spec } => format!("Installing {spec}"),
             PipTaskKind::Uninstall { name } => format!("Uninstalling {name}"),
             PipTaskKind::Upgrade { name } => format!("Upgrading {name}"),
@@ -71,6 +73,16 @@ impl PipTask {
                 (c, line)
             }
         };
+        Self::spawn_command(kind, cmd, command_line)
+    }
+
+    /// Runs a manager/task plan through the same streamed-output and process
+    /// ownership path as ordinary pip installs. No shell is involved.
+    pub fn spawn_command(
+        kind: PipTaskKind,
+        mut cmd: Command,
+        command_line: String,
+    ) -> Result<Self> {
         cmd.env("PIP_DISABLE_PIP_VERSION_CHECK", "1");
         cmd.env("PYTHONIOENCODING", "utf-8");
         cmd.env("PYTHONUNBUFFERED", "1");
