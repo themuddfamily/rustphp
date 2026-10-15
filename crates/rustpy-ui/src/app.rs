@@ -11136,6 +11136,7 @@ impl eframe::App for IdeApp {
         self.poll_data_files(&ctx);
         self.db_panel.set_database_execution_allowed(!self.safe_mode);
         self.db_panel.poll_database();
+        if self.diagram_panel.poll_capture() { ctx.request_repaint_after(std::time::Duration::from_millis(80)); }
         if self.db_panel.database_has_owners() { ctx.request_repaint_after(std::time::Duration::from_millis(50)); }
         self.poll_diagnostic_export();
         self.poll_ide_capture(&ctx, false);
@@ -12079,6 +12080,8 @@ impl eframe::App for IdeApp {
                     return;
                 }
             }
+            self.diagram_panel.cancel_capture();
+            let diagram_pending = self.diagram_panel.poll_capture();
             let diagnostic_capture_pending = self.poll_ide_capture(&ctx, true);
             let diagnostic_export_pending = self.diagnostic_export.retire();
             self.stop_update_transfer();
@@ -12100,6 +12103,7 @@ impl eframe::App for IdeApp {
             self.poll_native_skeletons(&ctx);
             if self.svg_jobs.is_active()
                 || diagnostic_capture_pending
+                || diagram_pending
                 || diagnostic_export_pending
                 || self.update_transfer_state().is_some()
                 || self.deploy.is_busy()

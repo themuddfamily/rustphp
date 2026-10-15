@@ -5,7 +5,7 @@ use std::{
     hash::{Hash, Hasher},
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
 };
@@ -60,7 +60,9 @@ pub struct Workspace {
     pub job: Option<Job>,
     pub request: Option<u8>,
 }
+static NEXT_CAPTURE: AtomicU64 = AtomicU64::new(1);
 pub struct Job {
+    pub id: u64,
     pub root: PathBuf,
     pub cancelled: Arc<AtomicBool>,
     pub receiver: std::sync::mpsc::Receiver<Capture>,
@@ -250,6 +252,7 @@ impl DiagramPanel {
             (token, rx, thread)
         };
         self.workspace.job = Some(Job {
+            id: NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed),
             root,
             cancelled,
             receiver,
@@ -274,7 +277,22 @@ impl DiagramPanel {
         self.apply_layout();
         self.restore_positions();
     }
-    pub(super) fn workspace_toolbar(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn capture_owner(&self) -> Option<u64> {
+        self.workspace.job.as_ref().map(|job| job.id)
+    }
+    pub(crate) fn cancel_capture(&mut self) {
+        if let Some(job) = &self.workspace.job {
+            job.cancelled.store(true, Ordering::Release);
+        }
+    }
+    pub(crate) fn poll_capture(&mut self) -> bool {
+        // Observe termination first: a send racing a later is_finished check must
+        // not lose the result when the handle is retired on this frame.
+        let finished = self
+            .workspace
+            .job
+            .as_ref()
+            .is_some_and(|job| job.thread.is_finished());
         let result = self
             .workspace
             .job
@@ -301,16 +319,13 @@ impl DiagramPanel {
                 self.restore_positions();
             }
         }
-        if self
-            .workspace
-            .job
-            .as_ref()
-            .is_some_and(|j| j.thread.is_finished())
-        {
-            if let Some(job) = self.workspace.job.take() {
-                let _ = &job.thread;
-            }
+        if finished {
+            self.workspace.job = None;
         }
+        self.workspace.job.is_some()
+    }
+    pub(super) fn workspace_toolbar(&mut self, ui: &mut egui::Ui) {
+        self.poll_capture();
         ui.horizontal_wrapped(|ui| {
             for (label, request) in [
                 ("UML from active file", 0),

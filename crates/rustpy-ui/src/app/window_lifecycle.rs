@@ -463,6 +463,8 @@ impl IdeApp {
             self.poll_native_skeletons(ctx);
             self.poll_run_workflows(ctx);
             let notebooks_pending = self.poll_notebook_retirement(ctx);
+            self.diagram_panel.cancel_capture();
+            let diagram_pending = self.diagram_panel.poll_capture();
             let diagnostic_capture_pending = self.poll_ide_capture(ctx, true);
             let diagnostic_export_pending = self.diagnostic_export.retire();
             if self.shell_defer_committed_close
@@ -470,6 +472,7 @@ impl IdeApp {
                 || self.deploy.is_busy()
                 || notebooks_pending
                 || diagnostic_capture_pending
+                || diagram_pending
                 || diagnostic_export_pending
                 || self.data_files.busy()
                 || self.db_panel.database_has_owners()
@@ -675,6 +678,7 @@ impl IdeApp {
         }
         labels.extend(self.notebook_process_labels());
         labels.extend(self.database_process_labels());
+        if self.diagram_panel.capture_owner().is_some() { labels.push("Diagram model capture".into()); }
         if let Some((_, title)) = self.ide_capture_owner() { labels.push(title); }
         if self.diagnostic_export.stamp().is_some() { labels.push("Collecting diagnostic data (must finish before exit)".into()); }
         if self.network_security_pending() { labels.push("Password-store operations (must finish before exit)".into()); }
@@ -738,7 +742,7 @@ impl IdeApp {
                             ),
                             (
                                 self.git_panel.branch_workspace.job_stamp(),
-                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending(),(self.database_process_stamp(),self.ide_capture_owner(),self.diagnostic_export.stamp()))
+                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending(),(self.database_process_stamp(),self.ide_capture_owner(),self.diagnostic_export.stamp(),self.diagram_panel.capture_owner()))
                             )
                         )
                     )

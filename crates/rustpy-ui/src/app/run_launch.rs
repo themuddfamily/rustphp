@@ -1137,6 +1137,7 @@ impl IdeApp {
         }
         items.extend(self.py_console.configuration_stop_items());
         if let Some((id, title)) = self.ide_capture_owner() { items.push(StopItem::IdeDiagnostic(id, title)); }
+        if let Some(id) = self.diagram_panel.capture_owner() { items.push(StopItem::DiagramCapture(id)); }
         items.extend(self.db_panel.database_owners().into_iter().map(|(id,name,_,_)|StopItem::Database(id,name)));
         items.extend(self.before_launch_stop_items());
         items.extend(self.measured_stop_items());
@@ -1174,6 +1175,7 @@ impl IdeApp {
             match item {
                 StopItem::Database(id, _) => self.db_panel.stop_database(id),
                 StopItem::IdeDiagnostic(id, _) => self.stop_ide_capture(Some(id)),
+                StopItem::DiagramCapture(id) => { if self.diagram_panel.capture_owner()==Some(id) { self.diagram_panel.cancel_capture(); } }
                 StopItem::Update(id, _) => { self.cancel_update_transfer(id); }
                 StopItem::Deployment(id, _, stamp) => {
                     self.stop_deployment(id, &stamp);
