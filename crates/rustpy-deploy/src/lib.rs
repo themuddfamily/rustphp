@@ -28,6 +28,7 @@ pub mod config;
 pub mod exec;
 pub mod ftp;
 pub mod glob;
+pub mod kubernetes;
 pub mod listing;
 pub mod local;
 pub mod options;

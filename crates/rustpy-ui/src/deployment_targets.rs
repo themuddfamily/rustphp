@@ -67,7 +67,9 @@ impl DeployUi {
         let mut interpreter = false;
         let mut image_interpreter = None;
         let mut debug = false;
+        let mut kubernetes = false;
         egui::Window::new("Deployment Targets — Docker / Compose / Vagrant").open(&mut open).default_size([900.0,700.0]).show(ctx,|ui|{egui::ScrollArea::vertical().show(ui,|ui|{
+            if ui.button("Kubernetes / Helm / Kustomize…").clicked(){kubernetes=true;}
             ui.heading("Docker connections");ui.horizontal(|ui|{for(index,connection)in state.config.docker.iter().enumerate(){ui.selectable_value(&mut state.selected,index,&connection.name);}if ui.button("Add connection").clicked(){state.config.docker.push(Docker::default());state.selected=state.config.docker.len()-1;}});
             if let Some(connection)=state.config.docker.get_mut(state.selected){for(label,value)in[("Name",&mut connection.name),("Executable (docker or podman)",&mut connection.executable),("Daemon (unix:///…, tcp://…, ssh://…)",&mut connection.endpoint),("Context (e.g. colima)",&mut connection.context)]{ui.horizontal(|ui|{ui.label(label);ui.text_edit_singleline(value);});}ui.checkbox(&mut connection.tls,"Verify daemon TLS");for(label,value)in[("CA certificate",&mut connection.ca),("Client certificate",&mut connection.certificate),("Client private key",&mut connection.key)]{ui.horizontal(|ui|{ui.label(label);ui.text_edit_singleline(value);});}}
             if ui.button("Save targets").clicked(){state.config.default_docker=state.config.docker.get(state.selected).map(|connection|connection.name.clone()).unwrap_or_default();if let Err(error)=state.config.save(&state.root){state.output=error.to_string();}}
@@ -235,6 +237,9 @@ impl DeployUi {
                     state.expected = Some(self.spawn_target_command(label, command));
                 }
             }
+        }
+        if kubernetes {
+            self.open_kubernetes(&state.root);
         }
         if open {
             self.extra.tools = Some(state);

@@ -26,6 +26,8 @@ use rustpy_secrets::SafeError;
 
 use crate::netsec::{self, SecretOp};
 use crate::theme::UiTheme;
+#[path = "deployment_kubernetes.rs"]
+mod kubernetes;
 #[path = "deployment_workspace.rs"]
 mod workspace;
 
@@ -42,6 +44,7 @@ pub enum DeployEvent {
 }
 
 enum JobResult {
+    KubernetesOutput(u64, String, String),
     RemoteConflict(PathBuf, Server, String, PathBuf, PathBuf),
     RemoteSaved(PathBuf, u64),
     TargetOutput(u64, String, String),
@@ -367,6 +370,7 @@ struct BrowseState {
 
 #[derive(Default)]
 pub struct DeployUi {
+    kubernetes: Option<kubernetes::State>,
     background_paused: bool,
     remote_edits: HashMap<PathBuf, (PathBuf, Server, String, u64)>,
     extra: workspace::Workspace,
@@ -494,6 +498,7 @@ impl DeployUi {
             self.sync_dialog = None;
             self.browser = None;
             self.extra = Default::default();
+            self.kubernetes = None;
             self.root = Some(root.into());
             self.background_paused = false;
         }
@@ -678,6 +683,7 @@ impl DeployUi {
             self.sync_dialog = None;
             self.browser = None;
             self.extra = Default::default();
+            self.kubernetes = None;
             self.root = root.map(Path::to_path_buf);
             self.background_paused = false;
         }
@@ -729,6 +735,9 @@ impl DeployUi {
                 }
                 JobResult::RemoteConflict(root, server, remote, local, comparison) => {
                     self.extra.remote_conflict = Some((root, server, remote, local, comparison))
+                }
+                JobResult::KubernetesOutput(id, label, output) => {
+                    self.kubernetes_result(id, label, output)
                 }
                 JobResult::TargetOutput(id, label, output) => {
                     self.log.push(format!("{label}: {output}"));
@@ -884,6 +893,7 @@ impl DeployUi {
         self.transfer_console(ctx);
         self.workspace_windows(ctx, theme, &mut events);
         self.targets_window(ctx, &mut events);
+        self.kubernetes_window(ctx, &mut events);
         let Some(root) = root else { return events };
         self.config_window(ctx, theme, root, &mut events);
         self.sync_window(ctx, theme, root, &mut events);
