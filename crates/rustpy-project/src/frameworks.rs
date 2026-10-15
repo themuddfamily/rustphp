@@ -191,7 +191,6 @@ mod fixtures {
 
 /// Literal-only Django DATABASES discovery. Dynamic settings require user entry.
 pub fn django_databases(root: &Path, facet: &Facet) -> Vec<(String, BTreeMap<String, String>)> {
-    use rustpy_syntax::ast::{self, AstNode};
     use std::io::Read;
     let module = facet.settings(root);
     if module.is_empty()
@@ -203,7 +202,7 @@ pub fn django_databases(root: &Path, facet: &Facet) -> Vec<(String, BTreeMap<Str
     {
         return Vec::new();
     }
-    let path = root.join(module.replace('.', '/')).with_extension("py");
+    let path = root.join(module.replace('.', "/")).with_extension("py");
     let mut source = String::new();
     let Ok(file) = std::fs::File::open(path) else {
         return Vec::new();

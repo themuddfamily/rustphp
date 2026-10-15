@@ -491,6 +491,7 @@ impl IdeApp {
         self.cancel_dialog_workspace_job();
         self.poll_dialog_workspace_retirement(ctx);
         let native_ui_pending = self.retire_native_ui(ctx);
+        let project_windows_pending = self.retire_project_windows(ctx);
         let appearance_pending = self.retire_appearance_asset(ctx);
         let plugins_pending = self.retire_plugin_runtime(ctx);
         self.poll_docker_services_retirement(ctx);
@@ -537,6 +538,7 @@ impl IdeApp {
                 || self.web_languages.is_running()
                 || plugins_pending
                 || native_ui_pending
+                || project_windows_pending
                 || appearance_pending
                 || self.docker_services_pending().is_some()
                 || self.dialog_workspace_pending().is_some()

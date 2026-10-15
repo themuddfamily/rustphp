@@ -151,6 +151,7 @@ impl IdeShell {
         })();
         match result {
             Ok(()) => {
+                self.app.bind_project_window_identity(server.window_id());
                 self.registered_project = Some(project);
                 self.registry_failure = None;
                 if let (Some(server), Some(owner)) = (&self.server, &self.owner) {
