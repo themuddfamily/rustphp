@@ -214,6 +214,7 @@ impl IdeApp {
                 message: "Resolve the pending interpreter choice before quitting".into(),
             };
         }
+        self.persist_terminal_layout();
         if !self.checkpoint_task_context() {
             return QuitProgress::Rejected {
                 message: "Task context persistence failed; cancel Quit and retry".into(),
@@ -645,7 +646,7 @@ impl IdeApp {
                 self.terminal_panel
                     .tabs
                     .iter()
-                    .map(|tab| tab.id)
+                    .map(|tab| (tab.id, tab.terminal.lifecycle_stamp()))
                     .collect::<Vec<_>>(),
                 self.pending_venv
                     .as_ref()

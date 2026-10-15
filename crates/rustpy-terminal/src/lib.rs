@@ -7,9 +7,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{Child, MasterPty, PtySize};
 
 pub use vt100;
+pub mod bell;
+pub mod integration;
+pub mod session;
 
 /// A key press translated to terminal input bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +45,12 @@ pub struct Mods {
 /// Encodes a key press as the byte sequence an xterm would send.
 pub fn key_to_bytes(key: Key, mods: Mods, app_cursor: bool) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    if mods.alt {
+    if mods.alt
+        && matches!(
+            key,
+            Key::Char(_) | Key::Enter | Key::Backspace | Key::Tab | Key::Escape
+        )
+    {
         out.push(0x1b);
     }
     let arrow = |letter: u8, out: &mut Vec<u8>| {
@@ -93,11 +101,39 @@ pub fn key_to_bytes(key: Key, mods: Mods, app_cursor: bool) -> Option<Vec<u8>> {
         Key::Left => arrow(b'D', &mut out),
         Key::Home => arrow(b'H', &mut out),
         Key::End => arrow(b'F', &mut out),
-        Key::PageUp => out.extend_from_slice(b"\x1b[5~"),
-        Key::PageDown => out.extend_from_slice(b"\x1b[6~"),
-        Key::Delete => out.extend_from_slice(b"\x1b[3~"),
-        Key::Insert => out.extend_from_slice(b"\x1b[2~"),
+        Key::PageUp | Key::PageDown | Key::Delete | Key::Insert => {
+            let code = match key {
+                Key::PageUp => 5,
+                Key::PageDown => 6,
+                Key::Delete => 3,
+                _ => 2,
+            };
+            let modifier =
+                1 + u8::from(mods.shift) + u8::from(mods.alt) * 2 + u8::from(mods.ctrl) * 4;
+            out.extend_from_slice(
+                if modifier > 1 {
+                    format!("\x1b[{code};{modifier}~")
+                } else {
+                    format!("\x1b[{code}~")
+                }
+                .as_bytes(),
+            );
+        }
         Key::F(n) => {
+            if mods.ctrl || mods.alt || mods.shift {
+                let modifier =
+                    1 + u8::from(mods.shift) + u8::from(mods.alt) * 2 + u8::from(mods.ctrl) * 4;
+                let sequence = match n {
+                    1..=4 => format!("\x1b[1;{modifier}{}", (b'P' + n - 1) as char),
+                    5..=12 => {
+                        let code = [15, 17, 18, 19, 20, 21, 23, 24][usize::from(n - 5)];
+                        format!("\x1b[{code};{modifier}~")
+                    }
+                    _ => return None,
+                };
+                out.extend_from_slice(sequence.as_bytes());
+                return Some(out);
+            }
             let seq: &[u8] = match n {
                 1 => b"\x1bOP",
                 2 => b"\x1bOQ",
@@ -220,6 +256,11 @@ pub fn default_shell() -> String {
 
 /// A live terminal session.
 pub struct Terminal {
+    pub scrollback_limit: usize,
+    reader: Option<std::thread::JoinHandle<()>>,
+    owner: rustpy_run::PtyOwner,
+    tracker: Arc<Mutex<integration::Tracker>>,
+    pub cwd: std::path::PathBuf,
     parser: Arc<Mutex<vt100::Parser>>,
     writer: Box<dyn Write + Send>,
     child: Box<dyn Child + Send + Sync>,
@@ -261,47 +302,48 @@ impl Terminal {
         cols: u16,
         rows: u16,
     ) -> anyhow::Result<Terminal> {
-        let pty_system = portable_pty::native_pty_system();
-        let pair = pty_system
-            .openpty(PtySize {
+        Self::spawn_configured(program, args, cwd, env, cols, rows, SCROLLBACK_LINES)
+    }
+
+    pub fn spawn_configured(
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+        env: &[(String, String)],
+        cols: u16,
+        rows: u16,
+        scrollback: usize,
+    ) -> anyhow::Result<Terminal> {
+        anyhow::ensure!(cols > 0 && rows > 0, "Terminal dimensions must be positive");
+        let shell = program.to_string();
+        let parts = rustpy_run::pty_owner::OwnedPty::spawn(
+            program,
+            args,
+            cwd,
+            env,
+            PtySize {
                 rows,
                 cols,
                 pixel_width: 0,
                 pixel_height: 0,
-            })
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let shell = program.to_string();
-        let mut cmd = CommandBuilder::new(&shell);
-        for a in args {
-            cmd.arg(a);
-        }
-        if cwd.is_dir() {
-            cmd.cwd(cwd);
-        }
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERM_PROGRAM", "RustPy");
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        let child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        drop(pair.slave);
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let parser = Arc::new(Mutex::new(vt100::Parser::new(rows, cols, SCROLLBACK_LINES)));
+            },
+        )?;
+        let owner = parts.owner;
+        let child = parts.child;
+        let mut reader = parts.reader;
+        let writer = parts.writer;
+        let master = parts.master;
+        let parser = Arc::new(Mutex::new(vt100::Parser::new(
+            rows,
+            cols,
+            scrollback.clamp(100, 1_000_000),
+        )));
+        let tracker = Arc::new(Mutex::new(integration::Tracker::default()));
         let exited = Arc::new(AtomicBool::new(false));
         let generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        {
+        let reader_thread = {
             let parser = parser.clone();
+            let tracker = tracker.clone();
             let exited = exited.clone();
             let generation = generation.clone();
             std::thread::spawn(move || {
@@ -310,6 +352,7 @@ impl Terminal {
                     match reader.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
+                            tracker.lock().process(&buf[..n]);
                             parser.lock().process(&buf[..n]);
                             generation.fetch_add(1, Ordering::Relaxed);
                         }
@@ -317,13 +360,18 @@ impl Terminal {
                 }
                 exited.store(true, Ordering::Relaxed);
                 generation.fetch_add(1, Ordering::Relaxed);
-            });
-        }
+            })
+        };
         Ok(Terminal {
+            scrollback_limit: scrollback.clamp(100, 1_000_000),
+            reader: Some(reader_thread),
+            owner,
+            tracker,
+            cwd: cwd.to_path_buf(),
             parser,
             writer,
             child,
-            master: pair.master,
+            master,
             exited,
             cols,
             rows,
@@ -336,6 +384,51 @@ impl Terminal {
         self.generation.load(Ordering::Relaxed)
     }
 
+    pub fn metadata(&self) -> integration::Metadata {
+        self.tracker.lock().metadata.clone()
+    }
+    pub fn note_command(&self, command: &str) {
+        self.tracker.lock().command(command);
+    }
+    pub fn take_clipboard(&self) -> Option<String> {
+        self.tracker.lock().metadata.clipboard.take()
+    }
+    pub fn current_directory(&self) -> std::path::PathBuf {
+        self.tracker
+            .lock()
+            .metadata
+            .cwd
+            .clone()
+            .unwrap_or_else(|| self.cwd.clone())
+    }
+    pub fn clear(&self) {
+        clear_buffer(&mut self.parser.lock(), self.scrollback_limit);
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn all_text(&self) -> String {
+        let mut parser = self.parser.lock();
+        let screen = parser.screen_mut();
+        let history = history_len(screen);
+        let (rows, cols) = screen.size();
+        buffer_text(
+            screen,
+            BufferPos::new(0, 0),
+            BufferPos::new(history + usize::from(rows) - 1, cols),
+        )
+    }
+    pub fn find(&self, query: &str) -> Vec<BufferPos> {
+        find_buffer(self.parser.lock().screen_mut(), query)
+    }
+    pub fn reveal(&self, position: BufferPos) {
+        let mut parser = self.parser.lock();
+        let screen = parser.screen_mut();
+        let hist = history_len(screen);
+        screen.set_scrollback(hist.saturating_sub(position.line));
+    }
+    pub fn process_id(&self) -> Option<u32> {
+        self.child.process_id()
+    }
+
     /// Sends raw bytes to the shell.
     pub fn write(&mut self, bytes: &[u8]) {
         let _ = self.writer.write_all(bytes);
@@ -346,6 +439,34 @@ impl Terminal {
         let app_cursor = self.parser.lock().screen().application_cursor();
         if let Some(bytes) = key_to_bytes(key, mods, app_cursor) {
             self.write(&bytes);
+        }
+    }
+    pub fn mouse(&mut self, button: u8, col: u16, row: u16, pressed: bool, motion: bool) {
+        let encoding = self.with_screen(|s| s.mouse_protocol_encoding());
+        let code = button + if motion { 32 } else { 0 };
+        if encoding == vt100::MouseProtocolEncoding::Sgr {
+            self.write(
+                format!(
+                    "\x1b[<{code};{col};{row}{}",
+                    if pressed { 'M' } else { 'm' }
+                )
+                .as_bytes(),
+            );
+        } else {
+            let code = if pressed { code } else { 3 };
+            if encoding == vt100::MouseProtocolEncoding::Utf8 {
+                let text = [
+                    char::from(code + 32),
+                    char::from_u32(u32::from(col) + 32).unwrap_or(' '),
+                    char::from_u32(u32::from(row) + 32).unwrap_or(' '),
+                ]
+                .into_iter()
+                .collect::<String>();
+                self.write(b"\x1b[M");
+                self.write(text.as_bytes());
+            } else if col <= 223 && row <= 223 {
+                self.write(&[27, b'[', b'M', code + 32, col as u8 + 32, row as u8 + 32]);
+            }
         }
     }
 
@@ -414,10 +535,7 @@ impl Terminal {
     }
 
     pub fn is_alive(&mut self) -> bool {
-        if self.exited.load(Ordering::Relaxed) {
-            return false;
-        }
-        match self.child.try_wait() {
+        match self.owner.poll(&mut *self.child) {
             Ok(Some(_)) => false,
             Ok(None) => true,
             Err(_) => false,
@@ -425,11 +543,25 @@ impl Terminal {
     }
 
     pub fn kill(&mut self) {
-        let _ = self.child.kill();
+        self.owner.stop(&mut *self.child);
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+    pub fn lifecycle_stamp(&self) -> String {
+        format!(
+            "{}:reader-drained={}",
+            self.owner.stamp(),
+            self.exited.load(Ordering::Acquire)
+        )
     }
 
     /// Title for the tab: the shell's base name (OSC titles are not tracked by vt100).
     pub fn title(&self) -> String {
+        let title = self.tracker.lock().metadata.title.clone();
+        if !title.is_empty() {
+            return title;
+        }
         Path::new(&self.shell)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -439,6 +571,106 @@ impl Terminal {
     /// Plain-text contents of the visible screen (for tests / copy).
     pub fn contents(&self) -> String {
         self.parser.lock().screen().contents()
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+pub fn clear_buffer(parser: &mut vt100::Parser, scrollback: usize) {
+    let screen = parser.screen();
+    let (rows, cols) = screen.size();
+    let modes = screen.input_mode_formatted();
+    let attrs = screen.attributes_formatted();
+    let alternate = screen.alternate_screen();
+    *parser = vt100::Parser::new(rows, cols, scrollback);
+    if alternate {
+        parser.process(b"\x1b[?1049h");
+    }
+    parser.process(&modes);
+    parser.process(&attrs);
+}
+
+pub fn find_buffer(screen: &mut vt100::Screen, query: &str) -> Vec<BufferPos> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let saved = screen.scrollback();
+    let history = history_len(screen);
+    let (rows, cols) = screen.size();
+    let mut text = String::new();
+    let mut starts = Vec::new();
+    for line in 0..history + usize::from(rows) {
+        screen.set_scrollback(history.saturating_sub(line));
+        let row = (line - (history - screen.scrollback())) as u16;
+        starts.push((text.len(), line));
+        let contents = screen.contents_between(row, 0, row, cols);
+        text.push_str(if screen.row_wrapped(row) {
+            &contents
+        } else {
+            contents.trim_end()
+        });
+        if !screen.row_wrapped(row) {
+            text.push('\n');
+        }
+    }
+    screen.set_scrollback(saved);
+    text.match_indices(query)
+        .take(10000)
+        .map(|(byte, _)| {
+            let index = starts
+                .partition_point(|(start, _)| *start <= byte)
+                .saturating_sub(1);
+            let (start, line) = starts[index];
+            BufferPos::new(
+                line,
+                text[start..byte].chars().count().min(usize::from(u16::MAX)) as u16,
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod workspace_regressions {
+    use super::*;
+    #[test]
+    fn clearing_removes_real_scrollback_and_keeps_bracketed_paste() {
+        let mut parser = vt100::Parser::new(2, 20, 100);
+        parser.process(b"old\r\nolder\r\nlatest\r\n\x1b[?2004h");
+        assert!(history_len(parser.screen_mut()) > 0);
+        clear_buffer(&mut parser, 100);
+        assert_eq!(history_len(parser.screen_mut()), 0);
+        assert!(parser.screen().bracketed_paste());
+        assert!(parser.screen().contents().is_empty());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn stopping_owned_terminal_reaps_leader_and_drains_reader() {
+        let mut terminal = Terminal::spawn_command(
+            "/bin/sh",
+            &[
+                "-c".into(),
+                "sleep 30 & printf 'CHILD:%s\\n' \"$!\"; wait".into(),
+            ],
+            Path::new("/"),
+            &[],
+            40,
+            5,
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !terminal.contents().contains("CHILD:") && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(terminal.contents().contains("CHILD:"));
+        terminal.kill();
+        assert!(!terminal.is_alive());
+        let stamp = terminal.lifecycle_stamp();
+        assert!(stamp.contains("reaped=true"));
+        assert!(stamp.contains("reader-drained=true"));
     }
 }
 
@@ -586,5 +818,59 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
         assert!(!t.is_alive());
+    }
+}
+#[cfg(test)]
+mod modified_key_fixtures {
+    use super::*;
+    #[test]
+    fn alt_arrows_and_modified_function_keys_have_one_control_sequence() {
+        assert_eq!(
+            key_to_bytes(
+                Key::Up,
+                Mods {
+                    alt: true,
+                    ..Default::default()
+                },
+                false
+            ),
+            Some(b"\x1b[1;3A".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(
+                Key::F(5),
+                Mods {
+                    ctrl: true,
+                    ..Default::default()
+                },
+                false
+            ),
+            Some(b"\x1b[15;5~".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(
+                Key::PageDown,
+                Mods {
+                    shift: true,
+                    ..Default::default()
+                },
+                false
+            ),
+            Some(b"\x1b[6;2~".to_vec())
+        );
+    }
+}
+#[cfg(test)]
+mod search_regressions {
+    use super::*;
+    #[test]
+    fn wrapped_search_keeps_physical_rows_and_scroll_position() {
+        let mut parser = vt100::Parser::new(3, 5, 100);
+        parser.process(b"12345abcdeXYZ\r\nlast\r\n");
+        parser.screen_mut().set_scrollback(1);
+        let saved = parser.screen().scrollback();
+        let results = find_buffer(parser.screen_mut(), "deXYZ");
+        assert_eq!(results, vec![BufferPos::new(1, 3)]);
+        assert_eq!(parser.screen().scrollback(), saved);
     }
 }

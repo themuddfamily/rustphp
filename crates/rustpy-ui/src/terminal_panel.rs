@@ -4,12 +4,20 @@
 use std::path::Path;
 
 use egui::{Align2, Color32, EventFilter, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
-use rustpy_terminal::{vt100, BufferPos, Key, Mods, Terminal, SCROLLBACK_LINES};
+#[cfg(test)]
+use rustpy_terminal::SCROLLBACK_LINES;
+use rustpy_terminal::{vt100, BufferPos, Key, Mods, Terminal};
 
 use crate::text_selection::{unit_span, SelectUnit, TextPos, TextSelection};
 use crate::theme::UiTheme;
 
 pub struct TerminalTab {
+    last_bells: u64,
+    input_line: String,
+    pub group: u64,
+    pub vertical: bool,
+    pub profile: String,
+    pub renamed: bool,
     pub terminal: Terminal,
     pub title: String,
     pub id: u64,
@@ -34,6 +42,7 @@ impl TermSelection {
     /// Switching screens or resizing moves the text under the selection; so
     /// does new output once the scrollback is full (its oldest rows are then
     /// dropped and every line number shifts).
+    #[cfg(test)]
     fn still_valid(
         &self,
         alt_screen: bool,
@@ -159,6 +168,17 @@ impl TerminalTab {
 }
 
 pub struct TerminalPanel {
+    pub preferences: rustpy_settings::terminal::Preferences,
+    pub detached: bool,
+    pub events: Vec<TerminalEvent>,
+    search: String,
+    searching: bool,
+    search_index: usize,
+    rename: Option<(u64, String)>,
+    history: Vec<String>,
+    command: String,
+    history_popup: bool,
+    drag_tab: Option<u64>,
     pub tabs: Vec<TerminalTab>,
     pub active: usize,
     next_id: u64,
@@ -175,6 +195,7 @@ pub struct TerminalPanel {
     pub new_tab_command: Option<(String, String, Vec<String>)>,
     /// Multi-line paste waiting for confirmation.
     pending_paste: Option<String>,
+    pending_paste_tab: Option<u64>,
     /// Modifiers held at the end of the previous frame (egui only reports the
     /// state after a frame's events; Ctrl+C vs Ctrl+Shift+C needs it per event).
     last_modifiers: egui::Modifiers,
@@ -183,6 +204,17 @@ pub struct TerminalPanel {
 impl Default for TerminalPanel {
     fn default() -> Self {
         Self {
+            preferences: Default::default(),
+            detached: false,
+            events: Vec::new(),
+            search: String::new(),
+            searching: false,
+            search_index: 0,
+            rename: None,
+            history: Vec::new(),
+            command: String::new(),
+            history_popup: false,
+            drag_tab: None,
             tabs: Vec::new(),
             active: 0,
             next_id: 0,
@@ -195,9 +227,18 @@ impl Default for TerminalPanel {
             shell: None,
             new_tab_command: None,
             pending_paste: None,
+            pending_paste_tab: None,
             last_modifiers: egui::Modifiers::NONE,
         }
     }
+}
+
+#[derive(Clone, Debug)]
+pub enum TerminalEvent {
+    OpenFile(std::path::PathBuf, usize),
+    OpenUrl(String),
+    SmartCommand(String, std::path::PathBuf),
+    PythonConsole,
 }
 
 const ANSI: [Color32; 16] = [
@@ -262,14 +303,100 @@ impl TerminalPanel {
 
     /// Opens a new shell tab in `cwd` with extra environment variables.
     pub fn open(&mut self, cwd: &Path, env: &[(String, String)]) -> anyhow::Result<()> {
-        let t = Terminal::spawn(
-            self.shell.as_deref().filter(|s| !s.trim().is_empty()),
-            cwd,
-            env,
+        let profile = self
+            .preferences
+            .profiles
+            .iter()
+            .find(|p| p.name == self.preferences.selected_profile)
+            .cloned()
+            .unwrap_or_default();
+        let directory = cwd.to_path_buf();
+        let mut extra = env.to_vec();
+        extra.extend(
+            self.preferences
+                .environment
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
+        let target = rustpy_terminal::session::Target {
+            environment: self
+                .preferences
+                .environment
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+            kind: profile.target_kind.clone(),
+            name: profile.target.clone(),
+            shell: if profile.shell.is_empty() {
+                self.shell.clone().unwrap_or_default()
+            } else {
+                profile.shell.clone()
+            },
+            args: if profile.arguments.is_empty() {
+                self.preferences.arguments.clone()
+            } else {
+                profile.arguments.clone()
+            },
+            directory: profile.directory.clone(),
+            user: profile.ssh_user.clone(),
+            port: profile.ssh_port,
+            key: profile.ssh_key.clone(),
+        };
+        let plan = rustpy_terminal::session::plan(&target, &directory)?;
+        let mut t = Terminal::spawn_configured(
+            &plan.program,
+            &plan.args,
+            &plan.cwd,
+            &extra,
             120,
             30,
+            self.preferences.scrollback,
         )?;
-        let title = format!("Local ({})", t.title());
+        if self.preferences.shell_integration && !plan.remote {
+            let shell_name = Path::new(&plan.program)
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            if let Some((_, prefix)) = extra.iter().find(|(key, _)| key == "VIRTUAL_ENV") {
+                let script = std::path::PathBuf::from(prefix).join(match shell_name.as_str() {
+                    "fish" => "bin/activate.fish",
+                    "pwsh" | "powershell" => "Scripts/Activate.ps1",
+                    "cmd" => "Scripts/activate.bat",
+                    _ => "bin/activate",
+                });
+                if script.is_file() {
+                    let quoted = rustpy_terminal::integration::quote(&script.to_string_lossy());
+                    let activate = match shell_name.as_str() {
+                        "pwsh" | "powershell" => format!(". {quoted}\r"),
+                        "cmd" => format!("call \"{}\"\r", script.display()),
+                        _ => format!(". {quoted}\r"),
+                    };
+                    t.write(activate.as_bytes());
+                }
+            } else if let Some((_, prefix)) = extra.iter().find(|(key, _)| key == "CONDA_PREFIX") {
+                if matches!(shell_name.as_str(), "bash" | "zsh" | "fish") {
+                    let quoted = rustpy_terminal::integration::quote(prefix);
+                    let command = if shell_name == "fish" {
+                        format!("if type -q conda; conda activate {quoted}; end\r")
+                    } else {
+                        format!("if command -v conda >/dev/null 2>&1; then conda activate {quoted}; fi\r")
+                    };
+                    t.write(command.as_bytes());
+                }
+            }
+            if let Some(setup) = rustpy_terminal::integration::shell_setup(
+                &plan.program,
+                &self.preferences.prompt_prefix,
+            ) {
+                t.write(setup.as_bytes());
+            }
+        }
+        let title = if self.preferences.tab_name.is_empty() {
+            profile.name.clone()
+        } else {
+            self.preferences.tab_name.clone()
+        };
         self.push_tab(t, title);
         Ok(())
     }
@@ -291,11 +418,17 @@ impl TerminalPanel {
     fn push_tab(&mut self, t: Terminal, title: String) {
         self.next_id += 1;
         self.tabs.push(TerminalTab {
+            last_bells: 0,
+            group: self.next_id,
+            vertical: false,
+            profile: self.preferences.selected_profile.clone(),
+            renamed: false,
             terminal: t,
             title,
             id: self.next_id,
             last_generation: 0,
             selection: None,
+            input_line: String::new(),
         });
         self.active = self.tabs.len() - 1;
         self.want_focus = true;
@@ -324,6 +457,10 @@ impl TerminalPanel {
 
     pub fn close(&mut self, idx: usize) {
         if idx < self.tabs.len() {
+            if self.pending_paste_tab == Some(self.tabs[idx].id) {
+                self.pending_paste = None;
+                self.pending_paste_tab = None;
+            }
             self.tabs[idx].terminal.kill();
             self.tabs.remove(idx);
             self.active = self.active.min(self.tabs.len().saturating_sub(1));
@@ -342,9 +479,104 @@ impl TerminalPanel {
             if g != t.last_generation {
                 t.last_generation = g;
                 changed = true;
+                if !t.renamed {
+                    let title = t.terminal.metadata().title;
+                    if !title.is_empty() {
+                        t.title = title;
+                    }
+                }
+            }
+        }
+        if self.preferences.close_on_exit {
+            let dead = self
+                .tabs
+                .iter_mut()
+                .enumerate()
+                .filter_map(|(i, t)| (!t.terminal.is_alive()).then_some(i))
+                .collect::<Vec<_>>();
+            for i in dead.into_iter().rev() {
+                self.close(i);
+            }
+            if self.tabs.is_empty() {
+                self.hold_shell("Session ended. Press + to start another.");
             }
         }
         changed
+    }
+
+    pub fn saved_tabs(&self) -> Vec<rustpy_settings::terminal::SavedTab> {
+        self.tabs
+            .iter()
+            .map(|t| rustpy_settings::terminal::SavedTab {
+                title: t.title.clone(),
+                cwd: t.terminal.current_directory(),
+                local_directory: t.terminal.cwd.clone(),
+                profile: t.profile.clone(),
+                group: t.group,
+                vertical: t.vertical,
+            })
+            .collect()
+    }
+    pub fn restore(
+        &mut self,
+        tabs: &[rustpy_settings::terminal::SavedTab],
+        env: &[(String, String)],
+    ) {
+        for saved in tabs.iter().take(32) {
+            let old = self.preferences.selected_profile.clone();
+            let profiles = self.preferences.profiles.clone();
+            self.preferences.selected_profile = saved.profile.clone();
+            let remote = self
+                .preferences
+                .profiles
+                .iter_mut()
+                .find(|p| p.name == saved.profile)
+                .is_some_and(|p| {
+                    let remote = p.target_kind != "local";
+                    if remote {
+                        p.directory = saved.cwd.to_string_lossy().into_owned();
+                    }
+                    remote
+                });
+            let cwd = if remote && !saved.local_directory.as_os_str().is_empty() {
+                &saved.local_directory
+            } else {
+                &saved.cwd
+            };
+            if self.open(cwd, env).is_ok() {
+                let tab = self.tabs.last_mut().unwrap();
+                tab.title = saved.title.clone();
+                tab.renamed = true;
+                tab.group = saved.group;
+                tab.vertical = saved.vertical;
+            }
+            self.preferences.selected_profile = old;
+            self.preferences.profiles = profiles;
+        }
+        self.next_id = self
+            .next_id
+            .max(tabs.iter().map(|tab| tab.group).max().unwrap_or(0));
+    }
+    pub fn send_selection(&mut self, text: &str) {
+        self.simulate_paste(text);
+        self.request_focus();
+    }
+    pub fn override_shortcut(&self, key: egui::Key, mods: egui::Modifiers) -> bool {
+        let mut text = String::new();
+        if mods.ctrl || mods.command {
+            text.push_str("Ctrl+");
+        }
+        if mods.alt {
+            text.push_str("Alt+");
+        }
+        if mods.shift {
+            text.push_str("Shift+");
+        }
+        text.push_str(key.name());
+        self.preferences
+            .override_shortcuts
+            .iter()
+            .any(|entry| entry.eq_ignore_ascii_case(&text))
     }
 
     pub fn ui(
@@ -357,6 +589,8 @@ impl TerminalPanel {
     ) {
         // Tabs row.
         let mut close: Option<usize> = None;
+        let mut reorder = None;
+        let mut split = None;
         ui.horizontal(|ui| {
             for (i, t) in self.tabs.iter().enumerate() {
                 let resp = ui.selectable_label(i == self.active, &t.title);
@@ -367,6 +601,33 @@ impl TerminalPanel {
                 if resp.middle_clicked() {
                     close = Some(i);
                 }
+                let drag = ui.interact(resp.rect, resp.id.with("drag"), Sense::drag());
+                if drag.drag_started() {
+                    self.drag_tab = Some(t.id);
+                }
+                if resp.hovered() && ui.input(|input| input.pointer.any_released()) {
+                    if let Some(id) = self.drag_tab.take() {
+                        reorder = Some((id, t.id));
+                    }
+                }
+                resp.context_menu(|ui| {
+                    if ui.button("Rename").clicked() {
+                        self.rename = Some((t.id, t.title.clone()));
+                        ui.close();
+                    }
+                    if ui.button("Split right").clicked() {
+                        split = Some((i, false));
+                        ui.close();
+                    }
+                    if ui.button("Split down").clicked() {
+                        split = Some((i, true));
+                        ui.close();
+                    }
+                    if ui.button("Close").clicked() {
+                        close = Some(i);
+                        ui.close();
+                    }
+                });
             }
             if ui.button("+").on_hover_text("New session").clicked() {
                 let r = match self.new_tab_command.clone() {
@@ -380,7 +641,85 @@ impl TerminalPanel {
             if !self.tabs.is_empty() && ui.button("×").on_hover_text("Close session").clicked() {
                 close = Some(self.active);
             }
+            if ui.small_button("Split →").clicked() {
+                split = Some((self.active, false));
+            }
+            if ui.small_button("Split ↓").clicked() {
+                split = Some((self.active, true));
+            }
+            if ui.small_button("Find").clicked() {
+                self.searching = !self.searching;
+            }
+            if ui.small_button("Clear").clicked() {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.terminal.clear();
+                    tab.selection = None;
+                }
+            }
+            if ui.small_button("End").clicked() {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    tab.terminal.scroll_to_bottom();
+                }
+            }
+            if ui.small_button("Float").clicked() {
+                self.detached = !self.detached;
+            }
+            if ui.small_button("Python Console").clicked() {
+                self.events.push(TerminalEvent::PythonConsole);
+            }
+            egui::ComboBox::from_id_salt(ui.id().with("terminal-profile"))
+                .selected_text(&self.preferences.selected_profile)
+                .show_ui(ui, |ui| {
+                    for profile in &self.preferences.profiles {
+                        ui.selectable_value(
+                            &mut self.preferences.selected_profile,
+                            profile.name.clone(),
+                            &profile.name,
+                        );
+                    }
+                });
         });
+        if let Some((from, to)) = reorder {
+            if let (Some(from), Some(to)) = (
+                self.tabs.iter().position(|t| t.id == from),
+                self.tabs.iter().position(|t| t.id == to),
+            ) {
+                let tab = self.tabs.remove(from);
+                self.tabs.insert(to, tab);
+                self.active = to;
+            }
+        }
+        if let Some((index, vertical)) = split {
+            if let Some(tab) = self.tabs.get(index) {
+                let group = tab.group;
+                let directory = tab.terminal.current_directory();
+                if self.open(&directory, env).is_ok() {
+                    self.tabs[self.active].group = group;
+                    for tab in self.tabs.iter_mut().filter(|t| t.group == group) {
+                        tab.vertical = vertical;
+                    }
+                }
+            }
+        }
+        if let Some((id, name)) = &mut self.rename {
+            let mut finish = false;
+            ui.horizontal(|ui| {
+                ui.label("Tab name");
+                let response = ui.text_edit_singleline(name);
+                if ui.button("Save").clicked()
+                    || (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                {
+                    finish = true;
+                }
+            });
+            if finish {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == *id) {
+                    tab.title = name.clone();
+                    tab.renamed = true;
+                }
+                self.rename = None;
+            }
+        }
         if let Some(i) = close {
             self.close(i);
         }
@@ -412,7 +751,118 @@ impl TerminalPanel {
         }
         ui.separator();
         let idx = self.active.min(self.tabs.len() - 1);
+        if self.searching {
+            ui.horizontal(|ui| {
+                ui.label("Find");
+                if ui.text_edit_singleline(&mut self.search).changed() {
+                    self.search_index = 0;
+                }
+                let positions = self.tabs[idx].terminal.find(&self.search);
+                if ui.button("Previous").clicked() && !positions.is_empty() {
+                    self.search_index = (self.search_index + positions.len() - 1) % positions.len();
+                }
+                if ui.button("Next").clicked() && !positions.is_empty() {
+                    self.search_index = (self.search_index + 1) % positions.len();
+                }
+                ui.label(format!("{} matches", positions.len()));
+                if let Some(position) = positions.get(self.search_index) {
+                    self.tabs[idx].terminal.reveal(*position);
+                }
+                if ui.small_button("×").clicked() {
+                    self.searching = false;
+                }
+            });
+        }
+        if self.preferences.shell_integration && self.preferences.engine == "new" {
+            let metadata = self.tabs[idx].terminal.metadata();
+            egui::CollapsingHeader::new("Command blocks")
+                .id_salt(self.tabs[idx].id)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(140.0)
+                        .show(ui, |ui| {
+                            for block in metadata.blocks.iter().rev().take(30) {
+                                if self.preferences.block_separators {
+                                    ui.separator();
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(format!(
+                                        "{} {}",
+                                        self.preferences.prompt_prefix,
+                                        if block.command.is_empty() {
+                                            format!("Command {}", block.id)
+                                        } else {
+                                            block.command.clone()
+                                        }
+                                    ));
+                                    ui.label(
+                                        block
+                                            .status
+                                            .map(|s| format!("exit {s}"))
+                                            .unwrap_or_else(|| "running".into()),
+                                    );
+                                    if ui.small_button("Copy output").clicked() {
+                                        ui.ctx().copy_text(block.output.clone());
+                                    }
+                                });
+                                ui.collapsing("Output", |ui| {
+                                    ui.monospace(&block.output);
+                                });
+                            }
+                        });
+                });
+            ui.horizontal(|ui| {
+                let input = ui.text_edit_singleline(&mut self.command);
+                let mut run = ui.button("Run in terminal").clicked()
+                    || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                if ui.button("History").clicked() {
+                    self.history_popup = !self.history_popup;
+                }
+                if ui.button("Complete").clicked() {
+                    let choices = terminal_completions(
+                        &self.command,
+                        &self.tabs[idx].terminal.current_directory(),
+                    );
+                    if let Some(value) = choices.first() {
+                        self.command = value.clone();
+                    }
+                }
+                if self.preferences.smart_commands && ui.button("Run with IDE features").clicked() {
+                    self.events.push(TerminalEvent::SmartCommand(
+                        self.command.clone(),
+                        self.tabs[idx].terminal.current_directory(),
+                    ));
+                    run = false;
+                }
+                if run && !self.command.trim().is_empty() {
+                    let command = std::mem::take(&mut self.command);
+                    self.tabs[idx].terminal.note_command(&command);
+                    self.tabs[idx].terminal.paste(&command);
+                    self.tabs[idx].terminal.write(b"\r");
+                    self.history.push(command);
+                    if self.history.len() > 500 {
+                        self.history.remove(0);
+                    }
+                }
+            });
+            if self.history_popup {
+                egui::ScrollArea::vertical()
+                    .max_height(100.0)
+                    .show(ui, |ui| {
+                        for command in self.history.iter().rev() {
+                            if ui.selectable_label(false, command).clicked() {
+                                self.command = command.clone();
+                                self.history_popup = false;
+                            }
+                        }
+                    });
+            }
+        }
         if let Some(text) = self.pending_paste.clone() {
+            let paste_index = self
+                .pending_paste_tab
+                .and_then(|id| self.tabs.iter().position(|tab| tab.id == id))
+                .unwrap_or(idx);
             let lines = text.trim_end_matches('\n').lines().count();
             let mut done = false;
             egui::Frame::new()
@@ -427,7 +877,7 @@ impl TerminalPanel {
                             .color(theme.warning),
                         );
                         if ui.button("Paste").clicked() {
-                            self.tabs[idx].terminal.paste(&text);
+                            self.tabs[paste_index].terminal.paste(&text);
                             done = true;
                         }
                         if ui.button("Paste as one line").clicked() {
@@ -437,7 +887,7 @@ impl TerminalPanel {
                                 .filter(|l| !l.is_empty())
                                 .collect::<Vec<_>>()
                                 .join(" ");
-                            self.tabs[idx].terminal.paste(&one);
+                            self.tabs[paste_index].terminal.paste(&one);
                             done = true;
                         }
                         if ui.button("Cancel").clicked()
@@ -449,9 +899,47 @@ impl TerminalPanel {
                 });
             if done {
                 self.pending_paste = None;
+                self.pending_paste_tab = None;
                 self.want_focus = true;
             }
         }
+        self.focused = false;
+        let group = self.tabs[idx].group;
+        let vertical = self.tabs[idx].vertical;
+        let panes = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| (t.group == group).then_some(i))
+            .collect::<Vec<_>>();
+        if panes.len() > 1 {
+            let count = panes.len() as f32;
+            let size = ui.available_size();
+            let layout = if vertical {
+                egui::Layout::top_down(egui::Align::Min)
+            } else {
+                egui::Layout::left_to_right(egui::Align::Min)
+            };
+            ui.with_layout(layout, |ui| {
+                for pane in panes {
+                    let pane_size = if vertical {
+                        Vec2::new(size.x, size.y / count - 4.0)
+                    } else {
+                        Vec2::new(size.x / count - 4.0, size.y)
+                    };
+                    ui.allocate_ui_with_layout(
+                        pane_size,
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| self.render_tab(ui, theme, mono.clone(), pane),
+                    );
+                }
+            });
+        } else {
+            self.render_tab(ui, theme, mono, idx);
+        }
+    }
+
+    fn render_tab(&mut self, ui: &mut egui::Ui, theme: &UiTheme, mono: egui::FontId, idx: usize) {
         let id = ui.id().with(("terminal", self.tabs[idx].id));
         self.output_focus_id = Some((id, self.tabs[idx].id));
         let avail = ui.available_rect_before_wrap();
@@ -487,12 +975,15 @@ impl TerminalPanel {
                 Color32::from_rgb(0xFF, 0xFF, 0xFF)
             },
         );
-        if resp.clicked() || resp.drag_started() || self.want_focus {
+        if resp.clicked() || resp.drag_started() || (self.want_focus && idx == self.active) {
+            if resp.clicked() || resp.drag_started() {
+                self.active = idx;
+            }
             ui.memory_mut(|m| m.request_focus(id));
             self.want_focus = false;
         }
         let focused = ui.memory(|m| m.has_focus(id));
-        self.focused = focused;
+        self.focused |= focused;
         if focused
             && self.announcement_owner
             && self.pending_paste.is_none()
@@ -551,6 +1042,130 @@ impl TerminalPanel {
         let origin = Pos2::new(avail.left() + 4.0, avail.top() + 2.0);
         // Selecting past the top or bottom edge scrolls through the scrollback.
         let pointer = resp.interact_pointer_pos().or_else(|| resp.hover_pos());
+        let metadata = tab.terminal.metadata();
+        if let Some(text) = tab.terminal.take_clipboard() {
+            if self.preferences.osc52_clipboard {
+                ui.ctx().copy_text(text);
+            }
+        }
+        if metadata.bells != tab.last_bells {
+            tab.last_bells = metadata.bells;
+            if self.preferences.audible_bell {
+                rustpy_terminal::bell::ring();
+            }
+            if self.preferences.visual_bell {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                        egui::UserAttentionType::Informational,
+                    ));
+                painter.rect_stroke(
+                    avail,
+                    0.0,
+                    Stroke::new(3.0, theme.warning),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+        let mouse_mode = tab
+            .terminal
+            .with_screen(|screen| screen.mouse_protocol_mode());
+        let mouse_reporting = self.preferences.mouse_reporting
+            && !ui.input(|i| i.modifiers.shift)
+            && mouse_mode != vt100::MouseProtocolMode::None;
+        if mouse_reporting && resp.hovered() {
+            if let Some(p) = pointer {
+                let col = ((p.x - origin.x) / char_w).max(0.0) as u16 + 1;
+                let row = ((p.y - origin.y) / row_h).max(0.0) as u16 + 1;
+                let events = ui.input(|i| i.events.clone());
+                for event in events {
+                    if let egui::Event::PointerButton {
+                        button, pressed, ..
+                    } = event
+                    {
+                        let code = match button {
+                            PointerButton::Primary => 0,
+                            PointerButton::Middle => 1,
+                            PointerButton::Secondary => 2,
+                            _ => continue,
+                        };
+                        tab.terminal.mouse(code, col, row, pressed, false);
+                    }
+                }
+                if matches!(mouse_mode, vt100::MouseProtocolMode::AnyMotion)
+                    || matches!(mouse_mode, vt100::MouseProtocolMode::ButtonMotion)
+                        && ui.input(|i| i.pointer.any_down())
+                {
+                    tab.terminal.mouse(0, col, row, true, true);
+                }
+            }
+        }
+        if !mouse_reporting
+            && self.preferences.paste_on_middle
+            && resp.clicked_by(PointerButton::Middle)
+        {
+            if let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                if text.contains('\n') && !tab.terminal.bracketed_paste_enabled() {
+                    self.pending_paste = Some(text);
+                    self.pending_paste_tab = Some(tab.id);
+                } else {
+                    tab.terminal.paste(&text);
+                }
+            }
+        }
+        if self.preferences.copy_on_selection && resp.drag_stopped_by(PointerButton::Primary) {
+            if let Some(text) = tab.selected_text() {
+                ui.ctx().copy_text(text);
+            }
+        }
+        if let Some(p) = pointer.filter(|_| resp.hovered()) {
+            let row = ((p.y - origin.y) / row_h).floor().max(0.0) as u16;
+            let col = ((p.x - origin.x) / char_w).floor().max(0.0) as usize;
+            let line = tab
+                .terminal
+                .with_screen(|s| s.contents_between(row, 0, row, cols));
+            if let Some((start, end, target)) = terminal_link_at(&line, col, &metadata.hyperlinks) {
+                if self.preferences.highlight_links {
+                    painter.line_segment(
+                        [
+                            Pos2::new(
+                                origin.x + start as f32 * char_w,
+                                origin.y + (row + 1) as f32 * row_h - 1.0,
+                            ),
+                            Pos2::new(
+                                origin.x + end as f32 * char_w,
+                                origin.y + (row + 1) as f32 * row_h - 1.0,
+                            ),
+                        ],
+                        Stroke::new(1.0, theme.accent),
+                    );
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.clicked() && ui.input(|i| i.modifiers.command || i.modifiers.ctrl) {
+                    if target.starts_with("https://") || target.starts_with("http://") {
+                        self.events.push(TerminalEvent::OpenUrl(target));
+                    } else {
+                        let target = target.strip_prefix("file://").unwrap_or(&target);
+                        let (path, line) = file_link(target);
+                        let path = std::path::PathBuf::from(path);
+                        let mut path = if path.is_absolute() {
+                            path
+                        } else {
+                            tab.terminal.current_directory().join(path)
+                        };
+                        if let Some(profile) = self.preferences.profiles.iter().find(|p| {
+                            p.name == tab.profile
+                                && p.target_kind != "local"
+                                && !p.directory.is_empty()
+                        }) {
+                            if let Ok(relative) = path.strip_prefix(&profile.directory) {
+                                path = tab.terminal.cwd.join(relative);
+                            }
+                        }
+                        self.events.push(TerminalEvent::OpenFile(path, line));
+                    }
+                }
+            }
+        }
         if resp.dragged_by(PointerButton::Primary) {
             if let Some(p) = pointer {
                 let lines = if p.y < avail.top() {
@@ -570,14 +1185,16 @@ impl TerminalPanel {
         let (press_origin, shift_held) =
             ui.input(|i| (i.pointer.press_origin(), i.modifiers.shift));
         // Render the screen.
+        let capacity = tab.terminal.scrollback_limit;
         let (cursor_pos, hide_cursor) = tab.terminal.with_buffer(|screen, hist| {
             let alt_screen = screen.alternate_screen();
             // Buffer line shown on screen row 0.
             let top = hist - screen.scrollback();
-            if tab
-                .selection
-                .is_some_and(|s| !s.still_valid(alt_screen, (cols, rows), hist, generation))
-            {
+            if tab.selection.is_some_and(|s| {
+                s.alt_screen != alt_screen
+                    || s.size != (cols, rows)
+                    || (hist >= capacity && s.generation != generation)
+            }) {
                 tab.selection = None;
             }
             // Mouse selection: drag selects characters, double click a word,
@@ -626,7 +1243,9 @@ impl TerminalPanel {
                 size: (cols, rows),
                 generation,
             };
-            if resp.triple_clicked() {
+            if mouse_reporting {
+                tab.selection = None;
+            } else if resp.triple_clicked() {
                 tab.selection = pointer.map(|p| start(SelectUnit::Line, p));
             } else if resp.double_clicked() {
                 tab.selection = pointer.map(|p| start(SelectUnit::Word, p));
@@ -769,12 +1388,31 @@ impl TerminalPanel {
             }
             (screen.cursor_position(), screen.hide_cursor())
         });
-        if !hide_cursor {
+        let shape = if metadata.cursor_shape > 0 {
+            metadata.cursor_shape
+        } else {
+            match self.preferences.cursor.as_str() {
+                "underline" => 3,
+                "bar" => 5,
+                _ => 1,
+            }
+        };
+        let blink_on = !self.preferences.cursor_blink || ui.input(|i| i.time) % 1.0 < 0.5;
+        if self.preferences.cursor_blink {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        if !hide_cursor && blink_on {
             let (cr, cc) = cursor_pos;
-            let rect = Rect::from_min_size(
+            let mut rect = Rect::from_min_size(
                 Pos2::new(origin.x + cc as f32 * char_w, origin.y + cr as f32 * row_h),
                 Vec2::new(char_w, row_h),
             );
+            if matches!(shape, 3 | 4) {
+                rect.min.y = rect.max.y - 2.0;
+            } else if matches!(shape, 5 | 6) {
+                rect.max.x = rect.min.x + 2.0;
+            }
             if focused {
                 painter.rect_filled(
                     rect,
@@ -805,7 +1443,12 @@ impl TerminalPanel {
         if resp.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.5 {
-                tab.terminal.scroll((scroll / row_h * 3.0) as i32);
+                if mouse_reporting {
+                    tab.terminal
+                        .mouse(if scroll > 0.0 { 64 } else { 65 }, 1, 1, true, false);
+                } else {
+                    tab.terminal.scroll((scroll / row_h * 3.0) as i32);
+                }
             }
         }
         // Context menu.
@@ -865,6 +1508,9 @@ impl TerminalPanel {
                 match ev {
                     egui::Event::ModifiersChanged(m) => mods_now = m,
                     egui::Event::Text(t) => {
+                        if tab.input_line.len() < 8192 {
+                            tab.input_line.push_str(&t);
+                        }
                         tab.selection = None;
                         tab.terminal.write(t.as_bytes());
                         tab.terminal.scroll_to_bottom();
@@ -891,11 +1537,36 @@ impl TerminalPanel {
                         modifiers,
                         ..
                     } => {
+                        if (modifiers.ctrl || modifiers.command) && key == egui::Key::F {
+                            self.searching = true;
+                            continue;
+                        }
+                        if (modifiers.ctrl || modifiers.command) && key == egui::Key::R {
+                            self.history_popup = true;
+                            continue;
+                        }
+                        if (modifiers.ctrl || modifiers.command) && key == egui::Key::L {
+                            tab.terminal.clear();
+                            tab.selection = None;
+                            continue;
+                        }
                         let mods = Mods {
                             ctrl: modifiers.ctrl || modifiers.command,
-                            alt: modifiers.alt,
+                            alt: modifiers.alt
+                                && (!cfg!(target_os = "macos") || self.preferences.option_as_meta),
                             shift: modifiers.shift,
                         };
+                        if key == egui::Key::Enter && !tab.input_line.trim().is_empty() {
+                            let command = std::mem::take(&mut tab.input_line);
+                            tab.terminal.note_command(&command);
+                            self.history.push(command);
+                            if self.history.len() > 500 {
+                                self.history.remove(0);
+                            }
+                        }
+                        if key == egui::Key::Backspace {
+                            tab.input_line.pop();
+                        }
                         // Ctrl+Shift+V / Ctrl+Shift+C are handled by egui as Paste/Copy events.
                         if mods.ctrl && mods.shift {
                             continue;
@@ -967,6 +1638,7 @@ impl TerminalPanel {
         }
         if pending_paste.is_some() {
             self.pending_paste = pending_paste;
+            self.pending_paste_tab = Some(tab.id);
         }
     }
 
@@ -976,6 +1648,7 @@ impl TerminalPanel {
             if text.trim_end_matches('\n').contains('\n') && !tab.terminal.bracketed_paste_enabled()
             {
                 self.pending_paste = Some(text.to_string());
+                self.pending_paste_tab = Some(tab.id);
             } else {
                 tab.terminal.paste(text);
             }
@@ -1171,5 +1844,154 @@ mod tests {
             all.starts_with("READY now\n") && all.contains("GOT_SIGINT"),
             "{all:?}"
         );
+    }
+}
+
+fn terminal_completions(command: &str, cwd: &Path) -> Vec<String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(20);
+    let split = command
+        .rfind(char::is_whitespace)
+        .map_or(0, |index| index + 1);
+    let prefix = &command[split..];
+    let path = std::path::Path::new(prefix);
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let base = if parent.is_absolute() {
+        parent.to_path_buf()
+    } else {
+        cwd.join(parent)
+    };
+    let needle = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut values = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(base) {
+        for entry in entries.flatten().take(2000) {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(needle.as_ref()) {
+                let candidate = parent
+                    .join(name)
+                    .to_string_lossy()
+                    .trim_start_matches("./")
+                    .to_string();
+                let suffix = if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    "/"
+                } else {
+                    ""
+                };
+                values.push(format!("{}{}{}", &command[..split], candidate, suffix));
+            }
+        }
+    }
+    if split == 0 && !prefix.contains(std::path::MAIN_SEPARATOR) {
+        if let Some(paths) = std::env::var_os("PATH") {
+            for directory in std::env::split_paths(&paths).take(128) {
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+                if let Ok(entries) = std::fs::read_dir(directory) {
+                    for entry in entries.flatten().take(5000) {
+                        if std::time::Instant::now() >= deadline {
+                            break;
+                        }
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        if name.starts_with(prefix) {
+                            values.push(name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    values.sort();
+    values.dedup();
+    values.truncate(200);
+    values
+}
+fn terminal_link_at(
+    line: &str,
+    column: usize,
+    osc: &std::collections::BTreeMap<String, String>,
+) -> Option<(usize, usize, String)> {
+    for (label, target) in osc {
+        if let Some(byte) = line.find(label) {
+            let start = line[..byte].chars().count();
+            let end = start + label.chars().count();
+            if (start..end).contains(&column) {
+                return Some((start, end, target.clone()));
+            }
+        }
+    }
+    let chars = line.chars().collect::<Vec<_>>();
+    if column >= chars.len() {
+        return None;
+    }
+    let valid = |ch: char| {
+        !ch.is_whitespace() && !matches!(ch, '\'' | '"' | '<' | '>' | '(' | ')' | '[' | ']')
+    };
+    let mut start = column;
+    let mut end = column;
+    while start > 0 && valid(chars[start - 1]) {
+        start -= 1;
+    }
+    while end < chars.len() && valid(chars[end]) {
+        end += 1;
+    }
+    let word = chars[start..end]
+        .iter()
+        .collect::<String>()
+        .trim_end_matches([',', ';', '.'])
+        .to_string();
+    if word.starts_with("https://")
+        || word.starts_with("http://")
+        || word.starts_with("file://")
+        || word
+            .rsplit_once(':')
+            .is_some_and(|(_, number)| number.parse::<usize>().is_ok())
+    {
+        Some((start, start + word.chars().count(), word))
+    } else {
+        None
+    }
+}
+fn file_link(value: &str) -> (&str, usize) {
+    let Some((prefix, line)) = value.rsplit_once(':') else {
+        return (value, 1);
+    };
+    if let Ok(last) = line.parse::<usize>() {
+        if let Some((file, maybe_line)) = prefix.rsplit_once(':') {
+            if let Ok(line) = maybe_line.parse::<usize>() {
+                return (file, line.max(1));
+            }
+        }
+        (prefix, last.max(1))
+    } else {
+        (value, 1)
+    }
+}
+#[cfg(test)]
+mod workspace_fixtures {
+    use super::*;
+    #[test]
+    fn hyperlinks_use_character_columns_and_keep_source_line() {
+        let links = std::collections::BTreeMap::new();
+        let (_, _, target) = terminal_link_at("λ example.py:42:9", 5, &links).unwrap();
+        assert_eq!(file_link(&target), ("example.py", 42));
+        let links = [("click here".into(), "https://example.org/a".into())]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            terminal_link_at("λ click here", 4, &links).unwrap().2,
+            "https://example.org/a"
+        );
+    }
+    #[test]
+    fn terminal_shortcut_override_is_explicit() {
+        let panel = TerminalPanel::default();
+        assert!(panel.override_shortcut(egui::Key::F, egui::Modifiers::CTRL));
+        assert!(!panel.override_shortcut(egui::Key::F, egui::Modifiers::ALT));
     }
 }

@@ -3021,6 +3021,7 @@ impl IdeApp {
     }
 
     fn page_terminal(&mut self, ui: &mut egui::Ui) {
+        self.terminal_settings(ui);
         ui.heading("Application Settings");
         ui.horizontal(|ui| {
             ui.label("Shell path");

@@ -12,6 +12,8 @@ pub use rustpy_project::interpreter;
 pub mod process;
 pub mod redirect_input;
 mod process_tree;
+pub mod pty_owner;
+pub use pty_owner::PtyOwner;
 #[cfg(windows)]
 mod windows_pty;
 pub mod output_encoding;

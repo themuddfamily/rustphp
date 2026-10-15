@@ -7,6 +7,7 @@ rust-version.workspace = true
 description = "RustPy IDE: embedded terminal (PTY + VT emulation)"
 
 [dependencies]
+rustpy-run.workspace = true
 portable-pty.workspace = true
 vt100.workspace = true
 anyhow.workspace = true

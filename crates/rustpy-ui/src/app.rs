@@ -248,6 +248,7 @@ mod svg_preview_ui;
 mod sphinx_ui;
 #[cfg(test)]
 mod terminal_accessibility_tests;
+mod terminal_workspace;
 mod todo_settings_ui;
 #[cfg(test)]
 mod tool_tree_accessibility_tests;
@@ -764,6 +765,7 @@ pub struct IdeApp {
     quick_doc: Option<HoverInfo>,
     run_panel: RunPanel,
     terminal_panel: TerminalPanel,
+    terminal_workspace: terminal_workspace::TerminalWorkspace,
     git_panel: GitPanel,
     vcs_workspace: vcs_mapping_ui::VcsWorkspace,
     other_vcs_workspace: other_vcs_ui::OtherVcsWorkspace,
@@ -1047,6 +1049,7 @@ impl IdeApp {
             quick_doc: None,
             run_panel: RunPanel::default(),
             terminal_panel: TerminalPanel::default(),
+            terminal_workspace: Default::default(),
             git_panel: GitPanel::default(),
             vcs_workspace: Default::default(),
             other_vcs_workspace: Default::default(),
@@ -6474,6 +6477,8 @@ impl IdeApp {
                     self.terminal_panel.request_focus();
                 }
             }
+            OpenEditorTerminal => self.open_editor_terminal(false),
+            SendSelectionToTerminal => self.open_editor_terminal(true),
             TogglePythonConsole => {
                 self.bottom = Some(BottomTool::PythonConsole);
                 self.py_console.request_focus();
@@ -6935,7 +6940,7 @@ impl IdeApp {
             {
                 continue; // The Debug window owns row edits/menus and console completion.
             }
-            if terminal_focused
+            if terminal_focused && self.terminal_panel.override_shortcut(key,mods)
                 && !matches!(
                     action,
                     Action::ToggleTerminal
@@ -7207,7 +7212,7 @@ impl IdeApp {
                     ui.separator();
                     if ui.button("Import Ruff diagnostics").clicked() { self.start_external_formatter("ruff", true); ui.close(); }
                 });
-                for a in [Action::ToggleTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunHttpRequest] {
+                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunHttpRequest] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
@@ -9257,7 +9262,7 @@ impl IdeApp {
             }
             BottomTool::Terminal => {
                 let mono = egui::FontId::new(
-                    self.settings.editor.font_size.max(10.0),
+                    self.settings.run_console.font_size.max(10.0),
                     crate::theme::mono_family(false, false),
                 );
                 let cwd = self
@@ -9275,7 +9280,7 @@ impl IdeApp {
                     ui.label("Starting terminal…");
                     ui.ctx().request_repaint();
                 } else {
-                    self.terminal_panel.ui(ui, &theme, mono, &cwd, &env);
+                    self.terminal_tool_window(ui, &theme, mono, &cwd, &env);
                 }
             }
         }
@@ -11259,6 +11264,7 @@ impl eframe::App for IdeApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         if let Some(id)=self.run_panel.attention.take().filter(|id|self.run_panel.sessions.iter().any(|s|s.id==*id)){self.run_panel.active=Some(id);self.bottom=Some(BottomTool::Run);}
+        self.poll_terminal_workspace(&ctx);
         if self.terminal_panel.poll() {
             ctx.request_repaint();
         } else if matches!(
@@ -11680,6 +11686,7 @@ impl eframe::App for IdeApp {
                 }
             });
         self.detached_window(&ctx);
+        self.detached_terminal_window(&ctx);
         self.editor_accessibility_ui(&ctx);
         self.emmet_preview_ui(&ctx);
         self.error_description_ui(&ctx);
@@ -12051,6 +12058,7 @@ impl eframe::App for IdeApp {
         if self.coordinated_quit_active() || self.coordinated_quit_committed {
             return;
         }
+        self.persist_terminal_layout();
         self.checkpoint_task_context();
         self.save_workspace();
         let _ = self.settings_to_persist().save();

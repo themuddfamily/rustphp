@@ -388,6 +388,8 @@ actions! {
     ToggleBranchesView => ("ActivateBranchesToolWindow", "Branches", []),
     ToggleGitView => ("ActivateVersionControlToolWindow", "Git", ["Alt+Num9"]),
     ToggleTerminal => ("ActivateTerminalToolWindow", "Terminal", ["Alt+F12"]),
+    OpenEditorTerminal => ("Terminal.OpenAtEditor", "Open in Terminal", []),
+    SendSelectionToTerminal => ("Terminal.SendSelection", "Send Selection to Terminal", []),
     TogglePythonConsole => ("ActivatePythonConsoleToolWindow", "Python Console", []),
     TogglePythonPackages => ("ActivatePythonPackagesToolWindow", "Python Packages", []),
     ManagePythonPackages => ("Python.ManagePackages", "Manage Python Packages", []),

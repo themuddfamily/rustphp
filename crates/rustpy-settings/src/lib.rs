@@ -4,20 +4,20 @@
 //! lives in `<project>/.rustpy/workspace.json` (the `.idea` equivalent), and
 //! the shareable project structure in `<project>/.rustpy/project.json`.
 
-pub mod file_watchers;
+pub mod branches;
 pub mod bundle;
 pub mod code_style_schemes;
+pub mod concurrency;
 pub mod copyright;
-pub mod local_history;
 pub mod coverage;
-pub mod documentation;
-pub mod python_console;
-pub mod run_console;
-pub mod diff_merge;
-pub mod python_testing;
 pub mod debugger_workspace;
+pub mod diff_merge;
+pub mod documentation;
 pub mod editorconfig;
+pub mod file_watchers;
+pub mod github;
 pub mod inspection_profiles;
+pub mod local_history;
 pub mod macro_shortcuts;
 pub mod navigation_history;
 pub mod navigation_search;
@@ -25,19 +25,20 @@ pub mod network;
 pub mod other_vcs;
 pub mod persist;
 pub mod profiler;
+pub mod python_console;
 pub mod python_style;
-pub mod save_synchronization;
+pub mod python_testing;
+pub mod run_console;
 pub mod save_actions;
+pub mod save_synchronization;
 pub mod scopes;
 pub mod sphinx;
-pub mod testing;
-pub mod concurrency;
-pub mod branches;
-pub mod github;
 pub mod style_inspections;
 pub mod tab_policy;
 pub mod tasks;
 pub mod tasks_workspace;
+pub mod terminal;
+pub mod testing;
 pub mod todo;
 pub mod ui_themes;
 pub mod vcs_operations;
@@ -796,6 +797,7 @@ impl Default for CopyrightSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerminalSettings {
+    pub preferences: terminal::Preferences,
     /// Shell executable; empty = system default.
     pub shell: String,
     /// Put the project interpreter's virtualenv on `PATH` in new terminal tabs
@@ -808,6 +810,7 @@ pub struct TerminalSettings {
 impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
+            preferences: terminal::Preferences::default(),
             shell: String::new(),
             activate_virtualenv: true,
         }
@@ -961,7 +964,7 @@ pub struct Settings {
     pub inspections: InspectionSettings,
     pub terminal: TerminalSettings,
     pub python_console: python_console::PythonConsoleSettings,
-    pub coverage:coverage::CoverageSettings,
+    pub coverage: coverage::CoverageSettings,
     pub run_console: run_console::Settings,
     pub python_testing: python_testing::PythonTestingSettings,
     pub profiler: profiler::ProfilerSettings,
@@ -1314,7 +1317,7 @@ impl Default for DebuggerSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LineBreakpointState {
-    pub metadata:debugger_workspace::BreakpointMetadata,
+    pub metadata: debugger_workspace::BreakpointMetadata,
     pub path: PathBuf,
     /// 1-based line.
     pub line: usize,
@@ -1336,7 +1339,7 @@ pub struct LineBreakpointState {
 impl Default for LineBreakpointState {
     fn default() -> Self {
         Self {
-            metadata:Default::default(),
+            metadata: Default::default(),
             path: PathBuf::new(),
             line: 1,
             enabled: true,

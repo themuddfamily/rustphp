@@ -1055,7 +1055,7 @@ impl IdeApp {
         }
     }
 
-    fn spawn_command_session(&mut self, name: &str, spec: CommandSpec) {
+    pub(super) fn spawn_command_session(&mut self, name: &str, spec: CommandSpec) {
         self.spawn_command_session_replacing(name, spec, None);
     }
 
