@@ -33,6 +33,8 @@ pub fn apply_edits(text: &str, edits: &[Edit]) -> String {
     rustpy_semantic::edit_helpers::apply_edits(text, edits)
 }
 
+pub mod string_actions;
+
 type IntentionFn = fn(&Arc<FileInfo>, TextSize) -> Option<Intention>;
 
 const ALL: &[IntentionFn] = &[
@@ -42,11 +44,7 @@ const ALL: &[IntentionFn] = &[
     flip_comparison,
     negate_comparison,
     remove_redundant_parens,
-    convert_quotes,
     convert_to_fstring,
-    convert_triple_quoted,
-    split_string,
-    join_string,
     dict_call_to_literal,
     loop_to_comprehension,
     comprehension_to_loop,
@@ -67,8 +65,9 @@ const ALL: &[IntentionFn] = &[
 /// All intentions applicable at `offset`.
 pub fn intentions_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Intention> {
     let offset = rustpy_semantic::clamp_offset(file, offset);
-    let _ = db;
-    ALL.iter().filter_map(|f| f(file, offset)).collect()
+    let mut out: Vec<_> = ALL.iter().filter_map(|f| f(file, offset)).collect();
+    out.extend(string_actions::at(db, file, offset));
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -620,7 +619,7 @@ fn percent_to_fstring(text: &str, bin: &ast::BinaryExpr) -> Option<String> {
         out.push_str(&escape_braces(&literal));
         literal.clear();
         let (conversion, ty): (&str, &str) = match conv {
-            's' => ("", ""),
+            's' => ("!s", ""),
             'r' => ("!r", ""),
             'a' => ("!a", ""),
             'd' | 'i' | 'u' => ("", "d"),
@@ -1711,12 +1710,12 @@ mod tests {
         let src = "s = \"%s has %d items (%.2f%%) %r\" % (name, n, pct, obj)\n";
         assert_eq!(
             run(convert_to_fstring, src, "%s"),
-            "s = f\"{name} has {n} items ({pct:.2f}%) {obj!r}\"\n"
+            "s = f\"{name!s} has {n} items ({pct:.2f}%) {obj!r}\"\n"
         );
         let src = "s = \"%5s|%-4d|%05.1f\" % (a, b, c)\n";
         assert_eq!(
             run(convert_to_fstring, src, "%5s"),
-            "s = f\"{a:>5}|{b:<4d}|{c:05.1f}\"\n"
+            "s = f\"{a!s:>5}|{b:<4d}|{c:05.1f}\"\n"
         );
         let src = "s = \"{} and {name}: {0:>4} {{x}}\".format(a, name=b)\n";
         assert_eq!(
