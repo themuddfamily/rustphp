@@ -752,6 +752,15 @@ pub fn run_with(
             .map(|i| i.major_minor())
             .unwrap_or((3, 12)),
     );
+    opts.style = settings.inspections.style.clone();
+    if opts.style.quote_style == "code_style" {
+        opts.style.quote_style = settings.code_style.quote_style.clone()
+    }
+    if opts.style.interpreter.is_none() {
+        opts.style.interpreter = interpreter
+            .as_ref()
+            .map(|interpreter| interpreter.path.clone())
+    }
     opts.policy = match rustpy_analysis::inspections::infrastructure::Policy::from_settings(
         &profile.groups.profiles,
         Some(&project),

@@ -28,10 +28,18 @@ pub fn problems(snap: &Snapshot, doc: &DocView) -> HResult<FileProblems> {
         .iter()
         .map(|r| r.name.as_str())
         .collect();
-    let opts = snap.config.inspection_options(
+    let mut opts = snap.config.inspection_options(
         snap.index.project_symbols(|n| referenced.contains(n)),
         snap.python_version,
     );
+    if snap.trusted {
+        if opts.style.interpreter.is_none() {
+            opts.style.interpreter = snap.interpreter.clone()
+        }
+    } else {
+        opts.style.interpreter = None;
+        opts.style.pep8_backend = "builtin".into()
+    }
     let dictionary = (settings.inspections.spelling && !file.is_stub).then(spell_dictionary);
     let options = FileAnalysisOptions {
         inspections: &opts,

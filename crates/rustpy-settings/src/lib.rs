@@ -4,6 +4,7 @@
 //! lives in `<project>/.rustpy/workspace.json` (the `.idea` equivalent), and
 //! the shareable project structure in `<project>/.rustpy/project.json`.
 
+pub mod style_inspections;
 pub mod navigation_search;
 pub mod navigation_history;
 pub mod scopes;
@@ -413,6 +414,7 @@ impl Default for EditorSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InspectionSettings {
+    pub style: style_inspections::StyleInspections,
     pub profiles: inspection_profiles::Profiles,
     pub pep8: bool,
     pub unused_imports: bool,
@@ -443,6 +445,7 @@ pub struct InspectionSettings {
 impl Default for InspectionSettings {
     fn default() -> Self {
         Self {
+            style: style_inspections::StyleInspections::default(),
             profiles: inspection_profiles::Profiles::default(),
             pep8: true,
             unused_imports: true,

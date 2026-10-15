@@ -67,6 +67,17 @@ fn split_types(value: &str) -> Option<Vec<&str>> {
     (out.len() <= 256).then_some(out)
 }
 impl Inferer<'_> {
+    /// Resolve a bounded documentation/type-comment annotation in an explicit
+    /// captured lexical scope. This never executes the annotation expression.
+    pub fn annotation_text_in_scope(
+        &self,
+        file: &Arc<FileInfo>,
+        scope: ScopeId,
+        text: &str,
+    ) -> Option<Type> {
+        self.stub_text_type(file, scope, text)
+    }
+
     fn stub_text_type(&self, file: &Arc<FileInfo>, scope: ScopeId, text: &str) -> Option<Type> {
         if text.len() > 16384 || text.is_empty() || text == "..." {
             return None;

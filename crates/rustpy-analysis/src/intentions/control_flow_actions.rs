@@ -1069,7 +1069,7 @@ fn previous_statement(node: &SyntaxNode) -> Option<ast::Stmt> {
     }
     None
 }
-fn aggregates(file: &FileInfo, for_: &ast::ForStmt, out: &mut Vec<Intention>) {
+pub(crate) fn aggregates(file: &FileInfo, for_: &ast::ForStmt, out: &mut Vec<Intention>) {
     if for_.is_async() || for_.else_clause().is_some() {
         return;
     }
