@@ -1464,10 +1464,8 @@ impl IdeApp {
                 operations.push(rustpy_refactor::refactor2::FileOp::Edit(path, changes));
             }
             operations.extend(moves);
-            let failures = self.apply_file_ops_failures(operations, "Move Project Paths");
-            if !failures.is_empty() {
-                return Err(failures.join("\n"));
-            }
+            if self.settings.refactoring.preview_refactoring {self.preview_file_ops(operations,"Move Project Paths");}
+            else {let failures=self.apply_file_ops_failures(operations,"Move Project Paths");if !failures.is_empty(){return Err(failures.join("\n"));}}
         }
         if let Some(project) = &mut self.project {
             project.tree.invalidate_all();

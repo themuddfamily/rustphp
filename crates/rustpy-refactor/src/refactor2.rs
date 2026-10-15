@@ -119,7 +119,7 @@ fn class_def_of(db: &Analysis, c: &ClassRef) -> Option<(Arc<FileInfo>, ast::Clas
 }
 
 /// Files of the project plus open files (loading project files on demand).
-fn load_files(db: &Analysis, project_files: &[PathBuf]) -> Vec<Arc<FileInfo>> {
+pub(crate) fn load_files(db: &Analysis, project_files: &[PathBuf]) -> Vec<Arc<FileInfo>> {
     let mut files: Vec<Arc<FileInfo>> = Vec::new();
     for p in project_files {
         if let Some(f) = db.file_for_path(p) {
@@ -410,7 +410,7 @@ fn add_base_edit(class: &ast::ClassDef, base: &str, first: bool) -> Option<Edit>
     }
 }
 
-fn top_level_statements(file: &FileInfo) -> Vec<ast::Stmt> {
+pub(crate) fn top_level_statements(file: &FileInfo) -> Vec<ast::Stmt> {
     ast::Module::cast(file.parse.syntax_node())
         .map(|m| m.statements().collect())
         .unwrap_or_default()
@@ -418,7 +418,7 @@ fn top_level_statements(file: &FileInfo) -> Vec<ast::Stmt> {
 
 /// Offset where a new import statement goes: after the last top-level
 /// import, else after the module docstring, else at the start.
-fn import_insert_offset(file: &FileInfo) -> usize {
+pub(crate) fn import_insert_offset(file: &FileInfo) -> usize {
     let text: &str = &file.text;
     let mut after_imports: Option<usize> = None;
     let mut after_doc: Option<usize> = None;
@@ -495,7 +495,7 @@ fn ensure_from_import(file: &FileInfo, module: &str, names: &[&str]) -> Option<E
 }
 
 /// Dotted module name of `path` relative to the analysis roots or `root`.
-fn module_name_for(db: &Analysis, root: &Path, path: &Path) -> Option<String> {
+pub(crate) fn module_name_for(db: &Analysis, root: &Path, path: &Path) -> Option<String> {
     if let Some(m) = db.resolver.module_name_of(path) {
         return Some(m);
     }
@@ -524,7 +524,7 @@ fn module_name_for(db: &Analysis, root: &Path, path: &Path) -> Option<String> {
 
 /// Absolute module name of a relative import written in module `from_module`
 /// (`is_package`: the importing file is an `__init__.py`).
-fn absolute_module(from_module: &str, is_package: bool, level: usize, module: &str) -> String {
+pub(crate) fn absolute_module(from_module: &str, is_package: bool, level: usize, module: &str) -> String {
     let mut parts: Vec<&str> = from_module.split('.').collect();
     if !is_package {
         parts.pop();
@@ -549,7 +549,7 @@ fn rewrite_dotted(path: &str, old: &str, new: &str) -> Option<String> {
     }
 }
 
-fn file_text(db: &Analysis, path: &Path) -> Option<Arc<FileInfo>> {
+pub(crate) fn file_text(db: &Analysis, path: &Path) -> Option<Arc<FileInfo>> {
     db.file_for_path(path)
 }
 
@@ -991,7 +991,7 @@ pub fn convert_to_module(package_dir: &Path) -> Result<Vec<FileOp>, String> {
     ])
 }
 
-fn import_statement_for(info: &ImportInfo, from_module: &str, is_package: bool) -> String {
+pub(crate) fn import_statement_for(info: &ImportInfo, from_module: &str, is_package: bool) -> String {
     let module = if info.level > 0 {
         absolute_module(from_module, is_package, info.level, &info.module)
     } else {
@@ -1008,23 +1008,18 @@ fn import_statement_for(info: &ImportInfo, from_module: &str, is_package: bool) 
     }
 }
 
-fn top_level_def_at(file: &FileInfo, offset: TextSize) -> Result<(SyntaxNode, String), String> {
+pub(crate) fn top_level_def_at(file: &FileInfo, offset: TextSize) -> Result<(SyntaxNode, String), String> {
     let root = file.parse.syntax_node();
     let tok = token_at(&root, offset).ok_or("Nothing here")?;
-    let def = tok
-        .parent_ancestors()
-        .filter(|n| matches!(n.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF))
-        .last()
-        .ok_or("Place the caret on a top-level function or class")?;
-    if def.parent().map(|p| p.kind()) != Some(SyntaxKind::MODULE) {
-        return Err("Only top-level functions and classes can be moved".into());
-    }
-    let name = match def.kind() {
-        SyntaxKind::FUNC_DEF => ast::FuncDef::cast(def.clone()).map(|f| f.name_text()),
-        _ => ast::ClassDef::cast(def.clone()).map(|c| c.name_text()),
-    }
-    .filter(|n| !n.is_empty())
-    .ok_or("Malformed definition")?;
+    let def = tok.parent_ancestors().filter(|node|matches!(node.kind(),SyntaxKind::FUNC_DEF|SyntaxKind::CLASS_DEF|SyntaxKind::ASSIGN_STMT|SyntaxKind::ANN_ASSIGN_STMT)).last().ok_or("Place the caret on a top-level function, class or variable")?;
+    if def.parent().map(|parent|parent.kind())!=Some(SyntaxKind::MODULE){return Err("Only top-level declarations can move to another module".into());}
+    let name=match def.kind() {
+        SyntaxKind::FUNC_DEF=>ast::FuncDef::cast(def.clone()).map(|function|function.name_text()),
+        SyntaxKind::CLASS_DEF=>ast::ClassDef::cast(def.clone()).map(|class|class.name_text()),
+        SyntaxKind::ASSIGN_STMT=>ast::AssignStmt::cast(def.clone()).and_then(|assignment|{let targets=assignment.targets();if targets.len()==1 {if let ast::Expr::Name(name)=&targets[0]{Some(name.name_text())}else{None}}else{None}}),
+        SyntaxKind::ANN_ASSIGN_STMT=>ast::AnnAssignStmt::cast(def.clone()).and_then(|assignment|assignment.target()).and_then(|target|if let ast::Expr::Name(name)=target{Some(name.name_text())}else{None}),
+        _=>None,
+    }.filter(|name|!name.is_empty()).ok_or("Select one named top-level declaration; destructuring/chained assignments must be split first")?;
     Ok((def, name))
 }
 
@@ -1550,7 +1545,7 @@ pub fn move_module(
     };
     let old = module_name_for(db, root, &old_file).ok_or("Source is not importable")?;
     let new = module_name_for(db, root, &new_file).ok_or("Destination is not importable")?;
-    if !new.split('.').all(is_identifier) {
+    if !new.split('.').all(is_identifier)||!rustpy_syntax::parse(&format!("import {new}\n")).errors().is_empty() {
         return Err("Destination package components must be Python identifiers".into());
     }
     let new_leaf = new.rsplit('.').next().unwrap_or(&new);
