@@ -132,7 +132,7 @@ fn read_env_file(path: &Path) -> Option<serde_json::Map<String, serde_json::Valu
         )
         .ok()?;
     let text = std::str::from_utf8(&snapshot.bytes).ok()?;
-    match serde_json::from_str::<serde_json::Value>(&text) {
+    match serde_json::from_str::<serde_json::Value>(text) {
         Ok(serde_json::Value::Object(m)) => Some(m),
         _ => None,
     }
