@@ -2275,6 +2275,7 @@ pub fn show(
             }
         }
         let is_python = state.language == super::Language::Python;
+        let is_json = state.language == super::Language::Json;
         if !vision_pointer {
             let menu_carets: Vec<_> = (0..state.carets.len()).map(|index| {
                 let caret = state.virtual_caret(index);
@@ -2351,7 +2352,7 @@ pub fn show(
             if is_python {
                 for action in [Action::CoverageContext, Action::ProfileContext, Action::ModifyContextConfiguration, Action::CreateContextConfiguration] { run(ui, action); }
             }
-            if !is_python {run(ui,Action::DataFileTools);if state.language==super::Language::Json{run(ui,Action::CopyJsonPath);}}
+            if !is_python {run(ui,Action::DataFileTools);if is_json{run(ui,Action::CopyJsonPath);}}
             if is_python {
                 run(ui, Action::ExecuteInConsole);
                 run(ui, Action::RunFileInConsole);
