@@ -4039,6 +4039,7 @@ dependencies = [
  "libc",
  "pretty_assertions",
  "rustpy-core",
+ "rustpy-highlight",
  "rustpy-semantic",
  "rustpy-settings",
  "rustpy-syntax",
@@ -4046,6 +4047,7 @@ dependencies = [
  "similar 3.2.0",
  "thiserror 2.0.21",
  "windows-sys 0.59.0",
+ "yaml-rust2",
 ]
 
 [[package]]
