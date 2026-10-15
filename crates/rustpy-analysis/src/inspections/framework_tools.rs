@@ -12,16 +12,35 @@ use std::{
     sync::Arc,
 };
 pub mod documents;
+mod embedded;
 mod packages;
 mod pytest;
+mod schema_engine;
 mod web;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SchemaSnapshot {
+    pub generation: u64,
+    pub values: Arc<Vec<(String, String)>>,
+}
+impl std::hash::Hash for SchemaSnapshot {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.generation, state);
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Inputs {
     pub root: Option<PathBuf>,
     pub trusted: bool,
-    pub schemas: Vec<(String, String)>,
+    pub namespace_roots: Vec<PathBuf>,
+    pub warn_non_ascii_paths: bool,
+    pub check_unused_ignore_patterns: bool,
+    pub schemas: SchemaSnapshot,
+    pub document_tools_generation: u64,
+    pub sql_dialect: Option<String>,
     pub django_complete: bool,
+    pub django_template_engine: bool,
     pub template_tags: Vec<String>,
     pub template_libraries: Vec<(String, Vec<String>, Vec<String>)>,
     pub template_filters: Vec<String>,
@@ -33,6 +52,9 @@ pub struct Inputs {
     pub disabled: Vec<String>,
     /// False for library/CLI callers which did not capture interpreter selection.
     pub interpreter_checked: bool,
+    pub interpreter_valid: Option<bool>,
+    pub marker_environment: Vec<(String, String)>,
+    pub active_extras: Vec<String>,
     pub interpreter: Option<PathBuf>,
     /// None means not loaded; an empty captured catalogue means no distributions.
     pub installed: Option<Vec<(String, String)>>,
@@ -44,6 +66,8 @@ pub struct Inputs {
     /// not diagnosed simply because a plugin is unavailable to static discovery.
     pub fixtures_complete: bool,
     pub copyright_template: Option<String>,
+    pub copyright_profiles: Option<String>,
+    pub copyright_date: String,
     pub copyright_year: String,
     pub copyright_user: String,
 }
@@ -57,7 +81,26 @@ pub(super) fn run(
         return;
     }
     let mut inputs = (*options.framework).clone();
+    inputs.warn_non_ascii_paths |= options
+        .policy
+        .as_ref()
+        .and_then(|p| p.rule("NonAsciiPath"))
+        .and_then(|r| r.options.get("warn_non_ascii_paths"))
+        .is_some_and(|value| value == "true");
     if let Some(policy) = &options.policy {
+        if let Some(extras) = policy
+            .rule("PyPackageRequirements")
+            .and_then(|r| r.options.get("active_extras"))
+        {
+            inputs.active_extras.extend(
+                extras
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            );
+        }
+
         if let Some(rule) = policy.rule("PytestUnknownFixture") {
             inputs.fixtures_complete |= rule
                 .options
@@ -85,7 +128,10 @@ pub(super) fn run(
                 Severity::Warning,
                 "PyPackageRequirements",
                 "Package requirements file not found",
-                vec![],
+                vec![QuickFix {
+                    title: "Create package requirements file".into(),
+                    edits: vec![],
+                }],
             );
         }
     }
@@ -100,7 +146,7 @@ pub(super) fn run(
             problem.fixes,
         );
     }
-    copyright(file, &inputs, sink);
+
     web::run(inf, file, &inputs, sink);
 }
 fn identity(inf: &Inferer<'_>, file: &Arc<FileInfo>, expr: &ast::Expr) -> Option<String> {
@@ -157,13 +203,23 @@ fn position(source: &str, line: usize) -> TextRange {
     )
 }
 
-fn copyright(file: &FileInfo, inputs: &Inputs, sink: &mut Sink) {
-    use rustpy_settings::copyright::{CopyrightProfile, Variables, plan_update};
-    let Some(template) = &inputs.copyright_template else {
-        return;
+pub(super) fn copyright(source: &str, path: &Path, inputs: &Inputs) -> Option<super::Problem> {
+    use rustpy_settings::copyright::{
+        CopyrightProfile, CopyrightProfilesSettings, Variables, plan_update,
     };
-    let profile = CopyrightProfile::from_legacy(template);
-    let name = file.path.file_name().and_then(|v| v.to_str()).unwrap_or("");
+    let configured = inputs
+        .copyright_profiles
+        .as_ref()
+        .and_then(|text| serde_json::from_str::<CopyrightProfilesSettings>(text).ok());
+    let profile = if let Some(configured) = configured {
+        configured
+            .profile_for(path, inputs.root.as_deref())
+            .ok()??
+            .clone()
+    } else {
+        CopyrightProfile::from_legacy(inputs.copyright_template.as_ref()?)
+    };
+    let name = path.file_name().and_then(|v| v.to_str()).unwrap_or("");
     let project = inputs
         .root
         .as_ref()
@@ -172,30 +228,25 @@ fn copyright(file: &FileInfo, inputs: &Inputs, sink: &mut Sink) {
         .unwrap_or("");
     let variables = Variables {
         year: &inputs.copyright_year,
-        date: &inputs.copyright_year,
+        date: &inputs.copyright_date,
         project,
         user: &inputs.copyright_user,
         file: name,
     };
-    if let Ok(Some(edit)) = plan_update(&file.text, &file.path, &profile, &variables) {
-        sink.push(
-            TextRange::new(
-                TextSize::new(edit.start as u32),
-                TextSize::new(edit.end as u32),
-            ),
-            Severity::WeakWarning,
+    let edit = plan_update(source, path, &profile, &variables).ok()??;
+    let range = TextRange::new(
+        TextSize::new(edit.start as u32),
+        TextSize::new(edit.end as u32),
+    );
+    Some(super::Problem {
+        diagnostic: rustpy_core::Diagnostic::warning(
+            range,
             "Copyright",
             "Copyright notice is missing or outdated",
-            vec![QuickFix {
-                title: "Update copyright notice".into(),
-                edits: vec![(
-                    TextRange::new(
-                        TextSize::new(edit.start as u32),
-                        TextSize::new(edit.end as u32),
-                    ),
-                    edit.replacement,
-                )],
-            }],
-        );
-    }
+        ),
+        fixes: vec![QuickFix {
+            title: "Update copyright notice".into(),
+            edits: vec![(range, edit.replacement)],
+        }],
+    })
 }

@@ -1490,8 +1490,18 @@ impl EditorState {
                 &self.framework_inputs,
             );
             if self.inspection_level == HighlightingLevel::Syntax {
-                diagnostics
-                    .retain(|d| d.code.ends_with("-syntax") || d.code.starts_with("data-syntax"));
+                diagnostics.retain(|d| {
+                    d.code.ends_with("-syntax")
+                        || d.code.starts_with("data-syntax")
+                        || matches!(
+                            d.code.as_str(),
+                            "ShellSyntax"
+                                | "JavaScriptSyntax"
+                                | "HtmlSyntax"
+                                | "CssSyntax"
+                                | "SqlDialect"
+                        )
+                });
                 self.quick_fixes.clear();
             } else {
                 self.quick_fixes = self.data_syntax.fixes.clone();

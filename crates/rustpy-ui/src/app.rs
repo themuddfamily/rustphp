@@ -4699,6 +4699,8 @@ impl IdeApp {
             self.focus_editor = true;
             return;
         }
+        if fix.title=="Create package requirements file" {self.add_package_requirement(None);return;}
+        if let Some(distribution)=fix.title.strip_prefix("Add package requirement '").and_then(|value|value.strip_suffix('\'')) {let distribution=distribution.to_string();self.add_package_requirement(Some(&distribution));return;}
         if let Some(dist) = inspections::install_package_target(&fix.title) {
             let dist = dist.to_string();
             self.install_package(&dist);

@@ -2,8 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::version::{parse_version, specifier_matches};
 use crate::InstalledPackage;
+use crate::version::{parse_version, specifier_matches};
 
 /// One requirement line of a `requirements.txt`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,7 +151,9 @@ mod tests {
         let names: Vec<&str> = reqs.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
             names,
-            vec!["requests", "Django", "numpy", "flask", "black", "urllib3", "coverage"]
+            vec![
+                "requests", "Django", "numpy", "flask", "black", "urllib3", "coverage"
+            ]
         );
         assert_eq!(reqs[0].specifier.as_deref(), Some(">=2.0,<3"));
         assert_eq!(reqs[0].line, 2);
@@ -201,4 +203,43 @@ mod tests {
         assert_eq!(bad[1].0.name, "missing-pkg");
         assert_eq!(bad[1].1, None);
     }
+}
+
+/// Evaluate markers against the selected interpreter's captured PEP508 world.
+/// Missing fields or malformed data are unknown, never evidence for installation.
+pub fn applies_in_environment(
+    req: &Requirement,
+    values: &[(String, String)],
+    active_extras: &[String],
+) -> Option<bool> {
+    if req.marker.is_none() {
+        return Some(true);
+    }
+    let get = |name: &str| {
+        values
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    };
+    let environment: pep508_rs::MarkerEnvironment = pep508_rs::MarkerEnvironmentBuilder {
+        implementation_name: get("implementation_name")?,
+        implementation_version: get("implementation_version")?,
+        os_name: get("os_name")?,
+        platform_machine: get("platform_machine")?,
+        platform_python_implementation: get("platform_python_implementation")?,
+        platform_release: get("platform_release")?,
+        platform_system: get("platform_system")?,
+        platform_version: get("platform_version")?,
+        python_full_version: get("python_full_version")?,
+        python_version: get("python_version")?,
+        sys_platform: get("sys_platform")?,
+    }
+    .try_into()
+    .ok()?;
+    let extras = active_extras
+        .iter()
+        .map(|extra| extra.parse::<pep508_rs::ExtraName>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    let parsed = crate::requirements_file::parse_named(&req.raw).ok()?;
+    Some(parsed.evaluate_markers(&environment, &extras))
 }

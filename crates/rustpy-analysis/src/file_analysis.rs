@@ -213,7 +213,18 @@ fn analyze_with_policy_checkpoint(
     check(Stage::Regex)?;
     for injection in rustpy_regex::injections(text, &file.parse) {
         cancel.check()?;
-        for error in rustpy_regex::check(&injection.pattern, injection.verbose) {
+        for (error, severity) in rustpy_regex::check(&injection.pattern, injection.verbose)
+            .into_iter()
+            .map(|e| (e, Severity::Error))
+            .chain(
+                rustpy_regex::inspection_checks::redundant_escapes(
+                    &injection.pattern,
+                    injection.verbose,
+                )
+                .into_iter()
+                .map(|e| (e, Severity::WeakWarning)),
+            )
+        {
             cancel.check()?;
             let raw = text
                 .get(usize::from(injection.string_range.start())..)
@@ -230,11 +241,24 @@ fn analyze_with_policy_checkpoint(
             problems.push(Problem {
                 diagnostic: Diagnostic {
                     range,
-                    severity: Severity::Error,
+                    severity,
                     message: format!("Regular expression: {}", error.message),
                     code: "PyRegex".into(),
                 },
-                fixes: Vec::new(),
+                fixes: if raw && severity == Severity::WeakWarning {
+                    vec![QuickFix {
+                        title: "Remove redundant regular-expression escape".into(),
+                        edits: vec![(
+                            range,
+                            injection.pattern
+                                [usize::from(error.range.start())..usize::from(error.range.end())]
+                                .trim_start_matches('\\')
+                                .to_string(),
+                        )],
+                    }]
+                } else {
+                    Vec::new()
+                },
             });
         }
     }
@@ -349,7 +373,15 @@ mod tests {
             });
         }
         for inj in rustpy_regex::injections(text, &file.parse) {
-            for e in rustpy_regex::check(&inj.pattern, inj.verbose) {
+            for (e, severity) in rustpy_regex::check(&inj.pattern, inj.verbose)
+                .into_iter()
+                .map(|e| (e, Severity::Error))
+                .chain(
+                    rustpy_regex::inspection_checks::redundant_escapes(&inj.pattern, inj.verbose)
+                        .into_iter()
+                        .map(|e| (e, Severity::WeakWarning)),
+                )
+            {
                 let raw = text
                     .get(usize::from(inj.string_range.start())..)
                     .is_some_and(|s| s.starts_with(['r', 'R']));
@@ -364,11 +396,24 @@ mod tests {
                 out.push(Problem {
                     diagnostic: Diagnostic {
                         range,
-                        severity: Severity::Error,
+                        severity,
                         message: format!("Regular expression: {}", e.message),
                         code: "PyRegex".into(),
                     },
-                    fixes: Vec::new(),
+                    fixes: if raw && severity == Severity::WeakWarning {
+                        vec![QuickFix {
+                            title: "Remove redundant regular-expression escape".into(),
+                            edits: vec![(
+                                range,
+                                inj.pattern
+                                    [usize::from(e.range.start())..usize::from(e.range.end())]
+                                    .trim_start_matches('\\')
+                                    .to_string(),
+                            )],
+                        }]
+                    } else {
+                        Vec::new()
+                    },
                 });
             }
         }
@@ -562,15 +607,19 @@ mod tests {
             .unwrap()
         };
         let enabled = run(&inspections);
-        assert!(enabled
-            .iter()
-            .any(|p| p.diagnostic.code == "PyIncorrectDocstring"));
+        assert!(
+            enabled
+                .iter()
+                .any(|p| p.diagnostic.code == "PyIncorrectDocstring")
+        );
         assert!(enabled.iter().any(|p| p.diagnostic.code == "PyDocstring"));
         inspections.incorrect_docstrings = false;
         let disabled = run(&inspections);
-        assert!(!disabled
-            .iter()
-            .any(|p| p.diagnostic.code == "PyIncorrectDocstring"));
+        assert!(
+            !disabled
+                .iter()
+                .any(|p| p.diagnostic.code == "PyIncorrectDocstring")
+        );
         assert!(disabled.iter().any(|p| p.diagnostic.code == "PyDocstring"));
     }
 
@@ -645,10 +694,12 @@ mod tests {
             })
             .collect();
         assert_eq!(slices, vec![r"\1", "x"]);
-        assert!(regex[0]
-            .diagnostic
-            .message
-            .contains("invalid group reference"));
+        assert!(
+            regex[0]
+                .diagnostic
+                .message
+                .contains("invalid group reference")
+        );
         assert!(regex[1].diagnostic.message.contains("open group"));
     }
 }
