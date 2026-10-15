@@ -351,6 +351,8 @@ actions! {
     CollapseRegion => ("CollapseRegionAlt", "Collapse", ["Ctrl+Minus"]),
     ExpandAll => ("ExpandAllRegions", "Expand All", ["Ctrl+Shift+Equals"]),
     CollapseAll => ("CollapseAllRegions", "Collapse All", ["Ctrl+Shift+Minus"]),
+    NextDocstringSection => ("NextDocstringSection", "Next Docstring Section", []),
+    PreviousDocstringSection => ("PreviousDocstringSection", "Previous Docstring Section", []),
     ToggleRenderedDoc => ("ToggleRenderedDocPresentation", "Toggle Rendered View", ["Ctrl+Alt+Q"]),
     ToggleRenderedDocAll => ("ToggleRenderedDocPresentationForAll", "Render All Doc Comments", []),
     ToggleReaderMode => ("ToggleReaderMode", "Reader Mode", []),

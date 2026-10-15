@@ -7111,7 +7111,7 @@ impl IdeApp {
                     }
                 });
                 ui.menu_button("Folding", |ui| {
-                    for a in [Action::ToggleFold, Action::ExpandRegion, Action::CollapseRegion, Action::ExpandAll, Action::CollapseAll, Action::ToggleRenderedDoc, Action::ToggleRenderedDocAll] {
+                    for a in [Action::ToggleFold, Action::ExpandRegion, Action::CollapseRegion, Action::ExpandAll, Action::CollapseAll, Action::ToggleRenderedDoc, Action::ToggleRenderedDocAll, Action::NextDocstringSection, Action::PreviousDocstringSection] {
                         item(ui, &mut pending, a);
                     }
                 });
@@ -7898,6 +7898,9 @@ impl IdeApp {
                     self.open_breakpoint_popup(i, line, ctx.input(|inp| inp.pointer.hover_pos()))
                 }
                 ViewEvent::OpenUrl(url) => self.open_url(&url),
+                ViewEvent::DocumentationLink{target,offset,document,version}=>{
+                    if self.tabs[i].state.doc.identity()==document && self.tabs[i].state.doc.version()==version {self.follow_inline_documentation_link(i,offset,&target);}
+                }
             }
         }
         self.change_popup_ui(ui, i);

@@ -14,6 +14,7 @@ struct Entry {
     context_text: Arc<str>,
     problems: Vec<String>,
     peps: Vec<u16>,
+    doc_owner: Option<(PathBuf, Arc<str>, TextSize)>,
 }
 #[derive(Clone, PartialEq, Eq)]
 struct HoverTarget {
@@ -28,6 +29,7 @@ pub(super) struct DocumentationUi {
     pub docked: bool,
     pub pinned: bool,
     pub font_size: f32,
+    rendered: bool,
     hover: Option<(HoverTarget, f64)>,
     shown_hover: Option<HoverTarget>,
     last_caret: Option<HoverTarget>,
@@ -40,6 +42,7 @@ impl Default for DocumentationUi {
             docked: false,
             pinned: false,
             font_size: 13.0,
+            rendered: true,
             hover: None,
             shown_hover: None,
             last_caret: None,
@@ -183,7 +186,11 @@ impl IdeApp {
             .first()
             .map(|location| location.path.clone())
             .unwrap_or_else(|| file.path.clone());
+        let doc_owner = analysis
+            .file_for_path(&path)
+            .and_then(|owner| documentation_owner(&owner, info.docstring.as_deref()?));
         Some(Entry {
+            doc_owner,
             info,
             external,
             path,
@@ -300,8 +307,42 @@ impl IdeApp {
             }
         }
     }
+    pub(super) fn follow_inline_documentation_link(
+        &mut self,
+        index: usize,
+        offset: TextSize,
+        url: &str,
+    ) {
+        self.sync_analysis_now();
+        let Some((_, file)) = self.analysis_file(index) else {
+            return;
+        };
+        self.documentation.push(Entry {
+            info: HoverInfo {
+                signature: String::new(),
+                docstring: None,
+                origin: None,
+                kind: None,
+            },
+            external: None,
+            path: file.path.clone(),
+            offset,
+            context: file.path.clone(),
+            context_text: file.text.clone(),
+            problems: vec![],
+            peps: vec![],
+            doc_owner: None,
+        });
+        self.active = Some(index);
+        self.follow_documentation_link(url);
+        self.quick_doc_at = Some((
+            self.tabs[index].view.id,
+            self.tabs[index].state.doc.version(),
+            self.tabs[index].state.primary().head(),
+        ));
+    }
     fn follow_documentation_link(&mut self, url: &str) {
-        if url.starts_with("https://") || url.starts_with("http://") {
+        if crate::editor::view::is_openable_doc_link(url) {
             self.open_url(url);
             return;
         }
@@ -335,8 +376,31 @@ impl IdeApp {
             self.set_status("Documentation link unavailable: source context changed");
             return;
         }
-        let scope = file.scopes.scope_at(entry.offset);
-        let Some(definition) = Inferer::new(&analysis).resolve_name(&file, scope, name) else {
+        if entry.doc_owner.is_none() && entry.info.docstring.is_some() {
+            self.set_status(
+                "Documentation link unavailable: defining source context is not retained",
+            );
+            return;
+        }
+        let (file, offset) = if let Some((path, text, offset)) = &entry.doc_owner {
+            let Some(owner) = analysis.file_for_path(path) else {
+                return;
+            };
+            if owner.text != *text
+                || self.tabs.iter().any(|tab| {
+                    tab.state.path.as_deref() == Some(path.as_path())
+                        && tab.state.doc.text().as_str() != text.as_ref()
+                })
+            {
+                self.set_status("Documentation owner changed; reopen documentation");
+                return;
+            }
+            (owner, *offset)
+        } else {
+            (file, entry.offset)
+        };
+        let scope = file.scopes.scope_at(offset);
+        let Some(definition) = documentation_definition(&analysis, &file, scope, name) else {
             self.set_status(format!("No documentation for {name}"));
             return;
         };
@@ -346,7 +410,12 @@ impl IdeApp {
             self.set_status(format!("No documentation for {name}"));
             return;
         };
+        let doc_owner = info
+            .docstring
+            .as_deref()
+            .and_then(|doc| documentation_owner(&definition.file, doc));
         let entry = Entry {
+            doc_owner,
             info,
             external: None,
             path: definition.file.path.clone(),
@@ -386,6 +455,7 @@ impl IdeApp {
                 self.documentation.font_size = (self.documentation.font_size + 1.0).min(24.0);
             }
             ui.checkbox(&mut self.documentation.docked, "Dock");
+            ui.checkbox(&mut self.documentation.rendered, "Render documentation");
         });
         let Some(entry) = self.documentation.current().cloned() else {
             ui.label("No documentation selected");
@@ -418,7 +488,24 @@ impl IdeApp {
         );
         if let Some(doc) = &entry.info.docstring {
             let md = markdown(doc);
-            crate::markdown_view::render_markdown(ui, &self.theme, &md, font);
+            if self.documentation.rendered {
+                let mut end = doc.len().min(128 * 1024);
+                while !doc.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let blocks = rustpy_semantic::doc_blocks::render_text(&doc[..end]);
+                if let Some(url) = crate::documentation_view::show(
+                    ui,
+                    &blocks,
+                    entry.doc_owner.as_ref().map(|(path, _, _)| path.as_path()),
+                    &self.scheme,
+                    font,
+                ) {
+                    follow = Some(url);
+                }
+            } else {
+                ui.label(egui::RichText::new(doc).monospace().size(font));
+            }
             let doc_links = links(&md);
             if !doc_links.is_empty() {
                 ui.separator();
@@ -811,6 +898,7 @@ pub(super) mod tests {
             context_text: Arc::from("shared()"),
             problems: vec![],
             peps: vec![],
+            doc_owner: None,
         };
         state.push(first.clone());
         state.push(first.clone());
@@ -876,5 +964,146 @@ pub(super) mod tests {
             ]
         );
         assert!(!markdown(&"π😀".repeat(50_000)).is_empty());
+    }
+}
+
+fn documentation_definition(
+    db: &rustpy_semantic::Analysis,
+    file: &Arc<rustpy_semantic::FileInfo>,
+    scope: rustpy_semantic::scope::ScopeId,
+    name: &str,
+) -> Option<rustpy_semantic::infer::Definition> {
+    use rustpy_semantic::{infer::Definition, types::Type};
+    if name.len() > 1024 {
+        return None;
+    }
+    let parts: Vec<_> = name.split('.').collect();
+    if parts.is_empty() || parts.len() > 32 {
+        return None;
+    }
+    let inf = Inferer::new(db);
+    let mut def = inf.resolve_name(file, scope, parts[0]);
+    let mut ty = def
+        .as_ref()
+        .map(|d| inf.type_of_binding(&d.file, d.binding))
+        .or_else(|| db.module(parts[0]).map(|module| Type::Module(module.id)))?;
+    for name in &parts[1..] {
+        def = match &ty {
+            Type::Module(id) => {
+                let module = db.file(*id)?;
+                inf.resolve_in_module(&module, name, 0)
+            }
+            Type::Class(class, _) | Type::Instance(class, _) => {
+                inf.mro(class).iter().take(32).find_map(|owner| {
+                    let info = inf.class_info(owner)?;
+                    let member = info.members.get(*name)?;
+                    Some(Definition {
+                        file: db.file(member.file)?,
+                        binding: member.binding?,
+                    })
+                })
+            }
+            _ => None,
+        };
+        ty = inf.lookup_member(&ty, name)?;
+    }
+    let def = def?;
+    Some(rustpy_semantic::usages::name_origin(&inf, &def))
+}
+
+fn documentation_owner(
+    file: &Arc<rustpy_semantic::FileInfo>,
+    doc: &str,
+) -> Option<(PathBuf, Arc<str>, TextSize)> {
+    use rustpy_syntax::ast::{self, AstNode};
+    let mut matches = Vec::new();
+    for node in file.parse.syntax_node().descendants() {
+        let value = if let Some(function) = ast::FuncDef::cast(node.clone()) {
+            function.docstring()
+        } else if let Some(class) = ast::ClassDef::cast(node.clone()) {
+            class.docstring()
+        } else {
+            ast::Module::cast(node).and_then(|module| module.docstring())
+        };
+        if let Some(value) = value.filter(|value| value.value() == doc) {
+            matches.push(value.syntax().text_range().start());
+        }
+    }
+    (matches.len() == 1).then(|| (file.path.clone(), file.text.clone(), matches[0]))
+}
+
+#[cfg(test)]
+mod rendered_documentation_ownership_tests {
+    use super::*;
+    use rustpy_semantic::Analysis;
+    #[test]
+    fn qualified_role_links_follow_real_module_and_class_bindings() {
+        let db = Analysis::for_project(Path::new("/proj"));
+        db.set_file_text(
+            Path::new("/proj/library.py"),
+            "class Thing:\n    def call(self):\n        \"\"\"Call docs.\"\"\"\n        pass\n",
+        );
+        db.set_file_text(Path::new("/proj/main.py"), "import library as alias\n");
+        let file = db.file_for_path(Path::new("/proj/main.py")).unwrap();
+        let target =
+            documentation_definition(&db, &file, file.scopes.module_scope(), "alias.Thing.call")
+                .unwrap();
+        assert_eq!(target.file.path, Path::new("/proj/library.py"));
+        assert_eq!(target.binding().name, "call");
+        assert!(documentation_definition(
+            &db,
+            &file,
+            file.scopes.module_scope(),
+            "alias.Thing.missing"
+        )
+        .is_none());
+        let owner = documentation_owner(&target.file, "Call docs.").unwrap();
+        assert_eq!(owner.0, target.file.path);
+        assert!(owner.2 > target.range().start());
+    }
+    #[test]
+    fn duplicate_or_inherited_unowned_text_cannot_guess_an_image_or_role_owner() {
+        let db = Analysis::for_project(Path::new("/proj"));
+        let path = Path::new("/proj/main.py");
+        db.set_file_text(path,"def first():\n    \"\"\"Same.\"\"\"\n    pass\ndef second():\n    \"\"\"Same.\"\"\"\n    pass\n");
+        let file = db.file_for_path(path).unwrap();
+        assert!(documentation_owner(&file, "Same.").is_none());
+        assert!(documentation_owner(&file, "Inherited docs from another file.").is_none());
+    }
+}
+
+#[cfg(test)]
+mod inline_reference_controller_tests {
+    use super::*;
+    #[test]
+    fn inline_reference_opens_matching_documentation_and_retains_editor_history_bytes() {
+        let (dir, mut app, source) = super::tests::fixture();
+        let i = app.active.unwrap();
+        let version = app.tabs[i].state.doc.version();
+        let offset = TextSize::new(source.find("Go [Related").unwrap() as u32);
+        app.follow_inline_documentation_link(i, offset, "python:second");
+        assert!(app.quick_doc.as_ref().unwrap().signature.contains("second"));
+        assert_eq!(
+            app.documentation
+                .current()
+                .unwrap()
+                .info
+                .docstring
+                .as_deref(),
+            Some("Second documentation.")
+        );
+        assert_eq!(
+            app.quick_doc_at,
+            Some((
+                app.tabs[i].view.id,
+                version,
+                app.tabs[i].state.primary().head()
+            ))
+        );
+        assert_eq!(app.tabs[i].state.doc.version(), version);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("main.py")).unwrap(),
+            source
+        );
     }
 }
