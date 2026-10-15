@@ -119,6 +119,11 @@ impl ModuleResolver {
         self
     }
 
+    pub fn module_root_for(&self, path: &Path) -> Option<&Path> {
+        self.scoped.iter().find(|(root, _)| path.starts_with(root))
+            .map(|(root, resolver)| resolver.module_root_for(path).unwrap_or(root.as_path()))
+    }
+
     pub fn for_path(&self, path: &Path) -> &ModuleResolver {
         self.scoped.iter().find(|(root, _)| path.starts_with(root))
             .map(|(_, resolver)| resolver.for_path(path)).unwrap_or(self)
