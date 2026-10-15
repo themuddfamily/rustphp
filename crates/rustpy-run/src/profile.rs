@@ -16,7 +16,7 @@ pub const RUNNER_SOURCE: &str = include_str!("profile_runner.py");
 pub const PROFILE_PREFIX: &str = "##rustpy-profile## ";
 
 /// One `caller → callee` edge as recorded by cProfile.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CallerRef {
     pub file: String,
     pub line: usize,
@@ -28,7 +28,7 @@ pub struct CallerRef {
     pub cumtime: f64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FunctionStats {
     /// Source file, or `~` for built-in functions.
     pub file: String,
@@ -85,8 +85,14 @@ impl FunctionStats {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ProfileReport {
+    pub sampling: bool,
+    pub raw_file: Option<PathBuf>,
+    pub pstat_file: Option<PathBuf>,
+    pub engine: String,
+    pub threads: Vec<ThreadStats>,
     pub functions: Vec<FunctionStats>,
     /// Sum of `tottime` over all functions (seconds).
     pub total_time: f64,
@@ -94,6 +100,30 @@ pub struct ProfileReport {
     /// Wall-clock time of the profiled program (seconds).
     pub elapsed: f64,
     pub exit_code: Option<i32>,
+}
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ThreadStats {
+    pub id: u64,
+    pub name: String,
+    pub total_time: f64,
+    pub schedules: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileOptions {
+    pub engine: String,
+    pub clock: String,
+    pub threads: bool,
+    pub builtins: bool,
+}
+impl Default for ProfileOptions {
+    fn default() -> Self {
+        Self {
+            engine: "cprofile".into(),
+            clock: "wall".into(),
+            threads: true,
+            builtins: true,
+        }
+    }
 }
 
 impl ProfileReport {
@@ -183,6 +213,9 @@ pub fn load_json_lines(text: &str) -> anyhow::Result<ProfileReport> {
         };
         let v: serde_json::Value = serde_json::from_str(json.trim())?;
         if v.get("event").and_then(|e| e.as_str()) == Some("summary") {
+            report.engine = v["engine"].as_str().unwrap_or("cprofile").into();
+            report.sampling = v["sampling"].as_bool().unwrap_or(false);
+            report.threads = serde_json::from_value(v["threads"].clone()).unwrap_or_default();
             report.total_time = v["total_time"].as_f64().unwrap_or(0.0);
             report.total_calls = v["total_calls"].as_u64().unwrap_or(0);
             report.elapsed = v["elapsed"].as_f64().unwrap_or(0.0);
@@ -236,6 +269,7 @@ pub fn load_json_lines(text: &str) -> anyhow::Result<ProfileReport> {
 
 /// A run under the cProfile runner; the report becomes available after the process exits.
 pub struct ProfileRun {
+    pstat_file: PathBuf,
     pub id: u64,
     pub name: String,
     pub command_line: String,
@@ -255,7 +289,28 @@ pub fn run_with_profiler(
     interpreter: Option<&Interpreter>,
     project_root: &Path,
 ) -> anyhow::Result<ProfileRun> {
+    run_with_profiler_opts(
+        id,
+        cfg,
+        interpreter,
+        project_root,
+        &ProfileOptions::default(),
+    )
+}
+pub fn run_with_profiler_opts(
+    id: u64,
+    cfg: &RunConfig,
+    interpreter: Option<&Interpreter>,
+    project_root: &Path,
+    options: &ProfileOptions,
+) -> anyhow::Result<ProfileRun> {
+    anyhow::ensure!(
+        matches!(options.engine.as_str(), "cprofile" | "yappi" | "vmprof"),
+        "Choose cProfile, yappi or vmprof"
+    );
     let cmd = PythonCommand::for_config(cfg, interpreter, project_root, "Profile")?;
+    let directory = project_root.join(".rustpy/profiles");
+    std::fs::create_dir_all(&directory)?;
     let runner_file = std::env::temp_dir().join(format!(
         "rustpy-profile-runner-{}-{}.py",
         std::process::id(),
@@ -268,7 +323,41 @@ pub fn run_with_profiler(
     args.extend(inserted.iter().cloned());
     args.extend(cmd.target.iter().cloned());
     let command_line = cmd.command_line(&inserted);
-    let process = match Streamed::spawn(&cmd.python, &args, &cmd.cwd, &cmd.env, cmd.stdin()) {
+    let mut pstat_file = directory.join(format!(
+        "session-{id}-{}.pstat",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    if options.engine == "vmprof" {
+        pstat_file.set_extension("vmprof");
+    }
+    let mut env = cmd.env.clone();
+    env.extend([
+        ("RUSTPY_PROFILE_ENGINE".into(), options.engine.clone()),
+        ("RUSTPY_PROFILE_CLOCK".into(), options.clock.clone()),
+        (
+            "RUSTPY_PROFILE_THREADS".into(),
+            if options.threads { "1" } else { "0" }.into(),
+        ),
+        (
+            "RUSTPY_PROFILE_BUILTINS".into(),
+            if options.builtins { "1" } else { "0" }.into(),
+        ),
+        (
+            "RUSTPY_PROFILE_PSTAT".into(),
+            pstat_file.display().to_string(),
+        ),
+    ]);
+    let process = match Streamed::spawn_with_environment(
+        &cmd.python,
+        &args,
+        &cmd.cwd,
+        &env,
+        cmd.stdin(),
+        cmd.inherit_environment,
+    ) {
         Ok(p) => p,
         Err(e) => {
             let _ = std::fs::remove_file(&runner_file);
@@ -276,6 +365,7 @@ pub fn run_with_profiler(
         }
     };
     Ok(ProfileRun {
+        pstat_file,
         id,
         name: cfg.name.clone(),
         command_line,
@@ -307,10 +397,14 @@ impl ProfileRun {
                 self.exit_code = exit.code();
                 let _ = std::fs::remove_file(&self.runner_file);
                 match load_json_lines(&self.profile_lines) {
-                    Ok(r) => {
+                    Ok(mut r) => {
+                        r.raw_file = self.pstat_file.is_file().then(|| self.pstat_file.clone());
+                        if !r.sampling {
+                            r.pstat_file = r.raw_file.clone();
+                        }
                         out.push((
                             format!(
-                                "Profile: {} function(s), {} call(s), {:.3}s total",
+                                "Profile: {} function(s), {} counts, {:.3}s total",
                                 r.functions.len(),
                                 r.total_calls,
                                 r.total_time
@@ -340,6 +434,9 @@ impl ProfileRun {
 
     pub fn stop(&mut self) {
         self.process.stop();
+    }
+    pub fn finish_and_collect(&mut self) {
+        self.process.interrupt();
     }
 
     pub fn report(&self) -> Option<&ProfileReport> {

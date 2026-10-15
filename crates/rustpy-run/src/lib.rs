@@ -10,6 +10,7 @@ pub mod docs;
 pub use rustpy_project::interpreter;
 pub mod process;
 pub mod profile;
+pub mod profile_tools;
 mod streamed;
 pub mod typecollect;
 

@@ -207,6 +207,7 @@ mod service_profile_accessibility_tests;
 mod session_ui;
 mod settings_ui;
 mod coverage_ui;
+mod profiler_ui;
 mod services_workspace;
 mod code_style_ui;
 mod python_style_ui;
@@ -9039,6 +9040,7 @@ impl IdeApp {
                 }
             }
             BottomTool::Profiler => {
+                self.profiler_options();
                 let mono = egui::FontId::new(
                     self.settings.editor.font_size.max(10.0),
                     crate::theme::mono_family(false, false),
