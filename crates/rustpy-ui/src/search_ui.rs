@@ -17,6 +17,10 @@ use crate::symbol_index::{FoundSymbol, IndexSnapshot};
 use crate::theme::UiTheme;
 use rustpy_index::{RootKind, SymbolKind};
 
+#[path = "search_ui/everywhere_features.rs"]
+mod everywhere_features;
+pub use everywhere_features::{Destination, ExtraItem};
+
 /// File edits `(path, [(range, new text)])`, ranges in the editor's (or the
 /// file's) current text.
 pub type FileEdits = Vec<(PathBuf, Vec<(TextRange, String)>)>;
@@ -29,6 +33,8 @@ pub enum NavEvent {
         column: Option<usize>,
     },
     RunAction(Action),
+    SearchDestination(Destination),
+    SearchMemory(rustpy_settings::navigation_search::NavigationSearch),
     Status(String),
     /// Files were modified on disk (replace in files).
     FilesChanged,
@@ -1014,6 +1020,7 @@ impl FindInFiles {
             || self.scope != self.last_scope
             || self.directory != self.last_directory
         {
+            self.last_scope_filter = self.scope_filter.clone();
             self.last_query = self.query.clone();
             self.last_options = self.options.clone();
             self.last_scope = self.scope;
@@ -1113,6 +1120,10 @@ pub enum EverywhereTab {
     Files,
     Symbols,
     Actions,
+    Text,
+    Git,
+    Endpoints,
+    Settings,
 }
 
 impl EverywhereTab {
@@ -1123,7 +1134,7 @@ impl EverywhereTab {
             EverywhereTab::Classes => Some(Action::GoToClass),
             EverywhereTab::Files => Some(Action::GoToFile),
             EverywhereTab::Symbols => Some(Action::GoToSymbol),
-            EverywhereTab::All | EverywhereTab::Actions => None,
+            _ => None,
         }
     }
 }
@@ -1131,6 +1142,7 @@ impl EverywhereTab {
 /// One row in Search Everywhere / Go to File / Recent Files.
 #[derive(Clone, Debug)]
 pub enum NavItem {
+    Extra { item: ExtraItem, score: i32 },
     File {
         path: PathBuf,
         score: i32,
@@ -1213,7 +1225,8 @@ impl NavItem {
             NavItem::File { score, .. }
             | NavItem::Symbol { score, .. }
             | NavItem::Action { score, .. }
-            | NavItem::Tool { score, .. } => *score,
+            | NavItem::Tool { score, .. }
+            | NavItem::Extra { score, .. } => *score,
         }
     }
 }
@@ -1252,12 +1265,22 @@ pub struct SearchEverywhere {
     file_index_generation: u64,
     /// The file index was not built yet when the items were computed.
     file_indexing: bool,
+    pub memory: rustpy_settings::navigation_search::NavigationSearch,
+    scope_filter: String,
+    last_scope_filter: String,
+    preview: bool,
+    providers: everywhere_features::Snapshot,
+    provider_job: Option<TaskHandle<everywhere_features::Snapshot>>,
+    provider_buffers: HashMap<PathBuf, String>,
+    git_limit: usize,
+    abbreviation: String,
 }
 
 impl NavItem {
     /// Full unelided authority used by the painted row and live selection.
     fn accessible_label(&self, root: &Path, keymap: &Keymap) -> String {
         match self {
+            Self::Extra { item, .. } => format!("{} — {}", item.label, item.detail),
             Self::File { path, .. } => {
                 format!("File {}", path.strip_prefix(root).unwrap_or(path).display())
             }
@@ -1319,6 +1342,8 @@ impl Default for SearchEverywhere {
             project_scope: None,
             file_index_generation: 0,
             file_indexing: false,
+            memory: Default::default(), scope_filter: String::new(), last_scope_filter: String::new(),
+            preview: true, providers: Default::default(), provider_job: None, provider_buffers: HashMap::new(), git_limit: 100, abbreviation: String::new(),
         }
     }
 }
@@ -1417,11 +1442,12 @@ impl SearchEverywhere {
                     });
                 }
             }
-            self.items = items;
-            self.selected = 0;
-            return;
+            if matches!(tab, EverywhereTab::Files) {
+                self.add_pinned(&mut items);
+                self.items = items; self.selected = 0; return;
+            }
         }
-        if matches!(tab, EverywhereTab::All | EverywhereTab::Files) {
+        if !q.is_empty() && matches!(tab, EverywhereTab::All | EverywhereTab::Files) {
             // Scored against the cached project list: no disk walk per keystroke.
             let found = match (&self.file_index, &self.project_scope) {
                 (Some(index), Some(scope)) => match index.files_for(scope) {
@@ -1443,7 +1469,7 @@ impl SearchEverywhere {
                     let name_query = name_query.trim();
                     if !name_query.is_empty() && !name_query.contains('/') {
                         for (p, s) in library.search_files(
-                            &|name: &str| rustpy_search::fuzzy_score(name, name_query),
+                            &|name: &str| everywhere_features::match_score(name, name_query),
                             40,
                         ) {
                             // Project sources on `sys.path` are found above already.
@@ -1463,7 +1489,7 @@ impl SearchEverywhere {
                 }
             }
         }
-        if matches!(
+        if !q.is_empty() && matches!(
             tab,
             EverywhereTab::All | EverywhereTab::Classes | EverywhereTab::Symbols
         ) {
@@ -1477,7 +1503,7 @@ impl SearchEverywhere {
                     classes_only,
                     self.include_non_project,
                     SYMBOL_LIMIT,
-                    &rustpy_search::fuzzy_score,
+                    &everywhere_features::match_score,
                 );
                 items.extend(
                     found
@@ -1503,7 +1529,7 @@ impl SearchEverywhere {
                     continue;
                 }
                 let (container, leaf) = name.rsplit_once('.').unwrap_or(("", name.as_str()));
-                if let Some(s) = rustpy_search::fuzzy_score(leaf, q) {
+                if let Some(s) = everywhere_features::match_score(leaf, q) {
                     items.push(NavItem::Symbol {
                         name: leaf.to_owned(),
                         detail: detail.clone(),
@@ -1517,14 +1543,14 @@ impl SearchEverywhere {
                 }
             }
         }
-        if matches!(tab, EverywhereTab::All | EverywhereTab::Actions) {
+        if !q.is_empty() && matches!(tab, EverywhereTab::All | EverywhereTab::Actions) {
             for a in Action::ALL {
                 let text = a.text();
                 // In a translated UI the English name finds the action too.
                 let english = (text != a.english_text())
-                    .then(|| rustpy_search::fuzzy_score(a.english_text(), q))
+                    .then(|| everywhere_features::match_score(a.english_text(), q))
                     .flatten();
-                if let Some(s) = rustpy_search::fuzzy_score(text, q).max(english) {
+                if let Some(s) = everywhere_features::match_score(text, q).max(english).max(everywhere_features::match_score(a.id(), q)) {
                     let _ = keymap;
                     items.push(NavItem::Action {
                         action: *a,
@@ -1534,8 +1560,8 @@ impl SearchEverywhere {
             }
             for t in tools {
                 // By name, or by its group ("External Tools", "Formatters").
-                if let Some(s) = rustpy_search::fuzzy_score(&t.name, q).or_else(|| {
-                    rustpy_search::fuzzy_score(&format!("{} {}", t.group, t.name), q)
+                if let Some(s) = everywhere_features::match_score(&t.name, q).or_else(|| {
+                    everywhere_features::match_score(&format!("{} {}", t.group, t.name), q)
                         .map(|s| s - 50)
                 }) {
                     items.push(NavItem::Tool {
@@ -1545,7 +1571,16 @@ impl SearchEverywhere {
                 }
             }
         }
-        items.sort_by_key(|i| std::cmp::Reverse(i.score()));
+        self.additional_items(root, q, tab, &mut items);
+        if !self.scope_filter.is_empty() {
+            items.retain(|item| match item {
+                NavItem::File { path, .. } | NavItem::Symbol { path, .. } => path.strip_prefix(root).unwrap_or(path).to_string_lossy().contains(&self.scope_filter),
+                NavItem::Extra { item, .. } => match &item.destination { Destination::File(path, _) => path.strip_prefix(root).unwrap_or(path).to_string_lossy().contains(&self.scope_filter), _ => true },
+                _ => true,
+            });
+        }
+        items.sort_by(|a,b| self.ranked_score(b).total_cmp(&self.ranked_score(a)));
+
         items.truncate(80);
         self.items = items;
         self.selected = 0;
@@ -1562,15 +1597,26 @@ impl SearchEverywhere {
         if !self.visible {
             return events;
         }
+        if let Some(result) = self.provider_job.as_mut().and_then(|job| job.try_result()) {
+            if let Ok(snapshot) = result { self.providers = snapshot; self.last_query = "\0".into(); }
+            self.provider_job = None;
+        }
+        if self.provider_job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(80)); }
         let file_index_changed = self
             .file_index
             .as_ref()
             .is_some_and(|i| i.generation() != self.file_index_generation);
+        if file_index_changed || self.scope_filter != self.last_scope_filter {
+            if let Some(paths) = self.file_index.as_ref().zip(self.project_scope.as_ref()).and_then(|(index,scope)| index.files_for(scope)) {
+                self.start_providers(root, paths.iter().filter(|path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().contains(&self.scope_filter)).take(256).cloned().collect(), self.provider_buffers.clone());
+            }
+        }
         if self.query != self.last_query
             || self.tab != self.last_tab
             || self.include_non_project != self.last_include
             || self.index.generation != self.last_generation
             || file_index_changed
+            || self.scope_filter != self.last_scope_filter
         {
             let selected = self.selected;
             let same_query = self.query == self.last_query && self.tab == self.last_tab;
@@ -1603,7 +1649,7 @@ impl SearchEverywhere {
                     self.include_non_project = !self.include_non_project;
                 }
                 ui.horizontal(|ui| {
-                    for (t, label) in [(EverywhereTab::All, "All"), (EverywhereTab::Classes, "Classes"), (EverywhereTab::Files, "Files"), (EverywhereTab::Symbols, "Symbols"), (EverywhereTab::Actions, "Actions")] {
+                    for &(t, label, _) in everywhere_features::TABS {
                         if ui.selectable_label(self.tab == t, label).clicked() {
                             self.tab = t;
                         }
@@ -1624,8 +1670,37 @@ impl SearchEverywhere {
                     EverywhereTab::Classes => "Type a class name (Class.member and module.Class work too)",
                     EverywhereTab::Files => "Type a file name, path/part or name:line",
                     EverywhereTab::Symbols => "Type a class, function, method or variable name",
-                    EverywhereTab::Actions => "Type an action name",
+                    EverywhereTab::Actions => "Type an action name or action ID",
+                    EverywhereTab::Text => "Search project text (bounded snapshot)",
+                    EverywhereTab::Git => "Search commits and branches",
+                    EverywhereTab::Endpoints => "Search HTTP method, path or handler",
+                    EverywhereTab::Settings => "Search settings pages and toggles",
                 };
+                ui.horizontal(|ui| {
+                    ui.label("Path scope:");
+                    ui.add(egui::TextEdit::singleline(&mut self.scope_filter).desired_width(160.0).hint_text("directory / path fragment"));
+                    ui.checkbox(&mut self.preview, "Preview");
+                    if let Some(NavItem::File { path, .. } | NavItem::Symbol { path, .. }) = self.items.get(self.selected) {
+                        let path = path.clone();
+                        let pinned = self.memory.pinned.contains(&path);
+                        if ui.button(if pinned { "Unpin" } else { "Pin recent" }).clicked() {
+                            self.memory.pinned.retain(|p| p != &path);
+                            if !pinned && self.memory.pinned.len()<64 { self.memory.pinned.push(path); }
+                            self.last_query = "\0".into(); events.push(NavEvent::SearchMemory(self.memory.clone()));
+                        }
+                    }
+                });
+                ui.collapsing("Custom abbreviation for selected action or file", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.abbreviation).desired_width(120.0).hint_text("abbreviation"));
+                        if ui.button("Bind abbreviation").clicked() {
+                            if let Some(item) = self.items.get(self.selected).cloned() {
+                                let alias = self.abbreviation.clone();
+                                if self.bind_abbreviation(&alias, &item) { events.push(NavEvent::SearchMemory(self.memory.clone())); }
+                            }
+                        }
+                    });
+                });
                 // Tab switches the result tab: take it before egui's focus
                 // traversal moves the keyboard off the query field.
                 let tab = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
@@ -1635,6 +1710,7 @@ impl SearchEverywhere {
                     self.focus = false;
                 }
                 let (up, down, enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+                let (up, down, enter) = (up && resp.has_focus(), down && resp.has_focus(), enter && resp.has_focus());
                 if down && self.selected + 1 < self.items.len() {
                     self.selected += 1;
                 }
@@ -1645,13 +1721,19 @@ impl SearchEverywhere {
                     close = true;
                 }
                 if tab {
-                    self.tab = match self.tab {
-                        EverywhereTab::All => EverywhereTab::Classes,
-                        EverywhereTab::Classes => EverywhereTab::Files,
-                        EverywhereTab::Files => EverywhereTab::Symbols,
-                        EverywhereTab::Symbols => EverywhereTab::Actions,
-                        EverywhereTab::Actions => EverywhereTab::All,
-                    };
+                    let index = everywhere_features::TABS.iter().position(|(tab,_,_)| *tab == self.tab).unwrap_or(0);
+                    self.tab = everywhere_features::TABS[(index+1)%everywhere_features::TABS.len()].0;
+                }
+                if matches!(self.tab, EverywhereTab::Text | EverywhereTab::Git | EverywhereTab::Endpoints) {
+                    ui.label(egui::RichText::new("Text/endpoint snapshot: up to 256 files / 4 MiB; choose a path scope to refine.").small().color(theme.text_dim));
+                    if self.tab == EverywhereTab::Git && self.providers.git_count >= self.git_limit && self.git_limit < 4096 {
+                        if ui.button("Load more Git history").clicked() {
+                            self.git_limit = (self.git_limit * 4).min(4096);
+                            let paths = self.providers.sources.iter().map(|(path,_)|path.clone()).collect();
+                            self.start_providers(root, paths, self.provider_buffers.clone());
+                            self.last_query = "\0".into();
+                        }
+                    }
                 }
                 if self.include_non_project && self.index.library_pending && self.tab != EverywhereTab::Actions {
                     ui.label(egui::RichText::new("Indexing the interpreter's libraries… non-project results are incomplete").color(theme.text_dim).small());
@@ -1692,6 +1774,10 @@ impl SearchEverywhere {
                         let dim = if selected { Color32::from_gray(220) } else { theme.text_dim };
                         let y = rect.center().y;
                         match item {
+                            NavItem::Extra { item, .. } => {
+                                ui.painter().text(egui::pos2(rect.left()+8.0,y), Align2::LEFT_CENTER, &item.label, egui::FontId::proportional(13.5), fg);
+                                resp.clone().on_hover_text(&item.detail);
+                            }
                             NavItem::File { path, .. } => {
                                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                                 // Files outside the project (libraries) show their whole directory.
@@ -1757,17 +1843,24 @@ impl SearchEverywhere {
                         }
                     }
                 });
+                if self.preview { self.preview_ui(ui); }
                 if let Some(idx) = activate {
                     if let Some(item) = self.items.get(idx).cloned() {
+                        self.learn_selection(&item);
+                        events.push(NavEvent::SearchMemory(self.memory.clone()));
                         let (_, suffix) = rustpy_search::split_line_suffix(self.query.trim());
                         match item {
+                            NavItem::Extra { item, .. } => {
+                                if let Destination::Tab(tab) = item.destination { self.tab = tab; self.query.clear(); self.focus = true; }
+                                else { events.push(NavEvent::SearchDestination(item.destination)); }
+                            }
                             NavItem::File { path, .. } => events.push(NavEvent::OpenFile { path, line: suffix.map(|(l, _)| l.saturating_sub(1)), column: suffix.and_then(|(_, c)| c).map(|c| c.saturating_sub(1)) }),
                             NavItem::Symbol { path, line, .. } => events.push(NavEvent::OpenFile { path, line: Some(line), column: None }),
                             NavItem::Action { action, .. } => events.push(NavEvent::RunAction(action)),
                             // On the active editor's file, as Tools › External Tools does.
                             NavItem::Tool { tool, .. } => crate::external_tools::request_run(ctx, crate::external_tools::ToolRequest { name: tool.name, file: None }),
                         }
-                        close = true;
+                        close = !self.query.is_empty() || !matches!(self.items.get(idx), Some(NavItem::Extra { item: ExtraItem { destination: Destination::Tab(_), .. }, .. }));
                     }
                 }
             });
@@ -1783,6 +1876,7 @@ impl SearchEverywhere {
         }
         if close {
             self.visible = false;
+            if let Some(job) = &self.provider_job { job.cancel(); }
         }
         events
     }
@@ -2592,7 +2686,7 @@ mod tests {
             "status is linked to actual query owner"
         );
         let (_, events) = paint(&mut popup, 0.3, Some(egui::Key::Enter));
-        assert!(matches!(events.as_slice(), [NavEvent::OpenFile { path, .. }] if path == &second));
+        assert!(matches!(events.as_slice(), [NavEvent::SearchMemory(_), NavEvent::OpenFile { path, .. }] if path == &second));
         assert!(!popup.visible);
         let (update, _) = paint(&mut popup, 0.4, None);
         assert!(!update

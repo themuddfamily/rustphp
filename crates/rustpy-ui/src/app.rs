@@ -160,6 +160,7 @@ mod save_ui;
 #[cfg(test)]
 mod scratch_todo_connected_tests;
 mod scratches_ui;
+mod search_navigation;
 mod search_everywhere_gesture;
 #[cfg(test)]
 mod search_everywhere_gesture_ownership_tests;
@@ -5159,13 +5160,22 @@ impl IdeApp {
                 self.everywhere.set_unsaved(unsaved);
             }
         }
+        self.prepare_search_navigation();
         self.everywhere.open(tab);
     }
 
     fn handle_nav_event(&mut self, ev: NavEvent, ctx: &egui::Context) {
         match ev {
+            NavEvent::SearchMemory(memory) => {
+                self.settings.navigation_search = memory;
+                if let Err(error) = self.settings.save() { self.set_status(format!("Cannot save search preferences: {error}")); }
+            }
+            NavEvent::SearchDestination(destination) => self.handle_search_destination(destination, ctx),
             NavEvent::OpenFile { path, line, column } => {
                 if path.is_dir() {
+                    if let Some(project) = &mut self.project { project.tree.reveal(&path); project.tree.selected = Some(path); }
+                    self.left_tool = LeftTool::Project;
+                    self.layout.left_visible = true;
                     return;
                 }
                 self.mark_nav_jump();

@@ -4,6 +4,7 @@
 //! lives in `<project>/.rustpy/workspace.json` (the `.idea` equivalent), and
 //! the shareable project structure in `<project>/.rustpy/project.json`.
 
+pub mod navigation_search;
 pub mod bundle;
 pub mod copyright;
 pub mod editorconfig;
@@ -674,6 +675,7 @@ pub struct Settings {
     pub copyright_profiles: copyright::CopyrightProfilesSettings,
     pub todo: todo::TodoSettings,
     pub completion: CompletionPrefs,
+    pub navigation_search: navigation_search::NavigationSearch,
     pub disabled_intentions: Vec<String>,
     pub refactoring: RefactoringSettings,
     pub external_tools: Vec<ExternalTool>,
