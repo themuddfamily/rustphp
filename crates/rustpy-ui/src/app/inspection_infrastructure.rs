@@ -105,7 +105,7 @@ impl IdeApp {
             }
             if ui.add_enabled(!state.profile_path.trim().is_empty(), egui::Button::new("Import XML")).clicked(){let path=PathBuf::from(state.profile_path.trim());{let mut imported=profiles.clone();match imported.import_file(&path){
                 Ok(profile)=>{if names.contains(&profile.name){message=Some("A profile with this name exists; rename or copy it before importing".into());}else if state.profile_project{profiles.custom_severities=imported.custom_severities;if let Some(key)=&root_key {profiles.project.entry(key.clone()).or_default().push(profile.clone());profiles.project_active.insert(key.clone(),profile.name);}}else{profiles.custom_severities=imported.custom_severities;profiles.active=profile.name.clone();profiles.ide.push(profile);}},Err(error)=>message=Some(error)}}}
-            if ui.add_enabled(!state.profile_path.trim().is_empty(), egui::Button::new("Export XML")).clicked(){if let Ok(profile)=profiles.resolved(root.as_deref()){let path=PathBuf::from(state.profile_path.trim());{if let Err(error)=std::fs::write(path,profiles.export_profile(&profile)){message=Some(error.to_string());}}}}
+            if ui.add_enabled(!state.profile_path.trim().is_empty(), egui::Button::new("Export XML")).clicked(){if let Ok(profile)=profiles.resolved(root.as_deref()){let path=PathBuf::from(state.profile_path.trim());if let Err(error)=std::fs::write(path,profiles.export_profile(&profile)){message=Some(error.to_string());}}}
         });
         let project_entry = root_key
             .as_ref()
@@ -821,7 +821,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| app.inspection_runner_dialog(ctx));
+        let _ = ctx.run_ui(input, |ui| app.inspection_runner_dialog(ui.ctx()));
         assert!(!app.bg.problems.infrastructure.dialog);
         assert_eq!(app.tabs[index].state.doc.text(), source);
     }

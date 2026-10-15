@@ -349,7 +349,7 @@ mod tests {
         let mut state = Some(state);
         let context = egui::Context::default();
         crate::theme::install_fonts(&context);
-        let output = context.run(
+        let output = context.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -358,6 +358,7 @@ mod tests {
                 ..Default::default()
             },
             |context| {
+                let context = context.ctx();
                 if let Some(state) = state.take() {
                     app.draw_extract_dialog(context, state);
                 }

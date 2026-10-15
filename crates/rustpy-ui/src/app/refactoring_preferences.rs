@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn actual_refactoring_undo_prompts_then_preserves_redo_and_shared_document_tag() {
         let mut app = fixture();
-        let shared = app.tabs[0].state.doc.clone();
+        let shared = app.tabs[0].state.doc.share();
         let request = request(&mut app);
         assert!(app.apply_refactoring_undo(&request));
         assert_eq!(app.tabs[0].state.doc.text(), "old = 1\n");

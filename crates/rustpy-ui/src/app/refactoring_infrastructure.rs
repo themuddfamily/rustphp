@@ -973,6 +973,7 @@ impl UndoGroup {
                         Some(snapshot.revision),
                         limits,
                     )
+                    .map(|_| ())
                     .map_err(|e| e.to_string())
                 });
             if let Err(error) = result {

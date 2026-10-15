@@ -107,7 +107,7 @@ impl IdeApp {
             let destinations=if pull{&state.catalogue.bases}else{&state.catalogue.subclasses};
             let mut selected=None;
             for (index,destination) in destinations.iter().enumerate(){
-                let label=format!("{} — {} (byte {})",destination.class.name,destination.path.display(),destination.class.range.start());
+                let label=format!("{} — {} (byte {})",destination.class.name,destination.path.display(),u32::from(destination.class.range.start()));
                 if pull {if ui.radio(state.destinations[index],label).clicked(){selected=Some(index);}}
                 else{ui.checkbox(&mut state.destinations[index],label);}
             }
@@ -235,7 +235,7 @@ mod tests {
         let context = egui::Context::default();
         crate::theme::install_fonts(&context);
         let mut state = Some(state);
-        let output = context.run(
+        let output = context.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -244,6 +244,7 @@ mod tests {
                 ..Default::default()
             },
             |context| {
+                let context = context.ctx();
                 app.draw_member_refactoring(context, state.take().unwrap());
             },
         );

@@ -579,7 +579,7 @@ mod tests {
 
     #[test]
     fn static_popup_imports_actual_owner_and_inserts_qualified_member() {
-        let (root, mut app, _) = app("prod\n");
+        let (root, app, _) = app("prod\n");
         let helper = root.path().join("helper.py");
         std::fs::write(&helper,"class Factory:\n    @staticmethod\n    def produce(value: int) -> int:\n        return value\n    def ordinary(self): pass\n").unwrap();
         let (db, file) = app.analysis_file(0).unwrap();

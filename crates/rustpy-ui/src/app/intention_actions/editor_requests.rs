@@ -440,8 +440,8 @@ mod tests {
             "change",
         );
         let context = egui::Context::default();
-        let _ = context.run(egui::RawInput::default(), |ctx| {
-            app.editor_request_dialog(ctx)
+        let _ = context.run_ui(egui::RawInput::default(), |ui| {
+            app.editor_request_dialog(ui.ctx())
         });
         assert!(app.intention_menu.editor.is_none());
         assert!(app.tabs[index].state.doc.text().contains("'#123456'"));
@@ -451,8 +451,8 @@ mod tests {
         let (mut app, _root) = app("value = r'a+'\n");
         app.begin_editor_request(Request::Editor(EditorRequest::Regex("a+".into())));
         let context = egui::Context::default();
-        let _ = context.run(egui::RawInput::default(), |ctx| {
-            app.editor_request_dialog(ctx)
+        let _ = context.run_ui(egui::RawInput::default(), |ui| {
+            app.editor_request_dialog(ui.ctx())
         });
         assert!(matches!(&app.dialog,Dialog::CheckRegex{pattern,..}if pattern=="a+"));
         assert_eq!(

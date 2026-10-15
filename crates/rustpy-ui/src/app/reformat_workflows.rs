@@ -1646,7 +1646,7 @@ mod tests {
         let context = egui::Context::default();
         crate::theme::install_fonts(&context);
         let mut state = Some(state);
-        let output = context.run(
+        let output = context.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1654,7 +1654,7 @@ mod tests {
                 )),
                 ..Default::default()
             },
-            |ctx| app.draw_reformat_dialog(ctx, state.take().unwrap()),
+            |ui| app.draw_reformat_dialog(ui.ctx(), state.take().unwrap()),
         );
         for label in [
             "Whole file",
