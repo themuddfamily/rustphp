@@ -275,7 +275,8 @@ impl IdeApp {
             self.set_status(format!("Cannot save run configurations: {error}"));
             return;
         }
-        let prompt = cfg.parameters.contains("$Prompt$")
+        let prompt = self.before_launch_requires_prompt(&cfg)
+            || cfg.parameters.contains("$Prompt$")
             || cfg
                 .working_dir
                 .as_ref()
@@ -308,11 +309,20 @@ impl IdeApp {
     }
 
     fn launch_now(&mut self, cfg: RunConfig, mode: RunMode, replaces: Option<u64>) {
+        self.launch_now_with_prompt(cfg, mode, replaces, None);
+    }
+    fn launch_now_with_prompt(
+        &mut self,
+        cfg: RunConfig,
+        mode: RunMode,
+        replaces: Option<u64>,
+        prompt: Option<&str>,
+    ) {
         if let Some(problem) = self.launch_problem(&cfg, mode) {
             self.set_status(problem);
             return;
         }
-        if self.prepare_run_workflow(&cfg, mode, replaces) {
+        if self.prepare_run_workflow(&cfg, mode, replaces, prompt) {
             return;
         }
         self.launch_after_workflow(cfg, mode, replaces);
@@ -1354,7 +1364,7 @@ impl IdeApp {
                         wd.to_string_lossy().replace("$Prompt$", &answer),
                     ));
                 }
-                self.launch_now(cfg, mode, replaces);
+                self.launch_now_with_prompt(cfg, mode, replaces, Some(&answer));
             }
         }
     }

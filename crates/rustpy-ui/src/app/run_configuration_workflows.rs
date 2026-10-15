@@ -598,6 +598,53 @@ impl IdeApp {
 mod tests {
     use super::*;
     #[test]
+    fn external_prerequisite_captures_prompt_as_one_argument_and_tool_environment() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(directory.path().into()));
+        let mut tool = rustpy_settings::ExternalTool {
+            name: "Prepare".into(),
+            program: "provider".into(),
+            arguments: "--answer $Prompt$".into(),
+            ..Default::default()
+        };
+        tool.options.inherit_environment = false;
+        tool.options
+            .environment
+            .insert("TOOL_ONLY".into(), "yes".into());
+        app.settings.external_tools.push(tool);
+        let mut cfg = RunConfig::default();
+        cfg.workflow.before_launch.push(run_workflow::BeforeLaunch {
+            enabled: true,
+            task: Task::ExternalTool {
+                name: "Prepare".into(),
+            },
+        });
+        assert!(app.before_launch_requires_prompt(&cfg));
+        let plan = run_workflow::before_plan(&cfg, &[]).unwrap();
+        assert!(app
+            .prepare_before_steps(&cfg, plan.clone(), None)
+            .err()
+            .unwrap()
+            .contains("prompt"));
+        let answer = "two words 'literal'";
+        let mut steps = app.prepare_before_steps(&cfg, plan, Some(answer)).unwrap();
+        let Action::Command { command, .. } = steps.remove(0).action else {
+            panic!("not a command")
+        };
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["--answer", answer]);
+        assert_eq!(
+            command
+                .get_envs()
+                .find(|(key, _)| *key == "TOOL_ONLY")
+                .unwrap()
+                .1,
+            Some(std::ffi::OsStr::new("yes"))
+        );
+        assert!(app.settings.external_tools[0]
+            .arguments
+            .contains("$Prompt$"));
+    }
+    #[test]
     fn prerequisite_preflight_keeps_quoted_arguments_and_environment_without_spawning() {
         let directory = tempfile::tempdir().unwrap();
         let app = IdeApp::new(Settings::default(), Some(directory.path().into()));
