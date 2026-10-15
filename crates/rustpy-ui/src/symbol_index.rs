@@ -425,6 +425,24 @@ impl IndexSnapshot {
             .collect()
     }
 
+    /// Class-only import lookup, preserving public re-export preference and
+    /// applying the kind filter before the index's bounded result selection.
+    pub fn import_class_names(&self, prefix: &str, limit: usize) -> Vec<ImportableName> {
+        let Some(library) = &self.library else {
+            return Vec::new();
+        };
+        let lower = prefix.to_lowercase();
+        let matches = |name: &str| rustpy_semantic::features::matches_prefix(name, &lower);
+        library
+            .class_import_candidates(&lower, &matches, limit)
+            .into_iter()
+            .map(|candidate| ImportableName {
+                module: candidate.module,
+                name: candidate.name,
+                kind: CompletionKind::Class,
+            })
+            .collect()
+    }
     /// Modules of the interpreter's libraries to import exactly `name` from.
     pub fn import_modules(&self, name: &str, limit: usize) -> Vec<String> {
         self.library

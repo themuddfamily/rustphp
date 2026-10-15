@@ -223,14 +223,29 @@ impl ClassInfo {
                         });
                     }
                     // Instance attributes assigned on self inside the method.
-                    if matches!(kind, MemberKind::Method | MemberKind::Property) {
+                    let canonical_class_receiver = kind == MemberKind::ClassMethod
+                        && decos.len() == 1
+                        && decos[0] == "classmethod"
+                        && file.scopes.resolve(self.scope, "classmethod").is_none();
+                    if matches!(kind, MemberKind::Method | MemberKind::Property)
+                        || canonical_class_receiver
+                    {
                         let self_name = f
                             .params()
                             .and_then(|p| p.params().next())
                             .and_then(|p| p.name())
                             .map(|t| t.text().to_string());
                         if let (Some(self_name), Some(fbody)) = (self_name, f.body()) {
-                            self.collect_self_attrs(file, &fbody, &self_name);
+                            self.collect_receiver_attrs(
+                                file,
+                                &fbody,
+                                &self_name,
+                                if kind == MemberKind::ClassMethod {
+                                    MemberKind::ClassVar
+                                } else {
+                                    MemberKind::InstanceVar
+                                },
+                            );
                         }
                     }
                 }
@@ -374,12 +389,27 @@ impl ClassInfo {
         body: &ast::Block,
         self_name: &str,
     ) {
-        for node in body.syntax().descendants() {
+        self.collect_receiver_attrs(file, body, self_name, MemberKind::InstanceVar);
+    }
+
+    fn collect_receiver_attrs(
+        &mut self,
+        file: &FileInfo,
+        body: &ast::Block,
+        self_name: &str,
+        kind: MemberKind,
+    ) {
+        let mut nodes = body.syntax().preorder();
+        while let Some(event) = nodes.next() {
+            let rustpy_syntax::rowan::WalkEvent::Enter(node) = event else {
+                continue;
+            };
             // Don't descend into nested defs/classes.
             if matches!(
                 node.kind(),
                 SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::LAMBDA_EXPR
             ) {
+                nodes.skip_subtree();
                 continue;
             }
             let (targets, value, ann): (Vec<ast::Expr>, Option<TextRange>, Option<TextRange>) =
@@ -403,7 +433,7 @@ impl ClassInfo {
                     _ => continue,
                 };
             for t in targets {
-                self.self_attr_target(file, &t, self_name, value, ann);
+                self.self_attr_target(file, &t, self_name, value, ann, kind);
             }
         }
     }
@@ -415,6 +445,7 @@ impl ClassInfo {
         self_name: &str,
         value: Option<TextRange>,
         ann: Option<TextRange>,
+        kind: MemberKind,
     ) {
         match t {
             ast::Expr::Attribute(a) => {
@@ -427,7 +458,7 @@ impl ClassInfo {
                         let replace = match existing {
                             None => true,
                             Some(m) => {
-                                m.kind == MemberKind::InstanceVar
+                                m.kind == kind
                                     && m.annotation.is_none()
                                     && (ann.is_some() || (m.value.is_none() && value.is_some()))
                             }
@@ -437,7 +468,7 @@ impl ClassInfo {
                                 name.clone(),
                                 Member {
                                     name,
-                                    kind: MemberKind::InstanceVar,
+                                    kind,
                                     file: file.id,
                                     range: attr.text_range(),
                                     binding: None,
@@ -452,12 +483,12 @@ impl ClassInfo {
             }
             ast::Expr::Tuple(tu) => {
                 for e in tu.elements() {
-                    self.self_attr_target(file, &e, self_name, None, None);
+                    self.self_attr_target(file, &e, self_name, None, None, kind);
                 }
             }
             ast::Expr::Paren(p) => {
                 if let Some(i) = p.inner() {
-                    self.self_attr_target(file, &i, self_name, value, ann);
+                    self.self_attr_target(file, &i, self_name, value, ann, kind);
                 }
             }
             _ => {}

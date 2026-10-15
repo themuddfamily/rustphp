@@ -357,6 +357,8 @@ impl Inferer<'_> {
         match variable {
             Type::DeclaredTypeVar(definition) => Some(&definition.key),
             Type::TypeVar(name) => Some(name),
+            Type::ParamSpec(definition) => Some(&definition.key),
+            Type::TypeVarTuple(definition) => Some(&definition.key),
             _ => None,
         }
     }
@@ -366,10 +368,27 @@ impl Inferer<'_> {
         arguments: &[Type],
         name: &str,
     ) -> Option<Type> {
-        self.class_parameter_types(class)
+        let parameters = self.class_parameter_types(class);
+        let index = parameters
             .iter()
-            .position(|parameter| Self::typevar_substitution_key(parameter) == Some(name))
-            .and_then(|index| arguments.get(index).cloned())
+            .position(|parameter| Self::typevar_substitution_key(parameter) == Some(name))?;
+        let pack = parameters
+            .iter()
+            .position(|parameter| matches!(parameter, Type::TypeVarTuple(_)));
+        if let Some(pack) = pack {
+            let suffix = parameters.len() - pack - 1;
+            let end = arguments.len().checked_sub(suffix)?;
+            if end < pack {
+                return None;
+            }
+            if index == pack {
+                return Some(Type::TypePack(arguments.get(pack..end)?.to_vec()));
+            }
+            if index > pack {
+                return arguments.get(end + index - pack - 1).cloned();
+            }
+        }
+        arguments.get(index).cloned()
     }
 
     pub(super) fn accepts_typevar(&self, definition: &TypeVarDefinition, argument: &Type) -> bool {
@@ -449,6 +468,72 @@ impl Inferer<'_> {
         }
     }
 
+    pub(super) fn generic_parameter_variance(parameter: &Type) -> Option<(&str, Variance)> {
+        match parameter {
+            Type::DeclaredTypeVar(value) => Some((&value.key, value.variance)),
+            Type::ParamSpec(value) => Some((&value.key, value.variance)),
+            Type::TypeVarTuple(value) => Some((&value.key, value.variance)),
+            Type::Unpack(value) => Self::generic_parameter_variance(value),
+            _ => None,
+        }
+    }
+    pub(super) fn expanded_class_parameters<'p>(
+        &self,
+        parameters: &'p [Type],
+        count: usize,
+    ) -> Option<Vec<&'p Type>> {
+        if parameters.len() > 128 || count > 128 {
+            return None;
+        }
+        let packs: Vec<_> = parameters.iter().enumerate().filter(|(_,parameter)| matches!(parameter,Type::TypeVarTuple(_)) || matches!(parameter,Type::Unpack(value) if matches!(&**value,Type::TypeVarTuple(_)))).collect();
+        if packs.len() > 1 {
+            return None;
+        }
+        let Some((index, pack)) = packs.first().copied() else {
+            return (parameters.len() == count).then(|| parameters.iter().collect());
+        };
+        let fixed = parameters.len() - 1;
+        if count < fixed {
+            return None;
+        }
+        let mut result: Vec<_> = parameters[..index].iter().collect();
+        result.extend(std::iter::repeat_n(pack, count - fixed));
+        result.extend(parameters[index + 1..].iter());
+        Some(result)
+    }
+    pub(super) fn normalize_parameter_arguments(
+        &self,
+        parameters: &[Type],
+        arguments: &[Type],
+    ) -> Vec<Type> {
+        let Some(parameters) = self.expanded_class_parameters(parameters, arguments.len()) else {
+            return arguments.to_vec();
+        };
+        parameters
+            .into_iter()
+            .zip(arguments)
+            .map(|(parameter, argument)| {
+                if matches!(parameter, Type::ParamSpec(_)) {
+                    if let Type::Tuple(types) = argument {
+                        return Type::ParameterList(
+                            types
+                                .iter()
+                                .enumerate()
+                                .map(|(index, ty)| Param {
+                                    name: format!("p{index}").into(),
+                                    kind: ParamKind::PositionalOnly,
+                                    ty: ty.clone(),
+                                    has_default: false,
+                                    default_text: None,
+                                })
+                                .collect(),
+                        );
+                    }
+                }
+                argument.clone()
+            })
+            .collect()
+    }
     pub(super) fn generic_arguments_compatible(
         &self,
         class: &ClassRef,
@@ -462,35 +547,28 @@ impl Inferer<'_> {
             return false;
         }
         let parameters = self.class_parameter_types(class);
+        let Some(parameters) = self.expanded_class_parameters(&parameters, actual.len()) else {
+            return false;
+        };
         actual
             .iter()
             .zip(expected)
-            .enumerate()
-            .all(|(index, (argument, parameter))| {
+            .zip(parameters)
+            .all(|((argument, parameter), definition)| {
                 if matches!(parameter, Type::TypeVar(_) | Type::DeclaredTypeVar(_)) {
                     return self.is_compatible(argument, parameter);
                 }
-                let variance = match parameters.get(index) {
-                    Some(Type::DeclaredTypeVar(definition)) => definition.variance,
-                    _ => Variance::Invariant,
+                let (key, variance) = Self::generic_parameter_variance(definition)
+                    .unwrap_or(("", Variance::Invariant));
+                let variance = if variance == Variance::Inferred {
+                    self.inferred_generic_variance(class, key)
+                } else {
+                    variance
                 };
                 match variance {
                     Variance::Covariant => self.is_compatible(argument, parameter),
                     Variance::Contravariant => self.is_compatible(parameter, argument),
-                    Variance::Inferred => {
-                        let Some(Type::DeclaredTypeVar(definition)) = parameters.get(index) else {
-                            return false;
-                        };
-                        match self.inferred_generic_variance(class, &definition.key) {
-                            Variance::Covariant => self.is_compatible(argument, parameter),
-                            Variance::Contravariant => self.is_compatible(parameter, argument),
-                            _ => {
-                                self.is_compatible(argument, parameter)
-                                    && self.is_compatible(parameter, argument)
-                            }
-                        }
-                    }
-                    Variance::Invariant => {
+                    _ => {
                         self.is_compatible(argument, parameter)
                             && self.is_compatible(parameter, argument)
                     }

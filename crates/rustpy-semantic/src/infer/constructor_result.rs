@@ -2,7 +2,7 @@
 use super::*;
 
 impl Inferer<'_> {
-    fn construction_metaclass(
+    pub(super) fn construction_metaclass(
         &self,
         class: &ClassRef,
         depth: usize,

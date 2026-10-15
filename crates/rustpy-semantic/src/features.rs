@@ -438,6 +438,8 @@ fn member_locations(db: &Analysis, inf: &Inferer<'_>, base: &Type, name: &str) -
             }
         }
         Type::Literal(_)
+        | Type::LiteralString
+        | Type::LiteralStringValue
         | Type::Tuple(_)
         | Type::None
         | Type::Function(_)
@@ -451,7 +453,9 @@ fn member_locations(db: &Analysis, inf: &Inferer<'_>, base: &Type, name: &str) -
                     Some(class.clone())
                 }
                 Type::Tuple(_) => inf.builtin_class("tuple"),
-                Type::Literal(crate::types::LiteralValue::Str(_)) => inf.builtin_class("str"),
+                Type::Literal(crate::types::LiteralValue::Str(_))
+                | Type::LiteralString
+                | Type::LiteralStringValue => inf.builtin_class("str"),
                 Type::Literal(crate::types::LiteralValue::Int(_)) => inf.builtin_class("int"),
                 Type::Literal(crate::types::LiteralValue::Bool(_)) => inf.builtin_class("bool"),
                 Type::Literal(crate::types::LiteralValue::Bytes(_)) => inf.builtin_class("bytes"),
@@ -575,9 +579,11 @@ fn type_locations(
                 depth + 1,
             );
         }
-        Type::Literal(_) | Type::Tuple(_) => {
+        Type::Literal(_) | Type::LiteralString | Type::LiteralStringValue | Type::Tuple(_) => {
             let name = match ty {
-                Type::Literal(crate::types::LiteralValue::Str(_)) => "str",
+                Type::Literal(crate::types::LiteralValue::Str(_))
+                | Type::LiteralString
+                | Type::LiteralStringValue => "str",
                 Type::Literal(crate::types::LiteralValue::Int(_)) => "int",
                 Type::Literal(crate::types::LiteralValue::Bool(_)) => "bool",
                 Type::Literal(crate::types::LiteralValue::Bytes(_)) => "bytes",
@@ -1176,6 +1182,9 @@ fn has_module_getattr(m: &FileInfo) -> bool {
 /// (after `def` in a class body: the overridable base-class methods).
 pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<CompletionItem> {
     let offset = crate::clamp_offset(file, offset);
+    if let Some(context) = crate::basic_completion::complete(db, file, offset) {
+        return context.items;
+    }
     match completion_context(&file.text, offset) {
         CompletionContext::Code => {}
         CompletionContext::DefinitionName => {
@@ -1514,7 +1523,7 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
         }
     }
     for kw in PYTHON_KEYWORDS {
-        if !seen.contains(*kw) {
+        if !seen.contains(*kw) && crate::basic_completion::keyword_allowed(db, file, offset, kw) {
             items.push(CompletionItem {
                 label: SmolStr::new(kw),
                 kind: CompletionKind::Keyword,
@@ -1664,7 +1673,19 @@ pub fn matches_prefix(label: &str, lower_prefix: &str) -> bool {
         }
         prev = c;
     }
-    it.peek().is_none()
+    if it.peek().is_none() {
+        return true;
+    }
+    // A fuzzy subsequence can span the middle of an identifier as well as
+    // its humps. The lookup ranks it after contiguous and hump matches.
+    let mut wanted = lower_prefix.chars();
+    let mut next = wanted.next();
+    for ch in ll.chars() {
+        if next == Some(ch) {
+            next = wanted.next();
+        }
+    }
+    next.is_none()
 }
 
 #[cfg(test)]

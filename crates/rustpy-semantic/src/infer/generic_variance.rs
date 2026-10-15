@@ -598,10 +598,36 @@ impl Inferer<'_> {
                 positive: definition.key == key,
                 negative: false,
             },
+            Type::ParamSpec(definition) => Polarity {
+                positive: definition.key == key,
+                negative: false,
+            },
+            Type::TypeVarTuple(definition) => Polarity {
+                positive: definition.key == key,
+                negative: false,
+            },
+            Type::Unpack(value) => self.type_usage(value, key, budget),
+            Type::ParameterList(parameters) => {
+                let mut result = Polarity::default();
+                for parameter in parameters {
+                    result.merge(self.type_usage(&parameter.ty, key, budget));
+                }
+                result
+            }
+            Type::Concatenate(prefix, specification) => {
+                let mut result = Polarity {
+                    positive: specification.key == key,
+                    negative: false,
+                };
+                for value in prefix {
+                    result.merge(self.type_usage(value, key, budget));
+                }
+                result
+            }
             // Unknown metadata might conceal the target parameter. Invariance
             // prevents opaque declarations from granting subtype conversions.
             Type::Unknown | Type::TypeVar(_) => Polarity::unknown(),
-            Type::Tuple(types) | Type::Union(types) => {
+            Type::Tuple(types) | Type::Union(types) | Type::TypePack(types) => {
                 let mut result = Polarity::default();
                 for ty in types {
                     result.merge(self.type_usage(ty, key, budget));
@@ -610,38 +636,31 @@ impl Inferer<'_> {
             }
             Type::Instance(class, args) | Type::Class(class, args) => {
                 let parameters = self.class_parameter_types(class);
-                if args.len() > parameters.len() {
+                let Some(expanded) = self.expanded_class_parameters(&parameters, args.len()) else {
                     return Polarity::unknown();
-                }
+                };
                 let mut result = Polarity::default();
-                for (parameter, argument) in parameters.iter().zip(args) {
+                for (parameter, argument) in expanded.into_iter().zip(args) {
                     let polarity = self.type_usage(argument, key, budget);
                     if !polarity.positive && !polarity.negative {
                         continue;
                     }
-                    let usage = match parameter {
-                        Type::DeclaredTypeVar(definition)
-                            if definition.variance == Variance::Inferred =>
-                        {
-                            self.class_usage(class, &definition.key, budget)
-                        }
-                        Type::DeclaredTypeVar(definition)
-                            if definition.variance == Variance::Covariant =>
-                        {
-                            Polarity {
-                                positive: true,
-                                negative: false,
-                            }
-                        }
-                        Type::DeclaredTypeVar(definition)
-                            if definition.variance == Variance::Contravariant =>
-                        {
-                            Polarity {
-                                positive: false,
-                                negative: true,
-                            }
-                        }
-                        _ => Polarity::unknown(),
+                    let Some((parameter_key, variance)) =
+                        Self::generic_parameter_variance(parameter)
+                    else {
+                        return Polarity::unknown();
+                    };
+                    let usage = match variance {
+                        Variance::Inferred => self.class_usage(class, parameter_key, budget),
+                        Variance::Covariant => Polarity {
+                            positive: true,
+                            negative: false,
+                        },
+                        Variance::Contravariant => Polarity {
+                            positive: false,
+                            negative: true,
+                        },
+                        Variance::Invariant => Polarity::unknown(),
                     };
                     if usage.positive {
                         result.merge(polarity);

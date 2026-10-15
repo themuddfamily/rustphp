@@ -1,6 +1,7 @@
 //! Ordered variadic packs; scalar unions never represent pack arity.
 use super::*;
 use crate::types::TuplePackDefinition;
+use crate::types::Variance;
 use rustc_hash::FxHashSet;
 
 impl Inferer<'_> {
@@ -21,10 +22,40 @@ impl Inferer<'_> {
         let Some(arguments) = call.arg_list() else {
             return Some(Type::Unknown);
         };
-        let actual: Vec<_> = arguments.args().take(2).collect();
-        if actual.len() != 1 || !matches!(actual[0], ast::AnyArg::Positional(_)) {
+        let actual: Vec<_> = arguments.args().take(5).collect();
+        if actual.is_empty() || actual.len() > 4 || !matches!(actual[0], ast::AnyArg::Positional(_))
+        {
             return Some(Type::Unknown);
         }
+        let mut flags = [false; 3];
+        let mut seen = FxHashSet::default();
+        for argument in &actual[1..] {
+            let ast::AnyArg::Keyword(keyword) = argument else {
+                return Some(Type::Unknown);
+            };
+            let name = keyword.name_text();
+            let index = match name.as_str() {
+                "covariant" => 0,
+                "contravariant" => 1,
+                "infer_variance" => 2,
+                _ => return Some(Type::Unknown),
+            };
+            if !seen.insert(index) {
+                return Some(Type::Unknown);
+            }
+            let Some(ast::Expr::Literal(value)) = keyword.value().map(ast::Expr::unparen) else {
+                return Some(Type::Unknown);
+            };
+            flags[index] = match value.kind() {
+                Some(SyntaxKind::TRUE_KW) => true,
+                Some(SyntaxKind::FALSE_KW) => false,
+                _ => return Some(Type::Unknown),
+            };
+        }
+        if flags.iter().filter(|flag| **flag).count() > 1 {
+            return Some(Type::Unknown);
+        }
+
         let Some(ast::Expr::String(name)) = arguments.positional().next() else {
             return Some(Type::Unknown);
         };
@@ -58,6 +89,15 @@ impl Inferer<'_> {
             )
             .into(),
             name: binding.name.clone(),
+            variance: if flags[2] {
+                Variance::Inferred
+            } else if flags[0] {
+                Variance::Covariant
+            } else if flags[1] {
+                Variance::Contravariant
+            } else {
+                Variance::Invariant
+            },
         })))
     }
     pub(super) fn declared_tuple_pack_parameter(
@@ -89,6 +129,7 @@ impl Inferer<'_> {
             )
             .into(),
             name: binding.name.clone(),
+            variance: Variance::Inferred,
         })))
     }
     pub(super) fn unpacked_annotation(&self, file: &Arc<FileInfo>, expression: &ast::Expr) -> Type {

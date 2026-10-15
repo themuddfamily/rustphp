@@ -15,6 +15,7 @@ mod naming;
 mod security;
 mod smells;
 mod suppress;
+mod type_capability_checks;
 mod type_check;
 
 pub use suppress::Suppressions;
@@ -304,6 +305,7 @@ pub fn inspect_cancellable(
     if opts.type_checker {
         token.check()?;
         type_check::run(&inf, file, &mut sink);
+        type_capability_checks::run(&inf, file, &mut sink);
     }
     if opts.compatibility {
         token.check()?;

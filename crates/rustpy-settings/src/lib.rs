@@ -520,9 +520,25 @@ pub struct FileWatcher {
     pub enabled: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CompletionCaseMatch {
+    #[default]
+    None,
+    FirstLetter,
+    All,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CompletionPrefs {
+    pub match_case: CompletionCaseMatch,
+    pub sort_lexicographically: bool,
+    pub show_documentation: bool,
+    pub show_full_signatures: bool,
+    pub preselect_first: bool,
+    pub lookup_item_height: f32,
+    pub show_parameter_info: bool,
+    pub insert_by_context_characters: bool,
     pub show_as_you_type: bool,
     pub case_sensitive: bool,
     pub match_middle: bool,
@@ -534,6 +550,14 @@ pub struct CompletionPrefs {
 impl Default for CompletionPrefs {
     fn default() -> Self {
         Self {
+            match_case: CompletionCaseMatch::None,
+            sort_lexicographically: false,
+            show_documentation: false,
+            show_full_signatures: false,
+            preselect_first: true,
+            lookup_item_height: 22.0,
+            show_parameter_info: true,
+            insert_by_context_characters: true,
             show_as_you_type: true,
             case_sensitive: false,
             match_middle: true,

@@ -876,6 +876,10 @@ impl Inferer<'_> {
 
     fn member_class(&self, m: &Type) -> MemberClass {
         match m {
+            Type::LiteralString | Type::LiteralStringValue => self
+                .builtin_class("str")
+                .map(MemberClass::Known)
+                .unwrap_or(MemberClass::Unknown),
             Type::Instance(c, _) | Type::SelfType(c) => MemberClass::Known(c.clone()),
             Type::Literal(LiteralValue::EnumMember { class, .. }) => {
                 MemberClass::Known(class.clone())

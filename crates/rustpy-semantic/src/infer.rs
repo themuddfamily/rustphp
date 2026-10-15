@@ -25,14 +25,18 @@ mod enum_values;
 mod expected_context;
 mod function_decorators;
 mod generic_defaults;
+mod member_protocols;
 mod module_exports;
 mod operator_results;
 mod paramspec_contracts;
+mod partial_helpers;
 mod protocol_compat;
 mod slice_results;
 mod synth;
 mod target_projection;
 mod tuple_pack_contracts;
+mod type_capabilities;
+mod type_factories;
 mod typevar_contracts;
 mod yield_results;
 pub use synth::{SynthKind, SynthSpec};
@@ -111,6 +115,8 @@ pub struct Inferer<'a> {
     synth_cache: RefCell<FxHashMap<ClassRef, Option<SynthSpec>>>,
     export_cache: RefCell<FxHashMap<FileId, Option<rustpy_syntax::exports::Exports>>>,
     enum_query_file: RefCell<Option<Arc<FileInfo>>>,
+    member_protocol_depth: std::cell::Cell<usize>,
+    functools_values: RefCell<FxHashMap<ClassRef, partial_helpers::FunctoolsValue>>,
     /// Per-consumer captured source/epoch identity, never mixed into FileInfo.
     pub(crate) scope_flow_cache: RefCell<ScopeFlowCache>,
     pub(crate) terminal_authority_cache: RefCell<Vec<Arc<crate::flow::CapturedAuthority>>>,
@@ -167,6 +173,8 @@ impl<'a> Inferer<'a> {
             synth_cache: RefCell::new(FxHashMap::default()),
             export_cache: RefCell::new(FxHashMap::default()),
             enum_query_file: RefCell::new(None),
+            member_protocol_depth: std::cell::Cell::new(0),
+            functools_values: RefCell::new(FxHashMap::default()),
             scope_flow_cache: RefCell::new(FxHashMap::default()),
             terminal_authority_cache: RefCell::new(Vec::new()),
         }
@@ -740,8 +748,11 @@ impl<'a> Inferer<'a> {
                 if let Some(declared) = self.stub_binding_type(file, b) {
                     return declared;
                 }
+                if let Some(factory) = self.type_factory_binding(file, b) {
+                    return factory;
+                }
                 match b.value {
-                    Some(v) => self.widen(self.type_of_range(file, v)),
+                    Some(v) => self.literal_string_assignment(file, b, self.type_of_range(file, v)),
                     None => self.unpacked_target_type(file, b),
                 }
             }
@@ -1035,7 +1046,9 @@ impl<'a> Inferer<'a> {
     pub(crate) fn widen(&self, t: Type) -> Type {
         match t {
             Type::Literal(LiteralValue::Int(_)) => self.instance_of("int"),
-            Type::Literal(LiteralValue::Str(_)) => self.instance_of("str"),
+            Type::Literal(LiteralValue::Str(_)) | Type::LiteralStringValue => {
+                self.instance_of("str")
+            }
             Type::Literal(LiteralValue::Bytes(_)) => self.instance_of("bytes"),
             Type::Literal(LiteralValue::Bool(_)) => self.instance_of("bool"),
             Type::Union(ts) => Type::union(ts.into_iter().map(|t| self.widen(t)).collect()),
@@ -1070,7 +1083,7 @@ impl<'a> Inferer<'a> {
         let t = self.type_of_expr_inner(file, expr);
         self.enum_query_file.replace(previous_enum_query);
         self.leave(key);
-        t
+        self.simplify_inferred_string_unions(t, &mut 1024, 0)
     }
 
     pub(crate) fn scope_of(&self, file: &FileInfo, node: &SyntaxNode) -> ScopeId {
@@ -1175,7 +1188,9 @@ impl<'a> Inferer<'a> {
                     Type::Literal(LiteralValue::Str(SmolStr::new(s.value())))
                 }
             }
-            ast::Expr::FString(_) => self.instance_of("str"),
+            ast::Expr::FString(value) => self
+                .literal_string_fstring(file, value)
+                .unwrap_or_else(|| self.instance_of("str")),
             ast::Expr::ConcatString(c) => {
                 let bytes = c
                     .parts()
@@ -1290,6 +1305,9 @@ impl<'a> Inferer<'a> {
                 if let Some(imported) = self.literal_dynamic_import(file, c) {
                     return imported;
                 }
+                if let Some(result) = self.literal_string_call(file, c) {
+                    return result;
+                }
                 let callee_ty = self.type_of_expr(file, &callee);
                 if let Some(pack) = self.declared_tuple_pack_call(file, c) {
                     return pack;
@@ -1330,7 +1348,13 @@ impl<'a> Inferer<'a> {
                 if let Some(result) = self.tuple_pack_star_call(file, c, &callee_ty) {
                     return result;
                 }
+                if let Some(result) = self.functools_call(file, c, &callee_ty) {
+                    return result;
+                }
                 let (pos, kw) = self.call_args(file, c);
+                if let Some(factory) = self.type_factory_call(file, c, &callee_ty) {
+                    return factory;
+                }
                 self.call_result(&callee_ty, &pos, &kw)
             }
             ast::Expr::Subscript(s) => {
@@ -1338,6 +1362,7 @@ impl<'a> Inferer<'a> {
                     return Type::Unknown;
                 };
                 let base = self.type_of_expr(file, &obj);
+                let base = self.type_factory_tuple_value(&base).unwrap_or(base);
                 match base {
                     Type::Class(c, _) => {
                         // Generic specialization in expression context: list[int]
@@ -1362,6 +1387,11 @@ impl<'a> Inferer<'a> {
                     .operand()
                     .map(|o| self.type_of_expr(file, &o))
                     .unwrap_or(Type::Unknown);
+                if op == Some(SyntaxKind::TILDE) {
+                    if let Some(result) = self.flag_invert_result(&operand) {
+                        return result;
+                    }
+                }
                 match op {
                     Some(SyntaxKind::MINUS) => match &operand {
                         Type::Literal(LiteralValue::Int(i)) => Type::Literal(LiteralValue::Int(-i)),
@@ -1488,6 +1518,9 @@ impl<'a> Inferer<'a> {
     }
 
     fn subscript_result(&self, base: &Type, index: &Type) -> Type {
+        if matches!(base, Type::LiteralString | Type::LiteralStringValue) {
+            return Type::LiteralStringValue;
+        }
         if matches!(base, Type::Tuple(_)) {
             if let Type::Literal(LiteralValue::EnumMember { class, member }) = index {
                 if let Some(value @ (LiteralValue::Int(_) | LiteralValue::Bool(_))) =
@@ -1520,6 +1553,18 @@ impl<'a> Inferer<'a> {
     }
 
     fn binary_op(&self, op: SyntaxKind, lhs: &Type, rhs: &Type) -> Type {
+        if let Some(result) = self.literal_string_binary(op, lhs, rhs) {
+            return result;
+        }
+        if matches!(lhs, Type::LiteralString | Type::LiteralStringValue) {
+            return self.binary_op(op, &self.instance_of("str"), rhs);
+        }
+        if matches!(rhs, Type::LiteralString | Type::LiteralStringValue) {
+            return self.binary_op(op, lhs, &self.instance_of("str"));
+        }
+        if let Some(result) = self.flag_binary_result(op, lhs, rhs) {
+            return result;
+        }
         let (name, rname) = match op {
             SyntaxKind::PLUS => ("__add__", "__radd__"),
             SyntaxKind::MINUS => ("__sub__", "__rsub__"),
@@ -1638,7 +1683,7 @@ impl<'a> Inferer<'a> {
     }
 
     fn dunder_call(&self, recv: &Type, name: &str, args: &[Type]) -> Option<Type> {
-        let m = self.lookup_member(recv, name)?;
+        let m = self.implicit_slot(recv, name)?;
         if !m.is_callable() {
             return None;
         }
@@ -1648,7 +1693,7 @@ impl<'a> Inferer<'a> {
     /// Like [`dunder_call`] but only when some signature accepts the arguments
     /// (binary operators return `NotImplemented` otherwise).
     fn dunder_call_checked(&self, recv: &Type, name: &str, args: &[Type]) -> Option<Type> {
-        let m = self.lookup_member(recv, name)?;
+        let m = self.implicit_slot(recv, name)?;
         let sigs: Vec<Arc<Signature>> = match &m {
             Type::Overloaded(v) => v.clone(),
             Type::Function(s) | Type::BoundMethod(s, _) | Type::Callable(s) => vec![s.clone()],
@@ -1664,7 +1709,11 @@ impl<'a> Inferer<'a> {
 
     /// Element type produced by iterating over `t`.
     pub fn iter_type(&self, t: &Type) -> Type {
+        if let Some(element) = self.type_factory_iter(t) {
+            return element;
+        }
         match t {
+            Type::LiteralString | Type::LiteralStringValue => Type::LiteralStringValue,
             Type::Tuple(ts) => Type::union(ts.clone()),
             Type::Literal(LiteralValue::Str(_)) => self.instance_of("str"),
             Type::Literal(LiteralValue::Bytes(_)) => self.instance_of("int"),
@@ -1923,6 +1972,9 @@ impl<'a> Inferer<'a> {
 
     /// Result type of calling `callee` with the given argument types.
     pub fn call_result(&self, callee: &Type, pos: &[Type], kw: &[(SmolStr, Type)]) -> Type {
+        if let Some(result) = self.functools_call_result(callee, pos, kw) {
+            return result;
+        }
         match callee {
             Type::Function(sig) | Type::BoundMethod(sig, _) | Type::Callable(sig) => {
                 self.apply_signature(sig, pos, kw)
@@ -1932,6 +1984,9 @@ impl<'a> Inferer<'a> {
                 self.apply_signature(&sig, pos, kw)
             }
             Type::Class(c, args) => {
+                if let Some(instance) = self.type_factory_construct(c) {
+                    return instance;
+                }
                 if c.name == "type" && pos.len() == 1 {
                     return match &pos[0] {
                         Type::Instance(x, a) => Type::Class(x.clone(), a.clone()),
@@ -1941,7 +1996,8 @@ impl<'a> Inferer<'a> {
                 self.class_call_result(c, args, pos, kw)
             }
             Type::Instance(..) | Type::SelfType(_) => self
-                .dunder_call(callee, "__call__", pos)
+                .implicit_slot(callee, "__call__")
+                .map(|slot| self.call_result(&slot, pos, kw))
                 .unwrap_or(Type::Unknown),
             Type::Union(ts) => {
                 Type::union(ts.iter().map(|t| self.call_result(t, pos, kw)).collect())
@@ -1966,6 +2022,9 @@ impl<'a> Inferer<'a> {
     /// `__init__` or `__new__` in the MRO that is not `object`'s, or the
     /// `__init__` generated for a dataclass-like class (see [`SynthKind`]).
     pub fn constructor(&self, c: &ClassRef) -> Option<Type> {
+        if let Some(constructor) = self.type_factory_constructor(c) {
+            return Some(constructor);
+        }
         self.find_constructor(c).map(|(signature, _)| signature)
     }
 
@@ -1988,7 +2047,7 @@ impl<'a> Inferer<'a> {
         self.solve_signature_defaults(sig, &mut subst);
         let ret = sig.ret.substitute(&|n| subst.get(n).cloned());
         // Unsolved type variables become Unknown rather than leaking.
-        ret.substitute(&|_| Some(Type::Unknown))
+        self.inferred_string_result(ret.substitute(&|_| Some(Type::Unknown)))
     }
 
     fn solve_typevars(
@@ -2226,6 +2285,15 @@ impl<'a> Inferer<'a> {
 
     /// Loose assignability used for overload selection.
     pub fn is_compatible(&self, arg: &Type, param: &Type) -> bool {
+        if let Some(result) = self.literal_string_compatibility(arg, param) {
+            return result;
+        }
+        if let Some(result) = self.typed_dict_capability_compatible(arg, param) {
+            return result;
+        }
+        if let Some(compatible) = self.type_factory_compatible(arg, param) {
+            return compatible;
+        }
         if let Some(compatible) = self.protocol_compatible(arg, param) {
             return compatible;
         }
@@ -2246,7 +2314,7 @@ impl<'a> Inferer<'a> {
                         .all(|constraint| self.is_compatible(constraint, param))
                 } else {
                     matches!(param, Type::Any | Type::Unknown)
-                        || matches!(param, Type::Instance(class,_) if class.name == "object")
+                        || matches!(param, Type::Instance(class,_) if self.builtin_class("object").as_ref() == Some(class))
                 }
             }
             (_, Type::Unknown | Type::Any | Type::TypeVar(_)) | (Type::Unknown | Type::Any, _) => {
@@ -2255,7 +2323,30 @@ impl<'a> Inferer<'a> {
             (_, Type::Union(ps)) => ps.iter().any(|p| self.is_compatible(arg, p)),
             (Type::Union(ts), _) => ts.iter().all(|t| self.is_compatible(t, param)),
             (Type::None, Type::None) => true,
-            (Type::None, Type::Instance(c, _)) => c.name == "object" || c.name == "NoneType",
+            (Type::ParamSpec(actual), Type::ParamSpec(expected)) => actual.key == expected.key,
+            (Type::TypeVarTuple(actual), Type::TypeVarTuple(expected)) => {
+                actual.key == expected.key
+            }
+            (Type::TypePack(actual), Type::TypePack(expected)) => {
+                actual.len() == expected.len()
+                    && actual
+                        .iter()
+                        .zip(expected)
+                        .all(|(actual, expected)| self.is_compatible(actual, expected))
+            }
+            (Type::ParameterList(actual), Type::ParameterList(expected)) => {
+                actual.len() == expected.len()
+                    && actual.iter().zip(expected).all(|(actual, expected)| {
+                        actual.kind == expected.kind
+                            && (actual.kind == ParamKind::PositionalOnly
+                                || actual.name == expected.name)
+                            && (!expected.has_default || actual.has_default)
+                            && self.is_compatible(&actual.ty, &expected.ty)
+                    })
+            }
+            (Type::None, Type::Instance(c, _)) => ["object", "NoneType"]
+                .iter()
+                .any(|name| self.builtin_class(name).as_ref() == Some(c)),
             (Type::Literal(a), Type::Literal(b)) => a == b,
             (Type::Literal(LiteralValue::EnumMember { class, .. }), p) => {
                 self.is_compatible(&Type::Instance(class.clone(), Vec::new()), p)
@@ -2263,35 +2354,55 @@ impl<'a> Inferer<'a> {
             (Type::Literal(l), p) => {
                 self.is_compatible(&self.instance_of(literal_class_name(l)), p)
             }
-            (Type::Tuple(_), Type::Instance(c, _)) => matches!(
-                c.name.as_str(),
-                "tuple"
-                    | "Sequence"
-                    | "Iterable"
-                    | "Collection"
-                    | "object"
-                    | "Container"
-                    | "Reversible"
-                    | "SupportsLenAndGetItem"
-            ),
-            (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len(),
+            (Type::Tuple(elements), Type::Instance(c, arguments)) => {
+                let canonical = self.db.file(c.file).is_some_and(|file| {
+                    file.is_stub && file.path.to_string_lossy().starts_with("<typeshed>/")
+                });
+                canonical
+                    && matches!(
+                        c.name.as_str(),
+                        "tuple"
+                            | "Sequence"
+                            | "Iterable"
+                            | "Collection"
+                            | "object"
+                            | "Container"
+                            | "Reversible"
+                            | "SupportsLenAndGetItem"
+                    )
+                    && (c.name == "object"
+                        || arguments.first().is_none_or(|expected| {
+                            elements
+                                .iter()
+                                .all(|element| self.is_compatible(element, expected))
+                        }))
+            }
+            (Type::Tuple(a), Type::Tuple(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.is_compatible(a, b))
+            }
             (Type::Instance(ac, actual), Type::Instance(pc, expected)) => {
-                if pc.name == "object" {
+                if self.builtin_class("object").as_ref() == Some(pc) {
                     return true;
                 }
                 if ac == pc {
                     return self.generic_arguments_compatible(pc, actual, expected);
                 }
                 // Numeric tower.
-                if matches!(
-                    (ac.name.as_str(), pc.name.as_str()),
-                    ("int", "float")
-                        | ("int", "complex")
-                        | ("float", "complex")
-                        | ("bool", "int")
-                        | ("bool", "float")
-                        | ("bool", "complex")
-                ) {
+                if [
+                    ("int", "float"),
+                    ("int", "complex"),
+                    ("float", "complex"),
+                    ("bool", "int"),
+                    ("bool", "float"),
+                    ("bool", "complex"),
+                ]
+                .iter()
+                .any(|(actual, expected)| {
+                    self.builtin_class(expected).as_ref() == Some(pc)
+                        && self
+                            .builtin_class(actual)
+                            .is_some_and(|builtin| self.mro(ac).contains(&builtin))
+                }) {
                     return true;
                 }
                 if let Some((_, arguments)) = self
@@ -2324,8 +2435,8 @@ impl<'a> Inferer<'a> {
             }
             (
                 Type::Function(_) | Type::BoundMethod(..) | Type::Callable(_) | Type::Overloaded(_),
-                Type::Callable(_) | Type::Function(_),
-            ) => true,
+                Type::Callable(_) | Type::Function(_) | Type::BoundMethod(..) | Type::Overloaded(_),
+            ) => self.callable_assignable(arg, param),
             (
                 Type::Function(_) | Type::BoundMethod(..) | Type::Callable(_) | Type::Overloaded(_),
                 Type::Instance(pc, _),
@@ -2342,6 +2453,9 @@ impl<'a> Inferer<'a> {
     // ----- classes & members ---------------------------------------------------------
 
     pub fn class_info(&self, c: &ClassRef) -> Option<Arc<ClassInfo>> {
+        if let Some(info) = self.type_factory_class_info(c) {
+            return Some(info);
+        }
         if let Some(i) = self.class_cache.borrow().get(c) {
             return Some(i.clone());
         }
@@ -2351,6 +2465,36 @@ impl<'a> Inferer<'a> {
         })
         .and_then(ast::ClassDef::cast)?;
         let mut info = ClassInfo::new(&file, &class)?;
+        if class.type_params().is_none() {
+            // Generic[Unpack[Ts]] contains a qualifier as well as a parameter.
+            // Only a captured canonical qualifier may be removed from metadata.
+            let qualifiers: Vec<_> = class
+                .bases()
+                .into_iter()
+                .take(32)
+                .flat_map(|base| {
+                    base.syntax()
+                        .descendants()
+                        .take(256)
+                        .filter_map(ast::NameExpr::cast)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|name| {
+                    self.canonical_parameter_symbol(
+                        &file,
+                        &ast::Expr::Name(name.clone()),
+                        "Unpack",
+                        &mut rustc_hash::FxHashSet::default(),
+                    )
+                })
+                .map(|name| name.name_text())
+                .collect();
+            info.type_params.retain(|name| {
+                !qualifiers
+                    .iter()
+                    .any(|qualifier| qualifier == name.as_str())
+            });
+        }
         self.refine_dataclass_initvars(&file, &class, &mut info);
         let info = Arc::new(info);
         self.class_cache
@@ -2401,6 +2545,9 @@ impl<'a> Inferer<'a> {
 
     /// Direct bases as `(class, type args)`; unknown bases are skipped.
     fn direct_bases(&self, c: &ClassRef) -> Vec<(ClassRef, Vec<Type>)> {
+        if let Some(bases) = self.type_factory_bases(c) {
+            return bases;
+        }
         let Some(info) = self.class_info(c) else {
             return Vec::new();
         };
@@ -2473,7 +2620,26 @@ impl<'a> Inferer<'a> {
 
     /// Looks up an attribute on any type.
     pub fn lookup_member(&self, ty: &Type, name: &str) -> Option<Type> {
+        let depth = self.member_protocol_depth.get();
+        if depth >= 32 {
+            return Some(Type::Unknown);
+        }
+        self.member_protocol_depth.set(depth + 1);
+        let result = self.lookup_member_inner(ty, name);
+        self.member_protocol_depth.set(depth);
+        result
+    }
+    fn lookup_member_inner(&self, ty: &Type, name: &str) -> Option<Type> {
+        if let Some(member) = self.functools_member(ty, name) {
+            return Some(member);
+        }
+        if let Some(member) = self.type_factory_member(ty, name) {
+            return Some(member);
+        }
         match ty {
+            Type::LiteralString | Type::LiteralStringValue => {
+                self.lookup_member(&self.instance_of("str"), name)
+            }
             Type::Module(fid) => {
                 let m = self.db.file(*fid)?;
                 let attr = self
@@ -2510,21 +2676,9 @@ impl<'a> Inferer<'a> {
                     _ => None,
                 }
             }
-            Type::Instance(c, args) => self.lookup_in_mro(c, args, name, true, ty),
-            Type::SelfType(c) => self.lookup_in_mro(c, &[], name, true, ty),
-            Type::Class(c, args) => self
-                .enum_attribute(c, name)
-                .or_else(|| self.lookup_in_mro(c, args, name, false, ty))
-                .or_else(|| {
-                    let meta = self.builtin_class("type")?;
-                    self.lookup_in_mro(
-                        &meta,
-                        &[],
-                        name,
-                        true,
-                        &Type::Instance(meta.clone(), vec![]),
-                    )
-                }),
+            Type::Instance(c, args) => self.instance_attribute(c, args, ty, name),
+            Type::SelfType(c) => self.instance_attribute(c, &[], ty, name),
+            Type::Class(c, args) => self.class_attribute(c, args, ty, name),
             Type::Tuple(_) => self.lookup_member(
                 &Type::Instance(self.builtin_class("tuple")?, vec![Type::Unknown]),
                 name,
@@ -2921,8 +3075,14 @@ impl<'a> Inferer<'a> {
 
     /// Members visible on a type (for completion): name → type, nearest class first.
     pub fn all_members(&self, ty: &Type) -> IndexMap<SmolStr, Type> {
+        if let Some(members) = self.functools_members(ty) {
+            return members;
+        }
         let mut out: IndexMap<SmolStr, Type> = IndexMap::new();
         match ty {
+            Type::LiteralString | Type::LiteralStringValue => {
+                return self.all_members(&self.instance_of("str"))
+            }
             Type::Module(fid) => {
                 if let Some(m) = self.db.file(*fid) {
                     let scope = m.scopes.module_scope();
@@ -3345,7 +3505,14 @@ impl<'a> Inferer<'a> {
                         }
                         return Type::Unknown;
                     }
-                    Some("LiteralString") => return self.instance_of("str"),
+                    Some("LiteralString") => {
+                        let scope = self.scope_of(file, expr.syntax());
+                        if self.scoped_qualifier_name(file, scope, expr).as_deref()
+                            == Some("LiteralString")
+                        {
+                            return Type::LiteralString;
+                        }
+                    }
                     Some("List") => {
                         return Type::Instance(
                             self.builtin_class("list").unwrap_or_else(unknown_class),
@@ -3722,7 +3889,13 @@ impl<'a> Inferer<'a> {
             && matches!(binding.kind, BindingKind::Annotation)
             && matches!(
                 binding.name.as_str(),
-                "Final" | "Annotated" | "Required" | "NotRequired" | "ReadOnly"
+                "Final"
+                    | "Annotated"
+                    | "Required"
+                    | "NotRequired"
+                    | "ReadOnly"
+                    | "LiteralString"
+                    | "ClassVar"
             )
         {
             return Some(binding.name.to_string());
@@ -3754,7 +3927,13 @@ impl<'a> Inferer<'a> {
                     && !ids.is_empty()
                     && matches!(
                         symbol,
-                        "Final" | "Annotated" | "Required" | "NotRequired" | "ReadOnly"
+                        "Final"
+                            | "Annotated"
+                            | "Required"
+                            | "NotRequired"
+                            | "ReadOnly"
+                            | "LiteralString"
+                            | "ClassVar"
                     )
                     && ids.iter().all(|id| {
                         let alternative = target.scopes.binding(*id);
@@ -3831,6 +4010,9 @@ impl<'a> Inferer<'a> {
         expr: &ast::Expr,
         scope: ScopeId,
     ) -> Type {
+        if self.scoped_qualifier_name(file, scope, expr).as_deref() == Some("LiteralString") {
+            return Type::LiteralString;
+        }
         // Forward-reference strings: resolve simple names in the given scope.
         match expr {
             ast::Expr::Name(n) => match self.resolve_name(file, scope, &n.name_text()) {

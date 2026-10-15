@@ -7,6 +7,7 @@ rust-version.workspace = true
 description = "RustPy IDE: ui"
 
 [dependencies]
+roxmltree = "=0.20.0"
 tempfile.workspace = true
 rustpy-project.workspace = true
 rustpy-core.workspace = true

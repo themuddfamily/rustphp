@@ -655,12 +655,18 @@ mod tests {
     #[test]
     fn scheme_names_list_user_schemes_before_plugin_schemes() {
         let plugins = Contributions {
-            color_schemes: vec![scheme("Solarized Dark"), scheme("Mine"), scheme("Darcula")],
+            color_schemes: vec![
+                scheme("Plugin Night"),
+                scheme("Solarized Dark"),
+                scheme("Mine"),
+                scheme("Darcula"),
+            ],
             ..Contributions::default()
         };
+        assert!(ColorScheme::builtin_names().contains(&"Solarized Dark"));
         assert_eq!(
             merge_scheme_names(vec!["Mine".into(), "Other".into()], &plugins),
-            ["Mine", "Other", "Solarized Dark"]
+            ["Mine", "Other", "Plugin Night"]
         );
         assert_eq!(
             merge_scheme_names(Vec::new(), &Contributions::default()),

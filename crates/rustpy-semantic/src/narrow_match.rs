@@ -152,7 +152,9 @@ impl MatchProof {
                 self.type_text(&definition.name)?;
             }
             Type::SelfType(class) => self.type_text(&class.name)?,
-            Type::Unknown
+            Type::LiteralString
+            | Type::LiteralStringValue
+            | Type::Unknown
             | Type::Any
             | Type::Never
             | Type::None

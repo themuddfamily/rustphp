@@ -139,7 +139,9 @@ impl OperatorWork {
                 self.text(&class.name)?;
                 self.text(member)?;
             }
-            Type::Unknown
+            Type::LiteralString
+            | Type::LiteralStringValue
+            | Type::Unknown
             | Type::Any
             | Type::Never
             | Type::None
@@ -329,7 +331,7 @@ impl Inferer<'_> {
         if !strict {
             return Ok(Some(false));
         }
-        let Some(right_slot) = self.lookup_member(right, reflected) else {
+        let Some(right_slot) = self.implicit_slot(right, reflected) else {
             return Ok(Some(false));
         };
         let right_definition = match right_slot {
@@ -339,7 +341,7 @@ impl Inferer<'_> {
         let Some(right_definition) = right_definition else {
             return Ok(None);
         };
-        Ok(match self.lookup_member(left, reflected) {
+        Ok(match self.implicit_slot(left, reflected) {
             None => Some(true),
             Some(Type::Function(signature) | Type::BoundMethod(signature, _)) => signature
                 .def

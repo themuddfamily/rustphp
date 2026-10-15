@@ -10,7 +10,6 @@ use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::SyntaxKind;
 use smol_str::SmolStr;
 
-use crate::classes::MemberKind;
 use crate::db::FileInfo;
 use crate::features::{CompletionItem, CompletionKind};
 use crate::infer::Inferer;
@@ -125,8 +124,8 @@ pub fn call_context_in(
         ast::Expr::Attribute(a) => a.attr_text(),
         other => other.syntax().text().to_string(),
     };
-    // Overloads that read the same (`str.join` on `LiteralString` and on
-    // `str`) are shown once.
+    // Only identical rendered contracts are shown once. LiteralString and str
+    // annotations remain distinct in the lookup.
     let mut labels: Vec<String> = Vec::new();
     let mut signatures = signatures_of(inf, &inf.type_of_expr(file, &callee));
     signatures.retain(|s| {
@@ -539,6 +538,19 @@ pub fn keyword_argument_items(
                     for (k, t) in typed_dict_keys(inf, &p.ty) {
                         push(&k, &t);
                     }
+                    // Documented keyword-only options of an open **kwargs
+                    // contract remain suggestions, not a fabricated signature.
+                    if let Some(doc) = &sig.docstring {
+                        for (name, _, _) in crate::docstrings::parse(doc).params {
+                            if sig.params.iter().any(|parameter| parameter.name == name)
+                                || !name.chars().next().is_some_and(rustpy_core::is_ident_start)
+                                || !name.chars().all(rustpy_core::is_ident_continue)
+                            {
+                                continue;
+                            }
+                            push(&SmolStr::new(name), &Type::Unknown);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -549,50 +561,18 @@ pub fn keyword_argument_items(
 
 /// Keys of a TypedDict type with their value types.
 fn typed_dict_keys(inf: &Inferer<'_>, ty: &Type) -> Vec<(SmolStr, Type)> {
-    // Canonical Unpack is structured metadata; key/member lookup uses its operand.
     let ty = match ty {
         Type::Unpack(operand) => operand.as_ref(),
         other => other,
     };
-    let Type::Instance(c, _) = ty else {
+    let Type::Instance(class, arguments) = ty else {
         return Vec::new();
     };
-    if !inf.mro(c).iter().any(|k| k.name == "TypedDict")
-        && !inf.class_info(c).is_some_and(|i| {
-            i.base_exprs.len() == 1
-                && inf.db.file(c.file).is_some_and(|f| {
-                    f.text[usize::from(i.base_exprs[0].start())..usize::from(i.base_exprs[0].end())]
-                        .ends_with("TypedDict")
-                })
-        })
-    {
-        return Vec::new();
-    }
-    let mut out: Vec<(SmolStr, Type)> = Vec::new();
-    // Keys come from the TypedDict classes above `TypedDict` itself.
-    for cls in inf.mro(c).iter().take_while(|k| k.name != "TypedDict") {
-        let Some(info) = inf.class_info(cls) else {
-            continue;
-        };
-        if inf.db.file(cls.file).is_some_and(|f| {
-            f.is_stub
-                && f.module_name
-                    .as_deref()
-                    .is_some_and(|m| m.starts_with("typing"))
-        }) {
-            break;
-        }
-        for (name, m) in &info.members {
-            if m.kind == MemberKind::InstanceVar
-                && !name.starts_with("__")
-                && !out.iter().any(|(n, _)| n == name)
-            {
-                let t = inf.lookup_member(ty, name).unwrap_or(Type::Unknown);
-                out.push((name.clone(), t));
-            }
-        }
-    }
-    out
+    inf.typed_dict_fields(class, arguments)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, value, _, _)| (name, value))
+        .collect()
 }
 
 #[cfg(test)]
@@ -773,9 +753,22 @@ mod tests {
             h.active.map(|a| &h.label[h.params[a].0..h.params[a].1]),
             Some("base: SupportsIndex")
         );
-        // Overloads that read the same are listed once (`LiteralString` reads as `str`).
+        // LiteralString is now a real contract, distinct from ordinary str.
         let h = sig_help("', '.join(\n");
-        assert_eq!(h.signatures.len(), 1, "{:?}", h.signatures);
+        assert_eq!(h.signatures.len(), 2, "{:?}", h.signatures);
+        assert!(h
+            .signatures
+            .iter()
+            .any(|signature| signature.label.contains("LiteralString")));
+        assert!(h
+            .signatures
+            .iter()
+            .any(|signature| !signature.label.contains("LiteralString")
+                && signature.label.contains("str")));
+        assert_ne!(h.signatures[0].label, h.signatures[1].label);
+        assert_eq!(display_type(&Type::LiteralString), "LiteralString");
+        let h = sig_help("from typing import LiteralString\ndef require(value:LiteralString)->LiteralString: return value\nrequire(\n");
+        assert_eq!(h.label, "require(value: LiteralString) -> LiteralString");
     }
 
     #[test]

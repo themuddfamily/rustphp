@@ -8,7 +8,15 @@
 //! Dockerfile, SQL) get token-based highlighters; `highlight_for` dispatches
 //! by language name.
 
+mod bundled_extra;
+mod python_defaults;
+mod python_keys;
+pub use python_keys::PYTHON_ATTRIBUTE_KEYS;
 mod common;
+pub use bundled_extra::{
+    highlight_csv, highlight_diff, highlight_ignore, highlight_makefile, highlight_properties,
+    highlight_regex,
+};
 pub mod css;
 pub mod dockerfile;
 pub mod html;
@@ -51,6 +59,17 @@ pub use yaml::highlight_yaml;
 )]
 pub enum HighlightTag {
     Default,
+    NestedFunctionDefinition,
+    MethodCall,
+    PredefinedDefinition,
+    PredefinedUsage,
+    DocCommentTag,
+    InvalidEscapeSequence,
+    TypeParameter,
+    FStringColon,
+    FStringConversion,
+    FStringFormatCharacter,
+    FStringFormatNumber,
     Keyword,
     SoftKeyword,
     Builtin,
@@ -124,7 +143,15 @@ pub fn highlight_for(language: &str, src: &str) -> Vec<Span> {
         "json" | "jsonc" | "json5" | "ipynb" => highlight_json(src),
         "yaml" | "yml" => highlight_yaml(src),
         "toml" => highlight_toml(src),
-        "ini" | "cfg" | "editorconfig" | "properties" => highlight_ini(src),
+        "ini" | "cfg" | "editorconfig" => highlight_ini(src),
+        "properties" => highlight_properties(src),
+        "dotenv" | "env" | ".env" => highlight_shell(src),
+        "gitignore" | ".gitignore" | "ignore" => highlight_ignore(src),
+        "makefile" | "make" | "gnumakefile" => highlight_makefile(src),
+        "regex" | "regexp" => highlight_regex(src),
+        "diff" | "patch" => highlight_diff(src),
+        "csv" | "tsv" => highlight_csv(src),
+        "text" | "plain text" | "plaintext" => Vec::new(),
         "markdown" | "md" => highlight_markdown(src),
         "html" | "htm" | "xml" | "svg" | "xhtml" | "vue" => highlight_html(src),
         "jinja" | "jinja2" | "j2" | "django" | "django-html" | "html+jinja" | "template" => {

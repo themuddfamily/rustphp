@@ -31,7 +31,7 @@ fn every_python_attribute_has_an_actual_source_span() {
             "function",
             FunctionDefinition,
         ),
-        ("value = obj.__class__\n", "__class__", Dunder),
+        ("value = obj.__class__\n", "__class__", PredefinedUsage),
         ("# plain comment\n", "# plain", Comment),
         ("def f(): 'documentation'\n", "'documentation'", Docstring),
         ("value: User = item\n", "User", TypeAnnotation),
@@ -147,7 +147,16 @@ fn nested_fstrings_keep_expression_and_literal_precedence() {
     use HighlightTag::*;
     let source = "result = f\"literal {len(data):>{width}} {f'{sum(items)}'}\"\n";
     assert_tag(source, "f\"", FString);
-    assert_tag(source, "literal", String);
+    assert_tag(source, "literal", FString);
+    for name in crate::ColorScheme::builtin_names() {
+        let scheme = crate::ColorScheme::by_name(name).unwrap();
+        assert_eq!(scheme.style(FString), scheme.style(String), "{name}");
+        assert_eq!(
+            scheme.python_attribute_style("PY.STRING.U"),
+            Some(scheme.style(FString)),
+            "{name}"
+        );
+    }
     assert_tag(source, "len", Builtin);
     assert_tag(source, "sum", Builtin);
     let spans = highlight_python(source);
@@ -210,7 +219,7 @@ fn malformed_escapes_never_split_unicode_scalars() {
     let spans = highlight_python(source);
     assert!(spans
         .iter()
-        .any(|span| span.tag == HighlightTag::EscapeSequence));
+        .any(|span| span.tag == HighlightTag::InvalidEscapeSequence));
     for span in spans {
         assert!(source.is_char_boundary(usize::from(span.range.start())));
         assert!(source.is_char_boundary(usize::from(span.range.end())));

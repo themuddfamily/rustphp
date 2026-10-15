@@ -275,11 +275,15 @@ fn highlight_with_context(
                 } else if !after_dot && (t == "self" || t == "cls") {
                     HighlightTag::SelfParameter
                 } else if t.len() > 4 && t.starts_with("__") && t.ends_with("__") {
-                    HighlightTag::Dunder
+                    HighlightTag::PredefinedUsage
                 } else if !after_dot && !shadows.contains(&tok.range) && builtins().contains(t) {
                     HighlightTag::Builtin
                 } else if next_sig.is_some_and(|n| n.kind == L_PAREN) {
-                    HighlightTag::FunctionCall
+                    if after_dot {
+                        HighlightTag::MethodCall
+                    } else {
+                        HighlightTag::FunctionCall
+                    }
                 } else {
                     continue;
                 }
@@ -292,14 +296,29 @@ fn highlight_with_context(
                     .take_while(|b| b.is_ascii_alphabetic())
                     .any(|b| b == b'b' || b == b'B');
                 if is_bytes {
-                    HighlightTag::Bytes
+                    push_string_with_escapes(
+                        &mut out,
+                        tok.range,
+                        t,
+                        is_raw_string(t),
+                        HighlightTag::Bytes,
+                    );
+                    continue;
                 } else if context.get(&tok.range) == Some(&HighlightTag::Docstring) {
-                    HighlightTag::Docstring
+                    push_docstring(&mut out, tok.range, t);
+                    continue;
                 } else {
-                    push_string_with_escapes(&mut out, tok.range, t, is_raw_string(t));
+                    push_string_with_escapes(
+                        &mut out,
+                        tok.range,
+                        t,
+                        is_raw_string(t),
+                        HighlightTag::String,
+                    );
                     continue;
                 }
             }
+            FSTRING_CONVERSION => HighlightTag::FStringConversion,
             FSTRING_START | TSTRING_START => {
                 frames.push(Frame::FString(is_raw_string(text(tok))));
                 HighlightTag::FString
@@ -317,7 +336,33 @@ fn highlight_with_context(
                         _ => None,
                     })
                     .unwrap_or(false);
-                push_string_with_escapes(&mut out, tok.range, text(tok), raw);
+                if matches!(frames.last(), Some(Frame::FormatSpec)) {
+                    let base = usize::from(tok.range.start());
+                    for (offset, character) in text(tok).char_indices() {
+                        let tag = if character.is_ascii_digit() {
+                            HighlightTag::FStringFormatNumber
+                        } else if "<>=^+- #0,.%_".contains(character) {
+                            HighlightTag::FStringFormatCharacter
+                        } else {
+                            HighlightTag::String
+                        };
+                        out.push(Span {
+                            range: TextRange::new(
+                                TextSize::new((base + offset) as u32),
+                                TextSize::new((base + offset + character.len_utf8()) as u32),
+                            ),
+                            tag,
+                        });
+                    }
+                } else {
+                    push_string_with_escapes(
+                        &mut out,
+                        tok.range,
+                        text(tok),
+                        raw,
+                        HighlightTag::FString,
+                    );
+                }
                 continue;
             }
             L_BRACE if matches!(frames.last(), Some(Frame::FString(_) | Frame::FormatSpec)) => {
@@ -378,7 +423,7 @@ fn highlight_with_context(
             COLON if matches!(frames.last(), Some(Frame::Expr(0))) => {
                 frames.pop();
                 frames.push(Frame::FormatSpec);
-                HighlightTag::Punctuation
+                HighlightTag::FStringColon
             }
             COLON | SEMICOLON => HighlightTag::Punctuation,
             _ => HighlightTag::Operator,
@@ -420,6 +465,15 @@ fn context_tags(root: &SyntaxNode) -> FxHashMap<TextRange, HighlightTag> {
                     tags.insert(name.text_range(), tag);
                 }
             }
+            TYPE_PARAM | PARAM_SPEC_PARAM | TYPE_VAR_TUPLE_PARAM => {
+                if let Some(name) = node
+                    .children_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .find(|token| token.kind() == IDENT)
+                {
+                    tags.insert(name.text_range(), HighlightTag::TypeParameter);
+                }
+            }
             ANNOTATION | RETURN_ANNOTATION => {
                 for token in node
                     .descendants_with_tokens()
@@ -456,6 +510,24 @@ fn context_tags(root: &SyntaxNode) -> FxHashMap<TextRange, HighlightTag> {
                 }
             }
             FUNC_DEF => {
+                if let Some(function) = ast::FuncDef::cast(node.clone()) {
+                    if let Some(name) = function.name() {
+                        let text = name.text();
+                        let tag =
+                            if text.len() > 4 && text.starts_with("__") && text.ends_with("__") {
+                                HighlightTag::PredefinedDefinition
+                            } else if node
+                                .ancestors()
+                                .skip(1)
+                                .any(|ancestor| ancestor.kind() == FUNC_DEF)
+                            {
+                                HighlightTag::NestedFunctionDefinition
+                            } else {
+                                HighlightTag::FunctionDefinition
+                            };
+                        tags.insert(name.text_range(), tag);
+                    }
+                }
                 if let Some(body) =
                     ast::FuncDef::cast(node.clone()).and_then(|function| function.body())
                 {
@@ -598,12 +670,18 @@ fn is_raw_string(text: &str) -> bool {
         .any(|b| matches!(b, b'r' | b'R'))
 }
 
-fn push_string_with_escapes(out: &mut Vec<Span>, range: TextRange, text: &str, raw: bool) {
+fn push_string_with_escapes(
+    out: &mut Vec<Span>,
+    range: TextRange,
+    text: &str,
+    raw: bool,
+    base_tag: HighlightTag,
+) {
     let base = u32::from(range.start());
     if raw || !text.contains('\\') {
         out.push(Span {
             range,
-            tag: HighlightTag::String,
+            tag: base_tag,
         });
         return;
     }
@@ -643,7 +721,7 @@ fn push_string_with_escapes(out: &mut Vec<Span>, range: TextRange, text: &str, r
                         TextSize::new(base + seg_start as u32),
                         TextSize::new(base + i as u32),
                     ),
-                    tag: HighlightTag::String,
+                    tag: base_tag,
                 });
             }
             out.push(Span {
@@ -651,7 +729,14 @@ fn push_string_with_escapes(out: &mut Vec<Span>, range: TextRange, text: &str, r
                     TextSize::new(base + i as u32),
                     TextSize::new(base + (i + esc_len) as u32),
                 ),
-                tag: HighlightTag::EscapeSequence,
+                tag: if valid_escape(&text[i..i + esc_len])
+                    && !(base_tag == HighlightTag::Bytes
+                        && matches!(bytes[i + 1], b'u' | b'U' | b'N'))
+                {
+                    HighlightTag::EscapeSequence
+                } else {
+                    HighlightTag::InvalidEscapeSequence
+                },
             });
             i += esc_len;
             seg_start = i;
@@ -665,7 +750,7 @@ fn push_string_with_escapes(out: &mut Vec<Span>, range: TextRange, text: &str, r
                 TextSize::new(base + seg_start as u32),
                 TextSize::new(base + bytes.len() as u32),
             ),
-            tag: HighlightTag::String,
+            tag: base_tag,
         });
     }
 }
@@ -747,3 +832,118 @@ mod tests {
 #[cfg(test)]
 #[path = "python_tests.rs"]
 mod context_tests;
+
+fn valid_escape(text: &str) -> bool {
+    let b = text.as_bytes();
+    match b.get(1).copied() {
+        Some(
+            b'\\'
+            | b'\''
+            | b'"'
+            | b'a'
+            | b'b'
+            | b'f'
+            | b'n'
+            | b'r'
+            | b't'
+            | b'v'
+            | b'\n'
+            | b'\r'
+            | b'0'..=b'7',
+        ) => true,
+        Some(b'x') => b.len() == 4 && b[2..].iter().all(u8::is_ascii_hexdigit),
+        Some(b'u') => b.len() == 6 && b[2..].iter().all(u8::is_ascii_hexdigit),
+        Some(b'U') => {
+            b.len() == 10
+                && b[2..].iter().all(u8::is_ascii_hexdigit)
+                && rustpy_syntax::string_literal::string(&format!("'{text}'")).is_ok()
+        }
+        Some(b'N') => {
+            text.starts_with("\\N{")
+                && text.ends_with('}')
+                && text.len() > 4
+                && rustpy_syntax::string_literal::string(&format!("'{text}'")).is_ok()
+        }
+        _ => false,
+    }
+}
+
+fn push_docstring(out: &mut Vec<Span>, range: TextRange, text: &str) {
+    let mut parts = Vec::new();
+    push_string_with_escapes(
+        &mut parts,
+        range,
+        text,
+        is_raw_string(text),
+        HighlightTag::Docstring,
+    );
+    let base = usize::from(range.start());
+    for part in parts {
+        if part.tag == HighlightTag::Docstring {
+            let start = usize::from(part.range.start()) - base;
+            let end = usize::from(part.range.end()) - base;
+            push_docstring_tags(out, part.range, &text[start..end]);
+        } else {
+            out.push(part);
+        }
+    }
+}
+fn push_docstring_tags(out: &mut Vec<Span>, range: TextRange, text: &str) {
+    let base = usize::from(range.start());
+    let bytes = text.as_bytes();
+    let mut segment = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let begin = i;
+        if bytes[i] == b'@' || bytes[i] == b':' {
+            i += 1;
+            let word = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let name = &text[word..i];
+            if matches!(
+                name,
+                "param"
+                    | "parameter"
+                    | "type"
+                    | "return"
+                    | "returns"
+                    | "rtype"
+                    | "raise"
+                    | "raises"
+                    | "var"
+                    | "ivar"
+                    | "cvar"
+                    | "keyword"
+                    | "yields"
+            ) {
+                if segment < begin {
+                    out.push(Span {
+                        range: TextRange::new(
+                            TextSize::new((base + segment) as u32),
+                            TextSize::new((base + begin) as u32),
+                        ),
+                        tag: HighlightTag::Docstring,
+                    });
+                }
+                out.push(Span {
+                    range: TextRange::new(
+                        TextSize::new((base + begin) as u32),
+                        TextSize::new((base + i) as u32),
+                    ),
+                    tag: HighlightTag::DocCommentTag,
+                });
+                segment = i;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    if segment < text.len() {
+        out.push(Span {
+            range: TextRange::new(TextSize::new((base + segment) as u32), range.end()),
+            tag: HighlightTag::Docstring,
+        });
+    }
+}

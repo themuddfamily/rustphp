@@ -1139,6 +1139,24 @@ impl SymbolIndex {
         matches: &dyn Fn(&str) -> bool,
         limit: usize,
     ) -> Vec<ImportCandidate> {
+        self.import_candidates_kind(lower_prefix, matches, limit, None)
+    }
+    /// Public class exports for basic completion, filtered before ranking/capping.
+    pub fn class_import_candidates(
+        &self,
+        lower_prefix: &str,
+        matches: &dyn Fn(&str) -> bool,
+        limit: usize,
+    ) -> Vec<ImportCandidate> {
+        self.import_candidates_kind(lower_prefix, matches, limit, Some(SymbolKind::Class))
+    }
+    fn import_candidates_kind(
+        &self,
+        lower_prefix: &str,
+        matches: &dyn Fn(&str) -> bool,
+        limit: usize,
+        wanted: Option<SymbolKind>,
+    ) -> Vec<ImportCandidate> {
         if lower_prefix.is_empty() || limit == 0 {
             return Vec::new();
         }
@@ -1157,7 +1175,7 @@ impl SymbolIndex {
                 if (pass == 0) != prefix || (!prefix && !matches(name)) {
                     continue;
                 }
-                self.offer_row(r as u32, prefix, &mut offers);
+                self.offer_row_kind(r as u32, prefix, &mut offers, wanted);
             }
             if offers.best.len() >= limit {
                 break;
@@ -1186,6 +1204,15 @@ impl SymbolIndex {
 
     /// Offers every exported module-level symbol of name row `row`.
     fn offer_row(&self, row: u32, prefix: bool, offers: &mut Offers) {
+        self.offer_row_kind(row, prefix, offers, None)
+    }
+    fn offer_row_kind(
+        &self,
+        row: u32,
+        prefix: bool,
+        offers: &mut Offers,
+        wanted: Option<SymbolKind>,
+    ) {
         let r = &self.names[row as usize];
         for &id in &self.by_name[r.start as usize..(r.start + r.len) as usize] {
             let s = &self.symbols[id as usize];
@@ -1204,6 +1231,9 @@ impl SymbolIndex {
                 }
                 k => (k, true),
             };
+            if wanted.is_some_and(|wanted| wanted != kind) {
+                continue;
+            }
             self.offer(s.file, row, kind, resolved, prefix, offers);
         }
     }
@@ -2246,5 +2276,33 @@ pub(crate) mod tests {
                 && !is_private_module("pkg.__main__")
                 && !is_private_module("json.decoder")
         );
+    }
+}
+
+#[cfg(test)]
+mod basic_class_import_tests {
+    use super::*;
+    #[test]
+    fn class_only_candidate_selection_preserves_reexports_before_applying_cap() {
+        let source = (0..250)
+            .map(|number| format!("def Thing{number}(): pass\n"))
+            .collect::<String>()
+            + "class ThingWanted: pass\n";
+        let index = super::tests::index_of(
+            &[RootKind::Site],
+            &[
+                (0, "package/__init__.py", "from ._impl import ThingWanted\n"),
+                (0, "package/_impl.py", &source),
+            ],
+        );
+        let found = index.class_import_candidates(
+            "thing",
+            &|name| name.to_lowercase().contains("thing"),
+            1,
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, SymbolKind::Class);
+        assert_eq!(found[0].name, "ThingWanted");
+        assert_eq!(found[0].module, "package");
     }
 }

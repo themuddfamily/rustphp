@@ -32,14 +32,24 @@ Stubs select bundled third-party types for untyped interpreter packages while re
 
 Current roadmap counts: **149 complete,140 partial,2 not started**. The overall291-item goal is unfinished. Before continuing, confirm publication of this batch on Main; Root alone commits/pushes explicit owned paths, never the unrelated CSV file.
 
-## Next implementation batch (outside Root)
+## Current integration priority
 
-Base: `/tmp/rustpy-tab-policy-source-preparation-20261013/next-type-system-generics`.
-- `pending-type-system-item/type-system-item.patch`: whole Type-system221 candidate,34 files/22 regression functions. Canonical factories, descriptors/dynamic attributes, functools, LiteralString/ReadOnly, frozen/slots/Final/override/runtime protocols, Flag safeguards, pack variance. Independent Source review accepted after implicit special-method calls were separated from explicit attribute hooks. No runtime verification yet.
-- `pending-type-system-item/performance/performance-item.patch`: retained-result memory budget plus explicit ignored million-line project workload using substantial typed Python and normal inspections. Run the workload explicitly before marking227.
-- `pending-completion-items/completion-ui/completion-ui.patch`: Completion UI240. `basic-completion/basic-completion.patch` builds on it for237, with semantic/LSP providers, class-only import candidates, offline adapters and fixtures. Pending cls/nested-scope gathering and template view-context completion remain to finish. Apply patches, not whole-file proposal snapshots, to retain Root corrections.
-- `pending-type-system-item/highlight-whole-items.patch`:230/231/232/234 candidate with all35 Python keys/three-scheme upstream defaults, missing bundled language editor routes, preserved live TextMate import, advanced scheme UI/XML/JSON/effects/context consumers. Native is checking final exact default tables; do not claim acceptance before its final review and runtime checks.
-- Existing agents only: Boundaries owns type-system composition; Indexes completion; Nav highlighting/schemes; Restore delivered narrowing/performance; Native and Connected provide independent reviews. Keep at most about6 active. No Root source/doc edits during a Cargo/GUI/Git verification actor; prepare next changes outside Root while checks run. No new worktree/cache/agent needed.
+The user's latest instruction is **JUST GET FEATURES DONE FOR NOW**. Finish and integrate feature source first; defer test suites, GUI/performance checks and completion verification until the final stage. Use a minimal compile only when required to unblock integration. Do not start additional review cycles. Root AGENTS.md records this policy, superseding the earlier per-item verification schedule.
+
+The current `roadmap/type-completion-highlighting` source has already passed the relevant eight-crate run: **3,217 tests,0 failures,8 ignored across246 targets**, `row163/semantic-type-completion-highlight-items-verification-v3`. Final strict workspace/all-target Clippy passed in `semantic-type-completion-highlight-items-strict-v8-capped`: two CPU cores,2 Cargo jobs,2 Rayon workers,2 test threads,niceness10. Independent source reviews and formatting passed. Seven whole items are now marked complete: Type221, Python/bundled highlighting230/231, TextMate232, Color scheme234, Basic237 and Completion UI240. Counts: **156 complete,133 partial,2 not started**. Performance227 remains partial; never claim the terminated million-line test passed. Commit and publish this already-verified checkpoint, then integrate subsequent source branches without running new suites.
+
+## Feature branches and workers
+
+All source worktrees are nested under `/tmp/rustpy-tab-policy-source-preparation-20261013/worktrees/`; no build/cache copies. Ready for serial source integration, with final verification deferred:
+- Inspection infrastructure245: `roadmap/inspection-infrastructure`, HEAD424cf9bb (base implementationaf0fbdfb plus supplemental suppression/effective highlighting/apply-all corrections).
+- Import intentions255: `roadmap/import-intentions`, HEAD85b787f2, with alias capture/rebinding, shared-line, global/nonlocal, export, namespace and symlink fixes.
+- String intentions256: `roadmap/string-intentions`, HEADcec2c5d1, new provider and11 fixture functions.
+- Declaration263: `roadmap/declaration-navigation`, HEADcbeafcd2, including validated relative/keyword import string navigation.
+- Implementation/Super/Type264: `roadmap/implementation-navigation`, HEADcec64efa, descendant of263; physical declaration and method-kind corrections included.
+- Structural search272: `roadmap/structural-search`, HEADba614abd. Retain `InspectionOptions.structural_rules`, library fingerprint and project-run registration when merging245.
+- External formatters296: `roadmap/external-formatters`, HEAD8abbc647, five tools/settings/menus/cancellable publication/Ruff diagnostics/save integration.
+
+Maintain five useful source-only workers plus Root, using GPT-6.1-sol only. Current jobs: Boundaries syntax/compatibility246; Indexes control-flow intentions257; Nav Search Everywhere265; Native Structure268; Restore Find Usages270. Root owns integration, roadmap/HANDOFF, conflicts and pushes. Agents commit explicit owned paths and never edit Root. Twelve linked source worktrees exist inside the same temporary root. Keep only the single shared Cargo target and serial, resource-capped verification when the final stage arrives.
 
 ## Temporary directories and disk use
 
@@ -49,6 +59,10 @@ Cleanup archived and verified231 inactive test/evidence folders, then removed th
 
 Exactly457 obsolete single-link test executables were removed under the target lock, recovering **53.12GiB**. Protected latest binaries and source/library files were retained. Receipt `obsolete-executable-removal-20261015-v1.json` and its exact-path journal are under cleanup. Do not re-credit earlier separate cleanup.
 
-Only shared Cargo target: `/tmp/rustpy-insight3-fix/target`. Existing runner `row163/run-cargo.py` isolates private config/XDG and TMPDIR under `/tmp/rustpy-cleanup-20261013/t/<phase-hash>`, unsets real displays, closes stdin, uses4 jobs/no incremental, and checks disk/fsync. Root runs Cargo serially; no source edits during a verification actor. Agents should stop at a complete-item boundary for Root's single relevant verification pass.
+Only shared Cargo target: `/tmp/rustpy-insight3-fix/target`. Existing runner `row163/run-cargo.py` isolates private config/XDG and TMPDIR under `/tmp/rustpy-cleanup-20261013/t/<phase-hash>`, unsets real displays, closes stdin, uses2 jobs/no incremental, two Rayon workers, two Rust test threads, two-core CPU affinity and reduced priority, and checks disk/fsync. Root runs Cargo serially; no source edits during a verification actor. Agents should stop at a complete-item boundary for Root's single relevant verification pass.
 
 Unrelated user file `crates/rustpy-ui/src/app/csv_route.rs` must remain untouched, untracked and excluded from commits (SHA25681bba00a572b449e2dceabb992f60ad1de8a5fabcaf35c0dd1b80533c3cd8fc3). Other projects, including Mudds startup/shipyards, are outside RustPy ownership.
+
+## Resource incident
+
+The unrestricted million-line test used about20 logical CPUs and made the user's PC unresponsive; it was already killed when Root checked its exact PID. Its runner ended101/SIGKILL, not a successful benchmark. The process is absent. All future authorized verification must use the updated runner's two-core affinity,2 build jobs,2 Rayon workers,2 test threads and reduced priority. Performance workloads are deferred until final verification with the user's latest feature-first policy. Historical runner hashes remain evidence of their original runs.

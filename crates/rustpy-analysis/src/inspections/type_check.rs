@@ -796,6 +796,9 @@ fn check_arg_type(
     if !checkable || !precise_arg(inf, file, arg) {
         return;
     }
+    if inf.typed_dict_literal_compatible(file, arg, param) == Some(true) {
+        return;
+    }
     let arg_ty = inf.type_of_expr(file, arg);
     if let Some(msg) = incompatible_message_checked(inf, &arg_ty, param, checkable) {
         sink.push(arg.text_range(), Severity::Warning, TYPES, msg, Vec::new());
@@ -859,6 +862,7 @@ fn simple_param_bounded(
     active: &mut Vec<String>,
 ) -> bool {
     match t {
+        Type::LiteralString | Type::LiteralStringValue => true,
         Type::DeclaredTypeVar(definition) => {
             if depth >= 16 {
                 return false;
@@ -909,6 +913,7 @@ fn simple_param_bounded(
 
 fn is_concrete_arg(t: &Type) -> bool {
     match t {
+        Type::LiteralString | Type::LiteralStringValue => true,
         Type::Instance(..)
         | Type::Literal(_)
         | Type::None
@@ -1041,6 +1046,9 @@ fn check_returns(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sin
     {
         match ret.value() {
             Some(v) if is_literal_like(&v) => {
+                if inf.typed_dict_literal_compatible(file, &v, &ann_ty) == Some(true) {
+                    continue;
+                }
                 let t = inf.type_of_expr(file, &v);
                 if let Some(msg) = incompatible_message(inf, &t, &ann_ty) {
                     sink.push(v.text_range(), Severity::Warning, TYPES, msg, Vec::new());
@@ -1069,6 +1077,9 @@ fn check_ann_assign(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, 
         return;
     }
     let ann_ty = inf.annotation_type(file, &ann);
+    if inf.typed_dict_literal_compatible(file, &value, &ann_ty) == Some(true) {
+        return;
+    }
     let t = inf.type_of_expr(file, &value);
     if let Some(msg) = incompatible_message(inf, &t, &ann_ty) {
         sink.push(

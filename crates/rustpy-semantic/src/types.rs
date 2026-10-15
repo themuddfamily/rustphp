@@ -137,12 +137,14 @@ pub struct TypeVarDefinition {
 pub struct ParameterSpecDefinition {
     pub key: SmolStr,
     pub name: SmolStr,
+    pub variance: Variance,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TuplePackDefinition {
     pub key: SmolStr,
     pub name: SmolStr,
+    pub variance: Variance,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -152,6 +154,10 @@ pub enum Type {
     /// Explicit `typing.Any`.
     Any,
     Never,
+    /// A string statically restricted to literal-derived contents.
+    LiteralString,
+    /// Literal-derived inferred string; displays like ordinary inferred str.
+    LiteralStringValue,
     None,
     Module(FileId),
     /// The class object itself (`type[C]`), with explicit type arguments if any.
@@ -388,6 +394,8 @@ impl fmt::Display for Type {
             Type::Unknown => write!(f, "Unknown"),
             Type::Any => write!(f, "Any"),
             Type::Never => write!(f, "Never"),
+            Type::LiteralString => write!(f, "LiteralString"),
+            Type::LiteralStringValue => write!(f, "str"),
             Type::None => write!(f, "None"),
             Type::Module(_) => write!(f, "module"),
             Type::Class(c, args) => {

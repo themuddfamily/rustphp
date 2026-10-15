@@ -1,13 +1,26 @@
 # Agent instructions
 
+## Parallel feature worktrees
+
+- Before substantial work with independent workstreams, assign two to four bounded tasks to existing agents in separate linked Git worktrees. Keep feature ownership disjoint and give each branch a concrete roadmap item to complete.
+- Use GPT-6.1-sol. Aim to maintain five active subagents on independent implementation, verification or review tasks, plus the orchestrator. Reuse existing agents before starting additional ones; do not invent duplicate work just to fill slots.
+- Agents commit explicit owned source and test paths on their feature branches. The orchestrator owns integration, roadmap status, review and pushes, and merges completed branches one at a time.
+- Keep worktrees under an existing RustPy temporary root. Share Git objects and the existing Cargo target; do not copy build directories or dependency caches into worktrees. Coordinate builds centrally to avoid competing Cargo jobs and repeated compilation.
+- Verify each completed roadmap item before marking it complete. Integrate independent review findings and resolve merge conflicts before accepting a branch.
+
 ## Roadmap implementation and verification
 
-- Work on each `roadmap.md` item as a complete feature. Finish its implementation before running its completion verification.
-- Verification must be completed after each roadmap item's implementation is complete. Run the relevant checks once for the completed item; repeat them only after a failure, a corrective change, or a newly identified concern.
-- During implementation, avoid repeated test suites, GUI smoke runs, and review cycles after individual helpers or small edits. Use a minimal compile or focused check only when needed to unblock implementation.
-- Choose verification appropriate to the item. Reserve full workspace suites and broad GUI sweeps for integration or release, unless the item's scope specifically requires them.
-- Keep an item `[~]` while implementation or its required verification is outstanding. Mark it `[x]` only after both are complete; explicitly note when implementation is finished and verification is pending.
+- The user's latest priority is to finish feature implementation and integrate branches first. Defer test suites, GUI checks, performance workloads and completion verification until the final verification stage; this overrides the earlier per-item verification schedule.
+- Work on each `roadmap.md` item as a complete feature. Add meaningful regression fixtures with the implementation, but do not execute them during feature work.
+- Use a minimal compile only when needed to unblock integration. Avoid repeated standalone review cycles; fix concrete implementation problems and continue integrating the features.
+- Keep an item `[~]` while required verification is outstanding, with an explicit implementation-complete / verification-deferred note. Mark `[x]` only after implementation and verification are complete. Preserve completed verification evidence without rerunning it unnecessarily.
 - Keep progress notes and review evidence brief. Report completed features, remaining gaps, and relevant check results instead of producing a separate report for every small change.
+
+## Shared PC resource limits
+
+- Local verification must use at most two CPU cores, two Cargo build jobs, two Rayon workers and two Rust test threads, at reduced process priority. Cargo's job limit alone does not limit test or Rayon concurrency. Apply CPU affinity so child processes inherit the limit.
+- Do not run the million-line project benchmark or other performance workloads during feature implementation. The user deferred them to the final verification stage; any eventual run must use the resource caps above. Keep the Performance roadmap item partial until appropriate verification is completed.
+- Keep verification serial and retain the single shared build cache. Source-only agents must not start independent builds or benchmarks.
 
 ## RustPy temporary directory limit
 

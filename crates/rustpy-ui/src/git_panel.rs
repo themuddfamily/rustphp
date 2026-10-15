@@ -359,6 +359,20 @@ pub fn graph_row_segments(
 
 /// File status → text color (PyCharm "File Status Colors").
 pub fn status_color(status: FileStatus, theme: &UiTheme) -> Option<Color32> {
+    let key = match status {
+        FileStatus::Unmodified => "file.unmodified",
+        FileStatus::Untracked => "file.untracked",
+        FileStatus::Added => "file.added",
+        FileStatus::Modified => "file.modified",
+        FileStatus::Deleted => "file.deleted",
+        FileStatus::Renamed => "file.renamed",
+        FileStatus::Conflicted => "file.conflicted",
+        FileStatus::Ignored => "file.ignored",
+    };
+    if let Some(color) = theme.scheme_override(key) {
+        return Some(color);
+    }
+
     if theme.high_contrast {
         return (status != FileStatus::Unmodified).then_some(theme.text);
     }

@@ -148,6 +148,17 @@ impl Inferer<'_> {
                 return Type::Unknown;
             }
         }
+        if matches!(base, Type::LiteralString | Type::LiteralStringValue) {
+            return if bounds
+                .iter()
+                .any(|bound| matches!(bound, SliceBound::Invalid))
+                || matches!(bounds[2], SliceBound::Known(0))
+            {
+                Type::Unknown
+            } else {
+                Type::LiteralStringValue
+            };
+        }
         match base {
             Type::Tuple(elements) => {
                 if elements.len() > 256 {

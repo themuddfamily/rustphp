@@ -223,6 +223,7 @@ pub(super) struct SettingsUi {
     pub recording: Option<Action>,
     pub scheme_tag: Option<HighlightTag>,
     pub scheme_save_name: String,
+    pub scheme_advanced: super::scheme_editor::State,
     pub ui_theme_file: String,
     pub ui_theme_entries: Option<Vec<(String, Result<rustpy_settings::ui_themes::Theme, String>)>>,
     pub interpreter_input: String,
@@ -1131,8 +1132,21 @@ impl IdeApp {
                     SettingsPage::CodeCompletion => {
                         let c = &mut self.settings.completion;
                         ui.heading("Code Completion");
+                        if c.case_sensitive { c.match_case = rustpy_settings::CompletionCaseMatch::All; c.case_sensitive = false; }
                         ui.checkbox(&mut c.show_as_you_type, "Show suggestions as you type");
-                        ui.checkbox(&mut c.case_sensitive, "Match case");
+                        egui::ComboBox::from_label("Match case").selected_text(format!("{:?}", c.match_case)).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut c.match_case, rustpy_settings::CompletionCaseMatch::None, "None");
+                            ui.selectable_value(&mut c.match_case, rustpy_settings::CompletionCaseMatch::FirstLetter, "First letter");
+                            ui.selectable_value(&mut c.match_case, rustpy_settings::CompletionCaseMatch::All, "All letters");
+                        });
+                        ui.checkbox(&mut c.sort_lexicographically, "Sort lexicographically instead of relevance");
+                        ui.checkbox(&mut c.show_documentation, "Show documentation beside completion");
+                        ui.checkbox(&mut c.show_full_signatures, "Show full signatures");
+                        ui.checkbox(&mut c.preselect_first, "Preselect the first suggestion");
+                        ui.checkbox(&mut c.show_parameter_info, "Show the parameter info popup");
+                        ui.checkbox(&mut c.insert_by_context_characters, "Insert selected suggestion by pressing space, dot or other context-dependent keys");
+                        ui.horizontal(|ui| { ui.label("Autopopup code completion in (ms)"); ui.add(egui::DragValue::new(&mut c.auto_popup_delay_ms).range(0..=10000)); });
+                        ui.horizontal(|ui| { ui.label("Lookup item height"); ui.add(egui::DragValue::new(&mut c.lookup_item_height).range(16.0..=48.0)); });
                         ui.checkbox(&mut c.match_middle, "Match middle of words and CamelHumps (aT → assertTrue)");
                         ui.checkbox(&mut c.hide_used, "Hide suggestions already typed");
                         ui.checkbox(&mut c.insert_parentheses, "Insert parentheses when completing callables");
@@ -2263,9 +2277,26 @@ impl IdeApp {
         });
         ui.separator();
         self.scheme_preview(ui);
+        let previous_scheme = self.scheme.name.clone();
+        super::scheme_editor::show(
+            ui,
+            &mut self.scheme,
+            self.settings_ui.scheme_tag,
+            &mut self.settings_ui.scheme_advanced,
+        );
+        if self.scheme.name != previous_scheme {
+            self.settings.editor.color_scheme = self.scheme.name.clone();
+        }
         ui.separator();
         ui.columns(2, |cols| {
-            let tags: Vec<HighlightTag> = self.scheme.styles.keys().copied().collect();
+            let mut tags: Vec<HighlightTag> = self.scheme.styles.keys().copied().collect();
+            tags.extend(
+                rustpy_highlight::PYTHON_ATTRIBUTE_KEYS
+                    .iter()
+                    .map(|(_, tag)| *tag),
+            );
+            tags.sort();
+            tags.dedup();
             egui::ScrollArea::vertical()
                 .id_salt("scheme_tags")
                 .max_height(260.0)
@@ -2329,6 +2360,7 @@ impl IdeApp {
                 changed |= ui.checkbox(&mut st.italic, "Italic").changed();
                 changed |= ui.checkbox(&mut st.underline, "Underline").changed();
                 if changed {
+                    self.scheme.inherits.remove(&tag);
                     self.scheme.styles.insert(tag, st);
                 }
                 ui.label(

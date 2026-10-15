@@ -81,13 +81,11 @@ impl Inferer<'_> {
         self.captured_enum_model(class)?.primitive(member)
     }
     pub fn enum_member_values(&self, class: &ClassRef) -> Option<Vec<Type>> {
-        Some(
-            self.captured_enum_model(class)?
-                .values()
-                .into_iter()
-                .map(Type::Literal)
-                .collect(),
-        )
+        let model = self.captured_enum_model(class)?;
+        if model.is_flag() {
+            return None;
+        }
+        Some(model.values().into_iter().map(Type::Literal).collect())
     }
     pub fn enum_pattern_equal(
         &self,
@@ -127,7 +125,10 @@ impl Inferer<'_> {
         let owner = owner.as_deref().unwrap_or(&file);
         if !owner.is_stub
             || owner.path != std::path::Path::new("<typeshed>/enum.pyi")
-            || !matches!(base.name.as_str(), "Enum" | "IntEnum" | "StrEnum")
+            || !matches!(
+                base.name.as_str(),
+                "Enum" | "IntEnum" | "StrEnum" | "Flag" | "IntFlag"
+            )
         {
             return None;
         }
@@ -147,5 +148,82 @@ impl Inferer<'_> {
             return Some(Type::Unknown);
         }
         None
+    }
+    pub(super) fn flag_binary_result(
+        &self,
+        op: SyntaxKind,
+        left: &Type,
+        right: &Type,
+    ) -> Option<Type> {
+        if !matches!(op, SyntaxKind::PIPE | SyntaxKind::AMP | SyntaxKind::CARET) {
+            return None;
+        }
+        let (class, model) = [left, right]
+            .into_iter()
+            .filter_map(|value| match value {
+                Type::Literal(LiteralValue::EnumMember { class, .. })
+                | Type::Instance(class, _) => Some(class),
+                _ => None,
+            })
+            .find_map(|class| {
+                self.captured_enum_model(class)
+                    .filter(|model| model.is_flag())
+                    .map(|model| (class, model))
+            })?;
+        let number = |value: &Type| -> Option<i64> {
+            match value {
+                Type::Literal(LiteralValue::EnumMember {
+                    class: other,
+                    member,
+                }) if other == class => match model.underlying(member)? {
+                    LiteralValue::Int(value) => Some(value),
+                    LiteralValue::Bool(value) => Some(i64::from(value)),
+                    _ => None,
+                },
+                Type::Literal(LiteralValue::Int(value)) if model.is_int_flag() => Some(*value),
+                Type::Literal(LiteralValue::Bool(value)) if model.is_int_flag() => {
+                    Some(i64::from(*value))
+                }
+                _ => None,
+            }
+        };
+        let (Some(a), Some(b)) = (number(left), number(right)) else {
+            let valid = |value: &Type| {
+                matches!(value,Type::Instance(other,_) if other==class)
+                    || matches!(value,Type::Literal(LiteralValue::EnumMember{class:other,..}) if other==class)
+                    || (model.is_int_flag() && self.is_compatible(value, &self.instance_of("int")))
+            };
+            return Some(if valid(left) && valid(right) {
+                Type::Instance(class.clone(), Vec::new())
+            } else {
+                Type::Unknown
+            });
+        };
+        let value = match op {
+            SyntaxKind::PIPE => a | b,
+            SyntaxKind::AMP => a & b,
+            _ => a ^ b,
+        };
+        for atom in model.values() {
+            if let LiteralValue::EnumMember { member, .. } = &atom {
+                if model.underlying(member) == Some(LiteralValue::Int(value)) {
+                    return Some(Type::Literal(atom));
+                }
+            }
+        }
+        Some(Type::Instance(class.clone(), Vec::new()))
+    }
+
+    pub(super) fn flag_invert_result(&self, value: &Type) -> Option<Type> {
+        let class = match value {
+            Type::Instance(class, _) | Type::Literal(LiteralValue::EnumMember { class, .. }) => {
+                class
+            }
+            _ => return None,
+        };
+        let model = self.captured_enum_model(class)?;
+        model
+            .is_flag()
+            .then(|| Type::Instance(class.clone(), Vec::new()))
     }
 }

@@ -2016,3 +2016,6 @@ fn shared_positions_drive_unicode_incremental_diagnostics_completion_and_tokens(
         c.shutdown();
     }
 }
+
+#[path = "basic_completion_tests.rs"]
+mod basic_completion_tests;

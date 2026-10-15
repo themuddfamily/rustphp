@@ -386,13 +386,13 @@ impl RowStyle {
             font,
             dark: theme.dark,
             high_contrast: theme.high_contrast,
-            text: theme.text,
-            stderr: theme.error,
-            system: theme.text_dim,
-            link: theme.accent,
-            selection,
-            hit,
-            current_hit,
+            text: theme.scheme_color("console.text", theme.text),
+            stderr: theme.scheme_color("console.stderr", theme.error),
+            system: theme.scheme_color("console.system", theme.text_dim),
+            link: theme.scheme_color("console.link", theme.accent),
+            selection: theme.scheme_color("console.selection", selection),
+            hit: theme.scheme_color("console.search", hit),
+            current_hit: theme.scheme_color("console.search.current", current_hit),
         }
     }
 }
@@ -637,6 +637,9 @@ impl ConsoleView {
         reserve_below: f32,
         keys: bool,
     ) -> Vec<ConsoleAction> {
+        if let Some(background) = theme.scheme_override("console.background") {
+            ui.painter().rect_filled(ui.max_rect(), 0.0, background);
+        }
         let mut actions = Vec::new();
         if self.session != Some(session) {
             let find = std::mem::take(&mut self.find);

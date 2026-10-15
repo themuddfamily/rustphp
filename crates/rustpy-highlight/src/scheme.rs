@@ -26,6 +26,16 @@ pub struct TextStyle {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    #[serde(default)]
+    pub wave: bool,
+    #[serde(default)]
+    pub bold_underline: bool,
+    #[serde(default)]
+    pub strikeout: bool,
+    #[serde(default)]
+    pub border: bool,
+    #[serde(default)]
+    pub effect_color: Option<Rgb>,
 }
 
 impl TextStyle {
@@ -36,6 +46,11 @@ impl TextStyle {
             bold: false,
             italic: false,
             underline: false,
+            wave: false,
+            bold_underline: false,
+            strikeout: false,
+            border: false,
+            effect_color: None,
         }
     }
     pub const fn bold(mut self) -> Self {
@@ -91,10 +106,126 @@ pub struct ColorScheme {
     pub dark: bool,
     pub editor: EditorColors,
     pub styles: BTreeMap<HighlightTag, TextStyle>,
+    /// Explicit attribute inheritance; absent entries use language defaults.
+    #[serde(default)]
+    pub inherits: BTreeMap<HighlightTag, HighlightTag>,
+    /// Per-scheme context overrides. Keys are stable UI/consumer roles.
+    #[serde(default)]
+    pub context_colors: BTreeMap<String, Rgb>,
 }
 
 impl ColorScheme {
+    /// Resolves the public Python external attribute name through the same style
+    /// table used to paint actual spans, including inherited defaults.
+    pub fn python_attribute_style(&self, key: &str) -> Option<TextStyle> {
+        crate::PYTHON_ATTRIBUTE_KEYS
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, tag)| self.style(*tag))
+    }
+    pub fn set_python_attribute_style(&mut self, key: &str, style: TextStyle) -> bool {
+        if let Some((_, tag)) = crate::PYTHON_ATTRIBUTE_KEYS
+            .iter()
+            .find(|(name, _)| *name == key)
+        {
+            self.inherits.remove(tag);
+            self.styles.insert(*tag, style);
+            if key == "PY.STRING.U" {
+                self.inherits.remove(&HighlightTag::FString);
+                self.styles.insert(HighlightTag::FString, style);
+            }
+            if key == "PY.KEYWORD" {
+                self.inherits.remove(&HighlightTag::SoftKeyword);
+                self.styles.insert(HighlightTag::SoftKeyword, style);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn inherit_style(&mut self, tag: HighlightTag, parent: HighlightTag) -> bool {
+        if tag == parent {
+            return false;
+        }
+        let mut current = parent;
+        let mut seen = vec![tag];
+        for _ in 0..32 {
+            if seen.contains(&current) {
+                return false;
+            }
+            seen.push(current);
+            match self.inherits.get(&current) {
+                Some(next) => current = *next,
+                None => {
+                    self.inherits.insert(tag, parent);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    pub fn reset_style(&mut self, tag: HighlightTag) {
+        self.inherits.remove(&tag);
+        let base = Self::by_name(&self.name).unwrap_or_else(|| {
+            if self.dark {
+                Self::darcula()
+            } else {
+                Self::intellij_light()
+            }
+        });
+        if let Some(style) = base.styles.get(&tag) {
+            self.styles.insert(tag, *style);
+        } else {
+            self.styles.remove(&tag);
+        }
+    }
+    pub fn context_color(&self, key: &str, fallback: Rgb) -> Rgb {
+        self.context_colors.get(key).copied().unwrap_or(fallback)
+    }
+    fn named_palette(name: &str) -> Self {
+        use HighlightTag as T;
+        let (bg, fg, keyword, string, number, comment) = match name {
+            "Monokai" => (0x272822, 0xf8f8f2, 0xf92672, 0xe6db74, 0xae81ff, 0x75715e),
+            "Twilight" => (0x141414, 0xf8f8f8, 0xcda869, 0x8f9d6a, 0xcf6a4c, 0x5f5a60),
+            "Rider Dark" => (0x2b2b2b, 0xbcbec4, 0xcf8e6d, 0x6aab73, 0x2aacb8, 0x7a7e85),
+            "WarmNeon" => (0x0b161d, 0xf0efeb, 0xffc600, 0x26a98b, 0xff73fd, 0x6c7a89),
+            "Solarized Light" => (0xfdf6e3, 0x657b83, 0x859900, 0x2aa198, 0xd33682, 0x93a1a1),
+            _ => (0x002b36, 0x839496, 0x859900, 0x2aa198, 0xd33682, 0x586e75),
+        };
+        let mut scheme = if name == "Solarized Light" {
+            Self::intellij_light()
+        } else {
+            Self::darcula()
+        };
+        scheme.name = name.into();
+        scheme.editor.background = Rgb::hex(bg);
+        scheme.editor.foreground = Rgb::hex(fg);
+        for (tag, color) in [
+            (T::Default, fg),
+            (T::Keyword, keyword),
+            (T::SoftKeyword, keyword),
+            (T::String, string),
+            (T::Bytes, string),
+            (T::FString, string),
+            (T::Number, number),
+            (T::Comment, comment),
+            (T::Docstring, comment),
+        ] {
+            scheme.styles.insert(tag, TextStyle::fg(color));
+        }
+        scheme
+    }
     pub fn style(&self, tag: HighlightTag) -> TextStyle {
+        let mut tag = tag;
+        let mut seen = Vec::new();
+        while let Some(parent) = self.inherits.get(&tag) {
+            if seen.len() >= 32 || seen.contains(parent) {
+                return TextStyle::default();
+            }
+            seen.push(tag);
+            tag = *parent;
+        }
         match self.styles.get(&tag) {
             Some(style) => *style,
             // Schemes saved before the tag existed gray unused code like comments.
@@ -102,21 +233,78 @@ impl ColorScheme {
                 fg: self.styles.get(&HighlightTag::Comment).and_then(|c| c.fg),
                 ..Default::default()
             },
-            None => TextStyle::default(),
+            None if tag == HighlightTag::DocCommentTag => {
+                let mut value = self.style(HighlightTag::Docstring);
+                value.bold = true;
+                value.italic = self.dark;
+                value.underline = true;
+                value.effect_color = value.fg;
+                value
+            }
+            None if tag == HighlightTag::InvalidEscapeSequence => {
+                let mut value = self.style(HighlightTag::String);
+                if self.dark {
+                    value.wave = true;
+                    value.effect_color = Some(Rgb::hex(0xff0000));
+                } else {
+                    value.bg = Some(Rgb::hex(0xffcccc));
+                }
+                value
+            }
+            None if matches!(
+                tag,
+                HighlightTag::PredefinedDefinition | HighlightTag::PredefinedUsage
+            ) =>
+            {
+                let mut value = TextStyle::fg(
+                    ((self.editor.foreground.0 as u32) << 16)
+                        | ((self.editor.foreground.1 as u32) << 8)
+                        | (self.editor.foreground.2 as u32),
+                );
+                value.italic = true;
+                value
+            }
+            None => {
+                use HighlightTag::*;
+                let fallback = match tag {
+                    NestedFunctionDefinition => FunctionDefinition,
+                    MethodCall => FunctionCall,
+                    PredefinedDefinition | PredefinedUsage => Dunder,
+                    DocCommentTag => Docstring,
+                    InvalidEscapeSequence => Error,
+                    TypeParameter => Parameter,
+                    FStringColon | FStringConversion | FStringFormatCharacter => EscapeSequence,
+                    FStringFormatNumber => Number,
+                    _ => return TextStyle::default(),
+                };
+                self.style(fallback)
+            }
         }
     }
 
     pub fn by_name(name: &str) -> Option<ColorScheme> {
         match name {
             "Darcula" => Some(Self::darcula()),
-            "IntelliJ Light" | "Light" => Some(Self::intellij_light()),
+            "IntelliJ Light" | "Light" | "Default" => Some(Self::intellij_light()),
             "High Contrast" => Some(Self::high_contrast()),
+            "Monokai" | "Twilight" | "Rider Dark" | "WarmNeon" | "Solarized Dark"
+            | "Solarized Light" => Some(Self::named_palette(name)),
             _ => None,
         }
     }
 
     pub fn builtin_names() -> &'static [&'static str] {
-        &["Darcula", "IntelliJ Light", "High Contrast"]
+        &[
+            "Darcula",
+            "IntelliJ Light",
+            "High Contrast",
+            "Monokai",
+            "Twilight",
+            "Rider Dark",
+            "WarmNeon",
+            "Solarized Dark",
+            "Solarized Light",
+        ]
     }
 
     pub fn darcula() -> ColorScheme {
@@ -194,7 +382,7 @@ impl ColorScheme {
             (T::Variable, TextStyle::fg(0x9876AA)),
             (T::Unused, TextStyle::fg(0x72737A)),
         ];
-        ColorScheme {
+        let mut scheme = ColorScheme {
             name: "Darcula".into(),
             dark: true,
             editor: EditorColors {
@@ -232,7 +420,11 @@ impl ColorScheme {
                 deleted_line: Rgb::hex(0x6E6E6E),
             },
             styles: styles.into_iter().collect(),
-        }
+            inherits: BTreeMap::new(),
+            context_colors: BTreeMap::new(),
+        };
+        crate::python_defaults::apply(&mut scheme, "Darcula");
+        scheme
     }
 
     pub fn intellij_light() -> ColorScheme {
@@ -310,12 +502,12 @@ impl ColorScheme {
             (T::Variable, TextStyle::fg(0x871094)),
             (T::Unused, TextStyle::fg(0x8C8C8C)),
         ];
-        ColorScheme {
+        let mut scheme = ColorScheme {
             name: "IntelliJ Light".into(),
             dark: false,
             editor: EditorColors {
                 background: Rgb::hex(0xFFFFFF),
-                foreground: Rgb::hex(0x080808),
+                foreground: Rgb::hex(0x000000),
                 caret: Rgb::hex(0x000000),
                 caret_row: Rgb::hex(0xFCFAED),
                 selection: Rgb::hex(0xA6D2FF),
@@ -348,7 +540,11 @@ impl ColorScheme {
                 deleted_line: Rgb::hex(0xD6D6D6),
             },
             styles: styles.into_iter().collect(),
-        }
+            inherits: BTreeMap::new(),
+            context_colors: BTreeMap::new(),
+        };
+        crate::python_defaults::apply(&mut scheme, "IntelliJ Light");
+        scheme
     }
 
     pub fn high_contrast() -> ColorScheme {
@@ -404,6 +600,8 @@ impl ColorScheme {
         for (t, s) in overrides {
             scheme.styles.insert(t, s);
         }
+        scheme.editor.foreground = Rgb::hex(0xebebeb);
+        crate::python_defaults::apply(&mut scheme, "High Contrast");
         scheme
     }
 }

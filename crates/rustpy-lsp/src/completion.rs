@@ -86,17 +86,39 @@ pub fn completion(
     let doc = snap.doc(&pos.text_document.uri)?;
     let offset = usize::from(doc.offset(pos.position, snap.enc));
     let text = doc.text();
-    let start = prefix_start(text, offset);
+    let context = rustpy_semantic::basic_completion::complete(
+        &snap.analysis,
+        &doc.file,
+        TextSize::new(offset as u32),
+    );
+    let start = context.as_ref().map_or_else(
+        || prefix_start(text, offset),
+        |context| usize::from(context.prefix_start),
+    );
+    let segment = context
+        .as_ref()
+        .is_some_and(|context| context.replace_segment);
+    let class_imports = context
+        .as_ref()
+        .is_some_and(|context| context.import_classes);
+    let supplied_imports: std::collections::HashMap<_, _> = context
+        .as_ref()
+        .map(|context| {
+            context
+                .items
+                .iter()
+                .zip(&context.imports)
+                .map(|(item, import)| ((item.label.to_string(), item.kind), import.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
     let prefix = &text[start..offset];
     let replace = doc.index.range(
         TextRange::new(TextSize::new(start as u32), TextSize::new(offset as u32)),
         snap.enc,
     );
     // Enter inserts before the rest of the name, Tab replaces it (as in the editor).
-    let ident_end = offset
-        + text[offset..]
-            .find(|c: char| !rustpy_core::is_ident_continue(c))
-            .unwrap_or(text.len() - offset);
+    let ident_end = rustpy_semantic::basic_completion::replacement_end(text, offset, segment);
     let replace_whole = doc.index.range(
         TextRange::new(TextSize::new(start as u32), TextSize::new(ident_end as u32)),
         snap.enc,
@@ -114,7 +136,10 @@ pub fn completion(
     };
     let caret = TextSize::new(offset as u32);
     let in_code = features::completion_context(text, caret).is_code();
-    let mut items = features::complete(&snap.analysis, &doc.file, caret);
+    let mut items = context.map_or_else(
+        || features::complete(&snap.analysis, &doc.file, caret),
+        |context| context.items,
+    );
     snap.check_cancelled()?;
     let cs = snap.config.completion_settings();
     if !prefix.is_empty() {
@@ -136,6 +161,18 @@ pub fn completion(
     };
     let mut out: Vec<CompletionItem> = Vec::new();
     for item in &items {
+        let import = supplied_imports
+            .get(&(item.label.to_string(), item.kind))
+            .cloned()
+            .flatten();
+        if import.is_some() && !snap.config.auto_import_completions {
+            continue;
+        }
+        let additional_text_edits = import.as_ref().and_then(|(module, name)| {
+            let (range, text) =
+                rustpy_semantic::completion2::import_edit_for(&doc.file, module, name);
+            (!text.is_empty()).then(|| vec![TextEdit::new(doc.index.range(range, snap.enc), text)])
+        });
         let (insert, caret_off) = features::insert_text_for(item, insert_parens, next_char);
         let (new_text, format) = insert_text(snap, &item.label, &insert, caret_off);
         out.push(CompletionItem {
@@ -145,7 +182,8 @@ pub fn completion(
             filter_text: Some(item.label.to_string()),
             text_edit: Some(text_edit(new_text)),
             insert_text_format: Some(format),
-            data: data(None),
+            additional_text_edits,
+            data: data(import),
             ..Default::default()
         });
     }
@@ -165,7 +203,7 @@ pub fn completion(
             incomplete = true;
         } else {
             snap.check_cancelled()?;
-            let imports = import_items(snap, &doc, caret, prefix);
+            let imports = import_items(snap, &doc, caret, prefix, class_imports);
             incomplete |= imports.len() >= 200;
             for (item, module, name) in imports {
                 if out.iter().any(|o| o.label == item.label.as_str()) {
@@ -262,6 +300,7 @@ fn import_items(
     doc: &DocView,
     caret: TextSize,
     prefix: &str,
+    classes_only: bool,
 ) -> Vec<(features::CompletionItem, String, String)> {
     let file = &doc.file;
     let lower = prefix.to_lowercase();
@@ -291,6 +330,9 @@ fn import_items(
             crate::syntax::OutlineKind::Constant => CompletionKind::Constant,
             _ => CompletionKind::Variable,
         };
+        if classes_only && ck != CompletionKind::Class {
+            continue;
+        }
         let insert = if ck == CompletionKind::Function {
             format!("{name}()")
         } else {
@@ -310,8 +352,18 @@ fn import_items(
             name.clone(),
         ));
     }
-    for ic in rustpy_semantic::completion2::second_press_complete(&snap.analysis, file, caret, &[])
-    {
+    let bundled = if classes_only {
+        rustpy_semantic::completion2::class_name_complete_with(
+            &snap.analysis,
+            file,
+            caret,
+            &[],
+            &[],
+        )
+    } else {
+        rustpy_semantic::completion2::second_press_complete(&snap.analysis, file, caret, &[])
+    };
+    for ic in bundled {
         if out
             .iter()
             .any(|(i, m, n)| i.label == ic.item.label && (m, n) == (&ic.module, &ic.name))

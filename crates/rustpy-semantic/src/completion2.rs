@@ -1153,6 +1153,27 @@ pub fn second_press_complete_with(
     project_files: &[PathBuf],
     library: &[ImportableName],
 ) -> Vec<ImportCompletion> {
+    import_complete_with(db, file, offset, project_files, library, false)
+}
+/// Basic completion's class candidates use the same export/import authority,
+/// filtering before the result cap instead of after unrelated function hits.
+pub fn class_name_complete_with(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    project_files: &[PathBuf],
+    library: &[ImportableName],
+) -> Vec<ImportCompletion> {
+    import_complete_with(db, file, offset, project_files, library, true)
+}
+fn import_complete_with(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    project_files: &[PathBuf],
+    library: &[ImportableName],
+    classes_only: bool,
+) -> Vec<ImportCompletion> {
     let offset = crate::clamp_offset(file, offset);
     let text: &str = &file.text;
     let (_, prefix) = typed_prefix(text, offset);
@@ -1300,6 +1321,9 @@ pub fn second_press_complete_with(
             name: String::new(),
             is_module: true,
         });
+    }
+    if classes_only {
+        out.retain(|candidate| candidate.item.kind == CompletionKind::Class);
     }
     out.sort_by(|a, b| {
         let a_exact = a.item.label.to_lowercase().starts_with(&lower);
@@ -1473,7 +1497,7 @@ pub fn camel_hump_match(label: &str, prefix: &str) -> bool {
 }
 
 /// Match quality for `label` against `prefix` (lower is better): 0 exact-case
-/// prefix, 1 case-insensitive prefix, 2 hump match, 3 middle match.
+/// prefix, 1 case-insensitive prefix, 2 hump match, 3 middle match, 4 fuzzy.
 pub fn match_score(label: &str, prefix: &str, settings: &CompletionSettings) -> Option<u8> {
     if prefix.is_empty() || label.starts_with(prefix) {
         return Some(0);
@@ -1496,7 +1520,29 @@ pub fn match_score(label: &str, prefix: &str, settings: &CompletionSettings) -> 
             return Some(3);
         }
     }
-    None
+    if !settings.match_middle {
+        return None;
+    }
+    // Ordered character matching covers abbreviations that are neither a
+    // contiguous middle match nor a sequence of identifier humps.
+    let mut wanted = prefix.chars();
+    let mut next = wanted.next();
+    for ch in label.chars() {
+        if next.is_some_and(|want| {
+            if settings.case_sensitive {
+                ch == want
+            } else {
+                eq_ci(ch, want)
+            }
+        }) {
+            next = wanted.next();
+        }
+    }
+    if next.is_none() {
+        Some(4)
+    } else {
+        None
+    }
 }
 
 /// Filters and ranks lookup items for the typed prefix.
@@ -1661,7 +1707,10 @@ mod tests {
         ];
         let out = filter_items(items.clone(), "aT", &CompletionSettings::default());
         let ls: Vec<String> = out.iter().map(|i| i.label.to_string()).collect();
-        assert_eq!(ls, vec!["aTom", "assertTrue", "getAttribute"]);
+        assert_eq!(
+            ls,
+            vec!["aTom", "assertTrue", "getAttribute", "assertFalse"]
+        );
         let out = filter_items(
             items.clone(),
             "at",
@@ -1674,7 +1723,7 @@ mod tests {
         assert_eq!(ls, vec!["aTom", "assertTrue"]);
         let out = filter_items(items.clone(), "att", &CompletionSettings::default());
         let ls: Vec<String> = out.iter().map(|i| i.label.to_string()).collect();
-        assert_eq!(ls, vec!["getAttribute"]);
+        assert_eq!(ls, vec!["getAttribute", "assertTrue"]);
         let out = filter_items(
             items,
             "value",
@@ -1871,5 +1920,29 @@ mod all_module_completion_tests {
             let (_, edit) = import_edit_for(&file, &item.module, &item.name);
             assert_eq!(edit, format!("from {module} import {name}\n"));
         }
+    }
+}
+
+#[cfg(test)]
+mod fuzzy_lookup_tests {
+    use super::*;
+    #[test]
+    fn fuzzy_subsequence_is_available_and_ranked_after_contiguous_matches() {
+        let prefs = CompletionSettings::default();
+        assert!(features::matches_prefix("normalization", "nrz"));
+        assert_eq!(match_score("normalization", "nrz", &prefs), Some(4));
+        assert_eq!(match_score("nrz_value", "nrz", &prefs), Some(0));
+        assert_eq!(match_score("normalization", "nrzz", &prefs), None);
+        assert_eq!(
+            match_score(
+                "normalization",
+                "nrz",
+                &CompletionSettings {
+                    match_middle: false,
+                    ..Default::default()
+                }
+            ),
+            None
+        );
     }
 }

@@ -100,6 +100,8 @@ impl SideBySide {
                 Color32::from_rgb(0xEE, 0xEE, 0xEE),
             )
         };
+        let del_bg = theme.scheme_color("diff.deleted", del_bg);
+        let ins_bg = theme.scheme_color("diff.inserted", ins_bg);
         ui.horizontal(|ui| {
             let w = ui.available_width() / 2.0;
             ui.allocate_ui_with_layout(

@@ -95,6 +95,7 @@ pub fn rgb(c: Rgb) -> Color32 {
 pub struct UiTheme {
     /// Persistent selection identity; independent of the display name.
     custom_id: Option<String>,
+    scheme_colors: std::collections::BTreeMap<String, Color32>,
     pub dark: bool,
     /// The High Contrast theme: white on black, strong borders and focus rings.
     pub high_contrast: bool,
@@ -120,9 +121,25 @@ pub struct UiTheme {
 }
 
 impl UiTheme {
+    pub fn bind_editor_scheme(&mut self, scheme: &rustpy_highlight::ColorScheme) {
+        self.scheme_colors = scheme
+            .context_colors
+            .iter()
+            .take(128)
+            .map(|(key, color)| (key.clone(), Color32::from_rgb(color.0, color.1, color.2)))
+            .collect();
+    }
+    pub fn scheme_color(&self, key: &str, fallback: Color32) -> Color32 {
+        self.scheme_colors.get(key).copied().unwrap_or(fallback)
+    }
+    pub fn scheme_override(&self, key: &str) -> Option<Color32> {
+        self.scheme_colors.get(key).copied()
+    }
+
     pub fn dark() -> Self {
         Self {
             custom_id: None,
+            scheme_colors: Default::default(),
             dark: true,
             high_contrast: false,
             panel_bg: Color32::from_rgb(0x3C, 0x3F, 0x41),
@@ -150,6 +167,7 @@ impl UiTheme {
     pub fn light() -> Self {
         Self {
             custom_id: None,
+            scheme_colors: Default::default(),
             dark: false,
             high_contrast: false,
             panel_bg: Color32::from_rgb(0xF2, 0xF2, 0xF2),
@@ -180,6 +198,7 @@ impl UiTheme {
     pub fn high_contrast() -> Self {
         Self {
             custom_id: None,
+            scheme_colors: Default::default(),
             dark: true,
             high_contrast: true,
             panel_bg: Color32::BLACK,

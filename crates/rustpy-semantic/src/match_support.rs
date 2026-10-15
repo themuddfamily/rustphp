@@ -288,7 +288,8 @@ pub fn finite_enum_coverage(
         .and_then(ast::Expr::cast)?;
     let (owner, class) = crate::enum_authority::resolve_class(file, &expression, &imports)?;
     let model = crate::enum_authority::model(owner.as_deref().unwrap_or(file), &class, &imports)?;
-    if !crate::enum_authority::namespace_intact(file, &model) {
+    // Flag domains include combinations beyond their declared member names.
+    if model.is_flag() || !crate::enum_authority::namespace_intact(file, &model) {
         return None;
     }
     let domain: Vec<_> = model

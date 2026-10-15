@@ -88,7 +88,7 @@ impl Inferer<'_> {
                         .is_some_and(|statement| statement.is_async());
                     let receiver = self.type_of_expr(file, &context);
                     let entered = self
-                        .lookup_member(&receiver, if is_async { "__aenter__" } else { "__enter__" })
+                        .implicit_slot(&receiver, if is_async { "__aenter__" } else { "__enter__" })
                         .map(|member| self.call_result(&member, &[], &[]))
                         .unwrap_or(Type::Unknown);
                     Some(if is_async {
@@ -140,7 +140,7 @@ impl Inferer<'_> {
             return if binding.kind == BindingKind::With && steps.is_empty() {
                 value
             } else {
-                self.widen(value)
+                self.literal_string_assignment(file, binding, value)
             };
         }
         Type::Unknown
@@ -157,6 +157,9 @@ impl Inferer<'_> {
             return None;
         }
         *budget -= 1;
+        if let Some(tuple) = self.type_factory_tuple_value(source) {
+            return self.project_target_step(&tuple, step, depth + 1, budget);
+        }
         match source {
             Type::Union(arms) if arms.len() <= 32 => {
                 if *budget < arms.len() {

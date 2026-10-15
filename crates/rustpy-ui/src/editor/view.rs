@@ -1039,7 +1039,7 @@ pub fn show(
             if let Some(row) = line_row(exec) {
                 let y = row_y(row);
                 let h = line_h * visual_rows_of(exec) as f32;
-                painter.rect_filled(Rect::from_min_max(Pos2::new(clip.left(), y), Pos2::new(clip.right(), y + h)), 0.0, if cfg.theme.dark { Color32::from_rgb(0x2D, 0x60, 0x99) } else { Color32::from_rgb(0xBF, 0xD6, 0xF2) });
+                painter.rect_filled(Rect::from_min_max(Pos2::new(clip.left(), y), Pos2::new(clip.right(), y + h)), 0.0, rgb(cfg.scheme.context_color("debugger.execution", if cfg.theme.dark { rustpy_highlight::Rgb::hex(0x2D6099) } else { rustpy_highlight::Rgb::hex(0xBFD6F2) })));
             }
         }
 
@@ -1127,7 +1127,7 @@ pub fn show(
                 let color = style.fg.map(rgb).unwrap_or(default_color);
                 for (range, todo_color) in super::state::todo_highlights::segments(&todo_paint, super::state::todo_highlights::source_range(line_start, a, b)) {
                     let color = todo_color.map(|color| Color32::from_rgb(color[0], color[1], color[2])).unwrap_or(color);
-                    let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(style.bold, false)), color, italics: style.italic, underline: if style.underline { Stroke::new(1.0, color) } else { Stroke::NONE }, line_height: Some(line_h), ..Default::default() };
+                    let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(style.bold, false)), color, background: style.bg.map(rgb).unwrap_or(Color32::TRANSPARENT), strikethrough: if style.strikeout { Stroke::new(1.0, style.effect_color.map(rgb).unwrap_or(color)) } else { Stroke::NONE }, italics: style.italic, underline: if style.underline || style.bold_underline { Stroke::new(if style.bold_underline {2.0}else{1.0}, style.effect_color.map(rgb).unwrap_or(color)) } else { Stroke::NONE }, line_height: Some(line_h), ..Default::default() };
                     append_reader_segment(job, &text, usize::from(range.start()) - line_start, usize::from(range.end()) - line_start, fmt, hidden_comment, tab_size);
                 }
             };
@@ -1299,6 +1299,34 @@ pub fn show(
                 painter.rect_filled(r, 3.0, if cfg.theme.dark { Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x14) } else { Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x12) });
             }
             painter.galley(ll.origin, ll.galley.clone(), default_color);
+            // Use source-to-glyph mapping, so tabs/inlays and wrapping retain
+            // the same coordinates as selections and the caret.
+            let source_text=state.doc.line_text(ll.line);
+            let line_range=state.doc.line_range(ll.line);
+            for span in spans.iter().filter(|span|span.range.start()<line_range.end() && span.range.end()>line_range.start()) {
+                let style=cfg.scheme.style(span.tag);
+                if !style.wave && !style.border {continue;}
+                let start=usize::from(span.range.start().max(line_range.start())-line_range.start()).min(source_text.len());
+                let end=usize::from(span.range.end().min(line_range.end())-line_range.start()).min(source_text.len());
+                if !source_text.is_char_boundary(start)||!source_text.is_char_boundary(end){continue;}
+                let start_col=source_text[..start].chars().count();
+                let end_col=source_text[..end].chars().count();
+                let mut row_rect:Option<Rect>=None;
+                for col in start_col..end_col {
+                    let index=source_glyph_index(ll,&source_text,col,tab_size);
+                    let begin=ll.galley.pos_from_cursor(CCursor::new(index));
+                    let finish=ll.galley.pos_from_cursor(CCursor::new(index+source_glyph_len(&source_text,col,tab_size)));
+                    if (begin.top()-finish.top()).abs()>0.5 {continue;}
+                    let glyph=Rect::from_min_max(begin.min+ll.origin.to_vec2(),Pos2::new(finish.left()+ll.origin.x,begin.bottom()+ll.origin.y));
+                    if let Some(current)=row_rect {
+                        if (current.top()-glyph.top()).abs()<0.5 {row_rect=Some(current.union(glyph));continue;}
+                        super::scheme_effects::paint(&painter,current,style,style.fg.map(rgb).unwrap_or(default_color));
+                    }
+                    row_rect=Some(glyph);
+                }
+                if let Some(rect)=row_rect {super::scheme_effects::paint(&painter,rect,style,style.fg.map(rgb).unwrap_or(default_color));}
+            }
+
             if let Some((true, placeholder)) = fold_starts.get(&ll.line) {
                 let x = ll.origin.x + ll.galley.size().x + char_w * 0.5;
                 let w = placeholder.chars().count() as f32 * char_w + 8.0;
@@ -1495,11 +1523,11 @@ pub fn show(
                     if let Some(row) = line_row(ch.start.min(line_count.saturating_sub(1))) {
                         let y = row_y(row);
                         let tri = [Pos2::new(x0 - 3.0, y - 4.0), Pos2::new(x0 + 3.0, y), Pos2::new(x0 - 3.0, y + 4.0)];
-                        painter.add(egui::Shape::convex_polygon(tri.to_vec(), rgb(cfg.scheme.editor.deleted_line), Stroke::NONE));
+                        painter.add(egui::Shape::convex_polygon(tri.to_vec(), rgb(cfg.scheme.context_color("vcs.deleted",cfg.scheme.editor.deleted_line)), Stroke::NONE));
                     }
                 }
                 kind => {
-                    let color = if kind == rustpy_vcs::ChangeKind::Added { rgb(cfg.scheme.editor.added_line) } else { rgb(cfg.scheme.editor.modified_line) };
+                    let color = if kind == rustpy_vcs::ChangeKind::Added { rgb(cfg.scheme.context_color("vcs.added",cfg.scheme.editor.added_line)) } else { rgb(cfg.scheme.context_color("vcs.modified",cfg.scheme.editor.modified_line)) };
                     for l in ch.start..ch.start + ch.count {
                         if let Some(row) = line_row(l) {
                             let y = row_y(row);
@@ -1791,9 +1819,9 @@ pub fn show(
             // A separate adjacent lane preserves diagnostic/search visibility.
             for marker in &vcs_markers {
                 let color = match marker.kind {
-                    rustpy_vcs::ChangeKind::Added => cfg.scheme.editor.added_line,
-                    rustpy_vcs::ChangeKind::Modified => cfg.scheme.editor.modified_line,
-                    rustpy_vcs::ChangeKind::Deleted => cfg.scheme.editor.deleted_line,
+                    rustpy_vcs::ChangeKind::Added => cfg.scheme.context_color("vcs.added",cfg.scheme.editor.added_line),
+                    rustpy_vcs::ChangeKind::Modified => cfg.scheme.context_color("vcs.modified",cfg.scheme.editor.modified_line),
+                    rustpy_vcs::ChangeKind::Deleted => cfg.scheme.context_color("vcs.deleted",cfg.scheme.editor.deleted_line),
                 };
                 painter.rect_filled(vcs_rect(marker), 0.0, rgb(color));
             }

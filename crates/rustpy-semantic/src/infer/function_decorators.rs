@@ -26,6 +26,7 @@ impl Inferer<'_> {
         let mut signatures = Vec::with_capacity(functions.len());
         for function in functions {
             let value = self.decorated_function_value(file, function, class);
+            let value = self.functools_callable(&value).unwrap_or(value);
             let signature = match value {
                 Type::Function(signature) => signature,
                 Type::Callable(signature) if !require_function_descriptor => signature,
@@ -155,6 +156,25 @@ impl Inferer<'_> {
     }
 
     /// Metadata-only members retain the established descriptor/overload route.
+    pub(super) fn function_has_canonical_marker(
+        &self,
+        file: &Arc<FileInfo>,
+        function: &ast::FuncDef,
+        marker: &str,
+    ) -> bool {
+        function
+            .decorators()
+            .take(32)
+            .filter_map(|decorator| decorator.expr())
+            .any(|expression| {
+                self.symbol_origin(file, &expression)
+                    .is_some_and(|(_, name)| name == marker)
+                    && matches!(
+                        self.function_decorator_kind(file, &expression),
+                        FunctionDecorator::Identity
+                    )
+            })
+    }
     pub(super) fn has_replacement_function_decorator(
         &self,
         file: &Arc<FileInfo>,
@@ -180,6 +200,9 @@ impl Inferer<'_> {
     ) -> Type {
         if !bind {
             return value;
+        }
+        if let Some(bound) = self.functools_bound_member(&value, receiver) {
+            return bound;
         }
         // Function descriptors bind; arbitrary callable objects do not acquire
         // an invented self parameter. Callable annotations describe the returned

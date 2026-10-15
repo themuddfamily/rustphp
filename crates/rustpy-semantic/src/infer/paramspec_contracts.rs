@@ -1,6 +1,7 @@
 //! Source-keyed parameter specifications. No inference callback or global cache.
 use super::*;
 use crate::types::ParameterSpecDefinition;
+use crate::types::Variance;
 use rustc_hash::FxHashSet;
 
 impl Inferer<'_> {
@@ -188,14 +189,15 @@ impl Inferer<'_> {
         let Some(arguments) = call.arg_list() else {
             return Some(Type::Unknown);
         };
-        let actual: Vec<_> = arguments.args().take(5).collect();
-        if actual.is_empty() || actual.len() > 4 || !matches!(actual[0], ast::AnyArg::Positional(_))
+        let actual: Vec<_> = arguments.args().take(6).collect();
+        if actual.is_empty() || actual.len() > 5 || !matches!(actual[0], ast::AnyArg::Positional(_))
         {
             return Some(Type::Unknown);
         }
         let mut seen = FxHashSet::default();
         let mut covariance = false;
         let mut contravariance = false;
+        let mut infer_variance = false;
         for argument in &actual[1..] {
             let ast::AnyArg::Keyword(keyword) = argument else {
                 return Some(Type::Unknown);
@@ -215,7 +217,7 @@ impl Inferer<'_> {
                         return Some(Type::Unknown);
                     }
                 }
-                "covariant" | "contravariant" => {
+                "covariant" | "contravariant" | "infer_variance" => {
                     let ast::Expr::Literal(literal) = value.unparen() else {
                         return Some(Type::Unknown);
                     };
@@ -226,14 +228,16 @@ impl Inferer<'_> {
                     };
                     if name == "covariant" {
                         covariance = truth;
-                    } else {
+                    } else if name == "contravariant" {
                         contravariance = truth;
+                    } else {
+                        infer_variance = truth;
                     }
                 }
                 _ => return Some(Type::Unknown),
             }
         }
-        if covariance && contravariance {
+        if (covariance as u8 + contravariance as u8 + infer_variance as u8) > 1 {
             return Some(Type::Unknown);
         }
         let Some(ast::Expr::String(name)) = arguments.positional().next() else {
@@ -269,6 +273,15 @@ impl Inferer<'_> {
             )
             .into(),
             name: binding.name.clone(),
+            variance: if infer_variance {
+                Variance::Inferred
+            } else if covariance {
+                Variance::Covariant
+            } else if contravariance {
+                Variance::Contravariant
+            } else {
+                Variance::Invariant
+            },
         })))
     }
     pub(super) fn declared_paramspec_parameter(
@@ -301,6 +314,7 @@ impl Inferer<'_> {
             )
             .into(),
             name: binding.name.clone(),
+            variance: Variance::Inferred,
         })))
     }
     pub(super) fn parameter_specification_annotation(

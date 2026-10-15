@@ -237,7 +237,7 @@ impl Inferer<'_> {
                 captures.push(file);
             }
         }
-        let callee = self.lookup_member(receiver, name)?;
+        let callee = self.implicit_slot(receiver, name)?;
         let signatures: Vec<_> = match &callee {
             Type::Function(signature)
             | Type::BoundMethod(signature, _)

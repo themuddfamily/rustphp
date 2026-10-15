@@ -136,7 +136,7 @@ impl Inferer<'_> {
     ) -> Vec<Type> {
         let parameters = self.class_parameter_types(class);
         if parameters.is_empty() || arguments.len() >= parameters.len() {
-            return arguments.to_vec();
+            return self.normalize_parameter_arguments(&parameters, arguments);
         }
         let mut substitutions = FxHashMap::default();
         for (parameter, argument) in parameters.iter().zip(arguments) {
@@ -145,7 +145,7 @@ impl Inferer<'_> {
             }
         }
         self.solve_generic_defaults(&parameters, &mut substitutions);
-        parameters
+        let completed: Vec<_> = parameters
             .iter()
             .enumerate()
             .map(|(index, parameter)| {
@@ -158,7 +158,8 @@ impl Inferer<'_> {
                     })
                     .unwrap_or(Type::Unknown)
             })
-            .collect()
+            .collect();
+        self.normalize_parameter_arguments(&parameters, &completed)
     }
 }
 fn collect_defaults(

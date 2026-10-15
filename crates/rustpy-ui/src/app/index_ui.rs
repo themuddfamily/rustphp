@@ -130,6 +130,7 @@ impl IdeApp {
         file: Arc<rustpy_semantic::FileInfo>,
         caret: TextSize,
         with_project: bool,
+        classes_only: bool,
     ) {
         let scope = with_project.then(|| self.project_scope()).flatten();
         let snapshot = self.everywhere.index.clone();
@@ -168,15 +169,25 @@ impl IdeApp {
                 if worker_cancelled.load(std::sync::atomic::Ordering::Relaxed) {
                     return;
                 }
-                let names = snapshot.import_names(&prefix, 200);
+                let names = if classes_only {
+                    snapshot.import_class_names(&prefix, 200)
+                } else {
+                    snapshot.import_names(&prefix, 200)
+                };
                 let (analysis, files) = project_import_inputs(&analysis, scope.as_ref(), buffers);
                 let id = analysis.set_file_text(&file.path, &file.text);
                 let Some(file) = analysis.file(id) else {
                     return;
                 };
-                let result = rustpy_semantic::completion2::second_press_complete_with(
-                    &analysis, &file, caret, &files, &names,
-                );
+                let result = if classes_only {
+                    rustpy_semantic::completion2::class_name_complete_with(
+                        &analysis, &file, caret, &files, &names,
+                    )
+                } else {
+                    rustpy_semantic::completion2::second_press_complete_with(
+                        &analysis, &file, caret, &files, &names,
+                    )
+                };
                 let _ = tx.send(result);
             });
         self.import_completion = Some(ImportCompletionJob {
@@ -229,6 +240,7 @@ impl IdeApp {
             self.completion.items.push(ic.item);
             self.completion.imports.push(Some((ic.module, ic.name)));
         }
+        self.refresh_completion_order();
         self.completion.visible = !self.completion.items.is_empty();
         if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
             log::info!(
@@ -247,6 +259,7 @@ impl IdeApp {
     /// Every frame: follows the project and its interpreter, starts due
     /// refreshes, collects finished jobs and hands new indexes to consumers.
     pub(super) fn index_tick(&mut self, ctx: &egui::Context) {
+        self.poll_basic_completion(ctx);
         self.poll_import_completion(ctx);
         if let Some(p) = &self.project {
             self.symbol_indexes

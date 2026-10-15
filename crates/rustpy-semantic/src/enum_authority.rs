@@ -17,6 +17,8 @@ enum Flavor {
     Enum,
     Int,
     Str,
+    Flag,
+    IntFlag,
 }
 #[derive(Clone)]
 pub struct EnumModel {
@@ -25,6 +27,12 @@ pub struct EnumModel {
     entries: Vec<(SmolStr, SmolStr, LiteralValue)>,
 }
 impl EnumModel {
+    pub fn is_flag(&self) -> bool {
+        matches!(self.flavor, Flavor::Flag | Flavor::IntFlag)
+    }
+    pub fn is_int_flag(&self) -> bool {
+        self.flavor == Flavor::IntFlag
+    }
     pub fn values(&self) -> Vec<LiteralValue> {
         self.entries
             .iter()
@@ -49,7 +57,7 @@ impl EnumModel {
             .map(|(_, _, value)| value.clone())
     }
     pub fn primitive(&self, name: &str) -> Option<LiteralValue> {
-        if self.flavor == Flavor::Enum {
+        if matches!(self.flavor, Flavor::Enum | Flavor::Flag) {
             return None;
         }
         self.entries
@@ -212,6 +220,8 @@ pub fn model(
         "Enum" => Flavor::Enum,
         "IntEnum" => Flavor::Int,
         "StrEnum" => Flavor::Str,
+        "Flag" => Flavor::Flag,
+        "IntFlag" => Flavor::IntFlag,
         _ => return None,
     };
     let mut model = EnumModel {
@@ -258,16 +268,28 @@ pub fn model(
                     if flavor == Flavor::Str {
                         LiteralValue::Str(name.to_lowercase().into())
                     } else {
-                        let mut maximum = 0i64;
+                        let mut maximum: Option<i64> = None;
                         for (_, _, old) in &model.entries {
                             let number = match old {
                                 LiteralValue::Int(value) => *value,
                                 LiteralValue::Bool(value) => i64::from(*value),
                                 _ => return None,
                             };
-                            maximum = maximum.max(number);
+                            maximum = Some(maximum.map_or(number, |old| old.max(number)));
                         }
-                        LiteralValue::Int(maximum.checked_add(1)?)
+                        let next = if model.is_flag() {
+                            let maximum = u64::try_from(maximum.unwrap_or(0)).ok()?;
+                            let power = maximum.checked_next_power_of_two()?;
+                            let power = if power <= maximum {
+                                power.checked_mul(2)?
+                            } else {
+                                power
+                            };
+                            i64::try_from(power).ok()?
+                        } else {
+                            maximum.map_or(Some(1), |maximum| maximum.checked_add(1))?
+                        };
+                        LiteralValue::Int(next)
                     }
                 } else if let ast::Expr::Name(alias) = &value {
                     model
@@ -277,9 +299,9 @@ pub fn model(
                         .2
                         .clone()
                 } else {
-                    primitive(&value)?
+                    initializer(&value, &model, 0, &mut 512)?
                 };
-                if (flavor == Flavor::Int
+                if (matches!(flavor, Flavor::Int | Flavor::Flag | Flavor::IntFlag)
                     && !matches!(primitive, LiteralValue::Int(_) | LiteralValue::Bool(_)))
                     || (flavor == Flavor::Str && !matches!(primitive, LiteralValue::Str(_)))
                 {
@@ -305,6 +327,10 @@ pub fn model(
                         | "__getattr__"
                         | "__setattr__"
                         | "__index__"
+                        | "__or__"
+                        | "__and__"
+                        | "__xor__"
+                        | "__invert__"
                         | "_missing_"
                         | "_generate_next_value_"
                         | "name"
@@ -355,7 +381,15 @@ pub fn namespace_intact(file: &FileInfo, model: &EnumModel) -> bool {
                     let member = attribute.attr_text();
                     if matches!(
                         member.as_str(),
-                        "Enum" | "IntEnum" | "StrEnum" | "auto" | "__new__" | "__eq__" | "__ne__"
+                        "Enum"
+                            | "IntEnum"
+                            | "StrEnum"
+                            | "Flag"
+                            | "IntFlag"
+                            | "auto"
+                            | "__new__"
+                            | "__eq__"
+                            | "__ne__"
                     ) || model
                         .entries
                         .iter()
@@ -571,4 +605,44 @@ fn imported_class(
         }
         _ => None,
     }
+}
+
+fn initializer(
+    expression: &ast::Expr,
+    model: &EnumModel,
+    depth: usize,
+    budget: &mut usize,
+) -> Option<LiteralValue> {
+    if depth >= 16 || *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
+    let expression = expression.clone().unparen();
+    if let ast::Expr::Name(name) = &expression {
+        return model.underlying(&name.name_text());
+    }
+    if let ast::Expr::Binary(binary) = &expression {
+        let left = initializer(&binary.lhs()?, model, depth + 1, budget)?;
+        let right = initializer(&binary.rhs()?, model, depth + 1, budget)?;
+        let integer = |value| match value {
+            LiteralValue::Int(value) => Some(value),
+            LiteralValue::Bool(value) => Some(i64::from(value)),
+            _ => None,
+        };
+        let a = integer(left)?;
+        let b = integer(right)?;
+        let value = match binary.op()?.kind() {
+            SyntaxKind::PIPE => a | b,
+            SyntaxKind::AMP => a & b,
+            SyntaxKind::CARET => a ^ b,
+            SyntaxKind::PLUS => a.checked_add(b)?,
+            SyntaxKind::MINUS => a.checked_sub(b)?,
+            SyntaxKind::STAR => a.checked_mul(b)?,
+            SyntaxKind::SHL => a.checked_shl(u32::try_from(b).ok()?)?,
+            SyntaxKind::SHR => a.checked_shr(u32::try_from(b).ok()?)?,
+            _ => return None,
+        };
+        return Some(LiteralValue::Int(value));
+    }
+    primitive(&expression)
 }

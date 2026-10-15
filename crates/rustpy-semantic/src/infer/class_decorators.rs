@@ -68,7 +68,11 @@ impl Inferer<'_> {
         }
         result
     }
-    fn canonical_dataclass_decorator(&self, file: &Arc<FileInfo>, expression: &ast::Expr) -> bool {
+    pub(super) fn canonical_dataclass_decorator(
+        &self,
+        file: &Arc<FileInfo>,
+        expression: &ast::Expr,
+    ) -> bool {
         let expression = expression.clone().unparen();
         let target = if let ast::Expr::Call(call) = expression {
             if !Self::keyword_only_decorator_factory(&call) {
@@ -189,7 +193,7 @@ impl Inferer<'_> {
         }
     }
 
-    fn canonical_typing_class_metadata(
+    pub(super) fn canonical_typing_class_metadata(
         &self,
         file: &Arc<FileInfo>,
         expression: &ast::Expr,
@@ -244,7 +248,7 @@ impl Inferer<'_> {
         }
     }
 
-    fn unresolved_attrs_synthesis_decorator(
+    pub(super) fn unresolved_attrs_synthesis_decorator(
         &self,
         file: &Arc<FileInfo>,
         class: &ClassRef,

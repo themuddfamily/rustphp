@@ -35,6 +35,7 @@ mod a11y_ui;
 mod accessibility_connected_tests;
 mod analysis_jobs;
 mod background;
+mod basic_completion_ui;
 #[cfg(test)]
 mod binary_view_connected_tests;
 mod bookmark_lists_ui;
@@ -45,6 +46,7 @@ mod choice_popup;
 mod cli_requests;
 mod clipboard_shortcuts;
 mod code_insight;
+mod completion_ui;
 #[cfg(test)]
 mod console_accessibility_tests;
 mod console_exec;
@@ -157,6 +159,7 @@ mod save_pipeline;
 mod save_pipeline_tests;
 mod save_synchronization;
 mod save_ui;
+mod scheme_editor;
 #[cfg(test)]
 mod scratch_todo_connected_tests;
 mod scratches_ui;
@@ -671,6 +674,8 @@ pub struct IdeApp {
     bottom: Option<BottomTool>,
     left_tool: LeftTool,
     completion: CompletionPopup,
+    completion_ui: completion_ui::CompletionUiState,
+    basic_completion_ui: basic_completion_ui::BasicCompletionUi,
     import_completion: Option<index_ui::ImportCompletionJob>,
     documentation: quick_documentation_ui::DocumentationUi,
     emmet_ui: emmet_ui::EmmetUi,
@@ -929,6 +934,8 @@ impl IdeApp {
             bottom: None,
             left_tool: LeftTool::Project,
             completion: CompletionPopup::default(),
+            completion_ui: Default::default(),
+            basic_completion_ui: Default::default(),
             import_completion: None,
             documentation: Default::default(),
             emmet_ui: Default::default(),
@@ -2697,6 +2704,14 @@ impl IdeApp {
     }
 
     fn open_completion(&mut self, explicit: bool) {
+        if self.open_basic_completion(explicit) {
+            return;
+        }
+        if self.open_path_completion(explicit) {
+            return;
+        }
+        self.completion_ui.due = None;
+
         self.import_completion = None;
         let Some(i) = self.active else { return };
         let Some((analysis, file)) = self.analysis_file(i) else {
@@ -2762,7 +2777,7 @@ impl IdeApp {
         } else {
             rustpy_semantic::completion2::filter_items(items, prefix, &cs)
         };
-        let items = rank_by_usage(items, prefix, &self.completion_stats);
+        let items = self.order_completion_items(items, prefix);
         // Second press of Ctrl+Space: add importable names from the project and the libraries.
         let imports: Vec<Option<(String, String)>> = vec![None; items.len()];
         // (Also when the first press found nothing and the lookup stayed closed.)
@@ -2786,7 +2801,11 @@ impl IdeApp {
             visible: !items.is_empty(),
             items,
             imports,
-            selected: 0,
+            selected: if self.settings.completion.preselect_first {
+                0
+            } else {
+                usize::MAX
+            },
             prefix_start: TextSize::new(prefix_start as u32),
             doc_version: tab.state.doc.version(),
             caret: tab.state.primary().head(),
@@ -2794,7 +2813,12 @@ impl IdeApp {
             explicit,
         };
         if let Some(with_project) = import_scope {
-            self.start_import_completion(analysis, file, caret, with_project);
+            self.start_import_completion(analysis, file, caret, with_project, false);
+        } else if explicit
+            && !prefix.is_empty()
+            && features::completion_context(&text, caret).is_code()
+        {
+            self.start_import_completion(analysis, file, caret, true, true);
         } else if explicit && !self.completion.visible {
             self.set_status("No suggestions");
         }
@@ -2836,12 +2860,17 @@ impl IdeApp {
             })
             .unwrap_or(0);
         let items = rustpy_semantic::completion2::smart_complete(&analysis, &file, caret);
+        let items = self.order_completion_items(items, &text[prefix_start..off]);
         let n = items.len();
         self.completion = CompletionPopup {
             visible: n > 0,
             items,
             imports: vec![None; n],
-            selected: 0,
+            selected: if self.settings.completion.preselect_first {
+                0
+            } else {
+                usize::MAX
+            },
             prefix_start: TextSize::new(prefix_start as u32),
             doc_version: tab.state.doc.version(),
             caret: tab.state.primary().head(),
@@ -2864,6 +2893,7 @@ impl IdeApp {
         let Some(item) = self.completion.items.get(self.completion.selected).cloned() else {
             return;
         };
+        self.remember_completion(&item.label);
         if self.accept_virtual_completion(&item, replace) {
             return;
         }
@@ -2875,19 +2905,17 @@ impl IdeApp {
         let caret = tab.state.primary().head();
         let start = self.completion.prefix_start.min(caret);
         let mut end = caret;
+        let segment = self.completion_ui.paths;
         if replace {
-            while let Some(c) = tab
-                .state
-                .doc
-                .char_at(end)
-                .filter(|c| rustpy_core::is_ident_continue(*c))
-            {
-                end += TextSize::of(c);
-            }
+            end = TextSize::new(rustpy_semantic::basic_completion::replacement_end(
+                &tab.state.doc.text(),
+                usize::from(caret),
+                segment,
+            ) as u32);
         }
         let range = TextRange::new(start, end);
         // "Insert parentheses when completing callables"; no second `(` before an existing one.
-        let (insert, _) = features::insert_text_for(
+        let (insert, insert_caret) = features::insert_text_for(
             &item,
             self.settings.completion.insert_parentheses,
             tab.state.doc.char_at(end),
@@ -2906,6 +2934,15 @@ impl IdeApp {
                 if let Some((_, file)) = self.analysis_file(i) {
                     let (irange, itext) =
                         rustpy_semantic::completion2::import_edit_for(&file, &module, &name);
+                    let import_shift = if irange.end() <= start {
+                        itext.len() as i64 - usize::from(irange.len()) as i64
+                    } else {
+                        0
+                    };
+                    let desired_caret = (i64::from(u32::from(start))
+                        + import_shift
+                        + insert_caret.unwrap_or(insert.len()) as i64)
+                        .max(0) as u32;
                     let mut edits = vec![(range, insert.clone())];
                     if !itext.is_empty() {
                         edits.push((irange, itext));
@@ -2913,6 +2950,13 @@ impl IdeApp {
                     self.tabs[i]
                         .state
                         .apply_text_edits(edits, "Complete with import");
+                    let target = self.tabs[i].state.doc.clamp(TextSize::new(desired_caret));
+                    self.tabs[i]
+                        .state
+                        .set_carets(vec![crate::editor::Caret::at(target)]);
+                    if self.settings.completion.show_parameter_info && insert.contains('(') {
+                        self.update_param_info(false);
+                    }
                     let label = if name.is_empty() {
                         format!("import {module}")
                     } else {
@@ -2952,14 +2996,21 @@ impl IdeApp {
                 tab.state.doc.slice(TextRange::new(TextSize::new(0), caret))
             );
         }
-        *self
-            .completion_stats
-            .entry(item.label.to_string())
-            .or_insert(0) += 1;
-        save_completion_stats(&self.completion_stats);
         let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
             return;
         };
+        if segment {
+            let position = start + TextSize::new(insert_caret.unwrap_or(insert.len()) as u32);
+            tab.state.apply(
+                vec![rustpy_text::Edit::replace(range, insert)],
+                vec![crate::editor::Caret::at(position)],
+                rustpy_text::EditGroup::Separate,
+                Some("Complete"),
+            );
+            self.completion.visible = false;
+            self.import_completion = None;
+            return;
+        }
         // Every caret typing the same prefix gets the item (several carets, an in-place rename).
         let parens = self.settings.completion.insert_parentheses;
         let (edits, carets) = tab.state.completion_edits(start, replace, |next| {
@@ -2978,6 +3029,9 @@ impl IdeApp {
         tab.state.last_op = crate::editor::state::LastOp::Other;
         self.completion.visible = false;
         self.import_completion = None;
+        if self.settings.completion.show_parameter_info && insert.contains('(') {
+            self.update_param_info(false);
+        }
     }
 
     /// Statement context when only whitespace precedes the word at the caret on its line.
@@ -7052,25 +7106,41 @@ impl IdeApp {
             self.next_template_stop();
         }
         if self.completion.visible {
+            self.completion_context_keys(ui);
             let n = self.completion.items.len();
             let consume = |ui: &mut egui::Ui, key: egui::Key| {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
             };
             if consume(ui, egui::Key::ArrowDown) && n > 0 {
-                self.completion.selected = (self.completion.selected + 1) % n;
+                self.completion.selected = if self.completion.selected < n {
+                    (self.completion.selected + 1) % n
+                } else {
+                    0
+                };
             }
             if consume(ui, egui::Key::ArrowUp) && n > 0 {
-                self.completion.selected = (self.completion.selected + n - 1) % n;
+                self.completion.selected = if self.completion.selected < n {
+                    (self.completion.selected + n - 1) % n
+                } else {
+                    n - 1
+                };
             }
             if consume(ui, egui::Key::PageDown) && n > 0 {
-                self.completion.selected = (self.completion.selected + 8).min(n - 1);
+                self.completion.selected = self.completion.selected.saturating_add(8).min(n - 1);
             }
             if consume(ui, egui::Key::PageUp) {
-                self.completion.selected = self.completion.selected.saturating_sub(8);
+                self.completion.selected = if self.completion.selected < n {
+                    self.completion.selected.saturating_sub(8)
+                } else {
+                    0
+                };
             }
-            if consume(ui, egui::Key::Enter) {
+            if self.completion.selected < n && consume(ui, egui::Key::Enter) {
                 self.accept_completion(false);
             } else if consume(ui, egui::Key::Tab) {
+                if self.completion.selected >= n {
+                    self.completion.selected = 0;
+                }
                 // A typed live-template abbreviation (iter, super, main…) expands on
                 // Tab even with the lookup open, as in PyCharm.
                 self.completion.visible = false;
@@ -7128,6 +7198,7 @@ impl IdeApp {
             self.next_template_stop();
             ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.cancel_basic_completion();
             self.template_session = None;
             self.clear_sticky_highlights();
         }
@@ -8365,28 +8436,47 @@ impl IdeApp {
         }
         self.draw_source_intentions(ui, i);
         if self.tabs[i].state.language != Language::Python || self.project.is_none() {
+            self.document_completion_frame(ui, i, &typed, caret_rect, focused, now);
             return;
         }
-        // Completion: auto-popup after `.` or identifier characters; refresh while typing.
+        // An open lookup refreshes immediately; a new lookup waits for the
+        // configured delay and is bound to this exact editor/caret/version.
         if !typed.is_empty() {
             let last = typed.chars().last().unwrap();
-            if last == '.' || rustpy_core::is_ident_continue(last) {
-                // An open lookup keeps filtering; a closed one opens by itself only in code.
-                if self.completion.visible || self.completion_auto_popup_allowed(i) {
+            if last == '.' || last == '/' || last == '\\' || rustpy_core::is_ident_continue(last) {
+                if self.completion.visible {
                     self.open_completion(false);
+                } else if self.completion_auto_popup_allowed(i)
+                    || (self.settings.completion.show_as_you_type
+                        && self.path_completion_context(i).is_some())
+                {
+                    let delay =
+                        self.settings.completion.auto_popup_delay_ms.min(10000) as f64 / 1000.0;
+                    self.completion_ui.due =
+                        Some((self.tabs[i].view.id, version, caret, now + delay));
                 }
             } else {
                 self.completion.visible = false;
                 self.import_completion = None;
+                self.completion_ui.due = None;
             }
         } else if self.completion.visible && self.completion.doc_version != version {
-            // Backspace or other edits: refresh or close.
             if caret >= self.completion.prefix_start {
                 let explicit = self.completion.explicit;
                 self.open_completion(explicit);
             } else {
                 self.completion.visible = false;
                 self.import_completion = None;
+            }
+        }
+        if let Some(wait) =
+            self.completion_ui
+                .popup_wait(self.tabs[i].view.id, version, caret, focused, now)
+        {
+            if wait.is_zero() {
+                self.open_completion(false);
+            } else {
+                ui.ctx().request_repaint_after(wait);
             }
         }
         // The caret moved without typing (click, End, arrows), or what lies between
@@ -8401,18 +8491,22 @@ impl IdeApp {
         }
         // Pressing the mouse on the lookup takes focus from the editor: keep the
         // lookup until the click on an item lands.
-        let on_lookup = self.completion.rect.is_some_and(|r| {
-            ui.input(|inp| inp.pointer.interact_pos().is_some_and(|p| r.contains(p)))
-        });
+        let on_lookup = self
+            .completion
+            .rect
+            .into_iter()
+            .chain(self.completion_ui.auxiliary_rect)
+            .any(|r| ui.input(|inp| inp.pointer.interact_pos().is_some_and(|p| r.contains(p))));
         if self.completion.visible
             && ((!focused && !on_lookup)
                 || caret < self.completion.prefix_start
-                || !self.tabs[i]
-                    .state
-                    .doc
-                    .slice(TextRange::new(self.completion.prefix_start, caret))
-                    .chars()
-                    .all(rustpy_core::is_ident_continue))
+                || (!self.completion_ui.paths
+                    && !self.tabs[i]
+                        .state
+                        .doc
+                        .slice(TextRange::new(self.completion.prefix_start, caret))
+                        .chars()
+                        .all(rustpy_core::is_ident_continue)))
         {
             if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
                 log::info!(
@@ -8434,6 +8528,7 @@ impl IdeApp {
         let here = Some((self.tabs[i].view.id, version, caret));
         let active = self.active == Some(i);
         if active
+            && self.settings.completion.show_parameter_info
             && (typed.ends_with('(')
                 || typed.ends_with(',')
                 || (self.param_info.is_some() && self.param_info_at != here))
@@ -8628,10 +8723,18 @@ impl IdeApp {
         let theme = self.theme.clone();
         let items = &self.completion.items;
         let selected = self.completion.selected;
-        let row_h = 22.0;
+        let row_h = self
+            .settings
+            .completion
+            .lookup_item_height
+            .clamp(16.0, 48.0);
         let visible_rows = items.len().min(10);
         let height = visible_rows as f32 * row_h + 8.0;
-        let width = 460.0;
+        let width = if self.settings.completion.show_full_signatures {
+            700.0
+        } else {
+            460.0
+        };
         let screen = ui.ctx().content_rect();
         let mut pos = Pos2::new(caret.left() - 24.0, caret.bottom() + 2.0);
         if pos.y + height > screen.bottom() {
@@ -8692,16 +8795,36 @@ impl IdeApp {
                                     } else {
                                         theme.text
                                     };
-                                    ui.painter().text(
-                                        Pos2::new(rect.left() + 26.0, rect.center().y),
-                                        Align2::LEFT_CENTER,
+                                    let prefix = self
+                                        .active
+                                        .and_then(|i| self.tabs.get(i))
+                                        .map(|tab| {
+                                            tab.state.doc.slice(TextRange::new(
+                                                self.completion.prefix_start,
+                                                self.completion.caret,
+                                            ))
+                                        })
+                                        .unwrap_or_default();
+                                    let job = completion_ui::highlight_label(
                                         &item.label,
-                                        egui::FontId::proportional(13.5),
+                                        &prefix,
+                                        text_color,
+                                        theme.accent,
+                                    );
+                                    let galley = ui.painter().layout_job(job);
+                                    ui.painter().galley(
+                                        Pos2::new(
+                                            rect.left() + 26.0,
+                                            rect.center().y - galley.size().y / 2.0,
+                                        ),
+                                        galley,
                                         text_color,
                                     );
                                     if !item.detail.is_empty() {
                                         let mut detail = item.detail.clone();
-                                        if detail.chars().count() > 48 {
+                                        if !self.settings.completion.show_full_signatures
+                                            && detail.chars().count() > 48
+                                        {
                                             detail = detail.chars().take(45).collect();
                                             detail.push('…');
                                         }
@@ -8744,6 +8867,7 @@ impl IdeApp {
             );
         }
         self.completion.rect = Some(area.response.rect);
+        self.draw_completion_documentation(ui, area.response.rect);
         if let Some(idx) = clicked {
             self.completion.selected = idx;
             self.accept_completion(false);
@@ -11948,6 +12072,7 @@ impl eframe::App for IdeApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.theme.bind_editor_scheme(&self.scheme);
         self.poll_svg_previews(ui.ctx());
         self.poll_directory_comparison(ui.ctx());
         self.prune_file_permissions();

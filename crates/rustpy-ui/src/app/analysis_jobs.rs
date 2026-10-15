@@ -7,7 +7,8 @@
 //! finished results are cached by file, content hash, settings and the
 //! analysis database's revision of everything else, so undoing an edit (or
 //! coming back to any analysed state) shows its results at once. The cache
-//! holds the last [`CACHE_CAPACITY`] results (least recently used first out).
+//! holds at most [`CACHE_CAPACITY`] results and [`CACHE_BYTES`] retained bytes
+//! (least recently used first out).
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -28,6 +29,8 @@ pub(super) const PENDING: u64 = u64::MAX;
 
 /// Analysis results kept by the cache.
 const CACHE_CAPACITY: usize = 48;
+/// Retained result payloads, including quick-fix replacement strings.
+const CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Quiet time after the last edit before the analysis starts (seconds).
 const DEBOUNCE: f64 = 0.3;
@@ -224,48 +227,135 @@ fn content_hash(text: &str) -> u64 {
     h.finish()
 }
 
-/// A small least-recently-used map.
+/// An LRU with independent entry-count and retained-payload limits.
 pub(super) struct LruCache<K, V> {
-    map: HashMap<K, (V, u64)>,
+    map: HashMap<K, (V, u64, usize)>,
     tick: u64,
     capacity: usize,
+    max_bytes: usize,
+    bytes: usize,
 }
-
 impl<K: Hash + Eq, V: Clone> LruCache<K, V> {
+    #[cfg(test)]
     pub fn new(capacity: usize) -> Self {
+        Self::with_limits(capacity, usize::MAX)
+    }
+    pub fn with_limits(capacity: usize, max_bytes: usize) -> Self {
         Self {
             map: HashMap::new(),
             tick: 0,
             capacity: capacity.max(1),
+            max_bytes,
+            bytes: 0,
         }
     }
-
-    pub fn get(&mut self, key: &K) -> Option<V> {
+    fn touch(&mut self) -> u64 {
+        if self.tick == u64::MAX {
+            // Preserve ordering when renormalizing the bounded map.
+            let mut ticks: Vec<_> = self.map.values().map(|(_, tick, _)| *tick).collect();
+            ticks.sort_unstable();
+            for (_, tick, _) in self.map.values_mut() {
+                *tick = ticks.binary_search(tick).unwrap_or(0) as u64;
+            }
+            self.tick = self.map.len() as u64;
+        }
         self.tick += 1;
-        let tick = self.tick;
-        self.map.get_mut(key).map(|(v, used)| {
+        self.tick
+    }
+    pub fn get(&mut self, key: &K) -> Option<V> {
+        let tick = self.touch();
+        self.map.get_mut(key).map(|(value, used, _)| {
             *used = tick;
-            v.clone()
+            value.clone()
         })
     }
-
+    #[cfg(test)]
     pub fn insert(&mut self, key: K, value: V) {
-        self.tick += 1;
-        self.map.insert(key, (value, self.tick));
-        if self.map.len() > self.capacity {
-            // Ticks are unique: drop the entry used longest ago.
-            if let Some(oldest) = self.map.values().map(|(_, used)| *used).min() {
-                self.map.retain(|_, (_, used)| *used != oldest);
-            }
-        }
+        self.insert_weighted(key, value, 0);
     }
-
+    pub fn insert_weighted(&mut self, key: K, value: V, bytes: usize) {
+        if let Some((_, _, old)) = self.map.remove(&key) {
+            self.bytes -= old;
+        }
+        // Oversized results still reach the active editor, but must not evict
+        // useful small results merely to retain an entry larger than the cache.
+        if bytes > self.max_bytes {
+            return;
+        }
+        while self.map.len() >= self.capacity || self.bytes > self.max_bytes - bytes {
+            let Some(oldest) = self.map.values().map(|(_, tick, _)| *tick).min() else {
+                break;
+            };
+            self.map.retain(|_, (_, tick, weight)| {
+                if *tick == oldest {
+                    self.bytes -= *weight;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        let tick = self.touch();
+        self.bytes += bytes;
+        self.map.insert(key, (value, tick, bytes));
+    }
     pub fn len(&self) -> usize {
         self.map.len()
     }
-
+    pub fn retained_bytes(&self) -> usize {
+        self.bytes
+    }
     pub fn clear(&mut self) {
         self.map.clear();
+        self.bytes = 0;
+    }
+}
+
+impl FileAnalysis {
+    fn retained_bytes(&self) -> usize {
+        let mut bytes =
+            std::mem::size_of::<Self>().saturating_add(2 * std::mem::size_of::<usize>());
+        bytes = bytes.saturating_add(
+            self.diagnostics
+                .capacity()
+                .saturating_mul(std::mem::size_of::<rustpy_core::Diagnostic>()),
+        );
+        for diagnostic in &self.diagnostics {
+            bytes = bytes
+                .saturating_add(diagnostic.message.capacity())
+                .saturating_add(diagnostic.code.len());
+        }
+        bytes = bytes.saturating_add(
+            self.quick_fixes
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(TextRange, Vec<inspections::QuickFix>)>()),
+        );
+        for (_, fixes) in &self.quick_fixes {
+            bytes = bytes.saturating_add(
+                fixes
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<inspections::QuickFix>()),
+            );
+            for fix in fixes {
+                bytes = bytes.saturating_add(fix.title.capacity()).saturating_add(
+                    fix.edits
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<(TextRange, String)>()),
+                );
+                for (_, replacement) in &fix.edits {
+                    bytes = bytes.saturating_add(replacement.capacity());
+                }
+            }
+        }
+        bytes = bytes.saturating_add(
+            self.inlay_hints
+                .capacity()
+                .saturating_mul(std::mem::size_of::<features::InlayHint>()),
+        );
+        for hint in &self.inlay_hints {
+            bytes = bytes.saturating_add(hint.label.capacity());
+        }
+        bytes
     }
 }
 
@@ -320,7 +410,7 @@ pub(super) struct AnalysisScheduler {
 impl Default for AnalysisScheduler {
     fn default() -> Self {
         Self {
-            cache: LruCache::new(CACHE_CAPACITY),
+            cache: LruCache::with_limits(CACHE_CAPACITY, CACHE_BYTES),
             db: Weak::new(),
             job: None,
             failed: None,
@@ -439,8 +529,14 @@ impl AnalysisScheduler {
         match result {
             Ok(r) => {
                 let r = Arc::new(r);
-                self.cache.insert(job.key, r.clone());
-                log::debug!("analysis of {} took {ms} ms ({} problems, {} hints; {} runs, {} cache hits, {} cached)", job.path.display(), r.diagnostics.len(), r.inlay_hints.len(), self.runs, self.cache_hits, self.cached_results());
+                let bytes = r
+                    .retained_bytes()
+                    .saturating_add(job.key.path.capacity())
+                    .saturating_add(
+                        2 * std::mem::size_of::<(CacheKey, Arc<FileAnalysis>, u64, usize)>(),
+                    );
+                self.cache.insert_weighted(job.key, r.clone(), bytes);
+                log::debug!("analysis of {} took {ms} ms ({} problems, {} hints; {} runs, {} cache hits, {} cached, {} retained bytes)", job.path.display(), r.diagnostics.len(), r.inlay_hints.len(), self.runs, self.cache_hits, self.cached_results(), self.cache.retained_bytes());
                 Some((job.path, job.version, r))
             }
             Err(TaskError::Cancelled) => {
@@ -1191,6 +1287,31 @@ mod tests {
         assert_eq!(c.len(), 2);
         c.clear();
         assert_eq!(c.len(), 0);
+    }
+
+    #[test]
+    fn cached_payload_limit_counts_nested_fixes_and_preserves_recent_small_results() {
+        let mut large = FileAnalysis::default();
+        large.quick_fixes.push((
+            TextRange::empty(TextSize::new(0)),
+            vec![inspections::QuickFix {
+                title: "Replace".into(),
+                edits: vec![(TextRange::empty(TextSize::new(0)), "x".repeat(4096))],
+            }],
+        ));
+        let cost = large.retained_bytes();
+        assert!(cost >= 4096);
+        let mut cache = LruCache::with_limits(48, cost + 1);
+        cache.insert_weighted("first", Arc::new(large.clone()), cost);
+        cache.insert_weighted("second", Arc::new(large.clone()), cost);
+        assert!(cache.get(&"first").is_none());
+        assert!(cache.get(&"second").is_some());
+        assert!(cache.retained_bytes() <= cost + 1);
+        cache.insert_weighted("oversized", Arc::new(large), cost + 2);
+        assert!(cache.get(&"oversized").is_none());
+        assert!(cache.get(&"second").is_some());
+        cache.clear();
+        assert_eq!(cache.retained_bytes(), 0);
     }
 
     #[test]

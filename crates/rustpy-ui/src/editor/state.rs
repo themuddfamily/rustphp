@@ -52,12 +52,28 @@ pub enum Language {
     Template,
     /// Gherkin `.feature` files (behave / pytest-bdd).
     Gherkin,
+    GitIgnore,
+    DotEnv,
+    Makefile,
+    Regex,
+    Diff,
+    Csv,
+    Properties,
     Other,
 }
 
 impl Language {
     pub fn from_path(path: &Path) -> Language {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if matches!(name, ".gitignore" | ".ignore" | ".dockerignore") {
+            return Language::GitIgnore;
+        }
+        if name == ".env" || name.starts_with(".env.") {
+            return Language::DotEnv;
+        }
+        if matches!(name, "Makefile" | "makefile" | "GNUmakefile") {
+            return Language::Makefile;
+        }
         if name == ".editorconfig" {
             return Language::Ini;
         }
@@ -111,6 +127,13 @@ impl Language {
             Some("js" | "ts" | "jsx" | "tsx" | "mjs") => Language::JavaScript,
             Some("http" | "rest") => Language::Http,
             Some("sql") => Language::Sql,
+            Some("gitignore") => Language::GitIgnore,
+            Some("env") => Language::DotEnv,
+            Some("mk" | "mak") => Language::Makefile,
+            Some("regex" | "regexp") => Language::Regex,
+            Some("diff" | "patch") => Language::Diff,
+            Some("csv" | "tsv") => Language::Csv,
+            Some("properties") => Language::Properties,
             Some("txt" | "rst" | "log") | None if !name.starts_with("Dockerfile") => {
                 Language::PlainText
             }
@@ -139,6 +162,13 @@ impl Language {
             Language::Cython => "Cython",
             Language::Template => "Jinja2 / Django Template",
             Language::Gherkin => "Gherkin",
+            Language::GitIgnore => "Gitignore",
+            Language::DotEnv => "Dotenv",
+            Language::Makefile => "Makefile",
+            Language::Regex => "Regex",
+            Language::Diff => "Diff",
+            Language::Csv => "CSV",
+            Language::Properties => "Properties",
             Language::Other => "Text",
         }
     }
@@ -154,7 +184,11 @@ impl Language {
             | Language::Ini
             | Language::Dockerfile
             | Language::Requirements
-            | Language::Http => Some("#"),
+            | Language::Http
+            | Language::GitIgnore
+            | Language::DotEnv
+            | Language::Makefile
+            | Language::Properties => Some("#"),
             Language::JavaScript => Some("//"),
             Language::Sql => Some("--"),
             _ => None,
@@ -991,6 +1025,17 @@ impl EditorState {
                         }
                     }
                     spans
+                }
+                Language::GitIgnore => {
+                    rustpy_highlight::highlight_for("gitignore", &self.doc.text())
+                }
+                Language::DotEnv => rustpy_highlight::highlight_for("dotenv", &self.doc.text()),
+                Language::Makefile => rustpy_highlight::highlight_for("makefile", &self.doc.text()),
+                Language::Regex => rustpy_highlight::highlight_for("regex", &self.doc.text()),
+                Language::Diff => rustpy_highlight::highlight_for("diff", &self.doc.text()),
+                Language::Csv => rustpy_highlight::highlight_for("csv", &self.doc.text()),
+                Language::Properties => {
+                    rustpy_highlight::highlight_for("properties", &self.doc.text())
                 }
                 Language::Markdown => rustpy_highlight::highlight_for("markdown", &self.doc.text()),
                 Language::Json => rustpy_highlight::highlight_for("json", &self.doc.text()),

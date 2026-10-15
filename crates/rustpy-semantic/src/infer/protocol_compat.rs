@@ -276,7 +276,7 @@ impl Inferer<'_> {
             })
     }
 
-    fn protocol_signature_compatible(
+    pub(super) fn protocol_signature_compatible(
         &self,
         actual: &Signature,
         expected: &Signature,

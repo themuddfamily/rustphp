@@ -48,10 +48,11 @@ fn exact_native_import_alias_keeps_canonical_never_argument_contract() {
         }
         let argument = invocation.arg_list().unwrap().positional().next().unwrap();
         let actual = infer.type_of_expr(&file, &argument);
-        let Type::Instance(class, _) = &actual else {
-            panic!("actual native concrete read premise");
-        };
-        assert_eq!(class.name, kind);
+        match &actual {
+            Type::Instance(class, _) => assert_eq!(class.name, kind),
+            Type::LiteralStringValue => assert_eq!(kind, "str"),
+            _ => panic!("actual native concrete read premise"),
+        }
         assert!(!infer.is_compatible(&actual, &signature.params[0].ty));
         expected.push(argument.text_range());
     }
