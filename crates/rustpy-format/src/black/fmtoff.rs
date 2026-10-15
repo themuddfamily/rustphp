@@ -35,6 +35,76 @@ pub fn normalize_fmt_off(tree: &mut Tree, root: Id) {
         i = convert_one_fmt_off_pair(tree, root, &leaves, i);
         budget -= 1;
     }
+    preserve_directive_ownership(tree, root);
+}
+
+/// A logical expression can own comments on several physical lines. Black's
+/// collapse/reparent operations may combine those comments even when a pragma
+/// belongs to a particular physical expression. Preserve that statement using
+/// the same verbatim CST leaf as fmt:skip, while formatting surrounding code.
+fn preserve_directive_ownership(tree: &mut Tree, root: Id) {
+    for statement in tree.pre_order(root) {
+        if tree.ty(statement) != SIMPLE_STMT || !is_attached(tree, statement, root) {
+            continue;
+        }
+        let comments = tree
+            .leaves(statement)
+            .into_iter()
+            .flat_map(|leaf| list_comments(tree.prefix(leaf), tree.ty(leaf) == ENDMARKER))
+            .filter(|comment| comment.ty == COMMENT)
+            .collect::<Vec<_>>();
+        if comments.len() < 2
+            || !comments
+                .iter()
+                .any(|comment| physical_directive(&comment.value))
+        {
+            continue;
+        }
+        // Multiple type-ignore scopes keep the existing conservative safety
+        // refusal; do not silently change how the semantic guard handles them.
+        if comments
+            .iter()
+            .filter(|comment| comment.value.starts_with("# type: ignore"))
+            .count()
+            > 1
+        {
+            continue;
+        }
+        let prefix = tree.prefix(statement).to_string();
+        tree.set_prefix(statement, "");
+        let source = to_source(tree, statement);
+        let preserved =
+            tree.leaf_with_prefix(STANDALONE_COMMENT, source.trim_end_matches('\n'), prefix);
+        tree.nm(preserved).fmt_first_leaf = tree.first_leaf(statement);
+        tree.replace(statement, preserved);
+    }
+}
+
+fn physical_directive(comment: &str) -> bool {
+    if comment.starts_with("#!") {
+        return true;
+    }
+    let lower = comment.to_ascii_lowercase();
+    lower.contains("coding:")
+        || lower.contains("coding=")
+        || lower.split(['#', ';']).any(|part| {
+            let body = part.trim_start();
+            [
+                "fmt:",
+                "yapf:",
+                "isort:",
+                "type:",
+                "noqa",
+                "nosec",
+                "noinspection",
+                "pylint:",
+                "pyright:",
+                "mypy:",
+                "ruff:",
+            ]
+            .iter()
+            .any(|prefix| body.starts_with(prefix))
+        })
 }
 
 fn is_attached(tree: &Tree, leaf: Id, root: Id) -> bool {

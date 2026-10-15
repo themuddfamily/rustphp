@@ -1312,7 +1312,8 @@ fn black_unstable_output_is_refused() {
 
 /// Like Black's safety check (which parses with `type_comments=True`),
 /// output that would merge a `# type: ignore` or `# type:` comment into
-/// another comment is refused; other comments may share a line.
+/// another comment is refused. Distinct physical directive comments keep
+/// their statement layout; ordinary comments may still share a line.
 #[test]
 fn black_type_comments_are_not_merged() {
     let merges_ignores = "def f():\n    return (\n        g(a)  # type: ignore[x]\n        or (  # type: ignore[y]\n            b\n        )\n    )\n";
@@ -1325,17 +1326,17 @@ fn black_type_comments_are_not_merged() {
     );
     check(
         "def f():\n    return (\n        g(a)  # noqa\n        or (  # pylint: disable=x\n            b\n        )\n    )\n",
-        "def f():\n    return g(a) or (b)  # noqa  # pylint: disable=x\n",
+        "def f():\n    return (\n        g(a)  # noqa\n        or (  # pylint: disable=x\n            b\n        )\n    )\n",
     );
     check(
         "def f():\n    return (\n        g(a)  # type: ignore[x]\n        or (  # noqa\n            b\n        )\n    )\n",
-        "def f():\n    return g(a) or (b)  # type: ignore[x]  # noqa\n",
+        "def f():\n    return (\n        g(a)  # type: ignore[x]\n        or (  # noqa\n            b\n        )\n    )\n",
     );
     // A `# type:` comment Python does not accept there: no type information
     // on either side, so Black formats it.
     check(
         "def f():\n    return (\n        g(a)  # type: int\n        or (  # noqa\n            b\n        )\n    )\n",
-        "def f():\n    return g(a) or (  # type: int  # noqa\n        b\n    )\n",
+        "def f():\n    return (\n        g(a)  # type: int\n        or (  # noqa\n            b\n        )\n    )\n",
     );
     check(
         "x = [1,\n 2]  # type: List[int]\n",
@@ -1567,5 +1568,17 @@ fn black_fmt_skip() {
     check(
         "async def f():\n    async with a  as b:  # fmt: skip\n        pass\n",
         "async def f():\n    async with a  as b:  # fmt: skip\n        pass\n",
+    );
+}
+
+#[test]
+fn black_directive_statement_ownership_does_not_disable_surrounding_formatting() {
+    check(
+        "before=1\ndef f():\n    return (\n        g(a)  # type: ignore[x]\n        or (  # noqa\n            b\n        )\n    )\nafter=2\n",
+        "before = 1\n\n\ndef f():\n    return (\n        g(a)  # type: ignore[x]\n        or (  # noqa\n            b\n        )\n    )\n\n\nafter = 2\n",
+    );
+    check(
+        "def convert(  # first\n    value  # second\n):\n    return value\n",
+        "def convert(value):  # first  # second\n    return value\n",
     );
 }
