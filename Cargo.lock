@@ -4074,6 +4074,7 @@ dependencies = [
  "rustpy-semantic",
  "rustpy-syntax",
  "serde",
+ "serde_json",
  "tempdir",
  "tempfile",
 ]

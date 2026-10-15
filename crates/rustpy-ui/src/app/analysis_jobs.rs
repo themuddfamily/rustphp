@@ -62,6 +62,7 @@ impl AnalysisInputs {
         // No `..`: a new option must be added here (or knowingly ignored).
         let InspectionOptions {
             max_line_length,
+            structural_rules,
             pep8,
             unused_imports,
             unused_variables,
@@ -78,6 +79,7 @@ impl AnalysisInputs {
             python_version,
         } = &self.inspections;
         let mut h = DefaultHasher::new();
+        rustpy_search::structural::library_key(structural_rules.as_ref()).hash(&mut h);
         (
             max_line_length,
             pep8,
@@ -466,6 +468,12 @@ impl IdeApp {
         let s = &self.settings;
         let inspections = InspectionOptions {
             max_line_length: s.editor.right_margin,
+            structural_rules: Arc::new(
+                rustpy_search::structural::load_library(
+                    &super::structural_ui::structural_library_path(),
+                )
+                .unwrap_or_default(),
+            ),
             pep8: s.inspections.pep8,
             unused_imports: s.inspections.unused_imports,
             unused_variables: s.inspections.unused_variables,
@@ -1198,6 +1206,14 @@ mod tests {
         let a = inputs();
         let mut b = inputs();
         assert_eq!(a.fingerprint(), b.fingerprint());
+        b.inspections.structural_rules = Arc::new(vec![rustpy_search::structural::Template {
+            name: "Calls".into(),
+            pattern: "print($x$)".into(),
+            inspection: true,
+            ..Default::default()
+        }]);
+        assert_ne!(a.fingerprint(), b.fingerprint());
+        b = inputs();
         b.inspections.pep8 = false;
         assert_ne!(a.fingerprint(), b.fingerprint());
         b = inputs();

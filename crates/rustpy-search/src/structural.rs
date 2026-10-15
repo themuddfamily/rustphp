@@ -14,6 +14,7 @@
 //! (regex on the matched text, element counts, node kind) through
 //! [`PatternOptions`]. The replacement template reuses the placeholders.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use regex::Regex;
@@ -22,9 +23,13 @@ use rustpy_syntax::rowan::NodeOrToken;
 use rustpy_syntax::{parse, Parse, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use rustpy_semantic::FileInfo;
+use serde::{Deserialize, Serialize};
+
+mod filters;
+pub use filters::{library_key, load_library, save_library, Template};
 
 /// Restricts what a placeholder may bind to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NodeKindFilter {
     Expression,
     Statement,
@@ -35,7 +40,8 @@ pub enum NodeKindFilter {
 }
 
 /// Per-placeholder constraints.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Constraint {
     /// Regular expression the matched source text must satisfy.
     pub regex: Option<String>,
@@ -44,6 +50,10 @@ pub struct Constraint {
     /// Maximum number of elements for `$name...$` placeholders.
     pub max: usize,
     pub kind: Option<NodeKindFilter>,
+    /// Regex matched against the inferred Python expression type, never source spelling.
+    pub type_regex: Option<String>,
+    /// Bounded predicate: text comparisons/methods and count comparisons joined by && / ||.
+    pub script: Option<String>,
 }
 
 impl Default for Constraint {
@@ -53,11 +63,14 @@ impl Default for Constraint {
             min: 0,
             max: usize::MAX,
             kind: None,
+            type_regex: None,
+            script: None,
         }
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PatternOptions {
     pub constraints: HashMap<String, Constraint>,
 }
@@ -86,6 +99,8 @@ pub struct Pattern {
     is_expression: bool,
     constraints: HashMap<String, Constraint>,
     regexes: HashMap<String, Regex>,
+    type_regexes: HashMap<String, Regex>,
+    scripts: HashMap<String, filters::Script>,
 }
 
 const PLACEHOLDER_RE: &str = r"\$([A-Za-z_][A-Za-z0-9_]*)(\.\.\.)?\$";
@@ -105,6 +120,9 @@ fn mangle(name: &str, variadic: bool) -> String {
 
 /// Compiles a pattern. Errors on syntax errors in the pattern or invalid constraints.
 pub fn compile(pattern: &str, opts: &PatternOptions) -> Result<Pattern, String> {
+    if pattern.len() > 65_536 || opts.constraints.len() > 64 {
+        return Err("Structural template exceeds the 64 KiB / 64 filter limit".into());
+    }
     let source = pattern.trim_end().to_string();
     if source.trim().is_empty() {
         return Err("The pattern is empty".into());
@@ -147,9 +165,39 @@ pub fn compile(pattern: &str, opts: &PatternOptions) -> Result<Pattern, String> 
         && stmts[0].children().count() == 1
         && !lone_placeholder;
     let mut regexes = HashMap::new();
+    if placeholders.len() > 64 {
+        return Err("At most 64 placeholders are supported".into());
+    }
+    let mut type_regexes = HashMap::new();
+    let mut scripts = HashMap::new();
     for (name, c) in &opts.constraints {
+        if c.regex.as_ref().is_some_and(|s| s.len() > 4096)
+            || c.type_regex.as_ref().is_some_and(|s| s.len() > 4096)
+        {
+            return Err("Filter regex exceeds 4096 bytes".into());
+        }
+        if !placeholders.values().any(|p| &p.name == name) {
+            return Err(format!("Unknown placeholder: {name}"));
+        }
+        if let Some(value) = &c.type_regex {
+            type_regexes.insert(
+                name.clone(),
+                regex::RegexBuilder::new(value)
+                    .size_limit(262_144)
+                    .dfa_size_limit(262_144)
+                    .build()
+                    .map_err(|e| format!("{name}: {e}"))?,
+            );
+        }
+        if let Some(value) = &c.script {
+            scripts.insert(name.clone(), filters::Script::compile(value)?);
+        }
         if let Some(r) = &c.regex {
-            let re = Regex::new(r).map_err(|e| format!("Invalid regex for ${name}$: {e}"))?;
+            let re = regex::RegexBuilder::new(r)
+                .size_limit(262_144)
+                .dfa_size_limit(262_144)
+                .build()
+                .map_err(|e| format!("Invalid regex for ${name}$: {e}"))?;
             regexes.insert(name.clone(), re);
         }
         if c.min > c.max {
@@ -163,6 +211,8 @@ pub fn compile(pattern: &str, opts: &PatternOptions) -> Result<Pattern, String> 
         is_expression,
         constraints: opts.constraints.clone(),
         regexes,
+        type_regexes,
+        scripts,
     })
 }
 
@@ -383,7 +433,12 @@ impl Bindings {
         let slice = source
             .get(usize::from(range.start())..usize::from(range.end()))
             .unwrap_or("");
-        if !pat.regex_ok(name, slice) {
+        if !pat.regex_ok(name, slice)
+            || pat
+                .scripts
+                .get(name)
+                .is_some_and(|s| !s.evaluate(slice, count))
+        {
             return false;
         }
         if let Some(existing) = self.0.iter().find(|b| b.name == name) {
@@ -427,12 +482,33 @@ fn whole_node_kind(kind: SyntaxKind) -> bool {
 }
 
 struct Matcher<'a> {
+    remaining: Cell<usize>,
+    depth: Cell<usize>,
     pat: &'a Pattern,
     source: &'a str,
 }
 
+struct MatchFrame<'a>(&'a Cell<usize>);
+impl Drop for MatchFrame<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
+}
+
 impl Matcher<'_> {
+    fn enter(&self) -> Option<MatchFrame<'_>> {
+        if self.remaining.get() == 0 || self.depth.get() >= 128 {
+            self.remaining.set(0);
+            return None;
+        }
+        self.remaining.set(self.remaining.get() - 1);
+        self.depth.set(self.depth.get() + 1);
+        Some(MatchFrame(&self.depth))
+    }
     fn match_node(&self, p: &SyntaxNode, t: &SyntaxNode, b: &mut Bindings) -> bool {
+        let Some(_frame) = self.enter() else {
+            return false;
+        };
         if let Some(ph) = self.pat.bare_placeholder(p) {
             let ok = match p.kind() {
                 SyntaxKind::NAME_EXPR => t.kind().is_expression(),
@@ -514,6 +590,7 @@ impl Matcher<'_> {
         b: &mut Bindings,
         allow_tail: bool,
     ) -> Option<usize> {
+        let _frame = self.enter()?;
         if i == ps.len() {
             return if allow_tail || j == ts.len() {
                 Some(j)
@@ -592,7 +669,19 @@ fn finish(b: Bindings, range: TextRange) -> Match {
 
 /// Searches a parsed tree whose source text is `source`.
 pub fn search_tree(pattern: &Pattern, root: &SyntaxNode, source: &str) -> Vec<Match> {
+    if !pattern.type_regexes.is_empty() {
+        return Vec::new(); // Typed constraints require the semantic entry point.
+    }
+    search_tree_untyped(pattern, root, source)
+}
+
+fn search_tree_untyped(pattern: &Pattern, root: &SyntaxNode, source: &str) -> Vec<Match> {
+    if source.len() > 8 * 1024 * 1024 {
+        return Vec::new();
+    }
     let m = Matcher {
+        remaining: Cell::new(200_000),
+        depth: Cell::new(0),
         pat: pattern,
         source,
     };
@@ -625,6 +714,10 @@ pub fn search_tree(pattern: &Pattern, root: &SyntaxNode, source: &str) -> Vec<Ma
         }
     }
     // Outermost first for equal starts, so replacement keeps the enclosing match.
+    if m.remaining.get() == 0 {
+        return Vec::new();
+    }
+    out.truncate(10_000);
     out.sort_by_key(|m| (m.range.start(), std::cmp::Reverse(m.range.end())));
     out
 }
@@ -634,8 +727,115 @@ pub fn search(pattern: &Pattern, file: &FileInfo) -> Vec<Match> {
     search_tree(pattern, &file.parse.syntax_node(), &file.text)
 }
 
+/// Searches with actual inferred expression types; unknown/non-expression captures fail closed.
+pub fn search_with_analysis(
+    pattern: &Pattern,
+    db: &rustpy_semantic::Analysis,
+    file: &std::sync::Arc<FileInfo>,
+) -> Vec<Match> {
+    use rustpy_syntax::ast::{AstNode, Expr};
+    let root = file.parse.syntax_node();
+    let matches = search_tree_untyped(pattern, &root, &file.text);
+    if pattern.type_regexes.is_empty() {
+        return matches;
+    }
+    let mut expressions = HashMap::new();
+    for (index, node) in root.descendants().take(100_001).enumerate() {
+        if index == 100_000 {
+            return Vec::new();
+        }
+        if let Some(expr) = Expr::cast(node) {
+            expressions
+                .entry(expr.syntax().text_range())
+                .or_insert(expr);
+        }
+    }
+    let inf = rustpy_semantic::infer::Inferer::new(db);
+    let mut queries = 4096usize;
+    let mut out = Vec::new();
+    for matched in matches {
+        let mut accepted = true;
+        for (name, regex) in &pattern.type_regexes {
+            let Some(remaining) = queries.checked_sub(1) else {
+                return Vec::new();
+            };
+            queries = remaining;
+            let Some((_, range)) = matched.bindings.iter().find(|(n, _)| n == name) else {
+                accepted = false;
+                break;
+            };
+            let Some(expr) = expressions.get(range) else {
+                accepted = false;
+                break;
+            };
+            let ty = inf.type_of_expr(file, expr);
+            use rustpy_semantic::types::{LiteralValue, Type};
+            let nominal = match &ty {
+                Type::Literal(LiteralValue::Int(_)) => Some("int"),
+                Type::Literal(LiteralValue::Str(_)) => Some("str"),
+                Type::Literal(LiteralValue::Bytes(_)) => Some("bytes"),
+                Type::Literal(LiteralValue::Bool(_)) => Some("bool"),
+                Type::Literal(LiteralValue::EnumMember { class, .. }) => Some(class.name.as_str()),
+                _ => None,
+            };
+            let display = bounded_type_display(&ty);
+            if matches!(ty, Type::Unknown | Type::Any)
+                || !display.as_deref().is_some_and(|text| {
+                    regex.is_match(text) || nominal.is_some_and(|name| regex.is_match(name))
+                })
+            {
+                accepted = false;
+                break;
+            }
+        }
+        if accepted {
+            out.push(matched);
+        }
+    }
+    out
+}
+
+fn bounded_type_display(ty: &rustpy_semantic::types::Type) -> Option<String> {
+    struct Output(String);
+    impl std::fmt::Write for Output {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            if self.0.len().saturating_add(text.len()) > 4096 {
+                return Err(std::fmt::Error);
+            }
+            self.0.push_str(text);
+            Ok(())
+        }
+    }
+    let mut output = Output(String::new());
+    std::fmt::write(&mut output, format_args!("{ty}")).ok()?;
+    Some(output.0)
+}
+
+/// Replacement edits from semantic matches, retaining the ordinary overlap policy.
+pub fn replace_with_analysis(
+    pattern: &Pattern,
+    replacement: &str,
+    db: &rustpy_semantic::Analysis,
+    file: &std::sync::Arc<FileInfo>,
+) -> Vec<(TextRange, String)> {
+    let mut end = TextSize::new(0);
+    search_with_analysis(pattern, db, file)
+        .into_iter()
+        .filter_map(|m| {
+            if m.range.start() < end {
+                return None;
+            }
+            end = m.range.end();
+            Some((m.range, expand_replacement(replacement, &m, &file.text)))
+        })
+        .collect()
+}
+
 /// Parses `text` and searches it.
 pub fn search_text(pattern: &Pattern, text: &str) -> Vec<Match> {
+    if text.len() > 8 * 1024 * 1024 {
+        return Vec::new();
+    }
     let parsed = parse(text);
     search_tree(pattern, &parsed.syntax_node(), text)
 }

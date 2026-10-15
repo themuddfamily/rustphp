@@ -158,6 +158,7 @@ const KNOWN_INSPECTIONS: &[&str] = &[
     "PyYAML",
     "PyYieldOutsideFunction",
     "SpellCheckingInspection",
+    "StructuralSearchInspection",
 ];
 
 impl IdeApp {
@@ -193,6 +194,7 @@ impl IdeApp {
         inputs.disabled_inspections.clear(); // Explicit Run can inspect a disabled profile entry.
         inputs.inspections = InspectionOptions {
             max_line_length: inputs.inspections.max_line_length,
+            structural_rules: inputs.inspections.structural_rules.clone(),
             python_version: inputs.inspections.python_version,
             project_symbols: inputs.inspections.project_symbols.clone(),
             missing_docstrings: true,
