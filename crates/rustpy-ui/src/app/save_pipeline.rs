@@ -57,6 +57,7 @@ impl IdeApp {
         candidate: &Document,
         carets: &[Caret],
     ) -> anyhow::Result<Vec<Edit>> {
+        let project_safe_mode = self.project_safe_mode();
         let tab = &self.tabs[index];
         let path = tab.state.path.as_deref().unwrap_or_else(|| Path::new("."));
         let ec = self.settings.editor.editorconfig_for(path);
@@ -127,7 +128,7 @@ impl IdeApp {
                     "Configured formatter control tags require the builtin formatter; protected source was left unchanged"
                 );
             }
-            if self.safe_mode {
+            if project_safe_mode {
                 anyhow::bail!("trust the project before running an external formatter");
             }
             let command =

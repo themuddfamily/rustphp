@@ -211,6 +211,11 @@ impl IdeApp {
         run_hooks: bool,
         use_lease: bool,
     ) {
+        if self.project_safe_mode() {
+            self.notify_safe_mode("Pushing commits and running push hooks");
+            return;
+        }
+
         rustpy_vcs::set_git_program(&self.settings.vcs.git_executable);
         if request.force_with_lease && is_protected_branch(&request.remote_branch) {
             self.set_status("Force push to a protected branch is disabled");

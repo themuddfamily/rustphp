@@ -231,7 +231,8 @@ impl IdeApp {
         reuse: bool,
         replaces: Option<u64>,
     ) {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             self.set_status(SAFE_MODE);
             return;
         }
@@ -293,6 +294,7 @@ impl IdeApp {
     /// Why `cfg` cannot be launched in `mode`: safe mode, or (like PyCharm) a
     /// missing "Redirect input from" file, which an emulated terminal does not use.
     fn launch_problem(&self, cfg: &RunConfig, _mode: RunMode) -> Option<String> {
+        let project_safe_mode = self.project_safe_mode();
         let codec = cfg
             .env
             .get("PYTHONIOENCODING")
@@ -301,7 +303,7 @@ impl IdeApp {
         if rustpy_run::output_encoding::Encoding::parse(codec).is_none() {
             return Some(format!("Unsupported console encoding: {codec}"));
         }
-        if self.safe_mode {
+        if project_safe_mode {
             return Some(SAFE_MODE.into());
         }
         if is_test_kind(cfg) {
@@ -416,6 +418,10 @@ impl IdeApp {
     }
 
     fn start_run(&mut self, cfg: RunConfig, replaces: Option<u64>) {
+        if self.project_safe_mode() {
+            self.set_status("Trust the project before launching or probing execution backends");
+            return;
+        }
         if is_test_kind(&cfg) {
             self.run_test_config(&cfg);
             return;
@@ -461,6 +467,10 @@ impl IdeApp {
     /// interpreter options and working directory. A temporary (context)
     /// pytest configuration runs with the detected framework.
     fn run_test_config(&mut self, cfg: &RunConfig) {
+        if self.project_safe_mode() {
+            self.set_status("Trust the project before launching or probing execution backends");
+            return;
+        }
         if !self.save_all() {
             return;
         }
@@ -668,6 +678,10 @@ impl IdeApp {
 
     /// Starts a debug session for a configuration (without saving it).
     pub(super) fn start_debug(&mut self, cfg: RunConfig) {
+        if self.project_safe_mode() {
+            self.set_status("Trust the project before launching or probing execution backends");
+            return;
+        }
         if !self.save_all() {
             return;
         }
@@ -706,6 +720,10 @@ impl IdeApp {
 
     /// Run with Coverage / Profile.
     fn start_measured(&mut self, cfg: RunConfig, mode: RunMode) {
+        if self.project_safe_mode() {
+            self.set_status("Trust the project before launching or probing execution backends");
+            return;
+        }
         if !self.save_all() {
             return;
         }
@@ -938,6 +956,10 @@ impl IdeApp {
 
     /// Debug a node of the Tests tool window with the last run's interpreter and options.
     pub(super) fn debug_test_node(&mut self, id: String) {
+        if self.project_safe_mode() {
+            self.set_status("Trust the project before launching or probing execution backends");
+            return;
+        }
         let Some(last) = self.test_panel.last_run().cloned() else {
             return;
         };
@@ -1030,11 +1052,12 @@ impl IdeApp {
     /// its replacement starts (not in safe mode, with a missing input file,
     /// or when its `$Prompt$` is cancelled).
     pub(super) fn rerun_session(&mut self, id: u64) {
+        let project_safe_mode = self.project_safe_mode();
         if !self.run_panel.authorize_rerun(id) {
             self.bottom = Some(BottomTool::Run);
             return;
         }
-        if self.safe_mode {
+        if project_safe_mode {
             self.set_status(SAFE_MODE);
             return;
         }
@@ -1413,7 +1436,8 @@ impl IdeApp {
 
     /// Executes a Run Anything command line (see [`crate::run_anything::plan_command`]).
     fn run_anything_command(&mut self, line: &str, debug: bool) {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             self.set_status(SAFE_MODE);
             return;
         }

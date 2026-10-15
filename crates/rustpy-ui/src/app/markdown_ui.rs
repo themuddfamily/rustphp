@@ -277,6 +277,7 @@ impl IdeApp {
         });
     }
     pub(super) fn markdown_editor_workspace(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
+        let project_safe_mode = self.project_safe_mode();
         let markdown = self.tabs[i].state.language == Language::Markdown;
         let mut workspace = std::mem::take(&mut self.markdown_workspace);
         if !workspace.initialized {
@@ -544,7 +545,7 @@ impl IdeApp {
             rustpy_syntax::rst_editing::preview_markdown(&source)
         };
         let mut settings = self.settings.markdown.clone();
-        settings.remote_images &= !self.safe_mode;
+        settings.remote_images &= !project_safe_mode;
         let theme = if settings.dark {
             UiTheme::dark()
         } else {
@@ -694,11 +695,12 @@ impl IdeApp {
         ctx: &egui::Context,
         workspace: &mut Workspace,
     ) {
+        let project_safe_mode = self.project_safe_mode();
         if let Some(file) = file {
             self.open_web_file(file, None, false);
             return;
         }
-        if self.safe_mode {
+        if project_safe_mode {
             workspace.message =
                 "Trust the project before opening enhanced previews with external assets".into();
             return;
@@ -732,6 +734,7 @@ impl IdeApp {
         format: &str,
         workspace: &mut Workspace,
     ) {
+        let project_safe_mode = self.project_safe_mode();
         let output = if workspace.export_path.trim().is_empty() {
             file.map(|p| p.with_extension(format))
         } else {
@@ -800,7 +803,7 @@ impl IdeApp {
             }
             return;
         }
-        if self.safe_mode {
+        if project_safe_mode {
             workspace.message = "Trust the project before running Pandoc".into();
             return;
         }
@@ -855,7 +858,8 @@ impl IdeApp {
         }
     }
     fn markdown_run_block(&mut self, i: usize, code: &str, workspace: &mut Workspace) {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             workspace.message = "Trust the project before running fenced code".into();
             return;
         }

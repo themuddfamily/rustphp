@@ -88,6 +88,7 @@ impl IdeApp {
         self.scientific.captures.push((path, 0));
     }
     pub(super) fn poll_scientific(&mut self, ctx: &egui::Context) {
+        let project_safe_mode = self.project_safe_mode();
         for tab in &mut self.tabs {
             tab.view.scientific_cell_separators = self.settings.scientific.cell_separators;
         }
@@ -95,7 +96,7 @@ impl IdeApp {
             self.settings.scientific.show_plots,
             self.settings.scientific.capture_interactive,
         );
-        if !self.safe_mode {
+        if !project_safe_mode {
             while let Some((owner, host, port, code)) = self.py_console.scientific_debug_ready() {
                 let setup = self.debug_launch_setup();
                 match DebugSession::attach_endpoint(&host, port, setup.options, setup.breakpoints) {
@@ -141,7 +142,7 @@ impl IdeApp {
                 }
             }
             let enabled = self.settings.scientific.show_plots;
-            if !self.safe_mode
+            if !project_safe_mode
                 && session.is_stopped()
                 && session.current_frame().is_some()
                 && !session.backend.pending_view
@@ -251,7 +252,7 @@ impl IdeApp {
                 _ => false,
             };
             if tab.auto_refresh
-                && !self.safe_mode
+                && !project_safe_mode
                 && now - tab.last_refresh
                     >= self.settings.scientific.refresh_seconds.clamp(1, 60) as f64
             {
@@ -278,6 +279,7 @@ impl IdeApp {
         }
     }
     pub(super) fn scientific_event(&mut self, event: Event, _ctx: &egui::Context) {
+        let project_safe_mode = self.project_safe_mode();
         match event {
             Event::Settings => {
                 self.settings_ui.page = settings_ui::SettingsPage::Scientific;
@@ -319,7 +321,7 @@ impl IdeApp {
                 }
             }
             Event::Refresh(index) => {
-                if self.safe_mode {
+                if project_safe_mode {
                     return;
                 }
                 let Some(tab) = self.scientific.view.data.get(index) else {
@@ -506,7 +508,8 @@ impl IdeApp {
         }
     }
     pub(super) fn scientific_debug_cell(&mut self, index: usize, line: usize) {
-        if self.safe_mode || index >= self.tabs.len() || !self.save_all() {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode || index >= self.tabs.len() || !self.save_all() {
             return;
         }
         let tab = &self.tabs[index];

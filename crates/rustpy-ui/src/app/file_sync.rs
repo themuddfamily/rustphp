@@ -140,6 +140,7 @@ impl IdeApp {
         self.sync_external_file_watches();
     }
     pub(super) fn poll_fs_events(&mut self, now: f64) {
+        let project_safe_mode = self.project_safe_mode();
         let mut touched = Vec::new();
         let mut history_events = Vec::new();
         let mut open_paths = Vec::new();
@@ -212,7 +213,7 @@ impl IdeApp {
                                         label: "File system change".into(),
                                     });
                                 }
-                                if !self.safe_mode {
+                                if !project_safe_mode {
                                     if let Some(project)=&self.project {self.deploy.on_external_change(&project.root,&path,matches!(event.kind,notify::EventKind::Remove(_))||(deployment_index==0&&matches!(event.kind,notify::EventKind::Modify(notify::event::ModifyKind::Name(_)))));}
                                     self.test_panel.on_source_change(&path);
                                 }

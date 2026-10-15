@@ -15,6 +15,7 @@ impl IdeApp {
         }
     }
     pub(super) fn configure_package_context(&mut self) {
+        let project_safe_mode = self.project_safe_mode();
         let root = self.project.as_ref().map(|p| p.root.clone());
         let interpreters = self
             .project
@@ -26,7 +27,7 @@ impl IdeApp {
             .as_ref()
             .and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()));
         self.packages_panel
-            .set_project_context(root, interpreters, selected, !self.safe_mode);
+            .set_project_context(root, interpreters, selected, !project_safe_mode);
     }
 
     pub(super) fn package_settings(&mut self, ui: &mut egui::Ui) {
@@ -48,9 +49,10 @@ impl IdeApp {
     /// Installs the distribution `dist` into the project interpreter, with the
     /// output in the Python Packages tool window.
     pub(super) fn install_package(&mut self, dist: &str) {
+        let project_safe_mode = self.project_safe_mode();
         self.configure_package_context();
         // The interpreter may be a project-local environment.
-        if self.safe_mode {
+        if project_safe_mode {
             self.set_status(
                 "Safe mode: installing packages is disabled until the project is trusted",
             );

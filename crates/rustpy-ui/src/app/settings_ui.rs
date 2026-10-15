@@ -1557,9 +1557,15 @@ impl IdeApp {
                 };
                 if !path.is_absolute() {
                     self.settings_ui.message = Some("Enter an absolute directory path".into());
-                } else if !self.settings.trusted_locations.contains(&path) {
-                    self.settings.trusted_locations.push(path);
-                    self.settings_ui.trusted_location_input.clear();
+                } else {
+                    match rustpy_settings::trust::canonical_directory(&path) {
+                        Ok(path) if !self.settings.trusted_locations.contains(&path) => {
+                            self.settings.trusted_locations.push(path);
+                            self.settings_ui.trusted_location_input.clear();
+                        }
+                        Ok(_) => {}
+                        Err(error) => self.settings_ui.message = Some(error.to_string()),
+                    }
                 }
             }
         });
@@ -2848,6 +2854,7 @@ impl IdeApp {
     }
 
     fn page_interpreter(&mut self, ui: &mut egui::Ui) {
+        let project_safe_mode = self.project_safe_mode();
         let theme = self.theme.clone();
         let Some(p) = &self.project else {
             ui.label("Open a project to configure its interpreter.");
@@ -2916,7 +2923,7 @@ impl IdeApp {
             );
             if ui.button("Add").clicked() {
                 let path = PathBuf::from(self.settings_ui.interpreter_input.trim());
-                match rustpy_project::interpreter_remote::DiscoveryJob::local(path, !self.safe_mode)
+                match rustpy_project::interpreter_remote::DiscoveryJob::local(path, !project_safe_mode)
                 {
                     Ok(job) => {
                         self.pending_dialog = Some(Dialog::InterpreterProbe {
@@ -2947,7 +2954,7 @@ impl IdeApp {
                 ui.label(candidate.label());
                 if ui
                     .add_enabled(
-                        !self.safe_mode,
+                        !project_safe_mode,
                         egui::Button::new("Discover configured interpreter"),
                     )
                     .clicked()
@@ -2955,7 +2962,7 @@ impl IdeApp {
                     match rustpy_project::interpreter_remote::DiscoveryJob::remote(
                         candidate.clone(),
                         Settings::config_dir().join("interpreters"),
-                        !self.safe_mode,
+                        !project_safe_mode,
                     ) {
                         Ok(job) => {
                             self.pending_dialog = Some(Dialog::InterpreterProbe {
@@ -2985,7 +2992,7 @@ impl IdeApp {
             let running = self.settings_ui.venv_rx.is_some();
             if ui
                 .add_enabled(
-                    !running && !venv.exists(),
+                    !project_safe_mode && !running && !venv.exists(),
                     egui::Button::new("Create virtual environment (.venv)"),
                 )
                 .clicked()
@@ -3024,6 +3031,14 @@ impl IdeApp {
     /// notification; a new environment becomes the interpreter of the project
     /// it was created in.
     pub(super) fn poll_interpreter_venv(&mut self, ctx: &egui::Context) {
+        if self.project_safe_mode() {
+            if let Some((_, setup, task)) = self.settings_ui.venv_rx.as_mut() {
+                setup.cancel();
+                task.cancel();
+            }
+            self.settings_ui.venv_rx = None;
+            return;
+        }
         let Some((venv, setup, task)) = &mut self.settings_ui.venv_rx else {
             return;
         };

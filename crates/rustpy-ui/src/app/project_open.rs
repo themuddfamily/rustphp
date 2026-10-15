@@ -60,6 +60,47 @@ pub(super) fn spawn_new_window(root: &Path) -> std::io::Result<()> {
 }
 
 impl IdeApp {
+    /// Recheck at each execution admission; a cached UI flag is not authority.
+    pub(super) fn project_safe_mode(&self) -> bool {
+        self.safe_mode || self.project.as_ref().is_some_and(|project| {
+            self.project_trust_identity.as_ref().is_none_or(|identity| !identity.matches(&project.root))
+                || !(rustpy_settings::trust_all_from_env()
+                    || self.settings.is_project_trusted(&project.root))
+        })
+    }
+
+    /// Earliest ordinary-frame hook. Never upgrades trust implicitly. Root's
+    /// prepared-quit guard must return before calling this publication hook.
+    pub(super) fn refresh_project_trust(&mut self) {
+        if !self.safe_mode && self.project_safe_mode() {
+            self.safe_mode = true;
+            self.terminal_panel.set_auto_shell(false);
+            self.stop_file_watchers();
+            self.cancel_run_workflows();
+            self.cancel_native_skeletons();
+            self.cancel_interpreter_management();
+            self.http_panel.stop_all();
+            self.py_console.stop_quit_process();
+            self.packages_panel.stop_quit_process();
+            self.test_panel.stop();
+            self.git_panel.git_jobs.cancel();
+            self.stop_other_vcs_operations();
+            for tab in &mut self.tabs {
+                if let Some(notebook) = tab.notebook.as_mut() { notebook.stop_quit_process(); }
+            }
+            for index in (0..self.terminal_panel.tab_count()).rev() { self.terminal_panel.close(index); }
+            let runs = self.run_panel.sessions.iter().filter(|run| run.is_running()).map(|run| run.id).collect::<Vec<_>>();
+            for id in runs { self.run_panel.request_stop(id); }
+            if let Some(debug) = self.debug.as_mut() { debug.stop(); }
+            for (debug, _) in &mut self.debug_sessions { debug.stop(); }
+            self.deploy.cancel_all();
+            if let Some(project) = self.project.as_mut() {
+                project.interpreter_rx = None;
+            }
+            self.set_status("Project trust changed; execution is disabled until you trust this root again");
+        }
+    }
+
     /// File › Open, Recent Projects, Get from VCS and dropped folders: opens `root`
     /// here, in a new window, or asks, per Settings › System Settings.
     pub(super) fn request_open_project(&mut self, root: &Path) {
@@ -220,6 +261,15 @@ impl IdeApp {
     /// Records `root` as trusted in the IDE settings. For the open project this
     /// leaves safe mode and rediscovers interpreters, now including its own venvs.
     pub(super) fn trust_project_at(&mut self, root: &Path) {
+        let Ok(canonical) = rustpy_settings::trust::canonical_directory(root) else {
+            self.set_status("Cannot trust a missing or non-directory project");
+            return;
+        };
+        if canonical != root || self.project.as_ref().is_some_and(|project| project.root == root
+            && self.project_trust_identity.as_ref().is_none_or(|identity| !identity.matches(root))) {
+            self.set_status("Project root changed; reopen it before granting trust");
+            return;
+        }
         if self.settings.trust_project(root) {
             let _ = self.settings.save();
         }
@@ -241,6 +291,39 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn untrusted_open_blocks_console_and_typed_launch_before_spawning() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(root.clone()));
+        assert!(app.project_safe_mode());
+        assert!(!app.ensure_py_console());
+        let config = RunConfig {
+            name: "must remain preview only".into(),
+            kind: RunConfigKind::Program { program: root.join("must-not-execute"), args: vec![] },
+            ..Default::default()
+        };
+        assert!(app.launch_configuration_type(&config, crate::run_context::RunMode::Run));
+        assert!(app.run_panel.sessions.is_empty());
+        assert!(!app.py_console.any_running());
+    }
+
+    #[test]
+    fn revocation_is_effective_before_the_next_frame_refresh() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(root.clone()));
+        app.settings.trust_project(&root);
+        app.safe_mode = false;
+        assert!(!app.project_safe_mode());
+        app.settings.trusted_projects.clear();
+        assert!(app.project_safe_mode(), "cached safe_mode=false cannot authorize execution");
+        assert!(!app.ensure_py_console());
+        app.refresh_project_trust();
+        assert!(app.safe_mode);
+        assert!(!app.terminal_panel.auto_shell());
+    }
 
     #[test]
     fn switching_prompts_for_unsynced_notebook_after_save_conflict() {

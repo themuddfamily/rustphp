@@ -109,7 +109,8 @@ impl IdeApp {
         right: &Path,
         folder: bool,
     ) -> Result<(), String> {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             return Err("External diff tools require a trusted project".into());
         }
         let settings = &self.settings.diff_merge;
@@ -148,7 +149,8 @@ impl IdeApp {
         right: &Path,
         directory: Option<tempfile::TempDir>,
     ) -> Result<(), String> {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             return Err("External diff tools require a trusted project".into());
         }
         if self.diff_workspace.external.is_some() {
@@ -183,7 +185,8 @@ impl IdeApp {
         ours: &str,
         theirs: &str,
     ) -> Result<(), String> {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             return Err("External merge requires a trusted project".into());
         }
         if self.diff_workspace.external.is_some() {

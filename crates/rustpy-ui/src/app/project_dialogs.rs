@@ -1134,8 +1134,9 @@ impl IdeApp {
     /// Re-runs interpreter discovery for the open project (after creating a venv or
     /// trusting the project). The project's own venvs are probed only once trusted.
     pub(super) fn rediscover_interpreters(&mut self) {
+        let project_safe_mode = self.project_safe_mode();
         let preferred = self.effective_workspace().interpreter;
-        let trusted = !self.safe_mode;
+        let trusted = !project_safe_mode;
         let Some(p) = &mut self.project else { return };
         p.interpreter_rx = Some(rustpy_project::interpreter::discovery_receiver(
             Some(p.root.clone()),

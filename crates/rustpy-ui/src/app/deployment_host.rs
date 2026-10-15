@@ -21,7 +21,8 @@ impl IdeApp {
         remote: String,
         root: PathBuf,
     ) {
-        if self.safe_mode || port == 0 || !self.save_all() {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode || port == 0 || !self.save_all() {
             return;
         }
         self.spawn_command_session(

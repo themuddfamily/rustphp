@@ -63,7 +63,8 @@ impl IdeApp {
         file: Option<PathBuf>,
         prompt: Option<String>,
     ) {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             self.set_status("Trust the project before running external tools");
             return;
         }
@@ -140,7 +141,8 @@ impl IdeApp {
 
     /// Spawns a [`RunConfigKind::Program`] configuration as a Run tool window tab.
     pub(super) fn start_program_session(&mut self, cfg: RunConfig, show: bool) {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             self.set_status("Safe mode: external tools are disabled until the project is trusted");
             return;
         }

@@ -9,6 +9,10 @@ use crate::git_jobs::{FinishedJob, GitOp};
 impl IdeApp {
     /// Starts Fetch or Pull (Update Project) in the background.
     pub(super) fn start_git_op(&mut self, op: GitOp) {
+        if self.project_safe_mode() {
+            self.notify_safe_mode("Git network operations and hooks");
+            return;
+        }
         rustpy_vcs::set_git_program(&self.settings.vcs.git_executable);
         let Some((root, project_root)) = self.project.as_ref().and_then(|p| {
             p.git

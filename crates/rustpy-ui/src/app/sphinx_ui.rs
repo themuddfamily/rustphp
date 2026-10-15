@@ -95,7 +95,8 @@ impl IdeApp {
         )
     }
     pub(super) fn run_docutils_task(&mut self) {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             self.set_status("Trust this project before running Docutils");
             return;
         }
@@ -130,6 +131,10 @@ impl IdeApp {
         }
     }
     pub(super) fn open_documentation_preview(&mut self) {
+        if self.project_safe_mode() {
+            self.set_status("Trust the project before opening executable generated documentation");
+            return;
+        }
         let source = self.active.and_then(|index| self.tabs.get(index));
         if source.is_some_and(|tab| tab.state.doc.is_modified()) {
             self.set_status("Save and rebuild this document before opening its generated preview");
@@ -180,6 +185,7 @@ impl IdeApp {
         }
     }
     pub(super) fn open_rst_completion(&mut self, explicit: bool) -> bool {
+        let project_safe_mode = self.project_safe_mode();
         let Some(index) = self.active else {
             return false;
         };
@@ -203,7 +209,7 @@ impl IdeApp {
                     &root,
                     &python.path,
                     project.analysis.revision_excluding(Path::new("<sphinx>")),
-                    !self.safe_mode && !self.tabs.iter().any(|tab| tab.state.doc.is_modified()),
+                    !project_safe_mode && !self.tabs.iter().any(|tab| tab.state.doc.is_modified()),
                     &self.settings.sphinx,
                 ))
             })

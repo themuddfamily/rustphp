@@ -208,6 +208,7 @@ impl IdeApp {
     }
 
     pub(super) fn debugger_force_run_to_cursor(&mut self) {
+        if self.project_safe_mode() { return; }
         if let Some((path, line)) = self.caret_location() {
             if let Some(session) = &mut self.debug {
                 session.force_run_to_cursor(&path, line);
@@ -217,6 +218,11 @@ impl IdeApp {
 
     /// The debugger actions (Run menu, toolbar and shortcuts).
     pub(super) fn debugger_action(&mut self, action: Action) {
+        if self.project_safe_mode() && matches!(action, Action::RunToCursor | Action::JumpToCursor
+            | Action::SmartStepInto | Action::QuickEvaluateExpression | Action::RestartDebug) {
+            self.notify_safe_mode("Debugger execution and evaluations");
+            return;
+        }
         let stopped = self.debug.as_ref().is_some_and(|d| d.is_stopped());
         match action {
             Action::RunToCursor | Action::JumpToCursor => {
@@ -769,6 +775,7 @@ impl IdeApp {
         hovered: Option<TextSize>,
         now: f64,
     ) -> bool {
+        if self.project_safe_mode() { return false; }
         let Some(d) = self.debug.as_mut() else {
             return false;
         };
@@ -923,6 +930,7 @@ impl IdeApp {
 
     /// The Evaluate dialog's result tree; returns an expression to evaluate next.
     pub(super) fn evaluate_dialog_result(&mut self, ui: &mut egui::Ui) -> Option<String> {
+        if self.project_safe_mode() { return None; }
         let theme = self.theme.clone();
         let d = self.debug.as_mut()?;
         let result = d.dialog_result.clone()?;

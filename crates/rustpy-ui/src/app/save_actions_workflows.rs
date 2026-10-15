@@ -90,6 +90,7 @@ impl IdeApp {
         path: &Path,
         source: &str,
     ) -> anyhow::Result<String> {
+        let project_safe_mode = self.project_safe_mode();
         let root = self
             .project
             .as_ref()
@@ -107,7 +108,7 @@ impl IdeApp {
             {
                 continue;
             }
-            if self.safe_mode {
+            if project_safe_mode {
                 anyhow::bail!("Trust the project before running {name} on save");
             }
             let command = tool_command(name, options, path, root)?;

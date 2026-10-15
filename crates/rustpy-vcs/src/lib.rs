@@ -1644,3 +1644,5 @@ mod push_args_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+mod known_hosts;

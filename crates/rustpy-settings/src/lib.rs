@@ -30,6 +30,7 @@ pub mod markdown;
 pub mod navigation_history;
 pub mod navigation_search;
 pub mod network;
+pub mod trust;
 pub mod other_vcs;
 pub mod persist;
 pub mod profiler;
@@ -1170,24 +1171,14 @@ impl Settings {
     /// inside one of the absolute `trusted_locations`. Nothing stored in the
     /// project itself counts.
     pub fn is_project_trusted(&self, root: &Path) -> bool {
-        if self.trusted_projects.iter().any(|t| t == root) {
-            return true;
-        }
-        self.trusted_locations
-            .iter()
-            .filter(|l| l.is_absolute())
-            .any(|l| {
-                let canonical = l.canonicalize().unwrap_or_else(|_| l.clone());
-                root.starts_with(l) || root.starts_with(&canonical)
-            })
+        trust::is_trusted(root, &self.trusted_projects, &self.trusted_locations)
     }
 
-    /// Records `root` as trusted; returns false when it already was listed.
+    /// Records only an existing, canonical directory selected by the user.
     pub fn trust_project(&mut self, root: &Path) -> bool {
-        if self.trusted_projects.iter().any(|t| t == root) {
-            return false;
-        }
-        self.trusted_projects.push(root.to_path_buf());
+        let Ok(root) = trust::canonical_directory(root) else { return false };
+        if self.trusted_projects.contains(&root) { return false; }
+        self.trusted_projects.push(root);
         true
     }
 
@@ -2111,29 +2102,19 @@ mod tests {
 
     #[test]
     fn trusted_projects_and_locations() {
-        let mut s = Settings::default();
-        assert!(s.trust_project(Path::new("/work/repo")));
-        assert!(!s.trust_project(Path::new("/work/repo")), "listed once");
-        assert!(s.is_project_trusted(Path::new("/work/repo")));
-        assert!(
-            !s.is_project_trusted(Path::new("/work/repo/sub")),
-            "a trusted project does not trust other roots"
-        );
-        s.trusted_locations = vec![
-            PathBuf::from("/home/u/dev"),
-            PathBuf::new(),
-            PathBuf::from("relative"),
-        ];
-        assert!(s.is_project_trusted(Path::new("/home/u/dev/proj")));
-        assert!(s.is_project_trusted(Path::new("/home/u/dev")));
-        assert!(
-            !s.is_project_trusted(Path::new("/home/u/devil/proj")),
-            "component-wise prefix"
-        );
-        assert!(
-            !s.is_project_trusted(Path::new("/tmp/proj")),
-            "empty and relative locations are ignored"
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let project = root.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let mut settings = Settings::default();
+        assert!(settings.trust_project(&project));
+        assert!(!settings.trust_project(&project));
+        assert!(settings.is_project_trusted(&project));
+        settings.trusted_projects.clear();
+        settings.trusted_locations.push(root.clone());
+        assert!(settings.is_project_trusted(&project));
+        assert!(!settings.is_project_trusted(&root.join("missing")));
+        assert!(!settings.trust_project(&root.join("missing")));
     }
 
     #[test]

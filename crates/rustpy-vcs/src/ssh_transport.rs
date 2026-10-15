@@ -353,6 +353,7 @@ fn prompt(
 }
 fn callbacks<'a>(
     repo: Option<&'a Repository>,
+    endpoint: Option<String>,
     env: &'a GitEnv,
     cancel: &'a AtomicBool,
     tx: &'a Sender<crate::job::Chunk>,
@@ -388,17 +389,39 @@ fn callbacks<'a>(
         }
         if allowed.contains(CredentialType::DEFAULT){Cred::default()}else{Err(git2::Error::from_str("The server requested an unsupported credential type"))}
     });
-    callbacks.certificate_check(move |cert,host| {
+    callbacks.certificate_check(move |cert,_host| {
         cancelled(cancel)?;
         let Some(key)=cert.as_hostkey() else {return Ok(CertificateCheckStatus::CertificatePassthrough)};
         let fingerprint=key.hash_sha256().map(|hash|hash.iter().map(|b|format!("{b:02x}")).collect::<String>()).ok_or_else(||git2::Error::from_str("The SSH server did not supply a SHA-256 host-key fingerprint"))?;
+        let host = endpoint.as_deref().ok_or_else(|| git2::Error::from_str(
+            "Cannot determine the SSH host/port authority; use an absolute SSH URL or select OpenSSH transport"
+        ))?;
+        let raw = key.hostkey().ok_or_else(|| git2::Error::from_str("SSH server supplied no raw host key"))?;
+        let algorithm = key.hostkey_type().ok_or_else(|| git2::Error::from_str("SSH server supplied no host key algorithm"))?;
+        let decision = crate::known_hosts::check(host, algorithm.name(), raw)
+            .map_err(|error| git2::Error::from_str(&error))?;
+        match decision {
+            crate::known_hosts::Decision::Known => return Ok(CertificateCheckStatus::CertificateOk),
+            crate::known_hosts::Decision::Changed | crate::known_hosts::Decision::Revoked =>
+                return Err(git2::Error::from_str("SSH host key changed or was revoked. Connection refused; verify and update known_hosts independently.")),
+            crate::known_hosts::Decision::Unknown => {}
+        }
         let identity=(host.to_string(),fingerprint.clone());
-        if SESSION_HOSTS.lock().is_ok_and(|hosts|hosts.contains(&identity)){return Ok(CertificateCheckStatus::CertificateOk);}
-        // libgit2 calls this when its known_hosts verification needs a decision.
-        // Trust is limited to this host AND fingerprint for the running IDE session.
-        let answer=prompt(env,cancel,"",&format!("SSH host verification failed for '{host}'. The key may be new or changed.\nSHA256 (hex): {fingerprint}\nVerify this fingerprint independently. Trust this key for this session (yes/no)?"))?;
+        {
+            let hosts = SESSION_HOSTS.lock().map_err(|_| git2::Error::from_str("SSH host trust is unavailable"))?;
+            if hosts.contains(&identity) { return Ok(CertificateCheckStatus::CertificateOk); }
+            if hosts.iter().any(|(saved, _)| saved == host) {
+                return Err(git2::Error::from_str("SSH host key changed during this session. Connection refused."));
+            }
+        }
+        let answer=prompt(env,cancel,"",&format!("Unknown SSH host '{host}'.\nSHA256 (hex): {fingerprint}\nVerify this fingerprint independently. Trust this key for this session (yes/no)?"))?;
         if answer.trim()!="yes" {return Err(git2::Error::from_str("SSH host key was not trusted"));}
-        if let Ok(mut hosts)=SESSION_HOSTS.lock(){hosts.insert(identity);}
+        let mut hosts = SESSION_HOSTS.lock().map_err(|_| git2::Error::from_str("SSH host trust is unavailable"))?;
+        // A concurrent first-use prompt cannot replace an already accepted key.
+        if hosts.iter().any(|(saved, hash)| saved == host && hash != &fingerprint) {
+            return Err(git2::Error::from_str("SSH host key changed while awaiting confirmation"));
+        }
+        hosts.insert(identity);
         Ok(CertificateCheckStatus::CertificateOk)
     });
     callbacks.transfer_progress(move |progress| {
@@ -451,7 +474,7 @@ fn update_submodules(
             module.path().display()
         )));
         let mut fetch = FetchOptions::new();
-        fetch.remote_callbacks(callbacks(Some(repo), env, cancel, tx));
+        fetch.remote_callbacks(callbacks(Some(repo), crate::known_hosts::endpoint(module.url()), env, cancel, tx));
         if let Some(header) = module.url().and_then(crate::policy::github_header) {
             fetch.custom_headers(&[header.as_str()]);
         }
@@ -480,9 +503,11 @@ fn fetch(
     let _ = tx.send(crate::job::Chunk::Line(format!(
         "Fetching {remote} with built-in libgit2 transport"
     )));
+    let mut remote = repo.find_remote(remote)?;
+    let endpoint = crate::known_hosts::endpoint(remote.url());
     let mut options = FetchOptions::new();
     options
-        .remote_callbacks(callbacks(Some(repo), env, cancel, tx))
+        .remote_callbacks(callbacks(Some(repo), endpoint, env, cancel, tx))
         .depth(depth);
     if prune {
         options.prune(git2::FetchPrune::On);
@@ -490,7 +515,6 @@ fn fetch(
     if tags {
         options.download_tags(git2::AutotagOption::All);
     }
-    let mut remote = repo.find_remote(remote)?;
     if let Some(header) = remote.url().and_then(crate::policy::github_header) {
         options.custom_headers(&[header.as_str()]);
     }
@@ -513,7 +537,7 @@ fn execute(
     {
         let mut options = FetchOptions::new();
         options
-            .remote_callbacks(callbacks(None, env, cancel, tx))
+            .remote_callbacks(callbacks(None, crate::known_hosts::endpoint(Some(&url)), env, cancel, tx))
             .depth(depth);
         let mut builder = git2::build::RepoBuilder::new();
         builder.fetch_options(options);
@@ -583,6 +607,7 @@ fn execute(
             follow_tags,
         } => {
             let mut remote = repo.find_remote(&remote_name)?;
+            let endpoint = crate::known_hosts::endpoint(remote.pushurl().or_else(|| remote.url()));
             let mut expected = BTreeMap::new();
             if specs.is_empty() && !tags {
                 anyhow::bail!("Select an explicit branch or tag to push with built-in SSH");
@@ -591,7 +616,7 @@ fn execute(
                 let existing = {
                     let connection = remote.connect_auth(
                         git2::Direction::Push,
-                        Some(callbacks(Some(&repo), env, cancel, tx)),
+                        Some(callbacks(Some(&repo), endpoint.clone(), env, cancel, tx)),
                         None,
                     )?;
                     connection
@@ -665,7 +690,7 @@ fn execute(
                     }
                 }
             }
-            let mut cb = callbacks(Some(&repo), env, cancel, tx);
+            let mut cb = callbacks(Some(&repo), endpoint.clone(), env, cancel, tx);
             cb.push_negotiation(move |updates| {cancelled(cancel)?;for update in updates {if let Some(expected)=expected.get(update.dst_refname()?) {if update.src()!=*expected {return Err(git2::Error::from_str("[rejected] stale force-with-lease: remote branch changed; fetch and review before pushing"));}}}Ok(())});
             let mut options = PushOptions::new();
             options.remote_callbacks(cb);

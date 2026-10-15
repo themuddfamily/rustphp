@@ -403,6 +403,10 @@ impl IdeApp {
     /// saved the commit is cancelled rather than committing a version the user
     /// did not choose.
     pub(super) fn commit_from_git_panel(&mut self, push: bool, _now: f64) {
+        if self.project_safe_mode() {
+            self.notify_safe_mode("Committing changes and running commit hooks");
+            return;
+        }
         if self.vcs_workspace.commit.is_some() {
             self.set_status("A commit is already running");
             return;
@@ -540,6 +544,10 @@ impl IdeApp {
     /// amended commit that was already pushed; refused by the remote when
     /// someone else pushed to the branch since the last fetch.
     pub(super) fn force_push_in_background(&mut self) {
+        if self.project_safe_mode() {
+            self.notify_safe_mode("Version control commands and hooks");
+            return;
+        }
         let Some((root, mut args)) = self.project.as_ref().and_then(|p| {
             p.git
                 .as_ref()

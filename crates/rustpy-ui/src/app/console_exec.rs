@@ -35,6 +35,11 @@ impl IdeApp {
         });
     }
     pub(super) fn consume_python_console_requests(&mut self) {
+        if self.project_safe_mode() {
+            self.py_console.debugger_endpoint = None;
+            self.py_console.scientific_debug_code = None;
+            return;
+        }
         if let Some(transcript) = self.py_console.print_requested.take() {
             let directory = rustpy_settings::Settings::config_dir().join("console-transcripts");
             let path = directory.join(format!(
@@ -89,12 +94,9 @@ impl IdeApp {
     /// (or `python3`) with its virtualenv, PYTHONPATH holding the content and
     /// source roots. Returns whether the console runs; never starts in safe mode.
     pub(super) fn ensure_py_console(&mut self) -> bool {
-        if self.py_console.is_running() {
-            return true;
-        }
-        if self.safe_mode {
-            return false;
-        }
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode { return false; }
+        if self.py_console.is_running() { return true; }
         let project_root = self
             .project
             .as_ref()
@@ -136,7 +138,8 @@ impl IdeApp {
     /// Shows the Python Console for code sent from the editor, starting it when
     /// needed; false (with a status message) when it cannot run.
     fn console_for_editor_code(&mut self) -> bool {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             self.set_status("Safe mode: this project is not trusted yet (File → Trust Project to allow running code)");
             return false;
         }
@@ -261,7 +264,8 @@ impl IdeApp {
     /// `RunConfigStore::resolve_temporary`); the launcher stores `cfg` before
     /// its macros are expanded, so it is not saved here.
     pub(super) fn run_config_in_console(&mut self, cfg: &RunConfig) -> bool {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             self.set_status("Trust the project before running a Python Console configuration");
             return true;
         }
@@ -304,7 +308,7 @@ impl IdeApp {
             self.py_console.add(&cfg.name);
         }
         if !self.py_console.is_running() {
-            if self.safe_mode {
+            if project_safe_mode {
                 self.set_status("Trust the project before running a Python Console configuration");
                 return true;
             }

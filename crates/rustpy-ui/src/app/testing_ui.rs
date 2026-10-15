@@ -217,11 +217,12 @@ impl IdeApp {
         }
     }
     pub(super) fn poll_testing_ui(&mut self, ctx: &egui::Context) {
-        self.test_panel.set_execution_allowed(!self.safe_mode);
+        let project_safe_mode = self.project_safe_mode();
+        self.test_panel.set_execution_allowed(!project_safe_mode);
         if let Some(project) = &self.project {
             self.test_panel.set_project_history(&project.root);
         }
-        if self.safe_mode {
+        if project_safe_mode {
             self.test_panel.suspend_automatic_runs();
         } else if let Some((root, interpreter)) = self.project.as_ref().map(|project| {
             (

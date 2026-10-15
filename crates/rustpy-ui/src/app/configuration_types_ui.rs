@@ -10,6 +10,10 @@ impl IdeApp {
         cfg: &RunConfig,
         mode: crate::run_context::RunMode,
     ) -> bool {
+        if self.project_safe_mode() {
+            self.set_status("Trust the project before starting configurations");
+            return true;
+        }
         let Some(spec) = cfg.type_options.as_ref() else {
             return false;
         };
@@ -89,7 +93,8 @@ impl IdeApp {
         }
     }
     pub(super) fn attach_run_process(&mut self, pid: u32, interpreter: Option<PathBuf>) {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             self.set_status("Trust the project before attaching a debugger");
             return;
         }

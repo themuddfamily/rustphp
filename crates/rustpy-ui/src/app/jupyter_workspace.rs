@@ -143,6 +143,7 @@ impl IdeApp {
         path: &Path,
         event: crate::notebook_view::NotebookEvent,
     ) {
+        let project_safe_mode = self.project_safe_mode();
         use crate::notebook_view::NotebookEvent;
         match event {
             NotebookEvent::Breakpoints { path, lines } => {
@@ -169,13 +170,13 @@ impl IdeApp {
                 }
             }
             NotebookEvent::Console(source) => {
-                if !self.safe_mode && self.ensure_py_console() {
+                if !project_safe_mode && self.ensure_py_console() {
                     self.py_console.execute_fragment(&source);
                     self.bottom = Some(BottomTool::PythonConsole);
                 }
             }
             NotebookEvent::Terminal => {
-                if self.safe_mode {
+                if project_safe_mode {
                     self.notify_safe_mode("Jupyter terminal");
                     return;
                 }
@@ -245,7 +246,7 @@ impl IdeApp {
                 trusted,
                 title,
             } => {
-                if trusted && !self.safe_mode {
+                if trusted && !project_safe_mode {
                     self.scientific_plot(crate::scientific_panel::PlotPayload {
                         source: format!("Notebook {}", path.display()),
                         mime,

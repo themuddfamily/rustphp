@@ -480,7 +480,8 @@ pub(super) struct DebugSource {
 }
 impl IdeApp {
     fn debug_python_fragment(&mut self, owner: &Owner, fragment: &Fragment) {
-        if self.safe_mode || self.injection_owner_index(owner).is_none() {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode || self.injection_owner_index(owner).is_none() {
             self.set_status("Trust the project and reopen the current fragment before debugging");
             return;
         }

@@ -319,7 +319,8 @@ impl IdeApp {
         )
     }
     pub(super) fn queue_file_watchers(&mut self, path: &Path, external: bool) {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             return;
         }
         self.load_file_watchers();
@@ -449,8 +450,9 @@ impl IdeApp {
         }
     }
     pub(super) fn file_watchers_tick(&mut self, ctx: &egui::Context) {
+        let project_safe_mode = self.project_safe_mode();
         self.load_file_watchers();
-        if self.safe_mode {
+        if project_safe_mode {
             self.stop_file_watchers();
             return;
         }

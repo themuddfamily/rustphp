@@ -272,6 +272,24 @@ impl std::fmt::Display for PlanError {
         }
     }
 }
+/// An SSH launch can ask about first-use host keys only through the captured
+/// IDE credential channel. The bridge stays local, never enters remote env.
+/// The caller owns retiring its askpass job after the RunSession completes.
+pub(crate) fn plan_with_ssh_confirmation(
+    tool: &ExternalTool,
+    ctx: &MacroContext,
+    environment: &[(String, String)],
+) -> Result<Plan, PlanError> {
+    if !environment.iter().any(|(key, value)| key == "RUSTPY_ASKPASS_ADDR" && !value.is_empty()) {
+        return Err(PlanError::Invalid("Cannot start SSH host confirmation; credential bridge is unavailable".into()));
+    }
+    let mut context = rustpy_deploy::transfer::current();
+    context.environment = environment.to_vec();
+    let mut prepared = rustpy_deploy::transfer::with_context(context, || plan(tool, ctx))?;
+    prepared.config.env.extend(environment.iter().cloned());
+    Ok(prepared)
+}
+
 pub(crate) fn plan(tool: &ExternalTool, ctx: &MacroContext) -> Result<Plan, PlanError> {
     let filters = validate(tool).map_err(PlanError::Invalid)?;
     if tool.program.trim().is_empty() {
@@ -368,6 +386,14 @@ pub(crate) fn plan(tool: &ExternalTool, ctx: &MacroContext) -> Result<Plan, Plan
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ssh_confirmation_cannot_be_requested_without_an_owned_bridge() {
+        let tool = ExternalTool::default();
+        assert!(matches!(
+            plan_with_ssh_confirmation(&tool, &MacroContext::default(), &[]),
+            Err(PlanError::Invalid(_))
+        ));
+    }
     fn context() -> MacroContext {
         MacroContext {
             project_root: Some("/local/project".into()),

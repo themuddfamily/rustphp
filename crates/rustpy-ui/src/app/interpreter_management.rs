@@ -119,6 +119,7 @@ impl IdeApp {
         self.interpreter_management.registry = registry;
     }
     fn start_managed_interpreter(&mut self, reload: bool) {
+        let project_safe_mode = self.project_safe_mode();
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
             return;
         };
@@ -154,7 +155,7 @@ impl IdeApp {
                 install: state.install,
             }
         };
-        match Task::start(request, !self.safe_mode) {
+        match Task::start(request, !project_safe_mode) {
             Ok(task) => {
                 state.task = Some((root, task));
                 state.message = Some("Preparing environment…".into());
@@ -163,6 +164,7 @@ impl IdeApp {
         }
     }
     pub(super) fn interpreter_management_frame(&mut self, ctx: &egui::Context) {
+        let project_safe_mode = self.project_safe_mode();
         self.poll_interpreter_skeleton_batch(ctx);
         let event = self
             .interpreter_management
@@ -285,8 +287,8 @@ impl IdeApp {
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.add_enabled(state.skeletons.is_none()&&!self.safe_mode,egui::Button::new("Generate skeletons for binary modules")).clicked(){generate_all=true;}
-                if ui.add_enabled(state.skeletons.is_none()&&!self.safe_mode,egui::Button::new("Rebuild skeletons")).clicked(){rebuild_all=true;}
+                if ui.add_enabled(state.skeletons.is_none()&&!project_safe_mode,egui::Button::new("Generate skeletons for binary modules")).clicked(){generate_all=true;}
+                if ui.add_enabled(state.skeletons.is_none()&&!project_safe_mode,egui::Button::new("Rebuild skeletons")).clicked(){rebuild_all=true;}
                 if let Some(batch)=&state.skeletons {ui.label(format!("Skeletons: {} / {}",batch.done,batch.total));if ui.button("Cancel skeletons").clicked(){batch.cancel.cancel();}}
             });
             ui.heading("Add New Interpreter");
@@ -309,11 +311,11 @@ impl IdeApp {
             }
             if let Some((_,manifest))=manager::suggested_manager(&root){ui.label(format!("Project manifest detected: {manifest}"));}
             ui.horizontal(|ui| {
-                if ui.add_enabled(state.task.is_none()&&!self.safe_mode,egui::Button::new(if state.existing||state.manager==Manager::System{"Add interpreter"}else{"Create environment"})).clicked(){create=true;}
+                if ui.add_enabled(state.task.is_none()&&!project_safe_mode,egui::Button::new(if state.existing||state.manager==Manager::System{"Add interpreter"}else{"Create environment"})).clicked(){create=true;}
                 if state.task.is_some() {ui.spinner();if ui.button("Cancel task").clicked(){if let Some((_,task))=&state.task{task.cancel();}}}
             });
             ui.horizontal_wrapped(|ui|{for (kind,label) in [("ssh","SSH"),("docker","Docker"),("compose","Docker Compose"),("wsl","WSL"),("vagrant","Vagrant")] {if ui.button(label).clicked(){remote=Some(kind);}}});
-            if self.safe_mode{ui.label("Trust the project to run environment managers and interpreter probes.");}
+            if project_safe_mode{ui.label("Trust the project to run environment managers and interpreter probes.");}
             if let Some(message)=&state.message{ui.label(message);}
         });
         state.open = open;
@@ -400,7 +402,8 @@ impl Drop for SkeletonBatch {
 }
 impl IdeApp {
     fn start_interpreter_skeleton_batch(&mut self, rebuild: bool) {
-        if self.safe_mode
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode
             || self.native_skeletons_pending()
             || self.interpreter_management.skeletons.is_some()
         {
@@ -505,6 +508,7 @@ impl IdeApp {
         self.set_status("Scanning interpreter binary modules…");
     }
     fn poll_interpreter_skeleton_batch(&mut self, ctx: &egui::Context) {
+        let project_safe_mode = self.project_safe_mode();
         let Some(mut batch) = self.interpreter_management.skeletons.take() else {
             return;
         };
@@ -519,7 +523,7 @@ impl IdeApp {
                     .as_ref()
                     .is_none_or(|current| p.tree.selected.as_ref() == Some(current))
         });
-        if self.safe_mode || batch.cancel.is_cancelled() || !valid {
+        if project_safe_mode || batch.cancel.is_cancelled() || !valid {
             self.cancel_native_skeletons();
             if let Some(p) = self.project.as_mut().filter(|p| p.root == batch.root) {
                 if batch

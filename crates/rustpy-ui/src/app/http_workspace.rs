@@ -44,7 +44,8 @@ impl IdeApp {
         line: usize,
         root: &Path,
     ) -> Result<u64, String> {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             return Err("Trust the project before running HTTP configurations".into());
         }
         self.http_panel.trusted = true;

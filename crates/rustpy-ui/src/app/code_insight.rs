@@ -119,17 +119,11 @@ pub(super) struct DocsState {
     pub(super) quick_doc_url: Option<String>,
 }
 
-/// Whether the interpreter at `path` lies inside the project at `root` (a
-/// committed virtual environment, never run before the project is trusted).
-fn inside_project(path: &Path, root: &Path) -> bool {
-    let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    path.starts_with(root) || canonical(path).starts_with(canonical(root))
-}
-
 impl IdeApp {
     /// Loads (or dumps) the docstrings of a newly selected interpreter in the
     /// background, and gives them to every new analysis database.
     pub(super) fn poll_runtime_docs(&mut self) {
+        let project_safe_mode = self.project_safe_mode();
         let Some(p) = &self.project else {
             self.docs = DocsState::default();
             return;
@@ -144,7 +138,7 @@ impl IdeApp {
             return;
         }
         if let Some(i) = &p.interpreter {
-            let allowed = rustpy_run::docs::supports(i) && !(self.safe_mode && inside_project(&i.path,&p.root));
+            let allowed = rustpy_run::docs::supports(i) && !project_safe_mode;
             let identity = rustpy_run::docs::cache_file_name(i);
             let known = self
                 .docs

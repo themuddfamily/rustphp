@@ -92,6 +92,7 @@ impl IdeApp {
         }
     }
     pub(super) fn open_web_file(&mut self, path: &Path, profile: Option<String>, embedded: bool) {
+        let project_safe_mode = self.project_safe_mode();
         let path = rustpy_core::vfs::normalize_path(path);
         if !path.is_file() {
             self.set_status("Save the file before opening browser preview");
@@ -126,7 +127,7 @@ impl IdeApp {
         let Some(root) = root else {
             return;
         };
-        if self.safe_mode || self.project.is_none() && !self.settings.is_project_trusted(&root) {
+        if project_safe_mode || self.project.is_none() && !self.settings.is_project_trusted(&root) {
             self.set_status(
                 "Trust this project or its folder before serving executable browser previews",
             );
@@ -185,6 +186,7 @@ impl IdeApp {
         }
     }
     pub(super) fn open_web_url(&mut self, url: &str, profile: Option<String>, embedded: bool) {
+        let project_safe_mode = self.project_safe_mode();
         let url = match browser::validated_url(url) {
             Ok(url) => url,
             Err(error) => {
@@ -202,7 +204,7 @@ impl IdeApp {
             };
             return;
         }
-        if self.safe_mode {
+        if project_safe_mode {
             self.set_status("Trust the project before opening browser previews");
             return;
         }
@@ -393,6 +395,7 @@ impl IdeApp {
         self.web_preview.rect = Some(rect);
     }
     pub(super) fn web_preview_begin_frame(&mut self, ctx: &egui::Context) {
+        let project_safe_mode = self.project_safe_mode();
         self.web_preview.context = Some(ctx.clone());
         self.web_preview.rect = None;
         self.web_preview.host.hide();
@@ -431,7 +434,7 @@ impl IdeApp {
             }
             self.web_preview.revision = Some(revision);
         }
-        if self.safe_mode {
+        if project_safe_mode {
             self.cancel_web_preview_project();
         }
         while let Ok(event) = self.web_preview.events.1.try_recv() {
@@ -453,7 +456,8 @@ impl IdeApp {
         }
     }
     pub(super) fn web_preview_frame(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
-        let visible = !self.safe_mode
+        let project_safe_mode = self.project_safe_mode();
+        let visible = !project_safe_mode
             && matches!(self.dialog, Dialog::None)
             && self.choice.is_none()
             && !egui::Popup::is_any_open(ctx)

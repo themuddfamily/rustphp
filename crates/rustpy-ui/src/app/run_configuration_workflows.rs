@@ -79,6 +79,10 @@ impl IdeApp {
         replaces: Option<u64>,
         prompt: Option<&str>,
     ) -> bool {
+        if self.project_safe_mode() {
+            self.set_status("Trust the project before starting before-launch tasks");
+            return true;
+        }
         let Some(project) = &self.project else {
             return false;
         };
@@ -468,9 +472,10 @@ impl IdeApp {
         Ok(steps)
     }
     pub(super) fn poll_run_workflows(&mut self, ctx: &egui::Context) {
+        let project_safe_mode = self.project_safe_mode();
         let pending = std::mem::take(&mut self.run_workflows.pending);
         for mut job in pending {
-            let valid = !self.safe_mode
+            let valid = !project_safe_mode
                 && self.file_session == job.file_session
                 && self.project.as_ref().is_some_and(|project| {
                     project.root == job.root

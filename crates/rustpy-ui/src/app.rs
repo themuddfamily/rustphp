@@ -938,6 +938,7 @@ pub struct IdeApp {
     detached: Option<usize>,
     /// Safe mode: the project is not trusted, so nothing is executed.
     safe_mode: bool,
+    project_trust_identity: Option<rustpy_settings::trust::DirectoryIdentity>,
     /// Scripted input for headless smoke tests.
     pub input_player: Option<crate::input_script::InputPlayer>,
     clipboard_shortcuts: clipboard_shortcuts::ClipboardShortcuts,
@@ -1209,6 +1210,7 @@ impl IdeApp {
             copy_source: None,
             detached: None,
             safe_mode: false,
+            project_trust_identity: None,
             floating_bottom: false,
             bottom_maximized: false,
             watcher_runtime: file_watchers::Runtime::default(),
@@ -1353,8 +1355,10 @@ impl IdeApp {
         let run_configs = RunConfigStore::load(&root);
         // Trust lives in the IDE settings only and is decided before anything runs:
         // discovery probes (executes) the project's own venvs only once it is trusted.
-        let trusted =
-            rustpy_settings::trust_all_from_env() || self.settings.is_project_trusted(&root);
+        self.project_trust_identity = rustpy_settings::trust::DirectoryIdentity::capture(&root).ok();
+        let trusted = self.project_trust_identity.is_some()
+            && (rustpy_settings::trust_all_from_env() || self.settings.is_project_trusted(&root));
+        self.safe_mode = !trusted;
         let (ws, prepared_model) = match prepared {
             Some(prepared) => (
                 self.install_workspace_client(prepared.workspace),
@@ -1421,7 +1425,7 @@ impl IdeApp {
         self.apply_interpreter_paths();
         self.recent_files = ws.recent_files.clone();
         self.tasks = Some(rustpy_settings::tasks::TaskStore::load(&root));
-        self.safe_mode = !trusted;
+        self.safe_mode = !trusted || self.project_trust_identity.is_none();
         self.startup_tasks_done = false;
         if !trusted {
             self.dialog = Dialog::TrustProject(root.clone());
@@ -1909,7 +1913,7 @@ impl IdeApp {
     /// Runs a configuration, opening the Run tool window.
     /// Runs tests through the Test Runner tool window (pytest when available, unittest otherwise).
     fn run_tests(&mut self, targets: Vec<String>, keywords: &str) {
-        if self.safe_mode {
+        if self.project_safe_mode() {
             self.notify_safe_mode("Running tests");
             return;
         }
@@ -3737,7 +3741,7 @@ impl IdeApp {
 
     /// Sends the HTTP request whose block contains `line` of tab `i`.
     fn run_http_at(&mut self, i: usize, line: usize) {
-        if self.safe_mode{self.notify_safe_mode("HTTP requests and scripts");return;}
+        if self.project_safe_mode(){self.notify_safe_mode("HTTP requests and scripts");return;}
         self.http_panel.trusted=true;
         let tab = &self.tabs[i];
         if tab.state.language != Language::Http {
@@ -5080,10 +5084,11 @@ impl IdeApp {
                 Err(e) => log::warn!("notebook document no longer parses: {e}"),
             }
         }
+        let notebook_execution_allowed = !self.project_safe_mode();
         if let Some(nb) = self.tabs[i].notebook.as_mut() {
             nb.set_synced_version(Some(version));
             let hash=nb.trust_digest();let trusted=self.settings.jupyter.trusted.get(&path.to_string_lossy().into_owned())==Some(&hash);
-            nb.configure_workspace(&self.settings.jupyter,trusted,!self.safe_mode);
+            nb.configure_workspace(&self.settings.jupyter,trusted,notebook_execution_allowed);
         }
         let notebook_editable=!self.tabs[i].state.doc.is_read_only();
         let events = match self.tabs[i].notebook.as_mut() {
@@ -5139,11 +5144,11 @@ impl IdeApp {
             self.web_preview_saved(&path);
             let deployment_root=self.project.as_ref().map(|project|project.root.clone());
             self.deploy.note_local_save(&path);
-            let remote_edit_saved=deployment_root.as_ref().is_some_and(|root|self.deploy.remote_edit_saved(root,&path));
+            let remote_edit_saved=!self.project_safe_mode() && deployment_root.as_ref().is_some_and(|root|self.deploy.remote_edit_saved(root,&path));
             let actions = self.save_actions_apply(&path);
             if actions && self.settings.save_actions.run_file_watchers { self.run_file_watchers(&path); }
-            if !self.safe_mode { self.test_panel.on_source_change(&path); }
-            if !remote_edit_saved && actions && self.settings.save_actions.upload {
+            if !self.project_safe_mode() { self.test_panel.on_source_change(&path); }
+            if !self.project_safe_mode() && !remote_edit_saved && actions && self.settings.save_actions.upload {
                 if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
                     self.deploy.on_saved(&root, &path, true);
                 }
@@ -5312,7 +5317,7 @@ impl IdeApp {
             tool_windows: self.tool_window_layout(),
             // Keep the recorded choice while discovery runs and in safe mode (which
             // skips the project's own venvs); explicit picks go through select_interpreter.
-            interpreter: if self.safe_mode || p.interpreter_rx.is_some() {
+            interpreter: if self.project_safe_mode() || p.interpreter_rx.is_some() {
                 on_disk.interpreter
             } else {
                 p.interpreter.as_ref().map(|i| i.path.clone())
@@ -5387,6 +5392,11 @@ impl IdeApp {
     // ----- actions -----------------------------------------------------------
 
     fn handle_action(&mut self, action: Action, ctx: &egui::Context) {
+        if self.project_safe_mode() && matches!(action, Action::StepOver | Action::StepInto
+            | Action::StepOut | Action::Resume | Action::EvaluateExpression) {
+            self.notify_safe_mode("Debugger execution and evaluations");
+            return;
+        }
         if self.tool_window_action(action,ctx) {return;}
         if self.project_view_shortcut(action, ctx) {
             return;
@@ -5809,6 +5819,10 @@ impl IdeApp {
             | DeploymentDownload
             | DeploymentSync
             | DeploymentBrowse => {
+                if self.project_safe_mode() {
+                    self.notify_safe_mode("Deployment connections and transfers");
+                    return;
+                }
                 let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
                     self.set_status("Open a project first");
                     return;
@@ -8937,6 +8951,10 @@ impl IdeApp {
                 }
             }
             BottomTool::Debug => {
+                if self.project_safe_mode() {
+                    ui.label("Trust the project before using debugger commands or evaluations.");
+                    return;
+                }
                 let mono = egui::FontId::new(
                     self.settings.editor.font_size.max(10.0),
                     crate::theme::mono_family(false, false),
@@ -8953,7 +8971,7 @@ impl IdeApp {
                             }
                         }
                         DebugEvent::ForceRunToCursor=>self.debugger_force_run_to_cursor(),
-                        DebugEvent::InstallDebugger(interpreter)=>{if self.safe_mode {self.set_status("Trust the project before installing debugpy");}else{self.debug_panel.setup_task=Some(rustpy_debug::backend_tasks::BackendTask::install(interpreter));}},
+                        DebugEvent::InstallDebugger(interpreter)=>{if self.project_safe_mode() {self.set_status("Trust the project before installing debugpy");}else{self.debug_panel.setup_task=Some(rustpy_debug::backend_tasks::BackendTask::install(interpreter));}},
                         DebugEvent::AttachProcess(pid,interpreter)=>self.attach_run_process(pid,interpreter),
                         DebugEvent::Status(m) => self.set_status(m),
                         DebugEvent::Action(a) => {
@@ -8993,7 +9011,7 @@ impl IdeApp {
                         }
                     }
                 }
-                self.http_panel.trusted=!self.safe_mode;
+                self.http_panel.trusted=!self.project_safe_mode();
                 let events = self.http_panel.ui(ui, &theme, mono, &root);
                 self.handle_http_events(events, ui.ctx());
             }
@@ -9121,6 +9139,10 @@ impl IdeApp {
                 self.consume_diagram_request();
             }
             BottomTool::Database => {
+                if self.project_safe_mode() {
+                    ui.label("Trust the project before connecting to databases or running queries.");
+                    return;
+                }
                 let mono = egui::FontId::new(
                     self.settings.editor.font_size.max(10.0),
                     crate::theme::mono_family(false, false),
@@ -9141,6 +9163,10 @@ impl IdeApp {
             }
             BottomTool::WebPreview => self.web_preview_tool(ui),
             BottomTool::Coverage => {
+                if self.project_safe_mode() {
+                    ui.label("Trust the project before importing coverage data or executing coverage report tools.");
+                    return;
+                }
                 self.configure_coverage();
                 let mono = egui::FontId::new(
                     self.settings.editor.font_size.max(10.0),
@@ -9240,7 +9266,7 @@ impl IdeApp {
                     self.settings.editor.font_size.max(10.0),
                     crate::theme::mono_family(false, false),
                 );
-                self.test_panel.set_execution_allowed(!self.safe_mode);
+                self.test_panel.set_execution_allowed(!self.project_safe_mode());
                 self.test_panel.view = self.settings.testing.view.clone();
                 let events = self.test_panel.ui(ui, &theme, mono);
                 self.settings.testing.view = self.test_panel.view.clone();
@@ -9304,14 +9330,14 @@ impl IdeApp {
                     .project
                     .as_ref()
                     .is_some_and(|p| p.interpreter_rx.is_some());
-                if !self.safe_mode
+                if !self.project_safe_mode()
                     && !discovering
                     && self.py_console.take_start_request()
                     && self.ensure_py_console()
                 {
                     self.py_console.request_focus();
                 }
-                if self.safe_mode && !self.py_console.is_running() {
+                if self.project_safe_mode() {
                     ui.label(egui::RichText::new("Safe mode: trust the project (File → Trust Project) to start the Python console.").color(theme.warning));
                 }
                 self.python_console_tabs(ui);
@@ -9435,6 +9461,10 @@ impl IdeApp {
                 self.file_structure_popup(ctx, query, selected)
             }
             Dialog::EvaluateExpression(mut expr) => {
+                if self.project_safe_mode() {
+                    self.set_status("Trust the project before evaluating debugger expressions");
+                    return;
+                }
                 let mut open = true;
                 let mut evaluate = false;
                 let theme = self.theme.clone();
@@ -10529,7 +10559,7 @@ impl IdeApp {
                         python: if python.trim().is_empty() { "python3".into() } else { python.trim().into() },
                         project_root: root.clone(),
                     };
-                    match DiscoveryJob::remote(candidate, Settings::config_dir().join("interpreters"), !self.safe_mode) {
+                    match DiscoveryJob::remote(candidate, Settings::config_dir().join("interpreters"), !self.project_safe_mode()) {
                         Ok(job) => self.dialog = Dialog::InterpreterProbe { root, job },
                         Err(error) => self.dialog = Dialog::RemoteInterpreter { kind, target, python, error: Some(error) },
                     }
@@ -10563,7 +10593,7 @@ impl IdeApp {
                 }
             }
             Dialog::InterpreterProbe { root, job } => {
-                if self.safe_mode || self.project.as_ref().is_none_or(|p| p.root != root) {
+                if self.project_safe_mode() || self.project.as_ref().is_none_or(|p| p.root != root) {
                     self.set_status("Interpreter discovery cancelled because the project or trust changed");
                 } else {
                     match job.receiver.try_recv() {
@@ -11210,7 +11240,9 @@ impl eframe::App for IdeApp {
         {
             let theme = self.theme.clone();
             let root = self.project.as_ref().map(|p| p.root.clone());
-            for ev in self.deploy.ui(&ctx, &theme, root.as_deref()) {
+            let deployment_allowed = !self.project_safe_mode();
+            if !deployment_allowed { self.deploy.cancel_all(); }
+            for ev in if deployment_allowed { self.deploy.ui(&ctx, &theme, root.as_deref()) } else { Vec::new() } {
                 match ev {
                     crate::deploy_ui::DeployEvent::Status(m) => self.set_status(m),
                     crate::deploy_ui::DeployEvent::DockerDebug(command,host,port,remote,root)=>self.attach_deployment_docker(command,host,port,remote,root),
@@ -11218,7 +11250,7 @@ impl eframe::App for IdeApp {
                     crate::deploy_ui::DeployEvent::OpenFile(path)=>self.open_file(&path),
                     crate::deploy_ui::DeployEvent::Compare(local,remote)=>{if let Err(error)=self.open_asset_diff(local,remote){self.set_status(error);}},
                     crate::deploy_ui::DeployEvent::Terminal(title,program,args,cwd)=>{match self.terminal_panel.open_command(&title,&program,&args,&cwd,&[]){Ok(())=>self.bottom=Some(BottomTool::Terminal),Err(error)=>self.set_status(error.to_string())}},
-                    crate::deploy_ui::DeployEvent::Interpreter(server,root)=>{if !self.safe_mode{self.deploy.prepare_interpreter(&root,server);}},
+                    crate::deploy_ui::DeployEvent::Interpreter(server,root)=>{if !self.project_safe_mode(){self.deploy.prepare_interpreter(&root,server);}},
                     crate::deploy_ui::DeployEvent::InterpreterReady(interpreter,root)=>{if self.project.as_ref().is_some_and(|project|project.root==root){self.select_interpreter(interpreter);}},
                 }
             }
@@ -11264,7 +11296,7 @@ impl eframe::App for IdeApp {
         self.sync_inspection_highlighting();
         // Startup tasks wait for interpreter discovery, so they run with the project's Python.
         if !self.startup_tasks_done
-            && !self.safe_mode
+            && !self.project_safe_mode()
             && self
                 .project
                 .as_ref()

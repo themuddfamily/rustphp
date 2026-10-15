@@ -12,6 +12,7 @@ struct Launch {
     tool: rustpy_settings::ExternalTool,
     file: Option<PathBuf>,
     synchronized: bool,
+    ssh_auth: Option<u64>,
 }
 #[derive(Clone)]
 pub(super) struct Owner {
@@ -46,6 +47,7 @@ impl IdeApp {
         context: MacroContext,
         owner: Owner,
     ) {
+        let project_safe_mode = self.project_safe_mode();
         if !self.tool_owner_current(&owner) {
             self.set_status("External tool context changed; invoke the tool again");
             return;
@@ -61,8 +63,8 @@ impl IdeApp {
                 }));
             }
             Err(error) => self.set_status(format!("Cannot run external tool: {error}")),
-            Ok(plan) => {
-                if self.safe_mode {
+            Ok(mut plan) => {
+                if project_safe_mode {
                     self.set_status("Trust the project before running external tools");
                     return;
                 }
@@ -88,6 +90,17 @@ impl IdeApp {
                     self.set_status(format!("External tool '{}' is already running", tool.name));
                     return;
                 }
+                let ssh_auth = if tool.options.ssh.is_some() {
+                    let (auth_id, environment) = self.git_panel.git_jobs.new_job();
+                    match plans::plan_with_ssh_confirmation(&tool, &context, &environment.vars) {
+                        Ok(authorized) => { plan = authorized; Some(auth_id) }
+                        Err(error) => {
+                            self.git_panel.git_jobs.job_finished(auth_id, false, "SSH confirmation unavailable");
+                            self.set_status(error.to_string());
+                            return;
+                        }
+                    }
+                } else { None };
                 let id = self.next_session_id;
                 self.next_session_id += 1;
                 let session = RunSession::spawn(id, &plan.config, None, &root);
@@ -113,7 +126,8 @@ impl IdeApp {
                         ),
                         tool: tool.clone(),
                         file: context.file,
-                        synchronized: failed,
+                        synchronized: false,
+                        ssh_auth,
                     },
                 );
                 if tool.show_console {
@@ -155,6 +169,11 @@ impl IdeApp {
                 .iter()
                 .any(|session| session.id == *id && session.is_running());
             if !running {
+                if let Some(auth_id) = launch.ssh_auth.take() {
+                    let success = self.run_panel.sessions.iter().find(|session| session.id == *id)
+                        .is_some_and(|session| matches!(session.status, rustpy_run::SessionStatus::Exited(0)));
+                    self.git_panel.git_jobs.job_finished(auth_id, success, "SSH external tool finished");
+                }
                 launch.synchronized = true;
                 if launch.tool.options.synchronize
                     && self.project.as_ref().is_some_and(|p| {

@@ -22,6 +22,9 @@ serde.workspace = true
 roxmltree = "=0.20.0"
 chrono.workspace = true
 regex.workspace = true
+base64 = "=0.22.1"
+hmac = "=0.12.1"
+sha1 = "=0.10.6"
 
 [dev-dependencies]
 tempfile.workspace = true

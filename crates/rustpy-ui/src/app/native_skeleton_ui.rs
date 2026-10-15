@@ -356,7 +356,8 @@ fn verify_publication(
 }
 impl IdeApp {
     fn capture_native_stub(&self) -> Result<Capture, &'static str> {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             return Err("Trust the project and close modal controls before generating a stub");
         }
         let project = self.project.as_ref().ok_or("Open a project first")?;
@@ -452,7 +453,8 @@ impl IdeApp {
         })
     }
     pub(super) fn poll_native_skeletons(&mut self, ctx: &egui::Context) {
-        if self.safe_mode
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode
             && (!self.native_skeleton_ui.records.is_empty()
                 || self.native_skeleton_ui.active.is_some())
         {
@@ -465,7 +467,7 @@ impl IdeApp {
             .is_some_and(|job| !self.native_capture_current(&job.capture));
         if obsolete {
             let same_context = self.native_skeleton_ui.active.as_ref().is_some_and(|job| {
-                !self.safe_mode
+                !project_safe_mode
                     && self.project.as_ref().is_some_and(|project| {
                         project.root == job.capture.project
                             && Arc::ptr_eq(&project.analysis, &job.capture.analysis)

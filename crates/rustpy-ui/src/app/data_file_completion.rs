@@ -25,6 +25,7 @@ fn entries(source: &str) -> Vec<String> {
 }
 impl IdeApp {
     pub(super) fn open_data_completion(&mut self, explicit: bool) -> bool {
+        let project_safe_mode = self.project_safe_mode();
         let Some(index) = self.active else {
             return false;
         };
@@ -111,7 +112,7 @@ impl IdeApp {
                 &mappings,
                 self.project.as_ref().map(|project| project.root.as_path()),
             ) {
-                rustpy_project::schema_store::request_resource(&resource, !self.safe_mode);
+                rustpy_project::schema_store::request_resource(&resource, !project_safe_mode);
                 let (_, schemas) = rustpy_project::schema_store::snapshot();
                 if let Some((_, schema)) = schemas.iter().find(|(key, _)| key == &resource) {
                     if let Ok(document) = roxmltree::Document::parse(schema) {
@@ -159,7 +160,7 @@ impl IdeApp {
             ) else {
                 return false;
             };
-            rustpy_project::schema_store::request_resource(&resource, !self.safe_mode);
+            rustpy_project::schema_store::request_resource(&resource, !project_safe_mode);
             let (_, values) = rustpy_project::schema_store::snapshot();
             let Some(schema) = rustpy_project::data_schemas::schema(&resource, &values) else {
                 return false;

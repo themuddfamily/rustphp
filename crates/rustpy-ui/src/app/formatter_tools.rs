@@ -123,7 +123,8 @@ impl IdeApp {
         tool: &str,
         diagnostics: bool,
     ) -> anyhow::Result<Command> {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             anyhow::bail!("trust the project before running an external formatter");
         }
         let interpreter = self.project.as_ref().and_then(|p| p.interpreter.as_ref());
@@ -318,6 +319,7 @@ impl IdeApp {
         self.set_status(format!("Running {tool}; cancel in Background Tasks"));
     }
     pub(super) fn poll_external_formatter(&mut self) {
+        let project_safe_mode = self.project_safe_mode();
         let stale = self.bg.external_formatter.as_ref().is_some_and(|job| {
             let tab = self.tabs.iter().find(|tab| tab.view.id == job.tab);
             let project = match (&job.project, self.project.as_ref()) {
@@ -330,7 +332,7 @@ impl IdeApp {
                 .as_ref()
                 .and_then(|p| p.interpreter.as_ref())
                 .map(|i| i.path.clone());
-            self.safe_mode
+            project_safe_mode
                 || !project
                 || interpreter != job.interpreter
                 || self.settings.code_style != job.settings
@@ -369,7 +371,7 @@ impl IdeApp {
             .as_ref()
             .and_then(|p| p.interpreter.as_ref())
             .map(|i| i.path.clone());
-        if self.safe_mode
+        if project_safe_mode
             || !same_project
             || interpreter != job.interpreter
             || self.settings.code_style != job.settings

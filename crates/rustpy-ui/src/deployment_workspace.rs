@@ -143,10 +143,9 @@ impl DeployUi {
                     &mut options.sudo,
                     "Execute remote interpreter using sudo -n",
                 );
-                ui.checkbox(
-                    &mut options.accept_new_host_keys,
-                    "Accept new SSH host keys (changed keys remain rejected)",
-                );
+                // Old persisted auto-accept flags no longer grant host trust.
+                options.accept_new_host_keys = false;
+                ui.label("Unknown SSH keys require confirmation; changed keys are refused.");
             }
             ui.collapsing("Tool executable paths", |ui| {
                 for (label, value) in [

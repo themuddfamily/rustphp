@@ -530,6 +530,12 @@ pub fn discover_interpreters_with_preferred(
     trusted: bool,
     preferred: Option<&Path>,
 ) -> Vec<Interpreter> {
+    // Even a "system" binary may be a project-supplied PATH shim, and Python
+    // startup (.pth/sitecustomize) can execute code before the probe. Safe mode
+    // discovers no interpreters by running them; explicit trust restarts this.
+    if project_root.is_some_and(|root| !trusted || !rustpy_settings::trust::root_unchanged(root)) {
+        return Vec::new();
+    }
     let model = trusted
         .then(|| project_root.and_then(|root| crate::project::ProjectModel::try_load(root).ok()))
         .flatten();
@@ -546,7 +552,10 @@ pub fn discover_interpreters_with_preferred(
     discover_candidates(
         candidates,
         trusted.then_some(project_sdk.or(preferred)).flatten(),
-        probe,
+        |path, kind| {
+            if project_root.is_some_and(|root| !rustpy_settings::trust::root_unchanged(root)) { return None; }
+            probe(path, kind)
+        },
     )
 }
 

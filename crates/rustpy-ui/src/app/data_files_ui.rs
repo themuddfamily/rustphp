@@ -288,6 +288,7 @@ impl IdeApp {
         }
     }
     fn data_file_command(&mut self, command: Command, ctx: &egui::Context) {
+        let project_safe_mode = self.project_safe_mode();
         let path = self.data_files.path.clone();
         let source = self.data_files.source.clone();
         match command {
@@ -297,7 +298,7 @@ impl IdeApp {
                 }
             }
             Command::UpgradeRequirement => {
-                if !self.safe_mode {
+                if !project_safe_mode {
                     if let Some((name, _)) = self.data_files.requirement.clone() {
                         self.configure_package_context();
                         if let Some(error) = self.packages_panel.upgrade_from_editor(&name) {
@@ -350,7 +351,7 @@ impl IdeApp {
                         ) {
                             rustpy_project::schema_store::request_resource(
                                 &resource,
-                                !self.safe_mode,
+                                !project_safe_mode,
                             );
                             let (_, snapshot) = rustpy_project::schema_store::snapshot();
                             if let Some(schema) =
@@ -704,11 +705,12 @@ impl IdeApp {
         }
     }
     fn data_apply_patch(&mut self) {
+        let project_safe_mode = self.project_safe_mode();
         if !self.data_owner_current() {
             self.data_files.message = "Document changed; reopen the patch before applying".into();
             return;
         }
-        if self.safe_mode || !self.save_all() || self.data_files.patch_job.is_some() {
+        if project_safe_mode || !self.save_all() || self.data_files.patch_job.is_some() {
             return;
         }
         let Some(root) = self
@@ -750,7 +752,8 @@ impl IdeApp {
         );
     }
     pub(super) fn data_run_file(&mut self, index: usize) {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             return;
         }
         let Some(path) = self.tabs[index].state.path.clone() else {

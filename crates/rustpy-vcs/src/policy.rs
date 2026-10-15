@@ -101,7 +101,7 @@ pub fn apply(command: &mut std::process::Command) {
             command.args(["-c", &format!("user.signingkey={}", policy.signing_key)]);
         }
     }
-    if !policy.ssh_executable.is_empty() || !policy.ssh_key.is_empty() {
+    {
         // Shell-quote each path: GIT_SSH_COMMAND is interpreted by Git's shell.
         fn quote(s: &str) -> String {
             format!("'{}'", s.replace('\'', "'\\''"))
@@ -111,7 +111,9 @@ pub fn apply(command: &mut std::process::Command) {
         } else {
             &policy.ssh_executable
         };
-        let mut ssh = quote(executable);
+        // Do not inherit core.sshCommand or a permissive StrictHostKeyChecking
+        // setting from a repository. OpenSSH asks through the owned bridge.
+        let mut ssh = format!("{} -o StrictHostKeyChecking=ask", quote(executable));
         if !policy.ssh_key.is_empty() {
             ssh.push_str(&format!(
                 " -i {} -o IdentitiesOnly=yes",

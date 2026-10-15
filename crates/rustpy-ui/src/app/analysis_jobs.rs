@@ -609,6 +609,7 @@ impl IdeApp {
 
     /// Inputs of the active editor's analysis from the settings.
     pub(super) fn analysis_inputs(&self) -> AnalysisInputs {
+        let project_safe_mode = self.project_safe_mode();
         self.apply_documentation_policy();
         let s = &self.settings;
         let interpreter = self
@@ -649,7 +650,7 @@ impl IdeApp {
                 .is_some_and(|v| v == "true"),
             document_policy: policy.clone(),
             disabled: s.inspections.disabled_inspections.clone(),
-            trusted: !self.safe_mode && !self.tabs.iter().any(|t| t.state.doc.is_modified()),
+            trusted: !project_safe_mode && !self.tabs.iter().any(|t| t.state.doc.is_modified()),
             interpreter_checked: self.project.is_some(),
             interpreter,
             installed,
@@ -732,7 +733,7 @@ impl IdeApp {
                 if style.quote_style == "code_style" {
                     style.quote_style = s.code_style.quote_style.clone()
                 }
-                if self.safe_mode {
+                if project_safe_mode {
                     style.interpreter = None;
                     style.pep8_backend = "builtin".into()
                 } else if style.interpreter.is_none() {

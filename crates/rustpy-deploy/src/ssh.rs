@@ -51,7 +51,8 @@ pub struct SshTarget {
     /// Empty: let ssh decide (`~/.ssh/config` or the local user name).
     pub user: String,
     pub key_file: Option<PathBuf>,
-    /// Adds `-o StrictHostKeyChecking=accept-new` (trust a host key seen for the first time).
+    /// Legacy compatibility field. Unknown host keys now always require an
+    /// owned confirmation prompt; this flag never bypasses verification.
     pub accept_new_host_keys: bool,
 }
 
@@ -179,13 +180,17 @@ fn ssh_options(target: &SshTarget, port_flag: &str) -> Vec<String> {
     if !options.jump_host.is_empty() {
         a.extend(["-J".into(), options.jump_host]);
     }
-    if options.accept_new_host_keys {
-        a.extend(["-o".into(), "StrictHostKeyChecking=accept-new".into()]);
-    }
-    if target.accept_new_host_keys {
-        a.push("-o".into());
-        a.push("StrictHostKeyChecking=accept-new".into());
-    }
+    // Command-line policy overrides permissive user/project SSH config. Only
+    // an IDE-owned askpass channel can ask about an unknown key; headless plans
+    // fail closed. OpenSSH's `ask` refuses changed keys without offering trust.
+    let can_prompt = crate::transfer::current().environment.iter()
+        .any(|(key, value)| key == "RUSTPY_ASKPASS_ADDR" && !value.is_empty());
+    a.extend(["-o".into(), if can_prompt {
+        "StrictHostKeyChecking=ask".into()
+    } else { "StrictHostKeyChecking=yes".into() }]);
+    // BatchMode suppresses host-key questions as well as password prompts.
+    // Keep authentication inside the same owned askpass bridge when enabled.
+    if can_prompt { a[1] = "BatchMode=no".into(); }
     a.push(port_flag.to_string());
     a.push(target.port.to_string());
     if let Some(key) = &target.key_file {
@@ -1100,7 +1105,7 @@ mod tests {
         )
     }
 
-    const OPTS: [&str; 8] = [
+    const OPTS: [&str; 10] = [
         "-o",
         "BatchMode=yes",
         "-o",
@@ -1109,10 +1114,26 @@ mod tests {
         "ServerAliveInterval=15",
         "-o",
         "ServerAliveCountMax=3",
+        "-o",
+        "StrictHostKeyChecking=yes",
     ];
 
     fn strs(v: &[String]) -> Vec<&str> {
         v.iter().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn first_key_confirmation_requires_owned_bridge_and_never_auto_accepts() {
+        let mut context = crate::transfer::Context::default();
+        context.options.accept_new_host_keys = true;
+        let target = target().with_accept_new_host_keys(true);
+        let headless = crate::transfer::with_context(context.clone(), || ssh_command(&target, "true"));
+        assert!(headless.args.iter().any(|arg| arg == "StrictHostKeyChecking=yes"));
+        assert!(!headless.args.iter().any(|arg| arg.contains("accept-new")));
+        context.environment.push(("RUSTPY_ASKPASS_ADDR".into(), "127.0.0.1:1234".into()));
+        let interactive = crate::transfer::with_context(context, || ssh_command(&target, "true"));
+        assert!(interactive.args.iter().any(|arg| arg == "StrictHostKeyChecking=ask"));
+        assert!(interactive.args.iter().any(|arg| arg == "BatchMode=no"));
     }
 
     #[test]
@@ -1137,8 +1158,6 @@ mod tests {
         assert_eq!(
             spec.args[OPTS.len()..],
             [
-                "-o",
-                "StrictHostKeyChecking=accept-new",
                 "-p",
                 "22",
                 "--",

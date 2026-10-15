@@ -2,7 +2,8 @@
 use super::*;
 impl IdeApp {
     pub(super) fn start_concurrency_config(&mut self, cfg: RunConfig) {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             self.set_status("Trust the project before running a concurrency capture");
             return;
         }

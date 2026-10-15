@@ -242,6 +242,10 @@ impl IdeApp {
         self.git_panel.branch_workspace.invalidate();
     }
     fn start_branch_local(&mut self, root: PathBuf, action: LocalAction) {
+        if self.project_safe_mode() {
+            self.notify_safe_mode("Version control commands and hooks");
+            return;
+        }
         rustpy_vcs::set_git_program(&self.settings.vcs.git_executable);
         let reservation = match rustpy_vcs::RepositoryReservation::try_acquire(
             &root,

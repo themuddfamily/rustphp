@@ -2,7 +2,8 @@
 use super::*;
 impl IdeApp {
     pub(super) fn attach_notebook_debugger(&mut self, host: String, port: u16) {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             return;
         }
         let mut setup = self.debug_launch_setup();
@@ -20,7 +21,8 @@ impl IdeApp {
         }
     }
     pub(super) fn attach_failed_test_debugger(&mut self, host: String, port: u16) {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             return;
         }
         let setup = self.debug_launch_setup();

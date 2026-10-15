@@ -123,6 +123,7 @@ impl IdeApp {
         self.terminal_panel.preferences = p.clone();
     }
     pub(super) fn poll_terminal_workspace(&mut self, ctx: &egui::Context) {
+        let project_safe_mode = self.project_safe_mode();
         let root = self.project.as_ref().map(|p| p.root.clone());
         if self.terminal_workspace.root != root {
             // Capture the previous owner's layout before disposing its live processes.
@@ -135,7 +136,7 @@ impl IdeApp {
             self.terminal_panel.preferences = self.settings.terminal.preferences.clone();
             self.terminal_panel.shell =
                 Some(self.settings.terminal.shell.clone()).filter(|s| !s.is_empty());
-            if !self.safe_mode
+            if !project_safe_mode
                 && self.settings.terminal.preferences.restore_sessions
                 && self.terminal_on_start.is_none()
             {
@@ -197,6 +198,11 @@ impl IdeApp {
         cwd: &Path,
         env: &[(String, String)],
     ) {
+        if self.project_safe_mode() {
+            ui.label("Trust the project before opening or using a terminal.");
+            return;
+        }
+
         self.terminal_panel.preferences = self.settings.terminal.preferences.clone();
         let directory = if self
             .settings
@@ -220,6 +226,7 @@ impl IdeApp {
         self.consume_terminal_events();
     }
     pub(super) fn detached_terminal_window(&mut self, ctx: &egui::Context) {
+        if self.project_safe_mode() { return; }
         if !self.terminal_panel.detached {
             return;
         }
@@ -277,7 +284,8 @@ impl IdeApp {
         }
     }
     fn terminal_smart_command(&mut self, line: &str, cwd: &Path) {
-        if self.safe_mode {
+        let project_safe_mode = self.project_safe_mode();
+        if project_safe_mode {
             return;
         }
         let Some(plan) = crate::run_anything::plan_command(line, cwd) else {

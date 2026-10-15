@@ -449,6 +449,10 @@ impl IdeApp {
         }
     }
     fn enqueue_provider_request(&mut self, request: Request) {
+        if self.project_safe_mode() {
+            self.notify_safe_mode("Version control commands");
+            return;
+        }
         if self.other_vcs_workspace.queue.len() >= 128 {
             self.set_status(
                 "The provider queue is full; wait for its current operations to finish",
@@ -475,6 +479,7 @@ impl IdeApp {
         self.other_vcs_workspace.queue.push_back(request);
     }
     fn start_provider_request(&mut self, request: Request) {
+        if self.project_safe_mode() { return; }
         let mut history = None;
         if self.vcs_workspace.mappings.providers.get(&request.root) != Some(&request.provider) {
             self.set_status("The queued provider root is no longer mapped");

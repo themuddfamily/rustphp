@@ -50,6 +50,7 @@ impl IdeApp {
         ));
     }
     pub(super) fn select_in(&mut self, target: usize, ctx: &egui::Context) {
+        let project_safe_mode = self.project_safe_mode();
         let Some(path) = self
             .active
             .and_then(|index| self.tabs.get(index))
@@ -103,7 +104,7 @@ impl IdeApp {
                 self.focus_editor = false;
             }
             6 => {
-                if self.safe_mode {
+                if project_safe_mode {
                     self.set_status("Trust the project before opening its terminal");
                     return;
                 }
