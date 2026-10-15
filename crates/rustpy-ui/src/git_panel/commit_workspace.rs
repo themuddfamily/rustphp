@@ -346,10 +346,17 @@ pub fn prepare_patch(input: &str, strip: usize, reverse: bool) -> Result<String,
         return Err("Binary patches cannot be reversed in the text patch editor".into());
     }
     let mut output = String::new();
+    let mut in_hunk = false;
     for line in input.lines() {
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+        } else if line.starts_with("@@ ") {
+            in_hunk = true;
+        }
         let line = if let Some(path) = line
             .strip_prefix("--- ")
             .or_else(|| line.strip_prefix("+++ "))
+            .filter(|_| !in_hunk)
         {
             let prefix = if line.starts_with("--- ") {
                 if reverse {
@@ -409,20 +416,39 @@ pub fn prepare_patch(input: &str, strip: usize, reverse: bool) -> Result<String,
         output.push_str(&line);
         output.push('\n');
     }
-    // Reversal emits +++ before ---; unified parsers require the canonical order.
+    // Canonical unified patches put old/new headers and removed/added lines
+    // in that order. Keep each no-newline marker attached to its own line.
     if reverse {
         let lines: Vec<_> = output.split_inclusive('\n').collect();
         let mut result = String::new();
         let mut i = 0;
+        let mut in_hunk = false;
         while i < lines.len() {
-            if lines[i].starts_with("+++ ")
-                && lines
-                    .get(i + 1)
-                    .is_some_and(|line| line.starts_with("--- "))
+            if lines[i].starts_with("diff --git ") {
+                in_hunk = false;
+            } else if lines[i].starts_with("@@ ") {
+                in_hunk = true;
+            }
+            if !in_hunk && lines[i].starts_with("+++ ")
+                && lines.get(i + 1).is_some_and(|line| line.starts_with("--- "))
             {
                 result.push_str(lines[i + 1]);
                 result.push_str(lines[i]);
                 i += 2;
+            } else if in_hunk && lines[i].starts_with(['+', '-']) {
+                let mut removed = String::new();
+                let mut added = String::new();
+                while i < lines.len() && lines[i].starts_with(['+', '-']) {
+                    let target = if lines[i].starts_with('-') { &mut removed } else { &mut added };
+                    target.push_str(lines[i]);
+                    i += 1;
+                    if lines.get(i).is_some_and(|line| line.starts_with("\\ No newline")) {
+                        target.push_str(lines[i]);
+                        i += 1;
+                    }
+                }
+                result.push_str(&removed);
+                result.push_str(&added);
             } else {
                 result.push_str(lines[i]);
                 i += 1;
@@ -1454,7 +1480,28 @@ mod tests {
         let reverse = prepare_patch(&selected[0], 0, true).unwrap();
         assert!(reverse.contains("--- b/x.py\n+++ a/x.py"));
         assert!(reverse.contains("-b\n+a\n"));
+        assert_eq!(prepare_patch(&reverse, 0, true).unwrap(), selected[0]);
+        let directory = tempfile::tempdir().unwrap();
+        let repo = GitRepo::init(directory.path()).unwrap();
+        let path = directory.path().join("x.py");
+        std::fs::write(&path, "a\n").unwrap();
+        repo.commit(std::slice::from_ref(&path), "initial", false).unwrap();
+        std::fs::write(&path, "b\n").unwrap();
+        repo.workspace_apply_patch(&reverse, false, true).unwrap();
+        repo.workspace_apply_patch(&reverse, false, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\n");
+        repo.workspace_apply_patch(&selected[0], false, true).unwrap();
+        repo.workspace_apply_patch(&selected[0], false, false).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "b\n");
     }
+    #[test]
+    fn reverse_keeps_header_like_content_and_no_newline_markers_owned() {
+        let patch = "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n--- old text\n\\ No newline at end of file\n+++ new text\n\\ No newline at end of file\n";
+        let reverse = prepare_patch(patch, 0, true).unwrap();
+        assert_eq!(reverse, "--- b/x.py\n+++ a/x.py\n@@ -1 +1 @@\n-++ new text\n\\ No newline at end of file\n+-- old text\n\\ No newline at end of file\n");
+        assert_eq!(prepare_patch(&reverse, 0, true).unwrap(), patch);
+    }
+
     #[test]
     fn traversal_rejected() {
         assert!(prepare_patch("--- a/../../secret\n+++ b/../../secret\n", 1, false).is_err());

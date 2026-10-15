@@ -634,7 +634,7 @@ mod tests {
         assert!(finished.success);
         assert!(!jobs.is_busy());
         let texts: Vec<&str> = jobs.console.iter().map(|l| l.text.as_str()).collect();
-        assert_eq!(texts[0], "$ git --version");
+        assert_eq!(texts[0], copyable_command(&["--version".into()]));
         assert!(texts[1].starts_with("git version"));
         assert!(texts[2].starts_with("Done in"));
     }

@@ -602,7 +602,19 @@ impl GitPanel {
             return Err(format!("Commit failed: {}", why.to_lowercase()));
         }
         let mut paths: Vec<PathBuf> = self.checked.iter().cloned().collect();
+        let selected_count = paths.len();
+        // The selected destination represents a whole rename, including removal
+        // of its tracked source. Never infer selection from a look-alike source:
+        // its unchecked untracked destination may contain private new content.
+        for entry in &self.entries {
+            if self.checked.contains(&entry.path) {
+                if let Some(old) = &entry.old_path {
+                    paths.push(old.clone());
+                }
+            }
+        }
         paths.sort();
+        paths.dedup();
         let amend = self.amend;
         // Amending a commit that is already on the upstream branch rewrites
         // published history: pushing it afterwards needs a force push.
@@ -620,10 +632,10 @@ impl GitPanel {
                 let status = if amend {
                     format!(
                         "Amended the last commit ({} file(s)) as {short}",
-                        paths.len()
+                        selected_count
                     )
                 } else {
-                    format!("Committed {} file(s) as {short}", paths.len())
+                    format!("Committed {} file(s) as {short}", selected_count)
                 };
                 if self.commit_workspace.clear_message_after_commit {
                     self.message.clear();
@@ -2893,6 +2905,8 @@ mod tests {
         );
         assert_eq!(repo.head_text(&t.0.join("a.py")), None);
         assert!(repo.head_text(&t.0.join("secrets.py")).is_some());
+        assert_eq!(repo.head_text(&t.0.join("new.py")), None);
+        assert_eq!(std::fs::read_to_string(t.0.join("new.py")).unwrap(), "n\n");
         assert_eq!(
             panel.entries.len(),
             1,
