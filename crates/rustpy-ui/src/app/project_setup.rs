@@ -16,6 +16,8 @@ pub(super) struct ProjectSetup {
     running: Option<Running>,
     open_when_done: Vec<PathBuf>,
     workspace: Option<workspace_ui::WorkspaceClient>,
+    managed: Option<rustpy_project::environment_manager::Task>,
+    shared_interpreter: bool,
 }
 
 impl ProjectSetup {
@@ -30,7 +32,28 @@ impl ProjectSetup {
             running: None,
             open_when_done,
             workspace: None,
+            managed: None,
+            shared_interpreter: false,
         }
+    }
+    pub fn managed(
+        root: PathBuf,
+        request: Option<rustpy_project::environment_manager::Request>,
+        steps: Vec<Step>,
+        open_when_done: Vec<PathBuf>,
+        shared: bool,
+    ) -> Result<Self, String> {
+        let base = request
+            .as_ref()
+            .map(|request| request.base.clone())
+            .unwrap_or_else(|| PathBuf::from("python3"));
+        let managed = request
+            .map(|request| rustpy_project::environment_manager::Task::start(request, true))
+            .transpose()?;
+        let mut setup = Self::new(root, base, steps, open_when_done);
+        setup.managed = managed;
+        setup.shared_interpreter = shared;
+        Ok(setup)
     }
     pub(super) fn quit_guard_state(&self) -> String {
         let running = match &self.running {
@@ -45,6 +68,8 @@ impl ProjectSetup {
                 self.service.quit_guard_state(),
                 running,
                 &self.open_when_done,
+                self.managed.as_ref().map(|task| task.quit_guard_state()),
+                self.shared_interpreter,
                 self.workspace
                     .as_ref()
                     .map(|workspace| workspace.quit_guard_state())
@@ -54,6 +79,7 @@ impl ProjectSetup {
     pub(super) fn stop_quit_process(&mut self) {
         self.service.cancel();
         self.running = None;
+        self.managed = None;
     }
     pub fn waits_for_pip(&self) -> bool {
         self.service.waits_for_pip()
@@ -92,6 +118,50 @@ impl IdeApp {
         let Some(mut setup) = self.pending_venv.take() else {
             return;
         };
+        if let Some(task) = setup.managed.as_ref() {
+            use rustpy_project::environment_manager::Event;
+            let mut complete = None;
+            while let Some(event) = task.poll() {
+                match event {
+                    Event::Progress(message) => self.set_status(message),
+                    Event::Finished(result) => {
+                        complete = Some(result);
+                        break;
+                    }
+                }
+            }
+            match complete {
+                None => {
+                    self.pending_venv = Some(setup);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    return;
+                }
+                Some(Ok(interpreter)) => {
+                    setup.managed = None;
+                    let registry_path = rustpy_project::environment_manager::registry_path();
+                    let mut registry =
+                        rustpy_project::environment_manager::Registry::load(&registry_path);
+                    registry.remember(
+                        interpreter.clone(),
+                        &setup.service.root,
+                        "",
+                        setup.shared_interpreter,
+                    );
+                    if let Err(error) = registry.save(&registry_path) {
+                        setup
+                            .service
+                            .problems
+                            .push(format!("Cannot save the interpreter registry: {error}"));
+                    }
+                    setup.service.set_environment(interpreter.path);
+                }
+                Some(Err(error)) => {
+                    setup.managed = None;
+                    setup.service.problems.push(error);
+                    setup.service.cancel();
+                }
+            }
+        }
         loop {
             match setup.running.take() {
                 Some(Running::WorkspaceChoice(interpreter)) => {
@@ -135,6 +205,7 @@ impl IdeApp {
                     match action {
                         SetupAction::Command { step, command } => {
                             match step {
+                                Step::Command { ref label, .. } => self.set_status(label.clone()),
                                 Step::CreateEnv { tool, .. } => self.set_status(format!(
                                     "Creating virtual environment ({})…",
                                     if tool == EnvTool::Uv && uv.is_some() {

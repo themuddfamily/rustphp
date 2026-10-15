@@ -15,6 +15,12 @@ pub enum EnvTool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
+    Command {
+        label: String,
+        program: PathBuf,
+        args: Vec<String>,
+        cwd: PathBuf,
+    },
     CreateEnv {
         tool: EnvTool,
         inherit_site_packages: bool,
@@ -459,6 +465,7 @@ pub enum SetupEvent {
 pub struct Setup {
     pub root: PathBuf,
     base: PathBuf,
+    environment: Option<PathBuf>,
     steps: VecDeque<Step>,
     current: Option<Step>,
     token: CancellationToken,
@@ -474,6 +481,7 @@ impl Setup {
         Self {
             root,
             base,
+            environment: None,
             steps: steps.into(),
             current: None,
             token: CancellationToken::new(),
@@ -491,6 +499,7 @@ impl Setup {
             (
                 &self.root,
                 &self.base,
+                &self.environment,
                 &self.steps,
                 &self.events,
                 &self.current,
@@ -504,6 +513,17 @@ impl Setup {
     }
     pub fn command_token(&self) -> CancellationToken {
         self.token.child()
+    }
+    /// A managed or existing SDK may live outside .venv. Subsequent setup
+    /// installation/selection uses this exact admitted interpreter.
+    pub fn set_environment(&mut self, interpreter: PathBuf) {
+        self.environment = Some(interpreter);
+        self.env_ok = true;
+    }
+    fn environment_python(&self) -> PathBuf {
+        self.environment
+            .clone()
+            .unwrap_or_else(|| venv_python(&self.root))
     }
     pub fn waits_for_pip(&self) -> bool {
         self.current == Some(Step::InstallRequirements)
@@ -541,6 +561,19 @@ impl Setup {
                 continue;
             }
             let action = match &step {
+                Step::Command {
+                    label: _,
+                    program,
+                    args,
+                    cwd,
+                } => SetupAction::Command {
+                    step: step.clone(),
+                    command: CommandSpec::Process {
+                        program: program.clone(),
+                        args: args.clone(),
+                        cwd: cwd.clone(),
+                    },
+                },
                 Step::CreateEnv {
                     tool,
                     inherit_site_packages,
@@ -563,7 +596,7 @@ impl Setup {
                 }
                 Step::DjangoProject { name } => {
                     let python = if self.env_ok {
-                        venv_python(&self.root)
+                        self.environment_python()
                     } else {
                         self.base.clone()
                     };
@@ -577,11 +610,11 @@ impl Setup {
                     }
                 }
                 Step::InstallRequirements => SetupAction::InstallRequirements {
-                    interpreter: venv_python(&self.root),
+                    interpreter: self.environment_python(),
                     requirements: self.root.join("requirements.txt"),
                 },
                 Step::SelectEnv => SetupAction::SelectEnvironment {
-                    interpreter: venv_python(&self.root),
+                    interpreter: self.environment_python(),
                 },
             };
             self.current = Some(step.clone());
@@ -632,6 +665,17 @@ impl Drop for Setup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_interpreter_path_drives_installation_and_selection() {
+        let root = PathBuf::from("/project");
+        let python = PathBuf::from("/outside/project environment/bin/python");
+        let mut setup = Setup::new(root.clone(), "/base/python".into(), vec![Step::InstallRequirements, Step::SelectEnv]);
+        setup.set_environment(python.clone());
+        assert_eq!(setup.next_action(false, None), Some(SetupAction::InstallRequirements {interpreter:python.clone(),requirements:root.join("requirements.txt")}));
+        setup.complete(Ok(()));
+        assert_eq!(setup.next_action(false, None), Some(SetupAction::SelectEnvironment {interpreter:python}));
+    }
 
     #[test]
     fn plans_install_and_django_with_the_new_environment() {

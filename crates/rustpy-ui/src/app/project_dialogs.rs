@@ -212,6 +212,13 @@ pub(super) struct NewProjectState {
     pub interp_rx: Option<crossbeam_channel::Receiver<Vec<Interpreter>>>,
     pub create_main: bool,
     pub git_init: bool,
+    pub environment_manager: Option<rustpy_project::environment_manager::Manager>,
+    pub environment_location: String,
+    pub manager_executable: String,
+    pub python_version: String,
+    pub make_available_all: bool,
+    pub install_requirements: bool,
+    pub template_options: rustpy_project::project_templates::TemplateOptions,
     pub error: Option<String>,
 }
 
@@ -235,6 +242,13 @@ impl NewProjectState {
             interp_rx: Some(rx),
             create_main: true,
             git_init: false,
+            environment_manager: None,
+            environment_location: ".venv".into(),
+            manager_executable: String::new(),
+            python_version: "3.13".into(),
+            make_available_all: false,
+            install_requirements: true,
+            template_options: Default::default(),
             error: None,
         }
     }
@@ -536,6 +550,86 @@ impl IdeApp {
         }
     }
 
+    fn new_project_template_options(&mut self, ui: &mut egui::Ui, state: &mut NewProjectState) {
+        use rustpy_project::project_templates::TemplateEngine;
+        fn engine(ui: &mut egui::Ui, id: &str, current: &mut TemplateEngine, django: bool) {
+            egui::ComboBox::from_id_salt(id)
+                .selected_text(format!("{current:?}"))
+                .show_ui(ui, |ui| {
+                    if django {
+                        ui.selectable_value(current, TemplateEngine::Django, "Django templates");
+                    }
+                    ui.selectable_value(current, TemplateEngine::Jinja2, "Jinja2");
+                    ui.selectable_value(current, TemplateEngine::None, "No templates");
+                });
+        }
+        let options = &mut state.template_options;
+        match state.kind {
+            ProjectKind::Django => {
+                ui.horizontal(|ui| {
+                    ui.label("Django application name");
+                    ui.text_edit_singleline(&mut options.django_app_name);
+                });
+                ui.checkbox(&mut options.django_admin, "Enable Django admin");
+                ui.horizontal(|ui| {
+                    ui.label("Template engine");
+                    engine(
+                        ui,
+                        "new_django_engine",
+                        &mut options.django_template_engine,
+                        true,
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Templates directory");
+                    ui.text_edit_singleline(&mut options.django_templates_dir);
+                });
+            }
+            ProjectKind::Flask => {
+                ui.horizontal(|ui| {
+                    ui.label("Template engine");
+                    engine(
+                        ui,
+                        "new_flask_engine",
+                        &mut options.flask_template_engine,
+                        false,
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Templates directory");
+                    ui.text_edit_singleline(&mut options.flask_templates_dir);
+                });
+            }
+            ProjectKind::FastApi => {
+                ui.checkbox(&mut options.fastapi_async, "Use async request handlers");
+            }
+            ProjectKind::AppEngine => {
+                ui.horizontal(|ui| {
+                    ui.label("App Engine runtime");
+                    ui.text_edit_singleline(&mut options.appengine_runtime);
+                });
+            }
+            ProjectKind::Web2py => {
+                ui.horizontal(|ui| {
+                    ui.label("web2py framework directory");
+                    let mut value = options
+                        .web2py_framework
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if ui.text_edit_singleline(&mut value).changed() {
+                        options.web2py_framework =
+                            (!value.trim().is_empty()).then(|| PathBuf::from(value.trim()));
+                    }
+                });
+            }
+            ProjectKind::Angular | ProjectKind::React | ProjectKind::Vue | ProjectKind::Html5 => {
+                ui.label("The project includes frontend sources and a development-server Run configuration. Node/npm is used for the frontend.");
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn new_project_dialog(&mut self, ctx: &egui::Context, mut st: Box<NewProjectState>) {
         let theme = self.theme.clone();
         if let Some(rx) = &st.interp_rx {
@@ -557,77 +651,180 @@ impl IdeApp {
         let mut open = true;
         let mut create = false;
         let mut cancel = false;
-        egui::Window::new("New Project").collapsible(false).resizable(true).default_size([680.0, 520.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-            egui::Grid::new("newproj_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label("Name:");
-                let name = ui.add(egui::TextEdit::singleline(&mut st.name).desired_width(300.0));
-                // Typing goes to the dialog's first field, never to the editor behind it.
-                if ui.memory(|m| m.focused().is_none()) {
-                    name.request_focus();
-                }
-                ui.end_row();
-                ui.label("Location:");
-                ui.label(egui::RichText::new(st.browser.dir.join(&st.name).display().to_string()).color(theme.text_dim));
-                ui.end_row();
-            });
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Project type").strong());
-                for (label, k) in [("Pure Python", ProjectKind::Pure), ("Flask", ProjectKind::Flask), ("FastAPI", ProjectKind::FastApi), ("Django", ProjectKind::Django)] {
-                    ui.selectable_value(&mut st.kind, k, label);
-                }
-            });
-            ui.label(egui::RichText::new("Parent directory").strong());
-            let _ = st.browser.ui(ui, &theme, false, 170.0);
-            ui.separator();
-            ui.label(egui::RichText::new("Interpreter type").strong());
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut st.create_venv, true, "Project venv (.venv)");
-                ui.radio_value(&mut st.create_venv, false, "Custom / system interpreter");
-            });
-            if st.create_venv {
-                ui.horizontal(|ui| {
-                    ui.label("Create with:");
-                    ui.radio_value(&mut st.use_uv, false, "venv");
-                    let has_uv = st.uv.is_some();
-                    ui.add_enabled_ui(has_uv, |ui| ui.radio_value(&mut st.use_uv, true, "uv")).response.on_disabled_hover_text("uv was not found on PATH");
-                    ui.checkbox(&mut st.inherit_site_packages, "Inherit global site-packages");
-                });
-                if st.kind != ProjectKind::Pure {
-                    ui.label(egui::RichText::new("requirements.txt is installed into .venv once it exists (output in the Python Packages tool window).").color(theme.text_dim).small());
-                }
-            }
-            ui.horizontal(|ui| {
-                ui.label(if st.create_venv { "Base interpreter:" } else { "Interpreter:" });
-                let current = st.base_interpreter.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "(detecting…)".into());
-                egui::ComboBox::from_id_salt("newproj_interp").selected_text(current).width(380.0).show_ui(ui, |ui| {
-                    for i in &st.interpreters {
-                        let label = format!("Python {} — {} ({})", i.version, i.path.display(), i.kind);
-                        if ui.selectable_label(st.base_interpreter.as_ref() == Some(&i.path), label).clicked() {
-                            st.base_interpreter = Some(i.path.clone());
+        egui::Window::new("New Project")
+            .collapsible(false)
+            .resizable(true)
+            .default_size([680.0, 520.0])
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                egui::Grid::new("newproj_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Name:");
+                        let name =
+                            ui.add(egui::TextEdit::singleline(&mut st.name).desired_width(300.0));
+                        // Typing goes to the dialog's first field, never to the editor behind it.
+                        if ui.memory(|m| m.focused().is_none()) {
+                            name.request_focus();
                         }
+                        ui.end_row();
+                        ui.label("Location:");
+                        ui.label(
+                            egui::RichText::new(
+                                st.browser.dir.join(&st.name).display().to_string(),
+                            )
+                            .color(theme.text_dim),
+                        );
+                        ui.end_row();
+                    });
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Project type").strong());
+                    egui::ComboBox::from_id_salt("new_project_kind")
+                        .selected_text(st.kind.label())
+                        .show_ui(ui, |ui| {
+                            for kind in ProjectKind::all() {
+                                ui.selectable_value(&mut st.kind, *kind, kind.label());
+                            }
+                        });
+                });
+                self.new_project_template_options(ui, &mut st);
+                ui.label(egui::RichText::new("Parent directory").strong());
+                let _ = st.browser.ui(ui, &theme, false, 170.0);
+                ui.separator();
+                ui.label(egui::RichText::new("Interpreter type").strong());
+                use rustpy_project::environment_manager::Manager;
+                let previous_manager = st.environment_manager.unwrap_or(if st.use_uv {
+                    Manager::Uv
+                } else {
+                    Manager::Virtualenv
+                });
+                let mut manager = previous_manager;
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("new_project_environment_manager")
+                        .selected_text(manager.name())
+                        .show_ui(ui, |ui| {
+                            for value in Manager::ALL {
+                                ui.selectable_value(&mut manager, value, value.name());
+                            }
+                        });
+                    if manager != Manager::System {
+                        ui.radio_value(&mut st.create_venv, true, "Create new environment");
+                        ui.radio_value(&mut st.create_venv, false, "Existing environment");
+                    } else {
+                        st.create_venv = false;
                     }
                 });
-            });
-            ui.checkbox(&mut st.create_main, "Create a welcome script (main.py)");
-            ui.checkbox(&mut st.git_init, "Create Git repository");
-            if let Some(e) = &st.error {
-                ui.colored_label(theme.error, e);
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
+                if manager != previous_manager {
+                    st.manager_executable.clear();
+                }
+                st.environment_manager = Some(manager);
+                ui.horizontal(|ui| {
+                    ui.label(if manager == Manager::System {
+                        "Interpreter executable"
+                    } else {
+                        "Environment location"
+                    });
+                    ui.text_edit_singleline(&mut st.environment_location);
+                });
+                if !matches!(manager, Manager::Virtualenv | Manager::System) {
+                    ui.horizontal(|ui| {
+                        ui.label("Manager executable (PATH when empty)");
+                        ui.text_edit_singleline(&mut st.manager_executable);
+                    });
+                }
+                if st.create_venv {
+                    ui.add_enabled_ui(matches!(manager, Manager::Virtualenv | Manager::Uv), |ui| {
+                        ui.checkbox(
+                            &mut st.inherit_site_packages,
+                            "Inherit global site-packages",
+                        );
+                    });
+                    if manager == Manager::Conda {
+                        ui.horizontal(|ui| {
+                            ui.label("Python version");
+                            ui.text_edit_singleline(&mut st.python_version);
+                        });
                     }
-                    if ui.add_enabled(!st.name.trim().is_empty(), egui::Button::new("Create")).clicked() {
-                        create = true;
+                    ui.checkbox(
+                        &mut st.install_requirements,
+                        "Install project requirements / dependencies",
+                    );
+                }
+                ui.checkbox(
+                    &mut st.make_available_all,
+                    "Make interpreter available to all projects",
+                );
+                ui.horizontal(|ui| {
+                    ui.label(if st.create_venv {
+                        "Base interpreter:"
+                    } else {
+                        "Interpreter:"
+                    });
+                    let current = st
+                        .base_interpreter
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "(detecting…)".into());
+                    egui::ComboBox::from_id_salt("newproj_interp")
+                        .selected_text(current)
+                        .width(380.0)
+                        .show_ui(ui, |ui| {
+                            for i in &st.interpreters {
+                                let label = format!(
+                                    "Python {} — {} ({})",
+                                    i.version,
+                                    i.path.display(),
+                                    i.kind
+                                );
+                                if ui
+                                    .selectable_label(
+                                        st.base_interpreter.as_ref() == Some(&i.path),
+                                        label,
+                                    )
+                                    .clicked()
+                                {
+                                    st.base_interpreter = Some(i.path.clone());
+                                }
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Python executable");
+                    let mut value = st
+                        .base_interpreter
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if ui.text_edit_singleline(&mut value).changed() {
+                        st.base_interpreter =
+                            (!value.trim().is_empty()).then(|| PathBuf::from(value.trim()));
                     }
                 });
+                ui.checkbox(&mut st.create_main, "Create a welcome script (main.py)");
+                ui.checkbox(&mut st.git_init, "Create Git repository");
+                if let Some(e) = &st.error {
+                    ui.colored_label(theme.error, e);
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                        if ui
+                            .add_enabled(!st.name.trim().is_empty(), egui::Button::new("Create"))
+                            .clicked()
+                        {
+                            create = true;
+                        }
+                    });
+                });
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    cancel = true;
+                }
             });
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                cancel = true;
-            }
-        });
         if create {
             let root = st.browser.dir.join(st.name.trim());
             match self.create_project(&root, &st) {
@@ -646,25 +843,94 @@ impl IdeApp {
     }
 
     fn create_project(&mut self, root: &Path, st: &NewProjectState) -> Result<(), String> {
+        use rustpy_project::{
+            environment_manager::{Manager, Request},
+            project_templates::{self, TemplateFile, TemplateProgram},
+        };
+        let name = st.name.trim();
+        if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\']) {
+            return Err("Enter a project name without directory separators".into());
+        }
         if root.exists()
             && std::fs::read_dir(root)
-                .map(|mut d| d.next().is_some())
-                .unwrap_or(false)
+                .map_err(|error| error.to_string())?
+                .next()
+                .is_some()
         {
             return Err(format!(
                 "{} already exists and is not empty",
                 root.display()
             ));
         }
-        // The new project replaces this one: its editors are saved first.
-        if self.tabs.iter().any(|t| t.has_unsaved_changes()) {
+        let mut template_options = st.template_options.clone();
+        template_options.project_name = name.to_string();
+        template_options.create_main = st.create_main;
+        let mut template = project_templates::plan(st.kind, &template_options)?;
+        let frontend = matches!(
+            st.kind,
+            ProjectKind::Angular | ProjectKind::React | ProjectKind::Vue | ProjectKind::Html5
+        );
+        let manager = st.environment_manager.unwrap_or(if st.use_uv {
+            Manager::Uv
+        } else if st.create_venv {
+            Manager::Virtualenv
+        } else {
+            Manager::System
+        });
+        let base = st.base_interpreter.as_ref().map(|path| {
+            if path.is_absolute() {
+                path.clone()
+            } else {
+                super::project_setup::find_on_path(&path.to_string_lossy())
+                    .unwrap_or_else(|| path.clone())
+            }
+        });
+        if st.create_venv && !frontend && base.is_none() {
+            return Err("Select a base Python interpreter".into());
+        }
+        // Manager manifests belong to the captured scaffold, before a process
+        // can run. The common setup pipeline installs requirements into the
+        // actual interpreter returned by the manager.
+        if st.create_venv && !frontend {
+            if manager == Manager::Pipenv
+                && !template
+                    .files
+                    .iter()
+                    .any(|file| file.path == Path::new("Pipfile"))
+            {
+                template.files.push(TemplateFile { path: "Pipfile".into(), contents: "[[source]]\nurl = \"https://pypi.org/simple\"\nverify_ssl = true\nname = \"pypi\"\n\n[packages]\n\n[dev-packages]\n".into() });
+            }
+            if matches!(manager, Manager::Poetry | Manager::Hatch | Manager::Pdm)
+                && !template
+                    .files
+                    .iter()
+                    .any(|file| file.path == Path::new("pyproject.toml"))
+            {
+                let package_name = super::project_setup::django_project_name(name)
+                    .replace('_', "-")
+                    .to_ascii_lowercase();
+                let mut contents = format!("[project]\nname = {package_name:?}\nversion = \"0.1.0\"\nrequires-python = \">=3.10\"\n\n");
+                if manager == Manager::Poetry {
+                    contents.push_str("[tool.poetry]\npackage-mode = false\n");
+                }
+                if manager == Manager::Hatch {
+                    contents.push_str("[tool.hatch.envs.default]\nskip-install = true\n");
+                }
+                template.files.push(TemplateFile {
+                    path: "pyproject.toml".into(),
+                    contents,
+                });
+            }
+        }
+        // Saving the current project must succeed before creating the next one.
+        if self.tabs.iter().any(|tab| tab.has_unsaved_changes()) {
             self.save_all();
-            let unsaved: Vec<String> = self
+            let unsaved = self
                 .tabs
                 .iter()
-                .filter(|t| t.has_unsaved_changes())
-                .map(|t| t.state.title())
-                .collect();
+                .filter(|tab| tab.has_unsaved_changes())
+                .map(|tab| tab.state.title())
+                .collect::<Vec<_>>();
             if !unsaved.is_empty() {
                 return Err(format!(
                     "Save or close these files first: {}",
@@ -672,138 +938,178 @@ impl IdeApp {
                 ));
             }
         }
-        std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
-        let root = &root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        if st.create_main {
-            let main = "# This is a sample Python script.\n\n# Press Shift+F10 to execute it or replace it with your code.\n# Press Double Shift to search everywhere for classes, files, tool windows, actions, and settings.\n\n\ndef print_hi(name: str) -> None:\n    # Use a breakpoint in the code line below to debug your script.\n    print(f\"Hi, {name}\")  # Press Ctrl+F8 to toggle the breakpoint.\n\n\n# Press the green button in the gutter to run the script.\nif __name__ == \"__main__\":\n    print_hi(\"RustPy\")\n";
-            std::fs::write(root.join("main.py"), main).map_err(|e| e.to_string())?;
-        }
+        std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
+        let root = root.canonicalize().map_err(|error| error.to_string())?;
+        template.write_new(&root).map_err(|error| error.to_string())?;
         if st.git_init {
-            let _ = std::process::Command::new(rustpy_vcs::git_program())
-                .arg("init")
-                .arg("-q")
-                .current_dir(root)
-                .output();
-            let _ = std::fs::write(root.join(".gitignore"), NEW_PROJECT_GITIGNORE);
+            std::fs::write(root.join(".gitignore"), NEW_PROJECT_GITIGNORE)
+                .map_err(|error| error.to_string())?;
         }
-        // Framework scaffolds (PyCharm Pro project types).
-        let mut run_cfg: Option<RunConfig> = None;
-        match st.kind {
-            ProjectKind::Pure => {}
-            ProjectKind::Flask => {
-                std::fs::write(root.join("app.py"), "from flask import Flask\n\napp = Flask(__name__)\n\n\n@app.route(\"/\")\ndef index() -> str:\n    return \"Hello from Flask!\"\n\n\nif __name__ == \"__main__\":\n    app.run(debug=True)\n").map_err(|e| e.to_string())?;
-                let _ = std::fs::create_dir_all(root.join("templates"));
-                let _ = std::fs::create_dir_all(root.join("static"));
-                std::fs::write(root.join("requirements.txt"), "flask>=3.0\n")
-                    .map_err(|e| e.to_string())?;
-                run_cfg = Some(RunConfig {
-                    name: "Flask (app.py)".into(),
-                    kind: rustpy_project::RunConfigKind::PythonModule {
-                        module: "flask".into(),
-                    },
-                    parameters: "--app app run --debug".into(),
-                    working_dir: Some(root.to_path_buf()),
-                    ..Default::default()
-                });
+        let mut store = RunConfigStore::load(&root);
+        for run in &template.runs {
+            let (kind, arguments) = match &run.program {
+                TemplateProgram::Python
+                    if run.args.first().is_some_and(|arg| arg == "-m") && run.args.len() >= 2 =>
+                {
+                    (
+                        rustpy_project::RunConfigKind::PythonModule {
+                            module: run.args[1].clone(),
+                        },
+                        run.args[2..].to_vec(),
+                    )
+                }
+                TemplateProgram::Python => {
+                    let script = run
+                        .args
+                        .first()
+                        .ok_or("Template is missing its Python entry point")?;
+                    let path = PathBuf::from(script);
+                    (
+                        rustpy_project::RunConfigKind::Python {
+                            script: if path.is_absolute() {
+                                path
+                            } else {
+                                root.join(path)
+                            },
+                        },
+                        run.args[1..].to_vec(),
+                    )
+                }
+                other => {
+                    let program = match other {
+                        TemplateProgram::Node => super::project_setup::find_on_path("node")
+                            .unwrap_or_else(|| "node".into()),
+                        TemplateProgram::Npm => super::project_setup::find_on_path("npm")
+                            .unwrap_or_else(|| "npm".into()),
+                        TemplateProgram::External(path) => path.clone(),
+                        TemplateProgram::Python => unreachable!(),
+                    };
+                    (
+                        rustpy_project::RunConfigKind::Program {
+                            program,
+                            args: run.args.clone(),
+                        },
+                        Vec::new(),
+                    )
+                }
+            };
+            let config = RunConfig {
+                name: run.name.clone(),
+                kind,
+                parameters: arguments
+                    .iter()
+                    .map(|arg| format!("\"{}\"", arg.replace('"', "\"'\"'\"")))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                working_dir: Some(root.clone()),
+                env: run.environment.clone(),
+                ..Default::default()
+            };
+            if store.selected.is_none() {
+                store.selected = Some(config.name.clone());
             }
-            ProjectKind::FastApi => {
-                std::fs::write(root.join("main.py"), "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get(\"/\")\nasync def root() -> dict[str, str]:\n    return {\"message\": \"Hello from FastAPI!\"}\n").map_err(|e| e.to_string())?;
-                std::fs::write(
-                    root.join("requirements.txt"),
-                    "fastapi>=0.110\nuvicorn[standard]>=0.29\n",
-                )
-                .map_err(|e| e.to_string())?;
-                run_cfg = Some(RunConfig {
-                    name: "FastAPI (uvicorn)".into(),
-                    kind: rustpy_project::RunConfigKind::PythonModule {
-                        module: "uvicorn".into(),
-                    },
-                    parameters: "main:app --reload".into(),
-                    working_dir: Some(root.to_path_buf()),
-                    ..Default::default()
-                });
-            }
-            ProjectKind::Django => {
-                std::fs::write(root.join("requirements.txt"), "django>=5.0\n")
-                    .map_err(|e| e.to_string())?;
-                // manage.py and the package come from `django startproject`, run with the
-                // new environment once Django is installed into it (project_setup).
-                run_cfg = Some(RunConfig {
-                    name: "Django server".into(),
-                    kind: rustpy_project::RunConfigKind::Python {
-                        script: root.join("manage.py"),
-                    },
-                    parameters: "runserver".into(),
-                    working_dir: Some(root.to_path_buf()),
-                    ..Default::default()
-                });
-            }
+            store.upsert(config);
         }
-        // Everything the project needs at open time goes to disk first: the run
-        // configuration, the interpreter choice, and trust (the user created it).
-        if let Some(cfg) = run_cfg {
-            let mut store = RunConfigStore::load(root);
-            store.upsert(cfg.clone());
-            store.selected = Some(cfg.name.clone());
-            let _ = store.save(root);
+        if !template.runs.is_empty() {
+            store.save(&root).map_err(|error| error.to_string())?;
         }
-        let base = st
-            .base_interpreter
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("python3"));
         if !st.create_venv {
-            if let Some(chosen) = &st.base_interpreter {
-                let ws = Workspace {
-                    interpreter: Some(chosen.clone()),
+            if let Some(interpreter) = &base {
+                Workspace {
+                    interpreter: Some(interpreter.clone()),
                     ..Default::default()
-                };
-                let _ = ws.save(root);
+                }
+                .save(&root)
+                .map_err(|error| error.to_string())?;
             }
         }
-        if self.settings.trust_project(root) {
-            let _ = self.settings.save();
+        if self.settings.trust_project(&root) {
+            self.settings.save().map_err(|error| error.to_string())?;
         }
-        self.open_project(root);
-        if !self.project.as_ref().is_some_and(|p| &p.root == root) {
+        self.open_project(&root);
+        if !self
+            .project
+            .as_ref()
+            .is_some_and(|project| project.root == root)
+        {
             return Err(format!(
                 "{} was created but could not be opened",
                 root.display()
             ));
         }
-        let django_name = super::project_setup::django_project_name(&st.name);
-        let tool = if st.use_uv && st.uv.is_some() {
-            super::project_setup::EnvTool::Uv
-        } else {
-            super::project_setup::EnvTool::Venv
-        };
-        let steps = super::project_setup::plan(
-            st.kind,
-            st.create_venv,
-            tool,
-            st.inherit_site_packages,
-            root.join("requirements.txt").is_file(),
-            &django_name,
-        );
-        let open: Vec<PathBuf> = match st.kind {
-            ProjectKind::Pure if st.create_main => vec![root.join("main.py")],
-            ProjectKind::Pure => Vec::new(),
-            ProjectKind::Flask => vec![root.join("app.py")],
-            ProjectKind::FastApi => vec![root.join("main.py")],
-            ProjectKind::Django => vec![root.join("manage.py")],
-        };
-        // Files that exist open now; the others (Django's manage.py) once the setup made them.
-        let (now, later): (Vec<PathBuf>, Vec<PathBuf>) =
-            open.into_iter().partition(|f| f.is_file());
-        for f in now {
-            self.open_file(&f);
+        let mut steps = Vec::new();
+        if st.git_init {
+            steps.push(super::project_setup::Step::Command {
+                label: "Create Git repository".into(),
+                program: rustpy_vcs::git_program().into(),
+                args: vec!["init".into(), "-q".into()],
+                cwd: root.clone(),
+            });
         }
-        if !steps.is_empty() {
-            self.pending_venv = Some(Box::new(super::project_setup::ProjectSetup::new(
-                root.clone(),
+        let request = if !frontend && (st.create_venv || base.is_some()) {
+            let base = base.unwrap_or_else(|| "python3".into());
+            let executable = if st.manager_executable.trim().is_empty() {
+                if matches!(manager, Manager::Virtualenv | Manager::System) {
+                    base.clone()
+                } else if manager == Manager::Uv {
+                    st.uv
+                        .clone()
+                        .or_else(|| super::project_setup::find_on_path("uv"))
+                        .unwrap_or_else(|| "uv".into())
+                } else {
+                    super::project_setup::find_on_path(manager.executable())
+                        .unwrap_or_else(|| manager.executable().into())
+                }
+            } else {
+                PathBuf::from(st.manager_executable.trim())
+            };
+            let location = if manager == Manager::System {
+                base.clone()
+            } else {
+                let value = PathBuf::from(st.environment_location.trim());
+                if value.is_absolute() {
+                    value
+                } else {
+                    root.join(value)
+                }
+            };
+            if st.create_venv && st.install_requirements && root.join("requirements.txt").is_file()
+            {
+                steps.push(super::project_setup::Step::InstallRequirements);
+            }
+            steps.push(super::project_setup::Step::SelectEnv);
+            Some(Request {
+                root: root.clone(),
+                manager,
+                existing: !st.create_venv,
+                executable,
                 base,
+                location,
+                python_version: st.python_version.trim().into(),
+                inherit_site_packages: st.inherit_site_packages,
+                install: false,
+            })
+        } else {
+            None
+        };
+        let open = template
+            .entry_files
+            .iter()
+            .map(|path| root.join(path))
+            .collect::<Vec<_>>();
+        for file in &open {
+            if file.is_file() {
+                self.open_file(file);
+            }
+        }
+        if request.is_some() || !steps.is_empty() {
+            self.pending_venv = Some(Box::new(super::project_setup::ProjectSetup::managed(
+                root,
+                request,
                 steps,
-                later,
-            )));
+                Vec::new(),
+                st.make_available_all,
+            )?));
         }
         Ok(())
     }
@@ -1008,6 +1314,13 @@ mod tests {
             interp_rx: None,
             create_main: false,
             git_init: false,
+            environment_manager: None,
+            environment_location: ".venv".into(),
+            manager_executable: String::new(),
+            python_version: "3.13".into(),
+            make_available_all: false,
+            install_requirements: true,
+            template_options: Default::default(),
             error: None,
         };
         let error = app.create_project(&next, &st).unwrap_err();
