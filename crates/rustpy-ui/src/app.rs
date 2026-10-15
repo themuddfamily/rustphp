@@ -85,6 +85,7 @@ mod endpoint_package_accessibility_tests;
 #[cfg(test)]
 mod error_description_connected_tests;
 mod error_description_ui;
+mod extract_ui;
 mod file_comparisons;
 mod file_permissions;
 #[cfg(test)]
@@ -114,6 +115,7 @@ mod indentation_preferences_tests;
 mod index_ui;
 mod inlay_code_vision;
 mod inlay_code_vision_ui;
+mod inline_ui;
 mod inplace_rename;
 mod inspection_infrastructure;
 mod install_package;
@@ -140,8 +142,8 @@ mod netsec_ui;
 mod notify_ui;
 #[cfg(test)]
 mod ordinary_controls_accessibility_tests;
-mod param_info;
 mod paragraph_ui;
+mod param_info;
 #[cfg(test)]
 mod parameter_info_connected_tests;
 mod parameter_info_ui;
@@ -150,7 +152,6 @@ mod project_dialogs;
 mod project_index;
 mod project_line_separators;
 mod project_navigation_ui;
-mod project_view_features;
 mod project_new_ui;
 mod project_open;
 #[cfg(test)]
@@ -158,6 +159,7 @@ mod project_preview_regression_tests;
 mod project_problems;
 mod project_setup;
 mod project_structure;
+mod project_view_features;
 mod push_dialog;
 #[cfg(test)]
 mod python_console_accessibility_tests;
@@ -169,7 +171,6 @@ mod refactor_ui;
 mod safe_delete_ui;
 mod move_ui;
 mod refactoring_infrastructure;
-mod extract_ui;
 mod refactoring_preferences;
 mod related_navigation;
 mod remotes_dialog;
@@ -524,6 +525,7 @@ enum Dialog {
     },
     /// Refactor › Rename… (when the rename cannot be done in place).
     Rename(Box<rename_ui::RenameDialogState>),
+    Inline(Box<inline_ui::InlineState>),
     /// Refactoring Preview of a rename.
     RenamePreview(Box<rename_ui::RenamePreviewState>),
     RefactoringPreview(Box<refactoring_infrastructure::PreviewState>),
@@ -5307,7 +5309,9 @@ impl IdeApp {
     // ----- actions -----------------------------------------------------------
 
     fn handle_action(&mut self, action: Action, ctx: &egui::Context) {
-        if self.project_view_shortcut(action,ctx) {return;}
+        if self.project_view_shortcut(action, ctx) {
+            return;
+        }
         if self.non_text_source_hidden() && hidden_source_actions::requires_visible_source(action) {
             self.set_status("Choose Source to use text editor actions");
             return;
@@ -6033,7 +6037,12 @@ impl IdeApp {
             RefactorThis => self.open_refactor_this(),
             PullMembersUp => self.open_member_refactoring(MemberRefactoring::PullUp),
             PushMembersDown => self.open_member_refactoring(MemberRefactoring::PushDown),
-            ExtractSuperclass => { if let Some(tab)=self.active.and_then(|index|self.tabs.get(index)) {let range=TextRange::empty(tab.state.primary().head());self.open_extract_dialog(extract_ui::ExtractRequest::Superclass,range);} },
+            ExtractSuperclass => {
+                if let Some(tab) = self.active.and_then(|index| self.tabs.get(index)) {
+                    let range = TextRange::empty(tab.state.primary().head());
+                    self.open_extract_dialog(extract_ui::ExtractRequest::Superclass, range);
+                }
+            }
             MakeAbstract => {
                 let Some(i) = self.active else { return };
                 self.sync_analysis_now();
@@ -6152,20 +6161,19 @@ impl IdeApp {
             ExtractField => self.start_extract(ExtractKind::Field),
             ExtractParameter => self.start_extract(ExtractKind::Parameter),
             ExtractMethod => {
-                if let Some(tab)=self.active.and_then(|index|self.tabs.get(index)) {
-                    let caret=tab.state.primary();
-                    if caret.has_selection(){self.open_extract_dialog(extract_ui::ExtractRequest::Callable,caret.range());}else{self.set_status("Select the statements to extract");}
+                if let Some(tab) = self.active.and_then(|index| self.tabs.get(index)) {
+                    let caret = tab.state.primary();
+                    if caret.has_selection() {
+                        self.open_extract_dialog(
+                            extract_ui::ExtractRequest::Callable,
+                            caret.range(),
+                        );
+                    } else {
+                        self.set_status("Select the statements to extract");
+                    }
                 }
             }
-            Inline => {
-                let Some(i) = self.active else { return };
-                let Some((analysis, file)) = self.analysis_file(i) else {
-                    return;
-                };
-                let caret = self.tabs[i].state.primary().head();
-                let r = refactor::inline_variable(&analysis, &file, caret);
-                self.apply_refactoring(r);
-            }
+            Inline => self.open_inline(),
             SafeDelete => {
                 if crate::project_tree::ProjectTree::has_focus(ctx) {
                     if let Some(path) = self.project.as_ref().and_then(|p| p.tree.selected.clone()) {
@@ -9634,7 +9642,7 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
-            Dialog::Extract(state)=>self.draw_extract_dialog(ctx,state),
+            Dialog::Extract(state) => self.draw_extract_dialog(ctx, state),
             Dialog::ChangeSignature(st) => self.draw_change_signature(ctx, st),
             Dialog::SafeDelete(st) => self.draw_safe_delete(ctx, st),
             Dialog::BookmarkDescription { index, mut text } => {
@@ -9694,6 +9702,7 @@ impl IdeApp {
                 }
             }
             Dialog::Rename(st) => self.rename_dialog(ctx, st),
+            Dialog::Inline(state) => self.inline_dialog(ctx, state),
             Dialog::RenamePreview(st) => self.rename_preview_dialog(ctx, st),
             Dialog::RefactoringPreview(st) => self.refactoring_preview_dialog(ctx, st),
             Dialog::UndoWorkspaceRefactoring(index) => {
@@ -11803,17 +11812,33 @@ impl eframe::App for IdeApp {
                     }
                     self.autoscroll_to_source(ui.ctx());
                     match action {
-                        Some(TreeAction::Invoke(path, action)) => self.project_path_action(path, action, ui.ctx()),
-                        Some(TreeAction::InvokeMany(paths, action)) => self.project_many_actions(paths, action),
-                        Some(TreeAction::Transfer(paths, target, copy)) => self.project_transfer_dialog(paths, target, copy),
-                        Some(TreeAction::Clipboard(paths, cut)) => self.project_clipboard(paths, cut, ui.ctx()),
+                        Some(TreeAction::Invoke(path, action)) => {
+                            self.project_path_action(path, action, ui.ctx())
+                        }
+                        Some(TreeAction::InvokeMany(paths, action)) => {
+                            self.project_many_actions(paths, action)
+                        }
+                        Some(TreeAction::Transfer(paths, target, copy)) => {
+                            self.project_transfer_dialog(paths, target, copy)
+                        }
+                        Some(TreeAction::Clipboard(paths, cut)) => {
+                            self.project_clipboard(paths, cut, ui.ctx())
+                        }
                         Some(TreeAction::Paste(target)) => self.project_paste(target, ui.ctx()),
                         Some(TreeAction::DeleteMany(paths)) => self.project_delete_many(paths),
                         Some(TreeAction::Analyze(path, kind)) => self.project_analyze(path, kind),
-                        Some(TreeAction::OpenAssociated(path)) => self.project_open_associated(path),
-                        Some(TreeAction::Encoding(path, encoding)) => self.project_encoding(path, encoding),
-                        Some(TreeAction::LineEndings(path, ending)) => self.project_line_endings(path, ending),
-                        Some(TreeAction::CreateGist(path)) => self.project_create_gist(path, ui.ctx()),
+                        Some(TreeAction::OpenAssociated(path)) => {
+                            self.project_open_associated(path)
+                        }
+                        Some(TreeAction::Encoding(path, encoding)) => {
+                            self.project_encoding(path, encoding)
+                        }
+                        Some(TreeAction::LineEndings(path, ending)) => {
+                            self.project_line_endings(path, ending)
+                        }
+                        Some(TreeAction::CreateGist(path)) => {
+                            self.project_create_gist(path, ui.ctx())
+                        }
                         Some(TreeAction::OpenFile(path)) => {
                             if self.settings.editor.open_in_preview_tab {
                                 self.open_preview(&path);
