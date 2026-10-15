@@ -51,6 +51,10 @@ pub(super) struct ImportCompletionJob {
     buffers: Vec<(PathBuf, u64)>,
     rx: crossbeam_channel::Receiver<Vec<rustpy_semantic::completion2::ImportCompletion>>,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
+    automatic: bool,
+    source_analysis: Arc<Analysis>,
+    source_epoch: u64,
+    document: Option<rustpy_text::DocumentId>,
 }
 
 impl ImportCompletionJob {
@@ -132,6 +136,17 @@ impl IdeApp {
         with_project: bool,
         classes_only: bool,
     ) {
+        self.start_import_completion_mode(analysis, file, caret, with_project, classes_only, false);
+    }
+    pub(super) fn start_import_completion_mode(
+        &mut self,
+        analysis: Arc<Analysis>,
+        file: Arc<rustpy_semantic::FileInfo>,
+        caret: TextSize,
+        with_project: bool,
+        classes_only: bool,
+        automatic: bool,
+    ) {
         let scope = with_project.then(|| self.project_scope()).flatten();
         let snapshot = self.everywhere.index.clone();
         let start = usize::from(self.completion.prefix_start);
@@ -155,7 +170,14 @@ impl IdeApp {
             .filter_map(|t| t.state.path.clone().map(|p| (p, t.state.doc.version())))
             .collect();
         let path = file.path.clone();
+        let source_analysis = analysis.clone();
+        let source_epoch = analysis.revision_excluding(&path);
+        let document = self.active.map(|i| self.tabs[i].state.doc.identity());
         let version = self.completion.doc_version;
+        let editor_caret = self
+            .active
+            .map(|i| self.tabs[i].state.primary().head())
+            .unwrap_or(caret);
         let (tx, rx) = crossbeam_channel::bounded(1);
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancelled = cancelled.clone();
@@ -174,12 +196,21 @@ impl IdeApp {
                 } else {
                     snapshot.import_names(&prefix, 200)
                 };
+                // A truncated symbol index cannot establish uniqueness.
+                if automatic && names.len() >= 200 {
+                    return;
+                }
                 let (analysis, files) = project_import_inputs(&analysis, scope.as_ref(), buffers);
+                if worker_cancelled.load(std::sync::atomic::Ordering::Relaxed)
+                    || (automatic && files.len() > 4096)
+                {
+                    return;
+                }
                 let id = analysis.set_file_text(&file.path, &file.text);
                 let Some(file) = analysis.file(id) else {
                     return;
                 };
-                let result = if classes_only {
+                let mut result = if classes_only {
                     rustpy_semantic::completion2::class_name_complete_with(
                         &analysis, &file, caret, &files, &names,
                     )
@@ -188,17 +219,28 @@ impl IdeApp {
                         &analysis, &file, caret, &files, &names,
                     )
                 };
+                if classes_only {
+                    result.extend(super::import_workflows::static_import_candidates(
+                        &analysis, &file, caret, &files,
+                    ));
+                }
                 let _ = tx.send(result);
             });
         self.import_completion = Some(ImportCompletionJob {
             path,
             version,
-            caret,
+            caret: editor_caret,
             buffers: versions,
+            automatic,
+            source_analysis,
+            source_epoch,
+            document,
             rx,
             cancelled,
         });
-        self.set_status("Searching import suggestions…");
+        if !automatic {
+            self.set_status("Searching import suggestions…");
+        }
     }
 
     fn poll_import_completion(&mut self, ctx: &egui::Context) {
@@ -230,10 +272,21 @@ impl IdeApp {
                 t.state.primary().head(),
                 &versions,
             )
-        }) && self.completion.explicit
+        }) && self
+            .active
+            .is_some_and(|i| Some(self.tabs[i].state.doc.identity()) == job.document)
+            && self
+                .project
+                .as_ref()
+                .is_some_and(|p| Arc::ptr_eq(&p.analysis, &job.source_analysis))
+            && job.source_analysis.revision_excluding(&job.path) == job.source_epoch
             && self.completion.doc_version == job.version
             && self.completion.caret == job.caret;
         if !valid {
+            return;
+        }
+        if job.automatic {
+            self.accept_unambiguous_import(result);
             return;
         }
         for ic in result {
@@ -734,6 +787,10 @@ mod tests {
             version: 2,
             caret: TextSize::new(5),
             buffers: buffers.clone(),
+            automatic: false,
+            source_analysis: Arc::new(Analysis::for_project(Path::new("/test"))),
+            source_epoch: 0,
+            document: None,
             rx,
             cancelled: cancelled.clone(),
         };

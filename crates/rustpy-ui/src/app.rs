@@ -100,6 +100,7 @@ mod find_bar;
 mod font_ui;
 mod formatter_tools;
 mod reformat_workflows;
+mod import_workflows;
 mod generate_methods_ui;
 #[cfg(test)]
 mod git_accessibility_tests;
@@ -705,6 +706,7 @@ pub struct IdeApp {
     completion_ui: completion_ui::CompletionUiState,
     basic_completion_ui: basic_completion_ui::BasicCompletionUi,
     import_completion: Option<index_ui::ImportCompletionJob>,
+    import_workflows: import_workflows::State,
     documentation: quick_documentation_ui::DocumentationUi,
     emmet_ui: emmet_ui::EmmetUi,
     editor_accessibility: editor_accessibility_ui::EditorAccessibility,
@@ -967,6 +969,7 @@ impl IdeApp {
             completion_ui: Default::default(),
             basic_completion_ui: Default::default(),
             import_completion: None,
+            import_workflows: Default::default(),
             documentation: Default::default(),
             emmet_ui: Default::default(),
             editor_accessibility: Default::default(),
@@ -2773,7 +2776,14 @@ impl IdeApp {
         if let Some(with_project) = import_scope {
             self.start_import_completion(analysis, file, caret, with_project, false);
         } else if explicit
+            && self.settings.code_style.show_import_popup
             && !prefix.is_empty()
+            && features::completion_context(&text, caret).is_code()
+        {
+            self.start_import_completion(analysis, file, caret, true, true);
+        } else if !explicit
+            && self.settings.code_style.show_import_popup
+            && prefix.chars().count() >= 3
             && features::completion_context(&text, caret).is_code()
         {
             self.start_import_completion(analysis, file, caret, true, true);
@@ -5504,25 +5514,7 @@ impl IdeApp {
             FindUsagesSettings => self.open_usage_settings(),
             HighlightUsagesInFile => self.highlight_usages_sticky(),
             Rename => self.rename_at_caret(),
-            OptimizeImports => {
-                if let Some(i) = self.active {
-                    if let Some((analysis, file)) = self.analysis_file(i) {
-                        let edits = rustpy_format::imports::optimize_imports_with_style(
-                            &file,
-                            &inspections::unused_import_ranges_with(&analysis, &file),
-                            &self.settings.code_style.python.imports,
-                        );
-                        if edits.is_empty() {
-                            self.set_status("Imports are already optimized");
-                        } else {
-                            self.tabs[i]
-                                .state
-                                .apply_text_edits(edits, "Optimize Imports");
-                            self.set_status("Imports optimized");
-                        }
-                    }
-                }
-            }
+            OptimizeImports => self.optimize_imports_action(),
             ToggleFindView => self.toggle_bottom(BottomTool::Find),
             SplitVertically => self.split_shared_editor(SplitDir::Horizontal),
             SplitAndMoveRight => self.split_and_move_editor(SplitDir::Horizontal),
@@ -7985,6 +7977,7 @@ impl IdeApp {
             self.document_completion_frame(ui, i, &typed, caret_rect, focused, now);
             return;
         }
+        self.import_workflow_frame(i, &typed, now, focused, ui.ctx());
         // An open lookup refreshes immediately; a new lookup waits for the
         // configured delay and is bound to this exact editor/caret/version.
         if !typed.is_empty() {
@@ -8067,6 +8060,9 @@ impl IdeApp {
             if let Some(rect) = caret_rect {
                 self.draw_completion(ui, rect);
             }
+        }
+        if focused && !typed.is_empty() && self.settings.code_style.add_unambiguous_imports_on_fly {
+            self.start_automatic_import(i, &typed);
         }
         // Parameter info: auto-show after typing '(' or ','. While it is open,
         // typing or moving the caret follows the current argument and leaving

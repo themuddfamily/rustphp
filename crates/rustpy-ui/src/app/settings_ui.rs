@@ -2539,6 +2539,11 @@ impl IdeApp {
         ui.checkbox(&mut cs.format_on_save, "Reformat code on save");
         ui.checkbox(&mut cs.format_whole_file_on_save, "Whole-file save formatting (including inactive editors)");
         ui.checkbox(&mut cs.optimize_imports_on_save, "Optimize imports on save");
+        ui.checkbox(&mut cs.optimize_imports_on_commit, "Optimize imports before commit (checked files only)");
+        ui.checkbox(&mut cs.optimize_imports_on_fly, "Optimize imports on the fly (after editing pauses)");
+        ui.checkbox(&mut cs.preview_optimize_imports, "Preview explicit Optimize Imports");
+        ui.checkbox(&mut cs.add_unambiguous_imports_on_fly, "Add unambiguous imports on the fly");
+        ui.checkbox(&mut cs.show_import_popup, "Show import popup for classes and static methods");
         ui.checkbox(&mut cs.rearrange_on_save, "Rearrange code on save");
         ui.checkbox(&mut cs.cleanup_on_save, "Code cleanup on save");
         ui.checkbox(&mut cs.show_reformat_dialog, "Show Reformat File dialog (Ctrl+Alt+L)");
