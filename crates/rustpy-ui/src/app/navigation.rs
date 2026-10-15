@@ -65,6 +65,8 @@ pub(super) struct NavState {
     choices: Vec<NavChoice>,
     /// Show Usages results for "Open in Find Window": `(title, usages)`.
     popup_usages: Option<(String, Vec<Usage>)>,
+    popup_usage_target: Option<super::usage_results_ui::Target>,
+    popup_usage_hits: Option<Vec<rustpy_search::usages::results::Hit>>,
     /// Source file and symbols at the caret for *Create New Test…*.
     create_test: Option<(PathBuf, Vec<String>)>,
     /// Find in Files results pinned to the Find tool window: `(title, matches)`.
@@ -587,8 +589,23 @@ impl IdeApp {
             .map(|r| self.tabs[i].state.doc.slice(r))
             .unwrap_or_default();
         let files = self.project_files();
-        let all = rustpy_search::usages::find_usages(&analysis, &file, offset, &files);
-        let found: Vec<Usage> = all.iter().filter(|u| !u.is_definition).cloned().collect();
+        let options = self.usage_options(&file.path);
+        let hits = rustpy_search::usages::results::search(
+            &analysis,
+            &file,
+            offset,
+            &files,
+            &options,
+            &rustpy_core::ProgressReporter::new(),
+        )
+        .unwrap_or_default();
+        let all: Vec<Usage> = hits.iter().map(|hit| hit.usage.clone()).collect();
+        let found = all.clone();
+        self.nav.popup_usage_target = Some(super::usage_results_ui::Target {
+            path: file.path.clone(),
+            offset,
+            name: name.clone(),
+        });
         match found.len() {
             0 if all.is_empty() => self.set_status(format!("Cannot find usages of '{name}'")),
             0 => self.set_status(format!("No usages of '{name}' found in the project")),
@@ -624,6 +641,7 @@ impl IdeApp {
                 ));
                 choices.push(NavChoice::UsagesInFindWindow);
                 self.nav.choices = choices;
+                self.nav.popup_usage_hits = Some(hits);
                 self.nav.popup_usages = Some((format!("Usages of '{name}' ({})", all.len()), all));
                 self.choice = Some(ChoicePopup::new(
                     ChoiceKind::Nav,
@@ -644,7 +662,17 @@ impl IdeApp {
             }
             Some(NavChoice::UsagesInFindWindow) => {
                 if let Some((title, list)) = self.nav.popup_usages.take() {
-                    self.usages_title = title;
+                    self.usages_title = title.clone();
+                    self.usage_ui.adopt(
+                        title.clone(),
+                        self.nav.popup_usage_hits.take().unwrap_or_else(|| {
+                            list.iter()
+                                .cloned()
+                                .map(rustpy_search::usages::results::Hit::from_usage)
+                                .collect()
+                        }),
+                    );
+                    self.usage_ui.target = self.nav.popup_usage_target.take();
                     self.usages = list;
                     self.nav.seen_usages_title = self.usages_title.clone();
                     self.nav.find_tab = FindTab::Usages;
@@ -847,6 +875,11 @@ impl IdeApp {
         ));
     }
 
+    pub(super) fn select_usage_results(&mut self) {
+        self.nav.find_tab = FindTab::Usages;
+        self.bottom = Some(BottomTool::Find);
+    }
+
     /// Keeps Find in Files results in the Find tool window.
     pub(super) fn pin_find_results(&mut self, title: String, matches: Vec<SearchMatch>) {
         self.nav.pinned = Some((title, matches));
@@ -863,7 +896,10 @@ impl IdeApp {
         }
         if self.nav.pinned.is_none() {
             self.nav.find_tab = FindTab::Usages;
-        } else if self.usages.is_empty() {
+        } else if self.usages.is_empty()
+            && self.usage_ui.target.is_none()
+            && !self.usage_ui.settings
+        {
             self.nav.find_tab = FindTab::Text;
         }
         if let Some((title, _)) = &self.nav.pinned {

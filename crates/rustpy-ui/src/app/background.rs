@@ -24,6 +24,7 @@ use std::sync::Weak;
 use std::time::Duration;
 
 use rustpy_core::{ProgressReporter, TaskError, TaskHandle, TaskManager, TaskResult};
+use rustpy_semantic::FileInfo;
 use rustpy_text::Document;
 
 use super::analysis_jobs::AnalysisScheduler;
@@ -40,7 +41,6 @@ pub(super) const READ_ONLY_FILE_BYTES: u64 = 100 * 1024 * 1024;
 
 /// Task keys: a newer task of the same kind replaces the running one.
 const INDEX_TASK: &str = "project-index";
-const USAGES_TASK: &str = "find-usages";
 
 /// How long the freeze notice stays up (seconds).
 const FREEZE_NOTICE_SECS: f64 = 20.0;
@@ -125,16 +125,12 @@ struct GitJob {
     handle: TaskHandle<String>,
 }
 
-/// What a finished usage search is for.
-enum UsagesPurpose {
-    /// Find Usages: list them in the Find tool window.
-    List,
-}
-
 struct UsagesJob {
-    name: String,
-    purpose: UsagesPurpose,
-    handle: TaskHandle<Vec<Usage>>,
+    target: super::usage_results_ui::Target,
+    options: rustpy_search::usages::results::Options,
+    origin: Arc<FileInfo>,
+    db: Weak<Analysis>,
+    handle: TaskHandle<Vec<rustpy_search::usages::results::Hit>>,
 }
 
 /// The project index: Go to Symbol's symbols and `(name, module)` pairs.
@@ -591,7 +587,10 @@ impl IdeApp {
         for job in [
             self.bg.index.take().map(|j| j.handle.token().clone()),
             self.bg.remap.take().map(|j| j.handle.token().clone()),
-            self.bg.usages.take().map(|j| j.handle.token().clone()),
+            {
+                self.usage_ui.searching = false;
+                self.bg.usages.take().map(|j| j.handle.token().clone())
+            },
         ]
         .into_iter()
         .flatten()
@@ -619,91 +618,170 @@ impl IdeApp {
 
     // ----- Find Usages -----------------------------------------------------
 
-    /// Starts a usage search for the symbol at the caret of tab `i`; the
-    /// project's files are listed (and searched in parallel) on the task's
-    /// thread, local symbols skip that.
-    fn spawn_usage_search(&mut self, i: usize, name: String, purpose: UsagesPurpose) -> bool {
-        let Some((analysis, file)) = self.analysis_file(i) else {
-            return false;
-        };
-        let caret = self.tabs[i].state.primary().head();
-        let root = self
-            .project
-            .as_ref()
-            .map(|p| p.root.clone())
-            .unwrap_or_default();
+    /// An owned App task; starting another search cancels only this window's job.
+    pub(super) fn start_usage_search(
+        &mut self,
+        target: super::usage_results_ui::Target,
+        options: rustpy_search::usages::results::Options,
+        analysis: Arc<Analysis>,
+        file: Arc<FileInfo>,
+    ) {
+        use rustpy_search::usages::results::Scope;
+        if let Some(old) = self.bg.usages.take() {
+            old.handle.cancel();
+        }
+        let project_scope = self.project_scope();
         let excluded = self.excluded_dirs();
+        let origin = file.clone();
+        let db = Arc::downgrade(&analysis);
+        let worker_options = options.clone();
+        let caret = target.offset;
         let title = format!(
             "Finding usages of '{}'",
-            crate::progress_ui::ellipsize(&name, 40)
+            crate::progress_ui::ellipsize(&target.name, 40)
         );
-        let handle = TaskManager::global()
-            .task(title)
-            .exclusive(USAGES_TASK)
-            .spawn(move |progress| {
-                progress.set_text("Searching for usages");
-                let files = if usages::searches_project(&analysis, &file, caret) {
-                    rustpy_search::project_files_with_progress(&root, &excluded, progress)
-                } else {
-                    Vec::new()
-                };
-                Ok(rustpy_search::usages::find_usages_with_progress(
-                    &analysis, &file, caret, &files, progress,
-                )?)
-            });
+        let handle = TaskManager::global().task(title).spawn(move |progress| {
+            progress.set_text("Searching for usages");
+            let mut files = match &worker_options.scope {
+                Scope::File(path) => vec![path.clone()],
+                Scope::OpenFiles(paths) => paths.clone(),
+                Scope::Directory(directory) => {
+                    rustpy_search::project_files_with_progress(directory, &excluded, progress)
+                }
+                Scope::Custom(roots) => {
+                    let mut files = Vec::new();
+                    for path in roots {
+                        progress.check()?;
+                        if path.is_dir() {
+                            files.extend(rustpy_search::project_files_with_progress(
+                                path, &excluded, progress,
+                            ));
+                        } else {
+                            files.push(path.clone());
+                        }
+                    }
+                    files
+                }
+                Scope::Project => {
+                    if !usages::searches_project(&analysis, &file, caret)
+                        && !worker_options.strings
+                        && !worker_options.comments
+                        && !worker_options.text_occurrences
+                        && !worker_options.implementing
+                        && !worker_options.overriding
+                    {
+                        vec![file.path.clone()]
+                    } else {
+                        project_scope
+                            .as_ref()
+                            .map(|scope| {
+                                rustpy_project::files::project_files_in_with_cancel(scope, &|| {
+                                    progress.is_cancelled()
+                                })
+                            })
+                            .unwrap_or_default()
+                    }
+                }
+            };
+            files.sort();
+            files.dedup();
+            rustpy_core::parallel::in_background_pool(|| {
+                rustpy_search::usages::results::search(
+                    &analysis,
+                    &file,
+                    caret,
+                    &files,
+                    &worker_options,
+                    progress,
+                )
+            })
+            .map_err(rustpy_core::TaskError::from)
+        });
+        self.usage_ui.begin_search();
+        self.usage_ui.target = Some(target.clone());
+        self.usage_ui.options = options.clone();
         self.bg.usages = Some(UsagesJob {
-            name,
-            purpose,
+            target,
+            options,
+            origin,
+            db,
             handle,
         });
-        true
+        self.bottom = Some(BottomTool::Find);
     }
 
-    /// Alt+F7: Find Usages into the Find tool window (searched in the background).
+    /// Alt+F7: Find Usages into the Find tool window.
     pub(super) fn find_usages(&mut self) {
         self.sync_open_tabs_now();
-        let Some(i) = self.active else { return };
-        let caret = self.tabs[i].state.primary().head();
-        let name = self.tabs[i]
-            .state
-            .doc
-            .word_range_at(caret)
-            .map(|r| self.tabs[i].state.doc.slice(r))
-            .unwrap_or_default();
-        if self.spawn_usage_search(i, name.clone(), UsagesPurpose::List) {
-            self.set_status(format!("Finding usages of '{name}'…"));
-        }
+        let Some(index) = self.active else { return };
+        let caret = self.tabs[index].state.primary().head();
+        let Some((analysis, file)) = self.analysis_file(index) else {
+            return;
+        };
+        let Some(token) = features::ident_at(&file, caret) else {
+            return;
+        };
+        let target = super::usage_results_ui::Target {
+            path: file.path.clone(),
+            offset: caret,
+            name: token.text().to_owned(),
+        };
+        let options = self.usage_options(&target.path);
+        self.set_status(format!("Finding usages of '{}'…", target.name));
+        self.start_usage_search(target, options, analysis, file);
     }
 
     fn poll_usages(&mut self) {
-        let Some(result) = self.bg.usages.as_mut().and_then(|j| j.handle.try_result()) else {
+        let Some(result) = self
+            .bg
+            .usages
+            .as_mut()
+            .and_then(|job| job.handle.try_result())
+        else {
             return;
         };
-        let job = self.bg.usages.take().expect("polled job");
-        let name = job.name;
+        let job = self.bg.usages.take().expect("polled usage job");
+        self.usage_ui.searching = false;
+        let current = self.analysis_handle();
+        if !current
+            .as_ref()
+            .zip(job.db.upgrade())
+            .is_some_and(|(current, original)| {
+                Arc::ptr_eq(current, &original)
+                    && current
+                        .current_text(&job.origin.path)
+                        .is_some_and(|text| text == job.origin.text)
+            })
+        {
+            self.set_status("Find Usages source changed; re-run the search");
+            return;
+        }
         let found = match result {
             Ok(found) => found,
             Err(TaskError::Cancelled) => {
-                self.set_status(format!("Search for usages of '{name}' cancelled"));
+                self.set_status(format!(
+                    "Search for usages of '{}' cancelled",
+                    job.target.name
+                ));
                 return;
             }
-            Err(TaskError::Failed(e)) => {
-                self.set_status(format!("Find Usages failed: {e}"));
+            Err(TaskError::Failed(error)) => {
+                self.set_status(format!("Find Usages failed: {error}"));
                 return;
             }
         };
-        match job.purpose {
-            UsagesPurpose::List => {
-                if found.is_empty() {
-                    self.set_status(format!("No usages found for '{name}'"));
-                    return;
-                }
-                self.set_status(format!("{} usage(s) of '{name}'", found.len()));
-                self.usages_title = format!("Usages of '{name}' ({})", found.len());
-                self.usages = found;
-                self.bottom = Some(BottomTool::Find);
-            }
+        if job.options.skip_single && found.len() == 1 {
+            self.navigate_to(&found[0].usage.path, found[0].usage.range);
+            self.set_status(format!("The only usage of '{}'", job.target.name));
+            return;
         }
+        self.set_status(format!("{} usage(s) of '{}'", found.len(), job.target.name));
+        self.usages_title = format!("Usages of '{}' ({})", job.target.name, found.len());
+        self.usages = found.iter().map(|hit| hit.usage.clone()).collect();
+        self.usage_ui.adopt(self.usages_title.clone(), found);
+        self.usage_ui.target = Some(job.target);
+        self.usage_ui.options = job.options;
+        self.bottom = Some(BottomTool::Find);
     }
 
     // ----- Git -------------------------------------------------------------
