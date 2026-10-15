@@ -14,6 +14,7 @@ use rustpy_semantic::infer::{Inferer, SynthKind};
 use rustpy_semantic::scope::BindingKind;
 use rustpy_semantic::types::{LiteralValue, ParamKind, Signature, Type};
 
+mod advanced;
 mod keyword_unpack;
 
 const ARGS: &str = "PyArgumentList";
@@ -44,7 +45,7 @@ const SIGNATURE_PRESERVING: &[&str] = &[
     "contextlib.asynccontextmanager",
 ];
 
-pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
+pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, version: (u32, u32), sink: &mut Sink) {
     let db = inf.db;
     let root = file.parse.syntax_node();
     let env = if file.is_stub {
@@ -72,6 +73,7 @@ pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
             _ => {}
         }
     }
+    advanced::run(inf, file, version, sink);
 }
 
 /// A checkable signature plus the names of its explicitly annotated
@@ -557,9 +559,16 @@ fn precise_arg(inf: &Inferer<'_>, file: &Arc<FileInfo>, arg: &ast::Expr) -> bool
             };
             index.is_some_and(|index| index >= 0 && (index as usize) < elements.len())
         }
-        ast::Expr::Call(c) => c
-            .callee()
-            .is_some_and(|callee| matches!(inf.type_of_expr(file, &callee), Type::Class(..))),
+        ast::Expr::Call(c) => {
+            c.callee()
+                .is_some_and(|callee| match inf.type_of_expr(file, &callee) {
+                    Type::Class(..) => true,
+                    Type::Function(signature)
+                    | Type::Callable(signature)
+                    | Type::BoundMethod(signature, _) => advanced::known(&signature.ret),
+                    _ => false,
+                })
+        }
         _ => false,
     }
 }
@@ -799,8 +808,23 @@ fn check_arg_type(
     if inf.typed_dict_literal_compatible(file, arg, param) == Some(true) {
         return;
     }
+    if let Some(message) = advanced::typed_dict_error(inf, file, arg, param) {
+        sink.push(
+            arg.text_range(),
+            Severity::Warning,
+            "PyTypedDict",
+            message,
+            Vec::new(),
+        );
+        return;
+    }
     let arg_ty = inf.type_of_expr(file, arg);
     if let Some(msg) = incompatible_message_checked(inf, &arg_ty, param, checkable) {
+        let msg = if let Some(detail) = advanced::protocol_detail(inf, &arg_ty, param) {
+            format!("{msg}; {detail}")
+        } else {
+            msg
+        };
         sink.push(arg.text_range(), Severity::Warning, TYPES, msg, Vec::new());
     }
 }
@@ -861,6 +885,9 @@ fn simple_param_bounded(
     depth: usize,
     active: &mut Vec<String>,
 ) -> bool {
+    if depth >= 16 {
+        return false;
+    }
     match t {
         Type::LiteralString | Type::LiteralStringValue => true,
         Type::DeclaredTypeVar(definition) => {
@@ -886,8 +913,19 @@ fn simple_param_bounded(
             active.pop();
             precise
         }
-        Type::None => true,
-        Type::Instance(c, _) => {
+        Type::None | Type::Never | Type::Literal(_) => true,
+        Type::Callable(signature) => {
+            signature.params.len() <= 128
+                && signature.params.iter().all(|p| advanced::known(&p.ty))
+                && advanced::known(&signature.ret)
+        }
+        Type::Tuple(items) => {
+            items.len() <= 128
+                && items
+                    .iter()
+                    .all(|item| simple_param_bounded(inf, item, depth + 1, active))
+        }
+        Type::Instance(c, _) | Type::Class(c, _) => {
             let Some(info) = inf.class_info(c) else {
                 return false;
             };
@@ -902,10 +940,11 @@ fn simple_param_bounded(
             }
         }
         Type::Union(ps) => {
-            !ps.is_empty()
+            ps.len() <= 128
+                && !ps.is_empty()
                 && ps
                     .iter()
-                    .all(|p| simple_param_bounded(inf, p, depth, active))
+                    .all(|p| simple_param_bounded(inf, p, depth + 1, active))
         }
         _ => false,
     }
@@ -1045,8 +1084,18 @@ fn check_returns(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sin
         .filter_map(ast::ReturnStmt::cast)
     {
         match ret.value() {
-            Some(v) if is_literal_like(&v) => {
+            Some(v) if is_literal_like(&v) || precise_arg(inf, file, &v) => {
                 if inf.typed_dict_literal_compatible(file, &v, &ann_ty) == Some(true) {
+                    continue;
+                }
+                if let Some(message) = advanced::typed_dict_error(inf, file, &v, &ann_ty) {
+                    sink.push(
+                        v.text_range(),
+                        Severity::Warning,
+                        "PyTypedDict",
+                        message,
+                        Vec::new(),
+                    );
                     continue;
                 }
                 let t = inf.type_of_expr(file, &v);
@@ -1073,11 +1122,21 @@ fn check_ann_assign(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, 
     };
     let constructor_call =
         matches!(value.clone().unparen(), ast::Expr::Call(_)) && precise_arg(inf, file, &value);
-    if !is_literal_like(&value) && !constructor_call {
+    if !is_literal_like(&value) && !constructor_call && !precise_arg(inf, file, &value) {
         return;
     }
     let ann_ty = inf.annotation_type(file, &ann);
     if inf.typed_dict_literal_compatible(file, &value, &ann_ty) == Some(true) {
+        return;
+    }
+    if let Some(message) = advanced::typed_dict_error(inf, file, &value, &ann_ty) {
+        sink.push(
+            value.text_range(),
+            Severity::Warning,
+            "PyTypedDict",
+            message,
+            Vec::new(),
+        );
         return;
     }
     let t = inf.type_of_expr(file, &value);
@@ -1212,14 +1271,29 @@ mod protocol_consumer_tests {
     }
     #[test]
     fn compatible_protocol_method_does_not_warn() {
-        assert_eq!(type_warnings("from typing import Protocol\nclass P(Protocol):\n    def run(self,value:int)->object: ...\nclass C:\n    def run(self,value:object)->str: return 'ok'\ndef consume(value:P): pass\nconsume(C())\n"), 0);
+        assert_eq!(
+            type_warnings(
+                "from typing import Protocol\nclass P(Protocol):\n    def run(self,value:int)->object: ...\nclass C:\n    def run(self,value:object)->str: return 'ok'\ndef consume(value:P): pass\nconsume(C())\n"
+            ),
+            0
+        );
     }
     #[test]
     fn unknown_argument_keeps_conservative_protocol_policy() {
-        assert_eq!(type_warnings("from typing import Protocol, Any\nclass P(Protocol):\n    def run(self,value:int)->str: ...\ndef consume(value:P): pass\ndef f(value:Any):\n    consume(value)\n"), 0);
+        assert_eq!(
+            type_warnings(
+                "from typing import Protocol, Any\nclass P(Protocol):\n    def run(self,value:int)->str: ...\ndef consume(value:P): pass\ndef f(value:Any):\n    consume(value)\n"
+            ),
+            0
+        );
     }
     #[test]
     fn fake_protocol_base_keeps_existing_conservative_inspection_policy() {
-        assert_eq!(type_warnings("class Protocol: pass\nclass P(Protocol):\n    def run(self,value:int)->str: ...\nclass C: pass\ndef consume(value:P): pass\nconsume(C())\n"), 0);
+        assert_eq!(
+            type_warnings(
+                "class Protocol: pass\nclass P(Protocol):\n    def run(self,value:int)->str: ...\nclass C: pass\ndef consume(value:P): pass\nconsume(C())\n"
+            ),
+            0
+        );
     }
 }
