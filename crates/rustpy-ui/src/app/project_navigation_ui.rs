@@ -66,7 +66,9 @@ impl IdeApp {
                 tab.preview = false;
             }
         }
-        if !self.settings.editor.autoscroll_from_source {
+        if !self.settings.editor.autoscroll_from_source
+            && !self.settings.editor.project_view.always_select_opened
+        {
             self.project_navigation.source = None;
             return;
         }

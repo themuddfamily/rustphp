@@ -150,6 +150,7 @@ mod project_dialogs;
 mod project_index;
 mod project_line_separators;
 mod project_navigation_ui;
+mod project_view_features;
 mod project_new_ui;
 mod project_open;
 #[cfg(test)]
@@ -890,6 +891,7 @@ pub struct IdeApp {
     nav: navigation::NavState,
     scope_ui: scope_ui::ScopeUi,
     project_navigation: project_navigation_ui::ProjectNavigationUi,
+    project_view: project_view_features::ProjectViewUi,
     last_edit_time: f64,
     status: Option<(String, f64)>,
     focus_editor: bool,
@@ -1122,6 +1124,7 @@ impl IdeApp {
             nav: Default::default(),
             scope_ui: Default::default(),
             project_navigation: Default::default(),
+            project_view: Default::default(),
             symbol_indexes: Default::default(),
             updates: Default::default(),
             docs: Default::default(),
@@ -5274,6 +5277,7 @@ impl IdeApp {
     /// document behind it).
     fn editor_controls_available(&self) -> bool {
         self.editor_accessibility.owner.is_none()
+            && !self.project_view.modal_active()
             && !self.intention_menu.dialog_active()
             && !self.bg.problems.infrastructure.dialog
             && !self.emmet_ui.active()
@@ -5457,6 +5461,7 @@ impl IdeApp {
     // ----- actions -----------------------------------------------------------
 
     fn handle_action(&mut self, action: Action, ctx: &egui::Context) {
+        if self.project_view_shortcut(action,ctx) {return;}
         if self.non_text_source_hidden() && hidden_source_actions::requires_visible_source(action) {
             self.set_status("Choose Source to use text editor actions");
             return;
@@ -11853,6 +11858,7 @@ impl eframe::App for IdeApp {
             self.select_in(target, ctx);
         }
         self.observe_navigation();
+        self.project_view_dialog(ctx);
         self.autoscroll_from_source();
         self.refresh_git(now);
         if self.run_panel.poll() || self.run_panel.has_running() {
@@ -12062,6 +12068,7 @@ impl eframe::App for IdeApp {
                         "Show Members in Project View",
                     );
                     self.project_members_view(ui);
+                    self.project_view_toolbar(ui);
                     let mut action = None;
                     let keyboard = self.editor_controls_available();
                     if let Some(p) = &mut self.project {
@@ -12070,6 +12077,17 @@ impl eframe::App for IdeApp {
                     }
                     self.autoscroll_to_source(ui.ctx());
                     match action {
+                        Some(TreeAction::Invoke(path, action)) => self.project_path_action(path, action, ui.ctx()),
+                        Some(TreeAction::InvokeMany(paths, action)) => self.project_many_actions(paths, action),
+                        Some(TreeAction::Transfer(paths, target, copy)) => self.project_transfer_dialog(paths, target, copy),
+                        Some(TreeAction::Clipboard(paths, cut)) => self.project_clipboard(paths, cut, ui.ctx()),
+                        Some(TreeAction::Paste(target)) => self.project_paste(target, ui.ctx()),
+                        Some(TreeAction::DeleteMany(paths)) => self.project_delete_many(paths),
+                        Some(TreeAction::Analyze(path, kind)) => self.project_analyze(path, kind),
+                        Some(TreeAction::OpenAssociated(path)) => self.project_open_associated(path),
+                        Some(TreeAction::Encoding(path, encoding)) => self.project_encoding(path, encoding),
+                        Some(TreeAction::LineEndings(path, ending)) => self.project_line_endings(path, ending),
+                        Some(TreeAction::CreateGist(path)) => self.project_create_gist(path, ui.ctx()),
                         Some(TreeAction::OpenFile(path)) => {
                             if self.settings.editor.open_in_preview_tab {
                                 self.open_preview(&path);

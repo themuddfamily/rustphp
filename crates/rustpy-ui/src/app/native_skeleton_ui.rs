@@ -93,6 +93,14 @@ pub(super) struct NativeSkeletonUi {
     records: Vec<Record>,
 }
 impl NativeSkeletonUi {
+    /// Already published, trusted catalogue only; browsing never starts a target process.
+    pub(super) fn published_module_names(&self) -> Vec<String> {
+        self.records
+            .iter()
+            .map(|record| record.module_name.clone())
+            .collect()
+    }
+
     fn cancel(&mut self, revoke: bool) {
         self.domain.cancel();
         if let Some(job) = self.active.take() {

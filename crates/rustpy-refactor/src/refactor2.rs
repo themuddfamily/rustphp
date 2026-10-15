@@ -1525,6 +1525,208 @@ pub fn rename_module(
     Ok(ops)
 }
 
+/// Relocate a Python module/package, retaining import bindings and the meaning
+/// of relative imports inside the moved tree. All edits precede the physical move.
+pub fn move_module(
+    db: &Analysis,
+    root: &Path,
+    source: &Path,
+    destination: &Path,
+    project_files: &[PathBuf],
+) -> Result<Vec<FileOp>, String> {
+    if destination.exists() || destination.starts_with(source) {
+        return Err("Conflicting or recursive module destination".into());
+    }
+    let package = source.is_dir();
+    let old_file = if package {
+        source.join("__init__.py")
+    } else {
+        source.into()
+    };
+    let new_file = if package {
+        destination.join("__init__.py")
+    } else {
+        destination.into()
+    };
+    let old = module_name_for(db, root, &old_file).ok_or("Source is not importable")?;
+    let new = module_name_for(db, root, &new_file).ok_or("Destination is not importable")?;
+    if !new.split('.').all(is_identifier) {
+        return Err("Destination package components must be Python identifiers".into());
+    }
+    let new_leaf = new.rsplit('.').next().unwrap_or(&new);
+    let new_parent = new.rsplit_once('.').map(|(parent, _)| parent).unwrap_or("");
+    let mut result = Vec::new();
+    for file in load_files(db, project_files) {
+        let mut edits = Vec::new();
+        let mut rewritten = HashSet::new();
+        for site in module_imports(db, root, &file, &old) {
+            match site {
+                ModuleImport::Import {
+                    alias,
+                    dotted,
+                    path,
+                } => {
+                    let Some(replacement) = rewrite_dotted(&path, &old, &new) else {
+                        continue;
+                    };
+                    if alias.alias().is_some() {
+                        edits.push((dotted.text_range(), replacement));
+                    } else {
+                        // Preserve the old lexical binding. For `import old.pkg`,
+                        // its uses are rewritten through the actual bound reference IDs.
+                        edits.push((dotted.text_range(), replacement.clone()));
+                        if let Some(name) = alias.name_token() {
+                            if let Some((binding, _)) =
+                                file.scopes.binding_at(name.text_range().start())
+                            {
+                                let old_first = path.split('.').next().unwrap_or("");
+                                let new_first = replacement.split('.').next().unwrap_or("");
+                                for reference in file.scopes.references_to(binding) {
+                                    let root = file.parse.syntax_node();
+                                    let token = root
+                                        .token_at_offset(reference.range.start())
+                                        .right_biased();
+                                    let access = token
+                                        .into_iter()
+                                        .flat_map(|token| token.parent_ancestors())
+                                        .take_while(|node| {
+                                            matches!(
+                                                node.kind(),
+                                                SyntaxKind::NAME_EXPR | SyntaxKind::ATTRIBUTE_EXPR
+                                            )
+                                        })
+                                        .find(|node| {
+                                            node.text()
+                                                .to_string()
+                                                .split_whitespace()
+                                                .collect::<String>()
+                                                == path
+                                        });
+                                    if let Some(access) = access {
+                                        edits.push((access.text_range(), replacement.clone()));
+                                    } else if old_first != new_first {
+                                        edits.push((reference.range, new_first.into()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                ModuleImport::From { imp, abs, .. } => {
+                    if !rewritten.insert(imp.syntax().text_range()) {
+                        continue;
+                    }
+                    let Some(replacement) = rewrite_dotted(&abs, &old, &new) else {
+                        continue;
+                    };
+                    let aliases = if imp.is_star() {
+                        "*".into()
+                    } else {
+                        imp.aliases()
+                            .map(|alias| alias.syntax().text().to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    edits.push((
+                        imp.syntax().text_range(),
+                        format!("from {replacement} import {aliases}"),
+                    ));
+                }
+                ModuleImport::FromAlias { alias } => {
+                    let Some(imp) = alias.syntax().parent().and_then(ast::ImportFromStmt::cast)
+                    else {
+                        continue;
+                    };
+                    if !rewritten.insert(imp.syntax().text_range()) {
+                        continue;
+                    }
+                    let written = imp.module_path();
+                    let prefix = &file.text[..usize::from(imp.syntax().text_range().start())];
+                    let indent = prefix
+                        .rsplit('\n')
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take_while(|character| character.is_whitespace())
+                        .collect::<String>();
+                    let mut statements = Vec::new();
+                    for item in imp.aliases() {
+                        if item.syntax().text_range() == alias.syntax().text_range() {
+                            let binding = item
+                                .alias()
+                                .map(|token| token.text().to_string())
+                                .unwrap_or_else(|| item.name());
+                            if new_parent.is_empty() {
+                                statements.push(format!("import {new_leaf} as {binding}"));
+                            } else {
+                                statements.push(format!(
+                                    "from {new_parent} import {new_leaf} as {binding}"
+                                ));
+                            }
+                        } else {
+                            statements
+                                .push(format!("from {written} import {}", item.syntax().text()));
+                        }
+                    }
+                    edits.push((
+                        imp.syntax().text_range(),
+                        statements.join(&format!("\n{indent}")),
+                    ));
+                }
+            }
+        }
+        if file.path == source || file.path.starts_with(source) {
+            if let Some(module) = module_name_for(db, root, &file.path) {
+                for imp in file
+                    .parse
+                    .syntax_node()
+                    .descendants()
+                    .filter_map(ast::ImportFromStmt::cast)
+                    .filter(|import| import.level() > 0)
+                {
+                    if !rewritten.insert(imp.syntax().text_range()) {
+                        continue;
+                    }
+                    let written = imp.module().map(|module| module.path()).unwrap_or_default();
+                    let absolute =
+                        absolute_module(&module, file.is_package_init(), imp.level(), &written);
+                    let target = rewrite_dotted(&absolute, &old, &new).unwrap_or(absolute);
+                    if target.is_empty() {
+                        return Err(
+                            "Cannot preserve a relative import above the source root".into()
+                        );
+                    }
+                    let aliases = if imp.is_star() {
+                        "*".into()
+                    } else {
+                        imp.aliases()
+                            .map(|alias| alias.syntax().text().to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    edits.push((
+                        imp.syntax().text_range(),
+                        format!("from {target} import {aliases}"),
+                    ));
+                }
+            }
+        }
+        edits.sort_by_key(|(range, _)| range.start());
+        edits.dedup_by_key(|(range, _)| *range);
+        if edits
+            .windows(2)
+            .any(|pair| pair[0].0.end() > pair[1].0.start())
+        {
+            return Err("Overlapping module-move edits".into());
+        }
+        if !edits.is_empty() {
+            result.push(FileOp::Edit(file.path.clone(), edits));
+        }
+    }
+    result.push(FileOp::Move(source.into(), destination.into()));
+    Ok(result)
+}
+
 /// One way an import statement names a module (or something inside it).
 enum ModuleImport {
     /// `import module[.sub] [as x]`: the alias, its dotted name and the path written.
