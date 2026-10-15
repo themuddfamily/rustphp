@@ -392,7 +392,7 @@ impl IdeApp {
                             doc.identity() == tab.state.doc.identity()
                         })
                     {
-                        let doc = tab.state.doc.clone();
+                        let doc = tab.state.doc.share();
                         let history = doc.current_history();
                         documents.push((doc, history, history));
                     }
@@ -425,7 +425,7 @@ impl IdeApp {
                         .iter()
                         .any(|(doc, _, _)| doc.identity() == tab.state.doc.identity())
                     {
-                        let doc = tab.state.doc.clone();
+                        let doc = tab.state.doc.share();
                         let history = doc.current_history();
                         documents.push((doc, history, history));
                     }
@@ -460,8 +460,11 @@ impl IdeApp {
                 }
             }
         }
-        for (doc, _, after) in &mut group.documents {
+        for (doc, before, after) in &mut group.documents {
             *after = doc.current_history();
+            if *before != *after {
+                doc.mark_refactoring();
+            }
         }
         if group.filesystem.is_none() {
             group.documents.retain(|(_, before, after)| before != after);
@@ -470,20 +473,6 @@ impl IdeApp {
             if let Some(tab) = self.tabs.iter().find(|t| t.state.doc.identity() == *id) {
                 *after = tab.state.path.clone();
             }
-        }
-        if let Some(fs) = &mut group.filesystem {
-            if fs.finish().is_err() {
-                self.set_status(
-                    "Refactoring applied; filesystem Undo snapshot could not be retained",
-                );
-                return;
-            }
-        }
-        for (path, _, after) in &mut group.disk {
-            let Ok(Some(bytes)) = disk_bytes(path) else {
-                return;
-            };
-            *after = bytes;
         }
         group.disk.retain(|(_, before, after)| before != after);
         if group.filesystem.is_some() || group.documents.len() + group.disk.len() > 1 {
@@ -947,8 +936,288 @@ impl UndoGroup {
     pub(super) fn set_title(&mut self, title: &str) {
         self.title = title.into();
     }
+
+    /// Capture the successful poststate before committing any editor histories.
+    fn prepare_poststate(&mut self) -> Result<(), String> {
+        if let Some(fs) = &mut self.filesystem {
+            fs.finish()?;
+        }
+        for (path, _, after) in &mut self.disk {
+            *after = disk_bytes(path)?.ok_or("A refactoring target disappeared")?;
+        }
+        Ok(())
+    }
+
+    fn rollback_disk(&mut self) -> Result<(), String> {
+        if let Some(fs) = &mut self.filesystem {
+            // This synchronous apply still owns the plan. Capture partial creates,
+            // moves and deletes, including a partially written failed Create.
+            fs.finish()?;
+            return fs.restore();
+        }
+        let mut errors = Vec::new();
+        for (path, before, _) in &self.disk {
+            let vfs = rustpy_core::vfs::Vfs::new();
+            let limits = rustpy_core::vfs::ReadLimits::default();
+            let result = vfs
+                .read(path, limits)
+                .map_err(|e| e.to_string())
+                .and_then(|snapshot| {
+                    if snapshot.bytes.as_ref() == before.as_slice() {
+                        return Ok(());
+                    }
+                    crate::editor::save_actions::checked_write(
+                        &vfs,
+                        path,
+                        before,
+                        Some(snapshot.revision),
+                        limits,
+                    )
+                    .map_err(|e| e.to_string())
+                });
+            if let Err(error) = result {
+                errors.push(format!("{}: {error}", path.display()));
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
 }
 impl IdeApp {
+    pub(super) fn apply_file_ops_atomically(
+        &mut self,
+        mut ops: Vec<FileOp>,
+        title: &str,
+    ) -> Vec<String> {
+        if ops.is_empty() {
+            return Vec::new();
+        }
+        if let Err(error) = self.validate_refactoring_ops(&ops) {
+            self.set_status(&error);
+            return vec![error];
+        }
+        let _operation = match self.project.as_ref().and_then(|p| p.git.as_ref()) {
+            Some(git) => match rustpy_vcs::RepositoryOperation::enter(git.root(), title) {
+                Ok(operation) => Some(operation),
+                Err(error) => {
+                    self.set_status(error.to_string());
+                    return vec![error.to_string()];
+                }
+            },
+            None => None,
+        };
+        let Some(mut group) = self.capture_refactoring_group(&ops) else {
+            let error = "Cannot retain a bounded Undo snapshot; refactoring was not applied";
+            self.set_status(error);
+            return vec![error.into()];
+        };
+        group.set_title(title);
+        let mut scopes = Vec::new();
+        for (document, _, _) in &group.documents {
+            let mut document = document.share();
+            if document.transaction_depth() != 0 {
+                let error = "Finish the active editor transaction before refactoring";
+                self.set_status(error);
+                let mut errors = vec![error.into()];
+                errors.extend(self.rollback_refactoring_scopes(&mut scopes));
+                return errors;
+            }
+            let selections = self
+                .tabs
+                .iter()
+                .find(|tab| tab.state.doc.identity() == document.identity())
+                .map(|tab| tab.state.selections())
+                .unwrap_or_default();
+            match document.begin_transaction(&selections, Some(title)) {
+                Ok(token) => scopes.push((document, token)),
+                Err(error) => {
+                    self.set_status(error.to_string());
+                    let mut errors = vec![error.to_string()];
+                    errors.extend(self.rollback_refactoring_scopes(&mut scopes));
+                    return errors;
+                }
+            }
+        }
+        // Edits refer to the original paths, before physical moves/deletions.
+        ops.sort_by_key(|op| !matches!(op, FileOp::Edit(_, _)));
+        let touched_paths = refactor_ui::file_op_paths(&ops);
+        let mut moves = Vec::new();
+        let mut deletes = Vec::new();
+        let mut failed = None;
+        for op in &ops {
+            if let Err(error) = self.apply_refactoring_operation(op, title) {
+                failed = Some(error);
+                break;
+            }
+            match op {
+                FileOp::Move(from, to) => moves.push((from.clone(), to.clone())),
+                FileOp::Delete(path) => deletes.push(path.clone()),
+                _ => {}
+            }
+        }
+        if failed.is_none() {
+            failed = group.prepare_poststate().err();
+        }
+        if let Some(error) = failed {
+            let mut errors = vec![error];
+            errors.extend(self.rollback_refactoring_scopes(&mut scopes));
+            if let Err(error) = group.rollback_disk() {
+                errors.push(format!("Rollback could not restore all files: {error}"));
+            }
+            self.invalidate_analysis_paths(&touched_paths);
+            self.sync_analysis_now();
+            if let Some(project) = &mut self.project {
+                project.tree.invalidate_all();
+            }
+            self.set_status(format!("{title} was not completed: {}", errors.join("; ")));
+            return errors;
+        }
+        for (mut document, token) in scopes {
+            let selections = self
+                .tabs
+                .iter()
+                .find(|tab| tab.state.doc.identity() == document.identity())
+                .map(|tab| tab.state.selections())
+                .unwrap_or_default();
+            document
+                .commit_transaction(token, &selections)
+                .expect("the synchronous refactoring owns the outer editor scope");
+        }
+        // Publish editor/navigation/index side effects only after every write
+        // and recoverable poststate capture succeeded.
+        for (from, to) in moves {
+            if let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) {
+                let _ = git.track_move(&from, &to);
+            }
+            for tab in &mut self.tabs {
+                if let Some(rest) = tab
+                    .state
+                    .path
+                    .as_ref()
+                    .and_then(|path| path.strip_prefix(&from).ok())
+                    .map(Path::to_path_buf)
+                {
+                    tab.state.path = Some(to.join(rest));
+                    tab.state.synced_version = None;
+                }
+            }
+            self.nav.history.rename_file(&from, Some(&to));
+        }
+        self.finish_refactoring_group(group);
+        let deleted_tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| {
+                tab.state
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| deletes.iter().any(|root| path.starts_with(root)))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for index in deleted_tabs.into_iter().rev() {
+            self.close_tab(index);
+        }
+        if let Some(project) = &mut self.project {
+            project.tree.invalidate_all();
+        }
+        self.invalidate_analysis_paths(&touched_paths);
+        self.reload_changed_files();
+        self.sync_analysis_now();
+        self.set_status(format!("{title}: {} file operation(s) applied", ops.len()));
+        Vec::new()
+    }
+
+    fn apply_refactoring_operation(&mut self, op: &FileOp, title: &str) -> Result<(), String> {
+        match op {
+            FileOp::Edit(path, edits) => {
+                if let Some(index) = self.tab_of(path) {
+                    let before = self.tabs[index].state.doc.text();
+                    let expected = refactor::try_apply_edits(&before, edits)
+                        .map_err(|error| error.to_string())?;
+                    self.snapshot(index, &format!("Before {title}"));
+                    self.tabs[index]
+                        .state
+                        .apply_text_edits(edits.clone(), title);
+                    if self.tabs[index].state.doc.text() != expected {
+                        return Err(format!(
+                            "{}: editor rejected the refactoring",
+                            path.display()
+                        ));
+                    }
+                    Ok(())
+                } else {
+                    if let Ok(text) = std::fs::read_to_string(path) {
+                        crate::history_store::snapshot_text(
+                            &crate::history_store::base_dir(),
+                            self.project.as_ref().map(|p| p.root.as_path()),
+                            path,
+                            &text,
+                            &format!("Before {title}"),
+                        );
+                    }
+                    refactor_ui::edit_closed_file(path, edits)
+                }
+            }
+            FileOp::Create(path, text) => {
+                use std::io::Write;
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .map_err(|e| e.to_string())?;
+                file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+                file.sync_all().map_err(|e| e.to_string())
+            }
+            FileOp::Move(from, to) => {
+                if let Some(parent) = to.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::fs::rename(from, to).map_err(|e| {
+                    format!("Could not move {} to {}: {e}", from.display(), to.display())
+                })
+            }
+            FileOp::Delete(path) => {
+                self.snapshot_before_delete(std::slice::from_ref(path));
+                if path.is_dir() {
+                    std::fs::remove_dir_all(path)
+                } else {
+                    std::fs::remove_file(path)
+                }
+                .map_err(|e| e.to_string())
+            }
+        }
+    }
+
+    fn rollback_refactoring_scopes(
+        &mut self,
+        scopes: &mut Vec<(rustpy_text::Document, rustpy_text::TransactionToken)>,
+    ) -> Vec<String> {
+        let mut errors = Vec::new();
+        for (mut document, token) in scopes.drain(..).rev() {
+            let result = if let Some(tab) = self
+                .tabs
+                .iter_mut()
+                .find(|tab| tab.state.doc.identity() == document.identity())
+            {
+                tab.state.rollback_transaction(token)
+            } else {
+                document.rollback_transaction(token).map(|_| ())
+            };
+            if let Err(error) = result {
+                errors.push(format!("Editor rollback failed: {error}"));
+            }
+        }
+        errors
+    }
+
     pub(super) fn request_workspace_refactoring_undo(&mut self) -> bool {
         if !matches!(self.dialog, Dialog::None) {
             return false;
@@ -1100,6 +1369,94 @@ impl UndoGroup {
 #[cfg(test)]
 mod filesystem_tests {
     use super::*;
+    #[test]
+    fn late_create_failure_restores_open_history_closed_bytes_and_earlier_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = dir.path().join("open.py");
+        let closed = dir.path().join("closed.py");
+        let deleted = dir.path().join("deleted.bin");
+        let blocker = dir.path().join("new_parent");
+        let original_bytes = b"\xef\xbb\xbfvalue = 1\r\n";
+        std::fs::write(&open, "value = 1\n").unwrap();
+        std::fs::write(&closed, original_bytes).unwrap();
+        std::fs::write(&deleted, [0, 255, 128]).unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        let mut state = EditorState::from_text("value = 1\n", Language::Python);
+        state.path = Some(open.clone());
+        app.push_tab(state);
+        let history = app.tabs[0].state.doc.current_history();
+        let selections = app.tabs[0].state.selections();
+        let failures = app.apply_file_ops_failures(
+            vec![
+                FileOp::Edit(
+                    open.clone(),
+                    vec![(
+                        TextRange::at(TextSize::new(8), TextSize::new(1)),
+                        "2".into(),
+                    )],
+                ),
+                FileOp::Edit(
+                    closed.clone(),
+                    vec![(
+                        TextRange::at(TextSize::new(8), TextSize::new(1)),
+                        "2".into(),
+                    )],
+                ),
+                FileOp::Delete(deleted.clone()),
+                FileOp::Create(blocker.clone(), "not a directory".into()),
+                FileOp::Create(blocker.join("child.py"), "value = 3\n".into()),
+            ],
+            "Atomic refactoring",
+        );
+        assert!(!failures.is_empty());
+        assert_eq!(app.tabs[0].state.doc.text(), "value = 1\n");
+        assert_eq!(app.tabs[0].state.doc.current_history(), history);
+        assert_eq!(app.tabs[0].state.doc.transaction_depth(), 0);
+        assert_eq!(app.tabs[0].state.selections(), selections);
+        assert!(!app.tabs[0].state.doc.undo_is_refactoring());
+        assert_eq!(std::fs::read(&closed).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(&deleted).unwrap(), [0, 255, 128]);
+        assert!(!blocker.exists());
+        assert!(app.refactoring_groups.is_empty());
+    }
+
+    #[test]
+    fn failed_plan_keeps_moved_and_deleted_editors_open_at_original_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("original.py");
+        let moved = dir.path().join("moved.py");
+        let deleted = dir.path().join("delete.py");
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&from, "original\n").unwrap();
+        std::fs::write(&deleted, "delete\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        for (path, text) in [(&from, "original\n"), (&deleted, "delete\n")] {
+            let mut state = EditorState::from_text(text, Language::Python);
+            state.path = Some(path.clone());
+            app.push_tab(state);
+        }
+        assert!(!app
+            .apply_file_ops_failures(
+                vec![
+                    FileOp::Move(from.clone(), moved.clone()),
+                    FileOp::Delete(deleted.clone()),
+                    FileOp::Create(blocker.clone(), String::new()),
+                    FileOp::Create(blocker.join("child"), String::new()),
+                ],
+                "Fail after moving",
+            )
+            .is_empty());
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.tabs[0].state.path.as_ref(), Some(&from));
+        assert_eq!(app.tabs[1].state.path.as_ref(), Some(&deleted));
+        assert_eq!(std::fs::read_to_string(&from).unwrap(), "original\n");
+        assert_eq!(std::fs::read_to_string(&deleted).unwrap(), "delete\n");
+        assert!(!moved.exists());
+        assert!(!blocker.exists());
+        assert!(app.closed_tabs.is_empty());
+        assert!(app.refactoring_groups.is_empty());
+    }
+
     #[test]
     fn filesystem_move_create_delete_restore_exact_bytes_and_refuse_later_work() {
         let dir = tempfile::tempdir().unwrap();
