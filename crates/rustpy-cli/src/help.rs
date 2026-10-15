@@ -13,7 +13,8 @@ Usage:
   rustpy [options] [--line <n>] [--column <n>] [--wait] [<path> ...]
   rustpy diff <left> <right> [<base>]
   rustpy merge <left> <right> [<base>] <output>
-  rustpy http <file.http> [--env name] [--request name-or-index] [--var key=value] [--timeout ms] [--json]
+  rustpy http <file.http> [--env name] [--request name-or-index]
+              [--var key=value] [--timeout ms] [--json]
   rustpy format [options] <path> ...
   rustpy inspect <project> <profile> <output-dir> [options]
   rustpy test [options] [<target> ...] [-- <framework-argument> ...]
@@ -157,7 +158,7 @@ inspection could not run (bad arguments, unknown profile, unwritable output).
 ";
 
 const TEST: &str = "\
-Usage: rustpy [--headless] test [options] [<target> ...] [-- <framework-argument> ...]
+Usage: rustpy test [--headless] [options] [<target> ...] [-- <framework-argument> ...]
 
 Runs the IDE test engine without a window. Targets use paths or pytest-style node
 ids; absent targets run the project suite. Framework arguments after -- are passed
@@ -207,6 +208,32 @@ any other path is the script itself. A file that is not a RustPy launcher is onl
 replaced with --force.
 ";
 
+const HTTP: &str = "\
+Usage: rustpy http <file.http> [--env name] [--request name-or-index]
+                   [--var key=value] [--timeout ms] [--json]
+
+Runs captured HTTP requests, environments, authentication helpers, JavaScript
+handlers and protocol adapters.
+
+Exit status: 0 when all requests and assertions succeed, 1 on request failures,
+2 on invalid input.
+";
+
+const REMOTE_SERVER: &str = "\
+Usage: rustpy remote-server --root DIRECTORY --admit-client
+
+Runs the bounded Gateway protocol over stdio for one explicitly admitted client.
+Requires matching client/server versions. Does not execute project startup hooks
+or probe interpreters. Use an authenticated SSH/container/WSL transport.
+";
+
+const LSP: &str = "\
+Usage: rustpy lsp [global options]
+
+Runs the language server over stdio. Logs never go to stdout.
+Global options are accepted before or after lsp.
+";
+
 /// The usage text for `command` (`None`: the overview).
 const DIAGNOSTICS: &str = "\
 Usage: rustpy diagnostics [--output <archive.tar.gz>] [global options]
@@ -228,12 +255,12 @@ pub fn usage(command: Option<&str>) -> String {
         Some("open") => OPEN,
         Some("diff") => DIFF,
         Some("merge") => MERGE,
-        Some("http") => "Usage: rustpy http <file.http> [--env name] [--request name-or-index] [--var key=value] [--timeout ms] [--json]\n\nRuns captured HTTP requests, environments, authentication helpers, JavaScript handlers and protocol adapters. Exit 0 when all requests and assertions succeed; 1 on request failures; 2 on invalid input.\n",
+        Some("http") => HTTP,
         Some("format") => FORMAT,
         Some("inspect") => INSPECT,
         Some("test") => TEST,
-        Some("remote-server") => "Usage: rustpy remote-server --root DIRECTORY --admit-client\n\nRuns the bounded Gateway protocol over stdio for one explicitly admitted client. Requires matching client/server versions. Does not execute project startup hooks or probe interpreters. Use an authenticated SSH/container/WSL transport.\n",
-        Some("lsp") => "Usage: rustpy lsp [global options]\n\nRuns the language server over stdio. Logs never go to stdout.\nGlobal options are accepted before or after lsp.\n",
+        Some("remote-server") => REMOTE_SERVER,
+        Some("lsp") => LSP,
         Some("completions") => COMPLETIONS,
         Some("install-launcher") => INSTALL_LAUNCHER,
         Some("diagnostics") => DIAGNOSTICS,
@@ -258,16 +285,10 @@ mod tests {
 
     #[test]
     fn help_lines_fit_a_terminal() {
-        for c in [
-            None,
-            Some("open"),
-            Some("diff"),
-            Some("merge"),
-            Some("format"),
-            Some("inspect"),
-            Some("completions"),
-            Some("install-launcher"),
-        ] {
+        for c in [None, Some("open")]
+            .into_iter()
+            .chain(crate::args::COMMANDS.iter().copied().map(Some))
+        {
             for line in usage(c).lines() {
                 assert!(line.chars().count() <= 100, "{c:?}: {line}");
             }
