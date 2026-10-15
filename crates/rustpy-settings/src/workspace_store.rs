@@ -74,6 +74,10 @@ pub struct WorkspaceSnapshot {
     revision: Option<ContentRevision>,
 }
 impl WorkspaceSnapshot {
+    pub fn run_configurations(&self) -> Option<&Value> {
+        self.raw.get("run_configurations")
+    }
+
     pub fn workspace(&self) -> &Workspace {
         &self.workspace
     }
@@ -133,6 +137,9 @@ pub struct WorkspaceLegacyRoots {
 }
 #[derive(Clone, Debug, Default)]
 pub struct WorkspacePatch {
+    /// Opaque project-crate run configurations, committed under this store's
+    /// lock and three-way conflict checks alongside other workspace state.
+    pub run_configurations: Option<Value>,
     pub interpreter: Option<Option<PathBuf>>,
     pub file_encodings: BTreeMap<PathBuf, Option<String>>,
     pub startup_tasks: BTreeMap<String, bool>,
@@ -298,6 +305,10 @@ impl WorkspaceStore {
         let mut ws = current.workspace.clone();
         let base = &baseline.workspace;
         let mut fields: Vec<&str> = Vec::new();
+        if let Some(value) = &patch.run_configurations {
+            merge(&baseline.raw["run_configurations"], &current.raw["run_configurations"], value, "run_configurations")?;
+            fields.push("run_configurations");
+        }
         if let Some(value) = &patch.interpreter {
             let value = value.as_ref().map(|p| self.key(p));
             merge(&base.interpreter, &ws.interpreter, &value, "interpreter")?;
@@ -489,6 +500,9 @@ impl WorkspaceStore {
             } else {
                 raw.as_object_mut().unwrap().remove(field);
             }
+        }
+        if let Some(value) = &patch.run_configurations {
+            raw["run_configurations"] = value.clone();
         }
         let mut validated: Workspace =
             serde_json::from_value(raw.clone()).map_err(|e| WorkspaceError::Invalid {
