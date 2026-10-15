@@ -1332,8 +1332,8 @@ fn black_type_comments_are_not_merged() {
         "def f():\n    return (\n        g(a)  # type: ignore[x]\n        or (  # noqa\n            b\n        )\n    )\n",
         "def f():\n    return (\n        g(a)  # type: ignore[x]\n        or (  # noqa\n            b\n        )\n    )\n",
     );
-    // A `# type:` comment Python does not accept there: no type information
-    // on either side, so Black formats it.
+    // Python does not accept a `# type:` comment here, but its physical
+    // ownership is still retained rather than merging it with another directive.
     check(
         "def f():\n    return (\n        g(a)  # type: int\n        or (  # noqa\n            b\n        )\n    )\n",
         "def f():\n    return (\n        g(a)  # type: int\n        or (  # noqa\n            b\n        )\n    )\n",
