@@ -669,14 +669,16 @@ mod tests {
     }
     #[test]
     fn completion_selects_first_failure_in_tree_order_and_filters_keep_ancestors() {
-        let mut panel = TestPanel::default();
-        panel.tree = vec![node(
-            "test_a.py",
-            vec![
-                node("test_a.py::test_first", Vec::new()),
-                node("test_a.py::test_second", Vec::new()),
-            ],
-        )];
+        let mut panel = TestPanel {
+            tree: vec![node(
+                "test_a.py",
+                vec![
+                    node("test_a.py::test_first", Vec::new()),
+                    node("test_a.py::test_second", Vec::new()),
+                ],
+            )],
+            ..Default::default()
+        };
         panel.apply(vec![
             TestEvent::Result(result("test_a.py::test_second", Outcome::Failed, 0.5)),
             TestEvent::Result(result("test_a.py::test_first", Outcome::Error, 0.1)),
@@ -698,16 +700,18 @@ mod tests {
     }
     #[test]
     fn auto_test_is_debounced_and_safe_mode_refuses_direct_panel_reruns() {
-        let mut panel = TestPanel::default();
-        panel.auto_test = true;
-        panel.last = Some(LastRun {
-            framework: Framework::Pytest,
-            interpreter: PathBuf::from("/never/execute"),
-            root: PathBuf::from("/project"),
-            targets: Vec::new(),
-            args: Vec::new(),
-            options: TestRunOptions::default(),
-        });
+        let mut panel = TestPanel {
+            auto_test: true,
+            last: Some(LastRun {
+                framework: Framework::Pytest,
+                interpreter: PathBuf::from("/never/execute"),
+                root: PathBuf::from("/project"),
+                targets: Vec::new(),
+                args: Vec::new(),
+                options: TestRunOptions::default(),
+            }),
+            ..Default::default()
+        };
         panel.on_source_change(Path::new("/elsewhere/source.py"));
         assert!(panel.auto_pending.is_none());
         panel.on_source_change(Path::new("/project/source.py"));

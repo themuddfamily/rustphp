@@ -136,10 +136,9 @@ impl DataTab {
             });
         }
         if self.transpose {
-            let width = columns.len();
             let mut transposed = Vec::new();
-            for c in 0..width {
-                let mut row = vec![columns[c].clone()];
+            for (c, column) in columns.iter().enumerate() {
+                let mut row = vec![column.clone()];
                 row.extend(
                     rows.iter()
                         .map(|row| row.get(c).cloned().unwrap_or_default()),

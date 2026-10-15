@@ -1,7 +1,6 @@
 //! Python Console tool window backed by `rustpy-console`: prompt with history and
 //! continuation, streamed output, variables pane with lazy expansion, completion.
 
-use base64::Engine as _;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -42,7 +41,6 @@ pub struct PythonConsole {
     scroll_end: bool,
     edit_variable: Option<(String, String)>,
     plots: Vec<(String, String)>,
-    plot_textures: Vec<Option<egui::TextureHandle>>,
     process_epoch: u64,
     variables_epoch: u64,
     tree_focus: Option<(egui::Id, u64)>,
@@ -105,7 +103,6 @@ impl Default for PythonConsole {
             scroll_end: true,
             edit_variable: None,
             plots: Vec::new(),
-            plot_textures: Vec::new(),
             process_epoch: 0,
             variables_epoch: 0,
             tree_focus: None,
@@ -321,7 +318,6 @@ impl PythonConsole {
         self.pending_source.clear();
         self.semantic_key = None;
         self.plots.clear();
-        self.plot_textures.clear();
         self.vars.clear();
         self.children.clear();
         self.ready = None;
@@ -584,7 +580,6 @@ impl PythonConsole {
                             > 32 * 1024 * 1024
                     {
                         self.plots.remove(0);
-                        self.plot_textures.clear();
                     }
                     self.plots_requested = true;
                 }
@@ -747,52 +742,6 @@ impl PythonConsole {
             self.input.push_str(&c.name);
         }
         self.completion_visible = false;
-    }
-
-    pub fn plots_ui(&mut self, ui: &mut egui::Ui) {
-        if self.plots.is_empty() {
-            ui.label("No plots captured in this console");
-        } else {
-            egui::ScrollArea::vertical()
-                .id_salt("scientific_plots")
-                .show(ui, |ui| {
-                    for (index, (mime, data)) in self.plots.iter().enumerate() {
-                        if self.plot_textures.len() <= index {
-                            let texture = base64::engine::general_purpose::STANDARD
-                                .decode(data)
-                                .ok()
-                                .and_then(|bytes| image::load_from_memory(&bytes).ok())
-                                .map(|image| {
-                                    let rgba = image.to_rgba8();
-                                    ui.ctx().load_texture(
-                                        format!("console_plot_{index}"),
-                                        egui::ColorImage::from_rgba_unmultiplied(
-                                            [rgba.width() as usize, rgba.height() as usize],
-                                            rgba.as_raw(),
-                                        ),
-                                        Default::default(),
-                                    )
-                                });
-                            self.plot_textures.push(texture);
-                        }
-                        if let Some(texture) = &self.plot_textures[index] {
-                            ui.add(egui::Image::new(texture).max_width(ui.available_width()));
-                        } else {
-                            ui.label(format!(
-                                "Plot {} ({mime}, {} encoded bytes)",
-                                index + 1,
-                                data.len()
-                            ));
-                        }
-                        if ui
-                            .button(format!("Copy plot {} data URL", index + 1))
-                            .clicked()
-                        {
-                            ui.ctx().copy_text(format!("data:{mime};base64,{data}"));
-                        }
-                    }
-                });
-        }
     }
 
     /// Isolated bounded overlay: runtime-only globals remain Any, then successful
@@ -1982,6 +1931,7 @@ fn traceback_location(text: &str) -> Option<(PathBuf, usize)> {
         .ok()?;
     Some((PathBuf::from(path), line))
 }
+#[cfg(test)]
 fn ansi_layout(text: &str, font: egui::FontId, default: Color32) -> egui::text::LayoutJob {
     ansi_layout_with_palette(text, font, default, &[])
 }
@@ -2187,8 +2137,10 @@ mod scientific_console_tests {
     fn oversized_console_input_is_not_analyzed() {
         let root = Path::new("/rustpy-console-overlay-fixture");
         let analysis = rustpy_semantic::Analysis::for_project(root);
-        let mut console = PythonConsole::default();
-        console.input = "x".repeat(16_385);
+        let mut console = PythonConsole {
+            input: "x".repeat(16_385),
+            ..Default::default()
+        };
         console.update_semantic_inspections(&analysis, root, &[]);
         assert!(console.semantic_diagnostics.is_empty());
     }
@@ -2199,13 +2151,17 @@ mod editor_console_preferences_fixture {
     use super::*;
     #[test]
     fn real_output_cycle_and_ansi_palette_follow_editor_console_preferences() {
-        let mut panel = PythonConsole::default();
-        panel.lines = vec![
-            Line::Stdout("old".repeat(500)),
-            Line::Stdout("retained".into()),
-        ];
-        let mut prefs = rustpy_settings::run_console::Settings::default();
-        prefs.buffer_kib = 1;
+        let mut panel = PythonConsole {
+            lines: vec![
+                Line::Stdout("old".repeat(500)),
+                Line::Stdout("retained".into()),
+            ],
+            ..Default::default()
+        };
+        let prefs = rustpy_settings::run_console::Settings {
+            buffer_kib: 1,
+            ..Default::default()
+        };
         panel.configure_output(&prefs);
         assert_eq!(panel.lines.len(), 1);
         let mut palette = vec![[0, 0, 0]; 16];

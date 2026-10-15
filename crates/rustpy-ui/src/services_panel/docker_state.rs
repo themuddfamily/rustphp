@@ -180,8 +180,10 @@ mod tests {
     use super::*;
     #[test]
     fn disabled_state_cannot_admit_or_start_a_snapshot() {
-        let mut state = DockerState::default();
-        state.program = "never-start-this".into();
+        let mut state = DockerState {
+            program: "never-start-this".into(),
+            ..Default::default()
+        };
         state.set_admission(false, Path::new("/not-a-project"));
         assert!(!state.admitted());
         assert!(state.pending().is_none());

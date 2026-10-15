@@ -25,7 +25,7 @@ pub enum Event {
     Notifications,
     Cancel,
     Clone(String),
-    Checkout(PullRequest),
+    Checkout(Box<PullRequest>),
     Write(Operation),
     Share {
         operation: Operation,
@@ -379,6 +379,12 @@ impl Workspace {
                 self.composer = Some(Composer::new(ComposeKind::Repositories));
                 events.push(Event::Repositories);
             }
+            if ui.button("Create Gist…").clicked() {
+                events.push(Event::NewGist);
+            }
+            if let Some(url) = &self.last_gist_url {
+                ui.hyperlink_to("Last created Gist", url);
+            }
             if ui.button("Create PR…").clicked() {
                 events.push(Event::NewPull);
             }
@@ -507,7 +513,7 @@ impl Workspace {
                     events.push(Event::OpenUrl(details.pull.html_url.clone()));
                 }
                 if ui.button("Checkout PR branch").clicked() {
-                    events.push(Event::Checkout(details.pull.clone()));
+                    events.push(Event::Checkout(Box::new(details.pull.clone())));
                 }
                 if ui.button("Refresh").clicked() {
                     events.push(Event::Details(details.pull.number));
@@ -1136,6 +1142,57 @@ pub fn issue_urls(server: &Server, repository: &str, text: &str) -> Vec<String> 
 #[cfg(test)]
 mod fixtures {
     use super::*;
+    #[test]
+    fn gist_toolbar_opens_the_existing_explicit_composer_route() {
+        let context = egui::Context::default();
+        let mut workspace = Workspace {
+            last_gist_url: Some("https://gist.github.com/example/1".into()),
+            ..Default::default()
+        };
+        let settings = GitHubSettings::default();
+        let output = context.run_ui(egui::RawInput::default(), |ui| {
+            workspace.ui(ui, &UiTheme::dark(), &settings, false);
+        });
+        let text_rect = |label: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::epaint::Shape::Text(text) if text.galley.job.text == label => {
+                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                }
+                _ => None,
+            })
+        };
+        assert!(text_rect("Last created Gist").is_some());
+        let position = text_rect("Create Gist…")
+            .expect("actual toolbar button")
+            .center();
+        let input = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(position),
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut events = Vec::new();
+        let _ = context.run_ui(input, |ui| {
+            events.extend(workspace.ui(ui, &UiTheme::dark(), &settings, false));
+        });
+        assert!(events.iter().any(|event| matches!(event, Event::NewGist)));
+        assert!(
+            workspace.composer.is_none(),
+            "the captured app route owns composer admission"
+        );
+    }
     #[test]
     fn issue_links_keep_enterprise_and_gitlab_authority() {
         let server = Server::new("https://forge.example", Provider::GitHub).unwrap();

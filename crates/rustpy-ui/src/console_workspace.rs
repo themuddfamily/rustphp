@@ -62,20 +62,6 @@ impl ConsoleWorkspace {
         }
         requested
     }
-    pub fn scientific_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Plots / SciView");
-        ui.horizontal(|ui| {
-            for (index, (name, _)) in self.tabs.iter().enumerate() {
-                if ui.selectable_label(index == self.active, name).clicked() {
-                    self.active = index;
-                }
-            }
-        });
-        let active = self.active;
-        ui.push_id(("console_sciview", active), |ui| {
-            self.tabs[active].1.plots_ui(ui)
-        });
-    }
     pub fn scientific_debug_ready(&mut self) -> Option<(u64, String, u16, String)> {
         for (_, console) in &mut self.tabs {
             if console.scientific_debug_code.is_some() {
@@ -220,7 +206,8 @@ mod tests {
     #[test]
     fn plot_notification_from_inactive_console_routes_once_without_losing_selection() {
         let mut workspace = ConsoleWorkspace::default();
-        workspace.plots_requested = true;
+        let (_, console) = &mut workspace.tabs[0];
+        console.plots_requested = true;
         workspace.add("Second");
         assert_eq!(workspace.active(), 1);
         assert!(workspace.take_plot_request());
@@ -230,7 +217,8 @@ mod tests {
     #[test]
     fn independent_prompt_selection_close_and_quit_inventory_preserve_other_consoles() {
         let mut workspace = ConsoleWorkspace::default();
-        workspace.input = "first = 1".into();
+        let (_, console) = &mut workspace.tabs[0];
+        console.input = "first = 1".into();
         workspace.add("Django");
         workspace.input = "second = 2".into();
         workspace.select(0);

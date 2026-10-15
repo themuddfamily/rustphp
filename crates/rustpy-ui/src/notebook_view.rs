@@ -928,11 +928,10 @@ impl NotebookData {
                     egui::Button::new("Debug Cell"),
                 )
                 .clicked()
+                && self.ensure_kernel(&python, cwd)
             {
-                if self.ensure_kernel(&python, cwd) {
-                    if let Some(kernel) = &mut self.kernel {
-                        kernel.debug_cell(&mut self.nb, self.selected);
-                    }
+                if let Some(kernel) = &mut self.kernel {
+                    kernel.debug_cell(&mut self.nb, self.selected);
                 }
             }
             if ui.button("Run All").clicked() {
@@ -1066,7 +1065,8 @@ impl NotebookData {
                         };
                         ui.add_sized([44.0, 18.0], egui::Label::new(RichText::new(prompt).font(mono.clone()).color(if status == CellStatus::Running { theme.warning } else if cell.outputs.iter().any(|output|matches!(output,Output::Error{..})){theme.error}else { theme.text_dim })));
                         ui.vertical(|ui| {
-                            ui.horizontal(|ui|{ui.menu_button("Cell toolbar",|ui|{for(label,action)in [("Run cell","run"),("Run and advance","advance"),("Run above","above"),("Run below","below"),("Debug cell","debug"),("Add above","add-above"),("Add below","add-below"),("Delete","delete"),("Move up","up"),("Move down","down"),("Split at cursor","split"),("Merge below","merge"),("Convert to code","code"),("Convert to Markdown","markdown"),("Convert to raw","raw"),("Clear outputs","clear")]{if ui.button(label).clicked(){cell_action=Some((i,action));ui.close();}}});let mut selected=self.workspace.selection.contains(&i);if ui.checkbox(&mut selected,"Selected").changed(){if selected{self.workspace.selection.insert(i);}else{self.workspace.selection.remove(&i);}}let collapsed=self.nb.cells[i].metadata.get("collapsed").and_then(|value|value.as_bool()).unwrap_or(false);if ui.small_button(if collapsed{"Expand input"}else{"Collapse input"}).clicked(){self.nb.cells[i].metadata.insert("collapsed".into(),(!collapsed).into());self.dirty=true;}let hidden=self.nb.cells[i].metadata.get("outputs_hidden").and_then(|value|value.as_bool()).unwrap_or(self.workspace.settings.collapse_outputs);if ui.small_button(if hidden{"Expand output"}else{"Collapse output"}).clicked(){self.nb.cells[i].metadata.insert("outputs_hidden".into(),(!hidden).into());self.dirty=true;}if ui.small_button("Clear cell output").clicked(){self.nb.cells[i].clear_outputs();self.dirty=true;}});
+                            ui.horizontal(|ui|{ui.menu_button("Cell toolbar",|ui|{for(label,action)in [("Run cell","run"),("Run and advance","advance"),("Run above","above"),("Run below","below"),("Debug cell","debug"),("Add above","add-above"),("Add below","add-below"),("Delete","delete"),("Move up","up"),("Move down","down"),("Split at cursor","split"),("Merge below","merge"),("Convert to code","code"),("Convert to Markdown","markdown"),("Convert to raw","raw"),("Clear outputs","clear")]{if ui.button(label).clicked(){cell_action=Some((i,action));ui.close();}}});let mut selected=self.workspace.selection.contains(&i);if ui.checkbox(&mut selected,"Selected").changed(){if selected{self.workspace.selection.insert(i);}else{self.workspace.selection.remove(&i);}}let collapsed=self.nb.cells[i].metadata.get("collapsed").and_then(|value|value.as_bool()).unwrap_or(false);if ui.small_button(if collapsed{"Expand input"}else{"Collapse input"}).clicked(){self.nb.cells[i].metadata.insert("collapsed".into(),(!collapsed).into());self.dirty=true;}let hidden=self.nb.cells[i].metadata.get("outputs_hidden").and_then(|value|value.as_bool()).unwrap_or(self.workspace.settings.collapse_outputs);if ui.small_button(if hidden{"Expand output"}else{"Collapse output"}).clicked(){self.nb.cells[i].metadata.insert("outputs_hidden".into(),(!hidden).into());self.dirty=true;}
+if ui.small_button("Clear cell output").clicked(){self.nb.cells[i].clear_outputs();self.dirty=true;}});
                             let input_collapsed=self.nb.cells[i].metadata.get("collapsed").and_then(|value|value.as_bool()).unwrap_or(false);
                             let kind = self.nb.cells[i].kind;
                             let editing_this = self.editing == Some(i) || self.focus_cell == Some(i);
@@ -1082,7 +1082,7 @@ impl NotebookData {
                                 let r = ui.push_id(("notebook-markdown", path, cell_key(cell, i), &cell.source),
                                     |ui| crate::markdown_view::render_markdown(ui, theme, &cell.source, 13.0))
                                     .response.interact(egui::Sense::click());
-                                if self.workspace.trusted && (cell.source.contains('$')||cell.source.contains("\\(")){if ui.small_button("Typeset Markdown / LaTeX in web viewer").clicked(){events.push(NotebookEvent::RichOutput{mime:"text/html".into(),data:workspace::markdown_web(&cell.source).into_bytes(),trusted:true,title:format!("Notebook Markdown cell {}",i+1)});}}
+                                if self.workspace.trusted && (cell.source.contains('$')||cell.source.contains("\\("))&&ui.small_button("Typeset Markdown / LaTeX in web viewer").clicked(){events.push(NotebookEvent::RichOutput{mime:"text/html".into(),data:workspace::markdown_web(&cell.source).into_bytes(),trusted:true,title:format!("Notebook Markdown cell {}",i+1)});}
                                 let label = format!("Markdown cell {}. Enter edits. {}", i + 1,
                                     cell.source.chars().take(160).collect::<String>());
                                 r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button,

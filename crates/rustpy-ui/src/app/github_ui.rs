@@ -20,7 +20,7 @@ enum Data {
     Repositories(Vec<github::Repository>),
     Organizations(Vec<String>),
     Pulls(Vec<github::PullRequest>),
-    Details(github::PullDetails),
+    Details(Box<github::PullDetails>),
     Notifications(Vec<github::Notification>),
     Written(Value),
     Shared {
@@ -250,11 +250,11 @@ impl IdeApp {
  Event::Repositories=>{let organization=self.github.panel.organization.clone();let search=self.github.panel.repository_search.clone();self.github_task("Loading repositories",None,move|account,_,cancel|{apply_git_account(&account)?;Client::account(&account)?.repositories(&organization,&search,cancel).map(Data::Repositories)});},
  Event::Organizations=>self.github_task("Loading organizations",None,|account,_,cancel|{let client=Client::account(&account)?;let path=if account.provider==Provider::GitLab{"/groups?membership=true"}else{"/user/orgs"};let values=client.pages(path,None,cancel)?;Ok(Data::Organizations(values.into_iter().filter_map(|value|value[if account.provider==Provider::GitLab{"full_path"}else{"login"}].as_str().map(str::to_owned)).collect()))}),
  Event::Pulls=>{let search=self.github.panel.search.clone();self.github_task("Loading pull requests",None,move|account,repository,cancel|Client::account(&account)?.pulls(&repository,&search,cancel).map(Data::Pulls));},
- Event::Details(number)=>{self.github_task("Loading pull request details",None,move|account,repository,cancel|Client::account(&account)?.details(&repository,number,cancel).map(Data::Details));},
+ Event::Details(number)=>{self.github_task("Loading pull request details",None,move|account,repository,cancel|Client::account(&account)?.details(&repository,number,cancel).map(|details|Data::Details(Box::new(details))));},
  Event::Notifications=>self.github_task("Loading code-hosting notifications",None,|account,_,cancel|{let client=Client::account(&account)?;if account.provider==Provider::GitLab{let values=client.pages("/todos?state=pending",None,cancel)?;Ok(Data::Notifications(values.into_iter().map(|value|github::Notification{id:value["id"].to_string(),unread:true,reason:value["action_name"].as_str().unwrap_or_default().into(),subject:json!({"title":value["body"],"url":value["target_url"],"html_url":value["target_url"]}),repository:github::Repository{full_name:value["project"]["path_with_namespace"].as_str().unwrap_or_default().into(),html_url:value["project"]["web_url"].as_str().unwrap_or_default().into(),..Default::default()},..Default::default()}).collect()))}else{client.pages("/notifications?all=false",None,cancel)?.into_iter().map(|value|serde_json::from_value(value).map_err(|error|error.to_string())).collect::<Result<Vec<_>,_>>().map(Data::Notifications)}}),
  Event::Cancel=>self.github.cancel(),
  Event::Clone(url)=>{let Some(account)=self.settings.github.active()else{return};let Ok(server)=Server::new(&account.server,account.provider)else{return};if server.remote_repository(&url).is_none(){self.github.panel.error=Some("The selected clone URL is not on the account's server".into());return;}let directory=self.github.clone_directory.take().unwrap_or_else(||self.project_creation_directory());let mut state=CloneState::new(directory);state.url=url;self.github.panel.composer=None;self.dialog=Dialog::CloneRepo(Box::new(state));},
- Event::Checkout(pull)=>self.github_checkout_pull(pull),
+ Event::Checkout(pull)=>self.github_checkout_pull(*pull),
  Event::PushBranch=>self.github_push_branch(),
  Event::Write(operation)=>self.github_write(operation),
  Event::Share{operation,remote,initial,files}=>self.github_share(operation,remote,initial,files),
@@ -880,7 +880,7 @@ impl IdeApp {
                     .iter()
                     .find(|review| review.state == "PENDING" && review.user.login == login)
                     .map(|review| review.id);
-                self.github.panel.details = Some(details);
+                self.github.panel.details = Some(*details);
             }
             Data::Notifications(notifications) if same => {
                 let newest = notifications
@@ -911,6 +911,13 @@ impl IdeApp {
                     .as_str()
                     .or_else(|| value["web_url"].as_str())
                     .map(str::to_owned);
+                if pending
+                    .operation
+                    .as_ref()
+                    .is_some_and(|operation| matches!(operation, Operation::CreateGist { .. }))
+                {
+                    self.github.panel.last_gist_url = url.clone();
+                }
                 if pending.open_browser {
                     if let Some(url) = &url {
                         ctx.open_url(egui::OpenUrl::new_tab(url));

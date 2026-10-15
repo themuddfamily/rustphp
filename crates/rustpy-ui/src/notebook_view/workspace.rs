@@ -627,12 +627,16 @@ impl NotebookData {
     fn server_ui(&mut self, ui: &mut egui::Ui, python: &Path, cwd: &Path) {
         egui::CollapsingHeader::new("Jupyter Server tool window").default_open(true).show(ui,|ui|{
         let connection=&mut self.workspace.connection;egui::ComboBox::from_id_salt("notebook_connection").selected_text(&connection.kind).show_ui(ui,|ui|{for kind in ["embedded","local","managed","remote","ssh","docker"]{ui.selectable_value(&mut connection.kind,kind.into(),kind);}});
-        ui.label("Kernel name / registered kernels");ui.text_edit_singleline(&mut connection.kernel);if ["local","ssh","docker"].contains(&connection.kind.as_str()){if ui.button("Use selected interpreter's IPykernel").clicked(){connection.kernel="project".into();}}if let Some(kernel)=&self.kernel{egui::ComboBox::from_id_salt("notebook_kernels").selected_text(&connection.kernel).show_ui(ui,|ui|{for name in &kernel.kernels{ui.selectable_value(&mut connection.kernel,name.clone(),name);}});}
+        ui.label("Kernel name / registered kernels");ui.text_edit_singleline(&mut connection.kernel);if ["local","ssh","docker"].contains(&connection.kind.as_str())&&ui.button("Use selected interpreter's IPykernel").clicked(){connection.kernel="project".into();}
+if let Some(kernel)=&self.kernel{egui::ComboBox::from_id_salt("notebook_kernels").selected_text(&connection.kernel).show_ui(ui,|ui|{for name in &kernel.kernels{ui.selectable_value(&mut connection.kernel,name.clone(),name);}});}
         for(label,value)in [("Server URL",&mut connection.url),("SSH host alias",&mut connection.host),("Docker container",&mut connection.container),("Remote Python",&mut connection.python),("Remote working directory",&mut connection.cwd),("CA PEM path",&mut connection.ca_file),("Forwarded/reachable debugger host",&mut connection.debug_host),("Debugger bind address",&mut connection.debug_bind)]{ui.horizontal(|ui|{ui.label(label);ui.text_edit_singleline(value);});}
         ui.add(egui::DragValue::new(&mut connection.debug_port).range(0..=65535).prefix("Debugger port (0 = automatic): "));ui.label("Remote debugging requires a reachable host and listener/published port or an existing SSH forward.");
         ui.checkbox(&mut connection.verify_ssl,"Verify server SSL certificate");ui.horizontal(|ui|{ui.label("Token (session only)");ui.add(egui::TextEdit::singleline(&mut connection.token).password(true));});ui.horizontal(|ui|{ui.label("Password (session only)");ui.add(egui::TextEdit::singleline(&mut connection.password).password(true));});
-        ui.horizontal(|ui|{if ui.button("Start / connect selected kernel").clicked(){if self.kernel.as_ref().is_some_and(|kernel|kernel.owns_process()){self.shutdown();self.kernel_error=Some("Previous kernel is stopping. Connect again after it retires.".into());}else{self.kernel=None;self.ensure_kernel(python,cwd);}}if ui.button("Stop server / kernel").clicked(){self.shutdown();}if ui.button("Install Jupyter dependencies…").clicked(){self.workspace.install_prompt=true;}});
-        if self.workspace.install_prompt{ui.label(format!("Install jupyter_server, jupyter_client, ipykernel, websocket-client, debugpy, nbconvert and ipywidgets into {}?",python.display()));ui.horizontal(|ui|{if ui.add_enabled(!self.workspace.task.as_ref().is_some_and(|task|task.running()),egui::Button::new("Install into selected interpreter")).clicked(){self.start_task(rustpy_notebook::tasks::ProcessTask::start(python,vec!["-m".into(),"pip".into(),"install".into(),"jupyter_server".into(),"jupyter_client".into(),"ipykernel".into(),"websocket-client".into(),"debugpy".into(),"nbconvert".into(),"ipywidgets".into()],cwd,"Install Jupyter dependencies"));self.workspace.install_prompt=false;}if ui.button("Cancel installation").clicked(){self.workspace.install_prompt=false;}});}
+        ui.horizontal(|ui|{if ui.button("Start / connect selected kernel").clicked(){if self.kernel.as_ref().is_some_and(|kernel|kernel.owns_process()){self.shutdown();self.kernel_error=Some("Previous kernel is stopping. Connect again after it retires.".into());}else{self.kernel=None;self.ensure_kernel(python,cwd);}}
+if ui.button("Stop server / kernel").clicked(){self.shutdown();}
+if ui.button("Install Jupyter dependencies…").clicked(){self.workspace.install_prompt=true;}});
+        if self.workspace.install_prompt{ui.label(format!("Install jupyter_server, jupyter_client, ipykernel, websocket-client, debugpy, nbconvert and ipywidgets into {}?",python.display()));ui.horizontal(|ui|{if ui.add_enabled(!self.workspace.task.as_ref().is_some_and(|task|task.running()),egui::Button::new("Install into selected interpreter")).clicked(){self.start_task(rustpy_notebook::tasks::ProcessTask::start(python,vec!["-m".into(),"pip".into(),"install".into(),"jupyter_server".into(),"jupyter_client".into(),"ipykernel".into(),"websocket-client".into(),"debugpy".into(),"nbconvert".into(),"ipywidgets".into()],cwd,"Install Jupyter dependencies"));self.workspace.install_prompt=false;}
+if ui.button("Cancel installation").clicked(){self.workspace.install_prompt=false;}});}
         if let Some(kernel)=&self.kernel{if let Some((url,token))=&kernel.server_info{ui.label(format!("Managed server: {url}"));if ui.button("Copy managed server URL/token").clicked(){ui.ctx().copy_text(format!("{url}?token={token}"));}}ui.label(format!("Kernel: {:?}",kernel.state()));if let Some((memory,cpu))=kernel.resources{ui.label(format!("Resources: {:.1} MiB · {cpu:.2} CPU seconds",memory as f64/1048576.0));}}
         egui::ScrollArea::vertical().max_height(160.0).show(ui,|ui|{ui.monospace(&self.workspace.logs);});
     });
@@ -1207,6 +1211,14 @@ fn notebook_bytes(notebook: &Notebook) -> usize {
         })
         .sum()
 }
+pub(super) fn markdown_web(source: &str) -> String {
+    let mut html = String::from(
+        r#"<!doctype html><meta charset="utf-8"><script>window.MathJax={tex:{inlineMath:[['$','$'],['\\(','\\)']]}};</script><script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>"#,
+    );
+    pulldown_cmark::html::push_html(&mut html, pulldown_cmark::Parser::new(source));
+    html
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1248,11 +1260,4 @@ mod tests {
         assert!(!data.workspace.trusted);
         assert!(!data.workspace.execution_allowed);
     }
-}
-pub(super) fn markdown_web(source: &str) -> String {
-    let mut html = String::from(
-        r#"<!doctype html><meta charset="utf-8"><script>window.MathJax={tex:{inlineMath:[['$','$'],['\\(','\\)']]}};</script><script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>"#,
-    );
-    pulldown_cmark::html::push_html(&mut html, pulldown_cmark::Parser::new(source));
-    html
 }

@@ -85,6 +85,32 @@ pub(super) struct Console {
     pub navigate_error: Option<usize>,
 }
 impl DatabaseWorkspace {
+    fn edit_selected_schemas(&mut self) {
+        let Some(source) = self
+            .model
+            .sources
+            .iter()
+            .find(|source| Some(source.id) == self.selected)
+        else {
+            self.last_error = "Select a data source before editing its schemas".into();
+            return;
+        };
+        self.draft = source.clone();
+        self.draft.schemas = self
+            .schema_filter
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
+        self.options = serde_json::to_string_pretty(&self.draft.options).unwrap_or_default();
+        self.properties = true;
+        self.events.push(DbEvent::Status(format!(
+            "Editing schemas for {}",
+            source.name
+        )));
+    }
+
     pub(super) fn queue(&mut self, change: Change) {
         if self
             .owners
@@ -601,6 +627,7 @@ impl DbPanel {
                 );
                 if response.clicked() {
                     w.selected = Some(source.id);
+                    w.schema_filter = source.schemas.join(", ");
                     w.active = w
                         .owners
                         .iter()
@@ -689,6 +716,13 @@ impl DbPanel {
             }
             ui.label("Speed search");
             ui.text_edit_singleline(&mut w.search);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Schemas (comma separated)");
+            ui.text_edit_singleline(&mut w.schema_filter);
+            if ui.button("Edit selected schemas…").clicked() {
+                w.edit_selected_schemas();
+            }
         });
         w.catalog_ui(ui);
         w.migrations_ui(ui);
@@ -904,5 +938,40 @@ impl DbPanel {
         } else {
             Err(self.workspace.last_error.clone())
         }
+    }
+}
+
+#[cfg(test)]
+mod schema_selection_tests {
+    use super::*;
+    #[test]
+    fn schema_selection_prepares_only_captured_source_draft_until_save() {
+        let source = Source {
+            id: 7,
+            name: "selected".into(),
+            schemas: vec!["old".into()],
+            ..Default::default()
+        };
+        let mut workspace = DatabaseWorkspace {
+            model: Workspace {
+                sources: vec![source.clone()],
+                ..Default::default()
+            },
+            selected: Some(7),
+            schema_filter: " public, analytics, , ".into(),
+            ..Default::default()
+        };
+        workspace.edit_selected_schemas();
+        assert_eq!(workspace.draft.id, source.id);
+        assert_eq!(workspace.draft.schemas, vec!["public", "analytics"]);
+        assert_eq!(workspace.model.sources, vec![source]);
+        assert!(workspace.properties);
+        assert!(workspace.owners.is_empty());
+        assert!(matches!(workspace.events.as_slice(), [DbEvent::Status(_)]));
+        workspace.selected = Some(99);
+        workspace.properties = false;
+        workspace.edit_selected_schemas();
+        assert!(!workspace.properties);
+        assert!(!workspace.last_error.is_empty());
     }
 }

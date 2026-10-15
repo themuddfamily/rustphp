@@ -31,7 +31,7 @@ pub enum RunPanelEvent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RerunPlan {
     /// A run configuration.
-    Config(RunConfig),
+    Config(Box<RunConfig>),
     /// A Run Anything command (session name and command).
     Command(String, CommandSpec),
 }
@@ -189,12 +189,16 @@ impl RunPanel {
         if let Some(launched) = self.launcher.launched.get(&id) {
             return store
                 .config_for_rerun(name, Some(launched))
+                .map(Box::new)
                 .map(RerunPlan::Config);
         }
         if let Some(spec) = self.launcher.commands.get(name) {
             return Some(RerunPlan::Command(name.clone(), spec.clone()));
         }
-        store.config_for_rerun(name, None).map(RerunPlan::Config)
+        store
+            .config_for_rerun(name, None)
+            .map(Box::new)
+            .map(RerunPlan::Config)
     }
 
     /// Stops session `id` and closes its tab if it is still running (a
@@ -894,13 +898,16 @@ mod tests {
         );
         assert_eq!(
             panel.rerun_plan(1, &store),
-            Some(RerunPlan::Config(server.clone()))
+            Some(RerunPlan::Config(Box::new(server.clone())))
         );
         // The configuration as stored now wins (edits apply).
         let mut edited = server.clone();
         edited.parameters = "--port 81".into();
         store.upsert(edited.clone());
-        assert_eq!(panel.rerun_plan(1, &store), Some(RerunPlan::Config(edited)));
+        assert_eq!(
+            panel.rerun_plan(1, &store),
+            Some(RerunPlan::Config(Box::new(edited)))
+        );
         // A Run Anything session reruns its command.
         let spec = CommandSpec {
             program: PathBuf::from("pip"),
@@ -993,18 +1000,18 @@ mod tests {
         }
         assert_eq!(
             plan_a,
-            Some(RerunPlan::Config(a)),
+            Some(RerunPlan::Config(Box::new(a))),
             "reruns the session's own script"
         );
         assert_eq!(
             plan_srv,
-            Some(RerunPlan::Config(RunConfig {
+            Some(RerunPlan::Config(Box::new(RunConfig {
                 temporary: true,
                 ..srv
-            })),
+            }))),
             "a deleted configuration reruns as a temporary one"
         );
-        assert_eq!(plan_moved, Some(RerunPlan::Config(moved)));
+        assert_eq!(plan_moved, Some(RerunPlan::Config(Box::new(moved))));
     }
     #[test]
     fn terminal_keys_and_console_preferences_are_explicit() {

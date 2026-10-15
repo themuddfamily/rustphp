@@ -253,7 +253,7 @@ mod bundle_fixtures {
             IndexMeta::default(),
             &roots,
             files.clone(),
-            &[verified.clone()],
+            std::slice::from_ref(&verified),
             &options,
             &Default::default(),
         )
