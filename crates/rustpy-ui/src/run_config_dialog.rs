@@ -12,6 +12,7 @@ use egui::Vec2;
 use rustpy_project::{Interpreter, RunConfig, RunConfigKind, RunConfigStore};
 
 use crate::theme::UiTheme;
+mod workflow_form;
 
 /// What the dialog asks the application to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -102,14 +103,14 @@ pub fn new_config(kind: NewKind, store: &RunConfigStore, root: &Path) -> RunConf
             String::new(),
         ),
     };
-    RunConfig {
+    rustpy_project::run_workflow::Templates::load(root).apply(&RunConfig {
         name: RunConfig::unique_name(base, &names(store)),
         kind: kind_value,
         parameters,
         working_dir: Some(root.to_path_buf()),
         temporary: false,
         ..Default::default()
-    }
+    })
 }
 
 /// Adds a copy of the configuration `name` ("name (1)", permanent) and selects it.
@@ -240,40 +241,14 @@ pub fn show(
                         events.push(RunCfgEvent::Changed);
                     }
                 }
+                workflow_form::template_toolbar(ui, store, input.root, &mut events);
             });
             ui.separator();
             ui.horizontal_top(|ui| {
                 // Configuration list.
                 ui.vertical(|ui| {
                     ui.set_width(200.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("run_cfg_list")
-                        .max_height(440.0)
-                        .show(ui, |ui| {
-                            let items: Vec<(String, &'static str, bool)> = store
-                                .configs
-                                .iter()
-                                .map(|c| (c.name.clone(), c.kind_label(), c.temporary))
-                                .collect();
-                            for (name, kind, temp) in items {
-                                let sel = store.selected.as_deref() == Some(name.as_str());
-                                let text = egui::RichText::new(format!("{name}  "))
-                                    .color(if temp { theme.text_dim } else { theme.text });
-                                let resp = ui.selectable_label(sel, text).on_hover_text(format!(
-                                    "{kind}{}",
-                                    if temp { " (temporary)" } else { "" }
-                                ));
-                                if resp.clicked() {
-                                    store.selected = Some(name.clone());
-                                }
-                            }
-                            if store.configs.is_empty() {
-                                ui.label(
-                                    egui::RichText::new("No configurations.\nUse + Add.")
-                                        .color(theme.text_dim),
-                                );
-                            }
-                        });
+                    workflow_form::configuration_list(ui, theme, store);
                 });
                 ui.separator();
                 ui.vertical(|ui| {
@@ -370,6 +345,7 @@ pub fn show(
     if close {
         *open = false;
     }
+    workflow_form::templates_window(ctx, theme, input, &mut events);
     events
 }
 
@@ -595,12 +571,13 @@ fn form(
         }
         ui.label("");
         let mut keep = !cfg.temporary;
-        if ui.checkbox(&mut keep, "Store as project file (.rustpy/runConfigurations.json)").changed() {
+        if ui.checkbox(&mut keep, "Save configuration (keep after temporary limit)").changed() {
             cfg.temporary = !keep;
             changed = true;
         }
         ui.end_row();
     });
+    changed |= workflow_form::fields(ui, cfg);
     changed
 }
 
