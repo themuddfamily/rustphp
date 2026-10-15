@@ -7,12 +7,19 @@ use rustpy_core::{Severity, TextRange};
 use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
-use super::{find_inline_comment, line_end_incl, QuickFix, Sink};
+use super::{QuickFix, Sink, find_inline_comment, line_end_incl};
 use rustpy_semantic::db::FileInfo;
+
+#[path = "compat_context.rs"]
+mod context;
+#[path = "compat_features.rs"]
+mod features;
 
 const CODE: &str = "PyCompatibility";
 
 pub(super) fn run(file: &Arc<FileInfo>, version: (u32, u32), sink: &mut Sink) {
+    context::run(file, sink);
+    features::run(file, version, sink);
     let text: &str = &file.text;
     let root = file.parse.syntax_node();
     let require = |range: TextRange, needed: (u32, u32), what: &str, sink: &mut Sink| {
