@@ -679,6 +679,12 @@ impl Drop for BranchJob {
     }
 }
 impl Workspace {
+    pub(crate) fn cancel_project(&mut self) {
+        self.cancel_jobs();
+        let pending = std::mem::take(&mut self.pending);
+        *self = Self::default();
+        self.pending = pending;
+    }
     pub fn cancel_jobs(&self) {
         for job in &self.pending {
             job.token.cancel();

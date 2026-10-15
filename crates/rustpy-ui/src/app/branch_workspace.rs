@@ -343,7 +343,9 @@ impl IdeApp {
             .pending
             .retain(|job| match job.receiver.try_recv() {
                 Ok(completion) => {
-                    completed.push(completion);
+                    if !job.token.is_cancelled() {
+                        completed.push(completion);
+                    }
                     false
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => true,
