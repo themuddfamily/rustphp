@@ -42,6 +42,17 @@ impl IdeApp {
         if file.text.len() > 1024 * 1024 || !file.parse.errors().is_empty() {
             return Vec::new();
         }
+        if self.code_style_excludes(&file.path).unwrap_or(true)
+            || self
+                .settings
+                .editor
+                .editorconfig_for(&file.path)
+                .ide
+                .formatter_enabled
+                == Some(false)
+        {
+            return Vec::new();
+        }
         let style = &self.settings.code_style;
         let options = super::reformat_workflows::options_for(
             &self.settings.editor,
@@ -55,7 +66,7 @@ impl IdeApp {
             rustpy_format::imports::optimize_imports_with_style(
                 file,
                 &inspections::unused_import_ranges_with(analysis, file),
-                &style.python.imports,
+                &options.python.imports,
             ),
             &options,
         )

@@ -3954,6 +3954,7 @@ dependencies = [
  "anyhow",
  "crossbeam-channel",
  "log",
+ "rustpy-debug",
  "serde",
  "serde_json",
  "tempfile",

@@ -358,6 +358,11 @@ fn transform(
         if !rustpy_syntax::parse(&output).errors().is_empty() {
             return Err("Formatter returned invalid Python".into());
         }
+        if rustpy_format::semantic_fingerprint(&text)
+            != rustpy_format::semantic_fingerprint(&output)
+        {
+            return Err("External formatter changed Python semantics".into());
+        }
         output
     } else {
         let range = input.range.unwrap_or_else(|| whole(&text));
