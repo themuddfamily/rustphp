@@ -245,7 +245,7 @@ mod tests {
         }
     }
 
-    fn app(source: &str) -> (tempfile::TempDir, IdeApp) {
+    fn fixture_app(source: &str) -> (tempfile::TempDir, IdeApp) {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("fixture.py");
         std::fs::write(&path, source).unwrap();
@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn actual_action_uses_file_indent_and_remains_one_undo_step() {
         let source = "if ready # keep";
-        let (_root, mut app) = app(source);
+        let (_root, mut app) = fixture_app(source);
         app.tabs[0].state.indent_override = Some(rustpy_text::util::IndentStyle::Spaces(2));
         app.handle_action(Action::CompleteStatement, &egui::Context::default());
         assert_eq!(app.tabs[0].state.doc.text(), "if ready: # keep\n  ");
@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn actual_lookup_expands_live_and_postfix_templates() {
-        let (_root, mut app) = app("roadtmpl");
+        let (_root, mut app) = fixture_app("roadtmpl");
         app.templates.push(LiveTemplate::new(
             "roadtmpl",
             "fixture",
@@ -292,7 +292,7 @@ mod tests {
         assert!(app.tabs[0].state.undo());
         assert_eq!(app.tabs[0].state.doc.text(), "roadtmpl");
 
-        let (_root, mut app) = app("ready.if");
+        let (_root, mut app) = fixture_app("ready.if");
         app.open_completion(true);
         app.completion.selected = app
             .completion
