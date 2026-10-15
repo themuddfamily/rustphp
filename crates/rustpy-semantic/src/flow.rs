@@ -1933,20 +1933,62 @@ impl<'a> Walker<'a> {
         result
     }
 
+    /// Reuses range predicates for patterns; no type inference runs in Flow.
+    fn narrow_match_subject(
+        &self,
+        state: &mut State,
+        statement: &ast::MatchStmt,
+        pattern: &SyntaxNode,
+        positive: bool,
+    ) {
+        if self.is_class {
+            return;
+        }
+        let Some(ast::Expr::Name(subject)) = statement.subject().map(|subject| subject.unparen())
+        else {
+            return;
+        };
+        let name = subject.name_text();
+        if !self.tracked.contains(name.as_str())
+            || !crate::match_support::subject_name_stable(self.file, &name)
+        {
+            return;
+        }
+        if let Some(reaches) = state.get_mut(&self.stored_key(&name)) {
+            for reach in reaches.iter_mut() {
+                push_pred(
+                    reach,
+                    Pred {
+                        cond: pattern.text_range(),
+                        positive,
+                    },
+                );
+            }
+            compact(reaches);
+        }
+    }
+
     fn match_stmt(&mut self, m: &ast::MatchStmt, mut st: State) -> Option<State> {
         if let Some(subject) = m.subject() {
             self.visit(subject.syntax(), &mut st)?;
         }
+        let coverage = crate::match_support::finite_integer_coverage(self.file, m, |module| {
+            self.authority.canonical_match_literal(module)
+        });
         let mut rest = Some(st);
         let mut ends = Vec::new();
-        for case in m.cases() {
+        for (case_index, case) in m.cases().enumerate() {
             let Some(input) = rest.take() else {
                 break;
             };
             let mut matched = input.clone();
             let mut irrefutable = false;
             if let Some(pattern) = case.pattern() {
-                irrefutable = is_irrefutable(&pattern);
+                irrefutable = is_irrefutable(&pattern)
+                    || coverage
+                        .as_ref()
+                        .is_some_and(|coverage| coverage.get(case_index) == Some(&true));
+                self.narrow_match_subject(&mut matched, m, &pattern, true);
                 for token in pattern
                     .descendants_with_tokens()
                     .filter_map(|e| e.into_token())
@@ -1956,7 +1998,13 @@ impl<'a> Walker<'a> {
                 }
             }
             // A failed non-irrefutable pattern preserves the original state.
-            let unmatched = (!irrefutable).then_some(input);
+            let unmatched = (!irrefutable).then(|| {
+                let mut unmatched = input;
+                if let Some(pattern) = case.pattern() {
+                    self.narrow_match_subject(&mut unmatched, m, &pattern, false);
+                }
+                unmatched
+            });
             if let Some(guard) = case.guard() {
                 if self.visit(guard.syntax(), &mut matched).is_none() {
                     rest = unmatched;

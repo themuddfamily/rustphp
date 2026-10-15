@@ -16,7 +16,7 @@ use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use smol_str::SmolStr;
 
-use super::{QuickFix, Sink, indent_at, line_end_incl};
+use super::{indent_at, line_end_incl, QuickFix, Sink};
 use rustpy_semantic::db::{Analysis, FileInfo};
 use rustpy_semantic::infer::Inferer;
 use rustpy_semantic::scope::{BindingKind, ScopeId, ScopeKind};
@@ -1477,9 +1477,17 @@ impl Unbound<'_, '_> {
                 return None;
             }
         }
+        let coverage =
+            rustpy_semantic::match_support::finite_integer_coverage(self.file, m, |module| {
+                self.inf.db.module(module).is_some_and(|owner| {
+                    owner.is_stub
+                        && owner.module_name.as_deref() == Some(module)
+                        && owner.path == std::path::Path::new(&format!("<typeshed>/{module}.pyi"))
+                })
+            });
         let mut out: Flow = None;
         let mut exhaustive = false;
-        for case in m.cases() {
+        for (case_index, case) in m.cases().enumerate() {
             let mut cin = cur.clone();
             let mut pattern_irrefutable = false;
             if let Some(p) = case.pattern() {
@@ -1488,7 +1496,10 @@ impl Unbound<'_, '_> {
                 }
                 self.pattern(&p, &mut cin);
                 pattern_irrefutable = irrefutable_pattern(&p);
-                exhaustive = pattern_irrefutable
+                exhaustive = (pattern_irrefutable
+                    || coverage
+                        .as_ref()
+                        .is_some_and(|coverage| coverage.get(case_index) == Some(&true)))
                     && (case.guard().is_none() || static_truth(case.guard()) == Some(true));
             }
             if let Some(g) = case.guard() {
@@ -2405,7 +2416,11 @@ fn protected_members(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode,
                                 }),
                             _ => false,
                         };
-                        if imported { "module" } else { "class" }
+                        if imported {
+                            "module"
+                        } else {
+                            "class"
+                        }
                     }
                 };
                 sink.push(
@@ -3226,7 +3241,7 @@ mod tests {
 
     use std::path::Path;
 
-    use crate::inspections::{InspectionOptions, Problem, inspect};
+    use crate::inspections::{inspect, InspectionOptions, Problem};
     use rustpy_semantic::db::Analysis;
 
     fn run_in(path: &str, src: &str) -> Vec<Problem> {
@@ -3530,11 +3545,9 @@ mod tests {
         let src = "from abc import ABCMeta as Meta\nimport abc as a\nclass DerivedMeta(Meta): pass\nclass Real(metaclass=DerivedMeta):\n    @a.abstractmethod\n    def f(self): pass\nReal()\n";
         let hits = found(src, &run(src), "PyAbstractClass");
         assert_eq!(hits.len(), 1, "{hits:?}");
-        assert!(
-            hits[0]
-                .1
-                .starts_with("Cannot instantiate abstract class 'Real'")
-        );
+        assert!(hits[0]
+            .1
+            .starts_with("Cannot instantiate abstract class 'Real'"));
         let output = std::process::Command::new("python3")
             .args(["-c", src])
             .output()
@@ -3545,13 +3558,11 @@ mod tests {
         assert_eq!(found(src, &run(src), "PyAbstractClass").len(), 1);
         let src = "import abc\nclass Protocol: pass\nclass Custom(Protocol):\n    @abc.abstractmethod\n    def f(self): pass\nclass Derived(Custom): pass\nCustom()\nDerived()\n";
         assert!(found(src, &run(src), "PyAbstractClass").is_empty());
-        assert!(
-            std::process::Command::new("python3")
-                .args(["-c", src])
-                .status()
-                .unwrap()
-                .success()
-        );
+        assert!(std::process::Command::new("python3")
+            .args(["-c", src])
+            .status()
+            .unwrap()
+            .success());
         let src = "from typing import Protocol as P\nfrom abc import abstractmethod\nclass Interface(P):\n    @abstractmethod\n    def f(self): pass\nclass Derived(Interface): pass\nDerived()\n";
         let hits = found(src, &run(src), "PyAbstractClass");
         assert_eq!(hits.len(), 2, "{hits:?}");
@@ -3592,10 +3603,9 @@ mod tests {
         let id = db.set_file_text(Path::new("/proj/m.py"), src);
         let f = db.file(id).unwrap();
         let on = inspect(&db, &f, &InspectionOptions::default());
-        assert!(
-            on.iter()
-                .any(|p| p.diagnostic.code == "PyUnboundLocalVariable")
-        );
+        assert!(on
+            .iter()
+            .any(|p| p.diagnostic.code == "PyUnboundLocalVariable"));
         let off = inspect(
             &db,
             &f,
@@ -3604,9 +3614,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(
-            !off.iter()
-                .any(|p| p.diagnostic.code == "PyUnboundLocalVariable")
-        );
+        assert!(!off
+            .iter()
+            .any(|p| p.diagnostic.code == "PyUnboundLocalVariable"));
     }
 }

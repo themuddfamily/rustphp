@@ -27,6 +27,10 @@ pub(super) struct Authority {
     project_dependencies: Vec<ImportDependency>,
 }
 impl Authority {
+    pub(super) fn canonical_match_literal(&self, module: &str) -> bool {
+        self.modules.contains(module) && !self.retired_members.contains("Literal")
+    }
+
     /// Conservative retained-source weight for the per-Inferer cache.
     /// Shared Arcs are counted once within a capture and again across entries,
     /// so the aggregate cache limit cannot undercount shared dependencies.

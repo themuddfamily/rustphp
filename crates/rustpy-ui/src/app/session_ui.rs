@@ -371,7 +371,7 @@ mod workspace_persistence_tests {
         assert!(
             app.status
                 .as_ref()
-                .is_some_and(|(message, _)| message.contains("workspace")),
+                .is_some_and(|(message, _)| message.contains("Workspace persistence failed")),
             "workspace error must remain visible"
         );
     }

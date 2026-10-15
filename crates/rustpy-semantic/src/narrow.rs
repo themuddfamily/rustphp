@@ -6,6 +6,9 @@
 //! (through [`crate::flow`]), and inside `and`/`or` operands, conditional
 //! expressions and comprehension conditions.
 
+#[path = "narrow_match.rs"]
+mod match_patterns;
+
 use std::sync::Arc;
 
 use rustpy_core::TextRange;
@@ -293,6 +296,8 @@ impl Inferer<'_> {
         for p in preds {
             if let Some(cond) = expr_at(file, p.cond) {
                 ty = self.narrow_cond(file, &ty, &cond, p.positive, name, 0);
+            } else if let Some(pattern) = crate::match_support::pattern_at(file, p.cond) {
+                ty = self.narrow_match_predicate(file, &ty, &pattern, p.positive, name);
             }
         }
         ty

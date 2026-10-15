@@ -103,7 +103,8 @@ impl IdeApp {
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label(format!("Left: {}", state.1.display()));
+                ui.add(egui::Label::new(format!("Left: {}", state.1.display())).truncate())
+                    .on_hover_text(state.1.display().to_string());
                 // Double-click navigates; explicit Compare chooses the directory.
                 state.0.ui(ui, &theme, false, 360.0);
                 ui.horizontal(|ui| {

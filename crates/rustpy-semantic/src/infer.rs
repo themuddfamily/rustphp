@@ -784,10 +784,8 @@ impl<'a> Inferer<'a> {
                 .map(|v| self.annotation_type_range(file, v))
                 .unwrap_or(Type::Unknown),
             BindingKind::TypeParam => self.declared_type_parameter(file, b),
-            BindingKind::MatchCapture
-            | BindingKind::Global
-            | BindingKind::Nonlocal
-            | BindingKind::Del => Type::Unknown,
+            BindingKind::MatchCapture => self.match_capture_type(file, b),
+            BindingKind::Global | BindingKind::Nonlocal | BindingKind::Del => Type::Unknown,
         }
     }
 

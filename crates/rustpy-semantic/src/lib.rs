@@ -19,6 +19,7 @@ pub mod hierarchy;
 pub mod import_placement;
 pub mod imports;
 pub mod infer;
+pub mod match_support;
 pub mod module;
 pub mod narrow;
 pub mod native_skeletons;

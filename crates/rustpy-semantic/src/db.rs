@@ -1178,6 +1178,15 @@ impl Analysis {
             .collect()
     }
 
+    /// Capture at most `limit` already-loaded files without allocating on refusal.
+    pub fn files_with_limit(&self, limit: usize) -> Option<Vec<Arc<FileInfo>>> {
+        let files = self.files.read();
+        if files.by_id.len() > limit {
+            return None;
+        }
+        Some(files.by_id.values().cloned().collect())
+    }
+
     pub fn all_files(&self) -> Vec<Arc<FileInfo>> {
         self.files.read().by_id.values().cloned().collect()
     }

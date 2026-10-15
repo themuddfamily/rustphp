@@ -218,7 +218,10 @@ fn callable_signature(
             _ => None,
         };
         if let Some(name) = accessed {
-            if !matches!(callee_ty, Type::Class(..)) && node.name_text() != name {
+            if !matches!(callee_ty, Type::Class(..))
+                && node.name_text() != name
+                && !stable_imported_function_alias(inf, file, callee, callee_ty, &sig)
+            {
                 return None;
             }
         }
@@ -249,6 +252,194 @@ fn callable_signature(
         annotated,
         mapping_arg: false,
     })
+}
+
+/// A plain imported function does not bind a new receiver when renamed.
+/// Keep assignment/member aliases conservative; use the actual declaration
+/// identity behind one stable import, never an alias spelling or signature alone.
+fn stable_imported_function_alias(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    callee: &ast::Expr,
+    callee_ty: &Type,
+    signature: &Signature,
+) -> bool {
+    if !matches!(callee_ty, Type::Function(_))
+        || file.text.len() > 1024 * 1024
+        || file.scopes.bindings.len() > 4096
+        || file.scopes.scopes.len() > 4096
+    {
+        return false;
+    }
+    let revision = inf.db.revision_excluding(&file.path);
+    if !inf
+        .db
+        .file(file.id)
+        .is_some_and(|current| Arc::ptr_eq(&current, file))
+    {
+        return false;
+    }
+    let ast::Expr::Name(name) = callee else {
+        return false;
+    };
+    if u32::from(name.text_range().len()) > 256 || !single_binding(inf, file, callee) {
+        return false;
+    }
+    let Some(reference) = file.scopes.reference_at(name.text_range().start()) else {
+        return false;
+    };
+    if reference.is_write || reference.range != name.text_range() {
+        return false;
+    }
+    let Some(id) = reference.resolved else {
+        return false;
+    };
+    let binding = file.scopes.binding(id);
+    let BindingKind::Import(import) = &binding.kind else {
+        return false;
+    };
+    if import.name.is_none()
+        || binding.name != reference.name
+        || file.scopes.bindings_in(binding.scope, &binding.name).len() != 1
+    {
+        return false;
+    }
+    let Some(definition) = &signature.def else {
+        return false;
+    };
+    let mut target = rustpy_semantic::infer::Definition {
+        file: file.clone(),
+        binding: id,
+    };
+    let mut members = Vec::new();
+    for _ in 0..16 {
+        let BindingKind::Import(import) = &target.binding().kind else {
+            break;
+        };
+        let Some(member) = &import.name else {
+            return false;
+        };
+        if member.len() > 256 {
+            return false;
+        }
+        members.push(member.to_string());
+        let Some(module) = inf.import_target_module(&target) else {
+            return false;
+        };
+        let Some(next) = inf.resolve_in_module(&module, member, 0) else {
+            return false;
+        };
+        target = next;
+    }
+    let actual = target.binding();
+    imported_member_unwritten(inf, &members)
+        && matches!(actual.kind, BindingKind::Function)
+        && target.file.scopes.scope(actual.scope).kind == rustpy_semantic::scope::ScopeKind::Module
+        && target.file.id == definition.file
+        && actual.node_range == definition.range
+        && actual.name == definition.name
+        && inf.db.revision_excluding(&file.path) == revision
+        && inf
+            .db
+            .file(file.id)
+            .is_some_and(|current| Arc::ptr_eq(&current, file))
+}
+
+/// Retire a physical import signature when any captured executable source can
+/// replace that member. Receiver alias analysis is deliberately unnecessary:
+/// a same-spelled member write anywhere in the bounded snapshot is conservative.
+fn imported_member_unwritten(inf: &Inferer<'_>, members: &[String]) -> bool {
+    let Some(files) = inf.db.files_with_limit(4096) else {
+        return false;
+    };
+    let mut files_left = 256usize;
+    let mut bytes_left = 4 * 1024 * 1024usize;
+    let mut nodes_left = 65_536usize;
+    for file in files {
+        // Stub declarations are not executed mutation sites.
+        if file.is_stub {
+            continue;
+        }
+        if files_left == 0 || file.text.len() > bytes_left {
+            return false;
+        }
+        files_left -= 1;
+        bytes_left -= file.text.len();
+        for node in file.parse.syntax_node().descendants() {
+            if nodes_left == 0 {
+                return false;
+            }
+            nodes_left -= 1;
+            if let Some(assignment) = ast::AssignStmt::cast(node.clone()) {
+                // The final expression is the RHS, never a store target.
+                let mut expressions = assignment
+                    .syntax()
+                    .children()
+                    .filter_map(ast::Expr::cast)
+                    .peekable();
+                while let Some(target) = expressions.next() {
+                    if expressions.peek().is_some()
+                        && !imported_target_unwritten(&target, members, &mut nodes_left)
+                    {
+                        return false;
+                    }
+                }
+                continue;
+            }
+            let target = if let Some(assignment) = ast::AnnAssignStmt::cast(node.clone()) {
+                // Bare annotations evaluate but do not replace the member.
+                if assignment.value().is_some() {
+                    assignment.target()
+                } else {
+                    None
+                }
+            } else if let Some(assignment) = ast::AugAssignStmt::cast(node.clone()) {
+                assignment.target()
+            } else if let Some(deletion) = ast::DelStmt::cast(node.clone()) {
+                for target in deletion.syntax().children().filter_map(ast::Expr::cast) {
+                    if !imported_target_unwritten(&target, members, &mut nodes_left) {
+                        return false;
+                    }
+                }
+                continue;
+            } else if let Some(iteration) = ast::ForStmt::cast(node.clone()) {
+                iteration.target()
+            } else if let Some(item) = ast::WithItem::cast(node.clone()) {
+                item.target()
+            } else if let Some(iteration) = ast::CompFor::cast(node) {
+                iteration.target()
+            } else {
+                None
+            };
+            if let Some(target) = target {
+                if !imported_target_unwritten(&target, members, &mut nodes_left) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn imported_target_unwritten(
+    target: &ast::Expr,
+    members: &[String],
+    remaining: &mut usize,
+) -> bool {
+    for node in target.syntax().descendants() {
+        if *remaining == 0 {
+            return false;
+        }
+        *remaining -= 1;
+        if ast::AttributeExpr::cast(node).is_some_and(|attribute| {
+            members
+                .iter()
+                .any(|member| attribute.attr_text() == *member)
+        }) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Internal variadic markers require a genuine structured capture before the
@@ -598,11 +789,15 @@ fn check_arg_type(
     param: &Type,
     sink: &mut Sink,
 ) {
-    if !is_simple_param(inf, param) || !precise_arg(inf, file, arg) {
+    // Never is a precise empty argument domain when supplied by semantic
+    // annotation resolution. Admit it here without expanding the independent
+    // return/assignment inspection policy or trusting a source-spelled name.
+    let checkable = matches!(param, Type::Never) || is_simple_param(inf, param);
+    if !checkable || !precise_arg(inf, file, arg) {
         return;
     }
     let arg_ty = inf.type_of_expr(file, arg);
-    if let Some(msg) = incompatible_message(inf, &arg_ty, param) {
+    if let Some(msg) = incompatible_message_checked(inf, &arg_ty, param, checkable) {
         sink.push(arg.text_range(), Severity::Warning, TYPES, msg, Vec::new());
     }
 }
@@ -769,7 +964,16 @@ fn display(t: &Type) -> String {
 /// `Expected type 'P', got 'A' instead` when `arg` is concrete and not
 /// assignable to the simple parameter type `param`.
 fn incompatible_message(inf: &Inferer<'_>, arg: &Type, param: &Type) -> Option<String> {
-    if !is_concrete_arg(arg) || !is_simple_param(inf, param) {
+    incompatible_message_checked(inf, arg, param, is_simple_param(inf, param))
+}
+
+fn incompatible_message_checked(
+    inf: &Inferer<'_>,
+    arg: &Type,
+    param: &Type,
+    checkable: bool,
+) -> Option<String> {
+    if !is_concrete_arg(arg) || !checkable {
         return None;
     }
     if compatible(inf, arg, param) {
