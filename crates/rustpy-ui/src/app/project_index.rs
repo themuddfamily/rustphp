@@ -92,7 +92,7 @@ impl IdeApp {
     /// roots, without excluded folders (None without a project).
     pub(super) fn project_scope(&self) -> Option<ProjectScope> {
         let p = self.project.as_ref()?;
-        Some(ProjectScope::from_model(&p.root, &p.tree.model()))
+        let mut scope=ProjectScope::from_model(&p.root,&p.tree.model());scope.ignored_patterns=self.settings.editor.preferences.ignored_patterns.clone();Some(scope)
     }
 
     /// Whether the cached list can stand in for a walk of `scope`: it was built

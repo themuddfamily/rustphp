@@ -21,6 +21,33 @@ pub(super) enum SettingsPage {
     Scopes,
     Keymap,
     EditorGeneral,
+    EditorCodeEditing,
+    EditorFolding,
+    SchemeGeneral,
+    SchemeDefaults,
+    SchemeConsole,
+    SchemeDebugger,
+    SchemeDiff,
+    SchemeFileTypes,
+    SchemeVcs,
+    EditorAppearance,
+    AutoImport,
+    Breadcrumbs,
+    SmartKeys,
+    EditorConsole,
+    EditorTabs,
+    GutterIcons,
+    PostfixCompletion,
+    FileEncodings,
+    FileTypes,
+    Copyright,
+    Duplicates,
+    Images,
+    LanguageInjections,
+    CodeVision,
+    StickyLines,
+    Emmet,
+
     EditorFont,
     ColorScheme,
     CodeStyle,
@@ -80,6 +107,34 @@ impl SettingsPage {
             SettingsPage::Accessibility => "Appearance & Behavior › Accessibility",
             SettingsPage::Keymap => "Keymap",
             SettingsPage::EditorGeneral => "Editor › General",
+            SettingsPage::EditorCodeEditing => "Editor › Code Editing",
+            SettingsPage::EditorFolding => "Editor › General › Code Folding",
+            SettingsPage::SchemeGeneral => "Editor › Color Scheme › General",
+            SettingsPage::SchemeDefaults => "Editor › Color Scheme › Language Defaults",
+            SettingsPage::SchemeConsole => "Editor › Color Scheme › Console Font & Colors",
+            SettingsPage::SchemeDebugger => "Editor › Color Scheme › Debugger",
+            SettingsPage::SchemeDiff => "Editor › Color Scheme › Diff & Merge",
+            SettingsPage::SchemeFileTypes => "Editor › Color Scheme › User-Defined File Types",
+            SettingsPage::SchemeVcs => "Editor › Color Scheme › Version Control",
+
+            SettingsPage::EditorAppearance => "Editor › General › Appearance",
+            SettingsPage::AutoImport => "Editor › General › Auto Import",
+            SettingsPage::Breadcrumbs => "Editor › General › Breadcrumbs",
+            SettingsPage::SmartKeys => "Editor › General › Smart Keys",
+            SettingsPage::EditorConsole => "Editor › General › Console",
+            SettingsPage::EditorTabs => "Editor › General › Editor Tabs",
+            SettingsPage::GutterIcons => "Editor › General › Gutter Icons",
+            SettingsPage::PostfixCompletion => "Editor › General › Postfix Completion",
+            SettingsPage::FileEncodings => "Editor › File Encodings",
+            SettingsPage::FileTypes => "Editor › File Types",
+            SettingsPage::Copyright => "Editor › Copyright",
+            SettingsPage::Duplicates => "Editor › Duplicates",
+            SettingsPage::Images => "Editor › Images",
+            SettingsPage::LanguageInjections => "Editor › Language Injections",
+            SettingsPage::CodeVision => "Editor › Inlay Hints › Code Vision",
+            SettingsPage::StickyLines => "Editor › General › Sticky Lines",
+            SettingsPage::Emmet => "Editor › Emmet",
+
             SettingsPage::EditorFont => "Editor › Font",
             SettingsPage::ColorScheme => "Editor › Color Scheme › Python",
             SettingsPage::CodeStyle => "Editor › Code Style",
@@ -156,6 +211,34 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
         "Editor",
         &[
             ("General", SettingsPage::EditorGeneral),
+            ("Code Editing",SettingsPage::EditorCodeEditing),
+            ("General/Code Folding",SettingsPage::EditorFolding),
+            ("Color Scheme/General",SettingsPage::SchemeGeneral),
+            ("Color Scheme/Language Defaults",SettingsPage::SchemeDefaults),
+            ("Color Scheme/Console Font & Colors",SettingsPage::SchemeConsole),
+            ("Color Scheme/Debugger",SettingsPage::SchemeDebugger),
+            ("Color Scheme/Diff & Merge",SettingsPage::SchemeDiff),
+            ("Color Scheme/User-Defined File Types",SettingsPage::SchemeFileTypes),
+            ("Color Scheme/Version Control",SettingsPage::SchemeVcs),
+
+            ("General/Appearance", SettingsPage::EditorAppearance),
+            ("General/Auto Import", SettingsPage::AutoImport),
+            ("General/Breadcrumbs", SettingsPage::Breadcrumbs),
+            ("General/Smart Keys", SettingsPage::SmartKeys),
+            ("General/Console", SettingsPage::EditorConsole),
+            ("General/Editor Tabs", SettingsPage::EditorTabs),
+            ("General/Gutter Icons", SettingsPage::GutterIcons),
+            ("General/Postfix Completion", SettingsPage::PostfixCompletion),
+            ("File Encodings", SettingsPage::FileEncodings),
+            ("File Types", SettingsPage::FileTypes),
+            ("Copyright", SettingsPage::Copyright),
+            ("Duplicates", SettingsPage::Duplicates),
+            ("Images", SettingsPage::Images),
+            ("Language Injections", SettingsPage::LanguageInjections),
+            ("Inlay Hints/Code Vision", SettingsPage::CodeVision),
+            ("General/Sticky Lines", SettingsPage::StickyLines),
+            ("Emmet", SettingsPage::Emmet),
+
             ("Font", SettingsPage::EditorFont),
             ("Color Scheme", SettingsPage::ColorScheme),
             ("Code Style", SettingsPage::CodeStyle),
@@ -484,6 +567,8 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 || old.quick_list != new.quick_list
                 || old.external_tools != new.external_tools
         }
+        SettingsPage::EditorAppearance | SettingsPage::AutoImport | SettingsPage::Breadcrumbs | SettingsPage::SmartKeys | SettingsPage::EditorConsole | SettingsPage::EditorTabs | SettingsPage::GutterIcons | SettingsPage::PostfixCompletion | SettingsPage::FileEncodings | SettingsPage::FileTypes | SettingsPage::Copyright | SettingsPage::Duplicates | SettingsPage::Images | SettingsPage::LanguageInjections | SettingsPage::CodeVision | SettingsPage::StickyLines | SettingsPage::Emmet => old.editor.preferences != new.editor.preferences || old.editor != new.editor || old.code_style != new.code_style || old.run_console != new.run_console || old.python_console != new.python_console || old.web_development != new.web_development || old.copyright_profiles != new.copyright_profiles,
+        SettingsPage::EditorCodeEditing | SettingsPage::EditorFolding | SettingsPage::SchemeGeneral | SettingsPage::SchemeDefaults | SettingsPage::SchemeConsole | SettingsPage::SchemeDebugger | SettingsPage::SchemeDiff | SettingsPage::SchemeFileTypes | SettingsPage::SchemeVcs => old.editor != new.editor || old.run_console!=new.run_console,
         SettingsPage::EditorGeneral => {
             let strip = |e: &rustpy_settings::EditorSettings| {
                 let mut e = e.clone();
@@ -491,6 +576,8 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 e.font_size = 0.0;
                 e.line_spacing = 0.0;
                 e.enable_ligatures = false;
+                e.preferences.font_fallbacks.clear();
+                e.preferences.scheme_fonts.clear();
                 e.color_scheme.clear();
                 (
                     e.tab_size,
@@ -518,11 +605,13 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::EditorFont => {
             (
                 &a.font_family,
+                &a.preferences.font_fallbacks,
                 a.font_size,
                 a.line_spacing,
                 a.enable_ligatures,
             ) != (
                 &b.font_family,
+                &b.preferences.font_fallbacks,
                 b.font_size,
                 b.line_spacing,
                 b.enable_ligatures,
@@ -530,6 +619,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         }
         SettingsPage::ColorScheme => {
             a.color_scheme != b.color_scheme
+                || a.preferences.scheme_fonts != b.preferences.scheme_fonts
                 || a.rainbow_brackets != b.rainbow_brackets
                 || old.semantic_highlighting != new.semantic_highlighting
         }
@@ -560,6 +650,8 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 )
         }
         SettingsPage::InlayHints => {
+            if a.preferences.inlay_parameter_blacklist!=b.preferences.inlay_parameter_blacklist || a.preferences.inlay_disabled_languages!=b.preferences.inlay_disabled_languages || a.preferences.code_vision_inheritors!=b.preferences.code_vision_inheritors || a.preferences.code_vision_position!=b.preferences.code_vision_position {return true;}
+
             (
                 a.inlay_parameter_hints,
                 a.inlay_type_hints,
@@ -1236,6 +1328,16 @@ impl IdeApp {
                     SettingsPage::Appearance => self.page_appearance(ui, ctx),
                     SettingsPage::Keymap => self.page_keymap(ui),
                     SettingsPage::Scopes => self.scope_settings_page(ui),
+                    SettingsPage::EditorAppearance | SettingsPage::AutoImport | SettingsPage::Breadcrumbs | SettingsPage::SmartKeys | SettingsPage::EditorConsole | SettingsPage::EditorTabs | SettingsPage::GutterIcons | SettingsPage::PostfixCompletion | SettingsPage::FileEncodings | SettingsPage::FileTypes | SettingsPage::Copyright | SettingsPage::Duplicates | SettingsPage::Images | SettingsPage::LanguageInjections | SettingsPage::CodeVision | SettingsPage::StickyLines | SettingsPage::Emmet => self.editor_preferences_page(ui, self.settings_ui.page),
+                    SettingsPage::EditorCodeEditing => self.editor_preferences_page(ui,SettingsPage::SmartKeys),
+                    SettingsPage::EditorFolding => self.editor_folding_preferences(ui),
+                    SettingsPage::SchemeGeneral => self.editor_color_section(ui,"General"),
+                    SettingsPage::SchemeDefaults => self.editor_color_section(ui,"Language Defaults"),
+                    SettingsPage::SchemeConsole => self.editor_color_section(ui,"Console Font & Colors"),
+                    SettingsPage::SchemeDebugger => self.editor_color_section(ui,"Debugger"),
+                    SettingsPage::SchemeDiff => self.editor_color_section(ui,"Diff & Merge"),
+                    SettingsPage::SchemeFileTypes => self.editor_color_section(ui,"User-Defined File Types"),
+                    SettingsPage::SchemeVcs => self.editor_color_section(ui,"Version Control"),
                     SettingsPage::EditorGeneral => self.page_editor_general(ui),
                     SettingsPage::EditorFont => self.page_editor_font(ui, ctx),
                     SettingsPage::ColorScheme => self.page_color_scheme(ui),
@@ -2080,6 +2182,7 @@ impl IdeApp {
     }
 
     fn page_editor_general(&mut self, ui: &mut egui::Ui) {
+        self.editor_general_additional_options(ui);
         self.navigation_history_options(ui);
         let e = &mut self.settings.editor;
         ui.heading("Error Navigation");
@@ -2311,6 +2414,9 @@ impl IdeApp {
             ui.checkbox(&mut r.render_docs, "Rendered documentation comments");
             ui.checkbox(&mut r.show_warnings, "Warnings (errors are always shown)");
             ui.checkbox(&mut r.increase_line_height, "Increased line height");
+            ui.checkbox(&mut r.show_line_numbers,"Line numbers");
+            ui.checkbox(&mut r.show_inlay_hints,"Inlay hints");
+            ui.checkbox(&mut r.ligatures,"Font ligatures");
         });
     }
 
@@ -2381,7 +2487,9 @@ impl IdeApp {
             });
     }
 
-    fn page_color_scheme(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn page_color_scheme(&mut self, ui: &mut egui::Ui) {
+        self.color_scheme_font_options(ui);
+        self.scheme_profile_actions(ui);
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
             ui.checkbox(
@@ -2577,6 +2685,16 @@ impl IdeApp {
             return;
         }
         self.python_style_page(ui);
+        ui.horizontal(|ui| {
+            ui.label("Line separator for new files");
+            egui::ComboBox::from_id_salt("new-file-line-separator-style")
+                .selected_text(&self.settings.editor.preferences.new_line_separator)
+                .show_ui(ui, |ui| {
+                    for value in ["preserve", "LF", "CRLF", "CR"] {
+                        ui.selectable_value(&mut self.settings.editor.preferences.new_line_separator, value.into(), value);
+                    }
+                });
+        });
         let e = &mut self.settings.editor;
         ui.heading("Tabs and Indents");
         ui.checkbox(&mut e.use_tab_character, "Use tab character");
@@ -2732,6 +2850,7 @@ impl IdeApp {
             self.settings.editor.inlay_parameter_hints,
             self.settings.editor.inlay_type_hints,
         );
+        self.additional_inlay_preferences(ui);
         ui.heading("Python");
         ui.checkbox(
             &mut self.settings.editor.inlay_parameter_hints,

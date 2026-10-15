@@ -1170,6 +1170,7 @@ impl IdeApp {
             job.label, output.lines, output.files
         );
         self.preview_file_ops(output.operations, &title);
+        self.editor_format_notification("Reformat preview prepared");
         self.set_status(format!(
             "Prepared {} changed lines; review before applying",
             output.lines

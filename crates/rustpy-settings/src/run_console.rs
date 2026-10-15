@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     pub buffer_kib: usize,
     pub font_size: f32,
+    pub font_family: String,
+    pub ansi_palette: Vec<[u8; 3]>,
     pub soft_wrap: bool,
     pub scroll_to_end: bool,
     pub confirm_rerun: bool,
@@ -26,6 +28,8 @@ impl Default for Settings {
         Self {
             buffer_kib: 4096,
             font_size: 13.0,
+            font_family: String::new(),
+            ansi_palette: Vec::new(),
             soft_wrap: true,
             scroll_to_end: true,
             confirm_rerun: true,

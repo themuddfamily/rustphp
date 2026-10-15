@@ -764,6 +764,7 @@ impl IdeApp {
         }
         self.project_view.analysis_owner = Some((Arc::downgrade(&analysis), revision));
         self.project_view.analysis_title = kind.into();
+        let duplicate_policy=self.settings.editor.preferences.clone();
         self.project_view.analysis_job =
             Some(TaskManager::global().task(kind).spawn(move |progress| {
                 let mut loaded = Vec::new();
@@ -865,14 +866,14 @@ impl IdeApp {
                                 )
                             })?;
                             let length = usize::from(statement.syntax().text_range().len());
-                            if !(32..=8192).contains(&length) {
+                            if !(duplicate_policy.duplicate_min_size.clamp(8,8192)..=8192).contains(&length) {
                                 continue;
                             }
                             let text = statement.syntax().text().to_string();
-                            if !(32..=8192).contains(&text.len()) {
+                            if !(duplicate_policy.duplicate_min_size.clamp(8,8192)..=8192).contains(&text.len()) {
                                 continue;
                             }
-                            let key = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                            let key = duplicate_policy.duplicate_key(&text);
                             key_bytes += key.len();
                             if key_bytes > 4 * 1024 * 1024 {
                                 return Err(rustpy_core::TaskError::Failed(

@@ -454,6 +454,8 @@ fn face_data(face: &Face, bold: bool, ligatures: bool) -> Option<FontData> {
 pub struct FontChoice {
     /// Editor font family (empty or `rustphp Mono`: the bundled font).
     pub editor_family: String,
+    pub editor_fallbacks: Vec<String>,
+    pub console_family: String,
     /// UI font family (empty: egui's default).
     pub ui_family: String,
     pub ligatures: bool,
@@ -462,7 +464,9 @@ pub struct FontChoice {
 impl FontChoice {
     pub fn from_settings(settings: &rustpy_settings::Settings) -> Self {
         Self {
-            editor_family: settings.editor.font_family.trim().to_string(),
+            editor_family: settings.editor.preferences.scheme_fonts.get(&settings.editor.color_scheme).filter(|font|font.enabled).map_or_else(||settings.editor.font_family.trim().to_string(),|font|font.family.trim().to_owned()),
+            editor_fallbacks: settings.editor.preferences.font_fallbacks.clone(),
+            console_family:settings.run_console.font_family.clone(),
             ui_family: settings.appearance.ui_font_family.trim().to_string(),
             ligatures: settings.editor.enable_ligatures,
         }
@@ -498,6 +502,7 @@ pub fn definitions(
         else {
             continue;
         };
+        if let Some(data)=editor.and_then(|family|family.face(bold,italic)).and_then(|face|face_data(face,bold,true)) {defs.font_data.insert(format!("reader:{slot}"),Arc::new(data));}
         // The chosen font first; rustphp Mono stays for the characters it lacks.
         let key = format!("editor: {slot}");
         defs.font_data.insert(key.clone(), Arc::new(data));
@@ -509,6 +514,18 @@ pub fn definitions(
                 list.insert(0, key);
             }
         }
+    }
+    for (slot,bold,italic,_) in theme::BUNDLED_MONO_FACES {
+        for name in choice.editor_fallbacks.iter().take(16).rev() {
+            let Some(data)=system.and_then(|fonts|fonts.family(name)).and_then(|family|family.face(bold,italic)).and_then(|face|face_data(face,bold,choice.ligatures)) else {continue;};
+            let key=format!("secondary:{slot}:{name}");defs.font_data.insert(key.clone(),Arc::new(data));
+            if let Some(list)=defs.families.get_mut(&FontFamily::Name(slot.into())){let at=usize::from(!list.is_empty());list.insert(at,key.clone());}
+            if slot==MONO_REGULAR{if let Some(list)=defs.families.get_mut(&FontFamily::Monospace){let at=usize::from(!list.is_empty());list.insert(at,key);}}
+        }
+    }
+    install_console_faces(&mut defs);
+    if let Some(family)=system.and_then(|fonts|fonts.family(&choice.console_family)) {
+        for(slot,bold,italic,_)in theme::BUNDLED_MONO_FACES {if let Some(data)=family.face(bold,italic).and_then(|face|face_data(face,bold,choice.ligatures)){let key=format!("console-face:{slot}");defs.font_data.insert(key.clone(),Arc::new(data));if let Some(list)=defs.families.get_mut(&FontFamily::Name(format!("console:{slot}").into())){list.insert(0,key);}}}
     }
     let ui = system
         .filter(|_| !choice.ui_family.is_empty())
@@ -1070,6 +1087,8 @@ mod tests {
         ];
         let choice = FontChoice {
             editor_family: "test mono".into(),
+            editor_fallbacks: Vec::new(),
+            console_family:String::new(),
             ui_family: "Test Mono".into(),
             ligatures: true,
         };
@@ -1112,6 +1131,8 @@ mod tests {
         let bundled = definitions(
             &FontChoice {
                 editor_family: BUNDLED_EDITOR_FONT.into(),
+                editor_fallbacks:Vec::new(),
+                console_family:String::new(),
                 ui_family: String::new(),
                 ligatures: true,
             },
@@ -1147,3 +1168,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Reader-mode faces retain the installed typeface's ligatures independently of
+/// the ordinary editing font's no-ligature byte variants.
+pub fn reader_family(bold:bool,italic:bool)->FontFamily{let slot=match(bold,italic){(false,false)=>theme::MONO_REGULAR,(true,false)=>theme::MONO_BOLD,(false,true)=>theme::MONO_ITALIC,(true,true)=>theme::MONO_BOLD_ITALIC};FontFamily::Name(format!("reader:{slot}").into())}
+pub fn install_reader_faces(defs:&mut FontDefinitions){for(slot,_,_,bytes)in theme::BUNDLED_MONO_FACES{let key=format!("reader:{slot}");defs.font_data.insert(key.clone(),Arc::new(FontData::from_static(bytes)));defs.families.insert(FontFamily::Name(key.clone().into()),vec![key]);}}
+
+pub fn console_family(bold:bool,italic:bool)->FontFamily{let slot=match(bold,italic){(false,false)=>theme::MONO_REGULAR,(true,false)=>theme::MONO_BOLD,(false,true)=>theme::MONO_ITALIC,(true,true)=>theme::MONO_BOLD_ITALIC};FontFamily::Name(format!("console:{slot}").into())}
+pub fn install_console_faces(defs:&mut FontDefinitions){for(slot,_,_,_)in theme::BUNDLED_MONO_FACES{if let Some(list)=defs.families.get(&FontFamily::Name(slot.into())).cloned(){defs.families.insert(FontFamily::Name(format!("console:{slot}").into()),list);}}}

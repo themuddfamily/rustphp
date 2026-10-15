@@ -55,10 +55,14 @@ pub struct HeaderRow {
 /// first-source-row map remains authoritative for all caret/source geometry.
 #[derive(Default)]
 pub struct HeaderRows {
+    pub inline: bool,
     pub headers: Vec<HeaderRow>,
 }
 impl HeaderRows {
     pub fn is_header(&self, row: usize) -> bool {
+        if self.inline {
+            return false;
+        }
         self.headers
             .binary_search_by_key(&row, |header| header.row)
             .is_ok()
@@ -73,15 +77,48 @@ pub fn reserve_rows(
     subrows: &mut Vec<u32>,
     line_to_row: &mut [Option<usize>],
 ) -> HeaderRows {
-    let Some(display) = display.filter(|display| display.matches(state)) else {
+    reserve_rows_with_extra(state, display, rows, subrows, line_to_row, &[])
+}
+pub fn reserve_rows_with_extra(
+    state: &EditorState,
+    display: Option<&Display>,
+    rows: &mut Vec<usize>,
+    subrows: &mut Vec<u32>,
+    line_to_row: &mut [Option<usize>],
+    extra: &[usize],
+) -> HeaderRows {
+    let display = display.filter(|display| display.matches(state));
+    if display.is_none() && extra.is_empty() {
         return HeaderRows::default();
-    };
+    }
+    if state.preferences.code_vision_position == "hidden" {
+        return HeaderRows::default();
+    }
     let mut lines = BTreeMap::new();
-    for usage in &display.usages {
+    for line in extra {
+        lines.insert(*line, ());
+    }
+    for usage in display.into_iter().flat_map(|display| &display.usages) {
         lines.insert(usage.line, ());
     }
-    for author in &display.authors {
+    for author in display.into_iter().flat_map(|display| &display.authors) {
         lines.insert(author.lines.start, ());
+    }
+    if state.preferences.code_vision_position == "inline" {
+        let headers = lines
+            .keys()
+            .filter_map(|line| {
+                line_to_row
+                    .get(*line)
+                    .copied()
+                    .flatten()
+                    .map(|row| HeaderRow { row, line: *line })
+            })
+            .collect();
+        return HeaderRows {
+            headers,
+            inline: true,
+        };
     }
     let mut headers = Vec::new();
     let mut output_rows = Vec::with_capacity(rows.len() + lines.len());
@@ -105,7 +142,10 @@ pub fn reserve_rows(
     }
     *rows = output_rows;
     *subrows = output_subrows;
-    HeaderRows { headers }
+    HeaderRows {
+        headers,
+        inline: false,
+    }
 }
 fn author_text(author: &AuthorLens) -> String {
     let mut names: Vec<_> = author
@@ -161,17 +201,30 @@ pub fn paint(
     line_h: f32,
     font: FontId,
     color: Color32,
+    line_ends: &[(usize, Pos2)],
 ) -> Vec<FindUsagesTarget> {
     let Some(display) = display.filter(|display| display.matches(state)) else {
         return Vec::new();
     };
     let mut events = Vec::new();
     for header in &rows.headers {
-        let y = origin.y + header.row as f32 * line_h;
+        let inline = rows
+            .inline
+            .then(|| {
+                line_ends
+                    .iter()
+                    .find(|(line, _)| *line == header.line)
+                    .map(|(_, position)| *position)
+            })
+            .flatten();
+        if rows.inline && inline.is_none() {
+            continue;
+        }
+        let y = inline.map_or(origin.y + header.row as f32 * line_h, |position| position.y);
         if y + line_h < ui.clip_rect().top() || y > ui.clip_rect().bottom() {
             continue;
         }
-        let mut x = origin.x;
+        let mut x = inline.map_or(origin.x, |position| position.x);
         for usage in display
             .usages
             .iter()
@@ -389,5 +442,38 @@ mod tests {
         assert!(tooltip.contains("Actual Author: 1 committed"));
         assert!(tooltip.contains("1 uncommitted"));
         assert!(tooltip.contains("immutable HEAD"));
+    }
+}
+
+#[cfg(test)]
+mod placement_fixture {
+    use super::*;
+    #[test]
+    fn inline_and_hidden_modes_do_not_reserve_source_rows() {
+        let mut state =
+            EditorState::from_text("class Base:\n    pass\n", super::super::Language::Python);
+        state.preferences.code_vision_position = "inline".into();
+        let mut rows = vec![0, 1];
+        let mut subrows = vec![0, 0];
+        let mut map = vec![Some(0), Some(1)];
+        let headers =
+            reserve_rows_with_extra(&state, None, &mut rows, &mut subrows, &mut map, &[0]);
+        assert!(headers.inline);
+        assert_eq!(headers.headers.len(), 1);
+        assert!(!headers.is_header(0));
+        assert_eq!(rows, vec![0, 1]);
+        state.preferences.code_vision_position = "hidden".into();
+        assert!(
+            reserve_rows_with_extra(&state, None, &mut rows, &mut subrows, &mut map, &[0])
+                .headers
+                .is_empty()
+        );
+        state.preferences.code_vision_position = "top".into();
+        assert!(
+            !reserve_rows_with_extra(&state, None, &mut rows, &mut subrows, &mut map, &[0])
+                .headers
+                .is_empty()
+        );
+        assert_eq!(rows.len(), 3);
     }
 }

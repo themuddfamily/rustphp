@@ -16,6 +16,7 @@ pub struct PythonConsoleSettings {
     pub interactive: bool,
     pub execute_by_lines: bool,
     pub soft_wrap: bool,
+    pub history_limit: usize,
 }
 impl Default for PythonConsoleSettings {
     fn default() -> Self {
@@ -32,6 +33,7 @@ impl Default for PythonConsoleSettings {
             interactive: true,
             execute_by_lines: false,
             soft_wrap: true,
+            history_limit: 1000,
         }
     }
 }

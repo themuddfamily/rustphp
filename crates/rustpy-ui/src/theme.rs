@@ -60,6 +60,8 @@ pub fn bundled_font_definitions() -> FontDefinitions {
     if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
         mono.insert(0, MONO_REGULAR.to_owned());
     }
+    crate::fonts::install_reader_faces(&mut fonts);
+    crate::fonts::install_console_faces(&mut fonts);
     crate::fonts::install_emoji_fallback(&mut fonts);
     fonts
 }

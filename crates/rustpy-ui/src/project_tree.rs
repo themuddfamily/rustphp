@@ -215,6 +215,7 @@ pub struct ProjectTree {
     pub selected: Option<PathBuf>,
     new_template_groups: Vec<(String, Vec<String>)>,
     pub show_hidden: bool,
+    pub ignored_patterns: String,
     cache: HashMap<PathBuf, Vec<Entry>>,
     /// Path to reveal & select on next render (autoscroll from source).
     reveal: Option<PathBuf>,
@@ -277,6 +278,7 @@ impl ProjectTree {
             selected: None,
             new_template_groups: Vec::new(),
             show_hidden: false,
+            ignored_patterns: String::new(),
             cache: HashMap::new(),
             reveal: None,
             vcs_status: HashMap::new(),
@@ -581,7 +583,7 @@ impl ProjectTree {
         let mut entries: Vec<_> = siblings
             .iter()
             .filter(|entry| {
-                (self.show_hidden
+                !rustpy_settings::editor_pages::matches(&self.ignored_patterns,&entry.path) && (self.show_hidden
                     || !(HIDDEN_DIRS.contains(&entry.name.as_str())
                         || (entry.is_dir
                             && entry.name.starts_with('.')

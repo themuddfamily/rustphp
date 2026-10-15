@@ -31,6 +31,7 @@ pub struct PythonConsole {
     scientific_capture:bool,
     scientific_interactive:bool,
     preferences: rustpy_settings::python_console::PythonConsoleSettings,
+    output_preferences:rustpy_settings::run_console::Settings,
     pub settings_requested: bool,
     pub print_requested: Option<String>,
     pub navigate_request: Option<(PathBuf, usize)>,
@@ -85,6 +86,7 @@ impl Default for PythonConsole {
         Self {
             session: None,
             preferences: Default::default(),
+            output_preferences:Default::default(),
             successful_code: VecDeque::new(),
             pending_source: HashMap::new(),
             semantic_key: None,
@@ -145,8 +147,12 @@ impl PythonConsole {
         preferences: &rustpy_settings::python_console::PythonConsoleSettings,
     ) {
         self.preferences = preferences.clone();
+        self.history.set_limit(preferences.history_limit);
         self.show_variables = preferences.show_variables;
     }
+
+    pub(crate) fn configure_output(&mut self,preferences:&rustpy_settings::run_console::Settings){if self.output_preferences!=*preferences{self.output_preferences=preferences.clone();self.trim_output_preferences();}}
+    fn trim_output_preferences(&mut self){let maximum=self.output_preferences.buffer_kib.clamp(1,262144)*1024;let mut bytes=0usize;let mut keep=self.lines.len();for(index,line)in self.lines.iter().enumerate().rev(){let text=match line{Line::Input(t)|Line::Stdout(t)|Line::Stderr(t)|Line::Result(t)|Line::System(t)=>t};if bytes.saturating_add(text.len())>maximum{if keep==self.lines.len(){keep=index;}break;}bytes+=text.len();keep=index;}if keep>0{self.lines.drain(..keep);}if let Some(line)=self.lines.first_mut(){let text=match line{Line::Input(t)|Line::Stdout(t)|Line::Stderr(t)|Line::Result(t)|Line::System(t)=>t};if text.len()>maximum{let mut start=text.len()-maximum;while !text.is_char_boundary(start){start+=1;}text.drain(..start);}}}
 
     pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
         self.accessibility_owner = available;
@@ -278,6 +284,7 @@ impl PythonConsole {
         let hist_dir = project_root.join(".rustpy");
         let _ = std::fs::create_dir_all(&hist_dir);
         self.history = History::load(&hist_dir);
+        self.history.set_limit(self.preferences.history_limit);
         self.history_dir = Some(hist_dir);
         let mut scientific_environment=env.to_vec();
         scientific_environment.push(("RUSTPY_SCIENTIFIC_CAPTURE".into(),(if self.scientific_capture{"1"}else{"0"}).into()));
@@ -594,6 +601,7 @@ impl PythonConsole {
         if vars_needed {
             s.request_vars();
         }
+        self.trim_output_preferences();
         true
     }
 
@@ -767,7 +775,9 @@ impl PythonConsole {
                 .collect();
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, mono: egui::FontId) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, mut mono: egui::FontId) {
+        mono.family=crate::fonts::console_family(false,false);
+        mono.size=self.output_preferences.font_size.clamp(8.0,40.0);
         let running = self.is_running();
         ui.horizontal(|ui| {
             if ui
@@ -980,10 +990,11 @@ impl PythonConsole {
                             }
                         } else {
                             ui.add(
-                                egui::Label::new(ansi_layout(
+                                egui::Label::new(ansi_layout_with_palette(
                                     &format!("{p}{l}"),
                                     mono.clone(),
                                     color,
+                                    &self.output_preferences.ansi_palette,
                                 ))
                                 .wrap_mode(
                                     if self.preferences.soft_wrap {
@@ -1870,7 +1881,8 @@ fn traceback_location(text: &str) -> Option<(PathBuf, usize)> {
         .ok()?;
     Some((PathBuf::from(path), line))
 }
-fn ansi_layout(text: &str, font: egui::FontId, default: Color32) -> egui::text::LayoutJob {
+fn ansi_layout(text: &str, font: egui::FontId, default: Color32) -> egui::text::LayoutJob {ansi_layout_with_palette(text,font,default,&[])}
+fn ansi_layout_with_palette(text:&str,font:egui::FontId,default:Color32,palette:&[[u8;3]])->egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let mut color = default;
     let mut rest = text;
@@ -1887,6 +1899,8 @@ fn ansi_layout(text: &str, font: egui::FontId, default: Color32) -> egui::text::
         rest = &rest[at + 2..];
         let Some(end) = rest.find('m') else { break };
         for code in rest[..end].split(';').filter_map(|c| c.parse::<u8>().ok()) {
+            let index=match code{30..=37=>Some(code-30),90..=97=>Some(code-90+8),_=>None};
+            if let Some(rgb)=index.and_then(|index|palette.get(index as usize)){color=Color32::from_rgb(rgb[0],rgb[1],rgb[2]);continue;}
             color = match code {
                 0 | 39 => default,
                 30 => Color32::BLACK,
@@ -2063,4 +2077,9 @@ mod scientific_console_tests {
         console.update_semantic_inspections(&analysis, root, &[]);
         assert!(console.semantic_diagnostics.is_empty());
     }
+}
+
+#[cfg(test)]mod editor_console_preferences_fixture{
+    use super::*;
+    #[test]fn real_output_cycle_and_ansi_palette_follow_editor_console_preferences(){let mut panel=PythonConsole::default();panel.lines=vec![Line::Stdout("old".repeat(500)),Line::Stdout("retained".into())];let mut prefs=rustpy_settings::run_console::Settings::default();prefs.buffer_kib=1;panel.configure_output(&prefs);assert_eq!(panel.lines.len(),1);let mut palette=vec![[0,0,0];16];palette[1]=[1,2,3];let job=ansi_layout_with_palette("\x1b[31mred",egui::FontId::monospace(13.0),Color32::WHITE,&palette);assert_eq!(job.sections.last().unwrap().format.color,Color32::from_rgb(1,2,3));}
 }

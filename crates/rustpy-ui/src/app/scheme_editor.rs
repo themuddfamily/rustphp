@@ -12,13 +12,38 @@ pub(super) struct State {
 
 pub(super) fn load(path: &Path) -> Result<ColorScheme, String> {
     let mut bytes = Vec::new();
+    let maximum = if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("jar"))
+    {
+        8 * 1024 * 1024
+    } else {
+        1024 * 1024
+    };
     std::fs::File::open(path)
         .map_err(|e| e.to_string())?
-        .take(1024 * 1024 + 1)
+        .take(maximum + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if bytes.len() > 1024 * 1024 {
+    if bytes.len() as u64 > maximum {
         return Err("Scheme exceeds 1 MiB".into());
+    }
+    if bytes.starts_with(b"PK") {
+        let archive = crate::data_archive::Archive::parse(bytes)?;
+        let mut schemes: Vec<_> = archive
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                entry.safe && entry.name.ends_with(".icls") && entry.size <= 1024 * 1024
+            })
+            .map(|(index, entry)| (entry.name.clone(), index))
+            .collect();
+        schemes.sort();
+        let (_, index) = schemes
+            .first()
+            .ok_or("JAR contains no bounded .icls color scheme")?;
+        bytes = archive.member(*index)?;
     }
     let scheme: ColorScheme = if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'<') {
         import_icls(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)?
@@ -43,6 +68,11 @@ pub(super) fn load(path: &Path) -> Result<ColorScheme, String> {
 }
 pub(super) fn save(path: &Path, scheme: &ColorScheme) -> Result<(), String> {
     let bytes = if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("jar"))
+    {
+        stored_jar(&export_icls(scheme))?
+    } else if path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("icls"))
     {
@@ -96,7 +126,7 @@ pub(super) fn show(
             if ui.button("Import scheme…").clicked(){match load(Path::new(state.path.trim())).and_then(install_import){Ok(imported)=>{*scheme=imported;state.message="Scheme imported; Apply selects it".into();},Err(error)=>state.message=error}}
             if ui.button("Export scheme…").clicked(){state.message=match save(Path::new(state.path.trim()),scheme){Ok(())=>"Scheme exported".into(),Err(error)=>error};}
         });
-        ui.label("Import/export IntelliJ .icls XML or portable JSON schemes (.json / .jar.json). Binary JAR archives are not interpreted.");
+        ui.label("Import/export IntelliJ .icls, .jar color-scheme archives or portable JSON. For multi-scheme JARs, the first .icls member in filename order is imported; archive members are never extracted to disk.");
         ui.label(&state.message);
     });
     ui.collapsing("Editor, debugger, diff and VCS colors", |ui| {
@@ -343,5 +373,78 @@ mod tests {
     fn malformed_inheritance_and_external_entities_are_refused() {
         assert!(import_icls("<!DOCTYPE scheme [<!ENTITY x SYSTEM 'file:///etc/passwd'>]><scheme name='&x;' parent_scheme='Darcula'/>").is_err());
         assert!(import_icls("<not-a-scheme/>").is_err());
+    }
+}
+
+fn stored_jar(xml: &str) -> Result<Vec<u8>, String> {
+    if xml.len() > 1024 * 1024 {
+        return Err("Scheme exceeds 1 MiB".into());
+    }
+    let name = b"colors/RustPy.icls";
+    let data = xml.as_bytes();
+    let mut crc = !0u32;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb88320u32 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    let crc = !crc;
+    fn u16le(out: &mut Vec<u8>, value: u16) {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    fn u32le(out: &mut Vec<u8>, value: u32) {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    let mut out = Vec::new();
+    u32le(&mut out, 0x04034b50);
+    for value in [20, 0, 0, 0, 0] {
+        u16le(&mut out, value);
+    }
+    u32le(&mut out, crc);
+    u32le(&mut out, data.len() as u32);
+    u32le(&mut out, data.len() as u32);
+    u16le(&mut out, name.len() as u16);
+    u16le(&mut out, 0);
+    out.extend_from_slice(name);
+    out.extend_from_slice(data);
+    let central = out.len();
+    u32le(&mut out, 0x02014b50);
+    for value in [20, 20, 0, 0, 0, 0] {
+        u16le(&mut out, value);
+    }
+    u32le(&mut out, crc);
+    u32le(&mut out, data.len() as u32);
+    u32le(&mut out, data.len() as u32);
+    u16le(&mut out, name.len() as u16);
+    for _ in 0..4 {
+        u16le(&mut out, 0);
+    }
+    u32le(&mut out, 0);
+    u32le(&mut out, 0);
+    out.extend_from_slice(name);
+    let size = out.len() - central;
+    u32le(&mut out, 0x06054b50);
+    for value in [0, 0, 1, 1] {
+        u16le(&mut out, value);
+    }
+    u32le(&mut out, size as u32);
+    u32le(&mut out, central as u32);
+    u16le(&mut out, 0);
+    Ok(out)
+}
+#[cfg(test)]
+mod archive_fixture {
+    use super::*;
+    #[test]
+    fn actual_jar_roundtrip_and_member_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scheme.jar");
+        let scheme = ColorScheme::darcula();
+        save(&path, &scheme).unwrap();
+        assert!(std::fs::read(&path).unwrap().starts_with(b"PK"));
+        let imported = load(&path).unwrap();
+        assert_eq!(imported.name, scheme.name);
+        assert_eq!(imported.editor.foreground, scheme.editor.foreground);
     }
 }

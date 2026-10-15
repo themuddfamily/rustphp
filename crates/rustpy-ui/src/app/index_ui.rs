@@ -289,7 +289,7 @@ impl IdeApp {
             self.accept_unambiguous_import(result);
             return;
         }
-        for ic in result {
+        for ic in result.into_iter().filter(|ic|!self.settings.editor.preferences.excluded_import(&format!("{}.{}",ic.module,ic.name))) {
             self.completion.items.push(ic.item);
             self.completion.imports.push(Some((ic.module, ic.name)));
         }

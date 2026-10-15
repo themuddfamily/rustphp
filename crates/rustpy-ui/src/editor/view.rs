@@ -324,6 +324,7 @@ pub struct GutterMarker {
     pub has_implementations: bool,
 }
 
+#[derive(Clone,Copy)]
 pub struct ViewConfig<'a> {
     pub gutter_markers: &'a [GutterMarker],
     pub gutter_quick_fixes: &'a [TextSize],
@@ -560,6 +561,15 @@ pub fn show(
     view: &mut EditorView,
     cfg: &ViewConfig,
 ) -> Vec<ViewEvent> {
+    let mut reader_settings=std::borrow::Cow::Borrowed(cfg.settings);
+    if super::doc_render::reader_mode(state){let settings=reader_settings.to_mut();settings.show_line_numbers &= settings.reader_mode.show_line_numbers;settings.show_inlay_hints &= settings.reader_mode.show_inlay_hints;}
+    let mut configured=*cfg;
+    configured.settings=&reader_settings;
+    if !super::preferences::gutter_visible(cfg.settings,"run"){configured.run_lines=&[];}
+    if !super::preferences::gutter_visible(cfg.settings,"breakpoints"){configured.breakpoints=&[];}
+    if !super::preferences::gutter_visible(cfg.settings,"vcs"){configured.line_changes=&[];}
+    if !super::preferences::gutter_visible(cfg.settings,"bookmarks"){configured.bookmarks=&[];}
+    let cfg=&configured;
     let virtual_enabled = cfg.settings.allow_caret_after_end_of_line
         || (cfg
             .settings
@@ -588,6 +598,8 @@ pub fn show(
         view.gutter_press_owned = false;
     }
     let font_size = cfg.font_size;
+    let reader_ligatures=super::doc_render::reader_mode(state)&&cfg.settings.reader_mode.ligatures;
+    let mono_family=|bold,italic| if reader_ligatures {crate::fonts::reader_family(bold,italic)}else{crate::theme::mono_family(bold,italic)};
     let font_id = FontId::new(font_size, mono_family(false, false));
     let (char_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font_id, 'M'), f.row_height(&font_id)));
     // Rendered documentation comments and reader mode follow the settings.
@@ -612,7 +624,7 @@ pub fn show(
     } else {
         Vec::new()
     };
-    let colors = if cfg.settings.show_css_color_preview {
+    let colors = if cfg.settings.show_css_color_preview && super::preferences::gutter_visible(cfg.settings,"colors") {
         let identity = state.doc.identity();
         let version = state.doc.version();
         let language = state.language;
@@ -709,7 +721,7 @@ pub fn show(
         super::doc_render::hidden_comment_lines(state).into_iter(),
     );
     let avail_pre = ui.available_rect_before_wrap();
-    let soft_wrap = cfg.settings.soft_wrap;
+    let soft_wrap = cfg.settings.soft_wrap && rustpy_settings::editor_pages::matches(&cfg.settings.preferences.soft_wrap_masks,state.path.as_deref().unwrap_or(std::path::Path::new("untitled")));
     let wrap_cols = if soft_wrap {
         (((avail_pre.width() - gutter_w - 12.0) / char_w).floor() as usize).max(20)
     } else {
@@ -719,11 +731,14 @@ pub fn show(
     state.soft_wrap = soft_wrap.then_some(super::soft_wrap::SoftWrap {
         cols: wrap_cols,
         tab_size,
+        original_indent: cfg.settings.preferences.soft_wrap_indent,
     });
-    let all_hints = cfg
+    let mut all_hints = cfg
         .code_vision
         .map(|display| display.merged_hints(state))
         .unwrap_or_else(|| state.inlay_hints.clone());
+    if !cfg.settings.show_inlay_hints {all_hints.clear();}
+    super::preferences::filter_hints(state,&mut all_hints);
     if view.wrap_hints != all_hints {
         view.wrap_cache = None;
         view.wrap_hints.clone_from(&all_hints);
@@ -783,12 +798,14 @@ pub fn show(
     };
     let (mut rows, mut row_sub, mut line_to_row) =
         build_rows(line_count, &hidden, rows_per_line.as_deref());
-    let vision_rows = super::code_vision_view::reserve_rows(
+    let inheritor_lines:Vec<_>=if cfg.settings.preferences.code_vision_inheritors{cfg.gutter_markers.iter().filter(|marker|marker.has_implementations&&marker.offset<=state.doc.len()).map(|marker|state.doc.line_of(marker.offset)).collect()}else{Vec::new()};
+    let vision_rows = super::code_vision_view::reserve_rows_with_extra(
         state,
         cfg.code_vision,
         &mut rows,
         &mut row_sub,
         &mut line_to_row,
+        &inheritor_lines,
     );
     let row_count = rows.len().max(1);
     let wrap_px = if soft_wrap {
@@ -1088,9 +1105,7 @@ pub fn show(
 
         // Register header controls after the editor surface so their smaller
         // pointer targets own a click where the rectangles overlap.
-        events.extend(super::code_vision_view::paint(ui, state, cfg.code_vision, &vision_rows,
-            text_origin, line_h, font_id.clone(), cfg.theme.text_dim)
-            .into_iter().map(ViewEvent::CodeVisionFindUsages));
+
 
         // ---- current line & selection backgrounds -----------------------
         let primary_line = state.doc.line_of(state.primary().head());
@@ -1162,7 +1177,8 @@ pub fn show(
             let line_hints: Vec<(usize, &str)> = all_hints[hs..he].iter().map(|h| (rustpy_core::floor_char_boundary(&text, usize::from(h.offset - lr.start())), h.label.as_str())).collect();
             let (map, hint_layout) = if line_hints.is_empty() { (map, Vec::new()) } else { display_map_with_hints(&text, tab_size, &line_hints) };
             let mut job = LayoutJob::default();
-            job.wrap.max_width = wrap_px;
+            let continuation=if soft_wrap&&cfg.settings.preferences.soft_wrap_indent {super::soft_wrap::continuation_indent(&text,wrap_cols,tab_size)}else{0};
+            job.wrap.max_width = (wrap_px-continuation as f32*char_w).max(char_w);
             job.wrap.break_anywhere = true;
             // Build sections from spans intersecting this line.
             let mut pos = 0usize; // byte offset within source line
@@ -1235,7 +1251,9 @@ pub fn show(
             }
             let job=if cfg.settings.unicode_bidi{super::unicode_view::shape(job)}else{job};
             let logical_galley=ui.fonts_mut(|f|f.layout_job(job.clone()));
-            let (galley,visual)=if cfg.settings.unicode_bidi{let mut start=0;let row_ranges=logical_galley.rows.iter().map(|row|{let end=start+row.glyphs.len();let range=(start,end);start=end+usize::from(row.ends_with_newline);range}).collect::<Vec<_>>();let base=match cfg.settings.unicode_base_direction.as_str(){"LTR"=>Some(false),"RTL"=>Some(true),_=>None};let(job,map)=super::unicode_view::reorder(job,&row_ranges,base);if map.is_some(){(ui.fonts_mut(|f|f.layout_job(job)),map)}else{(logical_galley,None)}}else{(logical_galley,None)};
+            let (mut galley,visual)=if cfg.settings.unicode_bidi{let mut start=0;let row_ranges=logical_galley.rows.iter().map(|row|{let end=start+row.glyphs.len();let range=(start,end);start=end+usize::from(row.ends_with_newline);range}).collect::<Vec<_>>();let base=match cfg.settings.unicode_base_direction.as_str(){"LTR"=>Some(false),"RTL"=>Some(true),_=>None};let(job,map)=super::unicode_view::reorder(job,&row_ranges,base);if map.is_some(){(ui.fonts_mut(|f|f.layout_job(job)),map)}else{(logical_galley,None)}}else{(logical_galley,None)};
+            if continuation>0 {let galley=std::sync::Arc::make_mut(&mut galley);for row in galley.rows.iter_mut().skip(1){row.pos.x+=continuation as f32*char_w;}galley.rect.max.x+=continuation as f32*char_w;galley.mesh_bounds.max.x+=continuation as f32*char_w;}
+            if soft_wrap&&cfg.settings.preferences.show_soft_wrap_indent {for wrapped in galley.rows.iter().skip(1){painter.text(Pos2::new(text_origin.x+wrapped.pos.x-8.0,row_y(row)+wrapped.pos.y),egui::Align2::LEFT_TOP,"↪",FontId::monospace(font_size*0.75),cfg.theme.text_dim);}}
             let origin = Pos2::new(text_origin.x, row_y(row));
             let _ = display;
             layouts.push(LineLayout { line, galley, origin, map, visual, hints: hint_layout });
@@ -1376,6 +1394,7 @@ pub fn show(
                 let r = Rect::from_min_max(Pos2::new(x0 - 1.0, ll.origin.y + 2.0), Pos2::new(x1 + 1.0, ll.origin.y + line_h - 2.0));
                 painter.rect_filled(r, 3.0, if cfg.theme.dark { Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x14) } else { Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x12) });
             }
+            if cfg.settings.preferences.css_color_background {for color in colors_per_line.get(&ll.line).into_iter().flatten(){let range=state.doc.line_range(ll.line);let text=state.doc.line_text(ll.line);let start=usize::from(color.range.start()).saturating_sub(usize::from(range.start())).min(text.len());let end=usize::from(color.range.end().min(range.end())-range.start()).min(text.len());if text.is_char_boundary(start)&&text.is_char_boundary(end){let column=text[..start].chars().count();let count=text[start..end].chars().count();let first=source_glyph_index(ll,&text,column,tab_size);for rect in glyph_span_rects(ll,first,count){painter.rect_filled(rect.translate(ll.origin.to_vec2()),1.0,Color32::from_rgba_unmultiplied(color.rgba[0],color.rgba[1],color.rgba[2],70));}}}}
             painter.galley(ll.origin, ll.galley.clone(), default_color);
             // Use source-to-glyph mapping, so tabs/inlays and wrapping retain
             // the same coordinates as selections and the caret.
@@ -1421,7 +1440,10 @@ pub fn show(
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
                 }
             }
-            if cfg.settings.show_whitespaces || cfg.settings.show_line_separators {
+            let lens_ends:Vec<_>=layouts.iter().map(|layout|{let end=layout.galley.pos_from_cursor(CCursor::new(layout.galley.job.text.chars().count()));(layout.line,layout.origin+end.min.to_vec2()+Vec2::new(16.0,0.0))}).collect();
+        events.extend(super::code_vision_view::paint(ui,state,cfg.code_vision,&vision_rows,text_origin,line_h,font_id.clone(),cfg.theme.text_dim,&lens_ends).into_iter().map(ViewEvent::CodeVisionFindUsages));
+        if cfg.settings.preferences.code_vision_inheritors {events.extend(super::preferences::paint_inheritors(ui,state,cfg.gutter_markers,&vision_rows,text_origin,line_h,&lens_ends,cfg.theme.text_dim).into_iter().map(ViewEvent::GutterIntent));}
+        if cfg.settings.show_whitespaces || cfg.settings.show_line_separators {
                 let text = state.doc.line_text(ll.line);
                 let hidden = super::doc_render::hidden_inline_comment_start(state, ll.line);
                 let options = super::whitespace_marks::Options {
@@ -1553,7 +1575,7 @@ pub fn show(
             if i == 0 {
                 primary_caret_rect = Some(rect);
             }
-            if focused && blink_on {
+            if (focused || cfg.settings.preferences.caret_when_unfocused) && blink_on {
                 painter.rect_filled(rect, 0.0, rgb(cfg.scheme.editor.caret));
             }
         }
@@ -1720,7 +1742,8 @@ pub fn show(
                     (1, marker.filter(|m| m.has_super).map(|m| m.offset), super::gutter_actions::Kind::Super),
                     (2, marker.filter(|m| m.has_implementations).map(|m| m.offset), super::gutter_actions::Kind::Implementations),
                 ] {
-                    if let Some(offset) = offset {
+                    let name=match lane{0=>"quickfix",1=>"super",2=>"implementations",_=>"review"};
+                    if let Some(offset) = offset.filter(|_|super::preferences::gutter_visible(cfg.settings,name)) {
                         let rect = Rect::from_center_size(Pos2::new(gutter_rect.left() + annotation_w + color_preview_w + 9.0 + lane as f32 * 18.0, y), Vec2::new(16.0, line_h));
                         if ui.rect_contains_pointer(rect.intersect(ui.clip_rect()))
                             && ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Primary)
@@ -1831,7 +1854,7 @@ pub fn show(
                     }
                 }
             }
-            if let Some((folded, _)) = fold_starts.get(&line).filter(|_| !rendered_doc) {
+            if let Some((folded, _)) = fold_starts.get(&line).filter(|_| !rendered_doc&&super::preferences::gutter_visible(cfg.settings,"folding")) {
                 let marker = Rect::from_center_size(Pos2::new(gutter_rect.right() - 8.0, y), Vec2::splat(11.0));
                 let r = ui.interact(marker, view.id.with(("fold", line)), Sense::click());
                 crate::a11y::button(&r, &format!("{} region on line {}", if *folded { "Expand" } else { "Collapse" }, line + 1));
@@ -1906,7 +1929,7 @@ pub fn show(
                 let row = session_scroll_row(line as u32, &line_to_row, &rows);
                 let y = overview_y(row);
                 let color = if d.severity == rustpy_core::Severity::Error { rgb(cfg.scheme.editor.error_stripe_error) } else { rgb(cfg.scheme.editor.error_stripe_warning) };
-                painter.rect_filled(Rect::from_min_size(Pos2::new(clip.right() - 16.0, y), Vec2::new(10.0, 3.0)), 1.0, color);
+                painter.rect_filled(Rect::from_min_size(Pos2::new(clip.right() - 16.0, y), Vec2::new(10.0, cfg.settings.preferences.error_stripe_min_height.clamp(1.0,20.0))), 1.0, color);
             }
             // Search results (find bar matches, highlighted usages).
             let color = if cfg.theme.dark { Color32::from_rgb(0x5F, 0xA8, 0x6E) } else { Color32::from_rgb(0x4C, 0xA8, 0x4C) };
@@ -1956,12 +1979,14 @@ pub fn show(
             // Pointer-only: never steal editor Tab indentation/template traversal.
             let response = ui.interact(overview, view.id.with("stripe-preview"), Sense::CLICK);
             if let Some((offset, message)) = target {
+                if cfg.settings.preferences.scrollbar_code_preview {
                 let preview = scrollbar_preview::context(&state.doc, offset);
                 response.clone().on_hover_ui(|ui| {
                     ui.label(message);
                     ui.monospace(preview);
                     ui.label("Click to navigate");
                 });
+                }
                 stripe_consumed_pointer |= ui.input(|input|
                     input.pointer.primary_down() || input.pointer.button_released(egui::PointerButton::Primary));
                 if response.clicked() {
@@ -2156,7 +2181,7 @@ pub fn show(
                 }
             }
         }
-        if resp.hovered() && !vision_pointer && hover_doc.is_none() && !diagnostics.is_empty() {
+        if cfg.settings.preferences.diagnostic_tooltips && resp.hovered() && !vision_pointer && hover_doc.is_none() && !diagnostics.is_empty() {
             if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
                 if pointer.x >= text_origin.x {
                     let off = state.doc.position_to_offset(pos_from_pointer(state, pointer));
@@ -2277,7 +2302,7 @@ pub fn show(
             crate::external_tools::context_submenu(ui, state.path.as_deref());
         }); }
         // Drag-and-drop: a drag that starts inside the (single) selection moves it (Ctrl copies).
-        if resp.drag_started_by(egui::PointerButton::Primary) && !view.sticky_consumed_click && !stripe_consumed_pointer && !mods.shift && !mods.alt && !state.column_mode && state.carets.len() == 1 && state.primary().has_selection() {
+        if cfg.settings.preferences.drag_and_drop && resp.drag_started_by(egui::PointerButton::Primary) && !view.sticky_consumed_click && !stripe_consumed_pointer && !mods.shift && !mods.alt && !state.column_mode && state.carets.len() == 1 && state.primary().has_selection() {
             if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
                 if origin.x >= text_origin.x - 2.0 {
                     let off = state.doc.position_to_offset(pos_from_pointer(state, origin));
@@ -2363,7 +2388,7 @@ pub fn show(
                 match view.click_count {
                     2 => {
                         state.set_carets(vec![Caret::at(off)]);
-                        state.select_word_with_opts(cfg.opts);
+                        let mut select=cfg.opts.clone();select.camel_humps &= cfg.settings.preferences.double_click_camel_humps;state.select_word_with_opts(&select);
                     }
                     n if n >= 3 => {
                         let lr = state.doc.line_range_with_newline(pos.line as usize);
@@ -3213,7 +3238,8 @@ fn compute_rows_per_line(
             hj += 1;
         }
         let width = super::soft_wrap::line_width(&text, hint_chars, tab_size);
-        out.push(super::soft_wrap::rows_for_width(width, cols) as u32);
+        let indent=if state.preferences.soft_wrap_indent {super::soft_wrap::continuation_indent(&text,cols,tab_size)}else{0};
+        out.push(super::soft_wrap::rows_for_width(width, cols.saturating_sub(indent).max(1)) as u32);
     }
     out
 }

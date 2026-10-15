@@ -142,7 +142,7 @@ pub(crate) fn discover(
     temporary: Option<&Temporary>,
     state: &EditorState,
 ) -> Vec<Injection> {
-    if source.len() > MAX_SOURCE {
+    if source.len() > MAX_SOURCE || !state.preferences.injections_enabled {
         return vec![];
     }
     let directives: Vec<_> = parse
@@ -197,6 +197,9 @@ pub(crate) fn discover(
                 continue;
             }
         }
+        let path=state.path.as_deref().unwrap_or(std::path::Path::new("untitled.py"));
+        let content=source.get(usize::from(string.content_range().start())..usize::from(string.content_range().end())).unwrap_or("");
+        if let Some(injection)=state.preferences.injection_rules.iter().take(128).filter(|rule|rule.enabled&&!rule.prefix.is_empty()&&rustpy_settings::editor_pages::matches(&rule.file_masks,path)&&content.starts_with(&rule.prefix)).find_map(|rule|Language::parse(&rule.language).and_then(|language|plain(source,&string,language))){result.push(injection);continue;}
         // Conservative SQL convention: only first literal argument of execute/executemany.
         if let Some(call) = string.syntax().ancestors().find_map(ast::CallExpr::cast) {
             let sql = call.callee().is_some_and(|callee| match callee {
@@ -233,6 +236,7 @@ pub(crate) fn discover(
         result.push(temp.injection.clone());
     }
     result.sort_by_key(|i| i.literal.start());
+    result.retain(|injection|!state.preferences.injections_disabled.iter().any(|name|name==injection.language.name()));
     result
 }
 /// Host raw-content offsets stay authoritative; no decoded offset is added to source.

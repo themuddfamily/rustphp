@@ -311,6 +311,7 @@ mod external_tool_sessions;
 mod undo_history;
 mod updates_ui;
 mod help_workspace;
+mod editor_settings_workspace;
 mod collaboration_ui;
 mod ai_inline;
 mod remote_development;
@@ -1518,6 +1519,7 @@ impl IdeApp {
             rustpy_core::vfs::normalize_path(path)
         };
         let path = normalized.as_path();
+        if self.open_associated_editor_file(path,false,""){return;}
         self.record_recent(path);
         if path.extension().is_some_and(|extension|extension.eq_ignore_ascii_case("zip")){self.open_data_archive(path);return;}
         if path.extension().and_then(|e|e.to_str()).is_some_and(|e|["db","sqlite","sqlite3","duckdb"].contains(&e.to_ascii_lowercase().as_str())){if let Some(project)=&self.project{let root=project.root.clone();self.db_panel.register_database_file(&root,path);self.bottom=Some(BottomTool::Database);return;}}
@@ -1607,9 +1609,9 @@ impl IdeApp {
                             rgba: rgba.into_raw(),
                             size,
                             texture: None,
-                            zoom: 1.0,
-                            checkerboard: true,
-                            pixel_grid: false,
+                            zoom: self.settings.editor.preferences.image_zoom.clamp(0.1,8.0),
+                            checkerboard: self.settings.editor.preferences.image_checkerboard,
+                            pixel_grid: self.settings.editor.preferences.image_grid,
                         });
                     }
                     return;
@@ -1702,6 +1704,7 @@ impl IdeApp {
                         return;
                     }
                 };
+                if self.open_associated_editor_file(&path,false,&doc.line_text(0)){return;}
                 self.disk_revisions
                     .insert(path.clone(), Some(snapshot.revision));
                 // Python library sources open read-only, so in reader mode (Settings › Editor › Reader Mode).
@@ -2187,7 +2190,7 @@ impl IdeApp {
                 .any(|code| code == "SpellCheckingInspection");
         if self.tabs[i].state.language == Language::Gherkin {
             let v = self.tabs[i].state.doc.version();
-            if self.tabs[i].state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
+            if self.tabs[i].state.semantic_version != Some(v) && now - self.last_edit_time > self.settings.editor.preferences.reparse_delay_ms.min(5000) as f64 / 1000.0 {
                 self.gherkin_diagnostics(i);
             }
             return;
@@ -2201,7 +2204,7 @@ impl IdeApp {
             && !tab.state.is_large_file()
         {
             let v = tab.state.doc.version();
-            if tab.state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
+            if tab.state.semantic_version != Some(v) && now - self.last_edit_time > self.settings.editor.preferences.reparse_delay_ms.min(5000) as f64 / 1000.0 {
                 let text = tab.state.doc.text();
                 let context = if tab.state.language == Language::Markdown {
                     rustpy_grammar::policy::Context::Markdown
@@ -2740,7 +2743,7 @@ impl IdeApp {
     /// Project files without folders marked Excluded, plus attached content
     /// roots (Find Usages, Rename, hierarchies, …; see `project_index`).
     fn project_files(&self) -> Vec<PathBuf> {
-        self.scoped_project_files()
+        self.scoped_project_files().into_iter().filter(|path|!path.components().any(|part|rustpy_settings::editor_pages::matches(&self.settings.editor.preferences.ignored_patterns,Path::new(part.as_os_str())))).collect()
     }
 
     /// Navigates to a single location, or lists several in the Find tool window.
@@ -2922,7 +2925,7 @@ impl IdeApp {
         if !prefix.is_empty() && features::completion_context(&text, caret).is_code() {
             if prefix_start > 0 && before.as_bytes()[prefix_start - 1] == b'.' {
                 if templates::expression_before_dot(&text, prefix_start - 1).is_some() {
-                    for t in templates::matching_postfix(prefix) {
+                    for t in templates::matching_postfix(prefix).into_iter().filter(|t|self.settings.editor.preferences.postfix_enabled&&!self.settings.editor.preferences.postfix_disabled.iter().any(|key|key==t.key)) {
                         items.push(CompletionItem {
                             label: t.key.into(),
                             kind: CompletionKind::Postfix,
@@ -3108,7 +3111,7 @@ impl IdeApp {
         }
         let range = TextRange::new(start, end);
         // "Insert parentheses when completing callables"; no second `(` before an existing one.
-        let (insert, insert_caret) = features::insert_text_for(
+        let (mut insert, mut insert_caret) = features::insert_text_for(
             &item,
             self.settings.completion.insert_parentheses,
             tab.state.doc.char_at(end),
@@ -3125,8 +3128,10 @@ impl IdeApp {
             self.import_completion = None;
             if let Some(i) = self.active {
                 if let Some((_, file)) = self.analysis_file(i) {
+                    let qualified=!self.settings.editor.preferences.prefer_from_imports&&!name.is_empty();
+                    if qualified { let shift=module.len()+1;insert=format!("{module}.{insert}");insert_caret=insert_caret.map(|offset|offset+shift); }
                     let (irange, itext) =
-                        rustpy_semantic::completion2::import_edit_for(&file, &module, &name);
+                        rustpy_semantic::completion2::import_edit_for(&file, &module, if qualified {""}else{&name});
                     let import_shift = if irange.end() <= start {
                         itext.len() as i64 - usize::from(irange.len()) as i64
                     } else {
@@ -3368,6 +3373,7 @@ impl IdeApp {
     }
 
     fn apply_postfix(&mut self, key: &str, dot_off: usize) {
+        if !self.settings.editor.preferences.postfix_enabled || self.settings.editor.preferences.postfix_disabled.iter().any(|disabled|disabled==key) {return;}
         let Some(i) = self.active else { return };
         let tab = &mut self.tabs[i];
         let text = tab.state.doc.text();
@@ -3557,6 +3563,7 @@ impl IdeApp {
 
     /// Image viewer tab: zoom, checkerboard background, size info.
     fn image_viewer(&mut self, ui: &mut egui::Ui, i: usize) {
+        if ui.button("Open externally").clicked(){if let Some(path)=self.tabs[i].state.path.clone(){self.open_associated_editor_file(&path,true,"");}}
         let theme = self.theme.clone();
         let ctx = ui.ctx().clone();
         let Some(img) = self.tabs[i].image.as_mut() else {
@@ -3930,6 +3937,7 @@ impl IdeApp {
                     "Reformat Code",
                 );
                 self.set_status(format!("{count} lines reformatted"));
+                self.editor_format_notification("Code reformatted");
             }
             Err(error) => self.set_status(format!("Cannot reformat: {error}")),
         }
@@ -5440,7 +5448,8 @@ impl IdeApp {
     }
 
     fn font_size(&self) -> f32 {
-        (self.settings.editor.font_size + self.zoom).clamp(6.0, 60.0)
+        let size=self.settings.editor.preferences.scheme_fonts.get(&self.settings.editor.color_scheme).filter(|font|font.enabled).map_or(self.settings.editor.font_size,|font|font.size);
+        (size + self.zoom).clamp(6.0, 60.0)
     }
 
     // ----- actions -----------------------------------------------------------
@@ -8010,7 +8019,9 @@ impl IdeApp {
                 ViewEvent::ClipboardPayload(payload) => self.clipboard_payload = Some(payload),
                 ViewEvent::Copied(text) => {
                     self.emacs_editing.interrupt();
+                    let rich=self.settings.editor.preferences.rich_text_copy&&self.tabs[i].state.copy_text()==text;
                     self.remember_copied(text);
+                    if rich {self.publish_editor_rich_copy(i);}
                 }
                 ViewEvent::GutterClick(line) => {
                     if let Some(path) = self.tabs[i].state.path.clone() {
@@ -11275,6 +11286,8 @@ impl eframe::App for IdeApp {
         }
         self.sync_runtime_types(now);
         self.poll_runtime_docs();
+        self.py_console.configure_output(&self.settings.run_console);
+        self.sync_editor_preferences();
         self.sync_analysis(now);
         // Existing annotation lifecycle owns parsing; lenses only capture a
         // matching cached FileInfo and wait while that lifecycle catches up.

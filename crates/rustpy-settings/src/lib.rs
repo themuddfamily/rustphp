@@ -22,6 +22,7 @@ pub mod chrome;
 pub mod diff_merge;
 pub mod documentation;
 pub mod editorconfig;
+pub mod editor_pages;
 pub mod external_tools;
 pub mod file_watchers;
 pub mod github;
@@ -189,6 +190,7 @@ pub enum CaretShape {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditorSettings {
+    pub preferences: editor_pages::Preferences,
     pub font_family: String,
     pub font_size: f32,
     pub line_spacing: f32,
@@ -384,6 +386,9 @@ pub struct ReaderModeSettings {
     pub show_warnings: bool,
     /// Increase the line height.
     pub increase_line_height: bool,
+    pub show_line_numbers: bool,
+    pub show_inlay_hints: bool,
+    pub ligatures: bool,
 }
 
 impl Default for ReaderModeSettings {
@@ -394,6 +399,9 @@ impl Default for ReaderModeSettings {
             render_docs: true,
             show_warnings: false,
             increase_line_height: false,
+            show_line_numbers: true,
+            show_inlay_hints: true,
+            ligatures: false,
         }
     }
 }
@@ -431,6 +439,7 @@ impl EditorSettings {
 impl Default for EditorSettings {
     fn default() -> Self {
         Self {
+            preferences: Default::default(),
             font_family: "rustphp Mono".into(),
             font_size: 13.0,
             line_spacing: 1.2,

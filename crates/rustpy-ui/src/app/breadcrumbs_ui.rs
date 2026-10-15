@@ -31,6 +31,7 @@ impl IdeApp {
             return;
         }
         let tab = &mut self.tabs[index];
+        if self.settings.editor.preferences.breadcrumbs_disabled.iter().any(|name|name.eq_ignore_ascii_case(&crate::editor::preferences::language_key(&tab.state))) {return;}
         let title = tab.state.title();
         let crumbs = if tab.state.language == Language::Python {
             tab.state.breadcrumbs()

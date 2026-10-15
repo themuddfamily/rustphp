@@ -28,6 +28,7 @@ mod paste_format;
 pub mod paste_indent;
 pub mod python_indent;
 pub mod rich_copy;
+pub(crate) mod preferences;
 pub mod save_actions;
 mod scheme_effects;
 pub mod session;

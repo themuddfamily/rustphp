@@ -453,7 +453,7 @@ fn paint_row(
                 mono,
                 row.changed,
             ))
-            .wrap_mode(egui::TextWrapMode::Extend),
+            .wrap_mode(if options.soft_wrap {egui::TextWrapMode::Wrap}else{egui::TextWrapMode::Extend}),
         );
     });
 }

@@ -11,6 +11,7 @@ pub struct ProjectScope {
     pub content_roots: Vec<PathBuf>,
     /// Absolute directories whose files are left out of search, navigation and refactoring.
     pub excluded: Vec<PathBuf>,
+    pub ignored_patterns: String,
 }
 
 impl ProjectScope {
@@ -42,7 +43,7 @@ impl ProjectScope {
 
     /// Whether `path` is an excluded directory or inside one (component-wise).
     pub fn is_excluded(&self, path: &Path) -> bool {
-        self.excluded.iter().any(|e| path.starts_with(e))
+        self.excluded.iter().any(|e| path.starts_with(e)) || path.components().any(|part|rustpy_settings::editor_pages::matches(&self.ignored_patterns,Path::new(part.as_os_str()))) || rustpy_settings::editor_pages::matches(&self.ignored_patterns,path)
     }
 
     /// Whether `path` is under a walked root and not excluded.
@@ -66,7 +67,7 @@ impl ProjectScope {
 
     /// Drops the excluded files from a list built before a folder was excluded.
     pub fn filter(&self, files: &[PathBuf]) -> Vec<PathBuf> {
-        if self.excluded.is_empty() {
+        if self.excluded.is_empty() && self.ignored_patterns.is_empty() {
             return files.to_vec();
         }
         files

@@ -371,6 +371,7 @@ pub fn text_between(buf: &ConsoleBuffer, start: TextPos, end: TextPos) -> String
 
 /// Colors and font for laying out console rows.
 pub struct RowStyle {
+    pub ansi_palette: Vec<[u8;3]>,
     pub font: FontId,
     pub dark: bool,
     pub high_contrast: bool,
@@ -384,6 +385,7 @@ pub struct RowStyle {
 }
 
 impl RowStyle {
+    fn ansi_color(&self,index:u8)->Color32{self.ansi_palette.get(index as usize).map(|rgb|Color32::from_rgb(rgb[0],rgb[1],rgb[2])).unwrap_or_else(||ansi_color(index,self.dark))}
     pub fn new(theme: &UiTheme, font: FontId) -> Self {
         let (hit, current_hit, selection) = if theme.high_contrast {
             (theme.selection_bg, theme.selection_bg, theme.selection_bg)
@@ -401,6 +403,7 @@ impl RowStyle {
             )
         };
         Self {
+            ansi_palette:Vec::new(),
             font,
             dark: theme.dark,
             high_contrast: theme.high_contrast,
@@ -468,7 +471,7 @@ pub fn row_job(
                 .map(|[r, g, b]| Color32::from_rgb(r, g, b))
                 .unwrap_or_else(|| {
                     style.fg.map_or(base, |c| {
-                        ansi_color(if style.bold && c < 8 { c + 8 } else { c }, st.dark)
+                        st.ansi_color(if style.bold && c < 8 { c + 8 } else { c })
                     })
                 })
         };
@@ -493,7 +496,7 @@ pub fn row_job(
                 .unwrap_or_else(|| {
                     style
                         .bg
-                        .map_or(Color32::TRANSPARENT, |c| ansi_color(c, st.dark))
+                        .map_or(Color32::TRANSPARENT, |c| st.ansi_color(c))
                 })
         };
         let underline = if link || style.underline {
@@ -503,7 +506,7 @@ pub fn row_job(
         };
         let font_id = FontId::new(
             st.font.size,
-            crate::theme::mono_family(style.bold, style.italic),
+            if matches!(&st.font.family,egui::FontFamily::Name(name)if name.starts_with("console:")){crate::fonts::console_family(style.bold,style.italic)}else{crate::theme::mono_family(style.bold, style.italic)},
         );
         job.append(
             &line.text[byte(a)..byte(b)],
@@ -739,6 +742,8 @@ impl ConsoleView {
         reserve_below: f32,
         keys: bool,
     ) -> Vec<ConsoleAction> {
+        let mut mono=mono;mono.size=self.options.font_size.clamp(8.0,40.0);
+        if !self.options.font_family.is_empty(){mono.family=crate::fonts::console_family(false,false);}
         if let Some(background) = theme.scheme_override("console.background") {
             ui.painter().rect_filled(ui.max_rect(), 0.0, background);
         }
@@ -967,6 +972,8 @@ impl ConsoleView {
             }
         }
         let mut style = RowStyle::new(theme, mono.clone());
+        style.ansi_palette=self.options.ansi_palette.clone();
+        if !self.options.font_family.is_empty(){style.font.family=crate::fonts::console_family(false,false);}
         if self.options.custom_colors {
             let rgb = |color: [u8; 3]| Color32::from_rgb(color[0], color[1], color[2]);
             style.text = rgb(self.options.foreground);

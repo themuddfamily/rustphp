@@ -78,6 +78,9 @@ impl IdeApp {
             ui.checkbox(&mut e.enable_ligatures, "").on_hover_text("Draw sequences such as -> != >= as one symbol, in fonts that have ligatures (rustphp Mono, Fira Code, Cascadia Code, …)");
             ui.end_row();
         });
+        ui.label("Secondary / fallback font families, in priority order (one installed family per line)");
+        let mut fallback=e.preferences.font_fallbacks.join("\n");
+        if ui.text_edit_multiline(&mut fallback).changed(){e.preferences.font_fallbacks=fallback.lines().map(str::trim).filter(|name|!name.is_empty()).take(16).map(str::to_owned).collect();}
         let note = |ui: &mut egui::Ui, text: String, color: Color32| {
             ui.label(egui::RichText::new(text).color(color).small());
         };

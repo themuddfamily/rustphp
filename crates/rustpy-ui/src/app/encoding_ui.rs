@@ -43,7 +43,8 @@ impl IdeApp {
     }
     pub(super) fn encoding_override(&self, path: &Path) -> Result<Option<Encoding>, String> {
         self.encoding_overrides
-            .get(path)
+            .get(path).map(String::as_str)
+            .or_else(||self.settings.editor.preferences.encoding(path,self.project.as_ref().map(|p|p.root.as_path())))
             .map(|key| {
                 Encoding::from_key(key)
                     .ok_or_else(|| format!("Unknown saved encoding {key:?} for {}", path.display()))

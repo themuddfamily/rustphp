@@ -101,6 +101,7 @@ mod tests {
     fn page_rows_follow_existing_soft_wrap_movement() {
         let mut e = EditorState::from_text("abcdefghijklmno", Language::PlainText);
         e.soft_wrap = Some(crate::editor::soft_wrap::SoftWrap {
+            original_indent: false,
             cols: 5,
             tab_size: 4,
         });

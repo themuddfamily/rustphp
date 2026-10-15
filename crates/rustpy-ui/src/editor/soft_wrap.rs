@@ -8,6 +8,7 @@
 pub struct SoftWrap {
     pub cols: usize,
     pub tab_size: usize,
+    pub original_indent: bool,
 }
 
 /// Display columns of a character as the view lays it out (a tab is `tab_size` spaces).
@@ -35,6 +36,7 @@ pub struct WrappedLine {
     stops: Vec<usize>,
     rows: usize,
     cols: usize,
+    indent: usize,
 }
 
 impl WrappedLine {
@@ -55,11 +57,17 @@ impl WrappedLine {
         }
         stops.push(col);
         let trailing: usize = hints[h..].iter().map(|(_, n)| n).sum();
-        let cols = wrap.cols.max(1);
+        let indent = if wrap.original_indent {
+            continuation_indent(text, wrap.cols, wrap.tab_size)
+        } else {
+            0
+        };
+        let cols = wrap.cols.saturating_sub(indent).max(1);
         Self {
             stops,
             rows: rows_for_width(col + trailing, cols),
             cols,
+            indent,
         }
     }
 
@@ -73,7 +81,10 @@ impl WrappedLine {
     pub fn row_col(&self, col: usize) -> (usize, usize) {
         let d = self.stops[col.min(self.stops.len() - 1)];
         let row = (d / self.cols).min(self.rows - 1);
-        (row, d - row * self.cols)
+        (
+            row,
+            d - row * self.cols + if row > 0 { self.indent } else { 0 },
+        )
     }
 
     /// The caret position (character index) for display column `x` of visual
@@ -82,6 +93,11 @@ impl WrappedLine {
     /// belongs to the next row).
     pub fn col_at(&self, row: usize, x: usize) -> usize {
         let row = row.min(self.rows - 1);
+        let x = if row > 0 {
+            x.saturating_sub(self.indent)
+        } else {
+            x
+        };
         let start = row * self.cols;
         let x = if row + 1 == self.rows {
             x
@@ -113,6 +129,7 @@ mod tests {
     const WRAP: SoftWrap = SoftWrap {
         cols: 10,
         tab_size: 4,
+        original_indent: false,
     };
 
     #[test]
@@ -290,5 +307,38 @@ mod tests {
         s.clone_caret(true);
         let heads: Vec<u32> = s.carets.iter().map(|k| u32::from(k.head())).collect();
         assert_eq!(heads, [3, 13]);
+    }
+}
+
+/// Continuation indentation is bounded so every visual row retains text space.
+pub fn continuation_indent(text: &str, cols: usize, tab_size: usize) -> usize {
+    text.chars()
+        .take_while(|c| c.is_whitespace())
+        .map(|c| glyphs(c, tab_size))
+        .sum::<usize>()
+        .min(cols / 3)
+}
+
+#[cfg(test)]
+mod indentation_fixture {
+    use super::*;
+    #[test]
+    fn continuation_indent_preserves_caret_roundtrip() {
+        let line = WrappedLine::new(
+            "    abcdefghij",
+            &[],
+            SoftWrap {
+                cols: 10,
+                tab_size: 4,
+                original_indent: true,
+            },
+        );
+        assert_eq!(line.rows(), 2);
+        assert_eq!(line.row_col(7), (1, 3));
+        assert_eq!(line.col_at(1, 3), 7);
+        for column in 0..14 {
+            let (row, x) = line.row_col(column);
+            assert_eq!(line.col_at(row, x), column);
+        }
     }
 }

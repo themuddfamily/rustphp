@@ -365,6 +365,7 @@ pub enum LastOp {
 /// A single open editor (one document, many carets).
 #[derive(Debug)]
 pub struct EditorState {
+    pub(crate) preferences: rustpy_settings::editor_pages::Preferences,
     data_syntax: data_syntax::Cache,
     pub framework_inputs: std::sync::Arc<rustpy_analysis::inspections::framework_tools::Inputs>,
     pub doc: Document,
@@ -462,6 +463,7 @@ impl EditorState {
             .unwrap_or(Language::PlainText);
         let fold_document = doc.identity();
         let mut s = Self {
+            preferences: Default::default(),
             data_syntax: Default::default(),
             framework_inputs: Default::default(),
             doc,
@@ -1143,6 +1145,7 @@ impl EditorState {
                 spans
             };
             let spans = apply_overlay(spans, self.injected_highlights());
+            let spans = apply_overlay(spans, super::preferences::keywords(self));
             self.highlight = Some((version, spans));
         }
         &self.highlight.as_ref().unwrap().1
@@ -1248,7 +1251,7 @@ impl EditorState {
     pub const LARGE_FILE_BYTES: usize = 4 * 1024 * 1024;
 
     pub fn is_large_file(&self) -> bool {
-        usize::from(self.doc.len()) > Self::LARGE_FILE_BYTES
+        usize::from(self.doc.len()) > Self::LARGE_FILE_BYTES || self.doc.line_count() > self.preferences.max_editor_lines.clamp(1000,1_000_000)
     }
 
     pub fn invalidate_highlight(&mut self) {

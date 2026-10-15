@@ -53,6 +53,7 @@ pub fn project_files_in_with_cancel(scope: &ProjectScope, stop: &dyn Fn() -> boo
         builder.add(r);
     }
     let excluded = scope.excluded.clone();
+    let ignored=scope.ignored_patterns.clone();
     builder
         .hidden(true)
         .git_ignore(true)
@@ -65,7 +66,7 @@ pub fn project_files_in_with_cancel(scope: &ProjectScope, stop: &dyn Fn() -> boo
                 .file_name()
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| SKIP_DIRS.contains(&n));
-            !skipped && !excluded.iter().any(|x| e.path().starts_with(x))
+            !skipped && !excluded.iter().any(|x| e.path().starts_with(x)) && !rustpy_settings::editor_pages::matches(&ignored,e.path())
         });
     let mut files = Vec::new();
     for entry in builder.build().flatten() {

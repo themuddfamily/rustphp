@@ -169,6 +169,7 @@ fn is_text_file(path: &Path) -> bool {
 /// What a search reads besides the files on disk.
 #[derive(Clone, Debug, Default)]
 pub struct SearchSources {
+    pub ignored_patterns: String,
     /// Editor text by path, searched instead of the file on disk (so unsaved
     /// changes are found and match positions agree with the editor).
     pub overrides: HashMap<PathBuf, String>,
@@ -303,7 +304,7 @@ fn search_here(
     }
     let re = build_regex(query, opts)?;
     let keep = mask_filter(root, opts);
-    let scope = ProjectScope::new(root)
+    let mut scope = ProjectScope::new(root)
         .with_content_roots(sources.content_roots.iter().cloned())
         .with_excluded(
             sources
@@ -312,6 +313,7 @@ fn search_here(
                 .filter(|_| !opts.include_excluded)
                 .cloned(),
         );
+    scope.ignored_patterns=sources.ignored_patterns.clone();
     let mut files: Vec<PathBuf> = match &sources.only {
         Some(only) => {
             let mut files = Vec::new();
@@ -321,7 +323,7 @@ fn search_here(
                 }
                 if path.is_dir() {
                     let nested =
-                        ProjectScope::new(path).with_excluded(scope.excluded.iter().cloned());
+                        {let mut nested=ProjectScope::new(path).with_excluded(scope.excluded.iter().cloned());nested.ignored_patterns=scope.ignored_patterns.clone();nested};
                     let found = if opts.include_generated {
                         file_search::expanded_files(&nested, opts, &|| control.is_cancelled())
                     } else {
@@ -472,6 +474,7 @@ pub fn find_in_files_in(
 ) -> Result<SearchResults, String> {
     let sources = SearchSources {
         excluded: scope.excluded.clone(),
+        ignored_patterns:scope.ignored_patterns.clone(),
         content_roots: scope.content_roots.clone(),
         ..Default::default()
     };

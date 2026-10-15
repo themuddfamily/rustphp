@@ -321,7 +321,7 @@ fn create_file_checked_with_header(
     header: impl Fn(&Path, &str) -> Result<String, String>,
     format: &rustpy_format::FormatOptions,
 ) -> Result<PathBuf, String> {
-    create_prepared_file(set, dir, template, typed, vars, header, |_| format.clone())
+    create_prepared_file(set, dir, template, typed, vars, header, |_| format.clone(), |_,text|Ok(text.as_bytes().to_vec()))
         .map(|created| created.path)
 }
 
@@ -337,6 +337,7 @@ fn create_prepared_file(
     vars: impl Fn(&Path) -> Result<BTreeMap<String, String>, String>,
     header: impl Fn(&Path, &str) -> Result<String, String>,
     format: impl Fn(&Path) -> rustpy_format::FormatOptions,
+    encode: impl Fn(&Path,&str)->Result<Vec<u8>,String>,
 ) -> Result<CreatedFile, String> {
     let t = if template.is_empty() {
         None
@@ -400,6 +401,7 @@ fn create_prepared_file(
     if let Some(expansion) = &expansion {
         text = expansion.text.clone();
     }
+    let encoded=encode(&path,&text)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
@@ -411,7 +413,7 @@ fn create_prepared_file(
         .open(&path)
         .map_err(|e| format!("Cannot create {}: {e}", path.display()))?;
     if let Err(error) = file
-        .write_all(text.as_bytes())
+        .write_all(&encoded)
         .and_then(|_| file.sync_all())
     {
         drop(file);
@@ -586,6 +588,14 @@ impl IdeApp {
                 options.indent = edits.indent_size.max(1);
                 options.max_line_length = edits.right_margin.max(40);
                 options
+            },
+            |path,text|{
+                let prefs=&self.settings.editor.preferences;
+                let codec=prefs.encoding(path,self.project.as_ref().map(|p|p.root.as_path()));
+                let encoding=match codec{Some(codec)=>rustpy_text::Encoding::from_key(codec).ok_or_else(||format!("Unknown encoding {codec}"))?,None=>if prefs.new_utf8_bom{rustpy_text::Encoding::Utf8Bom}else{rustpy_text::Encoding::Utf8}};
+                let normalized=text.replace("\r\n","\n").replace('\r',"\n");
+                let ending=match prefs.new_line_separator.as_str(){"CRLF"=>normalized.replace('\n',"\r\n"),"CR"=>normalized.replace('\n',"\r"),"LF"=>normalized,_=>text.to_owned()};
+                encoding.encode_with_policy(&ending,rustpy_text::SourcePolicy::for_path(path)).map_err(|e|e.to_string())
             },
         )
     }
@@ -1686,3 +1696,11 @@ mod copyright_post_render_tests {
 #[cfg(test)]
 #[path = "file_templates_connected_tests.rs"]
 mod connected_tests;
+
+#[cfg(test)]mod editor_encoding_page_fixture{
+    use super::*;
+    #[test]fn new_file_encoding_and_separator_preferences_write_actual_bytes(){
+        let root=tempfile::tempdir().unwrap();let mut settings=Settings::default();settings.editor.preferences.new_utf8_bom=true;settings.editor.preferences.new_line_separator="CRLF".into();let app=IdeApp::new(settings,None);
+        let result=app.create_from_template(root.path(),"HTML File","created.html").unwrap();let bytes=std::fs::read(result.path).unwrap();assert!(bytes.starts_with(&[0xef,0xbb,0xbf]));assert!(bytes.windows(2).any(|pair|pair==b"\r\n"));assert!(!bytes.windows(2).any(|pair|pair[1]==b'\n'&&pair[0]!=b'\r'));
+    }
+}
