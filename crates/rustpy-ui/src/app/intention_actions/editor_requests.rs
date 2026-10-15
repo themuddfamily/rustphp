@@ -440,9 +440,12 @@ mod tests {
             "change",
         );
         let context = egui::Context::default();
-        let _ = context.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
             app.editor_request_dialog(ui.ctx())
         });
+        // No renderer consumes textures in this model-level dialog fixture.
+        output.textures_delta.clear();
+        drop(output);
         assert!(app.intention_menu.editor.is_none());
         assert!(app.tabs[index].state.doc.text().contains("'#123456'"));
     }
@@ -451,9 +454,12 @@ mod tests {
         let (mut app, _root) = app("value = r'a+'\n");
         app.begin_editor_request(Request::Editor(EditorRequest::Regex("a+".into())));
         let context = egui::Context::default();
-        let _ = context.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
             app.editor_request_dialog(ui.ctx())
         });
+        // No renderer consumes textures in this model-level dialog fixture.
+        output.textures_delta.clear();
+        drop(output);
         assert!(matches!(&app.dialog,Dialog::CheckRegex{pattern,..}if pattern=="a+"));
         assert_eq!(
             app.tabs[app.active.unwrap()].state.doc.text(),

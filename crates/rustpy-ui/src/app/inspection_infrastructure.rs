@@ -821,7 +821,10 @@ mod tests {
             }],
             ..Default::default()
         };
-        let _ = ctx.run_ui(input, |ui| app.inspection_runner_dialog(ui.ctx()));
+        let mut output = ctx.run_ui(input, |ui| app.inspection_runner_dialog(ui.ctx()));
+        // This model fixture has no renderer to apply egui's texture changes.
+        output.textures_delta.clear();
+        drop(output);
         assert!(!app.bg.problems.infrastructure.dialog);
         assert_eq!(app.tabs[index].state.doc.text(), source);
     }
