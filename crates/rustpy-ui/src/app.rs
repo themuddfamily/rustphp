@@ -12660,6 +12660,7 @@ impl eframe::App for IdeApp {
             }
         }
         if self.exit_requested {
+            let terminals_pending = self.terminal_retirement_pending(&ctx);
             self.cancel_window_operations();
             self.services_panel.docker.cancel();
             self.poll_docker_services_retirement(&ctx);
@@ -12718,7 +12719,8 @@ impl eframe::App for IdeApp {
             self.poll_run_workflows(&ctx);
             self.poll_directory_comparison(&ctx);
             self.poll_native_skeletons(&ctx);
-            if self.svg_jobs.is_active()
+            if terminals_pending
+                || self.svg_jobs.is_active()
                 || diagnostic_capture_pending
                 || diagram_pending
                 || diagnostic_export_pending
