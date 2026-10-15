@@ -2687,7 +2687,12 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
         ToggleStickySelection => state.toggle_sticky_selection(),
         ToggleColumnSelectionMode => state.column_mode = !state.column_mode,
         Undo => {
-            state.undo();
+            if opts.confirm_refactoring_undo && state.doc.undo_is_refactoring() {
+                state.pending_refactoring_undo =
+                    Some((state.doc.current_history(), state.doc.version()));
+            } else {
+                state.undo();
+            }
         }
         Redo => {
             state.redo();

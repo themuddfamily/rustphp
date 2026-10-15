@@ -23,7 +23,7 @@ use rustpy_text::{
 };
 
 use super::syntax_support::{self, FoldKind, FoldRegion, StructureItem};
-use super::textmate::{TextMateHighlight, FRAME_BUDGET, LOOKAHEAD_LINES};
+use super::textmate::{FRAME_BUDGET, LOOKAHEAD_LINES, TextMateHighlight};
 
 /// Lines Copy as Rich Text may tokenize beyond what the view already has.
 const RICH_COPY_EXTRA_LINES: usize = 3_000;
@@ -248,6 +248,7 @@ impl Caret {
 /// Code-style and smart-key options consulted by editing commands.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditOptions {
+    pub confirm_refactoring_undo: bool,
     pub tab_size: usize,
     pub indent_size: usize,
     pub continuation_indent: Option<rustpy_format::ContinuationIndent>,
@@ -285,6 +286,7 @@ pub struct EditOptions {
 impl Default for EditOptions {
     fn default() -> Self {
         Self {
+            confirm_refactoring_undo: false,
             tab_size: 4,
             indent_size: 4,
             continuation_indent: None,
@@ -318,6 +320,7 @@ impl EditOptions {
     /// `.editorconfig` are applied by the caller).
     pub fn from_settings(e: &rustpy_settings::EditorSettings) -> Self {
         Self {
+            confirm_refactoring_undo: false,
             tab_size: e.tab_size,
             indent_size: e.indent_size,
             continuation_indent: None,
@@ -378,6 +381,8 @@ pub struct EditorState {
     /// once; see [`EditorState::take_read_only_refusal`]).
     pub read_only_refused: bool,
     pub last_op: LastOp,
+    /// Captured by Undo, consumed by the App confirmation dialog.
+    pub pending_refactoring_undo: Option<(rustpy_text::HistoryId, u64)>,
     /// Highlight cache: (document version, spans).
     highlight: Option<(u64, Vec<Span>)>,
     todo_highlights: todo_highlights::Cache,
@@ -466,6 +471,7 @@ impl EditorState {
             scroll_to_caret: true,
             read_only_refused: false,
             last_op: LastOp::None,
+            pending_refactoring_undo: None,
             highlight: None,
             todo_highlights: Default::default(),
             temporary_injection: None,

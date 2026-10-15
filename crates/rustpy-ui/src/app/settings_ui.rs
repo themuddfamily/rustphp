@@ -1163,7 +1163,8 @@ impl IdeApp {
                         ui.heading("Refactorings");
                         ui.checkbox(&mut r.rename_in_place, "Enable in-place mode for Rename (multi-caret editing when all usages are in the current file)");
                         ui.checkbox(&mut r.search_in_comments, "Search in comments and strings when renaming");
-                        ui.checkbox(&mut r.prefer_from_imports, "Prefer `from module import name` when adding imports");
+                        ui.checkbox(&mut r.prefer_from_imports, "Prefer `from module import name` when moving symbols");
+                        ui.checkbox(&mut r.confirm_undo, "Confirm undo of refactorings");
                     }
                     SettingsPage::ExternalTools => {
                         ui.heading("External Tools");

@@ -458,6 +458,13 @@ impl Document {
     pub fn undo_label(&self) -> Option<String> {
         self.read().undo_label().map(str::to_owned)
     }
+    pub fn undo_is_refactoring(&self) -> bool {
+        self.read().undo_is_refactoring()
+    }
+    /// Marks the current committed undo unit, shared by all views of this document.
+    pub fn mark_refactoring(&mut self) {
+        self.write().mark_refactoring()
+    }
     pub fn redo_label(&self) -> Option<String> {
         self.read().redo_label().map(str::to_owned)
     }
@@ -1264,6 +1271,12 @@ impl DocumentData {
     }
     pub fn undo_label(&self) -> Option<&str> {
         self.undo.undo_label()
+    }
+    pub fn undo_is_refactoring(&self) -> bool {
+        self.undo.undo_is_refactoring()
+    }
+    pub fn mark_refactoring(&mut self) {
+        self.undo.mark_refactoring()
     }
     pub fn redo_label(&self) -> Option<&str> {
         self.undo.redo_label()

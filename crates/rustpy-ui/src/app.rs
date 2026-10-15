@@ -161,6 +161,7 @@ mod python_stubs;
 mod quick_documentation_connected_tests;
 mod quick_documentation_ui;
 mod refactor_ui;
+mod refactoring_preferences;
 mod related_navigation;
 mod remotes_dialog;
 mod rename_ui;
@@ -641,6 +642,7 @@ enum Dialog {
     QuickSwitch(Box<settings_ui::QuickSwitchState>),
     LocalHistory(Box<LocalHistoryState>),
     UndoHistory(undo_history::UndoHistoryState),
+    ConfirmRefactoringUndo(refactoring_preferences::UndoRequest),
     /// Local History of a folder, including deleted files.
     FolderHistory(Box<local_history::FolderHistoryState>),
     Diff(Box<DiffDialog>),
@@ -3151,7 +3153,11 @@ impl IdeApp {
                         .position(|t| t.state.path.as_deref() == Some(path.as_path()))
                     {
                         self.snapshot(i, &format!("Before {title}"));
+                        let previous = self.tabs[i].state.doc.current_history();
                         self.tabs[i].state.apply_text_edits(edits, title);
+                        if self.tabs[i].state.doc.current_history() != previous {
+                            self.tabs[i].state.doc.mark_refactoring();
+                        }
                     } else {
                         if let Ok(text) = std::fs::read_to_string(&path) {
                             crate::history_store::snapshot_text(
@@ -3320,7 +3326,11 @@ impl IdeApp {
                     self.snapshot(i, &format!("Before {title}"));
                 }
                 if let Some(i) = self.active.filter(|i| *i < self.tabs.len()) {
+                    let previous = self.tabs[i].state.doc.current_history();
                     self.tabs[i].state.apply_text_edits(r.edits.clone(), &title);
+                    if self.tabs[i].state.doc.current_history() != previous {
+                        self.tabs[i].state.doc.mark_refactoring();
+                    }
                     // The new name is renamed in place; Enter finishes.
                     match r.rename_ranges.first() {
                         Some(first) => {
@@ -5445,7 +5455,9 @@ impl IdeApp {
     }
 
     fn base_edit_options(&self) -> EditOptions {
-        EditOptions::from_settings(&self.settings.editor)
+        let mut options = EditOptions::from_settings(&self.settings.editor);
+        options.confirm_refactoring_undo = self.settings.refactoring.confirm_undo;
+        options
     }
 
     fn font_size(&self) -> f32 {
@@ -9547,6 +9559,7 @@ impl IdeApp {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.collect_refactoring_undo_request();
         if self.bg.problems.infrastructure.dialog {
             self.inspection_runner_dialog(ctx);
             return;
@@ -10718,8 +10731,8 @@ impl IdeApp {
                             .map(|p| p.root.clone())
                             .unwrap_or_default();
                         let files = self.project_files();
-                        match rustpy_refactor::refactor2::move_symbol(
-                            &analysis, &file, caret, &target, &root, &files,
+                        match rustpy_refactor::refactor2::move_symbol_with_import_style(
+                            &analysis, &file, caret, &target, &root, &files, self.settings.refactoring.prefer_from_imports,
                         ) {
                             Ok(ops) => self.apply_file_ops(ops, "Move symbol"),
                             Err(e) => self.set_status(format!("Cannot move: {e}")),
@@ -11349,6 +11362,7 @@ impl IdeApp {
             Dialog::NewScratch(query, selected) => self.new_scratch_dialog(ctx, query, selected),
             Dialog::LocalHistory(st) => self.local_history_dialog(ctx, st),
             Dialog::UndoHistory(st) => self.undo_history_dialog(ctx, st),
+            Dialog::ConfirmRefactoringUndo(request) => self.refactoring_undo_dialog(ctx, request),
             Dialog::FolderHistory(st) => self.folder_history_dialog(ctx, st),
             Dialog::Structural(st) => self.structural_dialog(ctx, st),
             Dialog::ResolveConflict {

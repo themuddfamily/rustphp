@@ -352,6 +352,9 @@ impl IdeApp {
             return;
         }
         let finish = sess.finish(&mut tab.state);
+        if matches!(finish, Finish::Renamed(_)) {
+            tab.state.doc.mark_refactoring();
+        }
         let msg = finish_message(&sess.kind, sess.old_name(), &finish, sess.occurrences());
         self.set_status(msg);
     }

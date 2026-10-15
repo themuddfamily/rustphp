@@ -76,6 +76,7 @@ struct Node {
     children: Vec<HistoryId>,
     preferred_child: Option<HistoryId>,
     transaction: Option<Transaction>,
+    refactoring: bool,
 }
 
 #[derive(Debug)]
@@ -105,6 +106,7 @@ impl UndoHistory {
             children: Vec::new(),
             preferred_child: None,
             transaction: None,
+            refactoring: false,
         };
         Self {
             nodes: BTreeMap::from([(root, node)]),
@@ -128,6 +130,7 @@ impl UndoHistory {
                     &node.parent,
                     &node.children,
                     &node.preferred_child,
+                    node.refactoring,
                     node.transaction.as_ref().map(|transaction| {
                         (
                             &transaction.label,
@@ -193,6 +196,15 @@ impl UndoHistory {
             .as_ref()?
             .label
             .as_deref()
+    }
+    pub fn undo_is_refactoring(&self) -> bool {
+        self.can_undo() && self.nodes[&self.current].refactoring
+    }
+    pub fn mark_refactoring(&mut self) {
+        if self.can_undo() {
+            self.break_merge();
+            self.nodes.get_mut(&self.current).unwrap().refactoring = true;
+        }
     }
     pub fn redo_label(&self) -> Option<&str> {
         if !self.can_redo() {
@@ -298,6 +310,7 @@ impl UndoHistory {
                 children: Vec::new(),
                 preferred_child: None,
                 transaction: Some(transaction),
+                refactoring: false,
             },
         );
         self.current = id;

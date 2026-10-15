@@ -537,6 +537,7 @@ pub struct RefactoringSettings {
     pub rename_in_place: bool,
     pub search_in_comments: bool,
     pub prefer_from_imports: bool,
+    pub confirm_undo: bool,
 }
 
 impl Default for RefactoringSettings {
@@ -545,6 +546,7 @@ impl Default for RefactoringSettings {
             rename_in_place: true,
             search_in_comments: true,
             prefer_from_imports: true,
+            confirm_undo: true,
         }
     }
 }

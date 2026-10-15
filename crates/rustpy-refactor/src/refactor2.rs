@@ -1039,6 +1039,29 @@ pub fn move_symbol(
     root: &Path,
     project_files: &[PathBuf],
 ) -> Result<Vec<FileOp>, String> {
+    move_symbol_with_import_style(
+        db,
+        file,
+        offset,
+        target_module_path,
+        root,
+        project_files,
+        true,
+    )
+}
+
+/// The preference changes newly generated imports. Authored imports carried
+/// with a definition, and existing import statements being retargeted, retain
+/// their form. Qualified imports use fresh aliases and resolved references.
+pub fn move_symbol_with_import_style(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    target_module_path: &Path,
+    root: &Path,
+    project_files: &[PathBuf],
+    prefer_from_imports: bool,
+) -> Result<Vec<FileOp>, String> {
     let offset = rustpy_semantic::clamp_offset(file, offset);
     let text: &str = &file.text;
     let (def, name) = top_level_def_at(file, offset)?;
@@ -1064,6 +1087,12 @@ pub fn move_symbol(
     // Imports / module-level names the symbol depends on.
     let is_package = file.is_package_init();
     let mut needed: BTreeSet<String> = BTreeSet::new();
+    let mut reserved = move_reserved_names(file);
+    if let Some(target) = file_text(db, target_module_path) {
+        reserved.extend(move_reserved_names(&target));
+    }
+    let mut module_aliases = BTreeMap::new();
+    let mut symbol_edits = Vec::new();
     for r in file
         .scopes
         .references
@@ -1084,7 +1113,21 @@ pub fn move_symbol(
             | BindingKind::Assignment
             | BindingKind::Annotation
             | BindingKind::TypeAlias => {
-                needed.insert(format!("from {source_module} import {}", b.name));
+                if prefer_from_imports
+                    || file.scopes.references_to(id).iter().any(|reference| {
+                        reference.is_write && def_range.contains_range(reference.range)
+                    })
+                {
+                    needed.insert(format!("from {source_module} import {}", b.name));
+                } else {
+                    let qualifier = move_module_import(
+                        &source_module,
+                        &mut reserved,
+                        &mut needed,
+                        &mut module_aliases,
+                    );
+                    symbol_edits.push((r.range, format!("{qualifier}.{}", b.name)));
+                }
             }
             _ => {}
         }
@@ -1100,11 +1143,56 @@ pub fn move_symbol(
     });
     if still_used {
         let at = import_insert_offset(file);
-        src_edits.push((rng(at, at), format!("from {target_module} import {name}\n")));
+        let references = own_binding
+            .map(|id| file.scopes.references_to(id))
+            .unwrap_or_default();
+        if prefer_from_imports
+            || references
+                .iter()
+                .any(|reference| reference.is_write && !def_range.contains_range(reference.range))
+        {
+            src_edits.push((rng(at, at), format!("from {target_module} import {name}\n")));
+        } else {
+            let mut imports = BTreeSet::new();
+            let qualifier = move_module_import(
+                &target_module,
+                &mut reserved,
+                &mut imports,
+                &mut BTreeMap::new(),
+            );
+            src_edits.push((
+                rng(at, at),
+                imports
+                    .into_iter()
+                    .map(|import| format!("{import}\n"))
+                    .collect(),
+            ));
+            src_edits.extend(
+                references
+                    .iter()
+                    .filter(|reference| !def_range.contains_range(reference.range))
+                    .map(|reference| (reference.range, format!("{qualifier}.{name}"))),
+            );
+        }
     }
     ops.push(FileOp::Edit(file.path.clone(), src_edits));
     // Target file.
-    let symbol_text = slice(text, stmt_lines(text, def_range)).to_string();
+    let symbol_range = stmt_lines(text, def_range);
+    let local_edits: Vec<_> = symbol_edits
+        .into_iter()
+        .map(|(range, replacement)| {
+            (
+                TextRange::new(
+                    range.start() - symbol_range.start(),
+                    range.end() - symbol_range.start(),
+                ),
+                replacement,
+            )
+        })
+        .collect();
+    let symbol_text =
+        rustpy_semantic::edit_helpers::try_apply_edits(slice(text, symbol_range), &local_edits)
+            .map_err(|error| error.to_string())?;
     match file_text(db, target_module_path) {
         Some(target) => {
             let ttext: &str = &target.text;
@@ -1213,10 +1301,49 @@ pub fn move_symbol(
                     .alias()
                     .map(|a| format!(" as {}", a.text()))
                     .unwrap_or_default();
-                edits.push((
-                    rng(at, at),
-                    format!("from {target_module} import {name}{as_alias}\n"),
-                ));
+                let binding = other
+                    .scopes
+                    .bindings
+                    .iter()
+                    .enumerate()
+                    .find(|(_, binding)| alias.syntax().text_range().contains_range(binding.range));
+                let references = binding
+                    .map(|(index, _)| {
+                        other
+                            .scopes
+                            .references_to(rustpy_semantic::scope::BindingId(index as u32))
+                    })
+                    .unwrap_or_default();
+                if !prefer_from_imports
+                    && binding.is_some()
+                    && !references.iter().any(|reference| reference.is_write)
+                {
+                    let mut used = move_reserved_names(&other);
+                    let mut imports = BTreeSet::new();
+                    let qualifier = move_module_import(
+                        &target_module,
+                        &mut used,
+                        &mut imports,
+                        &mut BTreeMap::new(),
+                    );
+                    edits.push((
+                        rng(at, at),
+                        imports
+                            .into_iter()
+                            .map(|import| format!("{import}\n"))
+                            .collect(),
+                    ));
+                    edits.extend(
+                        references
+                            .into_iter()
+                            .map(|reference| (reference.range, format!("{qualifier}.{name}"))),
+                    );
+                } else {
+                    edits.push((
+                        rng(at, at),
+                        format!("from {target_module} import {name}{as_alias}\n"),
+                    ));
+                }
             }
         }
         if !edits.is_empty() {
@@ -1224,6 +1351,51 @@ pub fn move_symbol(
         }
     }
     Ok(ops)
+}
+
+fn move_reserved_names(file: &FileInfo) -> HashSet<String> {
+    file.parse
+        .syntax_node()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.kind() == SyntaxKind::IDENT)
+        .map(|token| token.text().to_string())
+        .chain(
+            file.scopes
+                .bindings
+                .iter()
+                .map(|binding| binding.name.to_string()),
+        )
+        .collect()
+}
+
+fn move_module_import(
+    module: &str,
+    used: &mut HashSet<String>,
+    imports: &mut BTreeSet<String>,
+    aliases: &mut BTreeMap<String, String>,
+) -> String {
+    if let Some(alias) = aliases.get(module) {
+        return alias.clone();
+    }
+    let base = module
+        .rsplit('.')
+        .next()
+        .filter(|name| is_identifier(name))
+        .unwrap_or("moved_module");
+    let mut alias = base.to_string();
+    let mut suffix = 2usize;
+    while !used.insert(alias.clone()) {
+        alias = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    imports.insert(if alias == module {
+        format!("import {module}")
+    } else {
+        format!("import {module} as {alias}")
+    });
+    aliases.insert(module.to_string(), alias.clone());
+    alias
 }
 
 /// Renames the module or package at `old_path` to `new_name`, rewriting
@@ -2682,6 +2854,84 @@ mod tests {
                 .map(String::as_str),
             Some("X = 1\n")
         );
+    }
+
+    #[test]
+    fn move_import_preference_qualifies_new_imports_without_capturing_names() {
+        let source = "LIMIT = 3\n\ndef helper(value):\n    return value + LIMIT\n\ndef process():\n    return helper(LIMIT)\n\nprint(process())\n";
+        let target = "a = 1\n\ndef untouched():\n    return a\n";
+        let caller = "from a import process as go, helper\nprint(go(), helper(1))\n";
+        let files = [
+            ("/proj/a.py", source),
+            ("/proj/b.py", target),
+            ("/proj/c.py", caller),
+        ];
+        let (db, loaded) = setup(&files);
+        let ops = move_symbol_with_import_style(
+            &db,
+            &loaded[0],
+            at(source, "def process"),
+            Path::new("/proj/b.py"),
+            Path::new("/proj"),
+            &paths(&files),
+            false,
+        )
+        .unwrap();
+        let mut result: BTreeMap<PathBuf, String> = files
+            .iter()
+            .map(|(path, text)| (PathBuf::from(path), text.to_string()))
+            .collect();
+        apply_file_ops(&mut result, &ops);
+        let source = &result[Path::new("/proj/a.py")];
+        assert!(source.contains("import b\n"), "{source}");
+        assert!(source.contains("print(b.process())"), "{source}");
+        let target = &result[Path::new("/proj/b.py")];
+        assert!(target.contains("import a as a_2\n"), "{target}");
+        assert!(target.contains("return a_2.helper(a_2.LIMIT)"), "{target}");
+        assert!(
+            target.contains("def untouched():\n    return a"),
+            "{target}"
+        );
+        let caller = &result[Path::new("/proj/c.py")];
+        assert!(caller.contains("from a import helper"), "{caller}");
+        assert!(caller.contains("import b\n"), "{caller}");
+        assert!(caller.contains("print(b.process(), helper(1))"), "{caller}");
+    }
+
+    #[test]
+    fn explicit_from_import_preference_preserves_the_existing_move_plan() {
+        let source = "VALUE = 1\n\ndef function():\n    return VALUE\n\nfunction()\n";
+        let files = [("/proj/a.py", source), ("/proj/b.py", "")];
+        let (db, loaded) = setup(&files);
+        let original = move_symbol(
+            &db,
+            &loaded[0],
+            at(source, "def function"),
+            Path::new("/proj/b.py"),
+            Path::new("/proj"),
+            &paths(&files),
+        )
+        .unwrap();
+        let explicit = move_symbol_with_import_style(
+            &db,
+            &loaded[0],
+            at(source, "def function"),
+            Path::new("/proj/b.py"),
+            Path::new("/proj"),
+            &paths(&files),
+            true,
+        )
+        .unwrap();
+        let mut first: BTreeMap<PathBuf, String> = files
+            .iter()
+            .map(|(path, text)| (PathBuf::from(path), text.to_string()))
+            .collect();
+        let mut second = first.clone();
+        apply_file_ops(&mut first, &original);
+        apply_file_ops(&mut second, &explicit);
+        assert_eq!(first, second);
+        assert!(first[Path::new("/proj/a.py")].contains("from b import function"));
+        assert!(first[Path::new("/proj/b.py")].contains("from a import VALUE"));
     }
 
     #[test]
