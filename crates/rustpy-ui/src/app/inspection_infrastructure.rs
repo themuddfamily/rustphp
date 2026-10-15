@@ -12,6 +12,8 @@ pub(super) struct InfrastructureUi {
     format: String,
     fix_title: String,
     profile_name: String,
+    profile_path: String,
+    export_path: String,
     profile_project: bool,
     severity_name: String,
     severity_base: usize,
@@ -89,14 +91,21 @@ impl IdeApp {
             );
         });
         let mut message = None;
+        ui.horizontal(|ui| {
+            ui.label("Profile XML path");
+            ui.add(
+                egui::TextEdit::singleline(&mut state.profile_path)
+                    .hint_text("inspection-profile.xml"),
+            );
+        });
         ui.horizontal(|ui|{
             if ui.add_enabled(!state.profile_name.trim().is_empty()&&!names.iter().any(|name|name==state.profile_name.trim()),egui::Button::new("Copy active profile")).clicked(){
                 let mut profile=profiles.resolved(root.as_deref()).unwrap_or_default();profile.name=state.profile_name.trim().into();
                 if state.profile_project {if let Some(key)=&root_key {profiles.project.entry(key.clone()).or_default().push(profile.clone());profiles.project_active.insert(key.clone(),profile.name.clone());}}else{profiles.active=profile.name.clone();profiles.ide.push(profile.clone());}active=profile.name;
             }
-            if ui.button("Import XML…").clicked(){if let Some(path)=rfd::FileDialog::new().add_filter("Inspection profile",&["xml"]).pick_file(){let mut imported=profiles.clone();match imported.import_file(&path){
+            if ui.add_enabled(!state.profile_path.trim().is_empty(), egui::Button::new("Import XML")).clicked(){let path=PathBuf::from(state.profile_path.trim());{let mut imported=profiles.clone();match imported.import_file(&path){
                 Ok(profile)=>{if names.contains(&profile.name){message=Some("A profile with this name exists; rename or copy it before importing".into());}else if state.profile_project{profiles.custom_severities=imported.custom_severities;if let Some(key)=&root_key {profiles.project.entry(key.clone()).or_default().push(profile.clone());profiles.project_active.insert(key.clone(),profile.name);}}else{profiles.custom_severities=imported.custom_severities;profiles.active=profile.name.clone();profiles.ide.push(profile);}},Err(error)=>message=Some(error)}}}
-            if ui.button("Export XML…").clicked(){if let Ok(profile)=profiles.resolved(root.as_deref()){if let Some(path)=rfd::FileDialog::new().set_file_name("inspection-profile.xml").save_file(){if let Err(error)=std::fs::write(path,profiles.export_profile(&profile)){message=Some(error.to_string());}}}}
+            if ui.add_enabled(!state.profile_path.trim().is_empty(), egui::Button::new("Export XML")).clicked(){if let Ok(profile)=profiles.resolved(root.as_deref()){let path=PathBuf::from(state.profile_path.trim());{if let Err(error)=std::fs::write(path,profiles.export_profile(&profile)){message=Some(error.to_string());}}}}
         });
         let project_entry = root_key
             .as_ref()
@@ -539,6 +548,13 @@ impl IdeApp {
                         );
                     }
                 });
+            ui.horizontal(|ui| {
+                ui.label("Report output path");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.bg.problems.infrastructure.export_path)
+                        .hint_text("inspection-results.html"),
+                );
+            });
             ui.label("Quick fix title (empty = cleanup-capable primary fixes)");
             ui.text_edit_singleline(&mut self.bg.problems.infrastructure.fix_title);
             apply = ui
@@ -566,13 +582,17 @@ impl IdeApp {
                     .unwrap_or("Project Default"),
             ) {
                 Ok(text) => {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name(format!("inspection-results.{}", format.to_lowercase()))
-                        .save_file()
-                    {
-                        if let Err(error) = std::fs::write(path, text) {
-                            self.set_status(error.to_string());
-                        }
+                    let state = &self.bg.problems.infrastructure;
+                    let path = PathBuf::from(state.export_path.trim());
+                    if path.as_os_str().is_empty() {
+                        self.set_status("Enter the inspection report output path");
+                    } else if let Err(error) = std::fs::write(&path, text) {
+                        self.set_status(error.to_string());
+                    } else {
+                        self.set_status(format!(
+                            "Inspection report exported to {}",
+                            path.display()
+                        ));
                     }
                 }
                 Err(error) => self.set_status(error),
