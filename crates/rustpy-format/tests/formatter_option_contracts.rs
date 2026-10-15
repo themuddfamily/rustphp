@@ -143,3 +143,26 @@ fn unicode_display_width_drives_custom_line_budget() {
     let output = stable("result = ['界界界界界界', '界界界界界界']\n", &options);
     assert!(output.lines().count() > 1, "{output}");
 }
+
+#[test]
+fn keep_empty_indentation_never_borrows_another_multiline_literals_whitespace() {
+    let mut options = custom();
+    options.python.indents.keep_empty = true;
+    let source =
+        "first = \"\"\"\nalpha\n    \nbeta\n\"\"\"\nsecond = \"\"\"\nalpha\n\t\nbeta\n\"\"\"\n";
+    let output = stable(source, &options);
+    assert!(output.contains("alpha\n    \nbeta"));
+    assert!(output.contains("alpha\n\t\nbeta"));
+}
+
+#[test]
+fn oversized_custom_continuation_is_bounded_for_binary_and_from_import_layout() {
+    let mut options = custom();
+    options.python.indents.continuation = usize::MAX;
+    wrapping(&mut options, "binary", "always");
+    wrapping(&mut options, "imports", "always");
+    let source = "from package import first, second\nresult = first + second\n";
+    let output = stable(source, &options);
+    assert!(output.len() < 8192, "unexpected unbounded padding");
+    assert!(output.lines().all(|line| line.len() < 4096));
+}

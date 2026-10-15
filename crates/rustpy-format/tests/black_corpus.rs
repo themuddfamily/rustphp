@@ -20,6 +20,20 @@ fn pinned_black_assessment_preserves_comments_and_stability() {
     let report = corpus::assess().expect("complete offline assessment");
     assert_eq!(report.cases.len(), report.total);
     assert_eq!(
+        report.total, 197,
+        "every real pinned case remains in the denominator"
+    );
+    assert_eq!(
+        report.exact
+            + report.different
+            + report.refused
+            + report.unsupported
+            + report.unstable
+            + report.comments_changed,
+        report.total,
+        "a refusal or unsupported mode is not an exact conformance match"
+    );
+    assert_eq!(
         report.unstable,
         0,
         "{}",

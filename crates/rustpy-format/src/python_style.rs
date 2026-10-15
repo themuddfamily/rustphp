@@ -135,6 +135,8 @@ pub(super) fn finish(
     }
     if options.python.indents.keep_empty {
         let old = source.lines().collect::<Vec<_>>();
+        let old_literals = literal_owned_lines(source);
+        let output_literals = literal_owned_lines(&output);
         let mut lines = output
             .split_inclusive('\n')
             .map(String::from)
@@ -142,9 +144,10 @@ pub(super) fn finish(
         // Reuse indentation only where the unchanged neighboring logical lines
         // identify a matching empty line; never create whitespace inside strings.
         for index in 1..lines.len().saturating_sub(1) {
-            if lines[index].trim().is_empty() {
-                if let Some(at) = old.windows(3).position(|window| {
-                    window[0].trim() == lines[index - 1].trim()
+            if lines[index].trim().is_empty() && !output_literals[index] {
+                if let Some((at, _)) = old.windows(3).enumerate().find(|(at, window)| {
+                    !old_literals[at + 1]
+                        && window[0].trim() == lines[index - 1].trim()
                         && window[1].trim().is_empty()
                         && window[2].trim() == lines[index + 1].trim()
                 }) {
@@ -170,6 +173,35 @@ pub(super) fn finish(
     }
     preserve_regions(source, output, options)
 }
+/// Physical blank lines in string payloads are source content, not indentation
+/// trivia. Token ownership prevents equal neighboring text in another literal
+/// (or a code block) from donating different whitespace to that payload.
+fn literal_owned_lines(source: &str) -> Vec<bool> {
+    let starts = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(at, _)| at + 1))
+        .collect::<Vec<_>>();
+    let mut owned = vec![false; starts.len()];
+    let (tokens, _) = rustpy_syntax::tokenize(source);
+    for token in tokens.iter().filter(|token| {
+        matches!(
+            token.kind,
+            STRING | FSTRING_START | FSTRING_MIDDLE | TSTRING_START | TSTRING_MIDDLE
+        )
+    }) {
+        if !source[token.range].contains('\n') {
+            continue;
+        }
+        let first = starts
+            .partition_point(|at| *at <= usize::from(token.range.start()))
+            .saturating_sub(1);
+        let last = starts
+            .partition_point(|at| *at < usize::from(token.range.end()))
+            .saturating_sub(1);
+        owned[first..=last].fill(true);
+    }
+    owned
+}
+
 fn align_dicts(source: &str, options: &FormatOptions) -> Result<String, FormatError> {
     let root = rustpy_syntax::parse(source).syntax_node();
     let mut edits = Vec::new();
@@ -915,7 +947,7 @@ fn wrap_expressions(source: &str, options: &FormatOptions) -> Result<String, For
         } else if rule.align {
             column + 1
         } else {
-            base + options.python.indents.continuation
+            base.saturating_add(options.python.indents.continuation.min(256))
         };
         let pad = " ".repeat(continuation.min(4096));
         let mut parts = Vec::new();
@@ -997,9 +1029,17 @@ fn wrap_from_imports(source: &str, options: &FormatOptions) -> Result<String, Fo
                     > options.max_line_length;
         let replacement = if wrap {
             let indent = if rule.align {
-                " ".repeat(pad.len() + head.len() + 1)
+                " ".repeat(
+                    visual_width(pad, options)
+                        .saturating_add(visual_width(&head, options))
+                        .saturating_add(1)
+                        .min(4096),
+                )
             } else {
-                format!("{pad}{}", " ".repeat(options.python.indents.continuation))
+                format!(
+                    "{pad}{}",
+                    " ".repeat(options.python.indents.continuation.min(256))
+                )
             };
             format!(
                 "{head}({}{}{}{})",
