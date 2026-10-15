@@ -112,6 +112,13 @@ fn real_alt_enter_frame_groups_current_diagnostics_and_disable_enable_refreshes_
 fn profile_selection_is_typed_and_same_version_replaced_document_refuses_old_menu() {
     let (mut app, _root, _) = app("import os\n", "py");
     analyze(&mut app);
+    // Inspection management is contextual: target the import binding rather
+    // than relying on the file-opening caret or another diagnostic on its line.
+    let import = app.tabs[0].state.doc.text().find("os").unwrap();
+    app.tabs[0].state.set_carets(vec![Caret::at(TextSize::new(import as u32))]);
+    assert!(app.tabs[0].state.diagnostics().iter().any(|diagnostic|
+        diagnostic.code == "PyUnusedImports"
+            && diagnostic.range.contains_inclusive(TextSize::new(import as u32))));
     open(&mut app);
     choose(&mut app, "Edit inspection profile setting: PyUnusedImports");
     assert!(matches!(app.dialog, Dialog::Settings));
@@ -220,6 +227,13 @@ fn unknown_inspection_refuses_before_starting_task_and_run_modal_cancel_preserve
         .contains("Unknown inspection"));
     assert!(!app.bg.problems.show);
     analyze(&mut app);
+    // Inspection management is contextual: target the import binding rather
+    // than relying on the file-opening caret or another diagnostic on its line.
+    let import = app.tabs[0].state.doc.text().find("os").unwrap();
+    app.tabs[0].state.set_carets(vec![Caret::at(TextSize::new(import as u32))]);
+    assert!(app.tabs[0].state.diagnostics().iter().any(|diagnostic|
+        diagnostic.code == "PyUnusedImports"
+            && diagnostic.range.contains_inclusive(TextSize::new(import as u32))));
     open(&mut app);
     choose(&mut app, "Run inspection on…: PyUnusedImports");
     assert!(!app.editor_keyboard());

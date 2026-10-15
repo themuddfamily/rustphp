@@ -80,6 +80,13 @@ fn arms(tokens: &[Token<'_>]) -> HashSet<String> {
         if !catchall {
             let mut index = usize::from(matches!(pattern.first(), Some(Token::Punct(b'|'))));
             loop {
+                // handle_action uses both imported variants and explicitly
+                // qualified Action variants, including mixed or-patterns.
+                if matches!(pattern.get(index..index + 3), Some([
+                    Token::Word("Action"), Token::Punct(b':'), Token::Punct(b':')
+                ])) {
+                    index += 3;
+                }
                 let Some(Token::Word(name)) = pattern.get(index) else {
                     panic!("unsupported action pattern: {pattern:?}");
                 };
@@ -276,6 +283,8 @@ mod tests {
         let expected = HashSet::from(["Cut".into(), "Copy".into(), "Paste".into(), "Save".into()]);
         assert_eq!(inspect(compact), expected);
         assert_eq!(inspect(wrapped), expected);
+        let qualified = "Action::Cut | Copy | Action::Paste if enabled(action) => call(action), Action::Save => {}, other => fallback(),";
+        assert_eq!(inspect(qualified), expected);
     }
     #[test]
     fn comments_literals_nested_bodies_and_guards_do_not_invent_arms() {
@@ -326,7 +335,9 @@ mod tests {
             "fn handle_action() { match different { Cut => {} } }",
             "fn handle_action() { match action { _ => {} } }",
             "fn handle_action() { match action { other => {} } }",
-            "fn handle_action() { match action { Action::Cut => {} } }",
+            "fn handle_action() { match action { Other::Cut => {} } }",
+            "fn handle_action() { match action { Action::Cut(value) => {} } }",
+            "fn handle_action() { match action { Action:: => {} } }",
             "fn handle_action() { match action { Cut(value) => {} } }",
             "fn handle_action() { match action { Cut => call() Copy => call(), } }",
             "fn handle_action() { match action { Cut => { /* unclosed } } }",
