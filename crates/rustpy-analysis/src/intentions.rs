@@ -1592,6 +1592,9 @@ pub fn move_import_to_top(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inte
             SyntaxKind::IMPORT_STMT | SyntaxKind::IMPORT_FROM_STMT
         )
     })?;
+    if !import_actions::isolated_statement(file, &ast::Stmt::cast(stmt.clone())?) {
+        return None;
+    }
     let insert_at: usize = rustpy_semantic::import_placement::import_insert_offset(file).into();
     let start: usize = stmt.text_range().start().into();
     let at_top = stmt

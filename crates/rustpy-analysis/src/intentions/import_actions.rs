@@ -65,6 +65,38 @@ pub fn alias_import(
     {
         return None;
     }
+    // Simulate the new lexical binding for every existing use of the alias,
+    // including scopes that never referenced the old import (e.g. print()).
+    let mut proposed = file.scopes.clone();
+    let scope = &mut proposed.scopes[binding.scope.0 as usize];
+    if let Some(ids) = scope.bindings.get_mut(binding.name.as_str()) {
+        ids.retain(|other| *other != id);
+    }
+    scope.bindings.entry(name.into()).or_default().push(id);
+    for reference in &file.scopes.references {
+        if reference.name == name
+            && reference.resolved != Some(id)
+            && proposed
+                .resolve(reference.scope, name)
+                .is_some_and(|ids| ids.contains(&id))
+        {
+            return None;
+        }
+    }
+    // A nonlocal declaration is itself a binding contract; do not leave a
+    // declaration of the old name after removing that enclosing binding.
+    if file.scopes.scopes.iter().enumerate().any(|(index, scope)| {
+        scope.nonlocals.contains(&binding.name)
+            && file
+                .scopes
+                .resolve(
+                    rustpy_semantic::scope::ScopeId(index as u32),
+                    binding.name.as_str(),
+                )
+                .is_some_and(|ids| ids.contains(&id))
+    }) {
+        return None;
+    }
     let alias = file
         .parse
         .syntax_node()
@@ -237,6 +269,17 @@ pub fn requests(
     out
 }
 
+/// Line-based rewrites require the import to own its physical lines.
+pub(super) fn isolated_statement(file: &FileInfo, stmt: &ast::Stmt) -> bool {
+    let start = usize::from(stmt.text_range().start());
+    let end = usize::from(stmt.text_range().end());
+    let line = line_start(&file.text, start);
+    let end_line = file.text[end..]
+        .find('\n')
+        .map_or(file.text.len(), |offset| end + offset);
+    file.text[line..start].trim().is_empty() && file.text[end..end_line].trim().is_empty()
+}
+
 pub fn at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Intention> {
     let mut out = Vec::new();
     let ranges = crate::inspections::unused_import_ranges_with(db, file);
@@ -250,7 +293,7 @@ pub fn at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Intentio
     if let Some(stmt) = statement(file, offset) {
         let all = aliases(&stmt);
         if let ast::Stmt::Import(import) = &stmt {
-            if all.len() > 1 {
+            if all.len() > 1 && isolated_statement(file, &stmt) {
                 let indent = indent_at(&file.text, usize::from(stmt.text_range().start()));
                 let replacement = all
                     .iter()
@@ -330,6 +373,7 @@ pub fn at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Intentio
                         }
                     }
                     if module != "__future__"
+                        && isolated_statement(file, &stmt)
                         && !all.is_empty()
                         && all.iter().all(|a| {
                             a.alias().is_none()
@@ -390,6 +434,12 @@ fn merge_same_module(
                 && i.module().is_some_and(|m| m.path() == module)
         })
         .collect();
+    if peers
+        .iter()
+        .any(|peer| !isolated_statement(file, &ast::Stmt::ImportFrom(peer.clone())))
+    {
+        return;
+    }
     if peers.len() < 2
         || peers
             .iter()
@@ -433,6 +483,9 @@ fn merge_same_module(
     });
 }
 fn import_locally(file: &FileInfo, stmt: &ast::Stmt, out: &mut Vec<Intention>) {
+    if !isolated_statement(file, stmt) {
+        return;
+    }
     if stmt
         .syntax()
         .ancestors()
@@ -489,6 +542,27 @@ fn import_locally(file: &FileInfo, stmt: &ast::Stmt, out: &mut Vec<Intention>) {
     let Some(first) = body.statements().next() else {
         return;
     };
+    if !isolated_statement(file, &first) {
+        return;
+    }
+    if let Some(scope) = file
+        .scopes
+        .scopes
+        .iter()
+        .find(|scope| scope.range == function.text_range())
+    {
+        if aliases(stmt)
+            .iter()
+            .filter_map(|alias| alias_binding(file, alias))
+            .any(|id| {
+                let name = &file.scopes.binding(id).name;
+                scope.globals.contains(name) || scope.nonlocals.contains(name)
+            })
+        {
+            return;
+        }
+    }
+
     let mut at = first.text_range().start();
     if let ast::Stmt::Expr(expr) = &first {
         if matches!(expr.expr(), Some(ast::Expr::String(_))) {
@@ -525,6 +599,27 @@ fn export_intention(
         return;
     };
     let name = token.text();
+    let Some(bindings) = file
+        .scopes
+        .scope(file.scopes.module_scope())
+        .bindings
+        .get(name)
+    else {
+        return;
+    };
+    let is_module_name = bindings
+        .iter()
+        .any(|id| file.scopes.binding(*id).range == token.text_range())
+        || file
+            .scopes
+            .reference_at(token.text_range().start())
+            .is_some_and(|reference| {
+                reference.range == token.text_range()
+                    && reference.resolved.is_some_and(|id| bindings.contains(&id))
+            });
+    if !is_module_name {
+        return;
+    }
     if name == "__all__" {
         let exported = rustpy_semantic::imports::dunder_all_with(db, file);
         let missing: Vec<_> = file
@@ -799,5 +894,120 @@ mod whole_item_tests {
         let (_, file) = source("import os\ndef f(local): return os.name\n");
         let (_, id) = alias_at(&file, TextSize::new(8)).unwrap();
         assert!(alias_import(&file, id, "local").is_none());
+    }
+}
+
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+    use std::path::Path;
+    fn setup(text: &str) -> (Analysis, Arc<FileInfo>) {
+        let db = Analysis::for_project(Path::new("/project"));
+        let id = db.set_file_text(Path::new("/project/main.py"), text);
+        let file = db.file(id).unwrap();
+        (db, file)
+    }
+    fn has(text: &str, needle: &str, title: &str) -> bool {
+        let (db, file) = setup(text);
+        crate::intentions::intentions_at(
+            &db,
+            &file,
+            TextSize::new(text.find(needle).unwrap() as u32),
+        )
+        .iter()
+        .any(|intention| intention.title.starts_with(title))
+    }
+    #[test]
+    fn new_alias_cannot_capture_existing_builtin_or_unresolved_reads() {
+        for source in [
+            "import os\ndef f(): return os.name\ndef g(): print('x')\n",
+            "import os\ndef f(): return os.name\ndef g(): return pending\n",
+        ] {
+            let (_, file) = setup(source);
+            let (_, id) = alias_at(&file, TextSize::new(8)).unwrap();
+            let alias = if source.contains("print(") {
+                "print"
+            } else {
+                "pending"
+            };
+            assert!(alias_import(&file, id, alias).is_none());
+        }
+        let (_, file) = setup("import os\ndef f(): return os.name\ndef g(print): return print\n");
+        let (_, id) = alias_at(&file, TextSize::new(8)).unwrap();
+        assert!(
+            alias_import(&file, id, "print").is_some(),
+            "unrelated local parameter remains local"
+        );
+    }
+    #[test]
+    fn shared_line_and_inline_suite_edits_are_not_offered() {
+        assert!(!has(
+            "import os; sentinel=1\ndef f():\n    return os.name\n",
+            "import os",
+            "Import locally"
+        ));
+        assert!(!has(
+            "from os import path; from os import sep\nprint(path,sep)\n",
+            "path;",
+            "Merge imports"
+        ));
+        assert!(!has(
+            "def f(): import os, sys; return os.name\n",
+            "import os",
+            "Split import"
+        ));
+        assert!(!has(
+            "def f(): import os; return os.name\n",
+            "import os",
+            "Move import to top"
+        ));
+        assert!(!has(
+            "import os\ndef f(): return os.name\n",
+            "import os",
+            "Import locally"
+        ));
+        assert!(!has(
+            "from compat import annotations; sentinel=1\n",
+            "annotations",
+            "Change to from __future__"
+        ));
+    }
+    #[test]
+    fn local_import_does_not_cross_global_or_nonlocal_binding_contracts() {
+        assert!(!has(
+            "import os\ndef f():\n    global os\n    return os.name\n",
+            "import os",
+            "Import locally"
+        ));
+        assert!(!has("def outer():\n    import os\n    def inner():\n        nonlocal os\n        return os.name\n","import os","Import locally"));
+        let (_,file)=setup("def outer():\n    import os\n    def inner():\n        nonlocal os\n        return os.name\n");
+        let at = TextSize::new(file.text.find("import os").unwrap() as u32 + 8);
+        let (_, id) = alias_at(&file, at).unwrap();
+        assert!(alias_import(&file, id, "system").is_none());
+    }
+    #[test]
+    fn update_all_requires_the_actual_module_binding_or_reference() {
+        for source in [
+            "value=1\nprint(module.__all__)\n",
+            "__all__=[]\nvalue=1\nprint(module.__all__)\n",
+            "value=1\ndef f():\n    __all__=[]\n    return __all__\n",
+        ] {
+            let at = if source.contains("module.__all__") {
+                source.find("module.__all__").unwrap() + 7
+            } else {
+                source.rfind("__all__").unwrap()
+            };
+            let (db, file) = setup(source);
+            assert!(
+                !crate::intentions::intentions_at(&db, &file, TextSize::new(at as u32))
+                    .iter()
+                    .any(|i| i.title.starts_with("Update __all__"))
+            );
+        }
+        assert!(has(
+            "__all__=[]\nvalue=1\nprint(__all__)\n",
+            "__all__=[]",
+            "Update __all__"
+        ));
     }
 }
