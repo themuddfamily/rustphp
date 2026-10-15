@@ -105,7 +105,7 @@ pub use catalog::{
     HTTP_TIMEOUT,
 };
 pub use contrib::{
-    validate_plugin_dir, ColorSchemeContribution, Contributions, ExternalToolContribution,
+    runtime_styles, validate_plugin_dir, ColorSchemeContribution, Contributions, ExternalToolContribution,
     FileTemplateContribution, GrammarContribution, KeymapContribution, LiveTemplateContribution,
     TableEditorContribution, ValidatedPlugin,
 };
@@ -121,3 +121,6 @@ pub use version::{compare_versions, Version};
 /// The IDE version plugins are checked against (`min_ide_version`); all
 /// RustPy crates share the workspace version.
 pub const IDE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub mod runtime;
+pub mod signatures;

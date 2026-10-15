@@ -49,6 +49,8 @@ pub struct PluginManifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_ide_version: Option<String>,
     pub contributes: Contributes,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<crate::runtime::RuntimeManifest>,
 }
 
 /// What a plugin adds to the IDE. Every path is relative to the plugin directory.
@@ -166,6 +168,7 @@ impl PluginManifest {
     /// field (`id: …`, `contributes.keymaps[0]: …`). Empty when valid.
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
+        if let Some(runtime) = &self.runtime { out.extend(runtime.problems()); }
         if let Err(e) = validate_plugin_id(&self.id) {
             out.push(format!("id: {e}"));
         }
@@ -313,6 +316,7 @@ fn unknown_manifest_fields(value: &Value) -> Vec<String> {
         "homepage",
         "min_ide_version",
         "contributes",
+        "runtime",
         "$schema",
     ];
     const CONTRIBUTES: &[&str] = &[

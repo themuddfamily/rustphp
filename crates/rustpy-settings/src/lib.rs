@@ -33,6 +33,7 @@ pub mod navigation_history;
 pub mod navigation_search;
 pub mod network;
 pub mod trust;
+pub mod plugins;
 pub mod other_vcs;
 pub mod persist;
 pub mod profiler;
@@ -1052,6 +1053,7 @@ pub struct Settings {
     /// Settings › Plugins › Marketplace: URL of the plugin catalog (JSON);
     /// empty = the catalog bundled with the IDE.
     pub plugin_catalog_url: String,
+    pub plugins: plugins::Settings,
     /// Browser command for "Open in Browser" (empty = system default).
     pub browser: String,
     pub web_browsers: web_browsers::Settings,

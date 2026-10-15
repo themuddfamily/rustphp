@@ -413,6 +413,7 @@ pub struct EditorState {
     pub inspection_level: rustpy_settings::inspection_profiles::HighlightingLevel,
     /// Ruff results belong to this exact immutable document version.
     pub external_diagnostics: Option<(u64, Vec<Diagnostic>)>,
+    pub plugin_diagnostics: Option<(u64, Vec<Diagnostic>)>,
     /// Inlay hints for `semantic_version` (sorted by offset).
     pub inlay_hints: Vec<rustpy_semantic::features::InlayHint>,
     /// Quick fixes per diagnostic range (parallel to `extra_diagnostics` entries that have fixes).
@@ -494,6 +495,7 @@ impl EditorState {
             extra_diagnostics: Vec::new(),
             inspection_level: Default::default(),
             external_diagnostics: None,
+            plugin_diagnostics: None,
             inlay_hints: Vec::new(),
             quick_fixes: Vec::new(),
             usage_highlights: Vec::new(),
@@ -1506,6 +1508,17 @@ impl EditorState {
     }
 
     pub fn diagnostics(&mut self) -> Vec<Diagnostic> {
+        let mut diagnostics = self.built_in_diagnostics();
+        use rustpy_settings::inspection_profiles::HighlightingLevel;
+        if self.inspection_level != HighlightingLevel::None && self.inspection_level != HighlightingLevel::Syntax {
+            if let Some((version, plugin)) = &self.plugin_diagnostics {
+                if *version == self.doc.version() { diagnostics.extend(plugin.iter().cloned()); }
+            }
+        }
+        diagnostics
+    }
+
+    fn built_in_diagnostics(&mut self) -> Vec<Diagnostic> {
         use rustpy_settings::inspection_profiles::HighlightingLevel;
         if self.inspection_level == HighlightingLevel::None {
             return Vec::new();

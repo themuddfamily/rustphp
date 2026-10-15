@@ -104,6 +104,7 @@ pub struct PluginRegistry {
     config_dir: PathBuf,
     plugins: Vec<InstalledPlugin>,
     enabled: BTreeMap<String, bool>,
+    signature_policy: Result<rustpy_settings::plugins::Settings, String>,
     errors: Vec<String>,
 }
 
@@ -116,6 +117,7 @@ impl PluginRegistry {
             config_dir: absolute(config_dir),
             plugins: Vec::new(),
             enabled: BTreeMap::new(),
+            signature_policy: crate::signatures::policy(config_dir),
             errors: Vec::new(),
         };
         registry.reload();
@@ -130,6 +132,7 @@ impl PluginRegistry {
         self.errors.clear();
         self.clean_up_leftovers(STALE_AFTER);
         self.enabled = self.read_state();
+        self.signature_policy = crate::signatures::policy(&self.config_dir);
         self.plugins = self.scan();
     }
 
@@ -409,6 +412,10 @@ impl PluginRegistry {
                 );
             }
         }
+        match &self.signature_policy {
+            Ok(policy) => if let Err(error) = crate::signatures::verify_directory(&dir, policy) { errors.push(error); },
+            Err(error) => errors.push(format!("Cannot load publisher trust policy: {error}")),
+        }
         let contributions = if errors.is_empty() {
             check.contributions
         } else {
@@ -551,6 +558,8 @@ impl PluginRegistry {
         expect: Option<(&str, &str)>,
     ) -> Result<InstallOutcome, PluginError> {
         let validated = validate_plugin_dir(&staging.path)?;
+        let policy = crate::signatures::policy(&self.config_dir).map_err(PluginError::invalid)?;
+        crate::signatures::verify_directory(&staging.path, &policy).map_err(PluginError::invalid)?;
         let manifest = validated.manifest;
         for decl in &manifest.contributes.external_tools {
             if let Some(rel) = plugin_program(decl) {

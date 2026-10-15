@@ -308,6 +308,9 @@ fn resolve(
     warnings: &mut Vec<String>,
 ) -> Contributions {
     let mut out = Contributions::default();
+    if let Some(runtime) = &manifest.runtime {
+        if let Err(error) = crate::runtime::module_bytes(dir, runtime) { errors.push(format!("runtime.module: {error}")); }
+    }
     let plugin_id = &manifest.id;
     let c = &manifest.contributes;
 
@@ -1388,4 +1391,22 @@ mod tests {
         };
         assert_eq!(plugin_program(&on_path), None);
     }
+}
+
+/// Runtime styles use the same validators and representations as disk plugins.
+pub fn runtime_styles(plugin_id: &str, response: &crate::runtime::Response) -> Result<Contributions, String> {
+    let mut out = Contributions::default();
+    let mut notes = Notes::default();
+    for value in &response.themes {
+        if let Some(scheme) = parse_color_scheme(value, &mut notes) {
+            out.color_schemes.push(ColorSchemeContribution { plugin_id: plugin_id.into(), path: PathBuf::new(), scheme });
+        }
+    }
+    for value in &response.keymaps {
+        if let Some((name, bindings)) = parse_keymap(value, &mut notes) {
+            out.keymaps.push(KeymapContribution { plugin_id: plugin_id.into(), path: PathBuf::new(), name, bindings });
+        }
+    }
+    if !notes.errors.is_empty() { return Err(notes.errors.join("; ")); }
+    Ok(out)
 }
