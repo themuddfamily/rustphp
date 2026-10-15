@@ -278,6 +278,23 @@ impl Preferences {
         out
     }
 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SchemeFont {
+    pub enabled: bool,
+    pub family: String,
+    pub size: f32,
+}
+impl Default for SchemeFont {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            family: "rustphp Mono".into(),
+            size: 13.0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod fixtures {
     use super::*;
@@ -309,9 +326,11 @@ mod fixtures {
     }
     #[test]
     fn duplicate_anonymization_preserves_name_relationships() {
-        let mut prefs = Preferences::default();
-        prefs.duplicate_anonymize_variables = true;
-        prefs.duplicate_anonymize_literals = true;
+        let prefs = Preferences {
+            duplicate_anonymize_variables: true,
+            duplicate_anonymize_literals: true,
+            ..Default::default()
+        };
         assert_eq!(
             prefs.duplicate_key("alpha = alpha + 1"),
             prefs.duplicate_key("beta = beta + 7")
@@ -320,22 +339,5 @@ mod fixtures {
             prefs.duplicate_key("alpha = alpha + 1"),
             prefs.duplicate_key("alpha = beta + 1")
         );
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SchemeFont {
-    pub enabled: bool,
-    pub family: String,
-    pub size: f32,
-}
-impl Default for SchemeFont {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            family: "rustphp Mono".into(),
-            size: 13.0,
-        }
     }
 }

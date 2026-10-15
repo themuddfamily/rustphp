@@ -26,7 +26,7 @@ pub fn configure(locale: &str, iso: bool, clock_12_hour: bool) {
 pub fn current() -> Regional {
     let mut value = state().read().map(|v| v.clone()).unwrap_or_default();
     if value.locale.is_empty() {
-        value.locale = crate::locale().into();
+        value.locale = crate::locale();
     }
     value
 }

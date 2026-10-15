@@ -708,9 +708,11 @@ mod tests {
         );
         assert_eq!(saved.menus.appearance.background.opacity, 0.45);
         let mut live = local.clone();
-        let mut remote = crate::Settings::default();
-        remote.plugins = incoming;
-        remote.menus = incoming_menus;
+        let remote = crate::Settings {
+            plugins: incoming,
+            menus: incoming_menus,
+            ..Default::default()
+        };
         copy_selected_preferences(&mut live, &remote, &Selection::default());
         assert_eq!(
             live.plugins, saved.plugins,
@@ -721,9 +723,11 @@ mod tests {
     #[test]
     fn import_is_bound_to_the_selected_configuration_and_preserves_local_fields() {
         let directory = tempfile::tempdir().unwrap();
-        let mut settings = crate::Settings::default();
-        settings.recent_projects = vec![PathBuf::from("/private/work")];
-        settings.docker_path = "/machine/docker".into();
+        let settings = crate::Settings {
+            recent_projects: vec![PathBuf::from("/private/work")],
+            docker_path: "/machine/docker".into(),
+            ..Default::default()
+        };
         std::fs::write(
             directory.path().join("settings.json"),
             serde_json::to_vec(&settings).unwrap(),
@@ -799,8 +803,10 @@ mod tests {
         current.recent_projects = vec!["/private/project".into()];
         current.docker_path = "/local/docker".into();
         current.default_project_directory = Some("/local/projects".into());
-        let mut incoming = crate::Settings::default();
-        incoming.default_project_directory = Some("/other-machine/projects".into());
+        let mut incoming = crate::Settings {
+            default_project_directory: Some("/other-machine/projects".into()),
+            ..Default::default()
+        };
         incoming.editor.font_size = 19.0;
         incoming.ai.api_key = "must-not-replace".into();
         copy_selected_preferences(&mut current, &incoming, &Selection::default());

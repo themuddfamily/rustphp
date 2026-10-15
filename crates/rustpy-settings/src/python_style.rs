@@ -517,49 +517,6 @@ impl PythonStyle {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn every_visible_space_and_wrap_option_round_trips_through_editorconfig() {
-        let mut original = PythonStyle::default();
-        for (key, _) in SPACE_OPTIONS {
-            original.spaces.insert((*key).into(), true);
-        }
-        for (key, _) in WRAP_OPTIONS {
-            original.wrapping.insert(
-                (*key).into(),
-                Wrap {
-                    mode: "always".into(),
-                    align: true,
-                    newline_after_open: false,
-                    closing_on_newline: false,
-                },
-            );
-        }
-        original.indents.continuation = 8;
-        original.imports.relative_style = "relative".into();
-        original.blank_lines.after_local_imports = 2;
-        original.dict_alignment = "values".into();
-        let text = original.editorconfig();
-        let mut restored = PythonStyle::default();
-        for line in text.lines() {
-            let (key, value) = line.split_once('=').unwrap();
-            assert!(restored.import_property(key.trim(), value.trim()));
-        }
-        assert_eq!(original, restored)
-    }
-    #[test]
-    fn incomplete_or_unknown_editorconfig_settings_do_not_invent_options() {
-        let mut style = PythonStyle::default();
-        assert!(!style.import_property("ij_python_space_unimplemented", "true"));
-        assert!(style.import_property("ij_python_wrap_calls", "bad"));
-        assert_eq!(style.wrap("calls"), Wrap::default());
-        style.import_property("ij_continuation_indent_size", "0");
-        assert_eq!(style.indents.continuation, 1)
-    }
-}
-
 /// Exact supported EditorConfig keys for language-aware completion/validation.
 pub fn supported_editorconfig_keys() -> Vec<String> {
     let mut keys = EDITORCONFIG_ALIASES
@@ -615,4 +572,47 @@ pub fn supported_editorconfig_keys() -> Vec<String> {
     keys.sort();
     keys.dedup();
     keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn every_visible_space_and_wrap_option_round_trips_through_editorconfig() {
+        let mut original = PythonStyle::default();
+        for (key, _) in SPACE_OPTIONS {
+            original.spaces.insert((*key).into(), true);
+        }
+        for (key, _) in WRAP_OPTIONS {
+            original.wrapping.insert(
+                (*key).into(),
+                Wrap {
+                    mode: "always".into(),
+                    align: true,
+                    newline_after_open: false,
+                    closing_on_newline: false,
+                },
+            );
+        }
+        original.indents.continuation = 8;
+        original.imports.relative_style = "relative".into();
+        original.blank_lines.after_local_imports = 2;
+        original.dict_alignment = "values".into();
+        let text = original.editorconfig();
+        let mut restored = PythonStyle::default();
+        for line in text.lines() {
+            let (key, value) = line.split_once('=').unwrap();
+            assert!(restored.import_property(key.trim(), value.trim()));
+        }
+        assert_eq!(original, restored)
+    }
+    #[test]
+    fn incomplete_or_unknown_editorconfig_settings_do_not_invent_options() {
+        let mut style = PythonStyle::default();
+        assert!(!style.import_property("ij_python_space_unimplemented", "true"));
+        assert!(style.import_property("ij_python_wrap_calls", "bad"));
+        assert_eq!(style.wrap("calls"), Wrap::default());
+        style.import_property("ij_continuation_indent_size", "0");
+        assert_eq!(style.indents.continuation, 1)
+    }
 }

@@ -122,9 +122,13 @@ mod fixtures {
         let sibling = root.join("safe-other");
         std::fs::create_dir(&safe).unwrap();
         std::fs::create_dir(&sibling).unwrap();
-        assert!(is_trusted(&safe, &[], &[safe.clone()]));
-        assert!(!is_trusted(&sibling, &[], &[safe.clone()]));
-        assert!(!is_trusted(&safe.join("missing"), &[], &[safe]));
+        assert!(is_trusted(&safe, &[], std::slice::from_ref(&safe)));
+        assert!(!is_trusted(&sibling, &[], std::slice::from_ref(&safe)));
+        assert!(!is_trusted(
+            &safe.join("missing"),
+            &[],
+            std::slice::from_ref(&safe)
+        ));
         assert!(!is_trusted(&root, &[], &[".".into()]));
     }
     #[test]
@@ -151,11 +155,15 @@ mod fixtures {
         std::fs::create_dir(&outside).unwrap();
         let link = safe.join("escape");
         symlink(&outside, &link).unwrap();
-        assert!(!is_trusted(&link, &[], &[safe.clone()]));
+        assert!(!is_trusted(&link, &[], std::slice::from_ref(&safe)));
         std::fs::remove_file(link).unwrap();
         std::fs::remove_dir(&safe).unwrap();
         symlink(&outside, &safe).unwrap();
         assert!(!root_unchanged(&safe));
-        assert!(!is_trusted(&outside, &[safe.clone()], &[safe]));
+        assert!(!is_trusted(
+            &outside,
+            std::slice::from_ref(&safe),
+            std::slice::from_ref(&safe)
+        ));
     }
 }

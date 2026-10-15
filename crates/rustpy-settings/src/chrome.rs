@@ -125,15 +125,17 @@ mod tests {
     use super::*;
     #[test]
     fn customized_toolbar_round_trips_order_groups_and_visibility() {
-        let mut settings = Settings::default();
-        settings.toolbar = vec![
-            Element::Group {
-                label: "Inspect".into(),
-                actions: vec!["InspectCode".into(), "ReformatCode".into()],
-            },
-            Element::Separator,
-            Element::Project,
-        ];
+        let mut settings = Settings {
+            toolbar: vec![
+                Element::Group {
+                    label: "Inspect".into(),
+                    actions: vec!["InspectCode".into(), "ReformatCode".into()],
+                },
+                Element::Separator,
+                Element::Project,
+            ],
+            ..Default::default()
+        };
         settings.hidden_status_widgets.insert("encoding".into());
         let restored: Settings =
             serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
