@@ -649,8 +649,13 @@ impl FindInFiles {
                     let resp = ui.add(popup_field(&mut self.query, 420.0, "Search for…"));
                     query_id = Some(resp.id);
                     if self.focus_query {
-                        resp.request_focus();
-                        crate::theme::select_all_text(ui, &resp, &self.query);
+                        // The sizing pass may already have focused this field.
+                        // Do not overwrite a real End/cursor event on the next
+                        // visible pass by selecting the entire query again.
+                        if !resp.has_focus() {
+                            resp.request_focus();
+                            crate::theme::select_all_text(ui, &resp, &self.query);
+                        }
                         self.focus_query = !ui.is_visible();
                     }
                     if resp.has_focus() {
@@ -2536,7 +2541,7 @@ mod tests {
         };
         let mut out = Vec::new();
         ctx.run_ui(input, |ui| {
-            out = f.ui(ui.ctx(), &theme, Path::new("/nonexistent-root"), &|_| None)
+            out.extend(f.ui(ui.ctx(), &theme, Path::new("/nonexistent-root"), &|_| None))
         })
         .drop_without_applying_deltas();
         out
@@ -2811,7 +2816,7 @@ mod tests {
                     )),
                     ..Default::default()
                 },
-                |_| events_out = popup.ui(&ctx, &theme, root.path(), &keymap),
+                |_| events_out.extend(popup.ui(&ctx, &theme, root.path(), &keymap)),
             );
             let update = output.platform_output.accesskit_update.clone().unwrap();
             output.drop_without_applying_deltas();
@@ -2849,7 +2854,8 @@ mod tests {
         );
         let (_, events) = paint(&mut popup, 0.3, Some(egui::Key::Enter));
         assert!(
-            matches!(events.as_slice(), [NavEvent::SearchMemory(_), NavEvent::OpenFile { path, .. }] if path == &second)
+            matches!(events.as_slice(), [NavEvent::SearchMemory(_), NavEvent::OpenFile { path, .. }] if path == &second),
+            "activation must survive all egui passes: {events:?}"
         );
         assert!(!popup.visible);
         let (update, _) = paint(&mut popup, 0.4, None);
@@ -2915,7 +2921,7 @@ mod tests {
                     )),
                     ..Default::default()
                 },
-                |_| events_out = popup.ui(&ctx, &theme, root.path(), &|_| None),
+                |_| events_out.extend(popup.ui(&ctx, &theme, root.path(), &|_| None)),
             );
             let update = output.platform_output.accesskit_update.clone().unwrap();
             output.drop_without_applying_deltas();

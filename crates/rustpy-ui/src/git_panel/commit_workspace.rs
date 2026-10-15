@@ -426,6 +426,22 @@ pub fn prepare_patch(input: &str, strip: usize, reverse: bool) -> Result<String,
         while i < lines.len() {
             if lines[i].starts_with("diff --git ") {
                 in_hunk = false;
+                // Extended and unified headers must describe the same old/new
+                // sides after reversal (including rewritten path prefixes).
+                let headers: Vec<_> = lines[i + 1..].iter()
+                    .take_while(|line| !line.starts_with("@@ ") && !line.starts_with("diff --git "))
+                    .copied().collect();
+                let old = headers.iter().find_map(|line| line.strip_prefix("--- "));
+                let new = headers.iter().find_map(|line| line.strip_prefix("+++ "));
+                if let (Some(old), Some(new)) = (old, new) {
+                    let old = old.trim_end().split('\t').next().unwrap();
+                    let new = new.trim_end().split('\t').next().unwrap();
+                    result.push_str(&format!("diff --git {} {}\n",
+                        if old == "/dev/null" { new } else { old },
+                        if new == "/dev/null" { old } else { new }));
+                    i += 1;
+                    continue;
+                }
             } else if lines[i].starts_with("@@ ") {
                 in_hunk = true;
             }

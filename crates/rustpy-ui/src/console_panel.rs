@@ -878,46 +878,54 @@ impl PythonConsole {
             if ui.button("Execute").clicked() && running {
                 self.submit();
             }
-            ui.checkbox(&mut self.preferences.soft_wrap, "Soft-wrap");
-            if ui.button("History").clicked() {
-                self.history_popup = true;
-            }
-            ui.toggle_value(&mut self.show_queue, "Show command queue");
-            if ui.button("Scroll to end").clicked() {
-                self.scroll_end = true;
-            }
-            if ui
-                .button("Print")
-                .on_hover_text("Export printable console transcript")
-                .clicked()
-            {
-                self.print_requested = Some(
-                    self.lines
-                        .iter()
-                        .map(|line| match line {
-                            Line::Input(t) => format!(">>> {t}"),
-                            Line::Stdout(t)
-                            | Line::Stderr(t)
-                            | Line::Result(t)
-                            | Line::System(t) => t.clone(),
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                );
-            }
-            if ui.button("Settings…").clicked() {
-                self.settings_requested = true;
-            }
-            if ui
-                .add_enabled(running, egui::Button::new("Attach debugger to console"))
-                .clicked()
-            {
-                if let Some(session) = &mut self.session {
-                    session.request_debugger();
+            let compact = ui.available_width() < 950.0;
+            let mut secondary_controls = |ui: &mut egui::Ui| {
+                ui.checkbox(&mut self.preferences.soft_wrap, "Soft-wrap");
+                if ui.button("History").clicked() {
+                    self.history_popup = true;
                 }
-            }
-            if ui.button("Clear all").clicked() {
-                self.lines.clear();
+                ui.toggle_value(&mut self.show_queue, "Show command queue");
+                if ui.button("Scroll to end").clicked() {
+                    self.scroll_end = true;
+                }
+                if ui
+                    .button("Print")
+                    .on_hover_text("Export printable console transcript")
+                    .clicked()
+                {
+                    self.print_requested = Some(
+                        self.lines
+                            .iter()
+                            .map(|line| match line {
+                                Line::Input(t) => format!(">>> {t}"),
+                                Line::Stdout(t)
+                                | Line::Stderr(t)
+                                | Line::Result(t)
+                                | Line::System(t) => t.clone(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    );
+                }
+                if ui.button("Settings…").clicked() {
+                    self.settings_requested = true;
+                }
+                if ui
+                    .add_enabled(running, egui::Button::new("Attach debugger to console"))
+                    .clicked()
+                {
+                    if let Some(session) = &mut self.session {
+                        session.request_debugger();
+                    }
+                }
+                if ui.button("Clear all").clicked() {
+                    self.lines.clear();
+                }
+            };
+            if compact {
+                ui.menu_button("More…", secondary_controls);
+            } else {
+                secondary_controls(ui);
             }
             ui.toggle_value(&mut self.show_variables, "Variables");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
