@@ -74,7 +74,7 @@ impl EditorState {
 
     /// `def name(` inside a class body: types `(self)` (`(cls)` for class
     /// methods, nothing for static methods) with the caret after the name.
-    pub(super) fn insert_self_parameter(&mut self) -> bool {
+    pub(super) fn insert_self_parameter(&mut self, type_hint: bool) -> bool {
         if self.carets.len() != 1 {
             return false;
         }
@@ -108,6 +108,40 @@ impl EditorState {
         }
         let Some(param) = self.method_receiver(line) else {
             return false;
+        };
+        let param = if type_hint {
+            let indent = before
+                .chars()
+                .take_while(|character| character.is_whitespace())
+                .count();
+            let class = (0..line).rev().take(4096).find_map(|index| {
+                let text = self.doc.line_text(index);
+                let prefix = text
+                    .chars()
+                    .take_while(|character| character.is_whitespace())
+                    .count();
+                if prefix >= indent {
+                    return None;
+                }
+                let header = text.trim_start().strip_prefix("class ")?;
+                let name = header
+                    .chars()
+                    .take_while(|character| rustpy_core::is_ident_continue(*character))
+                    .collect::<String>();
+                (!name.is_empty()).then_some(name)
+            });
+            class.map_or_else(
+                || param.to_string(),
+                |name| {
+                    if param == "cls" {
+                        format!("cls: \"type[{name}]\"")
+                    } else {
+                        format!("self: \"{name}\"")
+                    }
+                },
+            )
+        } else {
+            param.into()
         };
         let close = if after.trim_start().starts_with(')') {
             ""
@@ -509,5 +543,41 @@ mod tests {
             !n.prepare_docstring_stub(),
             "a string assignment is no docstring"
         );
+    }
+    #[test]
+    fn code_generation_self_hints_are_quoted_and_cls_hints_keep_class_semantics() {
+        let mut options = EditOptions::default();
+        options.paste_format_options.python.self_type_hints = true;
+        for (source, expected) in [
+            (
+                "class C:\n    def method",
+                "class C:\n    def method(self: \"C\")",
+            ),
+            (
+                "class C:\n    @classmethod\n    def make",
+                "class C:\n    @classmethod\n    def make(cls: \"type[C]\")",
+            ),
+        ] {
+            let mut editor = ed(source);
+            editor.move_doc_end(false);
+            editor.insert_text("(", &options);
+            assert_eq!(editor.doc.text(), expected);
+            let completed = format!("{}:\n        pass\n", editor.doc.text());
+            assert!(rustpy_syntax::parse(&completed).errors().is_empty());
+        }
+    }
+    #[test]
+    fn line_comment_generation_preferences_round_trip_original_indentation() {
+        let source = "    first()\n    second()\n";
+        let mut editor = ed(source);
+        editor.select_all();
+        editor.toggle_line_comment_with_style(true, false);
+        assert_eq!(editor.doc.text(), "#    first()\n#    second()\n");
+        editor.select_all();
+        editor.toggle_line_comment_with_style(true, false);
+        assert_eq!(editor.doc.text(), source);
+        editor.select_all();
+        editor.toggle_line_comment_with_style(false, true);
+        assert_eq!(editor.doc.text(), "    # first()\n    # second()\n");
     }
 }

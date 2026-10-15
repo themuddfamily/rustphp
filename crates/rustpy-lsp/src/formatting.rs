@@ -140,7 +140,8 @@ pub fn format(
         return Ok(Vec::new());
     }
     if style.formatter != "builtin"
-        && (style.reformat_scope != "all"
+        && (style.python != rustpy_settings::python_style::PythonStyle::default()
+            || style.reformat_scope != "all"
             || style.formatter_markers
             || style.keep_line_breaks
             || style.keep_simple_blocks

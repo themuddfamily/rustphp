@@ -227,6 +227,7 @@ pub(super) struct SettingsUi {
     pub scheme_tag: Option<HighlightTag>,
     pub scheme_save_name: String,
     pub code_style: super::code_style_ui::State,
+    pub python_style_page:String,
     pub scheme_advanced: super::scheme_editor::State,
     pub ui_theme_file: String,
     pub ui_theme_entries: Option<Vec<(String, Result<rustpy_settings::ui_themes::Theme, String>)>>,
@@ -2421,6 +2422,7 @@ impl IdeApp {
         if !self.code_style_header(ui) {
             return;
         }
+        self.python_style_page(ui);
         let e = &mut self.settings.editor;
         ui.heading("Tabs and Indents");
         ui.checkbox(&mut e.use_tab_character, "Use tab character");

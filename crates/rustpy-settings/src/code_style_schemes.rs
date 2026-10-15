@@ -59,6 +59,9 @@ impl Scheme {
     }
     pub fn apply(&self, settings: &mut Settings) {
         settings.code_style = self.style.clone();
+        if self.style.python.docstring_style != "auto" {
+            settings.docstring_format = self.style.python.docstring_style.clone();
+        }
         let e = &mut settings.editor;
         e.indent_size = self.indent.indent.clamp(1, 16);
         e.tab_size = self.indent.tab_size.clamp(1, 16);
@@ -95,7 +98,9 @@ impl Scheme {
     }
     pub fn editorconfig(&self) -> String {
         let s = &self.style;
-        format!("root = true\n\n[*.{{py,pyi}}]\nindent_style = {}\nindent_size = {}\ntab_width = {}\nmax_line_length = {}\nij_python_blank_lines_around_top_level_classes_functions = {}\nij_python_blank_lines_around_method = {}\nij_python_quote_style = {}\nij_python_magic_trailing_comma = {}\nij_formatter_tags_enabled = {}\nij_formatter_off_tag = {}\nij_formatter_on_tag = {}\nij_python_keep_line_breaks = {}\nij_python_keep_simple_blocks_in_one_line = {}\nij_python_keep_first_column_comment = {}\n",if self.indent.tabs{"tab"}else{"space"},self.indent.indent,self.indent.tab_size,self.indent.margin,s.blank_lines_top_level,s.blank_lines_in_class,s.quote_style,s.magic_trailing_comma,s.formatter_markers,s.formatter_off.replace(['\r','\n'],""),s.formatter_on.replace(['\r','\n'],""),s.keep_line_breaks,s.keep_simple_blocks,s.keep_first_column_comments)
+        let mut output=format!("root = true\n\n[*.{{py,pyi}}]\nindent_style = {}\nindent_size = {}\ntab_width = {}\nmax_line_length = {}\nij_python_blank_lines_around_top_level_classes_functions = {}\nij_python_blank_lines_around_method = {}\nij_python_quote_style = {}\nij_python_magic_trailing_comma = {}\nij_formatter_tags_enabled = {}\nij_formatter_off_tag = {}\nij_formatter_on_tag = {}\nij_python_keep_line_breaks = {}\nij_python_keep_simple_blocks_in_one_line = {}\nij_python_keep_first_column_comment = {}\n",if self.indent.tabs{"tab"}else{"space"},self.indent.indent,self.indent.tab_size,self.indent.margin,s.blank_lines_top_level,s.blank_lines_in_class,s.quote_style,s.magic_trailing_comma,s.formatter_markers,s.formatter_off.replace(['\r','\n'],""),s.formatter_on.replace(['\r','\n'],""),s.keep_line_breaks,s.keep_simple_blocks,s.keep_first_column_comments);
+        output.push_str(&s.python.editorconfig());
+        output
     }
     pub fn import_editorconfig(&mut self, text: &str) -> Result<(), String> {
         if text.len() > 1024 * 1024 {
@@ -126,6 +131,9 @@ impl Scheme {
                 "false" => Some(false),
                 _ => None,
             };
+            if self.style.python.import_property(key.trim(), value) {
+                continue;
+            }
             match key.trim() {
                 "indent_style" => self.indent.tabs = value == "tab",
                 "indent_size" => {

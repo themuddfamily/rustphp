@@ -30,6 +30,7 @@ pub struct EditorConfigProps {
 /// Verified rustphp properties with actual consumers in this IDE.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct IdeCodeStyle {
+    pub python: BTreeMap<String, String>,
     pub wrap_on_typing: Option<bool>,
     /// None inherits the IDE guides; Some(empty) explicitly clears them.
     pub visual_guides: Option<Vec<usize>>,
@@ -65,6 +66,17 @@ impl IdeCodeStyle {
                 .filter(|n| *n <= 100)
         };
         Self {
+            python: if python {
+                values
+                    .iter()
+                    .filter(|(key, value)| {
+                        crate::python_style::PythonStyle::default().import_property(key, value)
+                    })
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect()
+            } else {
+                BTreeMap::new()
+            },
             quote_style: python
                 .then(|| {
                     values
@@ -361,7 +373,12 @@ fn props_from_properties(file: &Path, values: &BTreeMap<String, String>) -> Edit
         ide: IdeCodeStyle::from_properties(&merged, python),
         unsupported_ide: merged
             .iter()
-            .filter(|(k, _)| k.starts_with("ij_") && !known.contains(&k.as_str()))
+            .filter(|(k, v)| {
+                k.starts_with("ij_")
+                    && !known.contains(&k.as_str())
+                    && !(python
+                        && crate::python_style::PythonStyle::default().import_property(k, v))
+            })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         end_of_line: merged

@@ -121,8 +121,12 @@ fn render_import(
     end: usize,
     unused: &std::collections::HashSet<TextRange>,
     disabled: [bool; 2],
+    options: &rustpy_settings::python_style::Imports,
 ) -> RenderedImport {
-    let sort_enabled = !disabled.iter().any(|off| *off);
+    let sort_enabled = !disabled.iter().any(|off| *off)
+        && options.sort
+        && !options.preserve_order
+        && !options.remove_unused_only;
     let start = usize::from(stmt.text_range().start());
     let notes = comments(text, start, end);
     let (module, aliases, star) = match stmt {
@@ -153,6 +157,13 @@ fn render_import(
         .iter()
         .filter(|a| !unused.contains(&binding_range(a)))
         .collect();
+    if options.remove_unused_only && kept.len() == aliases.len() {
+        return RenderedImport {
+            module,
+            lines: vec![text[start..end].to_string()],
+            orphans: Vec::new(),
+        };
+    }
     if kept.is_empty() {
         return RenderedImport {
             module,
@@ -169,22 +180,48 @@ fn render_import(
             .collect::<String>();
         return RenderedImport {
             module,
-            lines: kept
-                .iter()
-                .map(|a| format!("import {}{suffix}", alias_text(a)))
-                .collect(),
+            lines: if options.remove_unused_only {
+                vec![format!(
+                    "import {}{suffix}",
+                    kept.iter()
+                        .map(|alias| alias_text(alias))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )]
+            } else {
+                kept.iter()
+                    .map(|a| format!("import {}{suffix}", alias_text(a)))
+                    .collect()
+            },
             orphans: Vec::new(),
         };
     }
     if notes.is_empty() {
         let mut names: Vec<_> = kept.iter().map(|a| alias_text(a)).collect();
         if sort_enabled {
-            names.sort();
+            names.sort_by_key(|name| {
+                if options.case_insensitive {
+                    name.to_lowercase()
+                } else {
+                    name.clone()
+                }
+            });
         }
-        names.dedup();
+        if !options.remove_unused_only {
+            names.dedup();
+        }
         let line = format!("from {module} import {}", names.join(", "));
-        let line = if line.len() > 100 {
-            format!("from {module} import (\n    {},\n)", names.join(",\n    "))
+        let line = if line.len() > 100 || options.parentheses {
+            let indent = if options.align {
+                " ".repeat(module.len() + 14)
+            } else {
+                "    ".into()
+            };
+            format!(
+                "from {module} import (\n{indent}{}{}\n)",
+                names.join(&format!(",\n{indent}")),
+                if options.trailing_comma { "," } else { "" }
+            )
         } else {
             line
         };
@@ -198,9 +235,17 @@ fn render_import(
     if !raw.contains('\n') {
         let mut names: Vec<_> = kept.iter().map(|a| alias_text(a)).collect();
         if sort_enabled {
-            names.sort();
+            names.sort_by_key(|name| {
+                if options.case_insensitive {
+                    name.to_lowercase()
+                } else {
+                    name.clone()
+                }
+            });
         }
-        names.dedup();
+        if !options.remove_unused_only {
+            names.dedup();
+        }
         let suffix = notes
             .iter()
             .map(|(_, c)| format!("  {c}"))
@@ -416,6 +461,7 @@ fn render_groups(
     groups: &mut [Vec<(String, String)>; 4],
     unsorted: &mut Vec<String>,
     sort_enabled: bool,
+    options: &rustpy_settings::python_style::Imports,
 ) -> String {
     if !sort_enabled {
         return std::mem::take(unsorted).join("\n");
@@ -423,11 +469,22 @@ fn render_groups(
     let mut rendered = Vec::new();
     for group in groups {
         group.sort_by(|a, b| {
-            import_line(&a.1)
-                .starts_with("import ")
-                .cmp(&import_line(&b.1).starts_with("import "))
-                .reverse()
-                .then(a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+            let order = if options.import_before_from || options.modules_first {
+                import_line(&a.1)
+                    .starts_with("import ")
+                    .cmp(&import_line(&b.1).starts_with("import "))
+                    .reverse()
+            } else {
+                std::cmp::Ordering::Equal
+            };
+            order
+                .then_with(|| {
+                    if options.case_insensitive {
+                        a.0.to_lowercase().cmp(&b.0.to_lowercase())
+                    } else {
+                        a.0.cmp(&b.0)
+                    }
+                })
                 .then(a.1.cmp(&b.1))
         });
         group.dedup_by(|a, b| a.1 == b.1);
@@ -441,12 +498,20 @@ fn render_groups(
             );
         }
     }
-    rendered.join("\n\n")
+    rendered.join(if options.group { "\n\n" } else { "\n" })
 }
 
 /// Edits that remove unused imports and sort the leading import block
 /// (future, stdlib, third-party, project), each group alphabetically.
 pub fn optimize_imports(file: &FileInfo, removable_ranges: &[TextRange]) -> Vec<Edit> {
+    optimize_imports_with_style(file, removable_ranges, &Default::default())
+}
+
+pub fn optimize_imports_with_style(
+    file: &FileInfo,
+    removable_ranges: &[TextRange],
+    options: &rustpy_settings::python_style::Imports,
+) -> Vec<Edit> {
     let root = file.parse.syntax_node();
     let Some(module) = ast::Module::cast(root) else {
         return Vec::new();
@@ -485,7 +550,10 @@ pub fn optimize_imports(file: &FileInfo, removable_ranges: &[TextRange]) -> Vec<
             apply_sort_directive(token.text(), &mut disabled);
         }
     }
-    let mut sort_enabled = !disabled.iter().any(|off| *off);
+    let mut sort_enabled = !disabled.iter().any(|off| *off)
+        && options.sort
+        && !options.preserve_order
+        && !options.remove_unused_only;
     let (header_notes, mut header_edits) = header_next_directives(&module, text, first_start);
     let mut first_survives = false;
     let project_roots: Vec<String> = file
@@ -506,14 +574,17 @@ pub fn optimize_imports(file: &FileInfo, removable_ranges: &[TextRange]) -> Vec<
                 .collect()
         };
         if prefix.iter().any(|comment| scope_directive(comment)) {
-            let segment = render_groups(&mut groups, &mut unsorted, sort_enabled);
+            let segment = render_groups(&mut groups, &mut unsorted, sort_enabled, options);
             if !segment.is_empty() {
                 segments.push(segment);
             }
             for comment in &prefix {
                 apply_sort_directive(comment, &mut disabled);
             }
-            sort_enabled = !disabled.iter().any(|off| *off);
+            sort_enabled = !disabled.iter().any(|off| *off)
+                && options.sort
+                && !options.preserve_order
+                && !options.remove_unused_only;
             segments.push(prefix.join("\n"));
             prefix.clear();
         }
@@ -525,12 +596,12 @@ pub fn optimize_imports(file: &FileInfo, removable_ranges: &[TextRange]) -> Vec<
             .filter(|note| scope_directive(note))
             .collect();
         if !inline_controls.is_empty() {
-            let segment = render_groups(&mut groups, &mut unsorted, sort_enabled);
+            let segment = render_groups(&mut groups, &mut unsorted, sort_enabled, options);
             if !segment.is_empty() {
                 segments.push(segment);
             }
         }
-        let rendered = render_import(text, stmt, end, &unused, disabled);
+        let rendered = render_import(text, stmt, end, &unused, disabled, options);
         let RenderedImport {
             module,
             mut lines,
@@ -550,7 +621,10 @@ pub fn optimize_imports(file: &FileInfo, removable_ranges: &[TextRange]) -> Vec<
                 for note in &inline_controls {
                     apply_sort_directive(note, &mut disabled);
                 }
-                sort_enabled = !disabled.iter().any(|off| *off);
+                sort_enabled = !disabled.iter().any(|off| *off)
+                    && options.sort
+                    && !options.preserve_order
+                    && !options.remove_unused_only;
             }
             continue;
         }
@@ -573,7 +647,10 @@ pub fn optimize_imports(file: &FileInfo, removable_ranges: &[TextRange]) -> Vec<
                 apply_sort_directive(note, &mut disabled);
             }
             segments.push(lines.join("\n"));
-            sort_enabled = !disabled.iter().any(|off| *off);
+            sort_enabled = !disabled.iter().any(|off| *off)
+                && options.sort
+                && !options.preserve_order
+                && !options.remove_unused_only;
             continue;
         }
         let top = module
@@ -588,6 +665,8 @@ pub fn optimize_imports(file: &FileInfo, removable_ranges: &[TextRange]) -> Vec<
         }
         let group = if module == "__future__" {
             &mut groups[0]
+        } else if !options.group {
+            &mut groups[1]
         } else if module.starts_with('.')
             || project_roots.iter().any(|r| r == &top)
             || rustpy_semantic::typeshed::stub_for_module(&top).is_none()
@@ -607,11 +686,28 @@ pub fn optimize_imports(file: &FileInfo, removable_ranges: &[TextRange]) -> Vec<
             group.push((module.clone(), l));
         }
     }
-    let segment = render_groups(&mut groups, &mut unsorted, sort_enabled);
+    let segment = render_groups(&mut groups, &mut unsorted, sort_enabled, options);
     if !segment.is_empty() {
         segments.push(segment);
     }
     let mut new_block = segments.join("\n");
+    let controlled = block.iter().any(|statement| {
+        comments(
+            text,
+            usize::from(statement.text_range().start()),
+            statement_end(text, statement),
+        )
+        .iter()
+        .any(|(_, comment)| scope_directive(comment))
+    }) || comments(text, 0, usize::from(first_start))
+        .iter()
+        .any(|(_, comment)| scope_directive(comment));
+    if options.join_from && !options.remove_unused_only && !controlled {
+        new_block = join_from_lines(&new_block, options);
+    }
+    if !options.remove_unused_only && !controlled {
+        new_block = preferred_import_lines(&new_block, file, options);
+    }
     if first_survives && !header_notes.is_empty() {
         let prefix = format!("{}\n", header_notes.join("\n"));
         if let Some(rest) = new_block.strip_prefix(&prefix) {
@@ -884,4 +980,149 @@ mod tests {
             "\"\"\"μ\"\"\"\nfrom decimal import Decimal as δ\nδ('1')\n"
         );
     }
+}
+
+fn join_from_lines(source: &str, options: &rustpy_settings::python_style::Imports) -> String {
+    let parse = rustpy_syntax::parse(source);
+    if !parse.errors().is_empty() {
+        return source.into();
+    }
+    let root = parse.syntax_node();
+    if root
+        .descendants_with_tokens()
+        .any(|element| element.kind() == rustpy_syntax::SyntaxKind::COMMENT)
+    {
+        return source.into();
+    }
+    let Some(module) = ast::Module::cast(root) else {
+        return source.into();
+    };
+    let mut rows = Vec::<(Option<String>, Vec<String>, String)>::new();
+    let mut previous_end = 0;
+    for statement in module.statements() {
+        let start = usize::from(statement.text_range().start());
+        let end = usize::from(statement.text_range().end());
+        if source[previous_end..start].contains("\n\n") {
+            rows.push((None, Vec::new(), String::new()));
+        }
+        previous_end = end;
+        if let ast::Stmt::ImportFrom(import) = &statement {
+            if !import.is_star() {
+                let module = import.module_path();
+                let names = import
+                    .aliases()
+                    .map(|alias| alias_text(&alias))
+                    .collect::<Vec<_>>();
+                if let Some((Some(previous), existing, _)) = rows.last_mut() {
+                    if *previous == module {
+                        existing.extend(names);
+                        continue;
+                    }
+                }
+                rows.push((Some(module), names, String::new()));
+                continue;
+            }
+        }
+        rows.push((None, Vec::new(), source[start..end].trim_end().into()));
+    }
+    rows.into_iter()
+        .map(|(module, mut names, raw)| {
+            if let Some(module) = module {
+                if options.sort && !options.preserve_order {
+                    names.sort_by_key(|name| {
+                        if options.case_insensitive {
+                            name.to_lowercase()
+                        } else {
+                            name.clone()
+                        }
+                    })
+                }
+                names.dedup();
+                format!("from {module} import {}", names.join(", "))
+            } else {
+                raw
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn preferred_import_lines(
+    source: &str,
+    file: &FileInfo,
+    options: &rustpy_settings::python_style::Imports,
+) -> String {
+    let package = file
+        .module_name
+        .as_deref()
+        .and_then(|module| module.rsplit_once('.').map(|(package, _)| package));
+    source
+        .lines()
+        .map(|line| {
+            if line.contains('#') {
+                return line.to_string();
+            }
+            let mut line = line.to_string();
+            if options.force_from {
+                if let Some(body) = line.strip_prefix("import ") {
+                    if let Some((module, alias)) = body.split_once(" as ") {
+                        if let Some((parent, name)) = module.rsplit_once('.') {
+                            line = format!("from {parent} import {name} as {alias}")
+                        }
+                    }
+                }
+            }
+            if let Some((module, names)) = line
+                .strip_prefix("from ")
+                .and_then(|line| line.split_once(" import "))
+            {
+                if let Some(package) = package {
+                    if options.prefer_relative || options.relative_style == "relative" {
+                        if module == package {
+                            line = format!("from . import {names}")
+                        } else if let Some(rest) = module.strip_prefix(&format!("{package}.")) {
+                            line = format!("from .{rest} import {names}")
+                        }
+                    } else if options.relative_style == "absolute" && module.starts_with('.') {
+                        let level = module.chars().take_while(|c| *c == '.').count();
+                        let parts = package.split('.').collect::<Vec<_>>();
+                        if level <= parts.len() {
+                            let prefix = parts[..parts.len() - level + 1].join(".");
+                            let suffix = module.trim_start_matches('.');
+                            line = format!(
+                                "from {prefix}{} import {names}",
+                                if suffix.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(".{suffix}")
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            if options.parentheses {
+                if let Some((module, names)) = line
+                    .strip_prefix("from ")
+                    .and_then(|line| line.split_once(" import "))
+                {
+                    if !names.contains('*') && !names.contains('(') {
+                        let indent = if options.align {
+                            " ".repeat(module.len() + 14)
+                        } else {
+                            "    ".into()
+                        };
+                        let names = names.split(',').map(str::trim).collect::<Vec<_>>();
+                        return format!(
+                            "from {module} import (\n{indent}{}{}\n)",
+                            names.join(&format!(",\n{indent}")),
+                            if options.trailing_comma { "," } else { "" }
+                        );
+                    }
+                }
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }

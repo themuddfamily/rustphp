@@ -37,6 +37,7 @@ use rustpy_syntax::SyntaxNode;
 
 pub mod candidate;
 pub mod imports;
+pub mod python_style;
 pub mod style_policy;
 
 mod black;
@@ -128,6 +129,7 @@ pub struct FormatOptions {
     pub magic_trailing_comma: bool,
     pub blank_lines_top_level: usize,
     pub blank_lines_in_class: usize,
+    pub python: rustpy_settings::python_style::PythonStyle,
     pub changed_lines: Option<Vec<(usize, usize)>>,
     pub keep_line_breaks: bool,
     pub keep_simple_blocks: bool,
@@ -147,6 +149,7 @@ impl FormatOptions {
             magic_trailing_comma: true,
             blank_lines_top_level: 2,
             blank_lines_in_class: 1,
+            python: Default::default(),
             changed_lines: None,
             keep_line_breaks: false,
             keep_simple_blocks: false,
@@ -166,6 +169,7 @@ impl FormatOptions {
             magic_trailing_comma: true,
             blank_lines_top_level: 2,
             blank_lines_in_class: 1,
+            python: Default::default(),
             changed_lines: None,
             keep_line_breaks: false,
             keep_simple_blocks: false,
@@ -279,6 +283,7 @@ fn format_lf(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
             ));
         }
     }
+    let out = python_style::finish(src, out, opts)?;
     let out = style_policy::keep(src, out, opts)?;
     if let Some(lines) = &opts.changed_lines {
         style_policy::changed_lines(src, &out, lines)
@@ -547,7 +552,8 @@ pub fn semantic_fingerprint(src: &str) -> Option<Vec<String>> {
 }
 
 fn uses_black_engine(opts: &FormatOptions) -> bool {
-    opts.tabs.is_none()
+    opts.python == rustpy_settings::python_style::PythonStyle::default()
+        && opts.tabs.is_none()
         && opts.continuation_indent.is_none()
         && opts.quote != QuoteStyle::Single
         && opts.blank_lines_top_level == 2
@@ -612,6 +618,7 @@ struct Tok {
     /// Physical source line (for comment-preserving rendering).
     src_line: usize,
     is_comment: bool,
+    annotation: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -829,6 +836,18 @@ impl<'a> Scanner<'a> {
             magic: false,
             src_line: self.line_of(t),
             is_comment: false,
+            annotation: self
+                .root
+                .covering_element(t.range)
+                .parent()
+                .is_some_and(|node| {
+                    node.ancestors().any(|node| {
+                        matches!(
+                            node.kind(),
+                            ANNOTATION | RETURN_ANNOTATION | TYPE_ALIAS_STMT
+                        )
+                    })
+                }),
         }
     }
 
@@ -855,8 +874,11 @@ impl<'a> Scanner<'a> {
                             continue;
                         }
                         let level = self.comment_level(i, self.comment_column(t));
-                        let text =
-                            normalize_comment(self.text(t), t.range.start() == TextSize::new(0));
+                        let text = if self.opts.python.space_after_comment {
+                            normalize_comment(self.text(t), t.range.start() == TextSize::new(0))
+                        } else {
+                            self.text(t).trim_end().into()
+                        };
                         self.flush_blank();
                         self.items.push(Item::Comment { level, text });
                         self.after_comment_nl = true;
@@ -864,12 +886,20 @@ impl<'a> Scanner<'a> {
                         if is_fmt_skip(self.text(t)) {
                             self.cur_skip = true;
                         }
-                        self.cur_trailing = Some(normalize_comment(self.text(t), false));
+                        self.cur_trailing = Some(if self.opts.python.space_after_comment {
+                            normalize_comment(self.text(t), false)
+                        } else {
+                            self.text(t).trim_end().into()
+                        });
                     } else {
                         self.cur_preserve = true;
                         let mut tok = self.make_tok(
                             t,
-                            normalize_comment(self.text(t), false),
+                            if self.opts.python.space_after_comment {
+                                normalize_comment(self.text(t), false)
+                            } else {
+                                self.text(t).trim_end().into()
+                            },
                             COMMENT,
                             MODULE,
                         );
@@ -953,7 +983,10 @@ impl<'a> Scanner<'a> {
                                 ColonRole::Other
                             };
                         }
-                        STRING => tok.text = normalize_string(text, self.opts.quote),
+                        STRING => {
+                            let style = python_style::string_quote(pnode.as_ref(), self.opts);
+                            tok.text = normalize_string(text, style);
+                        }
                         INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER => {
                             tok.text = normalize_number(text)
                         }
@@ -1003,6 +1036,7 @@ impl<'a> Scanner<'a> {
                                     Some(DEF_KW | CLASS_KW | ASYNC_KW)
                                 );
                                 let stub = is_def
+                                    && !self.opts.python.force_after_colon
                                     && nk == ELLIPSIS
                                     && self
                                         .next_significant(ni + 1)
@@ -1392,7 +1426,7 @@ fn is_binary_op(k: SyntaxKind) -> bool {
 }
 
 /// Whether a space goes between two adjacent tokens of a logical line.
-fn space_between(prev: &Tok, cur: &Tok) -> bool {
+fn default_space_between(prev: &Tok, cur: &Tok) -> bool {
     if cur.is_comment {
         return true;
     }
@@ -1451,7 +1485,12 @@ fn space_between(prev: &Tok, cur: &Tok) -> bool {
 /// Computes inter-token spacing, bracket pairing and trailing-comma eligibility.
 fn prepare_line(mut toks: Vec<Tok>, opts: &FormatOptions) -> Vec<Tok> {
     for i in 1..toks.len() {
-        let sb = space_between(&toks[i - 1], &toks[i]);
+        let sb = python_style::space(
+            &toks[i - 1],
+            &toks[i],
+            opts,
+            default_space_between(&toks[i - 1], &toks[i]),
+        );
         toks[i].space_before = sb;
     }
     let mut stack: Vec<usize> = Vec::new();
@@ -1512,6 +1551,7 @@ struct PrevLine {
     is_stub: bool,
     /// Module or class docstring: exactly one blank line follows.
     is_docstring: bool,
+    class_docstring: bool,
     is_import: bool,
     is_comment: bool,
     /// Comment block directly attached to the following def/class.
@@ -1529,6 +1569,7 @@ impl PrevLine {
             is_decorator: false,
             is_stub: false,
             is_docstring: false,
+            class_docstring: false,
             is_import: false,
             is_comment: false,
             attached: false,
@@ -1567,14 +1608,6 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn cap(&self, level: usize) -> usize {
-        if level == 0 {
-            self.opts.blank_lines_top_level.max(1)
-        } else {
-            1
-        }
-    }
-
     /// Pops the defs/classes whose body ends before a line at `level` and
     /// returns the blank lines they require after them (Black's `previous_defs`).
     fn pop_defs(&mut self, level: usize, attrs: &LineAttrs) -> Option<usize> {
@@ -1609,6 +1642,12 @@ impl<'a> Emitter<'a> {
             if prev.is_def {
                 return 0;
             }
+            if prev.is_class && attrs.is_def {
+                return self.opts.python.blank_lines.before_first_method;
+            }
+            if prev.is_class && attrs.is_docstring {
+                return self.opts.python.blank_lines.before_class_docstring;
+            }
             if (attrs.is_def || attrs.is_decorator) && !for_comment {
                 return self.def_required(level);
             }
@@ -1617,16 +1656,33 @@ impl<'a> Emitter<'a> {
         if prev.is_comment && prev.attached {
             return 0;
         }
-        let cap = self.cap(level);
+        let cap =
+            if attrs.is_def || attrs.is_class || attrs.is_decorator || prev.is_def || prev.is_class
+            {
+                self.opts.python.blank_lines.max_declarations
+            } else {
+                self.opts.python.blank_lines.max_code
+            };
         let mut required = popped.unwrap_or(0);
         if attrs.is_def || attrs.is_decorator {
             required = required.max(self.def_required(level));
         }
         if prev.is_docstring && prev.level == level {
-            required = required.max(1);
+            required = required.max(if prev.class_docstring {
+                self.opts.python.blank_lines.after_class_docstring
+            } else {
+                1
+            });
+        }
+        if attrs.is_import && !prev.is_import {
+            required = required.max(self.opts.python.blank_lines.before_imports);
         }
         if prev.is_import && !attrs.is_import && prev.level == level {
-            required = required.max(1);
+            required = required.max(if level == 0 {
+                self.opts.python.blank_lines.after_imports
+            } else {
+                self.opts.python.blank_lines.after_local_imports
+            });
         }
         // Black: dummy implementations (overload stubs) directly followed by a
         // decorator or by a def of the same name stay together.
@@ -1726,7 +1782,9 @@ impl<'a> Emitter<'a> {
                         self.out.push_str(&l[prefix..]);
                         if i + 1 == count {
                             if let Some(c) = trailing_comment {
-                                self.out.push_str("  ");
+                                self.out.push_str(
+                                    &" ".repeat(self.opts.python.spaces_before_comment.min(16)),
+                                );
                                 self.out.push_str(c);
                             }
                         }
@@ -1735,6 +1793,12 @@ impl<'a> Emitter<'a> {
                     if attrs.is_def {
                         self.def_stack.push(*level);
                     }
+                    let class_docstring = attrs.is_docstring
+                        && self.prev.as_ref().is_some_and(|previous| {
+                            previous.is_class
+                                && previous.block_opener
+                                && previous.level + 1 == *level
+                        });
                     let is_docstring = attrs.is_docstring
                         && ((*level == 0 && !self.seen_statement)
                             || self
@@ -1751,6 +1815,7 @@ impl<'a> Emitter<'a> {
                         is_decorator: attrs.is_decorator,
                         is_stub: attrs.is_stub,
                         is_docstring,
+                        class_docstring,
                         is_import: attrs.is_import,
                         is_comment: false,
                         attached: false,
@@ -1866,6 +1931,9 @@ fn top_level_pairs(toks: &[Tok]) -> Vec<(usize, usize)> {
 }
 
 fn continuation_step(toks: &[Tok], open: usize, opts: &FormatOptions) -> usize {
+    if !opts.python.indents.in_parentheses {
+        return 0;
+    }
     let Some(policy) = opts.continuation_indent else {
         return opts.indent;
     };
@@ -1885,7 +1953,9 @@ fn continuation_step(toks: &[Tok], open: usize, opts: &FormatOptions) -> usize {
 fn split_line(toks: &[Tok], indent_cols: usize, opts: &FormatOptions, inside: bool) -> Vec<String> {
     let pad = " ".repeat(indent_cols);
     let one = format!("{pad}{}", render(toks));
-    let has_magic = toks.iter().any(|t| t.magic && OPEN.contains(&t.kind));
+    let has_magic = toks.iter().any(|t| {
+        (t.magic || python_style::wrap(t, opts).mode == "always") && OPEN.contains(&t.kind)
+    });
     if fits(&one, opts.max_line_length) && !has_magic {
         return vec![one];
     }
@@ -1917,10 +1987,18 @@ fn split_line(toks: &[Tok], indent_cols: usize, opts: &FormatOptions, inside: bo
                 .copied()
         })
         .unwrap_or(*pairs.last().unwrap());
+    let rule = python_style::wrap(&toks[o], opts);
+    if rule.mode == "never" {
+        return vec![one];
+    }
     let head = format!("{pad}{}", render(&toks[..=o]));
     let body = &toks[o + 1..c];
     let tail = &toks[c..];
-    let inner = indent_cols + continuation_step(toks, o, opts);
+    let inner = if rule.align {
+        head.chars().count().min(4096)
+    } else {
+        indent_cols + continuation_step(toks, o, opts)
+    };
     let mut lines = vec![head];
     let body_has_magic = body.iter().any(|t| t.magic && OPEN.contains(&t.kind));
     let body_toks = if toks[o].comma_ok && body.last().map(|t| t.kind == COMMA).unwrap_or(false) {
@@ -1929,7 +2007,11 @@ fn split_line(toks: &[Tok], indent_cols: usize, opts: &FormatOptions, inside: bo
         body
     };
     let body_line = format!("{}{}", " ".repeat(inner), render(body_toks));
-    if !toks[o].magic && !body_has_magic && fits(&body_line, opts.max_line_length) {
+    if !toks[o].magic
+        && !body_has_magic
+        && !matches!(rule.mode.as_str(), "always" | "chop")
+        && fits(&body_line, opts.max_line_length)
+    {
         lines.push(body_line);
     } else if let Some(body_lines) = delimiter_split(body, inner, opts, toks[o].comma_ok) {
         lines.extend(body_lines);
@@ -1937,7 +2019,26 @@ fn split_line(toks: &[Tok], indent_cols: usize, opts: &FormatOptions, inside: bo
         lines.extend(split_line(body, inner, opts, true));
     }
     // The closing bracket and whatever follows it (`) -> int:`, `).method(...)`).
-    let tail_line = format!("{pad}{}", render(tail));
+    if !rule.newline_after_open && lines.len() > 1 {
+        let first = lines.remove(1);
+        if body.first().is_some_and(|token| token.space_before) {
+            lines[0].push(' ');
+        }
+        lines[0].push_str(first.trim_start());
+    }
+    let closing_pad = if opts.python.indents.hanging_closing {
+        " ".repeat(inner)
+    } else {
+        pad.clone()
+    };
+    let tail_line = format!("{closing_pad}{}", render(tail));
+    if !rule.closing_on_newline && !lines.is_empty() {
+        if tail.first().is_some_and(|token| token.space_before) {
+            lines.last_mut().unwrap().push(' ');
+        }
+        lines.last_mut().unwrap().push_str(tail_line.trim_start());
+        return lines;
+    }
     if fits(&tail_line, opts.max_line_length) || tail.len() <= 1 {
         lines.push(tail_line);
     } else {
@@ -1967,14 +2068,14 @@ fn delimiter_split(
                 continue;
             }
             let mut el_lines = split_line(core, indent_cols, opts, true);
-            if had_comma || i + 1 < n || comma_ok {
+            if had_comma || i + 1 < n || (comma_ok && opts.python.multiline_trailing_comma) {
                 el_lines.last_mut().unwrap().push(',');
             }
             lines.extend(el_lines);
         }
         return Some(lines);
     }
-    let chunks = split_delimiters(body);
+    let chunks = split_delimiters(body, opts);
     if chunks.len() > 1 {
         return Some(
             chunks
@@ -2012,7 +2113,7 @@ fn delimiter_rank(prev: Option<&Tok>, t: &Tok) -> Option<u8> {
 }
 
 /// Splits `body` before every depth-0 delimiter of the loosest class present.
-fn split_delimiters(body: &[Tok]) -> Vec<&[Tok]> {
+fn split_delimiters<'a>(body: &'a [Tok], opts: &FormatOptions) -> Vec<&'a [Tok]> {
     let mut depth = 0usize;
     let mut positions: Vec<(usize, u8)> = Vec::new();
     for (i, t) in body.iter().enumerate() {
@@ -2028,7 +2129,30 @@ fn split_delimiters(body: &[Tok]) -> Vec<&[Tok]> {
             continue;
         }
         if let Some(rank) = delimiter_rank(body.get(i - 1), t) {
-            positions.push((i, rank));
+            let after = opts.python.space("operator_at_line_end", false);
+            let point = if after
+                && matches!(
+                    t.kind,
+                    PLUS | MINUS
+                        | STAR
+                        | SLASH
+                        | SLASH_SLASH
+                        | PIPE
+                        | AMP
+                        | CARET
+                        | SHL
+                        | SHR
+                        | STAR_STAR
+                        | AND_KW
+                        | OR_KW
+                ) {
+                i + 1
+            } else {
+                i
+            };
+            if point < body.len() {
+                positions.push((point, rank));
+            }
         }
     }
     let Some(best) = positions.iter().map(|(_, r)| *r).min() else {

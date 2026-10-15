@@ -36,6 +36,17 @@ impl IdeApp {
                 opts.paste_format_options.magic_trailing_comma = style.magic_trailing_comma;
                 opts.paste_format_options.blank_lines_top_level = style.blank_lines_top_level;
                 opts.paste_format_options.blank_lines_in_class = style.blank_lines_in_class;
+                rustpy_format::style_policy::apply(
+                    &mut opts.paste_format_options,
+                    style,
+                    &Default::default(),
+                );
+                if opts.continuation_indent.is_none() {
+                    opts.continuation_indent = opts.paste_format_options.continuation_indent;
+                }
+                if opts.smart_tabs.is_none() {
+                    opts.smart_tabs = Some(style.python.indents.smart_tabs);
+                }
                 if let Some(path) = &tab.state.path {
                     let ec = self.settings.editor.editorconfig_for(path);
                     apply_ide_format_options(&ec, &mut opts.paste_format_options);

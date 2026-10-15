@@ -4,6 +4,30 @@ use rustpy_settings::{editorconfig::EditorConfigProps, CodeStyleSettings};
 use rustpy_syntax::ast::{self, AstNode};
 
 pub fn apply(options: &mut FormatOptions, style: &CodeStyleSettings, ec: &EditorConfigProps) {
+    options.python = style.python.clone();
+    if let Some(value) = ec.ide.python.get("ij_python_style_options") {
+        options
+            .python
+            .import_property("ij_python_style_options", value);
+    }
+    for (key, value) in &ec.ide.python {
+        if key != "ij_python_style_options" {
+            options.python.import_property(key, value);
+        }
+    }
+    let indents = &options.python.indents;
+    if options.python.indents != rustpy_settings::python_style::Indents::default() {
+        options.continuation_indent = Some(crate::ContinuationIndent {
+            width: indents.continuation,
+            parameters: indents.parameters,
+            arguments: indents.arguments,
+            collections: indents.collections,
+        });
+    }
+    if let Some(tabs) = &mut options.tabs {
+        tabs.smart = indents.smart_tabs;
+    }
+    options.keep_first_column_comments = options.python.first_column_comments;
     options.keep_line_breaks = ec.ide.keep_line_breaks.unwrap_or(style.keep_line_breaks);
     options.keep_simple_blocks = ec
         .ide
@@ -12,7 +36,8 @@ pub fn apply(options: &mut FormatOptions, style: &CodeStyleSettings, ec: &Editor
     options.keep_first_column_comments = ec
         .ide
         .keep_first_column_comments
-        .unwrap_or(style.keep_first_column_comments);
+        .unwrap_or(style.keep_first_column_comments)
+        || options.python.first_column_comments;
     if ec
         .ide
         .formatter_tags_enabled
