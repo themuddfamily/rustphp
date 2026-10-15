@@ -3656,94 +3656,9 @@ impl IdeApp {
         crate::plugin_host::tool_macro_values(file, &root, line, interp_dir.as_deref())
     }
 
-    /// Code → Code Cleanup: safe quick fixes, optimize imports, reformat.
+    /// Code → Silent Code Cleanup publishes one prepared, policy-checked edit.
     fn code_cleanup(&mut self) {
-        let Some(i) = self.active else { return };
-        if self.tabs[i].state.language != Language::Python {
-            self.set_status("Code Cleanup is available for Python files");
-            return;
-        }
-        let token = match self.tabs[i].state.begin_transaction("Code Cleanup") {
-            Ok(token) => token,
-            Err(error) => {
-                self.set_status(format!("Cannot clean up: {error}"));
-                return;
-            }
-        };
-        self.snapshot(i, "Before Code Cleanup");
-        self.sync_analysis_now();
-        let mut applied = 0;
-        for _round in 0..3 {
-            let Some((analysis, file)) = self.analysis_file(i) else {
-                break;
-            };
-            let mut opts = self.analysis_inputs().inspections;
-            if let Some(policy) = opts.policy.as_mut() {
-                policy.batch = true;
-            }
-            let problems = inspections::inspect(&analysis, &file, &opts);
-            let mut edits: Vec<(TextRange, String)> = Vec::new();
-            for p in problems {
-                let code = p.diagnostic.code.to_string();
-                if !inspections::infrastructure::inspection(&code)
-                    .is_some_and(|entry| entry.cleanup)
-                {
-                    continue;
-                }
-                let Some(fix) = p.primary_fix() else { continue };
-                if fix.edits.iter().any(|(r, _)| {
-                    edits.iter().any(|(e, _)| {
-                        e.intersect(*r).is_some_and(|x| !x.is_empty()) || e.start() == r.start()
-                    })
-                }) {
-                    continue;
-                }
-                edits.extend(fix.edits.iter().cloned());
-            }
-            if edits.is_empty() {
-                break;
-            }
-            applied += edits.len();
-            self.tabs[i].state.apply_text_edits(edits, "Code Cleanup");
-            self.sync_analysis_now();
-        }
-        let inputs = self.analysis_inputs();
-        if inputs.inspections.unused_imports
-            && !inputs
-                .disabled_inspections
-                .iter()
-                .any(|id| id == "PyUnusedImports")
-        {
-            if let Some((analysis, file)) = self.analysis_file(i).filter(|(_, file)| {
-                inputs
-                    .inspections
-                    .policy
-                    .as_ref()
-                    .is_none_or(|policy| policy.enabled(&file.path, "PyUnusedImports"))
-            }) {
-                let edits = rustpy_format::imports::optimize_imports_with_style(
-                    &file,
-                    &inspections::unused_import_ranges_with(&analysis, &file),
-                    &self.settings.code_style.python.imports,
-                );
-                if !edits.is_empty() {
-                    applied += edits.len();
-                    self.tabs[i]
-                        .state
-                        .apply_text_edits(edits, "Optimize imports");
-                    self.sync_analysis_now();
-                }
-            }
-        }
-        self.reformat_code();
-        if let Err(error) = self.tabs[i].state.commit_transaction(token) {
-            let _ = self.tabs[i].state.rollback_transaction(token);
-            self.set_status(format!("Cannot finish Code Cleanup: {error}"));
-            return;
-        }
-        self.set_status(format!(
-            "Code Cleanup: {applied} fix(es) applied and code reformatted"
-        ));
+        self.silent_cleanup();
     }
 
     /// Ctrl+Alt+L: PEP 8 / Black-style reformat of the selection or the whole file.

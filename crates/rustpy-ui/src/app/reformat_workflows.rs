@@ -21,6 +21,7 @@ struct Choices {
     scope: Scope,
     directory: PathBuf,
     masks: String,
+    reformat: bool,
     optimize: bool,
     rearrange: bool,
     cleanup: bool,
@@ -33,6 +34,7 @@ pub(super) struct ReformatState {
     document: rustpy_text::Document,
     version: u64,
     choices: Choices,
+    silent: bool,
     error: Option<String>,
 }
 struct Input {
@@ -44,6 +46,7 @@ struct Input {
     command: Option<Command>,
     markdown: bool,
     ending: Option<rustpy_text::LineEnding>,
+    editorconfig: Option<Arc<rustpy_settings::editorconfig::EditorConfigProps>>,
 }
 struct Guard {
     path: PathBuf,
@@ -68,6 +71,8 @@ pub(super) struct Job {
     external: bool,
     epoch_path: PathBuf,
     epoch: u64,
+    silent: bool,
+    label: String,
 }
 impl Drop for Job {
     fn drop(&mut self) {
@@ -76,6 +81,24 @@ impl Drop for Job {
 }
 fn task_error(error: impl std::fmt::Display) -> TaskError {
     TaskError::Failed(error.to_string())
+}
+fn workflow_label(choices: &Choices) -> &'static str {
+    if choices.cleanup {
+        "Code Cleanup"
+    } else if choices.rearrange && !choices.reformat && !choices.optimize {
+        "Rearrange Code"
+    } else if choices.optimize && !choices.reformat && !choices.rearrange {
+        "Optimize Imports"
+    } else {
+        "Reformat Code"
+    }
+}
+fn unused_import_cleanup_enabled(options: &InspectionOptions, path: &Path) -> bool {
+    options.unused_imports
+        && options
+            .policy
+            .as_ref()
+            .is_none_or(|policy| policy.enabled(path, "PyUnusedImports"))
 }
 fn apply(text: &str, edits: &[(TextRange, String)]) -> Result<String, String> {
     rustpy_semantic::edit_helpers::try_apply_edits(text, edits).map_err(|e| e.to_string())
@@ -243,11 +266,16 @@ fn transform(
     analysis: &Analysis,
     input: &mut Input,
     choices: &Choices,
-    style: &rustpy_settings::CodeStyleSettings,
+    _style: &rustpy_settings::CodeStyleSettings,
     inspection: &InspectionOptions,
     token: &CancellationToken,
 ) -> Result<String, String> {
     token.check().map_err(|e| e.to_string())?;
+    let mut inspection = inspection.clone();
+    inspection.editorconfig = input.editorconfig.clone();
+    if input.markdown && !choices.reformat {
+        return Ok(input.text.clone());
+    }
     if input.markdown {
         let text = apply(
             &input.text,
@@ -273,7 +301,7 @@ fn transform(
         let file = candidate_file(analysis, &input.path, &text)?;
         let edits = policy_edits(
             &text,
-            cleanup_edits(analysis, &file, inspection),
+            cleanup_edits(analysis, &file, &inspection),
             &input.options,
         );
         if edits.is_empty() {
@@ -291,15 +319,19 @@ fn transform(
             &text,
             rustpy_format::imports::optimize_imports_with_style(
                 &file,
-                &inspections::unused_import_ranges_with(analysis, &file),
-                &style.python.imports,
+                &if unused_import_cleanup_enabled(&inspection, &file.path) {
+                    inspections::unused_import_ranges_with(analysis, &file)
+                } else {
+                    Vec::new()
+                },
+                &input.options.python.imports,
             ),
             &input.options,
         );
         text = apply(&text, &edits)?;
     }
     if choices.rearrange {
-        let mut arrangement = style.python.arrangement.clone();
+        let mut arrangement = input.options.python.arrangement.clone();
         arrangement.enabled = true;
         let file = candidate_file(analysis, &input.path, &text)?;
         text = apply(
@@ -312,7 +344,9 @@ fn transform(
         )?;
     }
     token.check().map_err(|e| e.to_string())?;
-    let formatted = if let Some(command) = input.command.take() {
+    let formatted = if !choices.reformat {
+        text
+    } else if let Some(command) = input.command.take() {
         let bytes =
             external_command_output(&text, command, FormatterLimits::default(), false, token)
                 .map_err(|e| e.to_string())?;
@@ -354,6 +388,163 @@ fn transform(
 }
 
 impl IdeApp {
+    pub(super) fn silent_cleanup(&mut self) {
+        let Some(index) = self.active.filter(|index| *index < self.tabs.len()) else {
+            return;
+        };
+        if self.tabs[index].state.language != Language::Python {
+            self.set_status("Code Cleanup is available for Python files");
+            return;
+        }
+        if !self.refresh_file_permissions(index) || self.coordinated_quit_active() {
+            return;
+        }
+        let Some(path) = self.tabs[index].state.path.clone() else {
+            self.set_status("Save this buffer before Code Cleanup");
+            return;
+        };
+        if self.code_style_excludes(&path).unwrap_or(true)
+            || self
+                .settings
+                .editor
+                .editorconfig_for(&path)
+                .ide
+                .formatter_enabled
+                == Some(false)
+        {
+            self.set_status("File excluded by Code Style");
+            return;
+        }
+        if self.selected_formatter() != "builtin" {
+            self.request_cleanup();
+            let Dialog::Reformat(mut state) = std::mem::replace(&mut self.dialog, Dialog::None)
+            else {
+                return;
+            };
+            state.silent = true;
+            if let Err(error) = self.start_reformat_workflow(&state) {
+                self.set_status(format!("Cleanup not applied: {error}"));
+            }
+            return;
+        }
+        self.sync_open_tabs_now();
+        let Some(project) = self.analysis_handle() else {
+            return;
+        };
+        let resolver = ModuleResolver::new(
+            project.resolver.roots.clone(),
+            project.resolver.search_paths.clone(),
+            project.resolver.python_version,
+        )
+        .with_stub_roots(project.resolver.stub_roots.clone())
+        .with_platform(&project.resolver.platform);
+        let analysis = Analysis::new(resolver);
+        analysis.set_analyze_doc_comments(project.analyze_doc_comments());
+        let mut captured = 0usize;
+        for file in project.open_files() {
+            captured = captured.saturating_add(file.text.len());
+            if captured > 32 * 1024 * 1024 {
+                self.set_status("Open source capture exceeds 32 MiB");
+                return;
+            }
+            analysis.set_file_text(&file.path, &file.text);
+        }
+        let original = self.tabs[index].state.doc.text();
+        if original.len() > 1024 * 1024 {
+            self.set_status("Cleanup source exceeds 1 MiB");
+            return;
+        }
+        let style = self.settings.code_style.clone();
+        let mut input = Input {
+            path: path.clone(),
+            text: original.clone(),
+            options: options_for(
+                &self.settings.editor,
+                &style,
+                &path,
+                &original,
+                style.keep_line_breaks,
+            ),
+            range: None,
+            changed: None,
+            command: None,
+            markdown: false,
+            ending: None,
+            editorconfig: Some(Arc::new(self.settings.editor.editorconfig_for(&path))),
+        };
+        let choices = Choices {
+            scope: Scope::File,
+            directory: path.parent().unwrap_or(Path::new(".")).into(),
+            masks: "*.py;*.pyi;*.pyw".into(),
+            reformat: true,
+            optimize: true,
+            rearrange: false,
+            cleanup: true,
+            vcs: false,
+            keep_breaks: style.keep_line_breaks,
+        };
+        let mut inspections = self.analysis_inputs().inspections;
+        if self
+            .analysis_inputs()
+            .disabled_inspections
+            .iter()
+            .any(|id| id == "PyUnusedImports")
+        {
+            inspections.unused_imports = false;
+        }
+        match transform(
+            &analysis,
+            &mut input,
+            &choices,
+            &style,
+            &inspections,
+            &CancellationToken::new(),
+        ) {
+            Ok(output) => {
+                let edits = document_markers::refine_formatter_edits(
+                    &self.tabs[index].state.doc,
+                    &[(whole(&original), output)],
+                )
+                .into_iter()
+                .map(|edit| (edit.range, edit.text))
+                .collect::<Vec<_>>();
+                if edits.is_empty() {
+                    self.set_status("Code Cleanup: no changes");
+                    return;
+                }
+                match self.apply_cleanup_candidate(index, edits, "Code Cleanup") {
+                    Ok(()) => self.set_status("Code Cleanup applied"),
+                    Err(error) => self.set_status(format!("Cleanup not applied: {error}")),
+                }
+            }
+            Err(error) => self.set_status(format!("Cleanup not applied: {error}")),
+        }
+    }
+    fn apply_cleanup_candidate(
+        &mut self,
+        index: usize,
+        edits: Vec<(TextRange, String)>,
+        label: &str,
+    ) -> Result<(), String> {
+        let before = self.tabs[index].state.doc.version();
+        let token = self.tabs[index]
+            .state
+            .begin_transaction(label)
+            .map_err(|e| e.to_string())?;
+        self.snapshot(index, "Before Code Cleanup");
+        self.tabs[index].state.apply_text_edits(edits, label);
+        if self.tabs[index].state.doc.version() == before {
+            let _ = self.tabs[index].state.rollback_transaction(token);
+            return Err("The document rejected the cleanup edit".into());
+        }
+        if let Err(error) = self.tabs[index].state.commit_transaction(token) {
+            let _ = self.tabs[index].state.rollback_transaction(token);
+            return Err(error.to_string());
+        }
+        self.reconcile_document_markers();
+        self.sync_analysis_now();
+        Ok(())
+    }
     pub(super) fn request_reformat(&mut self, force_dialog: bool) {
         if !force_dialog && !self.settings.code_style.show_reformat_dialog {
             if self
@@ -387,12 +578,14 @@ impl IdeApp {
                 },
                 directory: path.parent().unwrap_or(Path::new(".")).into(),
                 masks: self.settings.code_style.reformat_file_masks.clone(),
+                reformat: true,
                 optimize: false,
                 rearrange: false,
                 cleanup: false,
                 vcs: self.settings.code_style.reformat_scope == "vcs",
                 keep_breaks: self.settings.code_style.keep_line_breaks,
             },
+            silent: false,
             error: None,
         };
         self.dialog = Dialog::Reformat(Box::new(state));
@@ -410,6 +603,7 @@ impl IdeApp {
         if let Dialog::Reformat(state) = &mut self.dialog {
             state.choices.scope = Scope::File;
             state.choices.rearrange = true;
+            state.choices.reformat = false;
         }
     }
     pub(super) fn reformat_directory_dialog(&mut self, path: PathBuf, action: Action) {
@@ -426,12 +620,14 @@ impl IdeApp {
                     scope: Scope::Directory,
                     directory: path,
                     masks: self.settings.code_style.reformat_file_masks.clone(),
+                    reformat: action != Action::OptimizeImports && action != Action::RearrangeCode,
                     optimize: matches!(action, Action::OptimizeImports | Action::CodeCleanup),
-                    rearrange: false,
+                    rearrange: action == Action::RearrangeCode,
                     cleanup: action == Action::CodeCleanup,
                     vcs: self.settings.code_style.reformat_scope == "vcs",
                     keep_breaks: self.settings.code_style.keep_line_breaks,
                 },
+                silent: false,
                 error: None,
             }));
         } else {
@@ -446,12 +642,14 @@ impl IdeApp {
                     scope: Scope::Directory,
                     directory: path,
                     masks: self.settings.code_style.reformat_file_masks.clone(),
+                    reformat: action != Action::OptimizeImports && action != Action::RearrangeCode,
                     optimize: matches!(action, Action::OptimizeImports | Action::CodeCleanup),
-                    rearrange: false,
+                    rearrange: action == Action::RearrangeCode,
                     cleanup: action == Action::CodeCleanup,
                     vcs: self.settings.code_style.reformat_scope == "vcs",
                     keep_breaks: self.settings.code_style.keep_line_breaks,
                 },
+                silent: false,
                 error: None,
             }));
         }
@@ -471,6 +669,7 @@ impl IdeApp {
             });
             if state.choices.scope==Scope::Directory{let mut path=state.choices.directory.to_string_lossy().to_string();ui.label("Directory (recursive, project files)");if ui.text_edit_singleline(&mut path).changed(){state.choices.directory=path.into();}}
             ui.horizontal(|ui|{ui.label("File masks");ui.text_edit_singleline(&mut state.choices.masks);});
+            ui.checkbox(&mut state.choices.reformat,"Reformat whitespace and wrapping");
             let file_scope=state.choices.scope!=Scope::Selection;
             ui.add_enabled_ui(file_scope,|ui|{
                 ui.checkbox(&mut state.choices.optimize,"Optimize imports");ui.checkbox(&mut state.choices.rearrange,"Rearrange code");ui.checkbox(&mut state.choices.cleanup,"Code cleanup (safe inspection fixes)");
@@ -487,7 +686,7 @@ impl IdeApp {
             });
             if let Some(error)=&state.error{ui.colored_label(self.theme.error,error);}
             ui.label("Changes are prepared in the background and shown in the common checked preview. Cancel in Background Tasks; no file is rewritten by a formatter process.");
-            ui.horizontal(|ui|{go=ui.button("Reformat").clicked();cancel=ui.button("Cancel").clicked()||ui.input(|i|i.key_pressed(egui::Key::Escape));});
+            ui.horizontal(|ui|{go=ui.button("Preview Changes").clicked();cancel=ui.button("Cancel").clicked()||ui.input(|i|i.key_pressed(egui::Key::Escape));});
         });
         if go {
             if state.choices.scope != Scope::Directory
@@ -668,7 +867,7 @@ impl IdeApp {
             } else {
                 None
             };
-            let command = if tool != "builtin" && !markdown {
+            let command = if state.choices.reformat && tool != "builtin" && !markdown {
                 let config = style
                     .external_formatters
                     .iter()
@@ -714,7 +913,7 @@ impl IdeApp {
                 revision,
             });
             inputs.push(Input {
-                path,
+                path: path.clone(),
                 text,
                 options,
                 range,
@@ -722,6 +921,7 @@ impl IdeApp {
                 command,
                 markdown,
                 ending,
+                editorconfig: Some(Arc::new(self.settings.editor.editorconfig_for(&path))),
             });
         }
         if inputs.is_empty() {
@@ -744,6 +944,8 @@ impl IdeApp {
         .with_stub_roots(project.resolver.stub_roots.clone())
         .with_platform(&project.resolver.platform);
         let settings = style.clone();
+        let analyze_doc_comments = project.analyze_doc_comments();
+        let label = workflow_label(&state.choices).to_string();
         let choices = state.choices.clone();
         let inspections = self.analysis_inputs().inspections;
         if let Some(old) = self.bg.reformat.take() {
@@ -757,6 +959,7 @@ impl IdeApp {
             .task("Reformat code")
             .spawn(move |progress| {
                 let analysis = Analysis::new(resolver);
+                analysis.set_analyze_doc_comments(analyze_doc_comments);
                 for (path, text) in captured {
                     analysis.set_file_text(&path, &text);
                 }
@@ -835,6 +1038,8 @@ impl IdeApp {
             external,
             epoch_path,
             epoch,
+            silent: state.silent,
+            label,
         });
         self.set_status("Preparing reformat; cancel in Background Tasks");
         Ok(())
@@ -923,23 +1128,44 @@ impl IdeApp {
             }
         }
         if output.operations.is_empty() {
-            self.set_status("Already formatted (0 lines reformatted)");
+            self.set_status(format!("{}: no changes", job.label));
+            return;
+        }
+        if job.silent {
+            let [FileOp::Edit(path, edits)] = output.operations.as_slice() else {
+                self.set_status("Silent cleanup requires one editor document");
+                return;
+            };
+            let Some(index) = self.tab_of(path) else {
+                return;
+            };
+            if !self.refresh_file_permissions(index) {
+                return;
+            }
+            if let Err(error) = self.apply_cleanup_candidate(index, edits.clone(), &job.label) {
+                self.set_status(format!("Cleanup not applied: {error}"));
+            } else {
+                self.set_status(format!("{}: {} lines changed", job.label, output.lines));
+            }
             return;
         }
         if !matches!(self.dialog, Dialog::None) {
-            self.set_status("Reformat finished while another dialog was open; rerun to review it");
+            self.set_status(
+                "Formatting finished while another dialog was open; rerun to review it",
+            );
             return;
         }
         let title = format!(
-            "Reformat Code — {} lines reformatted in {} files",
-            output.lines, output.files
+            "{} — {} lines changed in {} files",
+            job.label, output.lines, output.files
         );
         self.preview_file_ops(output.operations, &title);
         self.set_status(format!(
-            "Prepared {} reformatted lines; review before applying",
+            "Prepared {} changed lines; review before applying",
             output.lines
         ));
     }
+
     fn reformat_markdown_now(&mut self) {
         let Some(index) = self.active else { return };
         if !self.refresh_file_permissions(index) {
@@ -1237,6 +1463,7 @@ mod tests {
             scope: Scope::File,
             directory: PathBuf::from("/project"),
             masks: "*.py".into(),
+            reformat: true,
             optimize: false,
             rearrange: false,
             cleanup: false,
@@ -1254,6 +1481,7 @@ mod tests {
             command: None,
             markdown: false,
             ending: None,
+            editorconfig: None,
         }
     }
     fn run(input: &mut Input, choices: &Choices) -> Result<String, String> {
@@ -1424,6 +1652,78 @@ mod tests {
         }
         output.drop_without_applying_deltas();
         assert_eq!(app.tabs[0].state.doc.text(), source);
+    }
+    #[test]
+    fn rearrange_action_does_not_implicitly_reformat_method_bodies() {
+        let source =
+            "class C:\n    def _private(self): return  1\n    def public(self): return  2\n";
+        let (_dir, mut app, _) = app(source);
+        app.request_rearrange();
+        let Dialog::Reformat(state) = &app.dialog else {
+            panic!("arrangement scope dialog");
+        };
+        assert!(state.choices.rearrange);
+        assert!(!state.choices.reformat);
+        assert_eq!(workflow_label(&state.choices), "Rearrange Code");
+        let mut candidate = input(source);
+        let output = run(&mut candidate, &state.choices).unwrap();
+        assert!(output.find("def public").unwrap() < output.find("def _private").unwrap());
+        assert!(output.contains("return  1"));
+        assert!(output.contains("return  2"));
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+    }
+    #[test]
+    fn silent_cleanup_ignores_selection_and_publishes_one_undoable_candidate() {
+        let source = "import os\nfirst=1\nsecond=2\n";
+        let (_dir, mut app, path) = app(source);
+        app.settings.code_style.formatter = "builtin".into();
+        app.tabs[0].state.set_carets(vec![crate::editor::Caret::new(
+            TextSize::new(10),
+            TextSize::new(17),
+        )]);
+        let before = app.tabs[0].state.doc.undo_history().len();
+        app.code_cleanup();
+        let output = app.tabs[0].state.doc.text();
+        assert!(!output.contains("import os"), "{output}");
+        assert!(output.contains("first = 1\nsecond = 2"), "{output}");
+        assert!(matches!(app.dialog, Dialog::None));
+        assert_eq!(app.tabs[0].state.doc.undo_history().len(), before + 1);
+        assert_eq!(app.tabs[0].state.doc.transaction_depth(), 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+    }
+    #[test]
+    fn silent_cleanup_honors_editorconfig_exclusion_and_formatter_regions() {
+        let source = "# @formatter:off\nimport os\nkeep= 1\n# @formatter:on\nchange=2\n";
+        let (dir, mut app, _) = app(source);
+        app.settings.code_style.formatter = "builtin".into();
+        app.settings.code_style.formatter_markers = true;
+        app.code_cleanup();
+        let output = app.tabs[0].state.doc.text();
+        assert!(output.contains("import os\nkeep= 1\n"), "{output}");
+        assert!(output.contains("change = 2"), "{output}");
+        assert!(app.tabs[0].state.undo());
+        std::fs::write(
+            dir.path().join(".editorconfig"),
+            "root = true\n[*.py]\nij_formatter_enabled = false\n",
+        )
+        .unwrap();
+        let before = app.tabs[0].state.doc.current_history();
+        app.code_cleanup();
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        assert_eq!(app.tabs[0].state.doc.current_history(), before);
+    }
+    #[test]
+    fn cleanup_final_format_failure_preserves_source_and_history() {
+        let source = "import os\nvalue=\n";
+        let (_dir, mut app, _) = app(source);
+        app.settings.code_style.formatter = "builtin".into();
+        let before = app.tabs[0].state.doc.current_history();
+        app.code_cleanup();
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        assert_eq!(app.tabs[0].state.doc.current_history(), before);
+        assert_eq!(app.tabs[0].state.doc.transaction_depth(), 0);
     }
     #[test]
     fn explicit_whole_file_save_policy_formats_inactive_file_despite_selection() {
