@@ -1503,9 +1503,6 @@ pub fn show(
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
                 }
             }
-            let lens_ends:Vec<_>=layouts.iter().map(|layout|{let end=layout.galley.pos_from_cursor(CCursor::new(layout.galley.job.text.chars().count()));(layout.line,layout.origin+end.min.to_vec2()+Vec2::new(16.0,0.0))}).collect();
-        events.extend(super::code_vision_view::paint(ui,state,cfg.code_vision,&vision_rows,text_origin,line_h,font_id.clone(),cfg.theme.text_dim,&lens_ends).into_iter().map(ViewEvent::CodeVisionFindUsages));
-        if cfg.settings.preferences.code_vision_inheritors {events.extend(super::preferences::paint_inheritors(ui,state,cfg.gutter_markers,&vision_rows,text_origin,line_h,&lens_ends,cfg.theme.text_dim).into_iter().map(ViewEvent::GutterIntent));}
         if cfg.settings.show_whitespaces || cfg.settings.show_line_separators {
                 let text = state.doc.line_text(ll.line);
                 let hidden = super::doc_render::hidden_inline_comment_start(state, ll.line);
@@ -1549,6 +1546,11 @@ pub fn show(
             }
         }
 
+        // Headers span the whole visible layout. Register and paint each once,
+        // independently of how many source glyph rows are visible below it.
+            let lens_ends:Vec<_>=layouts.iter().map(|layout|{let end=layout.galley.pos_from_cursor(CCursor::new(layout.galley.job.text.chars().count()));(layout.line,layout.origin+end.min.to_vec2()+Vec2::new(16.0,0.0))}).collect();
+        events.extend(super::code_vision_view::paint(ui,state,cfg.code_vision,&vision_rows,text_origin,line_h,font_id.clone(),cfg.theme.text_dim,&lens_ends).into_iter().map(ViewEvent::CodeVisionFindUsages));
+        if cfg.settings.preferences.code_vision_inheritors {events.extend(super::preferences::paint_inheritors(ui,state,cfg.gutter_markers,&vision_rows,text_origin,line_h,&lens_ends,cfg.theme.text_dim).into_iter().map(ViewEvent::GutterIntent));}
         // ---- debugger values after the line end -----------------------------------
         if !cfg.inline_values.is_empty() {
             let dim = if cfg.theme.dark { Color32::from_rgb(0x8C, 0x9A, 0xA8) } else { Color32::from_rgb(0x6A, 0x73, 0x7D) };

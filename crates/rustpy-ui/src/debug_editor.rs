@@ -1256,14 +1256,24 @@ mod tests {
             },
         )
         .unwrap();
+        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         assert!(wait_until(
             &mut session,
-            |s| s.is_stopped()
-                && s.scopes
-                    .first()
-                    .is_some_and(|scope| s.variables.contains_key(&scope.variables_reference)),
+            |s| s.is_stopped() && !s.scopes.is_empty(),
             30
         ));
+        // OnDemand is the default loading policy. Explicitly expand Locals
+        // before measuring passive hover: repr belongs to this initial load,
+        // never to pointer motion or a hidden evaluate request.
+        let locals = session.scopes[0].variables_reference;
+        session.request_variables(locals);
+        while !session.variables.contains_key(&locals)
+            && std::time::Instant::now() < ready_deadline
+        {
+            session.poll();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(session.variables.contains_key(&locals));
         session.evaluate_hover("count");
         assert!(wait_until(
             &mut session,

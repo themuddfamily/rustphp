@@ -173,6 +173,9 @@ fn actual_unicode_header_click_and_drag_never_edit_or_move_source() {
         0.04,
         pointer(header.center(), egui::PointerButton::Primary, false),
     );
+    // Retire atlas payload before any assertion can unwind this headless output.
+    let mut output = output;
+    output.textures_delta.clear();
     let targets: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
@@ -224,6 +227,9 @@ fn actual_unicode_header_click_and_drag_never_edit_or_move_source() {
         )
         .0
         .drop_without_applying_deltas();
+        assert_eq!(state.carets, carets, "header pointer frame at {time}");
+        assert_eq!(state.doc.text(), source, "header pointer frame at {time}");
+        assert_eq!(state.doc.version(), version, "header pointer frame at {time}");
     }
     assert_eq!(state.carets, carets);
     assert_eq!(state.doc.text(), source);
