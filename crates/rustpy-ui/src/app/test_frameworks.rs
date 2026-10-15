@@ -2,6 +2,14 @@
 use super::*;
 use rustpy_test::{Framework, TestRunOptions};
 impl IdeApp {
+    pub(super) fn test_generation_settings(&mut self,ui:&mut egui::Ui){
+        let settings=&mut self.settings.python_testing;
+        ui.label("Additional pytest arguments");ui.text_edit_singleline(&mut settings.pytest_arguments);
+        ui.label("New test file naming pattern ({module})");ui.text_edit_singleline(&mut settings.test_file_pattern);
+        ui.label("New test class name");ui.text_edit_singleline(&mut settings.test_class_name);
+        ui.label("New test method prefix");ui.text_edit_singleline(&mut settings.test_method_prefix);
+        ui.checkbox(&mut settings.setup,"Generate setup method");ui.checkbox(&mut settings.teardown,"Generate teardown method");
+    }
     pub(super) fn preferred_test_framework(&self, root: &Path) -> Option<Framework> {
         let _ = root;
         Framework::from_key(&self.settings.python_testing.runner)

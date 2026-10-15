@@ -195,6 +195,7 @@ impl IdeApp {
     /// an existing configuration with the same target runs instead (with its
     /// parameters and environment).
     pub(super) fn launch_context(&mut self, cfg: RunConfig, mode: RunMode) {
+        if self.maybe_choose_test_or_main(&cfg, mode) { return; }
         self.launch_resolved(cfg, mode, true, None);
     }
 
@@ -403,7 +404,8 @@ impl IdeApp {
         }
         let Some(p) = &self.project else { return };
         let root = p.root.clone();
-        let Some(interp) = cfg
+        let launch = self.launch_cfg(cfg);
+        let Some(interp) = launch
             .interpreter
             .clone()
             .or_else(|| p.interpreter.as_ref().map(|i| i.path.clone()))
@@ -411,7 +413,6 @@ impl IdeApp {
             self.set_status("No Python interpreter configured");
             return;
         };
-        let launch = self.launch_cfg(cfg);
         let target_list = |t: &str| {
             if t.trim().is_empty() {
                 Vec::new()
@@ -428,7 +429,7 @@ impl IdeApp {
             RunConfigKind::Pytest { target, keywords } => {
                 let targets = target_list(target);
                 let framework = if cfg.temporary {
-                    self.preferred_test_framework(&root).unwrap_or_else(|| rustpy_test::detect_framework_for(&root, &targets, Some(&interp)))
+                    self.configured_test_framework().unwrap_or_else(|| rustpy_test::detect_framework_for(&root, &targets, Some(&interp)))
                 } else {
                     Framework::Pytest
                 };
@@ -481,6 +482,7 @@ impl IdeApp {
             cwd: launch.working_dir.clone(),
             interpreter_options: RunConfig::split_args(&launch.interpreter_options),
         };
+        self.configure_test_tools(framework, &targets, &mut args, &mut options);
         self.apply_test_preferences(framework, &mut args, &mut options);
         self.bottom = Some(BottomTool::Tests);
         if let Err(e) = self

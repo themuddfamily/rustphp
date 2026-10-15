@@ -311,7 +311,7 @@ fn string_context(
     completion.replace_segment = true;
     Some(completion)
 }
-fn fixture_expression(db: &Analysis, file: &Arc<FileInfo>, expression: ast::Expr) -> bool {
+pub(crate) fn fixture_expression(db: &Analysis, file: &Arc<FileInfo>, expression: ast::Expr) -> bool {
     let offset = expression.text_range().start();
     let expression = match expression.unparen() {
         ast::Expr::Call(call) => match call.callee() {
@@ -362,7 +362,7 @@ fn fixture_expression(db: &Analysis, file: &Arc<FileInfo>, expression: ast::Expr
                     .any(|root| module.path.starts_with(root))
         })
 }
-fn fixture_decorator(db: &Analysis, file: &Arc<FileInfo>, function: &ast::FuncDef) -> bool {
+pub(crate) fn fixture_decorator(db: &Analysis, file: &Arc<FileInfo>, function: &ast::FuncDef) -> bool {
     function
         .decorators()
         .take(16)
@@ -417,58 +417,7 @@ fn pytest(
     .into_iter()
     .map(str::to_owned)
     .collect();
-    let mut files = vec![file.clone()];
-    let mut directory = file.path.parent();
-    for _ in 0..32 {
-        let Some(dir) = directory else {
-            break;
-        };
-        if !db.resolver.roots.iter().any(|root| dir.starts_with(root)) {
-            break;
-        }
-        if let Some(conftest) = (!db.resolver.is_excluded(&dir.join("conftest.py")))
-            .then(|| db.file_for_path(&dir.join("conftest.py")))
-            .flatten()
-        {
-            files.push(conftest);
-        }
-        directory = dir.parent();
-    }
-    for source in files {
-        for function in source
-            .parse
-            .syntax_node()
-            .descendants()
-            .take(8192)
-            .filter_map(ast::FuncDef::cast)
-        {
-            if fixture_decorator(db, &source, &function) {
-                let mut name = function.name_text();
-                for decorator in function.decorators() {
-                    if let Some(ast::Expr::Call(call)) = decorator.expr() {
-                        if !fixture_expression(db, &source, ast::Expr::Call(call.clone())) {
-                            continue;
-                        }
-                        if let Some(value) = call
-                            .arg_list()
-                            .and_then(|args| {
-                                args.keywords()
-                                    .find(|argument| argument.name_text() == "name")
-                            })
-                            .and_then(|argument| argument.value())
-                        {
-                            if let Type::Literal(LiteralValue::Str(alias)) =
-                                Inferer::new(db).type_of_expr(&source, &value)
-                            {
-                                name = alias.to_string();
-                            }
-                        }
-                    }
-                }
-                names.push(name);
-            }
-        }
-    }
+    names.extend(crate::pytest_fixtures::available(db, file, Some(offset)).into_iter().map(|fixture| fixture.name));
     names.sort();
     names.dedup();
     Some(plain(

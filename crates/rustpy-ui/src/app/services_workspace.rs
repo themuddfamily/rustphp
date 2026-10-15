@@ -566,6 +566,8 @@ impl IdeApp {
                         TestPanelEvent::Navigate(path, line) => self.service_open_file(path, line),
                         TestPanelEvent::Status(message) => self.set_status(message),
                         TestPanelEvent::Debug(id) => self.debug_test_node(id),
+                        TestPanelEvent::Measure{profile,target}=>self.measure_test_run(profile,target),
+                        TestPanelEvent::FixtureUsages(path,line)=>self.test_fixture_usages(path,line),
                     }
                 }
             }

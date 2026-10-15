@@ -65,7 +65,6 @@ pub fn search_usages(
     let Some(query) = UsageQuery::prepare(db, file, offset) else {
         return Ok(Vec::new());
     };
-    let name = query.name().to_string();
     let mut out = query.in_file(db, file);
     let mut seen: HashSet<PathBuf> = HashSet::from([file.path.clone()]);
     for df in query.seed_files() {
@@ -117,7 +116,7 @@ pub fn search_usages(
                 let Some(text) = db.current_text(path) else {
                     return Vec::new();
                 };
-                if !text.contains(name.as_str()) {
+                if !query.candidate_text_may_match(&text) {
                     return Vec::new();
                 }
                 if !callee_names.is_empty()

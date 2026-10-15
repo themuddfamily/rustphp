@@ -12,15 +12,20 @@ use rustpy_test::{
 
 use crate::diff_view::SideBySide;
 use crate::theme::UiTheme;
+mod reports;
+mod controls;
+use reports::RunRecord;
 
 pub enum TestPanelEvent {
     Navigate(PathBuf, usize),
     Status(String),
     /// Debug this test / class / file (node id) with the last run's settings.
     Debug(String),
+    Measure { profile: bool, target: Option<String> },
+    FixtureUsages(PathBuf, usize),
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Node {
     id: String,
     name: String,
@@ -44,7 +49,7 @@ impl Node {
 }
 
 /// Everything needed to repeat a run (Rerun, Rerun Failed, running a node).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LastRun {
     pub framework: Framework,
     pub interpreter: PathBuf,
@@ -78,6 +83,29 @@ pub struct TestPanel {
     pub next_id: u64,
     total_planned: usize,
     diff: Option<DiffWindow>,
+    transfer: Option<controls::Transfer>,
+    pub view: rustpy_settings::testing::ViewOptions,
+    filter: String,
+    ignored: HashSet<String>,
+    terminated: bool,
+    scroll_to: Option<String>,
+    statistics: bool,
+    history: Vec<RunRecord>,
+    history_root: Option<PathBuf>,
+    report_root: Option<PathBuf>,
+    archived: bool,
+    repeat_count: usize,
+    repeat_remaining: usize,
+    repeat_until_failure: bool,
+    pub auto_test: bool,
+    auto_pending: Option<std::time::Instant>,
+    completion_message: Option<String>,
+    execution_blocked: bool,
+    scroll_trace: bool,
+    metadata: HashMap<String, rustpy_test::TestMetadata>,
+    environment_filter: String,
+    detecting: Option<((PathBuf, PathBuf), std::sync::mpsc::Receiver<Framework>)>,
+    detected: Option<((PathBuf, PathBuf), Framework)>,
 }
 
 /// `args` without the options that select tests: `-k EXPR` / `-kEXPR` and,
@@ -176,6 +204,7 @@ impl TestPanel {
             return Err("No previous test run".into());
         };
         let args = without_selection_filters(&last.args, last.framework);
+        let ids = ids.into_iter().map(|id| id.split_once("::subTest").map(|(parent, _)| parent.to_string()).unwrap_or(id)).collect();
         self.start_with(
             last.framework,
             &last.interpreter,
@@ -194,13 +223,24 @@ impl TestPanel {
         interpreter: &Path,
         root: &Path,
         targets: Vec<String>,
-        extra_args: Vec<String>,
+        mut extra_args: Vec<String>,
         options: TestRunOptions,
     ) -> Result<(), String> {
+        if self.execution_blocked { return Err("Safe mode: trust the project before running tests".into()); }
         if let Some(r) = &mut self.run {
             r.stop();
         }
+        self.load_history_for(root);
+        self.report_root = Some(root.to_path_buf());
+        let requested_args = extra_args.clone();
+        self.auto_pending = None;
+        if framework == Framework::Pytest {
+            for id in &self.ignored { if !extra_args.windows(2).any(|pair| pair[0] == "--deselect" && pair[1] == *id) { extra_args.extend(["--deselect".into(), id.clone()]); } }
+        }
+        self.archived = false;
+        self.terminated = false;
         self.results.clear();
+        self.metadata.clear();
         self.started.clear();
         self.output.clear();
         self.summary = None;
@@ -236,7 +276,7 @@ impl TestPanel {
                     interpreter: interpreter.to_path_buf(),
                     root: root.to_path_buf(),
                     targets,
-                    args: extra_args,
+                    args: requested_args,
                     options,
                 });
                 Ok(())
@@ -266,16 +306,7 @@ impl TestPanel {
         let Some(last) = self.last.clone() else {
             return Err("No previous test run".into());
         };
-        let failed: Vec<String> = self
-            .results
-            .values()
-            .filter(|r| r.outcome.is_problem())
-            .map(|r| r.id.clone())
-            .filter(|id| id.contains("::"))
-            .map(|id| id.split('[').next().unwrap_or(&id).to_string())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
+        let failed = self.failed_targets();
         if failed.is_empty() {
             return Err("No failed tests to rerun".into());
         }
@@ -284,12 +315,16 @@ impl TestPanel {
             &last.interpreter,
             &last.root,
             failed,
-            last.args,
+            without_selection_filters(&last.args, last.framework),
             last.options,
         )
     }
 
     pub fn stop(&mut self) {
+        self.terminated = true;
+        self.repeat_remaining = 0;
+        self.repeat_until_failure = false;
+        self.auto_pending = None;
         if let Some(r) = &mut self.run {
             r.stop();
         }
@@ -297,11 +332,15 @@ impl TestPanel {
 
     /// Drains runner events; returns true when something changed.
     pub fn poll(&mut self) -> bool {
-        let Some(run) = &mut self.run else {
-            return false;
-        };
-        let events = run.poll();
-        self.apply(events)
+        let events = self.run.as_mut().map(|run| run.poll()).unwrap_or_default();
+        let changed = self.apply(events);
+        self.finish_completed_run();
+        if !self.is_running() && self.auto_pending.is_some_and(|time| time.elapsed() >= std::time::Duration::from_millis(700)) {
+            self.auto_pending = None;
+            if let Err(error) = self.rerun() { self.error = Some(error); }
+            return true;
+        }
+        changed
     }
 
     /// Applies runner events; returns true when there were any.
@@ -322,6 +361,11 @@ impl TestPanel {
                     }
                 }
                 TestEvent::Started(id) => {
+                    if self.view.track_running {
+                        self.selected = Some(id.clone());
+                        if self.view.autoscroll { self.scroll_to = Some(id.clone()); }
+                        self.expand_ancestors(&id);
+                    }
                     self.started.insert(id);
                 }
                 TestEvent::Result(r) => {
@@ -339,11 +383,14 @@ impl TestPanel {
                         None => true,
                     };
                     if replace {
-                        if self.selected.is_none() && r.outcome.is_problem() {
+                        if self.view.select_first_failure && self.selected.is_none() && r.outcome.is_problem() {
                             self.selected = Some(r.id.clone());
                         }
                         self.results.insert(r.id.clone(), r);
                     }
+                }
+                TestEvent::Metadata(metadata) => {
+                    self.metadata.insert(metadata.id.clone(), metadata);
                 }
                 TestEvent::Output(line, err) => self.output.push((line, err)),
                 TestEvent::Done(s) => {
@@ -351,10 +398,17 @@ impl TestPanel {
                     if !s.is_success() && s.total() == 0 {
                         self.show_output = true;
                     }
+                    if self.view.select_first_failure {
+                        if let Some(id) = self.first_failure_id() {
+                            self.selected = Some(id.clone());
+                            self.scroll_to = Some(id.clone());
+                            self.expand_ancestors(&id);
+                        }
+                    }
                     self.summary = Some(s);
                 }
                 TestEvent::Failed(e) => self.error = Some(e),
-                TestEvent::Exited(_) => {}
+                TestEvent::Exited(code) => { if code < 0 { self.terminated = true; } }
             }
         }
         true
@@ -404,7 +458,8 @@ impl TestPanel {
     }
 
     fn status_of(&self, node: &Node) -> Status {
-        if node.children.is_empty() {
+        if self.ignored.iter().any(|id| node.id == *id || node.id.starts_with(&format!("{id}::")) || node.id.starts_with(&format!("{id}["))) { return Status::Ignored; }
+        if node.children.is_empty() && self.view.inline_statistics {
             if let Some(r) = self.results.get(&node.id) {
                 return match r.outcome {
                     Outcome::Passed => Status::Passed,
@@ -425,7 +480,7 @@ impl TestPanel {
                 });
             }
             if st == Status::NotRun && self.started.contains(&node.id) {
-                return Status::Running;
+                return if self.terminated { Status::Terminated } else { Status::Running };
             }
             return st;
         }
@@ -495,6 +550,7 @@ impl TestPanel {
                 }
             });
         });
+        self.controls_ui(ui, theme, &mut events);
         // Progress bar.
         let done = self.results.len();
         let planned = self.total_planned.max(done).max(1);
@@ -503,7 +559,7 @@ impl TestPanel {
         } else {
             done as f32 / planned as f32
         };
-        let bar_color = if self.has_problems() {
+        let bar_color = if self.terminated { theme.warning } else if self.has_problems() {
             theme.error
         } else {
             theme.success
@@ -528,7 +584,7 @@ impl TestPanel {
                     egui::ScrollArea::vertical()
                         .id_salt("tests_output_scroll")
                         .auto_shrink([false, false])
-                        .stick_to_bottom(true)
+                        .stick_to_bottom(self.view.autoscroll)
                         .show(ui, |ui| {
                             for (line, err) in &self.output {
                                 ui.label(
@@ -551,7 +607,8 @@ impl TestPanel {
                     .id_salt("tests_tree_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let tree = self.tree.clone();
+                        let mut tree = self.tree.clone();
+                        self.sort_nodes(&mut tree);
                         if tree.is_empty() {
                             ui.label(
                                 egui::RichText::new(if running {
@@ -572,6 +629,7 @@ impl TestPanel {
             .id_salt("tests_details")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                if self.statistics { self.statistics_ui(ui, theme, &mut events); return; }
                 let Some(id) = self.selected.clone() else {
                     ui.label(
                         egui::RichText::new("Select a test to see its output")
@@ -580,6 +638,18 @@ impl TestPanel {
                     return;
                 };
                 ui.label(egui::RichText::new(&id).color(theme.text).strong());
+                if let Some(metadata) = self.metadata.get(&id).cloned() {
+                    if !metadata.markers.is_empty() { ui.label(format!("Markers: {}", metadata.markers.join(", "))); }
+                    if let Some(parameter) = &metadata.parameter_id { ui.label(format!("Parameter: {parameter}")); }
+                    for (name, path, line) in &metadata.fixtures {
+                        ui.horizontal(|ui| {
+                            if ui.link(format!("Fixture: {name}")).clicked() { events.push(TestPanelEvent::Navigate(path.clone(), *line)); }
+                            if ui.small_button("Usages").clicked() { events.push(TestPanelEvent::FixtureUsages(path.clone(), *line)); }
+                        });
+                    }
+                    if !metadata.hypothesis.is_empty() { ui.label(format!("Hypothesis: {}", metadata.hypothesis)); }
+                    if !metadata.logs.is_empty() { ui.collapsing("Captured logs", |ui| { ui.label(egui::RichText::new(&metadata.logs).font(mono.clone())); }); }
+                }
                 match self.results.get(&id).cloned() {
                     Some(r) => {
                         let (label, color) = outcome_style(r.outcome, theme);
@@ -589,13 +659,17 @@ impl TestPanel {
                                 egui::RichText::new(format!("{:.3}s", r.duration))
                                     .color(theme.text_dim),
                             );
+                            if !r.traceback.is_empty() && ui.small_button("Scroll to stack trace").clicked() { self.scroll_trace = true; }
+                            if ui.small_button("Copy failure").clicked() {
+                                ui.ctx().copy_text(format!("{}\n{}\n{}", r.id, r.message, r.traceback));
+                            }
                             if r.xfail {
                                 ui.label(egui::RichText::new("xfail").color(theme.text_dim));
                             }
                             let root = self
                                 .last
                                 .as_ref()
-                                .map(|l| l.root.clone())
+                                .map(|l| l.root.clone()).or_else(|| self.report_root.clone())
                                 .unwrap_or_default();
                             if let Some((p, l)) = parse_failure_location(&r.traceback, &root) {
                                 if ui.small_button("Jump to failure").clicked() {
@@ -632,11 +706,13 @@ impl TestPanel {
                             }
                         }
                         if !r.traceback.is_empty() {
+                            let trace_start = ui.label(egui::RichText::new("Stack trace").strong());
+                            if self.scroll_trace { trace_start.scroll_to_me(Some(egui::Align::TOP)); self.scroll_trace = false; }
                             ui.separator();
                             let root = self
                                 .last
                                 .as_ref()
-                                .map(|l| l.root.clone())
+                                .map(|l| l.root.clone()).or_else(|| self.report_root.clone())
                                 .unwrap_or_default();
                             for line in r.traceback.lines() {
                                 let trimmed = line.trim();
@@ -785,15 +861,17 @@ impl TestPanel {
         events: &mut Vec<TestPanelEvent>,
     ) {
         let status = self.status_of(node);
-        if self.hide_passed && status == Status::Passed {
-            return;
-        }
+        if !self.node_visible(node) { return; }
         let (icon, color) = status.style(theme);
         let collapsed = self.collapsed.contains(&node.id);
         let (rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::hover());
         let id = ui.id().with(("test-node", self.next_id, &node.id));
         let resp = ui.interact(rect, id, Sense::click());
+        if self.scroll_to.as_deref() == Some(node.id.as_str()) {
+            resp.scroll_to_me(Some(egui::Align::Center));
+            self.scroll_to = None;
+        }
         let available = !self.accessibility_blocked;
         if resp.has_focus() {
             self.tree_focus = Some((id, self.next_id));
@@ -805,6 +883,8 @@ impl TestPanel {
             Status::Skipped => "Skipped",
             Status::Failed => "Failed",
             Status::Error => "Error",
+            Status::Ignored => "Ignored",
+            Status::Terminated => "Terminated",
         };
         let label = format!(
             "{}. {}",
@@ -900,7 +980,7 @@ impl TestPanel {
                     theme.text_dim,
                 );
             }
-        } else {
+        } else if self.view.inline_statistics {
             let (p, total) = (count_status(self, node, Status::Passed), count_leaves(node));
             ui.painter().text(
                 egui::Pos2::new(rect.right() - 8.0, y),
@@ -926,12 +1006,13 @@ impl TestPanel {
         }
         let source = || -> Option<(PathBuf, usize)> {
             if let (Some(p), Some(l)) = (&node.path, node.line) {
-                return Some((p.clone(), l));
+                let path = if p.is_absolute() { p.clone() } else { self.report_root.as_ref().map(|root| root.join(p)).unwrap_or_else(|| p.clone()) };
+                return Some((path, l));
             }
             let root = self
                 .last
                 .as_ref()
-                .map(|l| l.root.clone())
+                .map(|l| l.root.clone()).or_else(|| self.report_root.clone())
                 .unwrap_or_default();
             self.results
                 .get(&node.id)
@@ -968,6 +1049,12 @@ impl TestPanel {
                 events.push(TestPanelEvent::Debug(node.id.clone()));
                 ui.close();
             }
+            if ui.add_enabled(self.last.as_ref().is_some_and(|last| last.framework == Framework::Pytest), egui::Button::new(if self.ignored.contains(&node.id) { "Stop ignoring test" } else { "Ignore on pytest reruns" })).clicked() {
+                if !self.ignored.remove(&node.id) { self.ignored.insert(node.id.clone()); }
+                ui.close();
+            }
+            if ui.button("Run with Coverage").clicked() { events.push(TestPanelEvent::Measure { profile: false, target: Some(node.id.clone()) }); ui.close(); }
+            if ui.button("Profile").clicked() { events.push(TestPanelEvent::Measure { profile: true, target: Some(node.id.clone()) }); ui.close(); }
             ui.separator();
             if ui
                 .add_enabled(source.is_some(), egui::Button::new("Jump to Source"))
@@ -1001,6 +1088,7 @@ impl TestPanel {
     }
 
     fn summary_text(&self, theme: &UiTheme) -> (String, Color32) {
+        if self.terminated && !self.is_running() { return (format!("Terminated · {} completed", self.results.len()), theme.warning); }
         if let Some(s) = &self.summary {
             let color = if s.is_success() {
                 theme.success
@@ -1020,8 +1108,9 @@ impl TestPanel {
                 .values()
                 .filter(|r| r.outcome == Outcome::Passed)
                 .count();
+            let skipped = self.results.values().filter(|result| result.outcome == Outcome::Skipped).count();
             return (
-                format!("Running… {passed} passed, {failed} failed"),
+                format!("Running… {}/{} · {passed} passed, {failed} failed, {skipped} skipped", self.results.len(), self.total_planned.max(self.results.len())),
                 if failed > 0 { theme.error } else { theme.text },
             );
         }
@@ -1040,6 +1129,8 @@ enum Status {
     Skipped,
     Failed,
     Error,
+    Ignored,
+    Terminated,
 }
 
 impl Status {
@@ -1051,6 +1142,8 @@ impl Status {
             Status::Running => 3,
             Status::Failed => 4,
             Status::Error => 5,
+            Status::Ignored => 1,
+            Status::Terminated => 3,
         }
     }
     fn merge(self, other: Status) -> Status {
@@ -1068,6 +1161,8 @@ impl Status {
             Status::Skipped => ("–", theme.text_dim),
             Status::Failed => ("×", theme.error),
             Status::Error => ("!", theme.error),
+            Status::Ignored => ("⊘", theme.text_dim),
+            Status::Terminated => ("■", theme.warning),
         }
     }
 }

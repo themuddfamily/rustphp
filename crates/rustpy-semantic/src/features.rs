@@ -199,6 +199,9 @@ pub fn definition_at_with_options(
     offset: TextSize,
     prefer_source: bool,
 ) -> Vec<Location> {
+    if let Some(definition) = crate::pytest_fixtures::resolve(db, file, offset) {
+        return vec![Location { path: definition.file.path.clone(), range: definition.binding().range, is_stub: definition.file.is_stub }];
+    }
     declaration_navigation::definition_at(db, file, offset, prefer_source)
 }
 /// Explicit .pyi/.py counterpart navigation at a declaration or reference.
@@ -215,7 +218,7 @@ pub fn source_stub_counterpart_at(
 }
 /// Go to Declaration: definition(s) of the symbol at `offset`.
 pub fn definition_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Location> {
-    declaration_navigation::definition_at(db, file, offset, false)
+    definition_at_with_options(db, file, offset, false)
 }
 fn definition_at_ordinary(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Location> {
     let offset = crate::clamp_offset(file, offset);

@@ -184,6 +184,7 @@ impl IdeApp {
                             }) {
                                 packages_changed |= code_insight::is_installed_package_entry(&path);
                             } else {
+                                if !self.safe_mode { self.test_panel.on_source_change(&path); }
                                 touched.push(rustpy_core::vfs::normalize_path(&path));
                             }
                         }

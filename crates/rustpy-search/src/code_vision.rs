@@ -138,7 +138,7 @@ pub fn usage_lenses(
             if !text.contains("import")
                 && !declarations
                     .iter()
-                    .any(|(_, query)| text.contains(query.name()))
+                    .any(|(_, query)| query.candidate_text_may_match(&text))
             {
                 continue;
             }
@@ -190,7 +190,7 @@ pub fn usage_lenses(
             {
                 continue;
             }
-            if !candidate.text.contains(query.name()) {
+            if !query.candidate_text_may_match(&candidate.text) {
                 continue;
             }
             for usage in query.in_file(db, &candidate) {
