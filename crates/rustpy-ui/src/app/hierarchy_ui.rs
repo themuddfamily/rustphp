@@ -191,7 +191,7 @@ impl IdeApp {
             }
         }
         let class_key = |class: &rustpy_semantic::types::ClassRef| {
-            format!("{:?}:{}", class.file, class.range.start())
+            format!("{:?}:{}", class.file, usize::from(class.range.start()))
         };
         let mut dependencies = Vec::new();
         let mut implementations = Vec::new();
