@@ -561,6 +561,7 @@ impl GitPanel {
         // Amending a commit that is already on the upstream branch rewrites
         // published history: pushing it afterwards needs a force push.
         let rewrote_pushed = amend && matches!(repo.ahead_behind(), Some((0, _)));
+        snapshot_working_tree(repo,&self.root,"Before commit",false);
         match repo.commit(&paths, self.message.trim(), amend) {
             Ok(id) => {
                 let short = &id[..7.min(id.len())];

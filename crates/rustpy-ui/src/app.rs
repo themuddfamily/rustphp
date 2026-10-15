@@ -1812,6 +1812,7 @@ impl IdeApp {
         let mut options = self.default_test_options();
         self.configure_test_tools(framework, &targets, &mut args, &mut options);
         self.apply_test_preferences(framework, &mut args, &mut options);
+        self.checkpoint_execution_history("Before test run");
         match self
             .test_panel
             .start_with(framework, &interp, &root, targets, args, options)

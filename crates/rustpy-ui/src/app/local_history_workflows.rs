@@ -39,6 +39,31 @@ pub(super) struct Selection {
     pub last_line: usize,
 }
 impl IdeApp {
+    pub(super) fn checkpoint_execution_history(&self, label: &str) {
+        let root = self.project.as_ref().map(|project| project.root.as_path());
+        let base = history_store::base_dir();
+        let mut files = std::collections::HashSet::new();
+        let mut bytes = 0;
+        for tab in &self.tabs {
+            let Some(path) = tab
+                .state
+                .path
+                .as_ref()
+                .filter(|path| !path.starts_with("<typeshed>"))
+            else {
+                continue;
+            };
+            if !files.insert(path.clone()) {
+                continue;
+            }
+            let text = tab.state.doc.text();
+            bytes += text.len();
+            if bytes > 64 * 1024 * 1024 {
+                break;
+            }
+            history_store::label_text(&base, root, path, &text, label);
+        }
+    }
     pub(super) fn note_history_disk_paths(&mut self, paths: &[PathBuf]) {
         for path in paths {
             if self.local_history_runtime.disk_queue.len() >= 5000 {

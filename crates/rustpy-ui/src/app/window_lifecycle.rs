@@ -574,11 +574,7 @@ impl IdeApp {
         let state = format!(
             "{:?}",
             (
-                self.run_panel
-                    .sessions
-                    .iter()
-                    .map(|session| (session.id, &session.status))
-                    .collect::<Vec<_>>(),
+                self.run_panel.process_stamps(),
                 self.debug
                     .as_ref()
                     .map(|session| (session.id, &session.state)),

@@ -851,7 +851,14 @@ pub fn run_with_coverage_opts(
     } else {
         &program
     };
-    let process = Streamed::spawn(run_program, &args, &cmd.cwd, &env, cmd.stdin())?;
+    let process = Streamed::spawn_with_environment(
+        run_program,
+        &args,
+        &cmd.cwd,
+        &env,
+        cmd.stdin(),
+        cmd.inherit_environment,
+    )?;
     let (tx, rx) = unbounded();
     let exporter = Exporter {
         options: options.clone(),
