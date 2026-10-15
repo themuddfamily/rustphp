@@ -67,6 +67,16 @@ fn ssh_url(url: &str) -> bool {
             && !Path::new(url).is_absolute()
             && !url.as_bytes().get(1).is_some_and(|b| *b == b':'))
 }
+/// Push URLs override fetch URLs only when present; decoding errors are not
+/// missing URLs and must never redirect authentication to another authority.
+fn transport_url<'a>(remote: &'a git2::Remote<'_>, push: bool) -> Result<&'a str, git2::Error> {
+    if push {
+        if let Some(url) = remote.pushurl()? {
+            return Ok(url);
+        }
+    }
+    remote.url()
+}
 fn depth(args: &[String]) -> i32 {
     if args.iter().any(|arg| arg == "--unshallow") {
         return i32::MAX;
@@ -113,10 +123,8 @@ fn selected_plan(cwd: &Path, args: &[String]) -> anyhow::Result<Option<NetworkPl
                 skip = true;
             } else if !arg.starts_with('-') {
                 values.push(arg.clone());
-            } else {
-                if arg != "--progress" && !arg.starts_with("--depth=") {
-                    unsupported.push(arg.clone());
-                }
+            } else if arg != "--progress" && !arg.starts_with("--depth=") {
+                unsupported.push(arg.clone());
             }
         }
         if values.first().is_none_or(|url| !ssh_url(url)) {
@@ -179,30 +187,31 @@ fn selected_plan(cwd: &Path, args: &[String]) -> anyhow::Result<Option<NetworkPl
         return selected_plan(cwd, &normalized);
     }
     let selected = values.first().cloned().unwrap_or_else(|| "origin".into());
-    let remote_ssh = |name: &str, push: bool| {
-        repo.find_remote(name)
-            .ok()
-            .and_then(|r| {
-                if push {
-                    r.pushurl().or_else(|| r.url()).map(str::to_string)
-                } else {
-                    r.url().map(str::to_string)
-                }
-            })
-            .is_some_and(|url| ssh_url(&url))
+    let remote_ssh = |name: &str, push: bool| -> Result<bool, git2::Error> {
+        let Ok(remote) = repo.find_remote(name) else {
+            return Ok(false);
+        };
+        Ok(ssh_url(transport_url(&remote, push)?))
     };
     match operation {
         "fetch" => {
             let remotes = if args.iter().any(|s| s == "--all") {
-                repo.remotes()?
-                    .iter()
-                    .flatten()
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
+                let names = repo.remotes()?;
+                let mut remotes = Vec::new();
+                for name in &names {
+                    if let Some(name) = name? {
+                        remotes.push(name.to_owned());
+                    }
+                }
+                remotes
             } else {
                 vec![selected]
             };
-            if !remotes.iter().any(|name| remote_ssh(name, false)) {
+            let mut uses_ssh = false;
+            for name in &remotes {
+                uses_ssh |= remote_ssh(name, false)?;
+            }
+            if !uses_ssh {
                 return Ok(None);
             }
             for arg in args.iter().skip(1).filter(|s| s.starts_with('-')) {
@@ -229,7 +238,7 @@ fn selected_plan(cwd: &Path, args: &[String]) -> anyhow::Result<Option<NetworkPl
             }))
         }
         "push" => {
-            if !remote_ssh(&selected, true) {
+            if !remote_ssh(&selected, true)? {
                 return Ok(None);
             }
             let hook = repo
@@ -306,14 +315,12 @@ fn selected_plan(cwd: &Path, args: &[String]) -> anyhow::Result<Option<NetworkPl
             }))
         }
         "pull" => {
-            let branch = repo
-                .head()?
-                .shorthand()
-                .ok_or_else(|| anyhow::anyhow!("Cannot update detached HEAD"))?
-                .to_string();
+            let head = repo.head()?;
+            anyhow::ensure!(head.is_branch(), "Cannot update detached HEAD");
+            let branch = head.shorthand()?.to_owned();
             let config = repo.config()?;
             let remote = config.get_string(&format!("branch.{branch}.remote"))?;
-            if !remote_ssh(&remote, false) {
+            if !remote_ssh(&remote, false)? {
                 return Ok(None);
             }
             anyhow::ensure!(values.is_empty(),"Built-in pull currently uses the configured upstream; use Update Project or select Native SSH for explicit pull targets");
@@ -473,15 +480,16 @@ fn update_submodules(
             "Updating submodule {} with built-in transport",
             module.path().display()
         )));
+        let url = module.url()?.map(str::to_owned);
         let mut fetch = FetchOptions::new();
         fetch.remote_callbacks(callbacks(
             Some(repo),
-            crate::known_hosts::endpoint(module.url()),
+            crate::known_hosts::endpoint(url.as_deref()),
             env,
             cancel,
             tx,
         ));
-        if let Some(header) = module.url().and_then(crate::policy::github_header) {
+        if let Some(header) = url.as_deref().and_then(crate::policy::github_header) {
             fetch.custom_headers(&[header.as_str()]);
         }
         let mut options = git2::SubmoduleUpdateOptions::new();
@@ -510,7 +518,8 @@ fn fetch(
         "Fetching {remote} with built-in libgit2 transport"
     )));
     let mut remote = repo.find_remote(remote)?;
-    let endpoint = crate::known_hosts::endpoint(remote.url());
+    let url = remote.url()?.to_owned();
+    let endpoint = crate::known_hosts::endpoint(Some(&url));
     let mut options = FetchOptions::new();
     options
         .remote_callbacks(callbacks(Some(repo), endpoint, env, cancel, tx))
@@ -521,7 +530,7 @@ fn fetch(
     if tags {
         options.download_tags(git2::AutotagOption::All);
     }
-    if let Some(header) = remote.url().and_then(crate::policy::github_header) {
+    if let Some(header) = crate::policy::github_header(&url) {
         options.custom_headers(&[header.as_str()]);
     }
     remote.fetch(specs, Some(&mut options), None)?;
@@ -619,7 +628,7 @@ fn execute(
             follow_tags,
         } => {
             let mut remote = repo.find_remote(&remote_name)?;
-            let endpoint = crate::known_hosts::endpoint(remote.pushurl().or_else(|| remote.url()));
+            let endpoint = crate::known_hosts::endpoint(Some(transport_url(&remote, true)?));
             let mut expected = BTreeMap::new();
             if specs.is_empty() && !tags {
                 anyhow::bail!("Select an explicit branch or tag to push with built-in SSH");
@@ -639,9 +648,7 @@ fn execute(
                 };
                 for reference in repo.references_glob("refs/tags/*")? {
                     let reference = reference?;
-                    let Some(name) = reference.name() else {
-                        continue;
-                    };
+                    let name = reference.name()?;
                     if tags {
                         specs.push(format!("{name}:{name}"));
                     } else if !existing.contains(name)
@@ -694,7 +701,7 @@ fn execute(
                         expected.insert(
                             destination.to_string(),
                             repo.refname_to_id(&tracking)
-                                .unwrap_or_else(|_| git2::Oid::zero()),
+                                .unwrap_or(git2::Oid::ZERO_SHA1),
                         );
                     }
                     if !spec.starts_with('+') {
@@ -888,5 +895,71 @@ mod tests {
         assert!(!super::ssh_url("C:\\projects\\repo"));
         assert!(!super::ssh_url("/tmp/repo.git"));
         assert!(!super::ssh_url("./relative/path:repo.git"));
+    }
+    #[test]
+    fn selected_push_authority_is_independent_of_fetch_authority() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        repo.remote("origin", "https://fetch.example.test/team/repo.git")
+            .unwrap();
+        repo.remote_set_pushurl(
+            "origin",
+            Some("ssh://git@push.example.test:2222/team/repo.git"),
+        )
+        .unwrap();
+        let remote = repo.find_remote("origin").unwrap();
+        assert_eq!(
+            super::transport_url(&remote, false).unwrap(),
+            "https://fetch.example.test/team/repo.git"
+        );
+        assert_eq!(
+            crate::known_hosts::endpoint(Some(super::transport_url(&remote, true).unwrap()))
+                .as_deref(),
+            Some("[push.example.test]:2222")
+        );
+        let args = ["push", "origin", "refs/heads/topic:refs/heads/topic"].map(str::to_owned);
+        assert!(matches!(
+            super::selected_plan(dir.path(), &args).unwrap(),
+            Some(super::NetworkPlan::Push { .. })
+        ));
+        drop(remote);
+        repo.remote_set_pushurl("origin", None).unwrap();
+        let remote = repo.find_remote("origin").unwrap();
+        assert_eq!(
+            super::transport_url(&remote, true).unwrap(),
+            super::transport_url(&remote, false).unwrap()
+        );
+    }
+    #[test]
+    fn invalid_push_url_encoding_never_falls_back_to_fetch_host() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        repo.remote("origin", "ssh://git@fetch.example.test/repo.git")
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(repo.path().join("config"))
+            .unwrap()
+            .write_all(b"\n[remote \"origin\"]\n pushurl = ssh://git@wrong.example.test/\xff\n")
+            .unwrap();
+        let reopened = git2::Repository::open(dir.path()).unwrap();
+        let remote = reopened.find_remote("origin").unwrap();
+        assert!(super::transport_url(&remote, true).is_err());
+        assert!(super::transport_url(&remote, false).is_ok());
+    }
+    #[test]
+    fn detached_head_pull_does_not_interpret_head_as_a_branch_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        let tree_id = repo.index().unwrap().write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let signature = git2::Signature::now("Fixture", "fixture@example.test").unwrap();
+        let oid = repo
+            .commit(Some("HEAD"), &signature, &signature, "fixture", &tree, &[])
+            .unwrap();
+        repo.set_head_detached(oid).unwrap();
+        let error = super::selected_plan(dir.path(), &["pull".into()]).unwrap_err();
+        assert!(error.to_string().contains("detached HEAD"));
     }
 }

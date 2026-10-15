@@ -123,11 +123,12 @@ impl GitRepo {
                     .and_then(|head| self.repo.graph_ahead_behind(commit.id(), head).ok())
                     .map(|(ahead, _)| ahead)
                     .unwrap_or(0);
+                let author = commit.author().name().unwrap_or_default().to_owned();
                 Some(BranchRecord {
                     branch,
                     oid: commit.id().to_string(),
                     summary: commit.summary().ok().flatten().unwrap_or_default().into(),
-                    author: commit.author().name().unwrap_or_default().into(),
+                    author,
                     time: commit.time().seconds(),
                     incoming,
                     outgoing,

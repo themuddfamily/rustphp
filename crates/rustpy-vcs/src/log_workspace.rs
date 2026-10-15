@@ -1,7 +1,7 @@
 //! Cancellable log indexing and explicit revision operations.
 use crate::{GitEnv, GitJob, GitRepo, GraphCommit};
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver},
@@ -672,6 +672,7 @@ impl GitRepo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     #[test]
     fn sequence_editor_paths_are_single_shell_arguments() {
         assert_eq!(shell_quote("a'b c"), "'a'\\''b c'");

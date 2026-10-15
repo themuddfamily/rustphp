@@ -14,7 +14,7 @@ url.workspace = true
 rustpy-secrets.workspace = true
 ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
 serde_json.workspace = true
-git2.workspace = true
+git2 = { workspace = true, features = ["ssh", "https"] }
 similar.workspace = true
 anyhow.workspace = true
 log.workspace = true

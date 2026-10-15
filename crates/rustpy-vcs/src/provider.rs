@@ -49,20 +49,20 @@ impl Provider {
                 let configured = std::env::var("P4CONFIG")
                     .ok()
                     .filter(|s| Path::new(s).components().count() == 1);
-                [
+                for name in [
                     Some(".p4config"),
                     Some("p4config.txt"),
                     configured.as_deref(),
                 ]
                 .into_iter()
                 .flatten()
-                .any(|name| {
+                {
                     if !std::fs::symlink_metadata(path.join(name)).is_ok_and(|m| {
                         m.is_file() && !m.file_type().is_symlink() && m.len() <= 64 * 1024
                     }) {
-                        return false;
+                        continue;
                     }
-                    std::fs::File::open(path.join(name))
+                    if std::fs::File::open(path.join(name))
                         .ok()
                         .is_some_and(|file| {
                             let mut text = String::new();
@@ -71,7 +71,11 @@ impl Provider {
                                     .lines()
                                     .any(|line| line.trim_start().starts_with("P4CLIENT="))
                         })
-                })
+                    {
+                        return true;
+                    }
+                }
+                false
             }
         }
     }

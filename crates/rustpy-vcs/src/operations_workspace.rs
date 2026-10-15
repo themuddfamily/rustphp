@@ -459,7 +459,7 @@ impl GitRepo {
                 names
                     .iter()
                     .filter_map(|name| {
-                        name.and_then(|name| {
+                        name.ok().flatten().and_then(|name| {
                             self.repo
                                 .find_worktree(name)
                                 .ok()
