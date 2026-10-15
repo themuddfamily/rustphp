@@ -1074,6 +1074,7 @@ impl IdeApp {
     }
 
     pub(super) fn terminate_processes(&mut self) {
+        self.services_panel.docker.cancel();
         self.cancel_window_operations();
         self.cancel_plugin_runtime();
         self.stop_all_remote_development();

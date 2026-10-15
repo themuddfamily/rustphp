@@ -1169,6 +1169,9 @@ impl IdeApp {
         items.extend(self.remote_development_pending().into_iter().map(|(id, name, stamp)|StopItem::RemoteDevelopment(id,name,stamp)));
         items.extend(self.plugin_jobs().into_iter().map(|(id, name)| StopItem::PluginJob(id,name)));
         items.extend(self.window_operation_jobs().into_iter().map(|(id, name)| StopItem::WindowOperation(id,name)));
+        if let Some((id, name, stamp)) = self.docker_services_pending() {
+            items.push(StopItem::DockerSnapshot(id, name, stamp));
+        }
         if let Some((id, title)) = self.ide_capture_owner() { items.push(StopItem::IdeDiagnostic(id, title)); }
         if let Some(id) = self.diagram_panel.capture_owner() { items.push(StopItem::DiagramCapture(id)); }
         items.extend(self.db_panel.database_owners().into_iter().map(|(id,name,_,_)|StopItem::Database(id,name)));
@@ -1209,6 +1212,7 @@ impl IdeApp {
                 StopItem::AiWorkers(ids) => rustpy_ai::cancel_workers(&ids),
                 StopItem::PluginJob(id, _) => { self.stop_plugin_job(id); },
                 StopItem::WindowOperation(id, _) => self.stop_window_operation(id),
+                StopItem::DockerSnapshot(id, _, stamp) => self.stop_docker_services(id, &stamp),
                 StopItem::RemoteDevelopment(id, _, stamp) => { if self.remote_development_pending().iter().any(|owner| owner.0==id && owner.2==stamp) { self.stop_remote_development(id); } },
                 StopItem::WebLanguages(stamps) => { if stamps==self.web_languages.stamps() { self.stop_web_languages(); } },
                 StopItem::Collaboration(stamp) => { if stamp==self.collaboration_stamp() { self.stop_collaboration(); } },

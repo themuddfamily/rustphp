@@ -311,6 +311,8 @@ pub fn defaults(location: &str) -> Vec<Entry> {
             Action::ToggleFullScreen,
             Action::ToggleDistractionFree,
             Action::TogglePresentationMode,
+            Action::ToggleZenMode,
+            Action::ExitZenMode,
             Action::ToggleReaderMode,
             Action::ScrollToCenter,
             Action::QuickSwitchScheme,

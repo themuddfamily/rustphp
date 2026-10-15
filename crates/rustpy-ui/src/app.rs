@@ -11188,6 +11188,12 @@ impl eframe::App for IdeApp {
         self.external_tools_tick(&ctx);
         self.poll_pending_venv(&ctx);
         self.poll_plugin_jobs(&ctx);
+        if self.exit_requested {
+            self.services_panel.docker.cancel();
+            self.poll_docker_services_retirement(&ctx);
+        } else {
+            self.poll_docker_services(&ctx);
+        }
         self.poll_git_console_jobs(&ctx);
         self.tasks_tick(&ctx);
         self.sync_textmate_bundles(&ctx);
@@ -11719,6 +11725,8 @@ impl eframe::App for IdeApp {
         }
         if self.exit_requested {
             self.cancel_window_operations();
+            self.services_panel.docker.cancel();
+            self.poll_docker_services_retirement(&ctx);
             self.poll_dialog_workspace_retirement(&ctx);
             let native_ui_pending = self.retire_native_ui(&ctx);
             let appearance_pending = self.retire_appearance_asset(&ctx);
@@ -11778,6 +11786,7 @@ impl eframe::App for IdeApp {
                 || plugins_pending
                 || native_ui_pending
                 || appearance_pending
+                || self.docker_services_pending().is_some()
                 || self.dialog_workspace_pending().is_some()
                 || !self.remote_development_pending().is_empty()
                 || self.collaboration_running()

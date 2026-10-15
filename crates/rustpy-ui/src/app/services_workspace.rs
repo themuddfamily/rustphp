@@ -17,6 +17,16 @@ impl IdeApp {
     }
     fn service_resources(&mut self) -> Vec<ResourceRow> {
         let mut resources = Vec::new();
+        if let Some((id, name, stamp)) = self.docker_services_pending() {
+            resources.push(ResourceRow {
+                id: ServiceId::DockerSnapshot(id, stamp),
+                name,
+                group: "Docker".into(),
+                status: self.services_panel.docker.drain_status().unwrap_or_default(),
+                running: true,
+                restartable: false,
+            });
+        }
         for (id, name) in self.window_operation_jobs() { resources.push(ResourceRow {id:ServiceId::WindowOperation(id),name,group:"IDE background operations".into(),status:"running or stopping".into(),running:true,restartable:false}); }
         for (id, name) in self.plugin_jobs() { resources.push(ResourceRow {id:ServiceId::PluginJob(id),name,group:"Plugins and IDE scripts".into(),status:"running or stopping".into(),running:true,restartable:false}); }
         for (id, name, stamp) in self.remote_development_pending() {
@@ -395,6 +405,7 @@ impl IdeApp {
             ServiceId::AiWorkers(ids) => rustpy_ai::cancel_workers(&ids),
             ServiceId::PluginJob(id) => { self.stop_plugin_job(id); },
             ServiceId::WindowOperation(id) => self.stop_window_operation(id),
+            ServiceId::DockerSnapshot(id, stamp) => self.stop_docker_services(id, &stamp),
             ServiceId::RemoteDevelopment(id, stamp) => { if self.remote_development_pending().iter().any(|owner| owner.0==id && owner.2==stamp) { self.stop_remote_development(id); } },
             ServiceId::DatabaseSession(id) => self.db_panel.stop_database(id),
             ServiceId::Notebook(id) => {
@@ -448,6 +459,7 @@ impl IdeApp {
             ServiceId::SettingsSync(_, _) => self.set_status("Open Settings Sync to start a new operation"),
             ServiceId::PluginJob(_) => self.plugin_runtime.open=true,
             ServiceId::WindowOperation(_) => self.bg.tasks_popup=true,
+            ServiceId::DockerSnapshot(_, _) => self.set_status("Use Refresh in Docker Services to start another snapshot"),
             ServiceId::WebLanguages(_) => { self.dialog=Dialog::WebLanguages; },
             ServiceId::Collaboration(_) => { self.collaboration.visible=true; },
             ServiceId::AiWorkers(_) => self.ai_panel.visible=true,
@@ -532,6 +544,7 @@ impl IdeApp {
             ServiceId::SettingsSync(_, _) => self.open_settings_sync(false),
             ServiceId::PluginJob(_) => self.plugin_runtime.open=true,
             ServiceId::WindowOperation(_) => self.bg.tasks_popup=true,
+            ServiceId::DockerSnapshot(_, _) => self.bottom = Some(BottomTool::Services),
             ServiceId::WebLanguages(_) => { self.dialog=Dialog::WebLanguages; },
             ServiceId::Collaboration(_) => { self.collaboration.visible=true; },
             ServiceId::AiWorkers(_) => self.ai_panel.visible=true,
@@ -651,6 +664,16 @@ impl IdeApp {
                     if ui.button("Show Background Tasks").clicked() { self.bg.tasks_popup=true; }
                     if ui.button("Cancel").clicked() { self.stop_window_operation(id); }
                 } else { ui.label("This operation has retired."); }
+            }
+            ServiceId::DockerSnapshot(id, stamp) => {
+                if self.docker_services_pending().is_some_and(|owner| owner.0 == id && owner.2 == stamp) {
+                    ui.label(self.services_panel.docker.drain_status().unwrap_or_default());
+                    if ui.button("Stop snapshot").clicked() {
+                        self.stop_docker_services(id, &stamp);
+                    }
+                } else {
+                    ui.label("This Docker snapshot has retired.");
+                }
             }
             ServiceId::PluginJob(id) => {
                 if let Some((_, name)) = self.plugin_jobs().into_iter().find(|owner| owner.0==id) {

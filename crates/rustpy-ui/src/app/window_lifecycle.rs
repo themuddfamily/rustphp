@@ -461,6 +461,7 @@ impl IdeApp {
         let native_ui_pending = self.retire_native_ui(ctx);
         let appearance_pending = self.retire_appearance_asset(ctx);
         let plugins_pending = self.retire_plugin_runtime(ctx);
+        self.poll_docker_services_retirement(ctx);
         // Ordinary shortcut dispatch is bypassed while this modal owns input.
         // Cancel must not revive a Shift tap from before the consent prompt.
         self.search_everywhere_gesture.reset();
@@ -500,6 +501,7 @@ impl IdeApp {
                 || plugins_pending
                 || native_ui_pending
                 || appearance_pending
+                || self.docker_services_pending().is_some()
                 || self.dialog_workspace_pending().is_some()
                 || !self.remote_development_pending().is_empty()
                 || self.collaboration_running()
@@ -721,6 +723,7 @@ impl IdeApp {
         labels.extend(self.remote_development_pending().into_iter().map(|(_,name,_)|name));
         labels.extend(self.plugin_jobs().into_iter().map(|(_,name)|name));
         labels.extend(self.window_operation_jobs().into_iter().map(|(_,name)|name));
+        labels.extend(self.docker_services_pending().into_iter().map(|(_, name, _)| name));
         if self.diagram_panel.capture_owner().is_some() { labels.push("Diagram model capture".into()); }
         if let Some((_, title)) = self.ide_capture_owner() { labels.push(title); }
         if self.diagnostic_export.stamp().is_some() { labels.push("Collecting diagnostic data (must finish before exit)".into()); }
@@ -785,7 +788,7 @@ impl IdeApp {
                             ),
                             (
                                 self.git_panel.branch_workspace.job_stamp(),
-                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending(),(self.database_process_stamp(),self.ide_capture_owner(),self.diagnostic_export.stamp(),self.diagram_panel.capture_owner(),self.settings_sync_pending(),(self.web_languages.stamps(),self.collaboration_stamp(),self.ai_worker_ids(),self.remote_development_pending(),self.plugin_jobs(),self.window_operation_jobs(),self.dialog_restart_stamp())))
+                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending(),(self.database_process_stamp(),self.ide_capture_owner(),self.diagnostic_export.stamp(),self.diagram_panel.capture_owner(),self.settings_sync_pending(),(self.web_languages.stamps(),self.collaboration_stamp(),self.ai_worker_ids(),self.remote_development_pending(),self.plugin_jobs(),self.window_operation_jobs(),self.docker_services_pending(),self.dialog_restart_stamp())))
                             )
                         )
                     )

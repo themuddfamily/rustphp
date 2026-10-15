@@ -95,6 +95,7 @@ impl IdeApp {
             for (debug, _) in &mut self.debug_sessions { debug.stop(); }
             self.deploy.cancel_all();
             self.db_panel.stop_all_database();
+            self.cancel_docker_services_project();
             self.stop_web_languages();
             self.cancel_native_ui();
             self.cancel_plugin_runtime();

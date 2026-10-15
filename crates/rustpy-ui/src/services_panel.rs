@@ -60,6 +60,7 @@ pub enum ServiceId {
     RemoteDevelopment(u64, String),
     PluginJob(u64),
     WindowOperation(u64),
+    DockerSnapshot(u64, String),
     Notebook(u64),
     Console(u64),
     Terminal(u64),
