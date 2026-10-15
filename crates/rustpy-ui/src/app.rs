@@ -9206,7 +9206,7 @@ impl IdeApp {
             BottomTool::Problems => self.problems_view(ui),
             BottomTool::Todo => self.todo_view(ui),
             BottomTool::Notifications => self.notifications_view(ui),
-            BottomTool::SciView => self.py_console.scientific_ui(ui),
+            BottomTool::SciView => {if let Some(session)=&mut self.debug{crate::debug_backend_workspace::show_table(ui,session);}self.py_console.scientific_ui(ui);},
             BottomTool::PythonConsole => {
                 let mono = egui::FontId::new(
                     self.settings.editor.font_size.max(10.0),
@@ -11082,6 +11082,7 @@ impl eframe::App for IdeApp {
         self.poll_diagnostic_export();
         self.poll_debug_sessions(&ctx);
         self.poll_debug(&ctx);
+        if self.debug.as_mut().is_some_and(|session|std::mem::take(&mut session.backend.scientific_requested)){self.bottom=Some(BottomTool::SciView);}
         self.configure_package_context();
         if self.packages_panel.poll() {
             ctx.request_repaint();

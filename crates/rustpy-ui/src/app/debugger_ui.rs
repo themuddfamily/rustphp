@@ -66,6 +66,7 @@ impl IdeApp {
     pub(super) fn debug_launch_setup(&self) -> LaunchSetup {
         let s = &self.settings.debugger;
         let mut backend = s.workspace.clone();
+        backend.collect_runtime_types |= self.settings.collect_runtime_types;
         backend.breakpoints = self
             .breakpoints
             .all()
@@ -719,6 +720,10 @@ impl IdeApp {
             &mut workspace.sub_process,
             "Debug subprocesses and multiprocessing",
         );
+        ui.checkbox(
+            &mut workspace.collect_runtime_types,
+            "Collect runtime types for code insight",
+        );
         ui.checkbox(&mut workspace.django, "Django template debugging");
         ui.checkbox(&mut workspace.jinja, "Jinja template debugging");
         ui.horizontal(|ui| {
@@ -742,6 +747,27 @@ impl IdeApp {
         ui.checkbox(
             &mut workspace.use_monitoring,
             "Allow Python monitoring when available",
+        );
+        ui.collapsing("Do not step into", |ui| {
+            let mut remove = None;
+            for (index, pattern) in workspace.step_filters.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(pattern);
+                    if ui.button("Remove").clicked() {
+                        remove = Some(index);
+                    }
+                });
+            }
+            if let Some(index) = remove {
+                workspace.step_filters.remove(index);
+            }
+            if ui.button("Add path filter").clicked() {
+                workspace.step_filters.push(String::new());
+            }
+        });
+        ui.checkbox(
+            &mut workspace.jump_to_source,
+            "Jump to source on suspension",
         );
         ui.horizontal(|ui| {
             ui.label("Variable loading");

@@ -2,13 +2,14 @@
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-#[derive(Default)]
 pub struct BackendWorkspace {
     pub subprocesses: Vec<Value>,
     pub labels: BTreeMap<String, String>,
     pub label_input: String,
     pub value_view: Option<(String, String, String)>,
     pub data_view: Option<Value>,
+    pub data_expression: String,
+    pub scientific_requested: bool,
     pub renderer: String,
     pub offset: usize,
     pub rows: usize,
@@ -24,4 +25,33 @@ pub struct BackendWorkspace {
     pub async_tasks: Option<String>,
     pub system_info: Option<Value>,
     pub pending_view: bool,
+}
+
+impl Default for BackendWorkspace {
+    fn default() -> Self {
+        Self {
+            subprocesses: Vec::new(),
+            labels: BTreeMap::new(),
+            label_input: String::new(),
+            value_view: None,
+            data_view: None,
+            data_expression: String::new(),
+            scientific_requested: false,
+            renderer: String::new(),
+            offset: 0,
+            rows: 100,
+            columns: 100,
+            filter: String::new(),
+            sort_column: 0,
+            heatmap: false,
+            number_precision: 6,
+            slice: String::new(),
+            page_counts: HashMap::new(),
+            page_more: HashSet::new(),
+            dependencies: HashSet::new(),
+            async_tasks: None,
+            system_info: None,
+            pending_view: false,
+        }
+    }
 }

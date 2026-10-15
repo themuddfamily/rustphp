@@ -85,7 +85,10 @@ impl DebugSession {
         let decoded = decode_python_string(text);
         if kind == "table" {
             match serde_json::from_str(&decoded) {
-                Ok(table) => self.backend.data_view = Some(table),
+                Ok(table) => {
+                    self.backend.data_view = Some(table);
+                    self.backend.data_expression = expression;
+                }
                 Err(error) => self
                     .errors
                     .push(format!("Cannot decode data view: {error}")),

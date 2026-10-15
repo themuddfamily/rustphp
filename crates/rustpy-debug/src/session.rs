@@ -401,11 +401,22 @@ impl DebugSession {
             .windows(2)
             .position(|pair| pair == ["-m", "debugpy"])
             .ok_or_else(|| anyhow::anyhow!("Missing debugpy command entrypoint"))?;
+        let bootstrap_source = if setup.options.backend.collect_runtime_types {
+            format!(
+                "{}\ninstall({}, {})\n{}",
+                include_str!("backend_runtime_types.py"),
+                serde_json::to_string(&project_root.to_string_lossy()).unwrap(),
+                serde_json::to_string(
+                    &rustpy_run::typecollect::output_path(project_root).to_string_lossy()
+                )
+                .unwrap(),
+                crate::bootstrap::PYTHON
+            )
+        } else {
+            crate::bootstrap::PYTHON.to_owned()
+        };
         let mut actual_args = debug_args.clone();
-        actual_args.splice(
-            module..module + 2,
-            ["-c".into(), crate::bootstrap::PYTHON.into()],
-        );
+        actual_args.splice(module..module + 2, ["-c".into(), bootstrap_source]);
         let (tx, rx) = unbounded();
         let mut cmd = Command::new(&program);
         if !cfg.workflow.inherit_environment {

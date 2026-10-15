@@ -1336,6 +1336,11 @@ impl DebugPanel {
                 events.push(DebugEvent::Evaluate(expr.clone()));
                 ui.close();
             }
+            if ui.button("Evaluate in Console").clicked() {
+                rustpy_console::debugger::evaluate_in_console(session, &expr);
+                self.tab = DebugTab::Console;
+                ui.close();
+            }
             ui.menu_button("View value", |ui| {
                 for (label, kind) in [
                     ("Text", "text"),
