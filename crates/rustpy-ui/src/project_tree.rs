@@ -1514,7 +1514,9 @@ impl ProjectTree {
         let resp = ui.interact(
             rect,
             ui.id().with(("project-row", &entry.path)),
-            Sense::click_and_drag(),
+            // The tree is one keyboard focus owner. Rows retain pointer/DnD
+            // interaction without inserting extra stops into Tab traversal.
+            Sense::CLICK | Sense::DRAG,
         );
         let selected = self.selected.as_deref() == Some(entry.path.as_path())
             || self.selected_paths.contains(&entry.path);

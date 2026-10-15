@@ -468,8 +468,12 @@ mod tests {
     fn settings_environment_completion_does_not_select_another_projects_interpreter() {
         let original = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
-        let mut app = IdeApp::new(Settings::default(), None);
+        let mut settings = Settings::default();
+        assert!(settings.trust_project(other.path()));
+        let mut app = IdeApp::new(settings, None);
         let root = other.path().to_path_buf();
+        app.project_trust_identity =
+            Some(rustpy_settings::trust::DirectoryIdentity::capture(&root).unwrap());
         app.project = Some(Project {
             root: root.clone(),
             tree: ProjectTree::new(root.clone()),
@@ -482,6 +486,7 @@ mod tests {
             git_refreshed: -100.0,
             git_branch: None,
         });
+        assert!(!app.project_safe_mode());
         let target = original.path().join(".venv");
         let mut service = Setup::new(
             original.path().into(),

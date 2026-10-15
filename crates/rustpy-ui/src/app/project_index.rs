@@ -880,6 +880,13 @@ mod tests {
         // the Project view's Refresh rebuild the list.
         app.fs_watcher = None;
         app.fs_events = None;
+        // Invalidate Caches now asks for explicit maintenance confirmation.
+        // This fixture exercises the accepted non-destructive rebuild route.
+        app.dialog_workspace.prefs.remember("rebuild-caches", true);
+        assert_eq!(
+            app.dialog_workspace.prefs.answer("rebuild-caches"),
+            Some(true)
+        );
         for (i, action) in [Action::Synchronize, Action::InvalidateCaches]
             .into_iter()
             .enumerate()
