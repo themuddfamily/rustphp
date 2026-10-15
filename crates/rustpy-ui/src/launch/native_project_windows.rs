@@ -185,6 +185,9 @@ impl Host {
     pub(super) fn insert_initial(&mut self, mut shell: super::IdeShell, ctx: &egui::Context) {
         let id =
             egui::ViewportId::from_hash_of(("project", shell.server.as_ref().unwrap().window_id()));
+        shell
+            .app
+            .bind_project_window_identity(shell.server.as_ref().unwrap().window_id());
         shell.app.bind_native_project_window(Binding {
             viewport: id,
             sender: self.sender.clone(),

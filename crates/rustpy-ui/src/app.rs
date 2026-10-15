@@ -174,6 +174,7 @@ mod move_ui;
 mod native_project_windows;
 mod native_skeleton_ui;
 mod native_ui;
+mod project_windows;
 mod navigation;
 mod navigation_bar;
 mod navigation_history;
@@ -792,6 +793,7 @@ struct StartupTerminalDispatch {
 pub struct IdeApp {
     native_ui: native_ui::State,
     native_project_binding: Option<crate::launch::native_project_windows::Binding>,
+    project_windows: project_windows::State,
     settings: Settings,
     theme: UiTheme,
     scheme: ColorScheme,
@@ -1099,6 +1101,7 @@ impl IdeApp {
         let mut app = Self {
             native_ui: Default::default(),
             native_project_binding: None,
+            project_windows: Default::default(),
             settings,
             theme,
             scheme,
@@ -6526,6 +6529,9 @@ impl IdeApp {
             RunManageTask => {
                 self.open_frameworks();
             }
+            ShowProjectWindows => self.show_project_windows(),
+            NextProjectWindow => self.cycle_project_windows(false),
+            PreviousProjectWindow => self.cycle_project_windows(true),
             MergeAllProjectWindows => self.merge_all_project_windows_native(),
             OpenProject => {
                 let start = self
@@ -7959,6 +7965,8 @@ impl IdeApp {
             });
             ui.menu_button("Window", |ui| {
                 if crate::custom_menus::render(ui,"main.window",|ui,a|item(ui,&mut pending,a)){return;}
+                ui.menu_button("Project Windows", |ui| self.project_windows_menu(ui));
+                for action in [Action::NextProjectWindow, Action::PreviousProjectWindow] { item(ui, &mut pending, action); }
                 #[cfg(target_os = "macos")]
                 ui.add_enabled_ui(self.native_project_window_merge_available(), |ui| {
                     item(ui, &mut pending, Action::MergeAllProjectWindows);
@@ -12131,6 +12139,8 @@ impl eframe::App for IdeApp {
         self.updates_tick(&ctx);
         self.settings_sync_tick(&ctx, true);
         if !self.exit_requested {
+            self.project_windows_tick(&ctx);
+            self.project_windows_ui(&ctx);
             self.native_ui_tick(&ctx);
             self.native_ui_windows(&ctx);
         }
