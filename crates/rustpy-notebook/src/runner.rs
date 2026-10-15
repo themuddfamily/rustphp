@@ -986,7 +986,9 @@ fn output_size(output: &Output) -> usize {
             traceback,
             ..
         } => ename.len() + evalue.len() + traceback.iter().map(String::len).sum::<usize>(),
-        Output::Unknown(value) => value.to_string().len(),
+        Output::Unknown(value) => serde_json::to_vec(value)
+            .map(|encoded| encoded.len())
+            .unwrap_or(usize::MAX),
     }
 }
 
