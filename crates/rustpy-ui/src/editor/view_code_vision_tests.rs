@@ -229,7 +229,11 @@ fn actual_unicode_header_click_and_drag_never_edit_or_move_source() {
         .drop_without_applying_deltas();
         assert_eq!(state.carets, carets, "header pointer frame at {time}");
         assert_eq!(state.doc.text(), source, "header pointer frame at {time}");
-        assert_eq!(state.doc.version(), version, "header pointer frame at {time}");
+        assert_eq!(
+            state.doc.version(),
+            version,
+            "header pointer frame at {time}"
+        );
     }
     assert_eq!(state.carets, carets);
     assert_eq!(state.doc.text(), source);

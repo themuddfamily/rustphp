@@ -82,9 +82,14 @@ fn arms(tokens: &[Token<'_>]) -> HashSet<String> {
             loop {
                 // handle_action uses both imported variants and explicitly
                 // qualified Action variants, including mixed or-patterns.
-                if matches!(pattern.get(index..index + 3), Some([
-                    Token::Word("Action"), Token::Punct(b':'), Token::Punct(b':')
-                ])) {
+                if matches!(
+                    pattern.get(index..index + 3),
+                    Some([
+                        Token::Word("Action"),
+                        Token::Punct(b':'),
+                        Token::Punct(b':')
+                    ])
+                ) {
                     index += 3;
                 }
                 let Some(Token::Word(name)) = pattern.get(index) else {

@@ -667,11 +667,8 @@ fn final_newline_precedence_is_independent_and_explicit_false_removes_newlines()
     // EditorConfig false enforces no final newline; an absent property preserves
     // existing newlines when the IDE's insertion preference is disabled.
     assert_eq!(std::fs::read(&path).unwrap(), b"nonempty");
-    let (_directory, mut app, path) = fixture(
-        "unconstrained.txt",
-        b"nonempty\n\n\n",
-        "root=true\n[*]\n",
-    );
+    let (_directory, mut app, path) =
+        fixture("unconstrained.txt", b"nonempty\n\n\n", "root=true\n[*]\n");
     app.settings.editor.ensure_newline_at_eof = false;
     assert!(app.save_tab(0));
     assert_eq!(std::fs::read(&path).unwrap(), b"nonempty\n\n\n");

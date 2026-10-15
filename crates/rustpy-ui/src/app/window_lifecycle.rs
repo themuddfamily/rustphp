@@ -490,7 +490,11 @@ impl IdeApp {
     /// Physical close waits for every live tab and every dropped terminal owner.
     /// Stop is a request; reader drain and child retirement remain observable.
     pub(super) fn terminal_retirement_pending(&mut self, ctx: &egui::Context) -> bool {
-        let live = self.terminal_panel.tabs.iter_mut().any(|tab| tab.terminal.is_alive());
+        let live = self
+            .terminal_panel
+            .tabs
+            .iter_mut()
+            .any(|tab| tab.terminal.is_alive());
         let retained = !rustpy_terminal::poll_retiring_terminals().is_empty();
         if live || retained {
             ctx.request_repaint_after(std::time::Duration::from_millis(25));
@@ -1064,49 +1068,96 @@ mod tests {
     #[test]
     fn committed_close_waits_for_live_and_dropped_terminal_reader_retirement() {
         let (root, mut app) = fixture();
-        app.terminal_panel.open_command("retirement barrier", "/bin/sh",
-            &["-c".into(), "tty; exec sleep 30".into()], root.path(), &[]).unwrap();
+        app.terminal_panel
+            .open_command(
+                "retirement barrier",
+                "/bin/sh",
+                &["-c".into(), "tty; exec sleep 30".into()],
+                root.path(),
+                &[],
+            )
+            .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let slave = loop {
-            if let Some(path) = app.terminal_panel.tabs[0].terminal.contents().lines()
-                .map(str::trim).find(|line| line.starts_with("/dev/")) {
-                break std::fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+            if let Some(path) = app.terminal_panel.tabs[0]
+                .terminal
+                .contents()
+                .lines()
+                .map(str::trim)
+                .find(|line| line.starts_with("/dev/"))
+            {
+                break std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(path)
+                    .unwrap();
             }
-            assert!(std::time::Instant::now() < deadline, "terminal did not publish its slave device");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "terminal did not publish its slave device"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
         // This separately owned slave descriptor is a real deterministic EOF
         // barrier. Killing the owned child cannot retire the reader until released.
-        let owner = app.terminal_panel.tabs[0].terminal.lifecycle_stamp()
-            .split(':').take(3).collect::<Vec<_>>().join(":");
+        let owner = app.terminal_panel.tabs[0]
+            .terminal
+            .lifecycle_stamp()
+            .split(':')
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(":");
         let context = egui::Context::default();
-        assert!(matches!(app.prepare_coordinated_quit("terminal-drain"), QuitProgress::PendingProcesses { .. }));
+        assert!(matches!(
+            app.prepare_coordinated_quit("terminal-drain"),
+            QuitProgress::PendingProcesses { .. }
+        ));
         app.answer_coordinated_quit("terminal-drain", QuitAnswer::Continue);
         app.answer_coordinated_quit("terminal-drain", QuitAnswer::Discard);
-        let QuitProgress::Prepared { guard } = app.answer_coordinated_quit("terminal-drain", QuitAnswer::Discard) else {
+        let QuitProgress::Prepared { guard } =
+            app.answer_coordinated_quit("terminal-drain", QuitAnswer::Discard)
+        else {
             panic!("terminal close was not prepared with consent")
         };
         app.commit_coordinated_quit("terminal-drain", &guard, |transaction, actual| {
             assert_eq!(transaction, "terminal-drain");
             assert_eq!(actual, &guard);
             Ok(())
-        }).unwrap();
+        })
+        .unwrap();
         assert!(app.exit_requested);
-        assert!(app.terminal_retirement_pending(&context), "Stop request alone cannot authorize close");
+        assert!(
+            app.terminal_retirement_pending(&context),
+            "Stop request alone cannot authorize close"
+        );
         for dropped in [false, true] {
-            if dropped { app.terminal_panel.close(0); }
+            if dropped {
+                app.terminal_panel.close(0);
+            }
             assert!(app.terminal_retirement_pending(&context));
-            let mut output = context.run_ui(Default::default(), |ui| app.coordinated_quit_guard_ui(ui.ctx()));
+            let mut output = context.run_ui(Default::default(), |ui| {
+                app.coordinated_quit_guard_ui(ui.ctx())
+            });
             output.textures_delta.clear(); // clear before assertions can unwind
             let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
-            assert!(commands.iter().any(|command| matches!(command, egui::ViewportCommand::CancelClose)));
-            assert!(!commands.iter().any(|command| matches!(command, egui::ViewportCommand::Close)));
+            assert!(commands
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::CancelClose)));
+            assert!(!commands
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::Close)));
             output.drop_without_applying_deltas();
         }
         drop(slave);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while rustpy_terminal::poll_retiring_terminals().iter().any(|stamp| stamp.starts_with(&owner)) {
-            assert!(std::time::Instant::now() < deadline, "captured terminal did not physically retire");
+        while rustpy_terminal::poll_retiring_terminals()
+            .iter()
+            .any(|stamp| stamp.starts_with(&owner))
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "captured terminal did not physically retire"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }

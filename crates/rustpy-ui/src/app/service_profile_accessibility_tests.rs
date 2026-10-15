@@ -24,7 +24,10 @@ fn retain_docker_catalog(f: &mut Fixture) {
     // Model the host admission normally performed by the update loop, then
     // pause refreshes so rendering the injected catalog cannot start a daemon.
     f.app.services_panel.docker_enabled = true;
-    f.app.services_panel.docker.set_admission(true, f.root.path());
+    f.app
+        .services_panel
+        .docker
+        .set_admission(true, f.root.path());
     f.app.services_panel.docker.cancel();
     assert!(f.app.services_panel.docker.admitted());
     assert!(f.app.services_panel.docker.pending().is_none());

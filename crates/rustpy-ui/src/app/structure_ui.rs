@@ -52,13 +52,11 @@ fn structure_row_label(
     );
     let full = format!("{prefix}{}", row.item.detail);
     let response = ui.selectable_label(selected, if details { full.clone() } else { prefix });
-    response
-        .ctx
-        .accesskit_node_builder(response.id, |node| {
-            node.set_role(egui::accesskit::Role::TreeItem);
-            node.set_selected(selected);
-            node.set_label(full.clone());
-        });
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::TreeItem);
+        node.set_selected(selected);
+        node.set_label(full.clone());
+    });
     response.on_hover_text(full)
 }
 

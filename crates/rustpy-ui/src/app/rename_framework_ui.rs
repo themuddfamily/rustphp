@@ -171,7 +171,8 @@ mod tests {
             shapes = std::mem::take(&mut output.shapes);
             output.drop_without_applying_deltas();
             if pass == 0 {
-                let Dialog::FrameworkRename(retained) = std::mem::replace(&mut app.dialog, Dialog::None)
+                let Dialog::FrameworkRename(retained) =
+                    std::mem::replace(&mut app.dialog, Dialog::None)
                 else {
                     panic!("rename dialog disappeared during its sizing frame")
                 };

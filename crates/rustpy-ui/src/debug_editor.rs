@@ -1267,8 +1267,7 @@ mod tests {
         // never to pointer motion or a hidden evaluate request.
         let locals = session.scopes[0].variables_reference;
         session.request_variables(locals);
-        while !session.variables.contains_key(&locals)
-            && std::time::Instant::now() < ready_deadline
+        while !session.variables.contains_key(&locals) && std::time::Instant::now() < ready_deadline
         {
             session.poll();
             std::thread::sleep(std::time::Duration::from_millis(20));

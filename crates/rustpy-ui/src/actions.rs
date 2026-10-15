@@ -1072,14 +1072,23 @@ mod tests {
     fn named_keys_roundtrip_without_shortcut_separator_or_glyph_ambiguity() {
         for &key in egui::Key::ALL {
             for (ctrl, alt, shift) in [(false, false, false), (true, true, true)] {
-                let chord = KeyChord { key, ctrl, alt, shift };
+                let chord = KeyChord {
+                    key,
+                    ctrl,
+                    alt,
+                    shift,
+                };
                 let text = chord.to_string();
                 assert_eq!(KeyChord::parse(&text), Some(chord), "{text}");
                 assert!(shortcuts::Shortcut::parse(&text).is_none(), "{text}");
             }
         }
-        for (alias, canonical) in [("ArrowDown", "Down"), ("Ctrl+Num1", "Ctrl+1"),
-            ("Ctrl+Comma", "Ctrl+Comma"), ("Ctrl+Plus", "Ctrl+Plus")] {
+        for (alias, canonical) in [
+            ("ArrowDown", "Down"),
+            ("Ctrl+Num1", "Ctrl+1"),
+            ("Ctrl+Comma", "Ctrl+Comma"),
+            ("Ctrl+Plus", "Ctrl+Plus"),
+        ] {
             assert_eq!(KeyChord::parse(alias).unwrap().to_string(), canonical);
             assert_eq!(KeyChord::parse(alias), KeyChord::parse(canonical));
         }
@@ -1120,23 +1129,34 @@ mod tests {
                 for s in shortcuts.as_array().unwrap() {
                     let raw = s.as_str().unwrap();
                     let extended = shortcuts::Shortcut::parse(raw);
-                    let canonical = extended.as_ref().map(|shortcut| shortcut.text())
+                    let canonical = extended
+                        .as_ref()
+                        .map(|shortcut| shortcut.text())
                         .unwrap_or_else(|| KeyChord::parse(raw).unwrap().to_string());
-                    assert!(km.shortcut_definitions(a).contains(&canonical),
-                        "{name}: {s} should run {id}");
+                    assert!(
+                        km.shortcut_definitions(a).contains(&canonical),
+                        "{name}: {s} should run {id}"
+                    );
                     // Compare semantic identities, then exercise dispatch: raw preset
                     // aliases (ArrowDown, Num1) need not equal canonical names (Down, 1).
                     let dispatched = match extended {
                         None => km.lookup(KeyChord::parse(raw).unwrap()),
-                        Some(shortcuts::Shortcut::Sequence(keys)) =>
-                            km.sequence_action(keys[0], keys[1]),
-                        Some(shortcuts::Shortcut::ControlSequence(keys)) =>
-                            km.control_sequence_action(keys[0], keys[1]),
-                        Some(shortcuts::Shortcut::PhysicalControl(chord)) =>
-                            km.physical_control_action(chord.key, egui::Modifiers {
-                                ctrl: true, alt: chord.alt, shift: chord.shift,
-                                ..Default::default()
-                            }),
+                        Some(shortcuts::Shortcut::Sequence(keys)) => {
+                            km.sequence_action(keys[0], keys[1])
+                        }
+                        Some(shortcuts::Shortcut::ControlSequence(keys)) => {
+                            km.control_sequence_action(keys[0], keys[1])
+                        }
+                        Some(shortcuts::Shortcut::PhysicalControl(chord)) => km
+                            .physical_control_action(
+                                chord.key,
+                                egui::Modifiers {
+                                    ctrl: true,
+                                    alt: chord.alt,
+                                    shift: chord.shift,
+                                    ..Default::default()
+                                },
+                            ),
                         other => panic!("{name}: add a dispatch assertion for {other:?}"),
                     };
                     assert_eq!(dispatched, Some(a), "{name}: {s} should dispatch {id}");

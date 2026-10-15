@@ -429,8 +429,11 @@ pub fn prepare_patch(input: &str, strip: usize, reverse: bool) -> Result<String,
             } else if lines[i].starts_with("@@ ") {
                 in_hunk = true;
             }
-            if !in_hunk && lines[i].starts_with("+++ ")
-                && lines.get(i + 1).is_some_and(|line| line.starts_with("--- "))
+            if !in_hunk
+                && lines[i].starts_with("+++ ")
+                && lines
+                    .get(i + 1)
+                    .is_some_and(|line| line.starts_with("--- "))
             {
                 result.push_str(lines[i + 1]);
                 result.push_str(lines[i]);
@@ -439,10 +442,17 @@ pub fn prepare_patch(input: &str, strip: usize, reverse: bool) -> Result<String,
                 let mut removed = String::new();
                 let mut added = String::new();
                 while i < lines.len() && lines[i].starts_with(['+', '-']) {
-                    let target = if lines[i].starts_with('-') { &mut removed } else { &mut added };
+                    let target = if lines[i].starts_with('-') {
+                        &mut removed
+                    } else {
+                        &mut added
+                    };
                     target.push_str(lines[i]);
                     i += 1;
-                    if lines.get(i).is_some_and(|line| line.starts_with("\\ No newline")) {
+                    if lines
+                        .get(i)
+                        .is_some_and(|line| line.starts_with("\\ No newline"))
+                    {
                         target.push_str(lines[i]);
                         i += 1;
                     }
@@ -1485,13 +1495,16 @@ mod tests {
         let repo = GitRepo::init(directory.path()).unwrap();
         let path = directory.path().join("x.py");
         std::fs::write(&path, "a\n").unwrap();
-        repo.commit(std::slice::from_ref(&path), "initial", false).unwrap();
+        repo.commit(std::slice::from_ref(&path), "initial", false)
+            .unwrap();
         std::fs::write(&path, "b\n").unwrap();
         repo.workspace_apply_patch(&reverse, false, true).unwrap();
         repo.workspace_apply_patch(&reverse, false, false).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\n");
-        repo.workspace_apply_patch(&selected[0], false, true).unwrap();
-        repo.workspace_apply_patch(&selected[0], false, false).unwrap();
+        repo.workspace_apply_patch(&selected[0], false, true)
+            .unwrap();
+        repo.workspace_apply_patch(&selected[0], false, false)
+            .unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(), "b\n");
     }
     #[test]

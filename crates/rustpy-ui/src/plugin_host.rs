@@ -780,7 +780,10 @@ mod tests {
             keymap_with("VS Code", &plugins).lookup(chord("Ctrl+P")),
             Some(Action::GoToFile)
         );
-        assert!(is_plugin_keymap("Plugin Navigation", &plugins) && !is_plugin_keymap("VS Code", &plugins));
+        assert!(
+            is_plugin_keymap("Plugin Navigation", &plugins)
+                && !is_plugin_keymap("VS Code", &plugins)
+        );
         assert_eq!(keymap_with("Gone", &plugins).name, "Default");
     }
 

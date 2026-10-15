@@ -2923,8 +2923,14 @@ mod tests {
         };
         paint(&mut popup, 0.0, None);
         paint(&mut popup, 0.1, None);
-        assert!(popup.pending_since.is_none(), "an explicit completed search already captured these inputs");
-        assert!(popup.job.is_none(), "painting must not restart identical search work");
+        assert!(
+            popup.pending_since.is_none(),
+            "an explicit completed search already captured these inputs"
+        );
+        assert!(
+            popup.job.is_none(),
+            "painting must not restart identical search work"
+        );
         let (update, _) = paint(&mut popup, 0.2, Some(egui::Key::ArrowDown));
         assert_eq!(popup.selected, 1);
         let status = update
