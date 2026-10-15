@@ -987,6 +987,10 @@ impl EditorState {
 
     /// Ctrl+Shift+J: join each selected line with the next.
     pub fn join_lines(&mut self) {
+        self.join_lines_with_options(&EditOptions::default());
+    }
+
+    pub fn join_lines_with_options(&mut self, opts: &EditOptions) {
         let group = self.group_for(LastOp::Other);
         let mut edits = Vec::new();
         // Caret for each block: the first join point (absolute, pre-edit start + offset).
@@ -1004,35 +1008,27 @@ impl EditorState {
             // around whitespace-only lines, and the whole batch was rejected.
             let mut joined = self.doc.line_text(a).to_string();
             let mut first_join = None;
+            let mut previous_indent = indent_width(&joined, opts.tab_size);
             for l in a + 1..=end_line {
                 let next = self.doc.line_text(l);
-                let mut cur = joined.trim_end().to_string();
-                let mut next_trimmed = next.trim_start();
-                // A backslash continuation is no longer needed on one line.
-                let continued = python && cur.ends_with('\\') && !cur.trim_start().starts_with('#');
-                if continued {
-                    cur.pop();
-                    cur = cur.trim_end().to_string();
+                if python {
+                    let next_indent = indent_width(&next, opts.tab_size);
+                    if let Some((result, point)) = super::join_lines::python(&joined, &next, previous_indent, next_indent) {
+                        first_join.get_or_insert(point);
+                        joined = result;
+                    } else {
+                        joined.push('\n');
+                        joined.push_str(&next);
+                    }
+                    if !next.trim().is_empty() { previous_indent = next_indent; }
+                    continue;
                 }
+                let cur = joined.trim_end().to_string();
+                let mut next_trimmed = next.trim_start();
                 if let Some(c) = comment {
                     if cur.trim_start().starts_with(c) && next_trimmed.starts_with(c) {
                         next_trimmed = next_trimmed[c.len()..].trim_start();
                     }
-                }
-                // `"abc" \` + `"def"`: one literal (implicit concatenation).
-                let quote = cur.chars().last().filter(|q| *q == '"' || *q == '\'');
-                if continued
-                    && quote.is_some_and(|q| {
-                        next_trimmed.starts_with(q)
-                            && !next_trimmed.starts_with(&format!("{q}{q}"))
-                            && !cur.ends_with(&format!("{q}{q}{q}"))
-                    })
-                {
-                    cur.pop();
-                    next_trimmed = &next_trimmed[1..];
-                    first_join.get_or_insert(cur.len());
-                    joined = format!("{cur}{next_trimmed}");
-                    continue;
                 }
                 let sep = if cur.trim().is_empty()
                     || next_trimmed.is_empty()
@@ -1046,6 +1042,7 @@ impl EditorState {
                 first_join.get_or_insert(cur.len());
                 joined = format!("{cur}{sep}{next_trimmed}");
             }
+            if first_join.is_none() { continue; }
             let range = TextRange::new(
                 self.doc.line_range(a).start(),
                 self.doc.line_range(end_line).end(),

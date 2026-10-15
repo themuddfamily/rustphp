@@ -147,12 +147,15 @@ impl EditorState {
         self.apply(edits, carets, EditGroup::Separate, Some("Hard Wrap"));
     }
 }
-fn protected_comment(comment: &str) -> bool {
+pub(crate) fn protected_comment(comment: &str) -> bool {
     let text = comment.to_ascii_lowercase();
     // Conservatively preserve prose mentioning these markers too: wrapping a
     // line directive can change inspections, type checking, formatting or folds.
     [
         "noqa",
+        "noinspection",
+        "pyright:",
+        "mypy:",
         "type: ignore",
         "pylint:",
         "fmt:",

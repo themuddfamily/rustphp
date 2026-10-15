@@ -2659,7 +2659,7 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
         AddCaretBelow => state.clone_caret(true),
         DuplicateLine => state.duplicate(),
         DeleteLine => state.delete_lines(),
-        JoinLines => state.join_lines(),
+        JoinLines => state.join_lines_with_options(opts),
         MoveLineUp => state.move_lines(false),
         MoveLineDown => state.move_lines(true),
         MoveStatementUp => state.move_statement(false),

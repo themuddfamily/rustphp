@@ -14,6 +14,7 @@ pub mod file_backups;
 pub mod find;
 pub mod gutter_actions;
 pub mod hard_wrap;
+mod join_lines;
 pub mod indent_options;
 pub(crate) mod language_injections;
 pub mod line_commands;

@@ -144,7 +144,7 @@ fn duplicate_delete_move_join() {
     assert_eq!(e.doc.text(), "one\nthree\ntwo");
     caret_at(&mut e, 0, 0);
     e.join_lines();
-    assert_eq!(e.doc.text(), "one three\ntwo");
+    assert_eq!(e.doc.text(), "one; three\ntwo");
     let mut e = ed("# a\n# b");
     e.join_lines();
     assert_eq!(e.doc.text(), "# a b");
@@ -718,7 +718,7 @@ fn join_lines_handles_blank_lines_and_continuations() {
     let mut e = ed("a = 1\n    \nb = 2\n");
     e.set_carets(vec![Caret::new(ts(0), ts(12))]);
     e.join_lines();
-    assert_eq!(e.doc.text(), "a = 1 b = 2\n");
+    assert_eq!(e.doc.text(), "a = 1; b = 2\n");
     // A backslash continuation goes away; adjacent literals merge.
     let mut e = ed("x = 1 + \\\n    2\n");
     e.join_lines();
