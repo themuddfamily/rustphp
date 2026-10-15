@@ -43,7 +43,7 @@ pub(super) fn format(source: &str) -> Result<String, Error> {
     let mut scanner = Scanner::new(source.chars());
     let mut edits = Vec::new();
     let mut count = 0usize;
-    while let Some(token) = scanner.next() {
+    for token in scanner.by_ref() {
         count += 1;
         if count > super::MAX_TOKENS {
             return Err(Error::Budget("YAML tokens"));

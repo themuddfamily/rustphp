@@ -161,10 +161,10 @@ fn tokens(source: &str) -> Result<Vec<Token<'_>>, Error> {
         {
             at += 1;
             while let Some(byte) = bytes.get(at) {
-                if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_') {
-                    at += 1;
-                } else if matches!(byte, b'+' | b'-')
-                    && matches!(bytes.get(at - 1), Some(b'e' | b'E'))
+                if byte.is_ascii_alphanumeric()
+                    || matches!(byte, b'.' | b'_')
+                    || (matches!(byte, b'+' | b'-')
+                        && matches!(bytes.get(at - 1), Some(b'e' | b'E')))
                 {
                     at += 1;
                 } else {
