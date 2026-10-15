@@ -13,7 +13,14 @@ impl Default for Settings {
         Self {
             collect_usage_statistics: false,
             profiler_program: "samply".into(),
-            debugger_program: if cfg!(windows) { "cdb" } else if cfg!(target_os="macos") { "lldb" } else { "gdb" }.into(),
+            debugger_program: if cfg!(windows) {
+                "cdb"
+            } else if cfg!(target_os = "macos") {
+                "lldb"
+            } else {
+                "gdb"
+            }
+            .into(),
             profile_seconds: 10,
         }
     }

@@ -12,6 +12,22 @@ pub(super) struct DiagnosticExport {
     job: Option<TaskHandle<BundleReport>>,
 }
 
+impl DiagnosticExport {
+    pub(super) fn stamp(&self) -> Option<u64> {
+        self.job.as_ref().map(TaskHandle::id)
+    }
+    /// No UI publication while final shutdown drains this noncancellable export.
+    pub(super) fn retire(&mut self) -> bool {
+        if let Some(result) = self.job.as_mut().and_then(TaskHandle::try_result) {
+            if let Err(error) = result {
+                log::warn!("Diagnostic export failed during shutdown: {error}");
+            }
+            self.job = None;
+        }
+        self.job.is_some()
+    }
+}
+
 impl IdeApp {
     pub(super) fn collect_diagnostics(&mut self) {
         if self.diagnostic_export.job.is_some() {

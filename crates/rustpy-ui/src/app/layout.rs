@@ -719,6 +719,8 @@ impl IdeApp {
         out.extend(self.deploy.pending_transfers().into_iter().map(|(_, label, _)| label));
         out.extend(self.notebook_process_labels());
         out.extend(self.database_process_labels());
+        if let Some((_, title)) = self.ide_capture_owner() { out.push(title); }
+        if self.diagnostic_export.stamp().is_some() { out.push("Collecting diagnostic data (must finish before exit)".into()); }
         if self.network_security_pending() { out.push("Password-store operations (must finish before exit)".into()); }
         if self.data_files.busy() {
             out.push("Data-file operation".into());
@@ -944,6 +946,7 @@ impl IdeApp {
     }
 
     pub(super) fn terminate_processes(&mut self) {
+        self.stop_ide_capture(None);
         self.db_panel.stop_all_database();
         self.stop_update_transfer();
         self.deploy.cancel_all();

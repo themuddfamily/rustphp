@@ -73,6 +73,7 @@ mod deployment_host;
 #[cfg(test)]
 mod declaration_navigation_tests;
 mod diagnostics;
+mod diagnostics_workspace;
 mod directory_comparison_ui;
 pub(crate) mod directory_diff;
 mod document_markers;
@@ -1021,6 +1022,7 @@ pub struct IdeApp {
     /// Background tasks, code analysis scheduling, Power Save Mode, freeze detector.
     bg: background::BackgroundState,
     diagnostic_export: diagnostics::DiagnosticExport,
+    diagnostics_workspace: diagnostics_workspace::State,
     /// Balloons and the Notifications tool window.
     notifications: crate::notifications::NotificationCenter,
     /// Tool-window layout, view modes and the exit question.
@@ -1264,6 +1266,7 @@ impl IdeApp {
             docs: Default::default(),
             bg: Default::default(),
             diagnostic_export: Default::default(),
+            diagnostics_workspace: Default::default(),
             notifications: Default::default(),
             layout: Default::default(),
             project_index: Default::default(),
@@ -5910,6 +5913,7 @@ impl IdeApp {
             }
             CreateLauncherScript => self.create_command_line_launcher(),
             CollectDiagnostics => self.collect_diagnostics(),
+            IdeActivityMonitor | DumpIdeThreads | ProfileIdeCpu | ReportIdeIssue => self.diagnostics_action(action),
             ShowLogInFiles => {
                 let dir = rustpy_settings::Settings::log_dir();
                 let opener = if cfg!(target_os = "macos") {
@@ -7281,7 +7285,10 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Help", |ui| {
-                for a in [Action::WelcomeGuide, Action::GettingStarted, Action::StartGuidedTour, Action::HelpTopics, Action::OnlineHelp, Action::FindAction, Action::LearnIdeFeatures, Action::KeymapReference, Action::TipOfTheDay, Action::ProductivityGuide, Action::AccessibilityGuide, Action::ContactSupport, Action::SubmitFeedback, Action::ShowLogInFiles, Action::CollectDiagnostics, Action::ShowBackgroundTasks, Action::EditCustomProperties, Action::WhatsNew, Action::CheckForUpdates, Action::About] {
+                ui.menu_button("Diagnostic Tools", |ui| {
+                    for a in [Action::CollectDiagnostics, Action::IdeActivityMonitor, Action::DumpIdeThreads, Action::ProfileIdeCpu, Action::AnalyzeStackTrace] { item(ui, &mut pending, a); }
+                });
+                for a in [Action::ReportIdeIssue, Action::WelcomeGuide, Action::GettingStarted, Action::StartGuidedTour, Action::HelpTopics, Action::OnlineHelp, Action::FindAction, Action::LearnIdeFeatures, Action::KeymapReference, Action::TipOfTheDay, Action::ProductivityGuide, Action::AccessibilityGuide, Action::ContactSupport, Action::SubmitFeedback, Action::ShowLogInFiles, Action::CollectDiagnostics, Action::ShowBackgroundTasks, Action::EditCustomProperties, Action::WhatsNew, Action::CheckForUpdates, Action::About] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -11125,6 +11132,7 @@ impl eframe::App for IdeApp {
         self.db_panel.poll_database();
         if self.db_panel.database_has_owners() { ctx.request_repaint_after(std::time::Duration::from_millis(50)); }
         self.poll_diagnostic_export();
+        self.poll_ide_capture(&ctx, false);
         self.poll_debug_sessions(&ctx);
         self.poll_debug(&ctx);
         if self.debug.as_mut().is_some_and(|session|std::mem::take(&mut session.backend.scientific_requested)){self.bottom=Some(BottomTool::SciView);}
@@ -11811,6 +11819,7 @@ impl eframe::App for IdeApp {
         self.draw_notifications(&ctx);
         self.layout_frame_end(&ctx);
         self.help_workspace_tick(&ctx);
+        self.diagnostics_workspace_ui(&ctx);
         self.frame_count += 1;
         if self.run_on_start && self.frame_count == 3 {
             self.run_on_start = false;
@@ -12060,6 +12069,8 @@ impl eframe::App for IdeApp {
                     return;
                 }
             }
+            let diagnostic_capture_pending = self.poll_ide_capture(&ctx, true);
+            let diagnostic_export_pending = self.diagnostic_export.retire();
             self.stop_update_transfer();
             self.poll_update_retirement(&ctx);
             self.deploy.cancel_all();
@@ -12078,6 +12089,8 @@ impl eframe::App for IdeApp {
             self.poll_directory_comparison(&ctx);
             self.poll_native_skeletons(&ctx);
             if self.svg_jobs.is_active()
+                || diagnostic_capture_pending
+                || diagnostic_export_pending
                 || self.update_transfer_state().is_some()
                 || self.deploy.is_busy()
                 || self.data_files.busy()

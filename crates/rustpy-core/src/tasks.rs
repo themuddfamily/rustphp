@@ -30,6 +30,30 @@ use crate::events::EventBus;
 /// Identifier of a task, unique within its manager.
 pub type TaskId = u64;
 
+thread_local! {
+    static WORKER_CPU: std::cell::RefCell<Option<(usize, cpu_time::ThreadTime)>> = const { std::cell::RefCell::new(None) };
+}
+fn sample_worker_cpu(shared: &TaskShared) {
+    WORKER_CPU.with(|clock| {
+        if let Some((owner, start)) = clock.borrow().as_ref() {
+            if *owner == std::ptr::from_ref(shared) as usize {
+                if let Ok(elapsed) = start.try_elapsed() {
+                    shared.cpu_nanos.store(
+                        elapsed.as_nanos().min(u128::from(u64::MAX - 1)) as u64,
+                        Ordering::Relaxed,
+                    );
+                }
+            }
+        }
+    });
+}
+/// CPU consumed by this process, including parallel workers, when supported by the OS.
+pub fn process_cpu_time() -> Option<Duration> {
+    cpu_time::ProcessTime::try_now()
+        .ok()
+        .map(|time| time.as_duration())
+}
+
 /// Why a task produced no value.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TaskError {
@@ -107,6 +131,8 @@ pub struct TaskInfo {
     pub hidden: bool,
     /// Time since the start, or the run time of a finished task.
     pub elapsed: Duration,
+    /// CPU consumed by this task's own worker (parallel helpers have their own accounting).
+    pub cpu_time: Option<Duration>,
     /// How the task ended; `None` while it runs.
     pub outcome: Option<TaskOutcome>,
 }
@@ -141,6 +167,7 @@ struct TaskShared {
     key: Option<String>,
     started: Instant,
     fraction: AtomicU32,
+    cpu_nanos: AtomicU64,
     text: Mutex<(String, String)>,
 }
 
@@ -155,6 +182,7 @@ impl TaskShared {
             key: None,
             started: Instant::now(),
             fraction: AtomicU32::new(INDETERMINATE),
+            cpu_nanos: AtomicU64::new(u64::MAX),
             text: Mutex::new((String::new(), String::new())),
         }
     }
@@ -176,6 +204,10 @@ impl TaskShared {
             cancel_requested: self.token.is_cancelled(),
             hidden: self.hidden,
             elapsed,
+            cpu_time: match self.cpu_nanos.load(Ordering::Relaxed) {
+                u64::MAX => None,
+                nanos => Some(Duration::from_nanos(nanos)),
+            },
             outcome,
         }
     }
@@ -218,11 +250,13 @@ impl ProgressReporter {
 
     /// `Err(Cancelled)` once cancellation was requested, for `?` in loops.
     pub fn check(&self) -> Result<(), Cancelled> {
+        sample_worker_cpu(&self.shared);
         self.shared.token.check()
     }
 
     /// Main progress text ("Searching for 'foo'…").
     pub fn set_text(&self, text: impl Into<String>) {
+        sample_worker_cpu(&self.shared);
         self.shared.text.lock().0 = text.into();
     }
 
@@ -573,6 +607,11 @@ impl TaskManager {
         let spawned = std::thread::Builder::new()
             .name(format!("task-{id}"))
             .spawn(move || {
+                WORKER_CPU.with(|clock| {
+                    *clock.borrow_mut() = cpu_time::ThreadTime::try_now()
+                        .ok()
+                        .map(|start| (Arc::as_ptr(&worker) as usize, start))
+                });
                 let reporter = ProgressReporter {
                     shared: worker.clone(),
                 };
@@ -584,6 +623,8 @@ impl TaskManager {
                         )))
                     });
                 let outcome = TaskOutcome::of(&result);
+                sample_worker_cpu(&worker);
+                WORKER_CPU.with(|clock| *clock.borrow_mut() = None);
                 // The result first: whoever is woken up by `finish` finds it.
                 let _ = tx.send(result);
                 manager.finish(&worker, outcome);
@@ -698,6 +739,34 @@ mod tests {
     use crossbeam_channel::bounded;
 
     const LONG: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn a_foreign_reporter_cannot_attribute_another_managers_worker_cpu() {
+        let first = TaskManager::new();
+        let second = TaskManager::new();
+        let (reporter_tx, reporter_rx) = bounded(1);
+        let (release_tx, release_rx) = bounded(1);
+        let worker = first.spawn("Held owner", move |reporter| {
+            reporter_tx.send(reporter.clone()).unwrap();
+            release_rx.recv().unwrap();
+            Ok(())
+        });
+        let foreign = reporter_rx.recv_timeout(LONG).unwrap();
+        let shared = foreign.shared.clone();
+        // Independent managers reuse IDs; CPU ownership must use task identity.
+        let other = second.spawn("Other owner", move |reporter| {
+            assert_eq!(reporter.shared.id, foreign.shared.id);
+            foreign.check()?;
+            foreign.set_text("Updated from another worker");
+            Ok(())
+        });
+        let result = other.wait();
+        let attributed = shared.cpu_nanos.load(Ordering::Relaxed);
+        release_tx.send(()).unwrap();
+        worker.wait().unwrap();
+        result.unwrap();
+        assert_eq!(attributed, u64::MAX);
+    }
 
     #[test]
     fn task_result_reaches_the_handle_and_the_history() {

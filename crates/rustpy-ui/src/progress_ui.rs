@@ -282,6 +282,7 @@ mod tests {
             cancel_requested: false,
             hidden,
             elapsed: Duration::from_millis(elapsed_ms),
+            cpu_time: None,
             outcome: None,
         }
     }

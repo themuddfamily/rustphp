@@ -5,7 +5,9 @@ folder and log directory (roadmap §8, "Configuration directories"):
 
 | What | Where | Scope |
 |---|---|---|
-| Settings, templates, schemes, log, local history, generated scripts | the configuration directory: `$RUSTPY_CONFIG_DIR`, otherwise `~/.config/rustpy` on Linux | per user |
+| Settings, templates, schemes, plugins, generated scripts | the configuration directory: `$RUSTPY_CONFIG_DIR` / `--config-dir`, otherwise `~/.config/rustpy` on Linux | per user |
+| System state and Local History | `$RUSTPY_SYSTEM_DIR` / `--system-dir`, otherwise the configuration directory | per user |
+| Logs, crash reports and diagnostic captures | `$RUSTPY_LOG_DIR` / `--log-dir`, otherwise `<system>/log` | per user |
 | Window size and position | `app.ron` in the platform data directory; `RUSTPY_CONFIG_DIR` does not move it | per user |
 | Symbol indexes (interpreter libraries, projects, shared bundles) | `<config>/index` when `RUSTPY_CONFIG_DIR` is set, otherwise the platform cache directory (`~/.cache/rustpy/index` on Linux) | per user, rebuilt when missing |
 | Open files, tool-window layout, run configurations, data sources, histories | `<project>/.rustpy/` | per project |
@@ -47,8 +49,8 @@ Files and subdirectories are created when they are first written:
 ├── passwords.db           encrypted password database (when the OS keyring is not used)
 ├── passwords.db.lock      lock file for changes to it from several windows
 ├── passwords.key          its random key, when it has no master password
-├── log/rustpy.log         the IDE log (PyCharm's idea.log)
-├── local_history/         Local History snapshots
+├── log/rustpy.log         default log location (overridable)
+├── local_history/         default Local History location (overridable)
 └── interpreters/          wrapper scripts for remote interpreters (SSH, Docker, WSL)
 ```
 
@@ -404,6 +406,8 @@ Notes:
 | Variable | Effect |
 |---|---|
 | `RUSTPY_CONFIG_DIR` | the configuration directory (see above) |
+| `RUSTPY_SYSTEM_DIR` | system state and Local History; defaults to the configuration directory |
+| `RUSTPY_LOG_DIR` | log, crash and capture directory; defaults to `<system>/log` |
 | `RUSTPY_TRUST_ALL` | any value: treat every project as trusted, with no trust prompt and no safe mode. `scripts/smoke.sh` sets it unless `RUSTPY_SMOKE_UNTRUSTED` is set |
 | `RUSTPY_SMOKE_UNTRUSTED` | `scripts/smoke.sh` only: any non-empty value leaves `RUSTPY_TRUST_ALL` unset, to test the trust dialog and safe mode |
 | `RUSTPY_SMOKE_DELAY` | seconds to wait before the `--screenshot` capture (default 2.5) |
@@ -489,3 +493,43 @@ not the operating system's complete certificate verifier: OS distrust does not
 remove an independently bundled Mozilla root or an explicitly imported IDE
 certificate. The system-trust checkbox controls native additions; the Mozilla roots remain
 available.
+
+## Diagnostic tools and local data
+
+*Help › Diagnostic Tools* provides local log collection, Activity Monitor,
+thread dumps, IDE CPU recordings and the existing stack-trace analyzer.
+*Help › Report a RustPy Issue* lets you write and review a browser issue draft;
+build/runtime/OS information is optional. No files are attached automatically.
+
+The log rotates at 5 MiB, keeping three old files. `--verbose` enables debug
+logging; `RUST_LOG`, for example `rustpy_ui=debug,rustpy_run=info`, selects module
+categories. Unhandled Rust panics save bounded local JSON reports with a
+symbolicated Rust backtrace under `<log>/crashes`. Native signal/minidump and
+platform-specific symbol availability are not implied by these panic reports.
+Collection bundles the existing logs and panic reports with a manifest of
+omissions; it does not gather settings, credentials, environment or projects.
+
+Activity Monitor displays the process CPU delta (100% is one core), resident
+memory, and running/recent background tasks, including hidden work. Worker CPU
+is the task's own thread at progress checkpoints; parallel helper work is part
+of overall process CPU and is not assigned to individual tasks. Cancellation is
+cooperative and a stopping task remains owned until it finishes.
+
+Install/configure an appropriate debugger (`gdb`, `lldb`, or Windows `cdb`) and
+[samply](https://github.com/mstange/samply) under *Settings › Tools › Diagnostic
+Tools*. Dump Threads attaches the debugger to this IDE process and collects
+all thread backtraces. CPU Profile records this process at 49 Hz for the
+configured 1–60 seconds. Both are explicit actions; neither runs at startup or
+in scripted smoke sessions. OS attachment permissions and external tool support
+still apply. A watchdog interrupts timed-out captures, then terminates the owned
+process tree if it cannot finish. Cancel and shutdown retain ownership through
+retirement. Profiles are validated as bounded Firefox-profile JSON before the
+viewer is offered. Opening a profile starts a supervised local `samply load`
+viewer in Run; Stop manages that session normally. Captures stay under
+`<log>/diagnostics` and can contain local source paths or symbols.
+
+*Settings › Appearance & Behavior › System Settings › Data Sharing* controls
+local Productivity Guide action counts, disabled by default. Only bounded stable
+action IDs and counts are stored; code, filenames and typed text are excluded.
+The same checkbox appears in Productivity Guide, which can reset counts.
+RustPy has no automatic diagnostic or usage-statistics upload.
