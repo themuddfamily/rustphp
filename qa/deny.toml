@@ -22,6 +22,11 @@ name = "webpki-roots"
 version = "=1.0.9"
 # CDLA §2.1: distribute the agreement with the embedded root-certificate data.
 allow = ["CDLA-Permissive-2.0"]
+[[licenses.exceptions]]
+name = "webpki-roots"
+version = "=0.26.11"
+# Compatibility re-export of v1 root data; identical retained CDLA agreement.
+allow = ["CDLA-Permissive-2.0"]
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
