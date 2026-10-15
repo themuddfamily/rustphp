@@ -104,6 +104,13 @@ pub enum LiteralValue {
     Str(SmolStr),
     Bytes(SmolStr),
     Bool(bool),
+    /// Canonical enum member identity; aliases share the first member's name.
+    /// Primitive equality for IntEnum/StrEnum is supplied by enum authority,
+    /// never by replacing this nominal identity with its initializer value.
+    EnumMember {
+        class: ClassRef,
+        member: SmolStr,
+    },
 }
 
 /// A declared type variable has source identity independently of its label.
@@ -235,6 +242,7 @@ impl Type {
     pub fn class_ref(&self) -> Option<&ClassRef> {
         match self {
             Type::Instance(c, _) | Type::Class(c, _) | Type::SelfType(c) => Some(c),
+            Type::Literal(LiteralValue::EnumMember { class, .. }) => Some(class),
             Type::Super { receiver, .. } => receiver.class_ref(),
             _ => None,
         }
@@ -428,6 +436,9 @@ impl fmt::Display for Type {
                 Ok(())
             }
             Type::Literal(v) => match v {
+                LiteralValue::EnumMember { class, member } => {
+                    write!(f, "Literal[{}.{member}]", class.name)
+                }
                 LiteralValue::Int(i) => write!(f, "Literal[{i}]"),
                 LiteralValue::Str(s) => write!(f, "Literal[{s:?}]"),
                 LiteralValue::Bytes(s) => write!(f, "Literal[b{s:?}]"),

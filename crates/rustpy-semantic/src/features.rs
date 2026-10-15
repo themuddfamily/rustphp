@@ -447,6 +447,9 @@ fn member_locations(db: &Analysis, inf: &Inferer<'_>, base: &Type, name: &str) -
                 let _ = t;
             }
             let cls = match base {
+                Type::Literal(crate::types::LiteralValue::EnumMember { class, .. }) => {
+                    Some(class.clone())
+                }
                 Type::Tuple(_) => inf.builtin_class("tuple"),
                 Type::Literal(crate::types::LiteralValue::Str(_)) => inf.builtin_class("str"),
                 Type::Literal(crate::types::LiteralValue::Int(_)) => inf.builtin_class("int"),
@@ -562,6 +565,15 @@ fn type_locations(
             if let Some(sig) = sigs.first() {
                 type_locations(db, inf, &sig.ret, out, depth + 1);
             }
+        }
+        Type::Literal(crate::types::LiteralValue::EnumMember { class, .. }) => {
+            type_locations(
+                db,
+                inf,
+                &Type::Instance(class.clone(), Vec::new()),
+                out,
+                depth + 1,
+            );
         }
         Type::Literal(_) | Type::Tuple(_) => {
             let name = match ty {

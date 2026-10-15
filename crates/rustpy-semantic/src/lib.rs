@@ -12,6 +12,7 @@ pub mod doc_blocks;
 pub mod docstrings;
 pub mod edit_helpers;
 pub mod endpoints;
+pub mod enum_authority;
 pub mod external_docs;
 pub mod features;
 pub mod flow;

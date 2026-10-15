@@ -707,6 +707,10 @@ impl Inferer<'_> {
             | Type::Callable(_)
             | Type::Overloaded(_)
             | Type::Class(..) => Some(true),
+            Type::Literal(LiteralValue::EnumMember { class, .. }) => Some(
+                self.lookup_member(&Type::Instance(class.clone(), Vec::new()), "__call__")
+                    .is_some(),
+            ),
             Type::None | Type::Literal(_) | Type::Tuple(_) | Type::Module(_) => Some(false),
             Type::Instance(..) => Some(self.lookup_member(m, "__call__").is_some()),
             _ => None,
@@ -856,8 +860,11 @@ impl Inferer<'_> {
     fn member_class(&self, m: &Type) -> MemberClass {
         match m {
             Type::Instance(c, _) | Type::SelfType(c) => MemberClass::Known(c.clone()),
-            Type::Literal(l) => self
-                .builtin_class(literal_class(l))
+            Type::Literal(LiteralValue::EnumMember { class, .. }) => {
+                MemberClass::Known(class.clone())
+            }
+            Type::Literal(l) => literal_class(l)
+                .and_then(|name| self.builtin_class(name))
                 .map(MemberClass::Known)
                 .unwrap_or(MemberClass::Unknown),
             Type::Tuple(_) => self
@@ -949,12 +956,13 @@ fn truthiness(m: &Type) -> Option<bool> {
     }
 }
 
-fn literal_class(l: &LiteralValue) -> &'static str {
+fn literal_class(l: &LiteralValue) -> Option<&'static str> {
     match l {
-        LiteralValue::Int(_) => "int",
-        LiteralValue::Str(_) => "str",
-        LiteralValue::Bytes(_) => "bytes",
-        LiteralValue::Bool(_) => "bool",
+        LiteralValue::Int(_) => Some("int"),
+        LiteralValue::Str(_) => Some("str"),
+        LiteralValue::Bytes(_) => Some("bytes"),
+        LiteralValue::Bool(_) => Some("bool"),
+        LiteralValue::EnumMember { .. } => None,
     }
 }
 

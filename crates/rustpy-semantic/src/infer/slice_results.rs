@@ -95,6 +95,13 @@ impl Inferer<'_> {
             Type::None => SliceBound::Missing,
             Type::Literal(LiteralValue::Int(value)) => SliceBound::Known(value),
             Type::Literal(LiteralValue::Bool(value)) => SliceBound::Known(i64::from(value)),
+            Type::Literal(LiteralValue::EnumMember { class, member }) => {
+                match self.enum_primitive_value(&class, &member) {
+                    Some(LiteralValue::Int(value)) => SliceBound::Known(value),
+                    Some(LiteralValue::Bool(value)) => SliceBound::Known(i64::from(value)),
+                    _ => SliceBound::Invalid,
+                }
+            }
             Type::Literal(_) => SliceBound::Invalid,
             Type::Any | Type::Unknown => SliceBound::Dynamic,
             Type::Instance(class, _) if self.slicing_builtin("int").as_ref() == Some(&class) => {

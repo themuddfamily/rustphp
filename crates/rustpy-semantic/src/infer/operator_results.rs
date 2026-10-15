@@ -135,6 +135,10 @@ impl OperatorWork {
                 self.text(&definition.name)?;
             }
             Type::SelfType(class) => self.text(&class.name)?,
+            Type::Literal(LiteralValue::EnumMember { class, member }) => {
+                self.text(&class.name)?;
+                self.text(member)?;
+            }
             Type::Unknown
             | Type::Any
             | Type::Never

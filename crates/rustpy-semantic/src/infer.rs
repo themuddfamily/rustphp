@@ -21,6 +21,7 @@ mod builtin_type_call;
 mod class_decorators;
 mod constructor_result;
 mod dataclass_members;
+mod enum_values;
 mod expected_context;
 mod function_decorators;
 mod generic_defaults;
@@ -109,6 +110,7 @@ pub struct Inferer<'a> {
     sig_cache: RefCell<FxHashMap<FunctionRef, Arc<Signature>>>,
     synth_cache: RefCell<FxHashMap<ClassRef, Option<SynthSpec>>>,
     export_cache: RefCell<FxHashMap<FileId, Option<rustpy_syntax::exports::Exports>>>,
+    enum_query_file: RefCell<Option<Arc<FileInfo>>>,
     /// Per-consumer captured source/epoch identity, never mixed into FileInfo.
     pub(crate) scope_flow_cache: RefCell<ScopeFlowCache>,
     pub(crate) terminal_authority_cache: RefCell<Vec<Arc<crate::flow::CapturedAuthority>>>,
@@ -164,6 +166,7 @@ impl<'a> Inferer<'a> {
             sig_cache: RefCell::new(FxHashMap::default()),
             synth_cache: RefCell::new(FxHashMap::default()),
             export_cache: RefCell::new(FxHashMap::default()),
+            enum_query_file: RefCell::new(None),
             scope_flow_cache: RefCell::new(FxHashMap::default()),
             terminal_authority_cache: RefCell::new(Vec::new()),
         }
@@ -1033,7 +1036,9 @@ impl<'a> Inferer<'a> {
             return Type::Unknown;
         }
         crate::infer::DBG_EXPRS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let previous_enum_query = self.enum_query_file.replace(Some(file.clone()));
         let t = self.type_of_expr_inner(file, expr);
+        self.enum_query_file.replace(previous_enum_query);
         self.leave(key);
         t
     }
@@ -1453,6 +1458,19 @@ impl<'a> Inferer<'a> {
     }
 
     fn subscript_result(&self, base: &Type, index: &Type) -> Type {
+        if matches!(base, Type::Tuple(_)) {
+            if let Type::Literal(LiteralValue::EnumMember { class, member }) = index {
+                if let Some(value @ (LiteralValue::Int(_) | LiteralValue::Bool(_))) =
+                    self.enum_primitive_value(class, member)
+                {
+                    let value = match value {
+                        LiteralValue::Bool(value) => LiteralValue::Int(i64::from(value)),
+                        other => other,
+                    };
+                    return self.subscript_result(base, &Type::Literal(value));
+                }
+            }
+        }
         match base {
             Type::Tuple(ts) => match index {
                 Type::Literal(LiteralValue::Int(i)) => {
@@ -2209,6 +2227,9 @@ impl<'a> Inferer<'a> {
             (Type::None, Type::None) => true,
             (Type::None, Type::Instance(c, _)) => c.name == "object" || c.name == "NoneType",
             (Type::Literal(a), Type::Literal(b)) => a == b,
+            (Type::Literal(LiteralValue::EnumMember { class, .. }), p) => {
+                self.is_compatible(&Type::Instance(class.clone(), Vec::new()), p)
+            }
             (Type::Literal(l), p) => {
                 self.is_compatible(&self.instance_of(literal_class_name(l)), p)
             }
@@ -2461,20 +2482,26 @@ impl<'a> Inferer<'a> {
             }
             Type::Instance(c, args) => self.lookup_in_mro(c, args, name, true, ty),
             Type::SelfType(c) => self.lookup_in_mro(c, &[], name, true, ty),
-            Type::Class(c, args) => self.lookup_in_mro(c, args, name, false, ty).or_else(|| {
-                let meta = self.builtin_class("type")?;
-                self.lookup_in_mro(
-                    &meta,
-                    &[],
-                    name,
-                    true,
-                    &Type::Instance(meta.clone(), vec![]),
-                )
-            }),
+            Type::Class(c, args) => self
+                .enum_attribute(c, name)
+                .or_else(|| self.lookup_in_mro(c, args, name, false, ty))
+                .or_else(|| {
+                    let meta = self.builtin_class("type")?;
+                    self.lookup_in_mro(
+                        &meta,
+                        &[],
+                        name,
+                        true,
+                        &Type::Instance(meta.clone(), vec![]),
+                    )
+                }),
             Type::Tuple(_) => self.lookup_member(
                 &Type::Instance(self.builtin_class("tuple")?, vec![Type::Unknown]),
                 name,
             ),
+            Type::Literal(LiteralValue::EnumMember { class, member }) => self
+                .enum_value_attribute(class, member, name)
+                .or_else(|| self.lookup_member(&Type::Instance(class.clone(), Vec::new()), name)),
             Type::Literal(l) => self.lookup_member(&self.instance_of(literal_class_name(l)), name),
             Type::None => {
                 let nt = self
@@ -2945,6 +2972,9 @@ impl<'a> Inferer<'a> {
                     self.builtin_class("tuple").unwrap_or_else(unknown_class),
                     vec![Type::Unknown],
                 ))
+            }
+            Type::Literal(LiteralValue::EnumMember { class, .. }) => {
+                return self.all_members(&Type::Instance(class.clone(), Vec::new()))
             }
             Type::Literal(l) => return self.all_members(&self.instance_of(literal_class_name(l))),
             Type::Function(sig) => {
@@ -4071,6 +4101,7 @@ fn literal_class_name(l: &LiteralValue) -> &'static str {
         LiteralValue::Str(_) => "str",
         LiteralValue::Bytes(_) => "bytes",
         LiteralValue::Bool(_) => "bool",
+        LiteralValue::EnumMember { .. } => "object",
     }
 }
 
