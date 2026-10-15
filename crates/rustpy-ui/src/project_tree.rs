@@ -2281,7 +2281,9 @@ mod tests {
             name: "cached.py".into(),
             is_dir: false,
         };
-        tree.cache.insert(entry.path.clone(), Vec::new());
+        // File-nesting lookup reads the parent catalog, not a directory cache
+        // under the file path. Both paints must use this already-cached row.
+        tree.cache.insert(tree.root.clone(), vec![entry.clone()]);
         tree.selected = Some(entry.path.clone());
         tree.selected_paths.insert(entry.path.clone());
         let ctx = egui::Context::default();
@@ -2307,6 +2309,8 @@ mod tests {
         assert!(has(&shown, "cached.py"));
         assert!(has(&shown, "Python"));
         shown.drop_without_applying_deltas();
+        assert_eq!(tree.cache.len(), 1);
+        assert_eq!(tree.cache[&tree.root][0].path, entry.path);
         tree.show_details = false;
         let hidden = paint(&mut tree);
         assert!(has(&hidden, "cached.py"));
@@ -2315,6 +2319,11 @@ mod tests {
         assert_eq!(tree.selected, Some(entry.path.clone()));
         assert!(tree.selected_paths.contains(&entry.path));
         assert_eq!(tree.cache.len(), 1);
+        let cached = &tree.cache[&tree.root];
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].path, entry.path);
+        assert_eq!(cached[0].name, entry.name);
+        assert_eq!(cached[0].is_dir, entry.is_dir);
     }
 
     #[test]

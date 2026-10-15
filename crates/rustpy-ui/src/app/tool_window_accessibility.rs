@@ -362,7 +362,11 @@ mod tests {
         ] {
             let handle = egui::Id::new(panel).with("__resize");
             let mut reached = false;
-            for _ in 0..32 {
+            let mut cycle_start = None;
+            // The real dock may contain more than 32 toolbar/tab stops. Walk
+            // one actual focus cycle instead of assuming its control count.
+            // Keep a hard cap to diagnose traversal that never forms a cycle.
+            for _ in 0..256 {
                 let update = frame(
                     &mut app,
                     &ctx,
@@ -385,10 +389,16 @@ mod tests {
                     reached = true;
                     break;
                 }
+                if let Some(focused) = ctx.memory(|memory| memory.focused()) {
+                    if cycle_start == Some(focused) {
+                        break;
+                    }
+                    cycle_start.get_or_insert(focused);
+                }
             }
             assert!(
                 reached,
-                "real Tab traversal must reach {panel} resize handle"
+                "a complete real Tab cycle must reach {panel} resize handle"
             );
             let size = |app: &IdeApp| match dimension {
                 ToolDimension::LeftWidth => app.layout.left_width,
