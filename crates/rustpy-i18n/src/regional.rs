@@ -54,7 +54,11 @@ pub fn date_in(region: &Regional, year: i32, month: u32, day: u32) -> String {
 pub fn time_in(region: &Regional, hour: u32, minute: u32, second: u32) -> String {
     if region.clock_12_hour {
         let period = if hour < 12 { "AM" } else { "PM" };
-        let hour = if hour.is_multiple_of(12) { 12 } else { hour % 12 };
+        let hour = if hour.is_multiple_of(12) {
+            12
+        } else {
+            hour % 12
+        };
         format!("{hour:02}:{minute:02}:{second:02} {period}")
     } else {
         format!("{hour:02}:{minute:02}:{second:02}")

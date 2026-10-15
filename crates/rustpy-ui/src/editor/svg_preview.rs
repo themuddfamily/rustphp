@@ -258,7 +258,12 @@ mod tests {
     fn unicode_text_is_font_rendered_not_discarded() {
         let raster =
             rasterize(&svg("<text x='2' y='22' font-size='18'>πé</text>"), fonts()).unwrap();
-        assert!(raster.rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
+        assert!(raster
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[3] != 0));
         let other =
             rasterize(&svg("<text x='2' y='22' font-size='18'>AB</text>"), fonts()).unwrap();
         assert_ne!(raster.rgba, other.rgba);

@@ -51,7 +51,12 @@ fn face_names(file: &mut File, offset: u64) -> io::Result<FaceNames> {
     let header = read_at(file, offset, 12)?;
     let tables = usize::from(u16_at(&header, 4)).min(MAX_TABLES);
     let records = read_at(file, offset + 12, 16 * tables)?;
-    let Some(record) = records.as_chunks::<16>().0.iter().find(|r| &r[..4] == b"name") else {
+    let Some(record) = records
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .find(|r| &r[..4] == b"name")
+    else {
         return Ok(FaceNames::default());
     };
     let length = (u32_at(record, 12) as usize).min(MAX_NAME_TABLE);

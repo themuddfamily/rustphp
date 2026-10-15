@@ -122,7 +122,12 @@ fn string_is_closed(tok: &str) -> bool {
     }
     // The closing quote must not be escaped.
     let inner = &body[..body.len() - quote.len()];
-    inner.chars().rev().take_while(|c| *c == '\\').count().is_multiple_of(2)
+    inner
+        .chars()
+        .rev()
+        .take_while(|c| *c == '\\')
+        .count()
+        .is_multiple_of(2)
 }
 
 /// Indent for a new line inserted at the end of `before` (the document text
