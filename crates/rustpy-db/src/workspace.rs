@@ -1,6 +1,6 @@
 //! Project-owned database workspace. Credentials are deliberately absent from persisted sources.
-use crate::{quote_ident, QueryResult, Value};
-use anyhow::{bail, Result};
+use crate::{QueryResult, Value, quote_ident};
+use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -140,7 +140,9 @@ impl Source {
     pub fn connection_string(&self, secret: &str) -> Result<String> {
         self.validate()?;
         if self.driver.trim().is_empty() {
-            bail!("Select an installed ODBC driver; no driver is downloaded or connected automatically");
+            bail!(
+                "Select an installed ODBC driver; no driver is downloaded or connected automatically"
+            );
         }
         let mut pairs = self.options.clone();
         for key in pairs.keys() {
@@ -327,7 +329,7 @@ pub fn dialect_literal(value: &Value, d: Dialect) -> Result<String> {
         match d {
             Dialect::Mysql => return Ok(format!("CONVERT(X'{hex}' USING utf8mb4)")),
             Dialect::Postgres | Dialect::Redshift => {
-                return Ok(format!("convert_from(decode('{hex}','hex'),'UTF8')"))
+                return Ok(format!("convert_from(decode('{hex}','hex'),'UTF8')"));
             }
             Dialect::SqlServer => return Ok(format!("N'{}'", text.replace('\'', "''"))),
             _ => {}
@@ -361,7 +363,7 @@ pub fn literal(value: &Value) -> Result<String> {
 pub enum Change {
     SqliteRebuild {
         old: Object,
-        design: crate::schema::TableDesign,
+        design: Box<crate::schema::TableDesign>,
     },
     Update {
         table: String,

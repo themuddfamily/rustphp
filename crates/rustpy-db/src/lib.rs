@@ -14,7 +14,7 @@ pub mod workspace;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, bail, Context as _};
+use anyhow::{Context as _, anyhow, bail};
 use rusqlite::types::ValueRef;
 use serde::{Deserialize, Serialize};
 
@@ -27,8 +27,12 @@ pub use sql::{keywords, split_statements, sql_completions};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum DataSourceKind {
-    Sqlite { path: PathBuf },
-    External { configuration: workspace::Source },
+    Sqlite {
+        path: PathBuf,
+    },
+    External {
+        configuration: Box<workspace::Source>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -674,9 +678,10 @@ mod tests {
         .unwrap();
         let r = c.query("SELECT name FROM users WHERE id = 2", 1).unwrap();
         assert_eq!(r.rows[0][0], Value::Text("robert".into()));
-        assert!(c
-            .update_cell("users", "id", &Value::Int(99), "name", &Value::Null)
-            .is_err());
+        assert!(
+            c.update_cell("users", "id", &Value::Int(99), "name", &Value::Null)
+                .is_err()
+        );
         c.insert_row(
             "users",
             &[

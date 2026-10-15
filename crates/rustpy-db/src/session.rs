@@ -1,12 +1,12 @@
 //! Retained, bounded session owner: one connection and transaction per console.
-use crate::{workspace::*, QueryResult, Value};
-use anyhow::{bail, Context, Result};
+use crate::{QueryResult, Value, workspace::*};
+use anyhow::{Context, Result, bail};
 use odbc_api::{Cursor, ResultSetMetadata};
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, SyncSender, TryRecvError},
         Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender},
     },
     thread::JoinHandle,
     time::Instant,
@@ -153,14 +153,9 @@ impl Session {
     }
     pub fn poll(&mut self) -> Vec<Reply> {
         let mut out = vec![];
-        loop {
-            match self.rx.try_recv() {
-                Ok(reply) => {
-                    self.busy = false;
-                    out.push(reply)
-                }
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-            }
+        while let Ok(reply) = self.rx.try_recv() {
+            self.busy = false;
+            out.push(reply);
         }
         if self.join.as_ref().is_some_and(|j| j.is_finished()) {
             if let Some(j) = self.join.take() {
@@ -199,7 +194,7 @@ fn redact(s: &str, secret: &str) -> String {
     }
 }
 enum Backend {
-    Sqlite(crate::Connection),
+    Sqlite(Box<crate::Connection>),
     Odbc(odbc_api::Connection<'static>),
     Ddl(Vec<Object>),
 }
@@ -235,7 +230,7 @@ impl Backend {
             if !settings.auto_commit {
                 c.execute_script("BEGIN")?;
             }
-            Ok(Self::Sqlite(c))
+            Ok(Self::Sqlite(Box::new(c)))
         } else {
             let env = odbc_api::environment()?;
             let read_only_sql = if source.read_only {
@@ -281,11 +276,131 @@ impl Backend {
         timeout: usize,
         cancel: &AtomicBool,
     ) -> Result<Vec<QueryResult>> {
-        match self{
-        Self::Sqlite(c)=>{if cancel.load(Ordering::Acquire){bail!("Canceled");}let start=Instant::now();let deadline=std::time::Duration::from_secs(timeout.clamp(1,300) as u64);c.conn.progress_handler(10000,Some(move||start.elapsed()>deadline));let mut stmt=c.conn.prepare(sql)?;let columns=stmt.column_names().into_iter().map(str::to_string).collect::<Vec<_>>();if columns.is_empty(){let affected=stmt.execute([])?;return Ok(vec![QueryResult{affected:Some(affected),elapsed:start.elapsed(),..Default::default()}]);}let count=columns.len();let mut result=QueryResult{columns,..Default::default()};let mut rows=stmt.query([])?;let mut bytes=0;while let Some(row)=rows.next()?{if cancel.load(Ordering::Acquire){bail!("Canceled");}if result.rows.len()>=limit.min(100000){result.truncated=true;break;}let mut values=vec![];for i in 0..count{let value=match row.get_ref(i)?{rusqlite::types::ValueRef::Blob(b)=>Value::Binary(b.to_vec()),other=>Value::from_ref(other)};bytes+=value.display().len();if bytes>32*1024*1024{bail!("Result exceeds 32 MiB");}values.push(value);}result.rows.push(values);}result.elapsed=start.elapsed();Ok(vec![result])},
-        Self::Ddl(_)=>bail!("An offline DDL source supports catalog, completion, diagrams and comparison; it cannot execute SQL"),
-        Self::Odbc(c)=>{let query_started=Instant::now();let mut statement=c.preallocate()?;statement.set_query_timeout_sec(timeout.clamp(1,300))?;let mut results=vec![];let mut bytes=0;let mut cursor=statement.execute(sql,())?;if cursor.is_none(){drop(cursor);return Ok(vec![QueryResult{affected:statement.row_count()?,elapsed:query_started.elapsed(),..Default::default()}]);}while let Some(mut current)=cursor{let start=Instant::now();let columns=current.column_names()?.collect::<std::result::Result<Vec<_>,_>>()?;let count=columns.len();let binary=(1..=count).map(|i|current.col_data_type(i as u16).map(|t|format!("{t:?}").to_ascii_uppercase().contains("BINARY"))).collect::<std::result::Result<Vec<_>,_>>()?;if count>4096{bail!("Result has too many columns");}let mut result=QueryResult{columns,..Default::default()};while let Some(mut row)=current.next_row()?{if cancel.load(Ordering::Acquire){bail!("Canceled; transaction state should be checked before reuse");}if result.rows.len()>=limit.min(100_000){result.truncated=true;break;}let mut values=vec![];for index in 0..count{let value=read_cell(&mut row,(index+1) as u16,binary[index],cancel)?;bytes+=value.display().len();if bytes>32*1024*1024{bail!("Result exceeds 32 MiB; narrow the query");}values.push(value);}result.rows.push(values);}result.elapsed=query_started.elapsed().max(start.elapsed());results.push(result);cursor=current.more_results()?;if results.len()>=32{break;}}if results.is_empty(){results.push(QueryResult::default());}Ok(results)}
-    }
+        match self {
+            Self::Sqlite(c) => {
+                if cancel.load(Ordering::Acquire) {
+                    bail!("Canceled");
+                }
+                let start = Instant::now();
+                let deadline = std::time::Duration::from_secs(timeout.clamp(1, 300) as u64);
+                c.conn
+                    .progress_handler(10000, Some(move || start.elapsed() > deadline));
+                let mut stmt = c.conn.prepare(sql)?;
+                let columns = stmt
+                    .column_names()
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>();
+                if columns.is_empty() {
+                    let affected = stmt.execute([])?;
+                    return Ok(vec![QueryResult {
+                        affected: Some(affected),
+                        elapsed: start.elapsed(),
+                        ..Default::default()
+                    }]);
+                }
+                let count = columns.len();
+                let mut result = QueryResult {
+                    columns,
+                    ..Default::default()
+                };
+                let mut rows = stmt.query([])?;
+                let mut bytes = 0;
+                while let Some(row) = rows.next()? {
+                    if cancel.load(Ordering::Acquire) {
+                        bail!("Canceled");
+                    }
+                    if result.rows.len() >= limit.min(100000) {
+                        result.truncated = true;
+                        break;
+                    }
+                    let mut values = vec![];
+                    for i in 0..count {
+                        let value = match row.get_ref(i)? {
+                            rusqlite::types::ValueRef::Blob(b) => Value::Binary(b.to_vec()),
+                            other => Value::from_ref(other),
+                        };
+                        bytes += value.display().len();
+                        if bytes > 32 * 1024 * 1024 {
+                            bail!("Result exceeds 32 MiB");
+                        }
+                        values.push(value);
+                    }
+                    result.rows.push(values);
+                }
+                result.elapsed = start.elapsed();
+                Ok(vec![result])
+            }
+            Self::Ddl(_) => bail!(
+                "An offline DDL source supports catalog, completion, diagrams and comparison; it cannot execute SQL"
+            ),
+            Self::Odbc(c) => {
+                let query_started = Instant::now();
+                let mut statement = c.preallocate()?;
+                statement.set_query_timeout_sec(timeout.clamp(1, 300))?;
+                let mut results = vec![];
+                let mut bytes = 0;
+                let mut cursor = statement.execute(sql, ())?;
+                if cursor.is_none() {
+                    drop(cursor);
+                    return Ok(vec![QueryResult {
+                        affected: statement.row_count()?,
+                        elapsed: query_started.elapsed(),
+                        ..Default::default()
+                    }]);
+                }
+                while let Some(mut current) = cursor {
+                    let start = Instant::now();
+                    let columns = current
+                        .column_names()?
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    let count = columns.len();
+                    let binary = (1..=count)
+                        .map(|i| {
+                            current
+                                .col_data_type(i as u16)
+                                .map(|t| format!("{t:?}").to_ascii_uppercase().contains("BINARY"))
+                        })
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    if count > 4096 {
+                        bail!("Result has too many columns");
+                    }
+                    let mut result = QueryResult {
+                        columns,
+                        ..Default::default()
+                    };
+                    while let Some(mut row) = current.next_row()? {
+                        if cancel.load(Ordering::Acquire) {
+                            bail!("Canceled; transaction state should be checked before reuse");
+                        }
+                        if result.rows.len() >= limit.min(100_000) {
+                            result.truncated = true;
+                            break;
+                        }
+                        let mut values = vec![];
+                        for (index, is_binary) in binary.iter().copied().enumerate() {
+                            let value = read_cell(&mut row, (index + 1) as u16, is_binary, cancel)?;
+                            bytes += value.display().len();
+                            if bytes > 32 * 1024 * 1024 {
+                                bail!("Result exceeds 32 MiB; narrow the query");
+                            }
+                            values.push(value);
+                        }
+                        result.rows.push(values);
+                    }
+                    result.elapsed = query_started.elapsed().max(start.elapsed());
+                    results.push(result);
+                    cursor = current.more_results()?;
+                    if results.len() >= 32 {
+                        break;
+                    }
+                }
+                if results.is_empty() {
+                    results.push(QueryResult::default());
+                }
+                Ok(results)
+            }
+        }
     }
     fn rollback(&mut self) -> Result<()> {
         match self {
@@ -466,7 +581,9 @@ impl Backend {
                     }
                     Self::Odbc(c) => {
                         if enabled {
-                            bail!("Reconnect to change ODBC manual mode to auto-commit without an implicit commit");
+                            bail!(
+                                "Reconnect to change ODBC manual mode to auto-commit without an implicit commit"
+                            );
                         }
                         c.set_autocommit(false)?
                     }
@@ -477,7 +594,9 @@ impl Backend {
             }
             Request::ReadOnly(enabled) => {
                 if source.read_only && !enabled {
-                    bail!("Change the data-source read-only policy and reconnect before enabling writes");
+                    bail!(
+                        "Change the data-source read-only policy and reconnect before enabling writes"
+                    );
                 }
                 match self {
                     Self::Sqlite(c) => c.execute_script(if enabled {
@@ -487,7 +606,9 @@ impl Backend {
                     })?,
                     Self::Odbc(c) => {
                         if !settings.auto_commit {
-                            bail!("Reconnect in auto-commit mode to change the session read-only policy without discarding a transaction");
+                            bail!(
+                                "Reconnect in auto-commit mode to change the session read-only policy without discarding a transaction"
+                            );
                         }
                         let _ = c.execute(
                             read_only_statement(source.dialect, enabled)?,
@@ -542,7 +663,9 @@ impl Backend {
                         bail!("Rebuild belongs to SQLite");
                     };
                     if !c.conn.is_autocommit() || !settings.auto_commit {
-                        bail!("Commit or roll back and reconnect in auto-commit mode before rebuilding a table");
+                        bail!(
+                            "Commit or roll back and reconnect in auto-commit mode before rebuilding a table"
+                        );
                     }
                     let current = c.ddl(&old.name)?;
                     if current != old.ddl {
@@ -573,7 +696,9 @@ impl Backend {
                         c.execute_script(&crate::schema::sqlite_rebuild_preview(old, design)?)?;
                         let violations = c.query("PRAGMA foreign_key_check", 1)?;
                         if !violations.rows.is_empty() {
-                            bail!("Rebuild would violate foreign keys; the transaction was rolled back");
+                            bail!(
+                                "Rebuild would violate foreign keys; the transaction was rolled back"
+                            );
                         }
                         c.execute_script("COMMIT")?;
                         Ok(())
@@ -790,7 +915,7 @@ impl Backend {
                         {
                             object.keys.push(ForeignKey {
                                 column: column.clone(),
-                                target: [row.get(0), row.get(1), row.get(2)]
+                                target: [row.first(), row.get(1), row.get(2)]
                                     .into_iter()
                                     .flatten()
                                     .filter(|s| !s.is_empty())
@@ -998,6 +1123,20 @@ fn read_cell(
     })
 }
 
+fn read_only_statement(d: Dialect, enabled: bool) -> Result<&'static str> {
+    Ok(match (d, enabled) {
+        (Dialect::Postgres | Dialect::Redshift, true) => "SET default_transaction_read_only=on",
+        (Dialect::Postgres | Dialect::Redshift, false) => "SET default_transaction_read_only=off",
+        (Dialect::Mysql, true) => "SET SESSION TRANSACTION READ ONLY",
+        (Dialect::Mysql, false) => "SET SESSION TRANSACTION READ WRITE",
+        (Dialect::ClickHouse, true) => "SET readonly=1",
+        (Dialect::ClickHouse, false) => "SET readonly=0",
+        _ => bail!(
+            "This driver/provider does not expose a session read-only switch; use a restricted database account or its documented connection option"
+        ),
+    })
+}
+
 #[cfg(test)]
 mod workspace_session_tests {
     use super::*;
@@ -1086,12 +1225,10 @@ mod workspace_session_tests {
         assert!(
             matches!(backend.handle(Request::Catalog,&source,&mut settings,&AtomicBool::new(false)).unwrap(),Reply::Catalog(objects)if objects.len()==1)
         );
-        assert!(backend
-            .query("SELECT 1", 10, 1, &AtomicBool::new(false))
-            .is_err());
+        assert!(
+            backend
+                .query("SELECT 1", 10, 1, &AtomicBool::new(false))
+                .is_err()
+        );
     }
-}
-
-fn read_only_statement(d: Dialect, enabled: bool) -> Result<&'static str> {
-    Ok(match(d,enabled){(Dialect::Postgres|Dialect::Redshift,true)=>"SET default_transaction_read_only=on",(Dialect::Postgres|Dialect::Redshift,false)=>"SET default_transaction_read_only=off",(Dialect::Mysql,true)=>"SET SESSION TRANSACTION READ ONLY",(Dialect::Mysql,false)=>"SET SESSION TRANSACTION READ WRITE",(Dialect::ClickHouse,true)=>"SET readonly=1",(Dialect::ClickHouse,false)=>"SET readonly=0",_=>bail!("This driver/provider does not expose a session read-only switch; use a restricted database account or its documented connection option")})
 }

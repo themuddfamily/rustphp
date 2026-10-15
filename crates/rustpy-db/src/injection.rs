@@ -1,6 +1,6 @@
 //! SQL scopes, static connection imports and source-safe user parameters.
 use crate::workspace::*;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::collections::BTreeMap;
 /// Substitute user parameters only outside quoted strings, identifiers and comments.
 /// Values are explicit SQL literals, never identifiers or statement fragments.
@@ -102,7 +102,7 @@ pub fn bind_user_parameters(
             i += 1;
             continue;
         }
-        if [b'\'', b'"', b'`'].contains(&c) {
+        if b"'\"`".contains(&c) {
             quote = Some(c);
             output.push(c as char);
             i += 1;
@@ -137,7 +137,9 @@ pub fn bind_user_parameters(
 }
 fn validate_literal(s: &str) -> Result<()> {
     if s.contains('\\') {
-        bail!("Use a backslash-free SQL literal; use the grid for values requiring dialect-specific escaping");
+        bail!(
+            "Use a backslash-free SQL literal; use the grid for values requiring dialect-specific escaping"
+        );
     }
 
     let s = s.trim();
