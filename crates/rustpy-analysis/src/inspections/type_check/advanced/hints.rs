@@ -1,5 +1,13 @@
 use super::*;
 use rustpy_semantic::scope::BindingKind;
+/// Shared authority for one recursive annotation validation walk. Scope, source
+/// anchor, depth and the shared traversal budget remain explicit per step.
+#[derive(Clone, Copy)]
+struct ValidationContext<'a, 'db> {
+    inf: &'a Inferer<'db>,
+    file: &'a Arc<FileInfo>,
+    version: (u32, u32),
+}
 pub(super) fn node(
     inf: &Inferer<'_>,
     file: &Arc<FileInfo>,
@@ -7,21 +15,12 @@ pub(super) fn node(
     version: (u32, u32),
     sink: &mut Sink,
 ) {
+    let context = ValidationContext { inf, file, version };
     if matches!(node.kind(), K::ANNOTATION | K::RETURN_ANNOTATION) {
         if let Some(expression) = node.children().find_map(ast::Expr::cast) {
             let scope = file.scopes.scope_at(expression.text_range().start());
             unbound_typevars(inf, file, &expression, sink);
-            check(
-                inf,
-                file,
-                &expression,
-                scope,
-                None,
-                version,
-                &mut 512,
-                0,
-                sink,
-            );
+            check(&context, &expression, scope, None, &mut 512, 0, sink);
         }
     }
     if let Some(assignment) = ast::AnnAssignStmt::cast(node.clone()) {
@@ -29,7 +28,7 @@ pub(super) fn node(
             let scope = file.scopes.scope_at(annotation.text_range().start());
             if typing(inf, file, &annotation, scope, "TypeAlias") {
                 if let Some(value) = assignment.value() {
-                    check(inf, file, &value, scope, None, version, &mut 512, 0, sink);
+                    check(&context, &value, scope, None, &mut 512, 0, sink);
                 }
             }
         }
@@ -40,7 +39,7 @@ pub(super) fn node(
     if let Some(alias) = ast::TypeAliasStmt::cast(node.clone()) {
         if let Some(value) = alias.value() {
             let scope = file.scopes.scope_at(value.text_range().start());
-            check(inf, file, &value, scope, None, version, &mut 512, 0, sink);
+            check(&context, &value, scope, None, &mut 512, 0, sink);
         }
         let mut names = std::collections::HashSet::new();
         let mut default = false;
@@ -81,16 +80,15 @@ fn issue(expr: &ast::Expr, anchor: Option<TextRange>, message: impl Into<String>
     );
 }
 fn check(
-    inf: &Inferer<'_>,
-    file: &Arc<FileInfo>,
+    context: &ValidationContext<'_, '_>,
     expr: &ast::Expr,
     scope: ScopeId,
     anchor: Option<TextRange>,
-    version: (u32, u32),
     budget: &mut usize,
     depth: u8,
     sink: &mut Sink,
 ) {
+    let ValidationContext { inf, file, version } = *context;
     if *budget == 0 || depth > 32 {
         return;
     }
@@ -124,12 +122,10 @@ fn check(
         }
         if let Some(inner) = parse.syntax_node().children().find_map(ast::Expr::cast) {
             check(
-                inf,
-                file,
+                context,
                 &inner,
                 scope,
                 Some(anchor.unwrap_or(expr.text_range())),
-                version,
                 budget,
                 depth + 1,
                 sink,
@@ -264,17 +260,7 @@ fn check(
         }
         if name == Some("Annotated") {
             if let Some(arg) = args.first() {
-                check(
-                    inf,
-                    file,
-                    arg,
-                    scope,
-                    anchor,
-                    version,
-                    budget,
-                    depth + 1,
-                    sink,
-                );
+                check(context, arg, scope, anchor, budget, depth + 1, sink);
             }
             return;
         }
@@ -283,17 +269,7 @@ fn check(
                 match first.clone().unparen() {
                     ast::Expr::List(list) => {
                         for p in list.elements() {
-                            check(
-                                inf,
-                                file,
-                                &p,
-                                scope,
-                                anchor,
-                                version,
-                                budget,
-                                depth + 1,
-                                sink,
-                            );
+                            check(context, &p, scope, anchor, budget, depth + 1, sink);
                         }
                     }
                     ast::Expr::Literal(l) if l.kind() == Some(K::ELLIPSIS) => {}
@@ -324,17 +300,7 @@ fn check(
                 }
             }
             if let Some(ret) = args.get(1) {
-                check(
-                    inf,
-                    file,
-                    ret,
-                    scope,
-                    anchor,
-                    version,
-                    budget,
-                    depth + 1,
-                    sink,
-                );
+                check(context, ret, scope, anchor, budget, depth + 1, sink);
             }
             return;
         }
@@ -427,17 +393,7 @@ fn check(
             if matches!(&arg,ast::Expr::Tuple(t) if t.elements().next().is_none()) {
                 continue;
             }
-            check(
-                inf,
-                file,
-                &arg,
-                scope,
-                anchor,
-                version,
-                budget,
-                depth + 1,
-                sink,
-            );
+            check(context, &arg, scope, anchor, budget, depth + 1, sink);
         }
         return;
     }
@@ -452,10 +408,10 @@ fn check(
                 );
             }
             if name == "Self" {
-                let class = if anchor.is_some() {
+                let class = if let Some(anchor_range) = anchor {
                     file.parse
                         .syntax_node()
-                        .covering_element(anchor.unwrap())
+                        .covering_element(anchor_range)
                         .parent()
                         .and_then(|n| n.ancestors().find(|a| a.kind() == K::CLASS_DEF))
                 } else {
@@ -534,28 +490,8 @@ fn check(
         }
         ast::Expr::Binary(binary) => {
             if let (Some(left), Some(right)) = (binary.lhs(), binary.rhs()) {
-                check(
-                    inf,
-                    file,
-                    &left,
-                    scope,
-                    anchor,
-                    version,
-                    budget,
-                    depth + 1,
-                    sink,
-                );
-                check(
-                    inf,
-                    file,
-                    &right,
-                    scope,
-                    anchor,
-                    version,
-                    budget,
-                    depth + 1,
-                    sink,
-                );
+                check(context, &left, scope, anchor, budget, depth + 1, sink);
+                check(context, &right, scope, anchor, budget, depth + 1, sink);
             }
         }
         _ => {}

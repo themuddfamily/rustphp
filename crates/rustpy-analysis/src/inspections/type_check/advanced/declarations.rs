@@ -197,7 +197,7 @@ fn class_contract(
             if spec.kind == SynthKind::Dataclass {
                 for decorator in definition.decorators().filter_map(|d| d.expr()) {
                     if let ast::Expr::Call(call) = decorator {
-                        if call.callee().is_some_and(|head|canonical(inf,file,&head,file.scopes.scope_at(head.text_range().start())).is_some_and(|(m,n)|m=="dataclasses"&&n=="dataclass"))&&call.arg_list().is_some_and(|a|a.keywords().any(|k|k.name_text()=="order"&&matches!(k.value(),Some(ast::Expr::Literal(l)) if l.kind()==Some(K::TRUE_KW)))) {if ["__lt__","__le__","__gt__","__ge__"].iter().any(|name|info.members.contains_key(*name)){warn(definition.syntax(),"PyDataclass","order=True cannot be combined with explicitly defined ordering methods",sink);}}
+                        if call.callee().is_some_and(|head|canonical(inf,file,&head,file.scopes.scope_at(head.text_range().start())).is_some_and(|(m,n)|m=="dataclasses"&&n=="dataclass"))&&call.arg_list().is_some_and(|a|a.keywords().any(|k|k.name_text()=="order"&&matches!(k.value(),Some(ast::Expr::Literal(l)) if l.kind()==Some(K::TRUE_KW)))) && ["__lt__","__le__","__gt__","__ge__"].iter().any(|name|info.members.contains_key(*name)){warn(definition.syntax(),"PyDataclass","order=True cannot be combined with explicitly defined ordering methods",sink);}
                     }
                 }
                 if let Some(post) = definition

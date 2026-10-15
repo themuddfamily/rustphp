@@ -1,5 +1,7 @@
 use super::*;
 use std::collections::{HashMap, HashSet, VecDeque};
+type BodyFingerprint = Vec<(SyntaxKind, String)>;
+type DuplicateSites = Vec<(std::path::PathBuf, TextRange)>;
 fn own_nodes(function: &ast::FuncDef) -> Vec<SyntaxNode> {
     let Some(body) = function.body() else {
         return Vec::new();
@@ -179,8 +181,7 @@ fn duplicates(db: &Analysis, current: &Arc<FileInfo>, config: &StyleInspections,
     }
     let mut files: Vec<_> = files.into_values().collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    let mut groups: HashMap<Vec<(SyntaxKind, String)>, Vec<(std::path::PathBuf, TextRange)>> =
-        HashMap::new();
+    let mut groups: HashMap<BodyFingerprint, DuplicateSites> = HashMap::new();
     let mut total_bytes = 0;
     let mut total_tokens = 0;
     let mut fingerprint_budget = 200000usize;

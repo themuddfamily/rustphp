@@ -262,16 +262,15 @@ pub(super) fn run(
                 if first.len() == 1
                     && second.len() == 1
                     && first[0].syntax().text() == second[0].syntax().text()
+                    && matches!(condition, ast::Expr::Name(_) | ast::Expr::Literal(_))
                 {
-                    if matches!(condition, ast::Expr::Name(_) | ast::Expr::Literal(_)) {
-                        push(
-                            sink,
-                            &node,
-                            "PyRedundantIf",
-                            "Both branches are identical",
-                            None,
-                        );
-                    }
+                    push(
+                        sink,
+                        &node,
+                        "PyRedundantIf",
+                        "Both branches are identical",
+                        None,
+                    );
                 }
             }
             SyntaxKind::FOR_STMT => {
