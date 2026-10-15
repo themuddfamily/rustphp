@@ -490,7 +490,12 @@ fn lazy_pages_edit_handles_and_rectangular_data_share_namespace() {
             ..
         } => {
             assert_eq!(table.total_rows, 1000);
-            assert_eq!(table.rows[1][0], "'changed'");
+            // Variable/REPL values above retain repr quotes. Scientific cells
+            // use the shared table adapter's bounded str(value) display text.
+            assert_eq!(table.rows, vec![vec!["399"], vec!["changed"], vec!["401"]]);
+            assert_eq!((table.row_start, table.col_start, table.total_cols), (399, 0, 1));
+            assert_eq!(table.index, ["399", "400", "401"]);
+            assert_eq!(table.columns, ["0"]);
             assert!(table.truncated);
         }
         event => panic!("unexpected data response {event:?}"),
