@@ -224,6 +224,75 @@ pub struct DebugSession {
 }
 
 impl DebugSession {
+    /// Connects to an already running console's debugpy adapter. The console
+    /// retains process ownership; disconnecting this session never kills it.
+    pub fn attach_endpoint(
+        host: &str,
+        port: u16,
+        options: DebugOptions,
+        breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
+    ) -> anyhow::Result<Self> {
+        let address: std::net::IpAddr = host.parse()?;
+        anyhow::ensure!(
+            address.is_loopback() && port != 0,
+            "Console debugger endpoint must be loopback with a nonzero port"
+        );
+        let lease = DebugPortLease::claim(port)?;
+        let mut client = DapClient::connect(
+            &std::net::SocketAddr::new(address, port).to_string(),
+            Duration::from_secs(20),
+        )?;
+        let seq = client.request("initialize", json!({"clientID":"rustpy", "clientName":"RustPy", "adapterID":"debugpy", "pathFormat":"path", "linesStartAt1":true, "columnsStartAt1":true, "supportsVariableType":true, "supportsVariablePaging":false, "supportsRunInTerminalRequest":false}))?;
+        let (_, rx) = unbounded();
+        let mut pending = HashMap::new();
+        pending.insert(seq, Pending::Initialize);
+        Ok(Self {
+            id: 0,
+            name: "Python Console".into(),
+            config: RunConfig::default(),
+            state: DebugState::Starting,
+            threads: Vec::new(),
+            selected_thread: None,
+            frames: Vec::new(),
+            selected_frame: 0,
+            scopes: Vec::new(),
+            variables: HashMap::new(),
+            watches: Vec::new(),
+            output: Vec::new(),
+            breakpoints,
+            exceptions: ExceptionBreakpoints::default(),
+            muted: false,
+            options,
+            repl: Vec::new(),
+            hover_result: None,
+            dialog_result: None,
+            completions: None,
+            step_in_targets: None,
+            exception_info: None,
+            stop_epoch: 0,
+            started: Instant::now(),
+            child: None,
+            client: Some(client),
+            pending,
+            stdio_rx: rx,
+            initialized: false,
+            config_done: false,
+            bp_requests_in_flight: 0,
+            vars_in_flight: HashSet::new(),
+            run_to_cursor: None,
+            bp_ids: HashMap::new(),
+            adjusted: HashMap::new(),
+            pending_hits: None,
+            removed_breakpoints: Vec::new(),
+            moved_breakpoints: Vec::new(),
+            errors: Vec::new(),
+            completion_seq: 0,
+            exit_reported: false,
+            endpoint: None,
+            _port_lease: lease,
+        })
+    }
+
     /// Launches `cfg` under `python -m debugpy --listen` and connects.
     pub fn launch(
         id: u64,
@@ -1494,8 +1563,14 @@ impl DebugSession {
 
     /// Evaluates in the debug console; the result is appended to `repl`.
     pub fn evaluate_repl(&mut self, expr: &str) {
+        self.evaluate_console_expression(expr, expr);
+    }
+
+    /// Uses a console adapter's wire expression while retaining the user's
+    /// original input in the shared DAP evaluation log.
+    pub fn evaluate_console_expression(&mut self, expr: &str, wire_expression: &str) {
         let fid = self.frames.get(self.selected_frame).map(|f| f.id);
-        let mut args = json!({ "expression": expr, "context": "repl" });
+        let mut args = json!({ "expression": wire_expression, "context": "repl" });
         if let Some(f) = fid {
             args["frameId"] = json!(f);
         }
@@ -1679,7 +1754,7 @@ impl DebugSession {
         } else {
             self.request(
                 "disconnect",
-                json!({ "terminateDebuggee": true }),
+                json!({ "terminateDebuggee": self.child.is_some() }),
                 Pending::Disconnect,
             );
             std::thread::sleep(Duration::from_millis(100));

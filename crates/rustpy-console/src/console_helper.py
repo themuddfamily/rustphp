@@ -19,7 +19,6 @@ Speaks a JSON-lines protocol with the IDE:
 Only the standard library is used so the helper works with any interpreter.
 """
 
-import ast
 import builtins
 import codeop
 import io
@@ -32,12 +31,15 @@ import sys
 import threading
 import traceback
 import types
+import base64
+from console_values import Values, execute, safe_repr
 
 PREFIX = "##rustpy-console## "
 _OUT = sys.__stdout__
 _IN = sys.__stdin__
 _LOCK = threading.Lock()
 _HELPER_FILE = __file__
+_VALUE_FILE = execute.__code__.co_filename
 _HELPER_MODULE = None
 
 
@@ -102,24 +104,17 @@ STDERR = StreamWriter("stderr")
 MAIN_MODULE = types.ModuleType("__main__")
 NAMESPACE = MAIN_MODULE.__dict__
 NAMESPACE.update({"__doc__": None, "__builtins__": builtins})
-
-
-def safe_repr(value, limit=120):
-    try:
-        text = repr(value)
-    except Exception as exc:  # noqa: BLE001 - user objects may raise anything
-        text = "<repr failed: %s>" % (exc,)
-    text = text.replace("\n", "\\n")
-    if len(text) > limit:
-        text = text[: limit - 1] + "…"
-    return text
+VALUES = Values(NAMESPACE)
+IPYTHON = None
+CAPTURE_PLOTS = False
+DEBUG_ENDPOINT = None
 
 
 def _strip_helper_frames(te, seen):
     """Removes this helper's frames from a TracebackException and its chain."""
     while te is not None and id(te) not in seen:
         seen.add(id(te))
-        frames = [f for f in te.stack if f.filename != _HELPER_FILE]
+        frames = [f for f in te.stack if f.filename not in (_HELPER_FILE, _VALUE_FILE)]
         te.stack = traceback.StackSummary.from_list(frames)
         if not frames and hasattr(te, "exc_traceback"):
             te.exc_traceback = None  # Python < 3.11 prints the header without frames
@@ -166,26 +161,13 @@ def compile_console(code):
 
 def run_code(code):
     """Executes ``code`` in the namespace; returns the repr of a trailing expression."""
-    try:
-        tree = ast.parse(code, "<console>", "exec")
-    except SyntaxError as exc:
-        # Reported like the REPL does: no traceback through the compiler.
-        raise exc.with_traceback(None) from None
-    value = None
-    if tree.body and isinstance(tree.body[-1], ast.Expr):
-        last = tree.body.pop()
-        if tree.body:
-            exec(compile(tree, "<console>", "exec"), NAMESPACE)
-        expr = ast.Expression(last.value)
-        ast.copy_location(expr, last)
-        ast.fix_missing_locations(expr)
-        result = eval(compile(expr, "<console>", "eval"), NAMESPACE)
-        if result is not None:
-            builtins._ = result
-            value = safe_repr(result, 4000)
-    else:
-        exec(compile(tree, "<console>", "exec"), NAMESPACE)
-    return value
+    if IPYTHON is not None:
+        result = IPYTHON.run_cell(code, store_history=True)
+        if result.error_before_exec or result.error_in_exec:
+            raise result.error_before_exec or result.error_in_exec
+        return safe_repr(result.result, 4000) if result.result is not None else None
+    result = execute(code, NAMESPACE)
+    return safe_repr(result, 4000) if result is not None else None
 
 
 def run_reporting(func):
@@ -218,6 +200,11 @@ def do_exec(req, silent=False):
     try:
         if req.get("mode") == "exec":
             value, error = run_reporting(lambda: run_code(code))
+        elif IPYTHON is not None:
+            status, _ = IPYTHON.input_transformer_manager.check_complete(code)
+            more = status == 'incomplete'
+            if not more:
+                value, error = run_reporting(lambda: run_code(code))
         else:
             try:
                 _, more = compile_console(code)
@@ -228,6 +215,9 @@ def do_exec(req, silent=False):
                 if not more:
                     value, error = run_reporting(lambda: run_code(code))
     finally:
+        if not more:
+            VALUES.changed()
+            capture_plots(rid)
         STDOUT.flush()
         STDERR.flush()
     if not silent:
@@ -280,6 +270,8 @@ def do_runfile(req):
     try:
         _, error = run_reporting(lambda: runfile(req.get("path") or "", req.get("args") or [], req.get("wdir"), req.get("env") or {}))
     finally:
+        VALUES.changed()
+        capture_plots(rid)
         STDOUT.flush()
         STDERR.flush()
     send({"id": rid, "event": "result", "value": None, "error": error, "more": False})
@@ -358,81 +350,68 @@ def do_complete(req):
     send({"id": rid, "event": "completions", "items": items, "prefix": text.rpartition(".")[2]})
 
 
-def var_info(name, value, expr):
-    has_children = False
-    try:
-        if isinstance(value, (dict, list, tuple, set, frozenset)):
-            has_children = len(value) > 0
-        elif not callable(value) and not isinstance(value, (str, bytes, int, float, complex, bool, type(None))):
-            has_children = any(not a.startswith("_") for a in dir(value))
-    except Exception:  # noqa: BLE001
-        has_children = False
-    return {
-        "name": name,
-        "expr": expr,
-        "type_name": type(value).__name__,
-        "value": safe_repr(value),
-        "is_callable": callable(value),
-        "is_module": isinstance(value, types.ModuleType),
-        "has_children": has_children,
-    }
-
-
 def do_vars(req):
-    rid = req.get("id")
-    include_modules = bool(req.get("include_modules", False))
-    items = []
-    for name in sorted(NAMESPACE):
-        if name.startswith("__"):
-            continue
-        value = NAMESPACE[name]
-        if isinstance(value, types.ModuleType) and not include_modules:
-            continue
-        items.append(var_info(name, value, name))
-    send({"id": rid, "event": "vars", "items": items})
+    page = VALUES.variables(0, 200, bool(req.get('include_modules', False)))
+    send(dict(id=req.get('id'), event='vars', items=page['items']))
 
 
 def do_inspect(req):
-    rid = req.get("id")
-    name = req.get("name") or ""
-    max_items = int(req.get("max_items") or 100)
-    items = []
+    response = VALUES.dispatch(dict(req, op='page', count=req.get('max_items', 100)))
+    response['event'] = 'children'
+    send(response)
+
+
+def capture_plots(rid):
+    if not CAPTURE_PLOTS:
+        return
+    pyplot = sys.modules.get('matplotlib.pyplot')
+    if pyplot is None:
+        return
+    try:
+        for number in pyplot.get_fignums():
+            figure = pyplot.figure(number)
+            image = io.BytesIO()
+            figure.savefig(image, format='png', dpi=100)
+            if image.tell() <= 16 * 1024 * 1024:
+                send(dict(id=rid, event='plot', mime='image/png', data_base64=base64.b64encode(image.getvalue()).decode('ascii')))
+            pyplot.close(figure)
+    except BaseException:
+        STDERR.write(format_traceback())
+
+
+def configure(req):
+    global IPYTHON, CAPTURE_PLOTS
     error = None
     try:
-        obj = eval(name, NAMESPACE)
-        if isinstance(obj, dict):
-            for i, (key, value) in enumerate(obj.items()):
-                if i >= max_items:
-                    break
-                items.append(var_info(safe_repr(key, 40), value, "%s[%r]" % (name, key)))
-        elif isinstance(obj, (list, tuple)):
-            for i, value in enumerate(obj):
-                if i >= max_items:
-                    break
-                items.append(var_info(str(i), value, "%s[%d]" % (name, i)))
-        elif isinstance(obj, (set, frozenset)):
-            for i, value in enumerate(obj):
-                if i >= max_items:
-                    break
-                items.append(var_info(str(i), value, "list(%s)[%d]" % (name, i)))
-        else:
-            count = 0
-            for attr in dir(obj):
-                if attr.startswith("_"):
-                    continue
-                try:
-                    value = getattr(obj, attr)
-                except Exception:  # noqa: BLE001
-                    continue
-                if callable(value) and not isinstance(value, type):
-                    continue
-                items.append(var_info(attr, value, "%s.%s" % (name, attr)))
-                count += 1
-                if count >= max_items:
-                    break
-    except Exception as exc:  # noqa: BLE001
-        error = "%s: %s" % (type(exc).__name__, exc)
-    send({"id": rid, "event": "children", "name": name, "items": items, "error": error})
+        if 'ipython' in req:
+            if req['ipython']:
+                from IPython.core.interactiveshell import InteractiveShell
+                IPYTHON = InteractiveShell(user_ns=NAMESPACE)
+            else:
+                IPYTHON = None
+        if 'plots' in req:
+            CAPTURE_PLOTS = bool(req['plots'])
+            if CAPTURE_PLOTS:
+                # Select a headless backend before pyplot is imported.
+                os.environ.setdefault('MPLBACKEND', 'Agg')
+                pyplot = sys.modules.get('matplotlib.pyplot')
+                if pyplot is not None:
+                    pyplot.switch_backend('Agg')
+    except BaseException as exc:
+        error = '%s: %s' % (type(exc).__name__, exc)
+    send(dict(id=req.get('id'), event='configured', ipython=IPYTHON is not None, plots=CAPTURE_PLOTS, error=error))
+
+
+def debugger(req):
+    global DEBUG_ENDPOINT
+    try:
+        if DEBUG_ENDPOINT is None:
+            import debugpy
+            DEBUG_ENDPOINT = debugpy.listen(('127.0.0.1', 0))
+        host, port = DEBUG_ENDPOINT
+        send(dict(id=req.get('id'), event='debugger', host=host, port=port, error=None))
+    except BaseException as exc:
+        send(dict(id=req.get('id'), event='debugger', host='', port=0, error='%s: %s' % (type(exc).__name__, exc)))
 
 
 def main():
@@ -445,10 +424,14 @@ def main():
     cwd = os.getcwd()
     if sys.path and sys.path[0] != cwd:
         sys.path[0] = cwd
+    if cwd not in sys.path:
+        sys.path.insert(0, cwd)
     sys.stdout = STDOUT
     sys.stderr = STDERR
     sys.stdin = NoInput()
     signal.signal(signal.SIGINT, signal.default_int_handler)
+    if hasattr(signal, 'SIGBREAK'):
+        signal.signal(signal.SIGBREAK, signal.default_int_handler)
     send({"event": "ready", "version": sys.version.split()[0], "executable": sys.executable})
     while True:
         try:
@@ -479,12 +462,21 @@ def main():
                 do_vars(req)
             elif op == "inspect":
                 do_inspect(req)
+            elif op in ('page', 'vars_page', 'set', 'data'):
+                send(VALUES.dispatch(req))
+            elif op == 'configure':
+                configure(req)
+            elif op == 'debugger':
+                debugger(req)
             elif op == "exit":
                 break
             else:
                 send({"id": req.get("id"), "event": "stderr", "text": "console: unknown op %r\n" % (op,)})
         except KeyboardInterrupt:
             send({"id": req.get("id"), "event": "result", "value": None, "error": "KeyboardInterrupt", "more": False})
+        except BaseException:
+            # A hostile value/completer must not terminate the transport loop.
+            send(dict(id=req.get('id'), event='stderr', text=format_traceback()))
     STDOUT.flush()
     STDERR.flush()
 

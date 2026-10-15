@@ -18,6 +18,19 @@ pub(crate) struct DebugPortLease {
 }
 
 impl DebugPortLease {
+    /// Logically claims an endpoint already listening in a console process.
+    pub(crate) fn claim(port: u16) -> anyhow::Result<Self> {
+        let mut ports = leased_ports().lock().unwrap_or_else(|e| e.into_inner());
+        anyhow::ensure!(
+            ports.insert(port),
+            "Debug adapter port {port} is already owned by a session"
+        );
+        Ok(Self {
+            port,
+            listener: None,
+        })
+    }
+
     pub(crate) fn acquire() -> anyhow::Result<Self> {
         Self::allocate_with(|| TcpListener::bind("127.0.0.1:0"))
     }
@@ -129,5 +142,23 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(attempts, 128);
         assert!(is_leased(lease.port()));
+    }
+}
+
+#[cfg(test)]
+mod console_endpoint_tests {
+    use super::*;
+
+    #[test]
+    fn attached_endpoints_have_exclusive_logical_ownership() {
+        let first = DebugPortLease::acquire().unwrap();
+        let port = first.port();
+        assert!(DebugPortLease::claim(port).is_err());
+        drop(first);
+        let attached = DebugPortLease::claim(port).unwrap();
+        assert!(is_leased(port));
+        assert!(DebugPortLease::claim(port).is_err());
+        drop(attached);
+        assert!(!is_leased(port));
     }
 }
