@@ -110,7 +110,7 @@ impl Target {
     }
     pub fn browse(&self, kind: &str, all_namespaces: bool) -> anyhow::Result<CommandSpec> {
         resource_kind(kind)?;
-        let mut args = vec!["get".into(), kind.into(), "-o=json".into()];
+        let mut args: Vec<String> = vec!["get".into(), kind.into(), "-o=json".into()];
         if all_namespaces {
             args.push("--all-namespaces".into());
         }
