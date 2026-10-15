@@ -1,6 +1,7 @@
 //! Python source refactorings (roadmap §2.9).
 
 pub mod change_signature;
+pub mod conversions;
 pub mod movement;
 pub mod extraction;
 pub mod generation;

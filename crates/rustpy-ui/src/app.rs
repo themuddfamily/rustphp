@@ -51,6 +51,7 @@ mod completion_ui;
 #[cfg(test)]
 mod console_accessibility_tests;
 mod console_exec;
+mod conversion_ui;
 mod copy_reference_paths;
 mod copyright_ui;
 mod csv_table;
@@ -526,6 +527,7 @@ enum Dialog {
     /// Refactor › Rename… (when the rename cannot be done in place).
     Rename(Box<rename_ui::RenameDialogState>),
     Inline(Box<inline_ui::InlineState>),
+    Conversion(Box<conversion_ui::ConversionState>),
     /// Refactoring Preview of a rename.
     RenamePreview(Box<rename_ui::RenamePreviewState>),
     RefactoringPreview(Box<refactoring_infrastructure::PreviewState>),
@@ -3337,6 +3339,7 @@ impl IdeApp {
             items.push(("Extract Method…".into(), "Ctrl+Alt+M".into()));
         }
         items.push(("Inline…".into(), "Ctrl+Alt+N".into()));
+        items.push(("Convert…".into(), String::new()));
         items.push(("Change Signature…".into(), "Ctrl+F6".into()));
         items.push(("Move…".into(), "F6".into()));
         items.push(("Safe Delete…".into(), "Alt+Delete".into()));
@@ -4154,6 +4157,7 @@ impl IdeApp {
                     "Extract Parameter…" => Action::ExtractParameter,
                     "Extract Method…" => Action::ExtractMethod,
                     "Inline…" => Action::Inline,
+                    "Convert…" => Action::ConvertRefactoring,
                     "Change Signature…" => Action::ChangeSignature,
                     "Move…" => Action::MoveRefactoring,
                     _ => Action::SafeDelete,
@@ -6108,36 +6112,10 @@ impl IdeApp {
                 self.apply_refactoring(r);
             }
             ConvertToPackage => {
-                let path = self
-                    .active
-                    .and_then(|i| self.tabs.get(i))
-                    .and_then(|t| t.state.path.clone());
-                match path {
-                    Some(p) => match rustpy_refactor::refactor2::convert_to_package(&p) {
-                        Ok(ops) => self.apply_file_ops(ops, "Convert to package"),
-                        Err(e) => self.set_status(e),
-                    },
-                    None => self.set_status("Open a module file first"),
-                }
+                self.open_conversion(rustpy_refactor::conversions::ConversionKind::Package)
             }
             ConvertToModule => {
-                let path = self
-                    .active
-                    .and_then(|i| self.tabs.get(i))
-                    .and_then(|t| t.state.path.clone());
-                match path.and_then(|p| {
-                    if p.file_name().and_then(|n| n.to_str()) == Some("__init__.py") {
-                        p.parent().map(Path::to_path_buf)
-                    } else {
-                        None
-                    }
-                }) {
-                    Some(dir) => match rustpy_refactor::refactor2::convert_to_module(&dir) {
-                        Ok(ops) => self.apply_file_ops(ops, "Convert to module"),
-                        Err(e) => self.set_status(e),
-                    },
-                    None => self.set_status("Open the package's __init__.py first"),
-                }
+                self.open_conversion(rustpy_refactor::conversions::ConversionKind::Module)
             }
             MoveSymbol => self.open_move_dialog(),
             RenameModule => {
@@ -6174,6 +6152,9 @@ impl IdeApp {
                 }
             }
             Inline => self.open_inline(),
+            ConvertRefactoring => {
+                self.open_conversion(rustpy_refactor::conversions::ConversionKind::LocalToField)
+            }
             SafeDelete => {
                 if crate::project_tree::ProjectTree::has_focus(ctx) {
                     if let Some(path) = self.project.as_ref().and_then(|p| p.tree.selected.clone()) {
@@ -7199,7 +7180,7 @@ impl IdeApp {
                 });
             });
             ui.menu_button("Refactor", |ui| {
-                for a in [Action::RefactorThis, Action::Rename, Action::ChangeSignature, Action::MoveRefactoring, Action::SafeDelete, Action::Inline] {
+                for a in [Action::RefactorThis, Action::Rename, Action::ChangeSignature, Action::MoveRefactoring, Action::SafeDelete, Action::Inline, Action::ConvertRefactoring] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("Class", |ui| {
@@ -9703,6 +9684,7 @@ impl IdeApp {
             }
             Dialog::Rename(st) => self.rename_dialog(ctx, st),
             Dialog::Inline(state) => self.inline_dialog(ctx, state),
+            Dialog::Conversion(state) => self.conversion_dialog(ctx, state),
             Dialog::RenamePreview(st) => self.rename_preview_dialog(ctx, st),
             Dialog::RefactoringPreview(st) => self.refactoring_preview_dialog(ctx, st),
             Dialog::UndoWorkspaceRefactoring(index) => {
@@ -10430,7 +10412,7 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
-            Dialog::Move(state)=>self.draw_move_dialog(ctx,state),
+            Dialog::Move(state) => self.draw_move_dialog(ctx, state),
             Dialog::RenameModule { path, mut name } => {
                 let mut open = true;
                 let mut go = false;

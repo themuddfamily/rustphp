@@ -236,6 +236,7 @@ actions! {
     AddTypeHints => ("AddTypeHints", "Add Type Hints", []),
     IntroduceTypeAlias => ("IntroduceTypeAlias", "Introduce Type Alias", []),
     InlineTypeAlias => ("InlineTypeAlias", "Inline Type Alias", []),
+    ConvertRefactoring => ("ConvertRefactoring", "Convert…", []),
     ConvertToPackage => ("ConvertToPackage", "Convert to Package", []),
     ConvertToModule => ("ConvertToModule", "Convert to Module", []),
     // ----- Find ------------------------------------------------------------
