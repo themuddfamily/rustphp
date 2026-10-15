@@ -607,8 +607,28 @@ impl IdeApp {
             false,
         )
         .ok();
+        let (schema_generation, schema_values) = rustpy_project::schema_store::snapshot();
         let mut framework = rustpy_analysis::inspections::framework_tools::Inputs {
             root: self.project.as_ref().map(|p| p.root.clone()),
+            namespace_roots: self
+                .project
+                .as_ref()
+                .map(|p| {
+                    let mut paths = p
+                        .tree
+                        .namespace_packages
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    paths.sort();
+                    paths
+                })
+                .unwrap_or_default(),
+            check_unused_ignore_patterns: policy
+                .as_ref()
+                .and_then(|p| p.rule("GitIgnorePattern"))
+                .and_then(|r| r.options.get("check_unused_patterns"))
+                .is_some_and(|v| v == "true"),
             document_policy: policy.clone(),
             disabled: s.inspections.disabled_inspections.clone(),
             trusted: !self.safe_mode && !self.tabs.iter().any(|t| t.state.doc.is_modified()),
@@ -616,8 +636,22 @@ impl IdeApp {
             interpreter,
             installed,
             vulnerabilities,
-            schemas: rustpy_project::schema_store::snapshot(),
-            copyright_template: s.copyright.enabled.then(|| s.copyright.text.clone()),
+            schemas: rustpy_analysis::inspections::framework_tools::SchemaSnapshot {
+                generation: schema_generation,
+                values: schema_values,
+            },
+            document_tools_generation: rustpy_project::document_tools::generation(),
+            sql_dialect: self
+                .db_panel
+                .selected_source
+                .as_ref()
+                .map(|_| "sqlite".into()),
+            copyright_template: (s.copyright.enabled && s.copyright_profiles.is_unconfigured())
+                .then(|| s.copyright.text.clone()),
+            copyright_profiles: (!s.copyright_profiles.is_unconfigured())
+                .then(|| serde_json::to_string(&s.copyright_profiles).ok())
+                .flatten(),
+            copyright_date: chrono::Local::now().format("%Y-%m-%d").to_string(),
             copyright_year: chrono::Local::now().format("%Y").to_string(),
             copyright_user: std::env::var("USER").unwrap_or_default(),
             ..Default::default()
@@ -626,6 +660,14 @@ impl IdeApp {
             if let (Some(root), Some(interpreter), Some(project)) =
                 (&framework.root, &framework.interpreter, &self.project)
             {
+                rustpy_project::framework_catalog::request(
+                    root,
+                    interpreter,
+                    project
+                        .analysis
+                        .revision_excluding(std::path::Path::new("<framework>")),
+                    true,
+                );
                 let catalog = rustpy_project::framework_catalog::cached(
                     root,
                     interpreter,
@@ -1504,7 +1546,13 @@ fn apply_framework_catalog(
     inputs: &mut rustpy_analysis::inspections::framework_tools::Inputs,
     catalog: rustpy_project::framework_catalog::Catalog,
 ) {
+    if inputs.installed.is_none() {
+        inputs.installed = catalog.installed;
+    }
+    inputs.interpreter_valid = catalog.interpreter_valid;
+    inputs.marker_environment = catalog.marker_environment;
     inputs.django_complete = catalog.django_complete;
+    inputs.django_template_engine = catalog.django_templates;
     inputs.template_tags = catalog.tags;
     inputs.template_libraries = catalog.libraries;
     inputs.template_filters = catalog.filters;

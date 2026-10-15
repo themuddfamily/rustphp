@@ -9,8 +9,10 @@ description = "RustPy IDE: inspections, quick fixes and code intentions"
 [dependencies]
 rustpy-search.workspace = true
 rustpy-core.workspace = true
+rustpy-http.workspace = true
 rustpy-settings.workspace = true
 serde_json.workspace = true
+jsonschema = { version = "0.33", default-features = false }
 toml.workspace = true
 rustpy-syntax.workspace = true
 rustpy-semantic.workspace = true

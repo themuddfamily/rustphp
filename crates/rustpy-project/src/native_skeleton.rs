@@ -360,3 +360,30 @@ pub fn supervise_tool(
 ) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
     portable_child::supervised(command, cancel, deadline, output_limit)
 }
+
+/// Status-preserving counterpart for validators whose nonzero exit is a finding.
+pub fn supervise_tool_status(
+    command: &mut std::process::Command,
+    cancel: &rustpy_core::CancellationToken,
+    deadline: std::time::Duration,
+    output_limit: u64,
+) -> anyhow::Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+    portable_child::supervised_status(command, cancel, deadline, output_limit)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn inspection_validator_keeps_nonzero_status_and_exact_output() {
+    let mut command = std::process::Command::new("sh");
+    command.args(["-c", "printf out; printf err >&2; exit 3"]);
+    let (status, out, err) = supervise_tool_status(
+        &mut command,
+        &rustpy_core::CancellationToken::new(),
+        std::time::Duration::from_secs(2),
+        1024,
+    )
+    .unwrap();
+    assert_eq!(status.code(), Some(3));
+    assert_eq!(out, b"out");
+    assert_eq!(err, b"err");
+}

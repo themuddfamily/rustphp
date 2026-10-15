@@ -74,8 +74,16 @@ fn names(expr: &ast::Expr) -> Vec<String> {
             .collect()
     } else {
         match expr {
-            ast::Expr::List(l) => l.elements().filter_map(|e| literal(&e)).collect(),
-            ast::Expr::Tuple(l) => l.elements().filter_map(|e| literal(&e)).collect(),
+            ast::Expr::List(l) => l
+                .elements()
+                .map(|e| literal(&e))
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default(),
+            ast::Expr::Tuple(l) => l
+                .elements()
+                .map(|e| literal(&e))
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default(),
             _ => vec![],
         }
     }
@@ -375,7 +383,8 @@ pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, sink
     }
     // Discovery absence is not proof that a fixture is unused elsewhere. Only
     // private local fixtures in a complete captured inventory admit this warning.
-    if inputs.fixtures_complete {
+    let dynamic_requests=file.parse.syntax_node().descendants().filter_map(ast::CallExpr::cast).any(|call|matches!(call.callee(),Some(ast::Expr::Attribute(a)) if a.attr_text()=="getfixturevalue"));
+    if inputs.fixtures_complete && !dynamic_requests {
         for name in local {
             if name.starts_with('_') && !used.contains(&name) {
                 if let Some((range, false)) = fixtures.get(&name) {
@@ -383,7 +392,7 @@ pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, sink
                         *range,
                         Severity::WeakWarning,
                         "PytestUnusedFixture",
-                        format!("Fixture '{name}' is not requested and is not autouse"),
+                        format!("Private fixture '{name}' is not requested in this module and is not autouse"),
                         vec![],
                     );
                 }
@@ -430,7 +439,23 @@ fn unittest(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
                     && c.name == "TestCase"
             })
         });
-        if genuine {
+        let selected = inf.mro(class).iter().find_map(|owner| {
+            inf.class_info(owner).and_then(|info| {
+                info.members
+                    .contains_key(&attribute.attr_text())
+                    .then(|| owner.clone())
+            })
+        });
+        let canonical = selected.is_some_and(|owner| {
+            inf.db.file(owner.file).is_some_and(|file| {
+                file.path.starts_with("<typeshed>")
+                    && file
+                        .module_name
+                        .as_deref()
+                        .is_some_and(|name| name.starts_with("unittest"))
+            })
+        });
+        if genuine && canonical && !inf.has_unknown_base(class) {
             if let Some(token) = attribute.attr() {
                 warn(
                     attribute.syntax(),

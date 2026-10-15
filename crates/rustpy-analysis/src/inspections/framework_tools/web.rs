@@ -24,6 +24,7 @@ fn family(id: &str, prefix: &str) -> bool {
 }
 pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, sink: &mut Sink) {
     catalog_checks(inf, file, inputs, sink);
+    model_configuration(inf, file, sink);
     let mut endpoints = HashSet::new();
     for function in file
         .parse
@@ -244,6 +245,15 @@ pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, sink
                 }
             }
         }
+        if family(&id, "pydantic") && name == "ConfigDict" {
+            if let Some(arguments) = call.arg_list() {
+                for argument in arguments.keywords().take(128) {
+                    if let Some(value) = argument.value() {
+                        configuration_value(&argument.name_text(), &value, sink);
+                    }
+                }
+            }
+        }
         if family(&id, "pydantic") && name == "Field" {
             if keyword(&call, "default_factory").is_some()
                 && (keyword(&call, "default").is_some() || !positional(&call).is_empty())
@@ -413,7 +423,12 @@ fn catalog_checks(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, sink
             })
         {
             if let Some(name) = positional(&call).first().and_then(literal) {
-                if !name.contains(['/', ':']) && !inputs.url_names.contains(&name) {
+                if !name.contains('/')
+                    && !["http:", "https:", "mailto:", "tel:"]
+                        .iter()
+                        .any(|prefix| name.starts_with(*prefix))
+                    && !inputs.url_names.contains(&name)
+                {
                     warn(
                         call.syntax(),
                         "PyDjangoUrl",
@@ -438,5 +453,78 @@ fn noncallable(inf: &Inferer<'_>, file: &Arc<FileInfo>, expr: &ast::Expr) -> boo
             })
         }
         _ => false,
+    }
+}
+
+// Validate only declaration-backed Pydantic models; arbitrary classes named
+// Config and user-defined BaseModel lookalikes remain ordinary Python.
+fn model_configuration(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
+    for class in file
+        .parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::ClassDef::cast)
+        .take(2048)
+    {
+        if !class.bases().iter().any(|base| {
+            identity(inf, file, base)
+                .is_some_and(|id| family(&id, "pydantic") && id.ends_with(".BaseModel"))
+        }) {
+            continue;
+        }
+        let Some(body) = class.body() else { continue };
+        for statement in body.statements() {
+            if let ast::Stmt::ClassDef(config) = statement {
+                if config.name_text() != "Config" {
+                    continue;
+                }
+                let Some(body) = config.body() else { continue };
+                for statement in body.statements() {
+                    let ast::Stmt::Assign(assign) = statement else {
+                        continue;
+                    };
+                    let targets = assign.targets();
+                    let Some(ast::Expr::Name(name)) = targets.first() else {
+                        continue;
+                    };
+                    let Some(value) = assign.value() else {
+                        continue;
+                    };
+                    configuration_value(&name.name_text(), &value, sink);
+                }
+            }
+        }
+    }
+}
+
+fn configuration_value(key: &str, value: &ast::Expr, sink: &mut Sink) {
+    let invalid = if key == "extra" {
+        literal(value).is_some_and(|value| !matches!(value.as_str(), "allow" | "ignore" | "forbid"))
+    } else if matches!(
+        key,
+        "validate_assignment"
+            | "arbitrary_types_allowed"
+            | "orm_mode"
+            | "allow_mutation"
+            | "frozen"
+            | "allow_population_by_field_name"
+            | "populate_by_name"
+            | "from_attributes"
+            | "use_enum_values"
+    ) {
+        matches!(value, ast::Expr::String(_))
+            || matches!(value, ast::Expr::Literal(_))
+                && !matches!(value.text().as_str(), "True" | "False")
+    } else {
+        false
+    };
+    if invalid {
+        warn(
+            value.syntax(),
+            "PyPydantic",
+            "Invalid Pydantic configuration value",
+            vec![],
+            sink,
+        );
     }
 }

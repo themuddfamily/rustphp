@@ -34,6 +34,12 @@ pub(super) fn supports(language: Language) -> bool {
             | Language::Markdown
             | Language::GitIgnore
             | Language::DotEnv
+            | Language::Shell
+            | Language::Html
+            | Language::Css
+            | Language::JavaScript
+            | Language::Sql
+            | Language::Http
     )
 }
 impl Cache {
@@ -99,7 +105,27 @@ impl Cache {
                     rustpy_project::schema_store::request(&url, inputs.trusted);
                 }
             }
-            let mut diagnostics = parse(&source, language, path);
+            let mut diagnostics = parse(&source, language, path, inputs.django_template_engine);
+            if let Some(path) = path {
+                for issue in rustpy_project::document_tools::inspect(
+                    &source,
+                    path,
+                    inputs.interpreter.as_deref(),
+                    inputs.sql_dialect.as_deref(),
+                    inputs.check_unused_ignore_patterns,
+                    inputs.trusted,
+                ) {
+                    diagnostics.push(Diagnostic::warning(
+                        at(
+                            &source,
+                            line_offset(&source, issue.line, issue.column, true),
+                        ),
+                        &issue.code,
+                        issue.message,
+                    ));
+                }
+            }
+
             self.fixes.clear();
             if let Some(path) = path {
                 for problem in
@@ -167,7 +193,12 @@ fn line_offset(source: &str, line: usize, column: usize, character_column: bool)
             column.min(text.len())
         }
 }
-fn parse(source: &str, language: Language, path: Option<&Path>) -> Vec<Diagnostic> {
+fn parse(
+    source: &str,
+    language: Language,
+    path: Option<&Path>,
+    django_project: bool,
+) -> Vec<Diagnostic> {
     let mut result = match language {
         Language::Json => match serde_json::from_str::<serde_json::Value>(source) {
             Ok(_) => vec![],
@@ -224,7 +255,10 @@ fn parse(source: &str, language: Language, path: Option<&Path>) -> Vec<Diagnosti
             let django = path
                 .and_then(Path::extension)
                 .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("djhtml"));
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("djhtml")
+                        || (django_project && !matches!(ext, "j2" | "jinja" | "jinja2"))
+                });
             let dialect = if django {
                 rustpy_syntax::template::Dialect::Django
             } else {

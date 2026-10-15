@@ -2,7 +2,12 @@
 use super::super::Problem;
 use super::*;
 use std::collections::{HashMap, HashSet};
-fn push(out: &mut Vec<Problem>, range: TextRange, code: &str, message: impl Into<String>) {
+pub(super) fn push(
+    out: &mut Vec<Problem>,
+    range: TextRange,
+    code: &str,
+    message: impl Into<String>,
+) {
     out.push(Problem {
         diagnostic: rustpy_core::Diagnostic::warning(range, code, message),
         fixes: vec![],
@@ -18,20 +23,54 @@ pub fn inspect_with_inputs(source: &str, path: &Path, inputs: &Inputs) -> Vec<Pr
         return vec![];
     }
     let mut out = Vec::new();
+    super::embedded::inspect(source, path, &mut out);
+    if let Some(problem) = super::copyright(source, path, inputs) {
+        out.push(problem);
+    }
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if name == "__init__.py"
+        && path
+            .parent()
+            .is_some_and(|parent| inputs.namespace_roots.iter().any(|root| root == parent))
+    {
+        push(
+            &mut out,
+            TextRange::empty(TextSize::new(0)),
+            "NamespacePackage",
+            "__init__.py is incompatible with this explicitly marked implicit namespace package",
+        );
+    }
+    if inputs.warn_non_ascii_paths && !path.to_string_lossy().is_ascii() {
+        push(
+            &mut out,
+            TextRange::empty(TextSize::new(0)),
+            "NonAsciiPath",
+            "Path contains non-ASCII characters; verify compatibility with the configured tools",
+        );
+    }
+
     if (name.starts_with("requirements") && name.ends_with(".txt")) || name == "constraints.txt" {
         let parsed = rustpy_packages::requirements_file::parse(source);
         if let Some(installed) = &inputs.installed {
             for requirement in rustpy_packages::parse_requirements(source)
                 .into_iter()
-                .filter(|r| r.marker.is_none())
+                .filter(|r| {
+                    rustpy_packages::requirements::applies_in_environment(
+                        r,
+                        &inputs.marker_environment,
+                        &inputs.active_extras,
+                    ) == Some(true)
+                })
                 .take(2048)
             {
                 let key = rustpy_packages::normalize_name(&requirement.name);
                 let actual = installed
                     .iter()
                     .find(|(name, _)| rustpy_packages::normalize_name(name) == key);
+                if name == "constraints.txt" && actual.is_none() {
+                    continue;
+                }
                 if actual.is_none_or(|(_, v)| {
                     !rustpy_packages::requirements::is_satisfied_by(&requirement, v)
                 }) {
@@ -67,7 +106,8 @@ pub fn inspect_with_inputs(source: &str, path: &Path, inputs: &Inputs) -> Vec<Pr
     }
     if inputs.django_complete
         && (ext == "djhtml"
-            || (matches!(ext, "html" | "txt")
+            || (inputs.django_template_engine
+                && matches!(ext, "html" | "txt")
                 && path.components().any(|p| p.as_os_str() == "templates")))
     {
         django_template(source, inputs, &mut out);
@@ -105,10 +145,15 @@ pub fn inspect_with_inputs(source: &str, path: &Path, inputs: &Inputs) -> Vec<Pr
                 .and_then(|v| v.as_str())
                 .or(named_schema);
             if let Some(schema) = url
-                .and_then(|url| inputs.schemas.iter().find(|(key, _)| key == url))
+                .and_then(|url| inputs.schemas.values.iter().find(|(key, _)| key == url))
                 .and_then(|(_, text)| serde_json::from_str::<serde_json::Value>(text).ok())
             {
-                out.extend(inspect_json_schema(source, &schema));
+                out.extend(super::schema_engine::inspect(
+                    source,
+                    &schema,
+                    url,
+                    &inputs.schemas,
+                ));
             }
 
             if let Some(schema) = value.get("$schema").and_then(|v| v.as_str()) {
@@ -608,191 +653,7 @@ fn github(source: &str, out: &mut Vec<Problem>) {
 /// Apply an already-captured local or SchemaStore JSON schema. The schema is
 /// data, not executable code; recursion and aggregate work are bounded.
 pub fn inspect_json_schema(source: &str, schema: &serde_json::Value) -> Vec<Problem> {
-    if source.len() > 2 * 1024 * 1024 {
-        return Vec::new();
-    }
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(source) else {
-        return vec![];
-    };
-    if !admit(&value) || !admit(schema) {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    let mut budget = 4096;
-    validate(&value, schema, schema, "$", 0, &mut budget, &mut out);
-    out.truncate(128);
-    out
-}
-fn validate(
-    value: &serde_json::Value,
-    schema: &serde_json::Value,
-    root: &serde_json::Value,
-    path: &str,
-    depth: usize,
-    budget: &mut usize,
-    out: &mut Vec<Problem>,
-) {
-    if depth > 32 || *budget == 0 || out.len() >= 128 {
-        return;
-    }
-    *budget -= 1;
-    let zero = TextRange::empty(TextSize::new(0));
-    if schema == &serde_json::Value::Bool(false) {
-        push(
-            out,
-            zero,
-            "JsonSchema",
-            format!("{path}: value is not permitted"),
-        );
-        return;
-    }
-    if let Some(reference) = schema
-        .get("$ref")
-        .and_then(|v| v.as_str())
-        .and_then(|v| v.strip_prefix('#'))
-    {
-        if let Some(target) = root.pointer(reference) {
-            validate(value, target, root, path, depth + 1, budget, out);
-        }
-        return;
-    }
-    let matches = |kind: &str| match kind {
-        "object" => value.is_object(),
-        "array" => value.is_array(),
-        "string" => value.is_string(),
-        "number" => value.is_number(),
-        "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
-        "boolean" => value.is_boolean(),
-        "null" => value.is_null(),
-        _ => true,
-    };
-    if let Some(kind) = schema.get("type") {
-        let valid = kind
-            .as_str()
-            .map(&matches)
-            .or_else(|| {
-                kind.as_array()
-                    .map(|v| v.iter().filter_map(|v| v.as_str()).any(matches))
-            })
-            .unwrap_or(true);
-        if !valid {
-            push(out, zero, "JsonSchema", format!("{path}: expected {kind}"));
-            return;
-        }
-    }
-    if schema
-        .get("enum")
-        .and_then(|v| v.as_array())
-        .is_some_and(|v| !v.contains(value))
-    {
-        push(
-            out,
-            zero,
-            "JsonSchema",
-            format!("{path}: value is not in enum"),
-        );
-    }
-    if schema.get("const").is_some_and(|v| v != value) {
-        push(
-            out,
-            zero,
-            "JsonSchema",
-            format!("{path}: value differs from const"),
-        );
-    }
-    if let Some(object) = value.as_object() {
-        if let Some(required) = schema.get("required").and_then(|v| v.as_array()) {
-            for key in required.iter().filter_map(|v| v.as_str()) {
-                if !object.contains_key(key) {
-                    push(
-                        out,
-                        zero,
-                        "JsonSchema",
-                        format!("{path}: missing required property '{key}'"),
-                    );
-                }
-            }
-        }
-        for (key, value) in object {
-            if *budget == 0 {
-                break;
-            }
-            if let Some(property) = schema.get("properties").and_then(|p| p.get(key)) {
-                validate(
-                    value,
-                    property,
-                    root,
-                    &format!("{path}.{key}"),
-                    depth + 1,
-                    budget,
-                    out,
-                );
-            } else if let Some(additional) = schema.get("additionalProperties") {
-                validate(
-                    value,
-                    additional,
-                    root,
-                    &format!("{path}.{key}"),
-                    depth + 1,
-                    budget,
-                    out,
-                );
-            }
-        }
-    }
-    if let Some(array) = value.as_array() {
-        if let Some(items) = schema.get("items") {
-            for (index, value) in array.iter().enumerate() {
-                if *budget == 0 {
-                    break;
-                }
-                validate(
-                    value,
-                    items,
-                    root,
-                    &format!("{path}[{index}]"),
-                    depth + 1,
-                    budget,
-                    out,
-                );
-            }
-        }
-    }
-}
-
-fn admit(value: &serde_json::Value) -> bool {
-    let mut work = vec![(value, 0usize)];
-    let mut count = 0usize;
-    let mut bytes = 0usize;
-    while let Some((value, depth)) = work.pop() {
-        count += 1;
-        if depth > 32 || count > 4096 {
-            return false;
-        }
-        match value {
-            serde_json::Value::String(s) => bytes = bytes.saturating_add(s.len()),
-            serde_json::Value::Array(values) => {
-                if count + work.len() + values.len() > 4096 {
-                    return false;
-                }
-                work.extend(values.iter().map(|v| (v, depth + 1)));
-            }
-            serde_json::Value::Object(values) => {
-                if count + work.len() + values.len() > 4096 {
-                    return false;
-                }
-                for (key, value) in values {
-                    bytes = bytes.saturating_add(key.len());
-                    work.push((value, depth + 1));
-                }
-            }
-            _ => {}
-        }
-        if bytes > 2 * 1024 * 1024 {
-            return false;
-        }
-    }
-    true
+    super::schema_engine::inspect(source, schema, None, &super::SchemaSnapshot::default())
 }
 
 fn django_template(source: &str, inputs: &Inputs, out: &mut Vec<Problem>) {

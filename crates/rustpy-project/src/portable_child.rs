@@ -1,12 +1,12 @@
 //! Portable bounded pipe drains; exact owned child is killed and reaped on failure.
-use anyhow::{ensure, Result};
+use anyhow::{Result, ensure};
 use rustpy_core::CancellationToken;
 use std::{
     io::{self, Read},
     process::{Child, ChildStderr, ChildStdout, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -188,6 +188,16 @@ pub(super) fn supervised(
     deadline: Duration,
     output_limit: u64,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
+    let (status, out, err) = supervised_observed(command, cancel, deadline, output_limit, |_| {})?;
+    ensure!(status.success(), "native introspection failed: {status}");
+    Ok((out, err))
+}
+pub(super) fn supervised_status(
+    command: &mut Command,
+    cancel: &CancellationToken,
+    deadline: Duration,
+    output_limit: u64,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
     supervised_observed(command, cancel, deadline, output_limit, |_| {})
 }
 
@@ -199,9 +209,12 @@ pub(super) fn supervised_with_owned_pid(
     output_limit: u64,
     pid: &mut Option<u32>,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
-    supervised_observed(command, cancel, deadline, output_limit, |owned| {
-        *pid = Some(owned)
-    })
+    let (status, out, err) =
+        supervised_observed(command, cancel, deadline, output_limit, |owned| {
+            *pid = Some(owned)
+        })?;
+    ensure!(status.success(), "native introspection failed: {status}");
+    Ok((out, err))
 }
 
 fn supervised_observed(
@@ -210,7 +223,7 @@ fn supervised_observed(
     deadline: Duration,
     output_limit: u64,
     on_spawn: impl FnOnce(u32),
-) -> Result<(Vec<u8>, Vec<u8>)> {
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -268,9 +281,8 @@ fn supervised_observed(
         .remove(0)
         .join()
         .map_err(|_| anyhow::anyhow!("stderr reader panicked"))??;
-    ensure!(status.success(), "native introspection failed: {status}");
     cancel.check()?;
-    Ok((out, err))
+    Ok((status, out, err))
 }
 
 #[cfg(test)]

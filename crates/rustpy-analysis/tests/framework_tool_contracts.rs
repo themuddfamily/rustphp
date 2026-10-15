@@ -252,6 +252,7 @@ fn framework_constructors_are_canonical_and_dynamic_calls_are_not_guessed() {
 fn django_template_catalog_respects_load_scopes_filters_and_url_names() {
     let inputs = Inputs {
         django_complete: true,
+        django_template_engine: true,
         template_tags: vec!["load".into(), "url".into()],
         template_filters: vec!["lower".into()],
         url_names: vec!["home".into()],
@@ -299,4 +300,189 @@ fn copyright_uses_the_existing_header_planner_and_supplies_a_real_edit() {
                 .iter()
                 .any(|(_, text)| text.contains("2026 Example")))
     );
+}
+#[test]
+fn embedded_html_css_http_and_rst_have_real_source_contracts() {
+    let p = documents::inspect(
+        "<html><body><div><span>bad</div></body></html>",
+        Path::new("page.html"),
+    );
+    assert!(count(&p, "HtmlSyntax") > 0, "{p:?}");
+    let p = documents::inspect(
+        "<!doctype html><html><body><input value='>'><script>if(a<b){x=1;}</script><div>ok</div></body></html>",
+        Path::new("page.html"),
+    );
+    assert_eq!(count(&p, "HtmlSyntax"), 0, "{p:?}");
+    let p = documents::inspect("a { color: red;\n", Path::new("style.css"));
+    assert_eq!(count(&p, "CssSyntax"), 1, "{p:?}");
+    let p = documents::inspect(
+        "a::before {content:'}';color:rgb(1,2,3)} /* [ */",
+        Path::new("style.css"),
+    );
+    assert_eq!(count(&p, "CssSyntax"), 0, "{p:?}");
+    let p = documents::inspect(
+        "GET ftp://example.test/file HTTP/9\nHost: first\nHost: second\n",
+        Path::new("client.http"),
+    );
+    assert!(count(&p, "HttpClient") >= 2, "{p:?}");
+    let p = documents::inspect(
+        "GET https://{{host}}/data HTTP/1.1\nAccept: application/json\n",
+        Path::new("client.http"),
+    );
+    assert_eq!(count(&p, "HttpClient"), 0, "{p:?}");
+    let p = documents::inspect(
+        "Overview\n========\n\n`Overview`_ and `missing`_\n",
+        Path::new("page.rst"),
+    );
+    assert_eq!(count(&p, "RstInspection"), 1, "{p:?}");
+}
+#[test]
+fn full_json_schema_handles_conditionals_unevaluated_and_numeric_equality() {
+    let schema = serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"kind":{"enum":[1]},"value":{}},"if":{"properties":{"kind":{"const":1}}},"then":{"properties":{"value":{"type":"string"}}},"unevaluatedProperties":false});
+    assert!(documents::inspect_json_schema(r#"{"kind":1.0,"value":"ok"}"#, &schema).is_empty());
+    let p = documents::inspect_json_schema(r#"{"kind":1,"value":42,"extra":1}"#, &schema);
+    assert!(count(&p, "JsonSchema") >= 2, "{p:?}");
+}
+#[test]
+fn captured_schema_resources_resolve_without_any_network_or_filesystem_retrieval() {
+    let schema = serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"value":{"$ref":"https://json.schemastore.org/captured-test.json"}}});
+    let inputs = Inputs {
+        schemas: inspections::framework_tools::SchemaSnapshot {
+            generation: 1,
+            values: Arc::new(vec![
+                (
+                    "https://json.schemastore.org/main-test.json".into(),
+                    schema.to_string(),
+                ),
+                (
+                    "https://json.schemastore.org/captured-test.json".into(),
+                    serde_json::json!({"type":"integer"}).to_string(),
+                ),
+            ]),
+        },
+        ..Default::default()
+    };
+    let p = documents::inspect_with_inputs(
+        r#"{"$schema":"https://json.schemastore.org/main-test.json","value":"wrong"}"#,
+        Path::new("settings.json"),
+        &inputs,
+    );
+    assert_eq!(count(&p, "JsonSchema"), 1, "{p:?}");
+}
+#[test]
+fn explicit_namespace_roles_and_unicode_path_policy_do_not_reject_ordinary_packages() {
+    let inputs = Inputs {
+        namespace_roots: vec!["/project/pkg".into()],
+        warn_non_ascii_paths: true,
+        ..Default::default()
+    };
+    let p = documents::inspect_with_inputs("", Path::new("/project/pkg/__init__.py"), &inputs);
+    assert_eq!(count(&p, "NamespacePackage"), 1);
+    let p =
+        documents::inspect_with_inputs("", Path::new("/project/pkg/child/__init__.py"), &inputs);
+    assert_eq!(count(&p, "NamespacePackage"), 0);
+    let p = documents::inspect_with_inputs("", Path::new("/project/π.py"), &inputs);
+    assert_eq!(count(&p, "NonAsciiPath"), 1);
+    assert!(documents::inspect("", Path::new("/project/π.py")).is_empty());
+}
+#[test]
+fn regex_variable_width_and_redundant_escapes_are_distinct_from_valid_assertions() {
+    assert!(
+        rustpy_regex::check("(?<=a+)x", false)
+            .iter()
+            .any(|issue| issue.message.contains("fixed-width"))
+    );
+    assert!(rustpy_regex::check("(?<=ab|cd)x", false).is_empty());
+    assert!(rustpy_regex::check("(?<=(?=a+)b)x", false).is_empty());
+    assert_eq!(
+        rustpy_regex::inspection_checks::redundant_escapes(r"\_", false).len(),
+        1
+    );
+    assert!(rustpy_regex::inspection_checks::redundant_escapes(r"[\-]\#", true).is_empty());
+}
+#[test]
+fn requirement_markers_use_selected_interpreter_and_optional_groups_are_not_mandatory() {
+    let environment = [
+        ("implementation_name", "cpython"),
+        ("implementation_version", "3.12.0"),
+        ("os_name", "posix"),
+        ("platform_machine", "x86_64"),
+        ("platform_python_implementation", "CPython"),
+        ("platform_release", "6.0"),
+        ("platform_system", "Linux"),
+        ("platform_version", "6.0"),
+        ("python_full_version", "3.12.0"),
+        ("python_version", "3.12"),
+        ("sys_platform", "linux"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.into(), v.into()))
+    .collect();
+    let inputs = Inputs {
+        installed: Some(vec![]),
+        marker_environment: environment,
+        ..Default::default()
+    };
+    let p = documents::inspect_with_inputs(
+        "old-only; python_version < '3.8'\nnew-only; python_version >= '3.8'\n",
+        Path::new("requirements.txt"),
+        &inputs,
+    );
+    assert_eq!(count(&p, "PyPackageRequirements"), 1, "{p:?}");
+    assert!(p.iter().any(|p| p.diagnostic.message.contains("new-only")));
+    let p =
+        documents::inspect_with_inputs("uninstalled<2\n", Path::new("constraints.txt"), &inputs);
+    assert_eq!(count(&p, "PyPackageRequirements"), 0, "{p:?}");
+    let temp = tempdir::TempDir::new("framework-optional").unwrap();
+    std::fs::write(temp.path().join("pyproject.toml"),"[project]\nname='example'\nversion='1.0'\n[project.optional-dependencies]\ntest=['pytest>=7']\n").unwrap();
+    let p = inspect(
+        "import pytest\n",
+        Inputs {
+            root: Some(temp.path().into()),
+            installed: Some(vec![]),
+            ..Default::default()
+        },
+    );
+    assert_eq!(count(&p, "PyPackageRequirements"), 0, "{p:?}");
+    assert_eq!(count(&p, "PyUnlistedDependency"), 0, "{p:?}");
+    let p = inspect(
+        "import pytest\n",
+        Inputs {
+            root: Some(temp.path().into()),
+            installed: Some(vec![]),
+            active_extras: vec!["test".into()],
+            ..Default::default()
+        },
+    );
+    assert_eq!(count(&p, "PyPackageRequirements"), 1, "{p:?}");
+}
+#[test]
+fn unittest_local_overrides_and_dynamic_fixture_requests_do_not_borrow_authority() {
+    let p = inspect(
+        "import unittest\nclass Example(unittest.TestCase):\n def assertEquals(self,a,b):pass\n def test_value(self):self.assertEquals(1,1)\n",
+        Inputs::default(),
+    );
+    assert_eq!(count(&p, "PyUnittestDeprecatedAlias"), 0, "{p:?}");
+    let p = inspect(
+        "import pytest\n@pytest.fixture\ndef _resource():return 1\ndef test_dynamic(request):request.getfixturevalue(name)\n",
+        Inputs {
+            fixtures_complete: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(count(&p, "PytestUnusedFixture"), 0, "{p:?}");
+}
+
+#[test]
+fn pydantic_configuration_uses_canonical_heads_and_preserves_unknown_values() {
+    let problems = inspect(
+        "from pydantic import BaseModel, ConfigDict\nclass Model(BaseModel):\n    class Config:\n        extra = 'discard'\n        validate_assignment = 'yes'\nsettings = ConfigDict(extra='invalid', frozen=False)\n",
+        Inputs::default(),
+    );
+    assert_eq!(count(&problems, "PyPydantic"), 3, "{problems:?}");
+    let problems = inspect(
+        "class BaseModel: pass\nclass Model(BaseModel):\n    class Config:\n        extra = 'discard'\ndef ConfigDict(**kwargs):return kwargs\nsettings=ConfigDict(extra='invalid')\n",
+        Inputs::default(),
+    );
+    assert_eq!(count(&problems, "PyPydantic"), 0, "{problems:?}");
 }

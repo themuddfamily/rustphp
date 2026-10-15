@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use rustpy_core::TextRange;
 
-use crate::tokenizer::{tokenize, RegexToken, RegexTokenKind};
+use crate::tokenizer::{RegexToken, RegexTokenKind, tokenize};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegexError {
@@ -220,6 +220,11 @@ pub fn check(pattern: &str, verbose: bool) -> Vec<RegexError> {
                 prev_quantifier = false;
             }
         }
+    }
+    if errors.is_empty() {
+        errors.extend(crate::inspection_checks::lookbehind_errors(
+            pattern, verbose,
+        ));
     }
     errors
 }

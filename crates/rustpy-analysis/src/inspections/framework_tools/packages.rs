@@ -4,10 +4,17 @@ use rustpy_packages::{
     requirements::{is_satisfied_by, parse_requirement},
 };
 use rustpy_semantic::scope::BindingKind;
-pub(super) fn declarations(root: &Path) -> (bool, Vec<rustpy_packages::Requirement>) {
+pub(super) fn declarations(
+    root: &Path,
+) -> (
+    bool,
+    Vec<rustpy_packages::Requirement>,
+    Vec<(String, rustpy_packages::Requirement)>,
+) {
     let mut found = false;
     let mut requirements = Vec::new();
     let mut incomplete = false;
+    let mut optional = Vec::new();
     for name in ["requirements.txt", "requirements-dev.txt", "pyproject.toml"] {
         let Some(text) = read(&root.join(name)) else {
             continue;
@@ -56,12 +63,16 @@ pub(super) fn declarations(root: &Path) -> (bool, Vec<rustpy_packages::Requireme
                     .and_then(|v| v.get("optional-dependencies"))
                     .and_then(|v| v.as_table())
                 {
-                    for values in groups.values().filter_map(|v| v.as_array()) {
-                        requirements.extend(
+                    for (group, values) in groups
+                        .iter()
+                        .filter_map(|(group, values)| Some((group, values.as_array()?)))
+                    {
+                        optional.extend(
                             values
                                 .iter()
                                 .filter_map(|v| v.as_str())
-                                .filter_map(|v| parse_requirement(v, 1)),
+                                .filter_map(|v| parse_requirement(v, 1))
+                                .map(|requirement| (group.clone(), requirement)),
                         );
                     }
                 }
@@ -73,10 +84,18 @@ pub(super) fn declarations(root: &Path) -> (bool, Vec<rustpy_packages::Requireme
                     .iter()
                     .any(|prefix| line.trim_start().starts_with(*prefix))
             });
-            requirements.extend(rustpy_packages::parse_requirements(&text));
+            if name == "requirements-dev.txt" {
+                optional.extend(
+                    rustpy_packages::parse_requirements(&text)
+                        .into_iter()
+                        .map(|requirement| ("dev".into(), requirement)),
+                );
+            } else {
+                requirements.extend(rustpy_packages::parse_requirements(&text));
+            }
         }
     }
-    (found && !incomplete, requirements)
+    (found && !incomplete, requirements, optional)
 }
 pub(super) fn python(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, sink: &mut Sink) {
     if inputs.interpreter_checked {
@@ -88,7 +107,9 @@ pub(super) fn python(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, s
                 "No Python interpreter configured for the project",
                 vec![],
             );
-        } else if inputs.interpreter.as_ref().is_some_and(|p| !p.is_file()) {
+        } else if inputs.interpreter_valid == Some(false)
+            || inputs.interpreter.as_ref().is_some_and(|p| !p.is_file())
+        {
             sink.push(
                 TextRange::empty(TextSize::new(0)),
                 Severity::Warning,
@@ -101,9 +122,18 @@ pub(super) fn python(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, s
     let Some(root) = &inputs.root else {
         return;
     };
-    let (found, declared) = declarations(root);
-    let known: std::collections::HashSet<_> =
-        declared.iter().map(|r| normalize_name(&r.name)).collect();
+    let (found, mut declared, optional) = declarations(root);
+    let known: std::collections::HashSet<_> = declared
+        .iter()
+        .chain(optional.iter().map(|(_, requirement)| requirement))
+        .map(|r| normalize_name(&r.name))
+        .collect();
+    declared.extend(
+        optional
+            .into_iter()
+            .filter(|(group, _)| inputs.active_extras.contains(group))
+            .map(|(_, requirement)| requirement),
+    );
     for binding in file.scopes.bindings.iter().take(10000) {
         let BindingKind::Import(import) = &binding.kind else {
             continue;
@@ -131,12 +161,25 @@ pub(super) fn python(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, s
                 format!(
                     "Dependency '{distribution}' is not listed in requirements or pyproject.toml"
                 ),
-                vec![],
+                vec![QuickFix {
+                    title: format!("Add package requirement '{distribution}'"),
+                    edits: vec![],
+                }],
             );
         }
     }
     if let Some(installed) = &inputs.installed {
-        for requirement in declared.iter().filter(|r| r.marker.is_none()).take(2048) {
+        for requirement in declared
+            .iter()
+            .filter(|r| {
+                rustpy_packages::requirements::applies_in_environment(
+                    r,
+                    &inputs.marker_environment,
+                    &inputs.active_extras,
+                ) == Some(true)
+            })
+            .take(2048)
+        {
             let package = installed
                 .iter()
                 .find(|(name, _)| normalize_name(name) == normalize_name(&requirement.name));
