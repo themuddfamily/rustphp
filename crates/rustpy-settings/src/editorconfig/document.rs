@@ -70,6 +70,46 @@ pub const IDE_KEYS: &[&str] = &[
     "ij_python_keep_simple_blocks_in_one_line",
     "ij_python_keep_first_column_comment",
 ];
+fn python_values(key: &str) -> Option<&'static [&'static str]> {
+    use std::collections::BTreeSet;
+    use std::sync::LazyLock;
+    static KEYS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+        crate::python_style::supported_editorconfig_keys()
+            .into_iter()
+            .collect()
+    });
+    if !KEYS.contains(key) {
+        return None;
+    }
+    let canonical = crate::python_style::EDITORCONFIG_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == key)
+        .map_or(key, |(_, target)| *target);
+    Some(if canonical == "ij_python_style_options" {
+        &[]
+    } else if canonical.starts_with("ij_python_wrap_") {
+        &["inherit", "never", "if_long", "chop", "always", "unset"]
+    } else if matches!(
+        canonical,
+        "ij_python_call_parameters_wrap"
+            | "ij_python_method_parameters_wrap"
+            | "ij_python_list_items_wrap"
+            | "ij_python_dict_literals_wrap"
+            | "ij_python_from_imports_wrap"
+            | "ij_python_binary_operation_wrap"
+    ) {
+        &["0", "1", "2", "5", "unset"]
+    } else if python_count(canonical) {
+        &["0", "1", "2", "unset"]
+    } else {
+        &["true", "false", "unset"]
+    })
+}
+fn python_count(key: &str) -> bool {
+    key.starts_with("ij_python_keep_blank_lines_")
+        || key.starts_with("ij_python_blank_lines_")
+        || key == "ij_python_spaces_before_number_sign"
+}
 pub fn values(key: &str) -> &'static [&'static str] {
     match key {
         "root"
@@ -101,13 +141,20 @@ pub fn values(key: &str) -> &'static [&'static str] {
         "spelling_language" => &["en", "en-US", "en-GB", "unset"],
         "max_line_length" => &["79", "88", "100", "120", "off", "unset"],
         "ij_python_quote_style" => &["preserve", "single", "double", "unset"],
-        _ => &[],
+        _ => python_values(key).unwrap_or(&[]),
     }
 }
 pub(super) fn valid_value(key: &str, value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     if lower == "unset" {
         return true;
+    }
+    if key == "ij_python_style_options" {
+        return value.len() <= 65536
+            && serde_json::from_str::<crate::python_style::PythonStyle>(value).is_ok();
+    }
+    if python_values(key).is_some() && python_count(key) {
+        return value.parse::<usize>().is_ok_and(|number| number <= 100);
     }
     match key {
         "indent_size" => lower == "tab" || positive(value),
@@ -295,7 +342,14 @@ pub fn complete(source: &str, offset: usize) -> Option<Completion> {
         let key = before[..equal].trim().to_lowercase();
         let start = line_start + equal + 1 + before[equal + 1..].len()
             - before[equal + 1..].trim_start().len();
-        (start, values(&key).to_vec(), true)
+        (
+            start,
+            values(&key)
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+            true,
+        )
     } else if before.trim_start().starts_with('[') {
         return None;
     } else {
@@ -307,12 +361,16 @@ pub fn complete(source: &str, offset: usize) -> Option<Completion> {
             STANDARD_KEYS
                 .iter()
                 .chain(IDE_KEYS)
-                .copied()
+                .map(|key| (*key).to_string())
                 .collect::<Vec<_>>()
         } else {
-            vec!["root"]
+            vec!["root".to_string()]
         };
+        if in_section {
+            keys.extend(crate::python_style::supported_editorconfig_keys());
+        }
         keys.sort_unstable();
+        keys.dedup();
         (
             line_start + before.len() - before.trim_start().len(),
             keys,
@@ -337,8 +395,8 @@ pub fn complete(source: &str, offset: usize) -> Option<Completion> {
             .into_iter()
             .filter(|candidate| candidate.to_ascii_lowercase().starts_with(&prefix))
             .map(|candidate| Suggestion {
-                label: candidate.into(),
-                insert: candidate.into(),
+                label: candidate.clone(),
+                insert: candidate,
                 detail: if value {
                     "EditorConfig value"
                 } else {
@@ -409,5 +467,31 @@ mod tests {
             .iter()
             .any(|item| item.label == "utf-8-bom"));
         assert!(complete("# charset = u", 13).is_none());
+    }
+    #[test]
+    fn language_style_metadata_drives_completion_and_value_diagnostics() {
+        let source = "[*.py]\nij_python_space_around_assignment";
+        let completion = complete(source, source.len()).unwrap();
+        assert!(completion
+            .items
+            .iter()
+            .any(|item| { item.label == "ij_python_space_around_assignment_operators" }));
+        let source = "[*.py]\nij_python_wrap_calls = ch";
+        assert_eq!(
+            complete(source, source.len()).unwrap().items[0].insert,
+            "chop"
+        );
+        let source = "[*.py]\nij_python_wrap_calls = chop\nij_python_space_assignment = FALSE\nij_python_method_parameters_wrap = 5\nij_python_blank_lines_before_first_method = 3\nij_python_style_options = {}\n";
+        assert!(parse(source).issues.is_empty());
+        let source = "[*.py]\nij_python_wrap_calls = invalid\nij_python_space_assignment = maybe\nij_python_method_parameters_wrap = 3\nij_python_blank_lines_before_first_method = -1\nij_python_style_options = {broken}\n";
+        let parsed = parse(source);
+        assert_eq!(parsed.issues.len(), 5);
+        for issue in &parsed.issues {
+            assert!(!issue.error);
+            assert!(!source[issue.range.clone()].is_empty());
+        }
+        assert!(parse("[*.py]\nij_future_property = arbitrary")
+            .issues
+            .is_empty());
     }
 }

@@ -70,7 +70,9 @@ impl IdeCodeStyle {
                 values
                     .iter()
                     .filter(|(key, value)| {
-                        crate::python_style::PythonStyle::default().import_property(key, value)
+                        document::valid_value(key, value)
+                            && crate::python_style::PythonStyle::default()
+                                .import_property(key, value)
                     })
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect()
@@ -317,6 +319,11 @@ fn props_from_properties(file: &Path, values: &BTreeMap<String, String>) -> Edit
         "ij_python_quote_style",
     ] {
         if let Some(value) = merged.get_mut(key) {
+            value.make_ascii_lowercase();
+        }
+    }
+    for (key, value) in &mut merged {
+        if key.starts_with("ij_python_") && !document::values(key).is_empty() {
             value.make_ascii_lowercase();
         }
     }
