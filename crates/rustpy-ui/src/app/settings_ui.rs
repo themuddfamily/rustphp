@@ -1333,8 +1333,7 @@ impl IdeApp {
                         ui.add_space(8.0);
                         self.sphinx_settings_page(ui);
                         ui.add_space(8.0);
-                        ui.heading("Testing");
-                        ui.label(egui::RichText::new("Default test runner: pytest when installed in the interpreter, otherwise unittest.").color(self.theme.text_dim));
+                        self.testing_settings_page(ui);
                     }
                     SettingsPage::Inspections => self.page_inspections(ui),
                     SettingsPage::LiveTemplates => self.page_live_templates(ui),

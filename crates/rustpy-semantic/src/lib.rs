@@ -2,6 +2,7 @@
 //! index, typeshed stubs and type inference (roadmap §2.2).
 
 pub mod basic_completion;
+pub mod pytest_fixtures;
 pub mod call_help;
 pub mod calls;
 pub mod classes;

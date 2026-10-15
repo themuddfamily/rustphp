@@ -101,7 +101,7 @@ impl IdeApp {
         }
         if let Some((suggested, _)) = manager::suggested_manager(&project.root) {
             state.manager = suggested;
-            state.executable = suggested.executable().into();
+            state.executable = super::testing_ui::manager_executable(&self.settings.testing, suggested);
         }
     }
     /// Selection also maintains the reusable, named SDK catalogue. Module SDK
@@ -292,7 +292,7 @@ impl IdeApp {
             ui.heading("Add New Interpreter");
             let previous=state.manager;
             egui::ComboBox::from_label("Environment manager").selected_text(state.manager.name()).show_ui(ui,|ui|{for manager in Manager::ALL{ui.selectable_value(&mut state.manager,manager,manager.name());}});
-            if state.manager!=previous{state.executable=state.manager.executable().into();state.location=if state.manager==Manager::System{state.base.clone()}else{root.join(".venv").display().to_string()};}
+            if state.manager!=previous{state.executable=super::testing_ui::manager_executable(&self.settings.testing,state.manager);state.location=if state.manager==Manager::System{state.base.clone()}else{root.join(".venv").display().to_string()};}
             if state.manager!=Manager::System{ui.checkbox(&mut state.existing,"Use an existing environment");}
             egui::Grid::new("environment-create-fields").num_columns(2).show(ui,|ui| {
                 ui.label(if state.manager==Manager::Conda{"Conda executable"}else{"Manager executable"});ui.text_edit_singleline(&mut state.executable);ui.end_row();

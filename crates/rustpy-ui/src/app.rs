@@ -166,6 +166,7 @@ mod project_preview_regression_tests;
 mod project_problems;
 mod project_setup;
 mod project_structure;
+mod testing_ui;
 mod project_view_features;
 mod push_dialog;
 #[cfg(test)]
@@ -759,6 +760,7 @@ pub struct IdeApp {
     debug: Option<DebugSession>,
     debug_panel: DebugPanel,
     test_panel: TestPanel,
+    testing_ui: testing_ui::State,
     packages_panel: PackagesPanel,
     hierarchy_panel: HierarchyPanel,
     services_panel: ServicesPanel,
@@ -1017,6 +1019,7 @@ impl IdeApp {
             debug: None,
             debug_panel: DebugPanel::default(),
             test_panel: TestPanel::default(),
+            testing_ui: testing_ui::State::default(),
             packages_panel: PackagesPanel::default(),
             hierarchy_panel: HierarchyPanel::default(),
             services_panel: ServicesPanel::default(),
@@ -1784,13 +1787,14 @@ impl IdeApp {
             return;
         };
         let root = p.root.clone();
-        let framework = rustpy_test::detect_framework_for(&root, &targets, Some(&interp));
+        let framework = self.configured_test_framework().unwrap_or_else(|| rustpy_test::detect_framework_for(&root, &targets, Some(&interp)));
         let mut args = Vec::new();
         if !keywords.trim().is_empty() && framework == rustpy_test::Framework::Pytest {
             args.push("-k".to_string());
             args.push(keywords.trim().to_string());
         }
-        let options = self.default_test_options();
+        let mut options = self.default_test_options();
+        self.configure_test_tools(framework, &targets, &mut args, &mut options);
         match self
             .test_panel
             .start_with(framework, &interp, &root, targets, args, options)
@@ -5008,6 +5012,7 @@ impl IdeApp {
         self.persist_encoding_overrides();
         self.reconcile_document_markers();
         self.run_file_watchers(&path);
+        if !self.safe_mode { self.test_panel.on_source_change(&path); }
         if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
             self.deploy.on_saved(&root, &path, true);
         }
@@ -6199,13 +6204,13 @@ impl IdeApp {
                 let path = self
                     .active
                     .and_then(|i| self.tabs.get(i))
-                    .and_then(|t| t.state.path.clone());
+                    .and_then(|t| t.state.path.clone())
+                    .filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("requirements")))
+                    .or_else(|| self.settings.testing.requirements_file.as_ref().map(|path| {
+                        if path.is_absolute() { path.clone() } else { self.project.as_ref().map(|project| project.root.join(path)).unwrap_or_else(|| path.clone()) }
+                    }));
                 match path {
-                    Some(p)
-                        if p.file_name()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.starts_with("requirements")) =>
-                    {
+                    Some(p) if p.is_file() =>                    {
                         self.packages_panel.interpreter = self
                             .project
                             .as_ref()
@@ -6215,7 +6220,7 @@ impl IdeApp {
                         }
                         self.bottom = Some(BottomTool::Packages);
                     }
-                    _ => self.set_status("Open a requirements.txt file first"),
+                    _ => self.set_status("Open a requirements file or configure it in Python Integrated Tools"),
                 }
             }
             SurroundWith => self.open_surround_with(),
@@ -9223,7 +9228,10 @@ impl IdeApp {
                     self.settings.editor.font_size.max(10.0),
                     crate::theme::mono_family(false, false),
                 );
+                self.test_panel.set_execution_allowed(!self.safe_mode);
+                self.test_panel.view = self.settings.testing.view.clone();
                 let events = self.test_panel.ui(ui, &theme, mono);
+                self.settings.testing.view = self.test_panel.view.clone();
                 for ev in events {
                     match ev {
                         TestPanelEvent::Navigate(path, line) => {
@@ -9242,6 +9250,19 @@ impl IdeApp {
                         }
                         TestPanelEvent::Status(m) => self.set_status(m),
                         TestPanelEvent::Debug(id) => self.debug_test_node(id),
+                        TestPanelEvent::Measure { profile, target } => self.measure_test_run(profile, target),
+                        TestPanelEvent::FixtureUsages(path, line) => {
+                            self.open_file(&path);
+                            if let Some(index) = self.opened_editor_index(&path) {
+                                let text = self.tabs[index].state.doc.text();
+                                let name_position = text.lines().enumerate().skip(line.saturating_sub(1)).take(32).find_map(|(row, text)| {
+                                    text.find("def ").map(|column| (row + 1, column + 5))
+                                });
+                                let (line, column) = name_position.map(|(line, column)| (line, Some(column))).unwrap_or((line, None));
+                                self.tabs[index].state.go_to_line(line, column);
+                                self.find_usages();
+                            }
+                        }
                     }
                 }
             }
@@ -9323,6 +9344,7 @@ impl IdeApp {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.test_main_choice_dialog(ctx);
         self.collect_refactoring_undo_request();
         if self.bg.problems.infrastructure.dialog {
             self.inspection_runner_dialog(ctx);
@@ -11199,7 +11221,8 @@ impl eframe::App for IdeApp {
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
-        if self.test_panel.poll() || self.test_panel.is_running() {
+        self.poll_testing_ui(ctx);
+        if self.test_panel.poll() || self.test_panel.wants_repaint() {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
         self.flush_pending_copy(&ctx);

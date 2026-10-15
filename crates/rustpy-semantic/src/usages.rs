@@ -98,6 +98,9 @@ impl Symbol {
 /// Identifies the symbol at `offset`.
 pub fn symbol_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<Symbol> {
     let offset = crate::clamp_offset(file, offset);
+    if let Some(definition) = crate::pytest_fixtures::resolve(db, file, offset) {
+        return Some(Symbol::Name { name: definition.binding().name.to_string(), def: definition });
+    }
     let inf = Inferer::new(db);
     let tok = ident_at(file, offset)?;
     let parent = tok.parent()?;
@@ -834,6 +837,7 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
                 }
             }
             out.extend(reaching_usages(&inf, file, &origin, name));
+            out.extend(crate::pytest_fixtures::usages_for(db, file, &origin));
             // A parameter: keyword arguments naming it at call sites, and its docstring entries.
             if let Some(kp) = keyword_param(def) {
                 for node in file
@@ -1043,6 +1047,7 @@ pub struct UsageQuery {
     callee_names: Vec<String>,
     importer_anchor: Option<rustpy_core::FileId>,
     constructor: Option<(Arc<FileInfo>, TextRange, TextRange)>,
+    fixture_names: Vec<String>,
 }
 
 impl UsageQuery {
@@ -1089,7 +1094,12 @@ impl UsageQuery {
                 }
             }
         }
+        let fixture_names = origin.as_ref().filter(|definition| definition.binding().kind == BindingKind::Function && definition.file.text.contains("fixture"))
+            .map(|definition| crate::pytest_fixtures::available(db, &definition.file, Some(definition.binding().range.start())).into_iter()
+                .filter(|fixture| fixture.definition.file.path == definition.file.path && fixture.definition.binding == definition.binding)
+                .map(|fixture| fixture.name).collect()).unwrap_or_default();
         Some(Self {
+            fixture_names,
             symbol: sym,
             seed_files,
             searches_project,
@@ -1101,6 +1111,9 @@ impl UsageQuery {
 
     pub fn name(&self) -> &str {
         self.symbol.name()
+    }
+    pub fn candidate_text_may_match(&self, text: &str) -> bool {
+        text.contains(self.symbol.name()) || self.fixture_names.iter().any(|name| text.contains(name))
     }
     pub fn seed_files(&self) -> &[Arc<FileInfo>] {
         &self.seed_files
