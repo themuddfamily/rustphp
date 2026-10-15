@@ -64,12 +64,10 @@ impl IdeApp {
         }
         let settings = self.settings.editor.clone();
         let style = self.settings.code_style.clone();
-        use rustpy_format::candidate::{
-            format_candidate, ExternalFormatter, Formatter, FormatterLimits,
-        };
+        use rustpy_format::candidate::{format_candidate, Formatter, FormatterLimits};
         let text = candidate.text();
         let token = rustpy_core::CancellationToken::new();
-        let formatted = if style.formatter == "builtin" {
+        let formatted = if self.selected_formatter() == "builtin" {
             let file_options =
                 crate::editor::indent_options::file_edit_options(&settings, &tab.state).0;
             let mut options = rustpy_format::FormatOptions::pep8();
@@ -108,52 +106,38 @@ impl IdeApp {
             if super::indent_status::imported_formatter_tags(&ec)
                 .is_some_and(|tags| tags.has_start(&text))
             {
-                anyhow::bail!("Configured formatter control tags require the builtin formatter; protected source was left unchanged");
+                anyhow::bail!(
+                    "Configured formatter control tags require the builtin formatter; protected source was left unchanged"
+                );
             }
             if self.safe_mode {
                 anyhow::bail!("trust the project before running an external formatter");
             }
-            let interpreter = self
-                .project
-                .as_ref()
-                .and_then(|project| project.interpreter.as_ref());
-            let python = interpreter
-                .map(|interpreter| interpreter.path.clone())
-                .unwrap_or_else(|| PathBuf::from("python3"));
-            let cwd = self
-                .project
-                .as_ref()
-                .map(|project| project.root.as_path())
-                .or_else(|| path.parent());
-            let inherited_path = std::env::var("PATH").unwrap_or_default();
-            let mut env: std::collections::HashMap<String, String> =
-                rustpy_project::env::venv_env(interpreter, &inherited_path)
-                    .into_iter()
-                    .collect();
-            if let Some(project) = &self.project {
-                let inherited = std::env::var("PYTHONPATH").ok();
-                if let Some(value) = rustpy_project::env::pythonpath_for(
-                    &project.root,
-                    &project.tree.model(),
-                    true,
-                    true,
-                    inherited.as_deref(),
-                ) {
-                    env.insert("PYTHONPATH".into(), value);
-                }
-            }
-            format_candidate(
+            let command =
+                self.external_formatter_command(index, self.selected_formatter(), false)?;
+            let output = rustpy_format::candidate::external_command_output(
                 &text,
-                Formatter::External(ExternalFormatter {
-                    python: &python,
-                    formatter: &style.formatter,
-                    extra_args: &style.formatter_args,
-                    cwd,
-                    env: &env,
-                    limits: FormatterLimits::default(),
-                }),
+                command,
+                FormatterLimits::default(),
+                false,
                 &token,
-            )?
+            )?;
+            let output = String::from_utf8(output)?;
+            if !text.is_empty() && output.is_empty() {
+                anyhow::bail!("formatter returned empty output");
+            }
+            let output = rustpy_text::LineEnding::normalize_to_lf(&output).into_owned();
+            rustpy_format::candidate::FormatCandidate {
+                edits: if output == text {
+                    Vec::new()
+                } else {
+                    vec![(
+                        TextRange::new(TextSize::new(0), candidate.len()),
+                        output.clone(),
+                    )]
+                },
+                text: output,
+            }
         };
         Ok(document_markers::refine_formatter_edits(
             candidate,
@@ -193,7 +177,8 @@ impl IdeApp {
         }
         if style.format_on_save
             && tab.state.language == Language::Python
-            && self.active == Some(index)
+            && (self.active == Some(index) || self.selected_formatter() != "builtin")
+            && (self.selected_formatter() == "builtin" || self.external_format_enabled(index, true))
         {
             let edits = self.prepare_format_edits(index, &candidate, &carets)?;
             stage(&mut candidate, &mut carets, &mut stages, edits)?;

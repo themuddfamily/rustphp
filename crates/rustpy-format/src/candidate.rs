@@ -64,6 +64,8 @@ pub enum CandidateError {
     Builtin(#[from] FormatError),
     #[error(transparent)]
     Io(#[from] io::Error),
+    #[error("invalid formatter configuration: {0}")]
+    Configuration(String),
     #[error("formatting cancelled")]
     Cancelled,
     #[error("formatter timed out")]
@@ -230,33 +232,46 @@ fn run(
     config: &ExternalFormatter<'_>,
     token: &CancellationToken,
 ) -> Result<Vec<u8>, CandidateError> {
-    if text.len() > config.limits.max_input_bytes {
+    let mut command = Command::new(config.python);
+    command.args(["-m", config.formatter]);
+    command.args(formatter_arguments(config.formatter, None)?);
+    command.args(parse_arguments(config.extra_args)?);
+    command.envs(config.env);
+    if let Some(cwd) = config.cwd {
+        command.current_dir(cwd);
+    }
+    run_command(text, command, config.limits, false, token)
+}
+
+/// Executes an argv command with the same owned process, pipe, timeout and
+/// cancellation policy as formatting. Ruff check may return 1 for diagnostics.
+pub fn external_command_output(
+    text: &str,
+    command: Command,
+    limits: FormatterLimits,
+    diagnostic_exit: bool,
+    token: &CancellationToken,
+) -> Result<Vec<u8>, CandidateError> {
+    run_command(text, command, limits, diagnostic_exit, token)
+}
+
+fn run_command(
+    text: &str,
+    mut command: Command,
+    limits: FormatterLimits,
+    diagnostic_exit: bool,
+    token: &CancellationToken,
+) -> Result<Vec<u8>, CandidateError> {
+    if token.is_cancelled() {
+        return Err(CandidateError::Cancelled);
+    }
+    if text.len() > limits.max_input_bytes {
         return Err(CandidateError::InputTooLarge);
     }
     let lease = INVOCATIONS.acquire()?;
     let deadline = Instant::now()
-        .checked_add(config.limits.timeout)
+        .checked_add(limits.timeout)
         .unwrap_or_else(Instant::now);
-    let mut command = Command::new(config.python);
-    command.args(["-m", config.formatter]);
-    match config.formatter {
-        "black" => {
-            command.args(["-q", "-"]);
-        }
-        "ruff" => {
-            command.args(["format", "-"]);
-        }
-        "autopep8" => {
-            command.arg("-");
-        }
-        _ => {}
-    }
-    command
-        .args(config.extra_args.split_whitespace())
-        .envs(config.env);
-    if let Some(cwd) = config.cwd {
-        command.current_dir(cwd);
-    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -286,8 +301,8 @@ fn run(
     let err_stop = stop.clone();
     let in_stop = stop.clone();
     let (out_lease, err_lease, in_lease) = (lease.clone(), lease.clone(), lease.clone());
-    let out_limit = config.limits.max_stdout_bytes;
-    let err_limit = config.limits.max_stderr_bytes;
+    let out_limit = limits.max_stdout_bytes;
+    let err_limit = limits.max_stderr_bytes;
     let input_bytes = text.as_bytes().to_vec();
     let tasks: Vec<Box<dyn FnOnce() + Send>> = vec![
         Box::new(move || {
@@ -342,7 +357,7 @@ fn run(
             status = platform::poll_status(&mut child)?;
         }
         if let (Some(status), Some(_), Some(_), Some(())) = (status, &out, &err, input) {
-            if !status.success() {
+            if !status.success() && !(diagnostic_exit && status.code() == Some(1)) {
                 return Err(CandidateError::Failed {
                     status,
                     stderr: String::from_utf8_lossy(err.as_ref().unwrap()).into_owned(),
@@ -652,4 +667,79 @@ mod lease_tests {
         drop(replacement);
         assert!(LIMITER.acquire().is_ok());
     }
+}
+
+/// Fixed stdin protocol: no formatter is allowed to edit the on-disk source.
+pub fn formatter_arguments(
+    tool: &str,
+    filename: Option<&Path>,
+) -> Result<Vec<String>, CandidateError> {
+    let mut args: Vec<String> = match tool {
+        "black" => vec!["-q", "-"],
+        "ruff" => vec!["format", "-"],
+        "isort" => vec!["--stdout", "-"],
+        "autopep8" => vec!["-"],
+        "yapf" => vec![],
+        _ => vec![],
+    }
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    if let Some(path) = filename {
+        match tool {
+            "ruff" => args.extend([
+                "--stdin-filename".into(),
+                path.to_string_lossy().into_owned(),
+            ]),
+            "isort" => args.extend(["--filename".into(), path.to_string_lossy().into_owned()]),
+            _ => {}
+        }
+    }
+    Ok(args)
+}
+
+/// Quoted argv, never a shell command. Backslashes in Windows paths survive.
+pub fn parse_arguments(text: &str) -> Result<Vec<String>, CandidateError> {
+    if text.len() > 64 * 1024 {
+        return Err(CandidateError::Configuration(
+            "arguments exceed 64 KiB".into(),
+        ));
+    }
+    let mut result = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut started = false;
+    for c in text.chars() {
+        if let Some(delimiter) = quote {
+            if c == delimiter {
+                quote = None;
+            } else {
+                word.push(c);
+            }
+            started = true;
+        } else if c == '\'' || c == '"' {
+            quote = Some(c);
+            started = true;
+        } else if c.is_whitespace() {
+            if started {
+                result.push(std::mem::take(&mut word));
+                started = false;
+            }
+        } else {
+            word.push(c);
+            started = true;
+        }
+    }
+    if quote.is_some() {
+        return Err(CandidateError::Configuration(
+            "unterminated argument quote".into(),
+        ));
+    }
+    if started {
+        result.push(word);
+    }
+    if result.len() > 256 {
+        return Err(CandidateError::Configuration("too many arguments".into()));
+    }
+    Ok(result)
 }

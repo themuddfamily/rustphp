@@ -213,6 +213,7 @@ pub(super) struct BackgroundState {
     index_symbols: Arc<Vec<(String, String, PathBuf, usize)>>,
     /// The Background Tasks popup is open.
     pub tasks_popup: bool,
+    pub(super) external_formatter: Option<super::formatter_tools::Job>,
     index: Option<IndexJob>,
     remap: Option<RemapJob>,
     usages: Option<UsagesJob>,
@@ -242,6 +243,7 @@ impl Default for BackgroundState {
             symbols_db: Weak::new(),
             index_symbols: Arc::default(),
             tasks_popup: false,
+            external_formatter: None,
             index: None,
             remap: None,
             usages: None,
@@ -344,6 +346,7 @@ impl IdeApp {
             // An open Search Everywhere popup grows to the new list next frame.
             ctx.request_repaint();
         }
+        self.poll_external_formatter();
         self.poll_usages();
         self.poll_git();
         self.poll_large_files();
@@ -1504,7 +1507,9 @@ fn git_refusal(op: GitOp, running: GitOp) -> String {
 /// What large-file mode means for a file of `size` bytes.
 pub(super) fn large_file_explanation(size: u64) -> String {
     let limit = format_size(LARGE_FILE_GATE_BYTES);
-    let base = format!("Files larger than {limit} are not opened automatically. In large-file mode syntax highlighting, folding and code insight are off");
+    let base = format!(
+        "Files larger than {limit} are not opened automatically. In large-file mode syntax highlighting, folding and code insight are off"
+    );
     if size > READ_ONLY_FILE_BYTES {
         format!(
             "{base}, and files larger than {} are read-only.",

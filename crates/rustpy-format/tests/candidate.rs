@@ -250,3 +250,35 @@ mod process {
         ));
     }
 }
+
+#[test]
+fn five_stdin_protocols_and_quoted_arguments_never_use_a_shell() {
+    use rustpy_format::candidate::{formatter_arguments, parse_arguments};
+    use std::path::Path;
+    for (tool, expected) in [
+        ("black", vec!["-q", "-"]),
+        ("ruff", vec!["format", "-"]),
+        ("isort", vec!["--stdout", "-"]),
+        ("autopep8", vec!["-"]),
+        ("yapf", vec![]),
+    ] {
+        assert_eq!(formatter_arguments(tool, None).unwrap(), expected);
+    }
+    assert_eq!(
+        formatter_arguments("isort", Some(Path::new("folder with spaces/m.py"))).unwrap(),
+        ["--stdout", "-", "--filename", "folder with spaces/m.py"]
+    );
+    assert_eq!(
+        parse_arguments(r#"--config "C:\folder with spaces\style.toml" --line-length 88 ''"#)
+            .unwrap(),
+        [
+            "--config",
+            r"C:\folder with spaces\style.toml",
+            "--line-length",
+            "88",
+            ""
+        ]
+    );
+    assert!(parse_arguments("--config 'unfinished").is_err());
+    assert!(parse_arguments(&"a".repeat(65537)).is_err());
+}

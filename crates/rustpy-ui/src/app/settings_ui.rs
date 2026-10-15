@@ -2433,6 +2433,7 @@ impl IdeApp {
                 ("Built-in", "builtin"),
                 ("Black", "black"),
                 ("Ruff", "ruff"),
+                ("isort", "isort"),
                 ("autopep8", "autopep8"),
                 ("yapf", "yapf"),
             ] {
@@ -2441,12 +2442,42 @@ impl IdeApp {
                 }
             }
         });
-        if cs.formatter != "builtin" {
-            ui.horizontal(|ui| {
-                ui.label("Extra arguments");
-                ui.add(egui::TextEdit::singleline(&mut cs.formatter_args).desired_width(300.0));
+        ui.checkbox(&mut cs.use_black_default, "Use Black as default formatter");
+        ui.horizontal(|ui| {
+            ui.label("Default extra arguments");
+            ui.text_edit_singleline(&mut cs.formatter_args);
+        });
+        ui.label("External tools receive the current buffer on stdin. Empty executable runs the selected project interpreter with python -m.");
+        for tool in ["black", "ruff", "isort", "autopep8", "yapf"] {
+            if !cs
+                .external_formatters
+                .iter()
+                .any(|config| config.tool == tool)
+            {
+                cs.external_formatters
+                    .push(rustpy_settings::ExternalFormatterSettings::for_tool(tool));
+            }
+        }
+        for config in &mut cs.external_formatters {
+            ui.collapsing(format!("{} integration", config.tool), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Executable (empty: python -m)");
+                    ui.text_edit_singleline(&mut config.executable);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Arguments (quoted argv)");
+                    ui.text_edit_singleline(&mut config.arguments);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("File masks (; separated)");
+                    ui.text_edit_singleline(&mut config.file_masks);
+                });
+                ui.checkbox(&mut config.on_reformat, "On code reformat (when selected)");
+                ui.checkbox(
+                    &mut config.on_save,
+                    "On save (when selected and reformat on save enabled)",
+                );
             });
-            ui.label(egui::RichText::new(format!("Runs `python -m {}` from the project interpreter on the file text (install it in the interpreter).", cs.formatter)).color(self.theme.text_dim).small());
         }
         ui.checkbox(&mut cs.format_on_save, "Reformat code on save");
         ui.checkbox(&mut cs.optimize_imports_on_save, "Optimize imports on save");
