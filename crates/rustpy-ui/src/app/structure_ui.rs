@@ -23,6 +23,7 @@ pub(super) struct State {
     pub(super) focus_popup: bool,
     pub(super) focus_tool: bool,
     selected: Option<Key>,
+    selected_focus: Option<(egui::Context, egui::Id)>,
     caret: Option<(rustpy_text::DocumentId, u64, TextSize)>,
     collapsed: HashSet<Key>,
     cache: Option<(rustpy_text::DocumentId, u64, u64, bool, Vec<Row>)>,
@@ -283,6 +284,27 @@ impl IdeApp {
         self.structure_ui.cache = Some((identity, version, revision, inherited, rows.clone()));
         rows
     }
+    pub(super) fn jump_to_selected_structure(&mut self) -> bool {
+        if self.left_tool != LeftTool::Structure || !self.layout.left_visible {
+            return false;
+        }
+        if !self
+            .structure_ui
+            .selected_focus
+            .as_ref()
+            .is_some_and(|(context, id)| context.memory(|memory| memory.has_focus(*id)))
+        {
+            return false;
+        }
+        let selected = self.structure_ui.selected.clone();
+        let rows = self.structure_rows();
+        if let Some(row) = rows.iter().find(|row| Some(row.key()) == selected) {
+            self.structure_jump(row, true);
+        } else {
+            self.set_status("Structure selection is no longer current");
+        }
+        true
+    }
     fn structure_jump(&mut self, row: &Row, focus: bool) {
         self.navigate_to(&row.path, row.item.name_range);
         self.focus_editor = focus;
@@ -378,6 +400,7 @@ impl IdeApp {
             if let Some(index) = indices.get(selected) {
                 if down || up || enter {
                     self.structure_ui.selected = Some(rows[*index].key());
+                    self.structure_ui.selected_focus = Some((ui.ctx().clone(), search.id));
                     if enter || self.settings.editor.structure.autoscroll_to_source {
                         jump = Some((rows[*index].clone(), enter));
                     }
@@ -427,6 +450,10 @@ impl IdeApp {
                             ),
                         );
                         if response.clicked() {
+                            response.request_focus();
+                            self.structure_ui.selected_focus =
+                                Some((ui.ctx().clone(), response.id));
+                            self.focus_editor = false;
                             self.structure_ui.selected = Some(row.key());
                             if self.settings.editor.structure.autoscroll_to_source {
                                 jump = Some((row.clone(), false));

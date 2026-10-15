@@ -297,7 +297,11 @@ actions! {
     NextBookmark => ("GotoNextBookmark", "Next Bookmark", []),
     PreviousBookmark => ("GotoPreviousBookmark", "Previous Bookmark", []),
     ShowBookmarks => ("ShowBookmarks", "Show Bookmarks", ["Shift+F11"]),
-    SelectInProjectView => ("SelectIn", "Select In…", ["Alt+F1"]),
+    SelectInProjectView => ("SelectIn", "Select In Project View", []),
+    SelectIn => ("SelectInPopup", "Select In…", ["Alt+F1"]),
+    GoToRelatedSymbol => ("GotoRelated", "Go to Related Symbol", ["Ctrl+Alt+Home"]),
+    JumpToSource => ("EditSource", "Jump to Source", ["F4"]),
+    OpenInRightSplit => ("OpenInRightSplit", "Open in Right Split", []),
     // ----- Caret movement (handled by the editor) ----------------------------
     CaretLeft => ("EditorLeft", "Left", ["ArrowLeft"]),
     CaretRight => ("EditorRight", "Right", ["ArrowRight"]),

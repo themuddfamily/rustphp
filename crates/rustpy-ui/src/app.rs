@@ -61,8 +61,6 @@ mod debug_tree_accessibility_tests;
 mod debugger_ui;
 #[cfg(test)]
 mod declaration_navigation_tests;
-#[cfg(test)]
-mod implementation_navigation_tests;
 mod diagnostics;
 mod directory_comparison_ui;
 mod directory_diff;
@@ -105,6 +103,8 @@ mod gutter_actions;
 mod gutter_actions_ui;
 mod hidden_source_actions;
 mod image_grid;
+#[cfg(test)]
+mod implementation_navigation_tests;
 mod indent_status;
 mod index_ui;
 mod inlay_code_vision;
@@ -157,6 +157,7 @@ mod python_stubs;
 mod quick_documentation_connected_tests;
 mod quick_documentation_ui;
 mod refactor_ui;
+mod related_navigation;
 mod remotes_dialog;
 mod rename_ui;
 mod run_launch;
@@ -375,6 +376,7 @@ enum ChoiceKind {
     RefactorThis,
     /// Choose among several declarations / implementations.
     Locations,
+    SelectIn,
     /// Show Usages, Go to Test, Go to Type Declaration (rows in `navigation::NavState`).
     Nav,
     QuickList,
@@ -772,6 +774,7 @@ pub struct IdeApp {
     extract_candidates: Vec<TextRange>,
     location_choices: Vec<features::Location>,
     structure_ui: structure_ui::State,
+    pending_select_in: Option<usize>,
     /// Dialog to open after the current one closes (set from inside a dialog closure).
     pending_dialog: Option<Dialog>,
     /// File-system watcher for the project root.
@@ -1019,6 +1022,7 @@ impl IdeApp {
             extract_candidates: Vec::new(),
             location_choices: Vec::new(),
             structure_ui: structure_ui::State::default(),
+            pending_select_in: None,
             pending_dialog: None,
             fs_watcher: None,
             fs_events: None,
@@ -4462,6 +4466,9 @@ impl IdeApp {
                 self.set_status(format!("Copied: {value}"));
                 self.pending_copy = Some(value);
             }
+            ChoiceKind::SelectIn => {
+                self.pending_select_in = Some(idx);
+            }
             ChoiceKind::Bookmarks => {
                 if let Some(bookmark) = self.bookmarks.get(idx).cloned() {
                     self.open_bookmark_target(&bookmark);
@@ -5842,6 +5849,18 @@ impl IdeApp {
             GoToSourceOrStub => self.go_to_source_or_stub(),
             GoToTypeDeclaration => self.go_to_type_declaration(),
             GoToTest => self.go_to_test(),
+            GoToRelatedSymbol => self.go_to_related_symbol(),
+            SelectIn => self.show_select_in(),
+            JumpToSource => self.jump_to_source(ctx),
+            OpenInRightSplit => {
+                if let Some(path) = self
+                    .active
+                    .and_then(|index| self.tabs.get(index))
+                    .and_then(|tab| tab.state.path.clone())
+                {
+                    self.open_in_right_split(&path);
+                }
+            }
             ShowUsages => self.show_usages_popup(),
             NavigateBack => self.nav_history_step(true),
             NavigateForward => self.nav_history_step(false),
@@ -7506,7 +7525,7 @@ impl IdeApp {
             });
             ui.menu_button("Navigate", |ui| {
                 ui.checkbox(&mut self.settings.editor.prefer_source_navigation,"Prefer source declarations over stubs");
-                for a in [Action::JumpToNavigationBar, Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GoToSourceOrStub, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GoToTest, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::Switcher, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::ShowErrorDescription, Action::NextTab, Action::PreviousTab, Action::SelectInProjectView, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram] {
+                for a in [Action::JumpToNavigationBar, Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GoToSourceOrStub, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GoToTest, Action::GoToRelatedSymbol, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::Switcher, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::ShowErrorDescription, Action::NextTab, Action::PreviousTab, Action::SelectIn, Action::JumpToSource, Action::OpenInRightSplit, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -9807,17 +9826,23 @@ impl IdeApp {
                     open = false;
                 }
                 if go {
-                    self.mark_nav_jump();
-                    let mut parts = text.split(':');
-                    let line = parts.next().and_then(|s| s.trim().parse::<usize>().ok());
-                    let col = parts.next().and_then(|s| s.trim().parse::<usize>().ok());
-                    if let (Some(line), Some(tab)) =
-                        (line, self.active.and_then(|i| self.tabs.get_mut(i)))
-                    {
-                        tab.view.cancel_session_restore();
-                        tab.state.go_to_line(line, col);
+                    let current = self.active.map_or(0, |index| {
+                        self.tabs[index]
+                            .state
+                            .doc
+                            .line_of(self.tabs[index].state.primary().head())
+                    });
+                    if let Some((line, column)) = related_navigation::line_target(&text, current) {
+                        self.mark_nav_jump();
+                        if let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) {
+                            tab.view.cancel_session_restore();
+                            tab.state.go_to_line(line, column);
+                        }
+                        self.focus_editor = true;
+                    } else {
+                        self.set_status("Enter a positive line[:column] or :column");
+                        self.dialog = Dialog::GoToLine(text);
                     }
-                    self.focus_editor = true;
                 } else if open {
                     self.dialog = Dialog::GoToLine(text);
                 } else {
@@ -12140,6 +12165,9 @@ impl eframe::App for IdeApp {
                     }
                 }
             }
+        }
+        if let Some(target) = self.pending_select_in.take() {
+            self.select_in(target, ctx);
         }
         self.observe_navigation();
         self.autoscroll_from_source();

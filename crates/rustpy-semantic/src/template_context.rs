@@ -322,3 +322,186 @@ pub fn names(db: &Analysis, files: &[std::path::PathBuf], template: &Path) -> Ve
     }
     result.into_iter().collect()
 }
+
+/// Physical render/view links for Related Symbol. Uses the same canonical
+/// import and retirement authority as template context inference; no code runs.
+pub fn related_locations(
+    db: &Analysis,
+    file: &std::sync::Arc<FileInfo>,
+    offset: rustpy_core::TextSize,
+    files: &[std::path::PathBuf],
+    templates: &[std::path::PathBuf],
+) -> Vec<crate::features::Location> {
+    fn render_name(db: &Analysis, file: &FileInfo, call: &ast::CallExpr) -> Option<String> {
+        let callee = call.callee()?;
+        let at = call.text_range().start();
+        if let ast::Expr::Attribute(member) = callee.clone().unparen() {
+            if member.attr_text() == "render" {
+                if let Some(name) = member
+                    .object()
+                    .and_then(|object| jinja_template(db, file, at, object))
+                {
+                    return Some(name);
+                }
+            }
+        }
+        let (module, name, root) = imported(file, at, &callee)?;
+        if !trusted(db, &module) || retired(file, &root) {
+            return None;
+        }
+        let index = if module == "django.shortcuts" && name == "render" {
+            1
+        } else if (module == "django.template.loader" && name == "render_to_string")
+            || (matches!(module.as_str(), "flask" | "flask.templating")
+                && name == "render_template")
+        {
+            0
+        } else {
+            return None;
+        };
+        let args = call.arg_list()?;
+        args.positional().nth(index).and_then(text).or_else(|| {
+            args.keywords()
+                .find(|argument| {
+                    argument.name().is_some_and(|name| {
+                        matches!(name.text(), "template_name" | "template_name_or_list")
+                    })
+                })
+                .and_then(|argument| argument.value())
+                .and_then(text)
+        })
+    }
+    fn sites(
+        db: &Analysis,
+        file: &FileInfo,
+    ) -> Vec<(String, rustpy_core::TextRange, rustpy_core::TextRange)> {
+        let mut result = Vec::new();
+        for node in file.parse.syntax_node().descendants().take(16384) {
+            let Some(call) = ast::CallExpr::cast(node) else {
+                continue;
+            };
+            let Some(name) = render_name(db, file, &call) else {
+                continue;
+            };
+            let owner = call.syntax().ancestors().find_map(ast::FuncDef::cast);
+            let range = owner
+                .as_ref()
+                .and_then(|function| function.name())
+                .map(|token| token.text_range())
+                .unwrap_or(call.text_range());
+            let body = owner
+                .map(|function| function.text_range())
+                .unwrap_or(call.text_range());
+            result.push((name, range, body));
+        }
+        for node in file.parse.syntax_node().descendants().take(16384) {
+            let Some(class) = ast::ClassDef::cast(node) else {
+                continue;
+            };
+            let known = class.bases().iter().any(|base| {
+                imported(file, class.text_range().start(), base).is_some_and(
+                    |(module, name, root)| {
+                        module.starts_with("django.views.generic")
+                            && matches!(
+                                name.as_str(),
+                                "TemplateView"
+                                    | "DetailView"
+                                    | "ListView"
+                                    | "CreateView"
+                                    | "UpdateView"
+                                    | "DeleteView"
+                                    | "FormView"
+                            )
+                            && trusted(db, &module)
+                            && !retired(file, &root)
+                    },
+                )
+            });
+            if !known {
+                continue;
+            }
+            let Some(body) = class.body() else {
+                continue;
+            };
+            for statement in body.statements() {
+                let value=match statement {
+                    ast::Stmt::Assign(assign) if assign.targets().iter().any(|target|matches!(target,ast::Expr::Name(name) if name.name_text()=="template_name"))=>assign.value(),
+                    ast::Stmt::AnnAssign(assign) if assign.target().is_some_and(|target|matches!(target,ast::Expr::Name(name) if name.name_text()=="template_name"))=>assign.value(),
+                    _=>None,
+                };
+                let Some(name) = value.and_then(text) else {
+                    continue;
+                };
+                if let Some(token) = class.name() {
+                    result.push((name, token.text_range(), class.text_range()));
+                }
+            }
+        }
+        result
+    }
+    let mut result = Vec::new();
+    if file
+        .path
+        .extension()
+        .is_some_and(|extension| extension == "py" || extension == "pyi")
+    {
+        let scope = file
+            .parse
+            .syntax_node()
+            .token_at_offset(offset.min(file.parse.syntax_node().text_range().end()))
+            .right_biased()
+            .and_then(|token| {
+                token.parent_ancestors().find(|node| {
+                    matches!(node.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF)
+                })
+            })
+            .map(|node| node.text_range());
+        for (name, _, body) in sites(db, file) {
+            if scope.is_some_and(|scope| scope != body) {
+                continue;
+            }
+            for path in templates
+                .iter()
+                .take(4096)
+                .filter(|path| path.ends_with(Path::new(&name)))
+            {
+                let location = crate::features::Location {
+                    path: path.clone(),
+                    range: rustpy_core::TextRange::empty(0.into()),
+                    is_stub: false,
+                };
+                if !result.contains(&location) {
+                    result.push(location);
+                }
+            }
+        }
+    } else {
+        let mut bytes = 0usize;
+        for path in files
+            .iter()
+            .filter(|path| path.extension().is_some_and(|extension| extension == "py"))
+            .take(256)
+        {
+            let Some(source) = db.file_for_path(path) else {
+                continue;
+            };
+            bytes += source.text.len();
+            if bytes > 8 * 1024 * 1024 {
+                break;
+            }
+            for (name, range, _) in sites(db, &source) {
+                if file.path.ends_with(Path::new(&name)) {
+                    let location = crate::features::Location {
+                        path: source.path.clone(),
+                        range,
+                        is_stub: source.is_stub,
+                    };
+                    if !result.contains(&location) {
+                        result.push(location);
+                    }
+                }
+            }
+        }
+    }
+    result
+}
