@@ -49,6 +49,15 @@ fn notebook_view_id() -> egui::Id {
     ))
 }
 impl NotebookTab {
+    /// Append through the shared notebook authority so every split observes the edit.
+    pub fn append_markdown(&mut self, source: String) -> Result<(), String> {
+        let mut data = self.data.lock().expect("notebook authority poisoned");
+        let index = data.nb.cells.len();
+        data.nb.insert_cell(index, Cell::markdown(source));
+        data.dirty = true;
+        data.revision = data.revision.wrapping_add(1);
+        Ok(())
+    }
     pub(crate) fn service_snapshot(&self) -> Option<(u64, KernelState)> {
         let data = self.data.lock().expect("notebook authority poisoned");
         Some((data.process_epoch, data.kernel.as_ref()?.state()))

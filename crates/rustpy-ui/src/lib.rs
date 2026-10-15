@@ -40,6 +40,7 @@ pub mod launch;
 pub mod learn_panel;
 pub mod macos_open;
 pub mod markdown_view;
+mod markdown_workspace;
 pub mod merge_tool;
 pub mod nav_history;
 pub mod netsec;

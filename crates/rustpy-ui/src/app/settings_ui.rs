@@ -30,6 +30,7 @@ pub(super) enum SettingsPage {
     Refactoring,
     ExternalTools,
     FileWatchers,
+    Markdown,
     StartupTasks,
     WebBrowsers,
     ExternalDocumentation,
@@ -79,6 +80,7 @@ impl SettingsPage {
             SettingsPage::Refactoring => "Editor › Refactoring",
             SettingsPage::ExternalTools => "Tools › External Tools",
             SettingsPage::FileWatchers => "Tools › File Watchers",
+            SettingsPage::Markdown => "Editor › Markdown",
             SettingsPage::StartupTasks => "Tools › Startup Tasks",
             SettingsPage::WebBrowsers => "Tools › Web Browsers and Preview",
             SettingsPage::ExternalDocumentation => "Tools › Python External Documentation",
@@ -186,6 +188,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("Python Integrated Tools", SettingsPage::PythonTools),
             ("External Tools", SettingsPage::ExternalTools),
             ("File Watchers", SettingsPage::FileWatchers),
+            ("Markdown", SettingsPage::Markdown),
             ("Startup Tasks", SettingsPage::StartupTasks),
             ("Web Browsers", SettingsPage::WebBrowsers),
             ("AI Assistant", SettingsPage::AiAssistant),
@@ -557,6 +560,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::Refactoring => old.refactoring != new.refactoring,
         SettingsPage::ExternalTools => old.external_tools != new.external_tools,
         SettingsPage::FileWatchers => old.file_watchers != new.file_watchers,
+        SettingsPage::Markdown => old.markdown != new.markdown,
         SettingsPage::WebBrowsers => old.browser != new.browser,
         SettingsPage::ExternalDocumentation => old.external_doc_urls != new.external_doc_urls,
         SettingsPage::AiAssistant => old.ai != new.ai,
@@ -1288,6 +1292,7 @@ impl IdeApp {
                         }
                         self.plugin_external_tools_list(ui);
                     }
+                    SettingsPage::Markdown => self.markdown_settings_page(ui),
                     SettingsPage::FileWatchers => {
                         self.file_watchers_settings(ui);
                     }

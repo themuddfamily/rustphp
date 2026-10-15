@@ -14,11 +14,13 @@ pub mod debugger_workspace;
 pub mod diff_merge;
 pub mod documentation;
 pub mod editorconfig;
+pub mod external_tools;
 pub mod file_watchers;
 pub mod github;
 pub mod inspection_profiles;
 pub mod local_history;
 pub mod macro_shortcuts;
+pub mod markdown;
 pub mod navigation_history;
 pub mod navigation_search;
 pub mod network;
@@ -35,7 +37,6 @@ pub mod scopes;
 pub mod sphinx;
 pub mod style_inspections;
 pub mod tab_policy;
-pub mod external_tools;
 pub mod tasks;
 pub mod tasks_workspace;
 pub mod terminal;
@@ -998,6 +999,7 @@ pub struct Settings {
     pub refactoring: RefactoringSettings,
     pub external_tools: Vec<ExternalTool>,
     pub file_watchers: Vec<FileWatcher>,
+    pub markdown: markdown::Settings,
     /// Settings › Editor › TextMate Bundles: grammars for languages without a
     /// built-in highlighter, in priority order (later bundles win).
     pub textmate_bundles: Vec<TextMateBundle>,

@@ -52,7 +52,7 @@ rustpy-console.workspace = true
 rustpy-plugins.workspace = true
 dirs.workspace = true
 chrono.workspace = true
-pulldown-cmark.workspace = true
+pulldown-cmark = { workspace = true, features = ["html"] }
 similar.workspace = true
 regex.workspace = true
 egui.workspace = true

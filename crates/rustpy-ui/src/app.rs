@@ -146,6 +146,7 @@ mod language_injections_connected_tests;
 mod language_injections_ui;
 mod layout;
 mod local_history;
+mod markdown_ui;
 mod local_history_workflows;
 mod macro_ui;
 #[cfg(test)]
@@ -957,6 +958,7 @@ pub struct IdeApp {
     pending_action: Option<Action>,
     project_new_generation: u64,
     markdown_mode: MarkdownMode,
+    markdown_workspace: markdown_ui::Workspace,
     /// New Project setup in progress (environment, requirements, Django project).
     pending_venv: Option<Box<project_setup::ProjectSetup>>,
     todo_items: project_index::TodoList,
@@ -1202,6 +1204,7 @@ impl IdeApp {
             project_new_generation: u64::MAX,
             pending_venv: None,
             markdown_mode: MarkdownMode::default(),
+            markdown_workspace: markdown_ui::Workspace::default(),
             todo_items: Vec::new(),
             todo_colors: Vec::new(),
             todo_refreshed: -100.0,
@@ -5737,6 +5740,8 @@ impl IdeApp {
                     MarkdownMode::Split => MarkdownMode::PreviewOnly,
                     MarkdownMode::PreviewOnly => MarkdownMode::EditorOnly,
                 };
+                self.markdown_workspace.initialized=true;
+                self.settings.markdown.layout=match self.markdown_mode {MarkdownMode::EditorOnly=>rustpy_settings::markdown::Layout::Editor,MarkdownMode::Split=>rustpy_settings::markdown::Layout::Split,MarkdownMode::PreviewOnly=>rustpy_settings::markdown::Layout::Preview};
             }
             OpenTask => self.open_task_dialog(),
             DeploymentConfiguration
@@ -11128,6 +11133,7 @@ impl eframe::App for IdeApp {
         if let Some(a) = self.pending_action.take() {
             self.handle_action(a, &ctx);
         }
+        self.poll_markdown_jobs();
         self.external_tools_tick(&ctx);
         self.poll_pending_venv(&ctx);
         self.poll_plugin_jobs(&ctx);

@@ -162,7 +162,7 @@ fn parse(
 pub fn rasterize(source: &str, fonts: Arc<usvg::fontdb::Database>) -> Result<Raster, SvgError> {
     rasterize_cancellable(source, fonts, rustpy_core::CancellationToken::new())
 }
-fn rasterize_cancellable(
+pub(crate) fn rasterize_cancellable(
     source: &str,
     fonts: Arc<usvg::fontdb::Database>,
     cancelled: rustpy_core::CancellationToken,

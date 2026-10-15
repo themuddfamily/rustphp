@@ -249,6 +249,12 @@ impl EditorView {
         self.doc_anchor = None;
     }
 
+    pub fn request_scroll_line(&mut self, state: &EditorState, line: u32) {
+        self.pending_scroll_line=Some(line);
+        self.session_restore_guard=Some((state.doc.version(),state.primary_position()));
+        self.doc_anchor=None;
+    }
+
     /// Preserve the viewport when the same editor moves to another ScrollArea.
     /// Selection and caret ownership remain with the existing editor state.
     pub fn reanchor_session_scroll(&mut self, state: &EditorState) {

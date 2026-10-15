@@ -185,6 +185,10 @@ pub(super) fn markdown_edits(
             _ => {}
         }
     }
+    for (source_range, formatted) in crate::markdown_workspace::format_tables(text) {
+        let host=TextRange::new(TextSize::new(source_range.start as u32),TextSize::new(source_range.end as u32));
+        if selection.is_none_or(|selected| selected.contains_range(host)) {edits.push((host,formatted));}
+    }
     Ok(edits)
 }
 pub(super) fn options_for(

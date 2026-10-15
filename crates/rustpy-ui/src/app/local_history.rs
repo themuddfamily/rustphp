@@ -633,73 +633,7 @@ impl IdeApp {
 
     /// Markdown preview panel for the active tab; returns true when the editor should be hidden.
     pub(super) fn markdown_preview(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
-        let theme = self.theme.clone();
-        let mode = self.markdown_mode;
-        let view_id = self.tabs[i].view.id;
-        if mode == MarkdownMode::EditorOnly {
-            return false;
-        }
-        let text = self.tabs[i].state.doc.text();
-        let text = if self.tabs[i].state.language == Language::Rst {
-            rustpy_syntax::rst_editing::preview_markdown(&text)
-        } else {
-            text
-        };
-        let base = self.settings.appearance.ui_font_size.max(11.0) + 1.0;
-        let mut new_mode = mode;
-        let render = |ui: &mut egui::Ui, new_mode: &mut MarkdownMode| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Preview").color(theme.text_dim).small());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    for (label, m) in [
-                        ("Preview", MarkdownMode::PreviewOnly),
-                        ("Split", MarkdownMode::Split),
-                        ("Editor", MarkdownMode::EditorOnly),
-                    ] {
-                        if ui.selectable_label(*new_mode == m, label).clicked() {
-                            *new_mode = m;
-                        }
-                    }
-                });
-            });
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .id_salt(("md_preview_scroll", view_id))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    crate::markdown_view::render_markdown(ui, &theme, &text, base);
-                });
-        };
-        match mode {
-            MarkdownMode::Split => {
-                let w = ui.available_width() / 2.0;
-                egui::Panel::right(egui::Id::new(("md_preview", view_id)))
-                    .resizable(true)
-                    .default_size(w)
-                    .min_size(160.0)
-                    .frame(
-                        egui::Frame::new()
-                            .fill(theme.panel_bg)
-                            .inner_margin(egui::Margin::same(10)),
-                    )
-                    .show(ui, |ui| render(ui, &mut new_mode));
-                self.markdown_mode = new_mode;
-                false
-            }
-            MarkdownMode::PreviewOnly => {
-                egui::Frame::new()
-                    .fill(theme.panel_bg)
-                    .inner_margin(egui::Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.set_min_size(ui.available_size());
-                        render(ui, &mut new_mode);
-                    });
-                self.markdown_mode = new_mode;
-                true
-            }
-            MarkdownMode::EditorOnly => false,
-        }
+        self.markdown_editor_workspace(ui,i)
     }
 }
 
