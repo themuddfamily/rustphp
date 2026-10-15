@@ -94,6 +94,15 @@ thread_local! {
 pub static DBG_BINDINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static DBG_EXPRS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Reuse is confined to one inference session and immutable source/dependency
+/// authority. Contextual and provisional computations never enter this store.
+const MAX_BINARY_MEMO_ENTRIES: usize = 100_000;
+struct BinaryMemo {
+    file: Arc<FileInfo>,
+    epoch: u64,
+    values: FxHashMap<TextRange, Type>,
+}
+
 pub struct Inferer<'a> {
     pub db: &'a Analysis,
     /// Computations in progress (cycle detection), with their depth: their
@@ -103,6 +112,9 @@ pub struct Inferer<'a> {
     frames: RefCell<Vec<Frame>>,
     /// Binding types no unfinished computation contributed to.
     binding_cache: RefCell<FxHashMap<(FileId, TextRange), Type>>,
+    binary_memo: RefCell<Option<BinaryMemo>>,
+    #[cfg(test)]
+    binary_applications: std::cell::Cell<usize>,
     expected_context: expected_context::ExpectedContext,
     /// Binding types computed inside a cycle, with the depth of the
     /// unfinished computation they read (the cycle's head): they hold while
@@ -165,6 +177,9 @@ impl<'a> Inferer<'a> {
             guard: RefCell::new(FxHashMap::default()),
             frames: RefCell::new(Vec::new()),
             binding_cache: RefCell::new(FxHashMap::default()),
+            binary_memo: RefCell::new(None),
+            #[cfg(test)]
+            binary_applications: std::cell::Cell::new(0),
             expected_context: expected_context::ExpectedContext::default(),
             provisional: RefCell::new(FxHashMap::default()),
             class_cache: RefCell::new(FxHashMap::default()),
@@ -1067,9 +1082,62 @@ impl<'a> Inferer<'a> {
         }
     }
 
+    fn binary_memo_epoch(&self, file: &Arc<FileInfo>) -> Option<u64> {
+        if self.expected_context.active.get()
+            || !self.expected_context.overrides.borrow().is_empty()
+            || self.member_protocol_depth.get() != 0
+            || self.db.file(file.id).is_none_or(|current| !Arc::ptr_eq(&current, file))
+        {
+            return None;
+        }
+        Some(self.db.revision_excluding(&file.path))
+    }
+
+    fn memoized_binary(&self, file: &Arc<FileInfo>, epoch: u64, range: TextRange) -> Option<Type> {
+        if self.binary_memo_epoch(file) != Some(epoch) {
+            return None;
+        }
+        let memo = self.binary_memo.borrow();
+        let entry = memo.as_ref()?;
+        if !Arc::ptr_eq(&entry.file, file) || entry.epoch != epoch {
+            return None;
+        }
+        entry.values.get(&range).cloned()
+    }
+
+    fn remember_binary(&self, file: &Arc<FileInfo>, epoch: u64, range: TextRange, ty: Type) {
+        if self.binary_memo_epoch(file) != Some(epoch) {
+            return;
+        }
+        let mut memo = self.binary_memo.borrow_mut();
+        if memo.as_ref().is_none_or(|entry| {
+            !Arc::ptr_eq(&entry.file, file) || entry.epoch != epoch
+        }) {
+            *memo = Some(BinaryMemo {
+                file: file.clone(),
+                epoch,
+                values: FxHashMap::default(),
+            });
+        }
+        let entry = memo.as_mut().expect("binary memo authority initialized");
+        // Retain only one captured file and at most this many expressions.
+        // Exhaustion changes reuse only; it never changes an inferred result.
+        if entry.values.len() < MAX_BINARY_MEMO_ENTRIES {
+            entry.values.insert(range, ty);
+        }
+    }
+
     pub fn type_of_expr(&self, file: &Arc<FileInfo>, expr: &ast::Expr) -> Type {
         if let Some(expected) = self.parent_expected_type(file, expr) {
             return self.type_of_expr_with_expected(file, expr, &expected);
+        }
+        let memo_epoch = (matches!(expr, ast::Expr::Binary(_)) && self.frames.borrow().is_empty())
+            .then(|| self.binary_memo_epoch(file))
+            .flatten();
+        if let Some(ty) = memo_epoch
+            .and_then(|epoch| self.memoized_binary(file, epoch, expr.text_range()))
+        {
+            return ty;
         }
         if self.frames.borrow().is_empty() {
             self.settle_loop_variables(file, expr);
@@ -1082,8 +1150,14 @@ impl<'a> Inferer<'a> {
         let previous_enum_query = self.enum_query_file.replace(Some(file.clone()));
         let t = self.type_of_expr_inner(file, expr);
         self.enum_query_file.replace(previous_enum_query);
-        self.leave(key);
-        self.simplify_inferred_string_unions(t, &mut 1024, 0)
+        let dependency = self.leave(key);
+        let ty = self.simplify_inferred_string_unions(t, &mut 1024, 0);
+        if let Some(epoch) = memo_epoch.filter(|epoch| {
+            dependency.is_none() && self.binary_memo_epoch(file) == Some(*epoch)
+        }) {
+            self.remember_binary(file, epoch, expr.text_range(), ty.clone());
+        }
+        ty
     }
 
     pub(crate) fn scope_of(&self, file: &FileInfo, node: &SyntaxNode) -> ScopeId {
@@ -1481,6 +1555,11 @@ impl<'a> Inferer<'a> {
         let ast::Expr::Binary(binary) = root else {
             unreachable!("binary expression entry");
         };
+        // Only the ordinary top-level query may publish descendants. Inference
+        // entered through bindings, protocols or expected types stays isolated.
+        let memo_epoch = (self.frames.borrow().len() == 1)
+            .then(|| self.binary_memo_epoch(file))
+            .flatten();
         let mut work = vec![
             Work::Apply(binary.op().map(|op| op.kind()), None),
             Work::Operand(binary.rhs()),
@@ -1499,6 +1578,12 @@ impl<'a> Inferer<'a> {
                             continue;
                         }
                         let key = (file.id, expression.text_range(), GuardKind::Expr);
+                        if let Some(ty) = memo_epoch.and_then(|epoch| {
+                            self.memoized_binary(file, epoch, expression.text_range())
+                        }) {
+                            values.push(ty);
+                            continue;
+                        }
                         if !self.enter(key) {
                             values.push(Type::Unknown);
                             continue;
@@ -1512,14 +1597,20 @@ impl<'a> Inferer<'a> {
                     }
                 }
                 Work::Apply(op, key) => {
+                    #[cfg(test)]
+                    self.binary_applications
+                        .set(self.binary_applications.get() + 1);
                     let rhs = values.pop().expect("binary right operand");
                     let lhs = values.pop().expect("binary left operand");
                     let mut result = op
                         .map(|op| self.binary_op(op, &lhs, &rhs))
                         .unwrap_or(Type::Unknown);
                     if let Some(key) = key {
-                        self.leave(key);
+                        let dependency = self.leave(key);
                         result = self.simplify_inferred_string_unions(result, &mut 1024, 0);
+                        if let Some(epoch) = memo_epoch.filter(|_| dependency.is_none()) {
+                            self.remember_binary(file, epoch, key.1, result.clone());
+                        }
                     }
                     values.push(result);
                 }
@@ -4677,3 +4768,7 @@ mod tests {
         assert_eq!(infer("from dataclasses import dataclass\n@dataclass\nclass P:\n    x: int\n    y: float = 0.0\nP(1).y\n"), "float");
     }
 }
+
+#[cfg(test)]
+#[path = "infer_binary_memo_tests.rs"]
+mod binary_memo_tests;
