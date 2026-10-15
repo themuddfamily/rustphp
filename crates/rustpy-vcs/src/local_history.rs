@@ -49,6 +49,7 @@ const SKIP_DIRS: &[&str] = &[
     ".git",
     ".hg",
     ".svn",
+    ".p4root",
     "site-packages",
     "node_modules",
     "__pycache__",

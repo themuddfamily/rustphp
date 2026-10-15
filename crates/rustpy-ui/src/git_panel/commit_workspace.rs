@@ -1130,6 +1130,20 @@ impl GitPanel {
             }
         }
     }
+    pub(super) fn commit_shelves_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        repo: &GitRepo,
+        now: f64,
+        events: &mut Vec<GitEvent>,
+    ) {
+        self.workspace_root(repo.root());
+        self.workspace_resolution_ui(ui, repo, events);
+        self.workspace_shelf(ui, repo, now, events);
+        if !self.commit_workspace.notice.is_empty() {
+            ui.label(&self.commit_workspace.notice);
+        }
+    }
     fn workspace_shelf(
         &mut self,
         ui: &mut egui::Ui,
