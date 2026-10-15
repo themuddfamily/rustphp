@@ -417,6 +417,11 @@ impl IdeApp {
                         }
                     });
                     ui.add_space(18.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for (title, action) in [("Welcome Guide", Action::WelcomeGuide), ("Learn IDE Features", Action::LearnIdeFeatures), ("Accessibility Guide", Action::AccessibilityGuide)] {
+                            if ui.link(title).clicked() { self.pending_action = Some(action); }
+                        }
+                    });
                 });
                 let recents = self.settings.recent_projects.clone();
                 if !recents.is_empty() {

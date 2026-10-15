@@ -290,6 +290,7 @@ mod file_watchers;
 mod external_tool_sessions;
 mod undo_history;
 mod updates_ui;
+mod help_workspace;
 mod vcs_gutter;
 pub mod window_lifecycle;
 mod workspace_ui;
@@ -928,6 +929,7 @@ pub struct IdeApp {
     learn: crate::learn_panel::LearnPanel,
     /// Help › Check for Updates…, the daily update check and What's New.
     updates: updates_ui::UpdatesUi,
+    help_workspace: help_workspace::State,
     endpoints_panel: crate::endpoints_panel::EndpointsPanel,
     deploy: crate::deploy_ui::DeployUi,
     ai_panel: crate::ai_panel::AiPanel,
@@ -1251,6 +1253,7 @@ impl IdeApp {
             project_view: Default::default(),
             symbol_indexes: Default::default(),
             updates: Default::default(),
+            help_workspace: Default::default(),
             docs: Default::default(),
             bg: Default::default(),
             diagnostic_export: Default::default(),
@@ -5503,6 +5506,7 @@ impl IdeApp {
                 self.dialog = Dialog::Structural(Box::new(st));
             }
             HelpTopics => self.dialog = Dialog::HelpTopics,
+            WelcomeGuide | GettingStarted | StartGuidedTour | ProductivityGuide | AccessibilityGuide | ContactSupport | SubmitFeedback | EditCustomProperties | OnlineHelp => self.help_action(action, ctx),
             TipOfTheDay => self.dialog = Dialog::TipOfTheDay(0),
             CheckForUpdates => self.check_for_updates(),
             WhatsNew => self.show_whats_new(),
@@ -7270,7 +7274,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Help", |ui| {
-                for a in [Action::HelpTopics, Action::LearnIdeFeatures, Action::KeymapReference, Action::TipOfTheDay, Action::WhatsNew, Action::ShowLogInFiles, Action::CollectDiagnostics, Action::CheckForUpdates, Action::About] {
+                for a in [Action::WelcomeGuide, Action::GettingStarted, Action::StartGuidedTour, Action::HelpTopics, Action::OnlineHelp, Action::FindAction, Action::LearnIdeFeatures, Action::KeymapReference, Action::TipOfTheDay, Action::ProductivityGuide, Action::AccessibilityGuide, Action::ContactSupport, Action::SubmitFeedback, Action::ShowLogInFiles, Action::CollectDiagnostics, Action::ShowBackgroundTasks, Action::EditCustomProperties, Action::WhatsNew, Action::CheckForUpdates, Action::About] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -7297,6 +7301,7 @@ impl IdeApp {
 
     /// Feeds an executed action to the Features Trainer.
     fn learn_observe(&mut self, a: Action) {
+        self.observe_help_action(a);
         if self.learn.active.is_some() && self.learn.observe_action(a) {
             self.lesson_completed();
         }
@@ -10683,6 +10688,7 @@ impl IdeApp {
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             crate::markdown_view::render_markdown(ui, &theme, HELP_TEXT, 14.0);
                         });
+                        if ui.button("Welcome / Accessibility guides and bundled HTML…").clicked() { self.help_action(Action::WelcomeGuide, ctx); }
                     });
                 if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                     self.dialog = Dialog::HelpTopics;
@@ -10735,12 +10741,10 @@ impl IdeApp {
                     .open(&mut open)
                     .show(ctx, |ui| {
                         ui.heading("RustPy");
-                        ui.label(format!(
-                            "Version {} — a PyCharm-style Python IDE written in Rust",
-                            env!("CARGO_PKG_VERSION")
-                        ));
+                        let info = help_workspace::about_info();
+                        ui.monospace(&info);
+                        if ui.button("Copy Info").clicked() { ctx.copy_text(info); }
                         ui.label("Built with egui. Fonts: rustphp Mono (OFL).");
-                        ui.label("Progress is tracked in roadmap.md.");
                     });
                 if open {
                     self.dialog = Dialog::About;
@@ -11793,6 +11797,7 @@ impl eframe::App for IdeApp {
         self.launcher_ui(&ctx);
         self.draw_notifications(&ctx);
         self.layout_frame_end(&ctx);
+        self.help_workspace_tick(&ctx);
         self.frame_count += 1;
         if self.run_on_start && self.frame_count == 3 {
             self.run_on_start = false;

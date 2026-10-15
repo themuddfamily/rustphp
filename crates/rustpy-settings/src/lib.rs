@@ -5,6 +5,7 @@
 //! the shareable project structure in `<project>/.rustpy/project.json`.
 
 pub mod branches;
+pub mod help;
 pub mod web_browsers;
 pub mod bundle;
 pub mod code_style_schemes;
