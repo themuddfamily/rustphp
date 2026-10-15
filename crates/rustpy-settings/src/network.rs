@@ -20,6 +20,8 @@ pub enum ProxyMode {
     AutoDetect,
     /// Use the proxy configured in [`ProxySettings`].
     Manual,
+    /// Evaluate a configured Proxy Auto-Configuration JavaScript file.
+    Pac,
 }
 
 /// Protocol of a manually configured proxy.
@@ -44,7 +46,7 @@ impl ProxyKind {
 }
 
 /// Appearance & Behavior › System Settings › HTTP Proxy.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProxySettings {
     pub mode: ProxyMode,
@@ -65,6 +67,28 @@ pub struct ProxySettings {
     pub remember_password: bool,
     /// URL last used by "Check connection".
     pub check_url: String,
+    pub pac_url: String,
+    pub pac_refresh_seconds: u64,
+}
+
+impl std::fmt::Debug for ProxySettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxySettings")
+            .field("mode", &self.mode)
+            .field("kind", &self.kind)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("authenticate", &self.authenticate)
+            .field(
+                "password",
+                &if self.password.is_empty() {
+                    "<empty>"
+                } else {
+                    "<redacted>"
+                },
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for ProxySettings {
@@ -80,6 +104,8 @@ impl Default for ProxySettings {
             password: String::new(),
             remember_password: true,
             check_url: String::new(),
+            pac_url: String::new(),
+            pac_refresh_seconds: 300,
         }
     }
 }

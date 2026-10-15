@@ -118,34 +118,69 @@ pub fn pending_prompts() -> Vec<CertificatePrompt> {
     prompts().pending.iter().map(|p| p.prompt.clone()).collect()
 }
 
-/// Accepts (stores the certificate) or rejects a prompt; waiting connections continue.
+/// Whether to reject, trust for this process, or persist the host-bound pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrustDecision {
+    Reject,
+    Session,
+    Permanent,
+}
+
+/// Compatibility entry point: accepted certificates are persisted.
 pub fn answer_prompt(id: u64, accept: bool) {
-    let mut p = prompts();
-    let Some(i) = p.pending.iter().position(|x| x.prompt.id == id) else {
-        return;
+    if let Err(error) = answer_prompt_with(
+        id,
+        if accept {
+            TrustDecision::Permanent
+        } else {
+            TrustDecision::Reject
+        },
+    ) {
+        log::warn!("{error}");
+    }
+}
+/// Answers the prompt and reports storage errors. A failed persistent write
+/// falls back to a session pin, so the UI does not claim durable trust.
+pub fn answer_prompt_with(id: u64, decision: TrustDecision) -> Result<(), String> {
+    let entry = {
+        let mut state = prompts();
+        let Some(index) = state.pending.iter().position(|p| p.prompt.id == id) else {
+            return Err("Certificate prompt has expired".into());
+        };
+        state.pending.remove(index)
     };
-    let entry = p.pending.remove(i);
+    let result = match decision {
+        TrustDecision::Reject => Ok(()),
+        TrustDecision::Session => CertStore::new(None)
+            .add(&entry.der, &entry.prompt.host)
+            .map_err(|e| e.to_string()),
+        TrustDecision::Permanent => match entry.store.add(&entry.der, &entry.prompt.host) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                match CertStore::new(None).add(&entry.der,&entry.prompt.host) {
+                    Ok(())=>Err(format!("Certificate trusted for this session only; it could not be saved: {error}")),
+                    Err(session_error)=>Err(format!("Certificate could not be trusted: {session_error}; saving also failed: {error}")),
+                }
+            }
+        },
+    };
+    let accept = decision != TrustDecision::Reject
+        && is_accepted_for(&entry.fingerprint, &entry.prompt.host);
     let now = Instant::now();
-    p.answered
+    let mut state = prompts();
+    state
+        .answered
         .retain(|(_, _, at)| now.duration_since(*at) < Duration::from_secs(600));
-    p.answered.push((id, accept, now));
-    let rejection = (entry.fingerprint, entry.prompt.host.clone());
+    state.answered.push((id, accept, now));
+    let rejection = (entry.fingerprint, entry.prompt.host);
     if accept {
-        p.rejected.remove(&rejection);
+        state.rejected.remove(&rejection);
     } else {
-        p.rejected.insert(rejection, now);
+        state.rejected.insert(rejection, now);
     }
-    drop(p);
-    if accept {
-        if let Err(e) = entry.store.add(&entry.der, &entry.prompt.host) {
-            log::warn!(
-                "cannot store the accepted certificate of {}: {e}",
-                entry.prompt.host
-            );
-        }
-        log::info!("certificate of {} accepted by the user", entry.prompt.host);
-    }
+    drop(state);
     ANSWERED.notify_all();
+    result
 }
 
 /// Queues a prompt for `ee` and waits for the answer (unless on the UI thread).
@@ -419,5 +454,78 @@ mod tests {
             describe_problem(&other("Novel"), "h"),
             "The certificate cannot be verified (Novel)."
         );
+    }
+}
+
+#[cfg(test)]
+mod decision_fixtures {
+    use super::*;
+    fn der() -> Vec<u8> {
+        crate::certs::pem_certificates(crate::test_certs::SELF_SIGNED_PEM.as_bytes()).remove(0)
+    }
+    fn pending(id: u64, host: &str, store: CertStore) {
+        let der = der();
+        prompts().pending.push(Pending {
+            prompt: CertificatePrompt {
+                id,
+                host: host.into(),
+                problem: "untrusted".into(),
+                chain: vec![CertificateInfo::from_der(&der)],
+                waiting: true,
+            },
+            fingerprint: sha256(&der),
+            der,
+            store,
+            waiters: 1,
+        });
+    }
+    #[test]
+    fn session_pin_stays_scoped_when_another_host_is_saved() {
+        let _guard = crate::test_lock();
+        tests_reset();
+        let dir = tempfile::tempdir().unwrap();
+        let store = CertStore::new(Some(dir.path().join("certs")));
+        let der = der();
+        let fingerprint = sha256(&der);
+        store.remove(&fingerprint).unwrap();
+        pending(u64::MAX - 1, "session.test", store.clone());
+        answer_prompt_with(u64::MAX - 1, TrustDecision::Session).unwrap();
+        pending(u64::MAX - 2, "permanent.test", store.clone());
+        answer_prompt_with(u64::MAX - 2, TrustDecision::Permanent).unwrap();
+        assert!(is_accepted_for(&fingerprint, "session.test"));
+        assert!(is_accepted_for(&fingerprint, "permanent.test"));
+        assert_eq!(
+            crate::certs::session_hosts(&fingerprint),
+            vec!["session.test"]
+        );
+        let stored = store
+            .list()
+            .into_iter()
+            .find(|c| c.path.is_some() && c.info.sha256 == fingerprint)
+            .unwrap();
+        let text = std::fs::read_to_string(stored.path.unwrap()).unwrap();
+        assert!(text.contains("permanent.test"));
+        assert!(!text.contains("session.test"));
+        store.remove(&fingerprint).unwrap();
+        tests_reset();
+    }
+    #[test]
+    fn failed_save_is_session_only_and_the_waiter_gets_an_answer() {
+        let _guard = crate::test_lock();
+        tests_reset();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = CertStore::new(Some(file.path().to_owned()));
+        let fingerprint = sha256(&der());
+        CertStore::new(None).remove(&fingerprint).unwrap();
+        pending(u64::MAX - 3, "fallback.test", store);
+        let error = answer_prompt_with(u64::MAX - 3, TrustDecision::Permanent).unwrap_err();
+        assert!(error.contains("session only"));
+        assert!(is_accepted_for(&fingerprint, "fallback.test"));
+        assert!(prompts()
+            .answered
+            .iter()
+            .any(|(id, accepted, _)| *id == u64::MAX - 3 && *accepted));
+        CertStore::new(None).remove(&fingerprint).unwrap();
+        tests_reset();
     }
 }

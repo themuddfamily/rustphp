@@ -68,7 +68,7 @@ fn authority(host: &str, port: u16, default_port: Option<u16>) -> String {
 }
 
 /// Reads up to the end of a head (`\r\n\r\n`); returns the head and any bytes after it.
-fn read_head(stream: &mut impl Read) -> io::Result<(Vec<u8>, Vec<u8>)> {
+pub(crate) fn read_head(stream: &mut impl Read) -> io::Result<(Vec<u8>, Vec<u8>)> {
     read_head_after(Vec::new(), stream)
 }
 
@@ -211,7 +211,7 @@ fn final_response_head(upstream: &mut impl Read) -> io::Result<(Vec<u8>, Vec<u8>
 
 /// Relays the rest of a rewritten plain-HTTP request to the proxy and the
 /// response back, its head from [`final_response_head`].
-fn relay_one_request(client: TcpStream, upstream: TcpStream) -> io::Result<()> {
+pub(crate) fn relay_one_request(client: TcpStream, upstream: TcpStream) -> io::Result<()> {
     let (Ok(mut client_read), Ok(mut upstream_write)) = (client.try_clone(), upstream.try_clone())
     else {
         return Ok(());
@@ -239,7 +239,7 @@ fn relay_one_request(client: TcpStream, upstream: TcpStream) -> io::Result<()> {
 }
 
 /// Opens a `CONNECT` tunnel to `host:port` through the proxy on `stream`.
-fn connect_tunnel(
+pub(crate) fn connect_tunnel(
     stream: &mut TcpStream,
     proxy: &ProxyServer,
     host: &str,
@@ -263,7 +263,7 @@ fn connect_tunnel(
         .unwrap_or(0);
     if !(200..300).contains(&code) {
         return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+            if matches!(code,401 | 403 | 407) { io::ErrorKind::PermissionDenied } else { io::ErrorKind::ConnectionRefused },
             format!(
                 "the proxy {} refused the tunnel to {target}: {status_line}",
                 proxy.address()

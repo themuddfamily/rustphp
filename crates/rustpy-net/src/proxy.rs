@@ -5,7 +5,7 @@
 //!   `https_proxy` / `HTTPS_PROXY` for `https://` URLs, `http_proxy` /
 //!   `HTTP_PROXY` for `http://` URLs, then `all_proxy` / `ALL_PROXY`; hosts in
 //!   `no_proxy` / `NO_PROXY` connect directly. Proxy URLs may use `http://`,
-//!   `https://` (treated as an HTTP proxy), `socks5://`, `socks5h://`,
+//!   `socks5://`, `socks5h://`,
 //!   `socks4://`, `socks4a://` or no scheme (HTTP); credentials in the URL are
 //!   percent-decoded.
 //! * [`ProxyMode::Manual`]: the host/port/kind/credentials of [`ProxySettings`]
@@ -97,6 +97,8 @@ pub enum ProxyChoice {
     Direct,
     Http(ProxyServer),
     Socks(ProxyServer, SocksVersion),
+    Pac(Vec<ProxyChoice>),
+    Unavailable(String),
 }
 
 impl ProxyChoice {
@@ -104,6 +106,12 @@ impl ProxyChoice {
     pub fn describe(&self) -> String {
         match self {
             ProxyChoice::Direct => "direct connection".into(),
+            ProxyChoice::Pac(routes) => routes
+                .iter()
+                .map(ProxyChoice::describe)
+                .collect::<Vec<_>>()
+                .join(" → "),
+            ProxyChoice::Unavailable(error) => error.clone(),
             ProxyChoice::Http(p) => format!("HTTP proxy {}", p.address()),
             ProxyChoice::Socks(p, v) => format!(
                 "{} proxy {}",
@@ -185,6 +193,11 @@ pub fn choose(
                 ProxyKind::Socks => ProxyChoice::Socks(server, SocksVersion::V5),
             }
         }
+        ProxyMode::Pac => {
+            let mut cfg = (*crate::config()).clone();
+            cfg.proxy = settings.clone();
+            crate::pac::choose_with(&cfg, url)
+        }
         ProxyMode::AutoDetect => {
             let no_proxy = env("no_proxy")
                 .or_else(|| env("NO_PROXY"))
@@ -206,8 +219,13 @@ pub fn choose(
                 };
                 match parse_proxy_url(&value) {
                     Ok(choice) => return choice,
-                    // The value may contain credentials, so it is not logged.
-                    Err(e) => log::warn!("ignoring the proxy in ${name}: {e}"),
+                    // Do not silently bypass an explicitly configured proxy,
+                    // and never include its potentially secret URL in diagnostics.
+                    Err(error) => {
+                        return ProxyChoice::Unavailable(format!(
+                            "Invalid proxy in ${name}: {error}"
+                        ))
+                    }
                 }
             }
             ProxyChoice::Direct
@@ -269,7 +287,7 @@ pub fn parse_proxy_url(value: &str) -> Result<ProxyChoice, String> {
     let password = parsed.password().map(percent_decode);
     let (default_port, socks) = match scheme.as_str() {
         "http" => (80, None),
-        "https" => (443, None),
+        "https"=>return Err("TLS-encrypted proxy endpoints are unsupported; HTTPS origins use an HTTP CONNECT proxy. The connection was blocked rather than sending proxy credentials unencrypted".into()),
         "socks5" | "socks5h" | "socks" => (1080, Some(SocksVersion::V5)),
         "socks4a" => (1080, Some(SocksVersion::V4a)),
         "socks4" => (1080, Some(SocksVersion::V4)),
@@ -445,6 +463,21 @@ fn is_ipv6_literal(host: &str) -> bool {
 /// Problems with manual proxy settings, for the settings page (empty when usable).
 pub fn validate(settings: &ProxySettings) -> Vec<String> {
     let mut problems = Vec::new();
+    if settings.mode == ProxyMode::Pac {
+        if settings.pac_url.trim().is_empty() {
+            problems.push("Enter a PAC URL or local file".into());
+        }
+        if !(30..=86400).contains(&settings.pac_refresh_seconds) {
+            problems.push("PAC refresh must be between 30 and 86400 seconds".into());
+        }
+        if settings.authenticate && settings.login.trim().is_empty() {
+            problems.push("Enter the PAC proxy login".into());
+        }
+        if settings.login.len() > 255 || settings.password.len() > 255 {
+            problems.push("PAC SOCKS credentials cannot exceed 255 bytes".into());
+        }
+        return problems;
+    }
     if settings.mode != ProxyMode::Manual {
         return problems;
     }
@@ -686,10 +719,7 @@ mod tests {
             parse_proxy_url("http://proxy").unwrap(),
             ProxyChoice::Http(server("proxy", 80))
         );
-        assert_eq!(
-            parse_proxy_url("https://proxy").unwrap(),
-            ProxyChoice::Http(server("proxy", 443))
-        );
+        assert!(parse_proxy_url("https://proxy").is_err());
         assert_eq!(
             parse_proxy_url("socks4a://s:9").unwrap(),
             ProxyChoice::Socks(server("s", 9), SocksVersion::V4a)

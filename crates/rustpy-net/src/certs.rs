@@ -83,6 +83,17 @@ const HOST_PREFIX: &str = "Host:";
 const ANCHOR_LINE: &str = "Trust: certificate authority";
 
 /// Certificates accepted while no certificates folder is configured.
+/// Hosts accepted only for this process (never promoted by another host's save).
+pub fn session_hosts(fingerprint: &[u8; 32]) -> Vec<String> {
+    SESSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|c| &c.info.sha256 == fingerprint)
+        .flat_map(|c| c.hosts.clone())
+        .collect()
+}
+
 static SESSION: Mutex<Vec<AcceptedCertificate>> = Mutex::new(Vec::new());
 /// Pinned certificates: SHA-256 fingerprint → the hosts it is accepted for (folder + session).
 static PINNED: RwLock<Option<HashMap<[u8; 32], HashSet<String>>>> = RwLock::new(None);
@@ -212,6 +223,10 @@ impl CertStore {
     /// Every accepted certificate, sorted by name. A certificate found in
     /// several files is listed once, with the hosts and trust of all of them.
     pub fn list(&self) -> Vec<AcceptedCertificate> {
+        self.list_scoped(true)
+    }
+
+    fn list_scoped(&self, include_session: bool) -> Vec<AcceptedCertificate> {
         let mut out: Vec<AcceptedCertificate> = Vec::new();
         let mut merge = |cert: AcceptedCertificate| match out
             .iter_mut()
@@ -251,8 +266,10 @@ impl CertStore {
                 });
             }
         }
-        for cert in SESSION.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-            merge(cert.clone());
+        if include_session {
+            for cert in SESSION.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                merge(cert.clone());
+            }
         }
         out.sort_by_key(|c| c.info.display_name().to_lowercase());
         out
@@ -273,7 +290,12 @@ impl CertStore {
     pub fn add(&self, der: &[u8], host: &str) -> io::Result<()> {
         let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
         let fp = sha256(der);
-        let existing = self.list().into_iter().find(|c| c.info.sha256 == fp);
+        // Persisting one host must never promote another host's session-only
+        // decision to permanent trust for the same certificate.
+        let existing = self
+            .list_scoped(self.dir.is_none())
+            .into_iter()
+            .find(|c| c.info.sha256 == fp);
         let mut hosts = existing
             .as_ref()
             .map(|c| c.hosts.clone())
@@ -326,12 +348,23 @@ impl CertStore {
                 }
             }
         }
-        if !hosts.is_empty() {
+        if self.dir.is_some() {
+            let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+            for cert in session.iter_mut().filter(|c| c.info.sha256 == fp) {
+                cert.hosts.retain(|h| !anchor && !hosts.contains(h));
+            }
+            session.retain(|c| c.info.sha256 != fp || !c.hosts.is_empty());
+        }
+        if self.dir.is_some() {
+            refresh_accepted(self);
+        } else if !hosts.is_empty() {
             PINNED
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
                 .get_or_insert_with(HashMap::new)
-                .insert(fp, hosts.into_iter().collect());
+                .entry(fp)
+                .or_default()
+                .extend(hosts);
         }
         crate::bump_generation();
         Ok(())

@@ -19,6 +19,7 @@
 pub mod certs;
 pub mod http_bridge;
 mod own_sockets;
+pub mod pac;
 pub mod proxy;
 pub mod socks;
 mod system_store;
@@ -41,7 +42,8 @@ pub use certs::{AcceptedCertificate, CertStore};
 pub use proxy::{ProxyChoice, ProxyServer, SocksVersion};
 pub use rustpy_settings::{CertificateSettings, ProxyKind, ProxyMode, ProxySettings};
 pub use verifier::{
-    answer_prompt, clear_prompt_handler, pending_prompts, set_prompt_handler, CertificatePrompt,
+    answer_prompt, answer_prompt_with, clear_prompt_handler, pending_prompts, set_prompt_handler,
+    CertificatePrompt, TrustDecision,
 };
 pub use x509::CertificateInfo;
 
@@ -188,8 +190,21 @@ pub fn agent_builder(url: &str) -> ureq::AgentBuilder {
 /// [`agent_builder`] for an explicit configuration (e.g. unsaved settings).
 pub fn agent_builder_with(cfg: &NetConfig, url: &str) -> ureq::AgentBuilder {
     let builder = ureq::AgentBuilder::new().tls_config(tls_config(cfg));
-    match proxy::choose(&cfg.proxy, url, &proxy::process_env) {
+    if cfg.proxy.mode == ProxyMode::Pac {
+        return match pac::choose_with(cfg, url) {
+            ProxyChoice::Unavailable(error) => builder.resolver(pac::UnavailableResolver(error)),
+            _ => builder.resolver(pac::PacResolver {
+                config: Arc::new(cfg.clone()),
+            }),
+        };
+    }
+    let route = proxy::choose(&cfg.proxy, url, &proxy::process_env);
+    match route {
         ProxyChoice::Direct => builder,
+        ProxyChoice::Pac(_) => builder.resolver(pac::PacResolver {
+            config: Arc::new(cfg.clone()),
+        }),
+        ProxyChoice::Unavailable(error) => builder.resolver(pac::UnavailableResolver(error)),
         ProxyChoice::Http(server) => {
             // ureq sends proxy credentials only with CONNECT: plain-HTTP requests
             // through an authenticating proxy go through the bridge.
@@ -237,7 +252,7 @@ const NO_PASSWORD: &str = "no proxy password is known in this session: enter it 
 
 /// The manual proxy authenticates, but its password is not known in this session.
 fn manual_password_missing(cfg: &NetConfig) -> bool {
-    cfg.proxy.mode == ProxyMode::Manual && cfg.proxy.password_missing()
+    matches!(cfg.proxy.mode, ProxyMode::Manual | ProxyMode::Pac) && cfg.proxy.password_missing()
 }
 
 /// Why the proxy answered 407 for a request to `url`.
@@ -246,12 +261,14 @@ fn proxy_auth_problem(cfg: &NetConfig, url: Option<&str>) -> String {
         // No credentials were sent (see `ProxySettings::credentials`).
         return format!("The proxy requires authentication (HTTP 407), but {NO_PASSWORD}");
     }
-    let sent = url.is_some_and(|u| {
-        matches!(
-            proxy::choose(&cfg.proxy, u, &proxy::process_env),
-            ProxyChoice::Http(ProxyServer { user: Some(_), .. })
-        )
-    });
+    let sent = (cfg.proxy.mode == ProxyMode::Pac && cfg.proxy.credentials().is_some())
+        || (cfg.proxy.mode != ProxyMode::Pac
+            && url.is_some_and(|u| {
+                matches!(
+                    proxy::choose(&cfg.proxy, u, &proxy::process_env),
+                    ProxyChoice::Http(ProxyServer { user: Some(_), .. })
+                )
+            }));
     if sent {
         "The proxy rejected the credentials (HTTP 407 Proxy Authentication Required)".into()
     } else {
@@ -271,7 +288,12 @@ pub fn check_connection(cfg: &NetConfig, url: &str) -> Result<String, String> {
     if proxy::url_target(&url).is_none() {
         return Err(format!("Invalid URL: {url}"));
     }
-    let route = proxy::choose(&cfg.proxy, &url, &proxy::process_env).describe();
+    let route = if cfg.proxy.mode == ProxyMode::Pac {
+        pac::choose_with(cfg, &url)
+    } else {
+        proxy::choose(&cfg.proxy, &url, &proxy::process_env)
+    }
+    .describe();
     let agent = agent_builder_with(cfg, &url)
         .timeout_connect(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))

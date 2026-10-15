@@ -6,7 +6,8 @@
 //!
 //! * **Native** — the OS keyring: Secret Service over D-Bus on Linux/BSD
 //!   (GNOME Keyring, KWallet, KeePassXC), the Windows Credential Manager, the
-//!   macOS Keychain. When the keyring is unavailable (no D-Bus session, no
+//!   macOS Keychain. Older KWallet services use their native D-Bus interface
+//!   when no Secret Service provider is available. When the keyring is unavailable (no D-Bus session, no
 //!   provider, a write fails) passwords go to the encrypted file instead, and
 //!   are moved into the keyring once it works again.
 //! * **Encrypted file** — [`file::EncryptedFile`]: AES-256-GCM with a key from a
@@ -24,6 +25,8 @@ pub mod file;
 mod keychain;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod secret_service;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod kwallet;
 #[cfg(windows)]
 mod wincred;
 
@@ -176,8 +179,16 @@ fn platform_keyring() -> Result<Arc<dyn Backend>, String> {
     #[cfg(target_os = "macos")]
     return keychain::Keychain::detect().map(|k| Arc::new(k) as Arc<dyn Backend>);
     #[cfg(all(unix, not(target_os = "macos")))]
-    return secret_service::SecretService::connect().map(|s| Arc::new(s) as Arc<dyn Backend>);
+    return unix_keyring(
+        || secret_service::SecretService::connect().map(|s|Arc::new(s) as Arc<dyn Backend>),
+        kwallet::KWallet::connect,
+    );
     Err("no keyring support on this platform".into())
+}
+
+#[cfg(all(unix,not(target_os="macos")))]
+fn unix_keyring(secret_service:impl FnOnce()->Result<Arc<dyn Backend>,String>,kwallet:impl FnOnce()->Result<Arc<dyn Backend>,String>)->Result<Arc<dyn Backend>,String> {
+    secret_service().or_else(|secret_error|kwallet().map_err(|wallet_error|format!("{secret_error}; {wallet_error}")))
 }
 
 /// Name of the platform keyring, for the settings page.
@@ -640,3 +651,18 @@ pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test,unix,not(target_os="macos")))]
+mod native_provider_fixtures {
+    use super::*;
+    #[test]
+    fn kwallet_fallback_is_used_only_when_secret_service_cannot_connect() {
+        let backend=unix_keyring(||Err("Secret Service unavailable".into()),||Ok(Arc::new(MemoryBackend::default()) as Arc<dyn Backend>)).unwrap();
+        backend.set("github/account","secret").unwrap();
+        assert_eq!(backend.get("github/account").unwrap().as_deref(),Some("secret"));
+        let chosen=unix_keyring(||Ok(backend.clone()),||panic!("must not contact KWallet when Secret Service works")).unwrap();
+        assert_eq!(chosen.get("github/account").unwrap().as_deref(),Some("secret"));
+        let error=unix_keyring(||Err("secret error".into()),||Err("wallet error".into())).err().unwrap();
+        assert!(error.contains("secret error") && error.contains("wallet error"));
+    }
+}

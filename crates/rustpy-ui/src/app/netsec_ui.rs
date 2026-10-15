@@ -19,6 +19,8 @@ const DEFAULT_CHECK_URL: &str = "https://pypi.org";
 pub(super) struct NetsecUi {
     started: bool,
     worker: Option<SafeWorker>,
+    retired_outcomes: Vec<SafeOutcome>,
+    retirement_error: Option<String>,
     /// The master-password prompt. Once dismissed it only comes back on request
     /// (Unlock… on the Passwords page, or work that needs a saved password).
     unlock: Option<UnlockPrompt>,
@@ -30,6 +32,7 @@ pub(super) struct NetsecUi {
     // HTTP Proxy page.
     check_rx: Option<crossbeam_channel::Receiver<Result<String, String>>>,
     check_result: Option<Result<String, String>>,
+    check_configuration: Option<rustpy_net::NetConfig>,
     // Server Certificates page.
     certs: Option<Vec<rustpy_net::AcceptedCertificate>>,
     certs_read_at: f64,
@@ -103,9 +106,10 @@ pub(super) fn trusted_for(cert: &rustpy_net::AcceptedCertificate) -> String {
     if cert.anchor {
         parts.push("certificate authority".to_string());
     }
-    if !cert.hosts.is_empty() {
-        parts.push(cert.hosts.join(", "));
-    }
+    let session=rustpy_net::certs::session_hosts(&cert.info.sha256);
+    let permanent:Vec<_>=cert.hosts.iter().filter(|host|!session.contains(host)).cloned().collect();
+    if !permanent.is_empty() { parts.push(permanent.join(", ")); }
+    if !session.is_empty() { parts.push(format!("session only: {}",session.join(", "))); }
     parts.join("; ")
 }
 
@@ -211,24 +215,44 @@ fn certificate_details(
 }
 
 impl IdeApp {
+    /// Quit orchestration must drain serialized password writes before exit.
+    pub(super) fn network_security_pending(&self)->bool {
+        self.settings_ui.netsec.worker.as_ref().is_some_and(SafeWorker::is_busy)
+    }
+
+    /// Poll-only quit path. Keep completions private until normal UI resumes;
+    /// never draw prompts, publish settings or enqueue follow-up operations here.
+    /// Ok(true) means issued operations remain; Err requires aborting preparation.
+    pub(super) fn network_security_retire(&mut self,ctx:&egui::Context)->Result<bool,String> {
+        let outcomes=self.settings_ui.netsec.worker.as_mut().map(SafeWorker::poll).unwrap_or_default();
+        for outcome in outcomes {
+            if self.settings_ui.netsec.retirement_error.is_none() {
+                self.settings_ui.netsec.retirement_error=netsec::retirement_failure(&outcome);
+            }
+            self.settings_ui.netsec.retired_outcomes.push(outcome);
+        }
+        if let Some(error)=&self.settings_ui.netsec.retirement_error { return Err(error.clone()); }
+        let pending=self.network_security_pending();
+        if pending { ctx.request_repaint_after(std::time::Duration::from_millis(25)); }
+        Ok(pending)
+    }
+
     /// Each frame: starts the password-safe worker, applies its results, moves
     /// plain-text deployment passwords of a trusted project into the safe, and
     /// draws the certificate and master-password prompts.
     pub(super) fn netsec_tick(&mut self, ctx: &egui::Context) {
-        if !self.settings_ui.netsec.started {
-            self.settings_ui.netsec.started = true;
-            let repaint = ctx.clone();
-            self.settings_ui.netsec.worker =
-                Some(SafeWorker::start(move || repaint.request_repaint()));
-            self.safe_job(netsec::startup_load(&self.settings));
+        if !self.settings_ui.netsec.started || self.settings_ui.netsec.worker.is_none() {
+            self.settings_ui.netsec.started=true;
+            if self.settings_ui.netsec.worker.is_none() {
+                let repaint=ctx.clone();
+                self.settings_ui.netsec.worker=Some(SafeWorker::start(move || repaint.request_repaint()));
+                self.safe_job(netsec::startup_load(&self.settings));
+            }
         }
-        let outcomes = self
-            .settings_ui
-            .netsec
-            .worker
-            .as_mut()
-            .map(SafeWorker::poll)
-            .unwrap_or_default();
+        if self.network_security_pending() { ctx.request_repaint_after(std::time::Duration::from_millis(25)); }
+        let mut outcomes=std::mem::take(&mut self.settings_ui.netsec.retired_outcomes);
+        self.settings_ui.netsec.retirement_error=None;
+        outcomes.extend(self.settings_ui.netsec.worker.as_mut().map(SafeWorker::poll).unwrap_or_default());
         for outcome in outcomes {
             self.on_safe_outcome(outcome);
         }
@@ -244,7 +268,8 @@ impl IdeApp {
         }
         if let Some(rx) = &self.settings_ui.netsec.check_rx {
             if let Ok(result) = rx.try_recv() {
-                self.settings_ui.netsec.check_result = Some(result);
+                let current=netsec::net_config(&self.settings,&Settings::config_dir());
+                self.settings_ui.netsec.check_result=Some(if self.settings_ui.netsec.check_configuration.as_ref() == Some(&current) { result } else { Err("Proxy/certificate settings changed while checking; check again".into()) });
                 self.settings_ui.netsec.check_rx = None;
             }
         }
@@ -527,6 +552,12 @@ impl IdeApp {
                     }
                 }
             }
+            SafeOutcome::WorkerFailed(error)=> {
+                self.settings_ui.netsec.worker=None;
+                self.settings_ui.netsec.status_pending=false;
+                self.settings_ui.netsec.password_message=Some(Err(error.clone()));
+                self.set_status(error);
+            }
             SafeOutcome::Message(m) => {
                 if !m.is_empty() {
                     self.set_status(m);
@@ -543,7 +574,7 @@ impl IdeApp {
             return false;
         };
         let theme = self.theme.clone();
-        let mut answer: Option<bool> = None;
+        let mut answer: Option<rustpy_net::TrustDecision> = None;
         let modal = egui::Modal::new(egui::Id::new("untrusted_server_certificate")).show(ctx, |ui| {
             ui.set_width(620.0);
             ui.heading("Untrusted Server's Certificate");
@@ -565,12 +596,9 @@ impl IdeApp {
                 ui.label(RichText::new(format!("{} more certificate(s) are waiting.", prompts.len() - 1)).color(theme.text_dim).small());
             }
             ui.horizontal(|ui| {
-                if ui.button("Accept").clicked() {
-                    answer = Some(true);
-                }
-                if ui.button("Reject").clicked() {
-                    answer = Some(false);
-                }
+                if ui.button("Accept for this session").clicked() { answer=Some(rustpy_net::TrustDecision::Session); }
+                if ui.button("Accept and save").clicked() { answer=Some(rustpy_net::TrustDecision::Permanent); }
+                if ui.button("Reject").clicked() { answer=Some(rustpy_net::TrustDecision::Reject); }
             });
         });
         // A click outside does nothing (no accidental rejection); Escape rejects.
@@ -578,13 +606,16 @@ impl IdeApp {
             && modal.is_top_modal
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
-            answer = Some(false);
+            answer = Some(rustpy_net::TrustDecision::Reject);
         }
-        if let Some(accept) = answer {
-            rustpy_net::answer_prompt(prompt.id, accept);
-            self.settings_ui.netsec.certs = None;
-            if accept {
-                self.set_status(format!("Certificate of {} accepted", prompt.host));
+        if let Some(decision) = answer {
+            let result=rustpy_net::answer_prompt_with(prompt.id,decision);
+            self.settings_ui.netsec.certs=None;
+            self.settings_ui.netsec.cert_message=Some(result.clone().map(|_|"Certificate decision applied".into()));
+            match result {
+                Err(error)=>self.set_status(error),
+                Ok(()) if decision != rustpy_net::TrustDecision::Reject=>self.set_status(format!("Certificate of {} trusted{}",prompt.host,if decision == rustpy_net::TrustDecision::Session {" for this session"} else {" and saved"})),
+                _=>{},
             }
         }
         true
@@ -669,6 +700,18 @@ impl IdeApp {
                 };
                 ui.label(RichText::new(text).color(theme.text_dim).small());
             });
+            ui.radio_value(&mut p.mode, ProxyMode::Pac, "Automatic proxy configuration (PAC)");
+            ui.add_enabled_ui(p.mode == ProxyMode::Pac, |ui| {
+                ui.horizontal(|ui| { ui.label("PAC URL or file:"); ui.add(egui::TextEdit::singleline(&mut p.pac_url).hint_text("https://proxy.example/proxy.pac or file:///path/proxy.pac").desired_width(420.0)); });
+                ui.horizontal(|ui| { ui.label("Refresh after (seconds):"); ui.add(egui::DragValue::new(&mut p.pac_refresh_seconds).range(30..=86400)); if ui.button("Reload PAC").clicked() { rustpy_net::pac::clear_cache(); } });
+                ui.horizontal(|ui| { ui.label("No proxy for:"); ui.text_edit_singleline(&mut p.no_proxy); });
+                ui.checkbox(&mut p.authenticate,"PAC proxy authentication");
+                ui.add_enabled_ui(p.authenticate, |ui| {
+                    ui.horizontal(|ui| { ui.label("Login:"); ui.text_edit_singleline(&mut p.login); });
+                    ui.horizontal(|ui| { ui.label("Password:"); ui.add(egui::TextEdit::singleline(&mut p.password).password(true)); ui.checkbox(&mut p.remember_password,"Remember in password safe"); });
+                });
+                ui.label("PAC is evaluated for each connection/request. Only explicit DIRECT directives bypass the proxy; credentials are sent only to the selected proxy. HTTPS passes host information, without its path/query.");
+            });
             ui.radio_value(&mut p.mode, ProxyMode::Manual, "Manual proxy configuration");
             let manual = p.mode == ProxyMode::Manual;
             ui.indent("proxy_manual", |ui| {
@@ -715,7 +758,7 @@ impl IdeApp {
             ui.colored_label(theme.error, problem);
         }
         let p = &self.settings.http_proxy;
-        if p.mode == ProxyMode::Manual && p.password_missing() {
+        if matches!(p.mode,ProxyMode::Manual | ProxyMode::Pac) && p.password_missing() {
             let busy = self
                 .settings_ui
                 .netsec
@@ -730,12 +773,9 @@ impl IdeApp {
             ui.colored_label(theme.warning, text);
         }
         ui.add_space(4.0);
-        let route = rustpy_net::proxy::choose(
-            &self.settings.http_proxy,
-            DEFAULT_CHECK_URL,
-            &rustpy_net::proxy::process_env,
-        )
-        .describe();
+        let route = if self.settings.http_proxy.mode == ProxyMode::Pac {
+            "PAC (use Check to evaluate on a network worker)".into()
+        } else { rustpy_net::proxy::choose(&self.settings.http_proxy,DEFAULT_CHECK_URL,&rustpy_net::proxy::process_env).describe() };
         ui.label(
             RichText::new(format!(
                 "{DEFAULT_CHECK_URL} would be reached through: {route}"
@@ -751,6 +791,7 @@ impl IdeApp {
             if ui.add_enabled(!busy, egui::Button::new("Check")).on_hover_text("Requests the URL with the settings on this page (also before they are applied)").clicked() {
                 let url = Some(self.settings.http_proxy.check_url.trim().to_string()).filter(|u| !u.is_empty()).unwrap_or_else(|| DEFAULT_CHECK_URL.to_string());
                 let cfg = netsec::net_config(&self.settings, &Settings::config_dir());
+                self.settings_ui.netsec.check_configuration=Some(cfg.clone());
                 let (tx, rx) = crossbeam_channel::bounded(1);
                 let repaint = ui.ctx().clone();
                 std::thread::spawn(move || {
