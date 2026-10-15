@@ -401,6 +401,8 @@ pub struct EditorState {
     /// Semantic diagnostics (unresolved references, …) computed by the app.
     pub extra_diagnostics: Vec<Diagnostic>,
     pub inspection_level: rustpy_settings::inspection_profiles::HighlightingLevel,
+    /// Ruff results belong to this exact immutable document version.
+    pub external_diagnostics: Option<(u64, Vec<Diagnostic>)>,
     /// Inlay hints for `semantic_version` (sorted by offset).
     pub inlay_hints: Vec<rustpy_semantic::features::InlayHint>,
     /// Quick fixes per diagnostic range (parallel to `extra_diagnostics` entries that have fixes).
@@ -478,6 +480,7 @@ impl EditorState {
             soft_wrap: None,
             extra_diagnostics: Vec::new(),
             inspection_level: Default::default(),
+            external_diagnostics: None,
             inlay_hints: Vec::new(),
             quick_fixes: Vec::new(),
             usage_highlights: Vec::new(),
@@ -1473,10 +1476,17 @@ impl EditorState {
                 .data_syntax
                 .diagnostics(&self.doc, self.language, self.path.as_deref());
         }
-        if self.semantic_version == Some(self.doc.version()) {
-            return self.extra_diagnostics.clone();
+        let mut diagnostics = if self.semantic_version == Some(self.doc.version()) {
+            self.extra_diagnostics.clone()
+        } else {
+            syntax_support::diagnostics(self.syntax())
+        };
+        if let Some((version, external)) = &self.external_diagnostics {
+            if *version == self.doc.version() {
+                diagnostics.extend(external.iter().cloned());
+            }
         }
-        syntax_support::diagnostics(self.syntax())
+        diagnostics
     }
 
     pub fn structure(&mut self) -> Vec<StructureItem> {

@@ -94,6 +94,7 @@ mod file_sync;
 mod file_templates_ui;
 mod find_bar;
 mod font_ui;
+mod formatter_tools;
 mod generate_methods_ui;
 #[cfg(test)]
 mod git_accessibility_tests;
@@ -4137,6 +4138,15 @@ impl IdeApp {
             self.set_status("Reformat Code is available for Python files only");
             return;
         }
+        if self.selected_formatter() != "builtin" {
+            if self.external_format_enabled(index, false) {
+                let tool = self.selected_formatter().to_owned();
+                self.start_external_formatter(&tool, false);
+            } else {
+                self.set_status("External formatter disabled for this reformat or file mask");
+            }
+            return;
+        }
         match self.prepare_format_edits(index, &tab.state.doc, &tab.state.carets) {
             Ok(edits) if edits.is_empty() => self.set_status("Already formatted"),
             Ok(edits) => {
@@ -7614,6 +7624,13 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Tools", |ui| {
+                ui.menu_button("Python formatters", |ui| {
+                    for (label, tool) in [("Black", "black"), ("Ruff", "ruff"), ("isort", "isort"), ("autopep8", "autopep8"), ("yapf", "yapf")] {
+                        if ui.button(label).clicked() { self.start_external_formatter(tool, false); ui.close(); }
+                    }
+                    ui.separator();
+                    if ui.button("Import Ruff diagnostics").clicked() { self.start_external_formatter("ruff", true); ui.close(); }
+                });
                 for a in [Action::ToggleTerminal, Action::TogglePythonConsole, Action::TogglePythonPackages, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunHttpRequest] {
                     item(ui, &mut pending, a);
                 }

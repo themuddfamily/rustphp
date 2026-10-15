@@ -434,6 +434,9 @@ pub struct CodeStyleSettings {
     pub optimize_imports_on_save: bool,
     /// Extra arguments for the external formatter.
     pub formatter_args: String,
+    /// Per-tool stdin runner configuration; empty executable uses the project Python -m.
+    pub external_formatters: Vec<ExternalFormatterSettings>,
+    pub use_black_default: bool,
 }
 
 impl Default for CodeStyleSettings {
@@ -447,6 +450,40 @@ impl Default for CodeStyleSettings {
             format_on_save: false,
             optimize_imports_on_save: false,
             formatter_args: String::new(),
+            external_formatters: ["black", "ruff", "isort", "autopep8", "yapf"]
+                .into_iter()
+                .map(ExternalFormatterSettings::for_tool)
+                .collect(),
+            use_black_default: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExternalFormatterSettings {
+    pub tool: String,
+    pub executable: String,
+    pub arguments: String,
+    /// Comma/semicolon separated filename or project-relative glob patterns.
+    pub file_masks: String,
+    pub on_reformat: bool,
+    pub on_save: bool,
+}
+impl Default for ExternalFormatterSettings {
+    fn default() -> Self {
+        Self::for_tool("black")
+    }
+}
+impl ExternalFormatterSettings {
+    pub fn for_tool(tool: &str) -> Self {
+        Self {
+            tool: tool.into(),
+            executable: String::new(),
+            arguments: String::new(),
+            file_masks: "*.py; *.pyi".into(),
+            on_reformat: true,
+            on_save: true,
         }
     }
 }
@@ -2197,5 +2234,34 @@ mod smart_paste_settings_tests {
                 expected
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod external_formatter_settings_tests {
+    use super::*;
+    #[test]
+    fn legacy_style_settings_gain_all_tools_and_per_tool_configuration_roundtrips() {
+        let legacy: CodeStyleSettings =
+            serde_json::from_str(r#"{"formatter":"ruff","formatter_args":"--line-length 88"}"#)
+                .unwrap();
+        assert_eq!(legacy.external_formatters.len(), 5);
+        assert!(!legacy.use_black_default);
+        let mut current = legacy;
+        current.use_black_default = true;
+        let config = current
+            .external_formatters
+            .iter_mut()
+            .find(|c| c.tool == "isort")
+            .unwrap();
+        config.executable = "/selected environment/bin/isort".into();
+        config.arguments = "--profile black".into();
+        config.file_masks = "src/*.py; *.pyi".into();
+        config.on_save = false;
+        assert_eq!(
+            serde_json::from_str::<CodeStyleSettings>(&serde_json::to_string(&current).unwrap())
+                .unwrap(),
+            current
+        );
     }
 }
