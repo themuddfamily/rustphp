@@ -29,11 +29,11 @@
 //! ```
 
 use rustpy_core::{TextRange, TextSize};
+use rustpy_syntax::SyntaxKind::{self, *};
+use rustpy_syntax::SyntaxNode;
 use rustpy_syntax::ast::decode_string_literal;
 use rustpy_syntax::lexer::Token;
 use rustpy_syntax::rowan::NodeOrToken;
-use rustpy_syntax::SyntaxKind::{self, *};
-use rustpy_syntax::SyntaxNode;
 
 pub mod candidate;
 pub mod imports;
@@ -204,12 +204,70 @@ pub enum FormatError {
 /// separator that ends the first line of `src`.
 pub fn format_source(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
     let newline = newline_style(src);
-    let out = format_lf(&normalize_newlines(src), opts)?;
+    let normalized = normalize_newlines(src);
+    let out = format_stable_lf(&normalized, opts)?;
     Ok(if newline == "\n" {
         out
     } else {
         out.replace('\n', newline)
     })
+}
+
+/// Public formatting publishes only a fixed point. Custom CST options use a
+/// bounded convergence pass; oscillating policies leave the source untouched.
+fn format_stable_lf(source: &str, options: &FormatOptions) -> Result<String, FormatError> {
+    // Changed-line coordinates belong to the original document. Never move the
+    // selection by feeding an intermediate document back through those ranges.
+    if let Some(lines) = &options.changed_lines {
+        let mut whole = options.clone();
+        whole.changed_lines = None;
+        let formatted = format_stable_lf(source, &whole)?;
+        let selected = style_policy::changed_lines(source, &formatted, lines)?;
+        let second = format_stable_lf(&selected, &whole)?;
+        if style_policy::changed_lines(&selected, &second, lines)? != selected {
+            return Err(FormatError::Unsafe(
+                "changed-line formatting did not reach a stable selection".into(),
+            ));
+        }
+        check_equivalent(&rustpy_syntax::parse(source).syntax_node(), &selected)?;
+        return Ok(selected);
+    }
+    let mut current = source.to_owned();
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..4 {
+        let output = format_lf(&current, options)?;
+        if !comments_preserved(&current, &output) {
+            return Err(FormatError::Unsafe(
+                "formatter policy would lose or duplicate a comment".into(),
+            ));
+        }
+        if output == current {
+            return Ok(output);
+        }
+        // The Black path already performs its own assert_stable. Post-policies
+        // need the complete pipeline check because they run after that engine.
+        let black_only = uses_black_engine(options)
+            && !options.keep_line_breaks
+            && !options.keep_simple_blocks
+            && !options.keep_first_column_comments
+            && options.changed_lines.is_none()
+            && !options
+                .formatter_tags
+                .as_ref()
+                .is_some_and(|tags| tags.has_start(&current));
+        if black_only {
+            return Ok(output);
+        }
+        if !seen.insert(current) {
+            return Err(FormatError::Unsafe(
+                "formatter options cycle instead of reaching a fixed point".into(),
+            ));
+        }
+        current = output;
+    }
+    Err(FormatError::Unsafe(
+        "formatter options did not stabilize within four passes".into(),
+    ))
 }
 
 /// Black's choice of output line separator (`decode_bytes`): the one ending
@@ -220,17 +278,9 @@ fn newline_style(src: &str) -> &'static str {
         None => src,
     };
     if let Some(body) = first.strip_suffix("\r\n") {
-        if body.contains('\r') {
-            "\r"
-        } else {
-            "\r\n"
-        }
+        if body.contains('\r') { "\r" } else { "\r\n" }
     } else if let Some(body) = first.strip_suffix('\n') {
-        if body.contains('\r') {
-            "\r"
-        } else {
-            "\n"
-        }
+        if body.contains('\r') { "\r" } else { "\n" }
     } else if first.contains('\r') {
         "\r"
     } else {
@@ -353,7 +403,7 @@ fn format_range_lf(
     range: TextRange,
     opts: &FormatOptions,
 ) -> Result<Vec<(TextRange, String)>, FormatError> {
-    let formatted = format_lf(src, opts)?;
+    let formatted = format_stable_lf(src, opts)?;
     if formatted == src {
         return Ok(Vec::new());
     }
@@ -514,6 +564,12 @@ fn edits_touching(
 
 /// Refuses output that does not parse or is not equivalent to the input.
 fn check_equivalent(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
+    if !comments_preserved(&before.text().to_string(), out) {
+        return Err(FormatError::Unsafe(
+            "formatting would lose or duplicate a comment".into(),
+        ));
+    }
+
     let after = rustpy_syntax::parse(out);
     if let Some(e) = after.errors().first() {
         return Err(FormatError::Unsafe(format!(
@@ -538,6 +594,23 @@ fn check_equivalent(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
         )));
     }
     Ok(())
+}
+
+/// Comment payload multiplicities survive formatting. Whitespace normalized by
+/// Black is canonicalized, while meaningful body text and duplicate comments
+/// remain distinct. Strings containing `#` are never treated as comments.
+pub fn comments_preserved(source: &str, formatted: &str) -> bool {
+    fn payloads(source: &str) -> std::collections::BTreeMap<String, usize> {
+        let (tokens, _) = rustpy_syntax::tokenize(source);
+        let mut result = std::collections::BTreeMap::new();
+        for token in tokens.iter().filter(|token| token.kind == COMMENT) {
+            let text = &source[token.range];
+            let normalized = black::normalized_comment(text);
+            *result.entry(normalized).or_default() += 1;
+        }
+        result
+    }
+    payloads(source) == payloads(formatted)
 }
 
 /// Semantic fingerprint (see the `equiv` module): equal fingerprints mean the two
@@ -1966,6 +2039,11 @@ fn split_line(toks: &[Tok], indent_cols: usize, opts: &FormatOptions, inside: bo
     }
     let pairs = top_level_pairs(toks);
     if pairs.is_empty() {
+        if !inside {
+            if let Some(wrapped) = wrap_unbracketed(toks, opts) {
+                return split_line(&wrapped, indent_cols, opts, false);
+            }
+        }
         return vec![one];
     }
     // Prefer a magic-comma bracket, otherwise the rightmost bracket whose head fits.
@@ -2045,6 +2123,55 @@ fn split_line(toks: &[Tok], indent_cols: usize, opts: &FormatOptions, inside: bo
         lines.extend(split_line(tail, indent_cols, opts, inside));
     }
     lines
+}
+
+/// Give a long free expression an implicit-continuation context rather than
+/// leaving every binary/Boolean line unwrapped outside existing brackets.
+fn wrap_unbracketed(tokens: &[Tok], options: &FormatOptions) -> Option<Vec<Tok>> {
+    let mut start = 0;
+    let mut end = tokens.len();
+    if matches!(tokens.first()?.kind, IF_KW | ELIF_KW | WHILE_KW) {
+        start = 1;
+        if tokens.last()?.kind == COLON {
+            end -= 1;
+        }
+    } else if tokens.first()?.kind == RETURN_KW {
+        start = 1;
+    } else if let Some(index) = tokens
+        .iter()
+        .position(|token| token.kind == EQ || token.kind.is_augmented_assign_op())
+    {
+        start = index + 1;
+    } else if !tokens.iter().any(|token| {
+        matches!(
+            token.parent,
+            BINARY_EXPR | BOOL_OP_EXPR | COMPARE_OP | CONDITIONAL_EXPR
+        )
+    }) {
+        return None;
+    }
+    if start >= end || tokens[start..end].iter().any(|token| token.is_comment) {
+        return None;
+    }
+    if split_delimiters(&tokens[start..end], options).len() < 2 {
+        return None;
+    }
+    let mut opening = tokens[start].clone();
+    opening.kind = L_PAREN;
+    opening.parent = PAREN_EXPR;
+    opening.text = "(".into();
+    opening.magic = false;
+    opening.prefix = false;
+    opening.comma_ok = false;
+    let mut closing = opening.clone();
+    closing.kind = R_PAREN;
+    closing.text = ")".into();
+    let mut wrapped = tokens[..start].to_vec();
+    wrapped.push(opening);
+    wrapped.extend_from_slice(&tokens[start..end]);
+    wrapped.push(closing);
+    wrapped.extend_from_slice(&tokens[end..]);
+    Some(prepare_line(wrapped, options))
 }
 
 /// Splits bracket contents one element per line: at depth-0 commas (adding
@@ -2441,22 +2568,28 @@ mod formatter_control_tags_tests {
     #[test]
     fn strings_disabled_empty_and_unterminated_markers_obey_authority() {
         let source = "text = '@formatter:off'\ny=2\n";
-        assert!(!options("@formatter:off", "@formatter:on")
-            .formatter_tags
-            .unwrap()
-            .has_start(source));
+        assert!(
+            !options("@formatter:off", "@formatter:on")
+                .formatter_tags
+                .unwrap()
+                .has_start(source)
+        );
         assert!(
             format_source(source, &options("@formatter:off", "@formatter:on"))
                 .unwrap()
                 .contains("y = 2\n")
         );
         let controlled = "# KEEP\nuntidy = [ 1,2 ]\n# RESUME\n";
-        assert!(format_source(controlled, &FormatOptions::pep8())
-            .unwrap()
-            .contains("untidy = [1, 2]"));
-        assert!(format_source(controlled, &options("", "RESUME"))
-            .unwrap()
-            .contains("untidy = [1, 2]"));
+        assert!(
+            format_source(controlled, &FormatOptions::pep8())
+                .unwrap()
+                .contains("untidy = [1, 2]")
+        );
+        assert!(
+            format_source(controlled, &options("", "RESUME"))
+                .unwrap()
+                .contains("untidy = [1, 2]")
+        );
         for tail in ["", "\n\n"] {
             let source = format!("before=1\n# KEEP\nuntidy = [ 1,2 ]{tail}");
             assert_eq!(
@@ -2493,12 +2626,14 @@ mod formatter_control_tags_tests {
         let source = "before=1\n# KEEP\nuntidy = [ 1,2 ]\n# RESUME\nafter=2\n";
         let start = source.find("untidy").unwrap();
         let end = source.find("# RESUME").unwrap();
-        assert!(format_range(
-            source,
-            TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32)),
-            &options("KEEP", "RESUME")
-        )
-        .unwrap()
-        .is_empty());
+        assert!(
+            format_range(
+                source,
+                TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32)),
+                &options("KEEP", "RESUME")
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
 }

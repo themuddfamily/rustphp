@@ -339,3 +339,8 @@ pub fn format_str(src: &str, mode: &Mode) -> Result<String, ParseError> {
     }
     Ok(dst)
 }
+
+/// The same canonicalization used by the port's comment renderer.
+pub(crate) fn normalized_comment(comment: &str) -> String {
+    comments::make_comment(comment)
+}

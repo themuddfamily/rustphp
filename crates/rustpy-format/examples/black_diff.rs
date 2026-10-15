@@ -100,7 +100,8 @@ fn parse_args() -> Args {
         diff: false,
         jobs: std::thread::available_parallelism()
             .map(|n| n.get())
-            .unwrap_or(4),
+            .unwrap_or(2)
+            .min(2),
         files: Vec::new(),
         cache: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/black-diff-cache"),
         line_length: 88,
@@ -388,7 +389,7 @@ fn main() {
     let ours_dir = args.cache.join(format!("ours-{}", std::process::id()));
     std::fs::create_dir_all(&ours_dir).unwrap();
     std::thread::scope(|s| {
-        for _ in 0..args.jobs.max(1) {
+        for _ in 0..args.jobs.clamp(1, 2) {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::SeqCst);
                 if i >= files.len() {
