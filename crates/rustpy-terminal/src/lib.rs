@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use portable_pty::{Child, MasterPty, PtySize};
+use portable_pty::{MasterPty, PtySize};
 
 pub use vt100;
 pub mod bell;
@@ -254,17 +254,51 @@ pub fn default_shell() -> String {
     }
 }
 
-/// A live terminal session.
+struct Retirement {
+    stop: AtomicBool,
+    complete: AtomicBool,
+    stamp: Mutex<String>,
+}
+struct RetainedWaiter {
+    state: Arc<Retirement>,
+    thread: std::thread::JoinHandle<()>,
+}
+static RETIRING: Mutex<Vec<RetainedWaiter>> = Mutex::new(Vec::new());
+
+/// Poll dropped terminal owners, including hidden tabs. Never joins a live worker.
+pub fn poll_retiring_terminals() -> Vec<String> {
+    let mut owners = RETIRING.lock();
+    let mut pending = Vec::new();
+    let mut index = 0;
+    while index < owners.len() {
+        if owners[index].state.complete.load(Ordering::Acquire)
+            && owners[index].thread.is_finished()
+        {
+            let _ = owners.swap_remove(index).thread.join();
+        } else {
+            pending.push(format!(
+                "{}:stop-requested={}:complete={}",
+                owners[index].state.stamp.lock(),
+                owners[index].state.stop.load(Ordering::Acquire),
+                owners[index].state.complete.load(Ordering::Acquire)
+            ));
+            index += 1;
+        }
+    }
+    pending
+}
+
+/// A terminal session whose PTY retirement is supervised off the UI thread.
 pub struct Terminal {
     pub scrollback_limit: usize,
-    reader: Option<std::thread::JoinHandle<()>>,
-    owner: rustpy_run::PtyOwner,
+    waiter: Option<std::thread::JoinHandle<()>>,
+    retirement: Arc<Retirement>,
+    pid: Option<u32>,
     tracker: Arc<Mutex<integration::Tracker>>,
     pub cwd: std::path::PathBuf,
     parser: Arc<Mutex<vt100::Parser>>,
     writer: Box<dyn Write + Send>,
-    child: Box<dyn Child + Send + Sync>,
-    master: Box<dyn MasterPty + Send>,
+    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
     exited: Arc<AtomicBool>,
     pub cols: u16,
     pub rows: u16,
@@ -329,10 +363,11 @@ impl Terminal {
             },
         )?;
         let owner = parts.owner;
-        let child = parts.child;
+        let mut child = parts.child;
+        let pid = child.process_id();
         let mut reader = parts.reader;
         let writer = parts.writer;
-        let master = parts.master;
+        let master = Arc::new(Mutex::new(parts.master));
         let parser = Arc::new(Mutex::new(vt100::Parser::new(
             rows,
             cols,
@@ -350,7 +385,16 @@ impl Terminal {
                 let mut buf = [0u8; 8192];
                 loop {
                     match reader.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
+                        Ok(0) => break,
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::BrokenPipe
+                                // Unix PTY masters report EIO after the last slave closes.
+                                || cfg!(unix) && error.raw_os_error() == Some(5) =>
+                        {
+                            break
+                        }
+                        Err(_) => return,
                         Ok(n) => {
                             tracker.lock().process(&buf[..n]);
                             parser.lock().process(&buf[..n]);
@@ -358,19 +402,59 @@ impl Terminal {
                         }
                     }
                 }
-                exited.store(true, Ordering::Relaxed);
+                exited.store(true, Ordering::Release);
                 generation.fetch_add(1, Ordering::Relaxed);
+            })
+        };
+        let retirement = Arc::new(Retirement {
+            stop: AtomicBool::new(false),
+            complete: AtomicBool::new(false),
+            stamp: Mutex::new(owner.stamp()),
+        });
+        let waiter = {
+            let state = retirement.clone();
+            let master = master.clone();
+            let drained = exited.clone();
+            let generation = generation.clone();
+            std::thread::spawn(move || {
+                let mut reaped = false;
+                loop {
+                    if state.stop.load(Ordering::Acquire) {
+                        owner.request_stop();
+                    }
+                    if !reaped {
+                        match owner.poll(child.as_mut()) {
+                            Ok(Some(_)) => reaped = true,
+                            Ok(None) => {}
+                            Err(_) => owner.request_stop(),
+                        }
+                        *state.stamp.lock() = owner.stamp();
+                    }
+                    if reaped && reader_thread.is_finished() {
+                        // Both physical retirement and pipe consumption precede
+                        // completion. A reader panic cannot falsely acknowledge drain.
+                        if reader_thread.join().is_err() || !drained.load(Ordering::Acquire) {
+                            state.stamp.lock().push_str(":reader-drain-error=true");
+                            return;
+                        }
+                        drop(master);
+                        state.complete.store(true, Ordering::Release);
+                        generation.fetch_add(1, Ordering::Relaxed);
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
             })
         };
         Ok(Terminal {
             scrollback_limit: scrollback.clamp(100, 1_000_000),
-            reader: Some(reader_thread),
-            owner,
+            waiter: Some(waiter),
+            retirement,
+            pid,
             tracker,
             cwd: cwd.to_path_buf(),
             parser,
             writer,
-            child,
             master,
             exited,
             cols,
@@ -426,7 +510,7 @@ impl Terminal {
         screen.set_scrollback(hist.saturating_sub(position.line));
     }
     pub fn process_id(&self) -> Option<u32> {
-        self.child.process_id()
+        self.pid
     }
 
     /// Sends raw bytes to the shell.
@@ -495,7 +579,7 @@ impl Terminal {
         self.cols = cols;
         self.rows = rows;
         self.parser.lock().screen_mut().set_size(rows, cols);
-        let _ = self.master.resize(PtySize {
+        let _ = self.master.lock().resize(PtySize {
             rows,
             cols,
             pixel_width: 0,
@@ -535,24 +619,19 @@ impl Terminal {
     }
 
     pub fn is_alive(&mut self) -> bool {
-        match self.owner.poll(&mut *self.child) {
-            Ok(Some(_)) => false,
-            Ok(None) => true,
-            Err(_) => false,
-        }
+        !self.retirement.complete.load(Ordering::Acquire)
     }
 
     pub fn kill(&mut self) {
-        self.owner.stop(&mut *self.child);
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
+        self.retirement.stop.store(true, Ordering::Release);
     }
     pub fn lifecycle_stamp(&self) -> String {
         format!(
-            "{}:reader-drained={}",
-            self.owner.stamp(),
-            self.exited.load(Ordering::Acquire)
+            "{}:reader-drained={}:stop-requested={}:complete={}",
+            self.retirement.stamp.lock(),
+            self.exited.load(Ordering::Acquire),
+            self.retirement.stop.load(Ordering::Acquire),
+            self.retirement.complete.load(Ordering::Acquire)
         )
     }
 
@@ -577,6 +656,12 @@ impl Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         self.kill();
+        if let Some(thread) = self.waiter.take() {
+            RETIRING.lock().push(RetainedWaiter {
+                state: self.retirement.clone(),
+                thread,
+            });
+        }
     }
 }
 
@@ -666,11 +751,43 @@ mod workspace_regressions {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(terminal.contents().contains("CHILD:"));
+        let before = std::time::Instant::now();
         terminal.kill();
+        assert!(before.elapsed() < std::time::Duration::from_secs(1));
+        while terminal.is_alive() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(!terminal.is_alive());
         let stamp = terminal.lifecycle_stamp();
         assert!(stamp.contains("reaped=true"));
         assert!(stamp.contains("reader-drained=true"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_terminal_retains_waiter_until_pty_retirement() {
+        let terminal = Terminal::spawn_command(
+            "/bin/sh",
+            &["-c".into(), "sleep 30 & wait".into()],
+            Path::new("/"),
+            &[],
+            40,
+            5,
+        )
+        .unwrap();
+        let state = terminal.retirement.clone();
+        let before = std::time::Instant::now();
+        drop(terminal);
+        assert!(before.elapsed() < std::time::Duration::from_secs(1));
+        assert!(state.stop.load(Ordering::Acquire));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !state.complete.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            poll_retiring_terminals();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(state.complete.load(Ordering::Acquire));
+        assert!(state.stamp.lock().contains("reaped=true"));
+        poll_retiring_terminals();
     }
 }
 

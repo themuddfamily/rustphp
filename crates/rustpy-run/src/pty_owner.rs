@@ -19,6 +19,10 @@ impl PtyOwner {
     pub fn stop(&self, child: &mut (dyn Child + Send + Sync)) {
         self.0.force_pty(child);
     }
+    /// Signal only; retain this owner and poll until physical retirement.
+    pub fn request_stop(&self) {
+        self.0.request_force();
+    }
     pub fn stamp(&self) -> String {
         self.0.stamp()
     }
