@@ -248,6 +248,7 @@ impl IdeShell {
     }
     /// Actual local native viewport retirement. Never drop an accepted owner
     /// while admission or its durable close is uncertain; the host retries.
+    #[cfg(target_os = "macos")]
     fn retire_native_window(&mut self)->Result<bool,String>{
         if self.quit.active()&&!self.quit.ready_to_close(){return Ok(false);}
         if !self.quit.committed(){
