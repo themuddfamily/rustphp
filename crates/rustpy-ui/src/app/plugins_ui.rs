@@ -6,7 +6,7 @@
 //! ([`IdeApp::apply_plugin_changes`]); File › New from Plugin Template and the
 //! plugin tools of Settings › Tools › External Tools are drawn here too.
 
-use std::sync::mpsc::{channel, Receiver};
+const BACKGROUND_PLUGIN_JOB: u64 = 1 << 62;
 
 use rustpy_plugins::{
     Catalog, CatalogEntry, Contributions, InstallOutcome, InstalledPlugin, PluginError,
@@ -50,7 +50,7 @@ pub(super) struct PluginsPage {
     /// Result of the last operation: (text, is an error).
     message: Option<(String, bool)>,
     catalog: Option<LoadedCatalog>,
-    catalog_job: Option<Receiver<LoadedCatalog>>,
+    catalog_job: Option<rustpy_core::TaskHandle<LoadedCatalog>>,
     install_job: Option<InstallJob>,
     confirm_uninstall: Option<String>,
 }
@@ -61,7 +61,7 @@ struct InstallJob {
     /// What is being installed: the plugin's name (Marketplace) or the path (from disk).
     label: String,
     from_disk: bool,
-    rx: Receiver<Result<InstallOutcome, String>>,
+    task: rustpy_core::TaskHandle<InstallOutcome>,
 }
 
 /// What the user asked for while the page was drawn (applied afterwards, with the whole app at hand).
@@ -244,38 +244,92 @@ impl IdeApp {
         notes
     }
 
+    pub(super) fn plugin_background_jobs(&self) -> Vec<(u64, String)> {
+        let state = &self.settings_ui.plugins;
+        let mut jobs = Vec::new();
+        if let Some(task) = &state.catalog_job {
+            jobs.push((task.id() | BACKGROUND_PLUGIN_JOB, task.title().into()));
+        }
+        if let Some(job) = &state.install_job {
+            jobs.push((
+                job.task.id() | BACKGROUND_PLUGIN_JOB,
+                job.task.title().into(),
+            ));
+        }
+        jobs
+    }
+    pub(super) fn stop_plugin_background_job(&mut self, id: u64) -> bool {
+        let state = &mut self.settings_ui.plugins;
+        if let Some(task) = state
+            .catalog_job
+            .as_ref()
+            .filter(|task| task.id() | BACKGROUND_PLUGIN_JOB == id)
+        {
+            task.cancel();
+            return true;
+        }
+        if let Some(job) = state
+            .install_job
+            .as_ref()
+            .filter(|job| job.task.id() | BACKGROUND_PLUGIN_JOB == id)
+        {
+            job.task.cancel();
+            return true;
+        }
+        false
+    }
+    /// Cancel admission/publication, then retain existing I/O until completion.
+    pub(super) fn retire_plugin_background_jobs(&mut self, ctx: &egui::Context) -> bool {
+        let state = &mut self.settings_ui.plugins;
+        if let Some(task) = state.catalog_job.as_mut() {
+            task.cancel();
+            if task.try_result().is_some() {
+                state.catalog_job = None;
+            }
+        }
+        if let Some(job) = state.install_job.as_mut() {
+            job.task.cancel();
+            if job.task.try_result().is_some() {
+                state.install_job = None;
+            }
+        }
+        let pending = state.catalog_job.is_some() || state.install_job.is_some();
+        if pending {
+            ctx.request_repaint_after(std::time::Duration::from_millis(25));
+        }
+        pending
+    }
+
     /// Finishes background plugin jobs (catalog download, installs). Called every frame.
     pub(super) fn poll_plugin_jobs(&mut self, ctx: &egui::Context) {
         let st = &mut self.settings_ui.plugins;
-        if let Some(rx) = &st.catalog_job {
-            match rx.try_recv() {
-                Ok(loaded) => {
-                    st.catalog = Some(loaded);
-                    st.catalog_job = None;
+        if let Some(task) = &mut st.catalog_job {
+            if let Some(result) = task.try_result() {
+                if !task.is_cancelled() {
+                    if let Ok(loaded) = result {
+                        st.catalog = Some(loaded);
+                    }
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(100))
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => st.catalog_job = None,
+                st.catalog_job = None;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
-        let finished = match &st.install_job {
-            Some(job) => match job.rx.try_recv() {
-                Ok(result) => Some(result),
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                    None
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    Some(Err("the install stopped unexpectedly".into()))
-                }
-            },
-            None => None,
-        };
+        let finished = st
+            .install_job
+            .as_mut()
+            .and_then(|job| job.task.try_result());
+        if st.install_job.is_some() && finished.is_none() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        let finished = finished.map(|result| result.map_err(|error| error.to_string()));
         let Some(result) = finished else { return };
         let Some(job) = self.settings_ui.plugins.install_job.take() else {
             return;
         };
+        if job.task.is_cancelled() {
+            return;
+        }
         // The install wrote to disk through its own registry: read the plugins again.
         plugin_host::reload();
         let notes = self.apply_plugin_changes();
@@ -317,23 +371,22 @@ impl IdeApp {
         from_disk: bool,
         install: impl FnOnce() -> Result<InstallOutcome, PluginError> + Send + 'static,
     ) {
-        let (tx, rx) = channel();
-        let spawned = std::thread::Builder::new()
-            .name("plugin-install".into())
-            .spawn(move || {
-                let _ = tx.send(install().map_err(|e| error_text(&e)));
-            });
-        match spawned {
-            Ok(_) => {
-                self.settings_ui.plugins.message = Some((format!("Installing {label}…"), false));
-                self.settings_ui.plugins.install_job = Some(InstallJob {
-                    label,
-                    from_disk,
-                    rx,
-                });
-            }
-            Err(e) => self.show_plugin_message(Err(format!("Cannot install {label}: {e}"))),
+        if self.settings_ui.plugins.install_job.is_some() {
+            return;
         }
+        let task = rustpy_core::TaskManager::global()
+            .task(format!("Install plugin {label}"))
+            .spawn(move |progress| {
+                progress.token().check()?;
+                // Atomic installation must finish or roll back before retirement.
+                install().map_err(|error| rustpy_core::TaskError::Failed(error_text(&error)))
+            });
+        self.settings_ui.plugins.message = Some((format!("Installing {label}…"), false));
+        self.settings_ui.plugins.install_job = Some(InstallJob {
+            label,
+            from_disk,
+            task,
+        });
     }
 
     pub(super) fn page_plugins(&mut self, ui: &mut egui::Ui) {
@@ -499,23 +552,29 @@ impl IdeApp {
             });
             return;
         }
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let loaded = match Catalog::fetch(&url) {
-                Ok(catalog) => LoadedCatalog {
-                    catalog,
-                    url: Some(url),
-                    error: None,
-                },
-                Err(e) => LoadedCatalog {
-                    catalog: Catalog::bundled(),
-                    url: None,
-                    error: Some(format!("Cannot load the catalog: {e}")),
-                },
-            };
-            let _ = tx.send(loaded);
-        });
-        st.catalog_job = Some(rx);
+        if st.catalog_job.is_some() {
+            return;
+        }
+        let task = rustpy_core::TaskManager::global()
+            .task("Plugin Marketplace catalog")
+            .spawn(move |progress| {
+                progress.token().check()?;
+                let loaded = match Catalog::fetch(&url) {
+                    Ok(catalog) => LoadedCatalog {
+                        catalog,
+                        url: Some(url),
+                        error: None,
+                    },
+                    Err(e) => LoadedCatalog {
+                        catalog: Catalog::bundled(),
+                        url: None,
+                        error: Some(format!("Cannot load the catalog: {e}")),
+                    },
+                };
+                progress.token().check()?;
+                Ok(loaded)
+            });
+        st.catalog_job = Some(task);
     }
 
     /// Plugin tools under Settings › Tools › External Tools (read-only; managed in Settings › Plugins).

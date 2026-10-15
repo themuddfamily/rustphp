@@ -3,6 +3,13 @@
 use super::*;
 use rustpy_plugins::runtime::{self, Capability, Request, Response, RuntimeManifest};
 use std::{collections::BTreeSet, io::Write, time::Duration};
+#[derive(Clone, PartialEq, Eq)]
+struct Authority {
+    root: PathBuf,
+    workspace: u64,
+    interpreter: PathBuf,
+    source: String,
+}
 const SCRIPT_JOB: u64 = 1 << 63;
 pub(super) struct Pending {
     task: rustpy_core::TaskHandle<Response>,
@@ -11,10 +18,12 @@ pub(super) struct Pending {
     workspace: u64,
     document: Option<(rustpy_text::DocumentId, u64, usize)>,
     stopping: bool,
+    authority: Authority,
 }
 pub(super) struct State {
     pub source: String,
     consent: bool,
+    consent_scope: Option<Authority>,
     pending: Option<Pending>,
     message: String,
 }
@@ -27,10 +36,33 @@ impl Drop for State {
 }
 impl Default for State {
     fn default() -> Self {
-        Self{source:"ide.notify('Hello from the IDE API')\nif ide.document:\n    print(ide.document['path'])\n".into(),consent:false,pending:None,message:String::new()}
+        Self{source:"ide.notify('Hello from the IDE API')\nif ide.document:\n    print(ide.document['path'])\n".into(),consent:false,consent_scope:None,pending:None,message:String::new()}
     }
 }
 impl IdeApp {
+    fn script_authority(&self) -> Option<Authority> {
+        let project = self.project.as_ref()?;
+        let configured = self.settings.plugins.scripting_interpreter.trim();
+        let interpreter = if configured.is_empty() {
+            project.interpreter.as_ref()?.path.clone()
+        } else {
+            PathBuf::from(configured)
+        };
+        Some(Authority {
+            root: project.root.clone(),
+            workspace: self.file_session,
+            interpreter,
+            source: self.plugin_runtime.script.source.clone(),
+        })
+    }
+    fn script_authorized(&self) -> bool {
+        self.plugin_runtime.script.consent
+            && !self.project_safe_mode()
+            && self.script_authority().is_some_and(|scope| {
+                self.plugin_runtime.script.consent_scope.as_ref() == Some(&scope)
+            })
+    }
+
     pub(super) fn plugin_script_jobs(&self) -> Vec<(u64, String)> {
         self.plugin_runtime
             .script
@@ -55,6 +87,8 @@ impl IdeApp {
         }
     }
     pub(super) fn stop_all_plugin_scripts(&mut self) {
+        self.plugin_runtime.script.consent = false;
+        self.plugin_runtime.script.consent_scope = None;
         if let Some(pending) = self.plugin_runtime.script.pending.as_mut() {
             pending.stopping = true;
             pending.task.cancel();
@@ -72,10 +106,7 @@ impl IdeApp {
         false
     }
     pub(super) fn run_ide_script(&mut self, action: Option<String>) {
-        if self.project_safe_mode()
-            || !self.plugin_runtime.script.consent
-            || self.plugin_runtime.script.pending.is_some()
-        {
+        if !self.script_authorized() || self.plugin_runtime.script.pending.is_some() {
             return;
         }
         let Some(project) = self.project.as_ref() else {
@@ -132,6 +163,9 @@ impl IdeApp {
             action,
             document,
         };
+        let Some(authority) = self.script_authority() else {
+            return;
+        };
         let result = (|| -> Result<_, String> {
             let directory = Settings::config_dir().join("plugin-scripts");
             std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
@@ -145,16 +179,23 @@ impl IdeApp {
             input.flush().map_err(|e| e.to_string())?;
             let source_request = request.clone();
             let worker_root = root.clone();
+            let root_identity = rustpy_settings::trust::DirectoryIdentity::capture(&root)
+                .map_err(|error| error.to_string())?;
             let task = rustpy_core::TaskManager::global()
                 .task("IDE Python script")
                 .spawn(move |progress| {
+                    if !root_identity.matches(&worker_root) {
+                        return Err(rustpy_core::TaskError::Failed(
+                            "IDE script project directory changed".into(),
+                        ));
+                    }
                     let mut command = std::process::Command::new(&python);
                     command
                         .args(["-I", "-S", "-c", include_str!("plugin_scripting.py")])
                         .arg(input.path())
                         .current_dir(worker_root)
                         .env_clear();
-                    let (stdout, stderr) = rustpy_project::native_skeleton::supervised_tool(
+                    let (stdout, stderr) = supervised_script(
                         &mut command,
                         progress.token(),
                         Duration::from_secs(10),
@@ -192,6 +233,7 @@ impl IdeApp {
                 workspace: self.file_session,
                 document: captured,
                 stopping: false,
+                authority,
             })
         })();
         match result {
@@ -203,11 +245,20 @@ impl IdeApp {
         }
     }
     pub(super) fn poll_plugin_script(&mut self, ctx: &egui::Context) {
-        let trusted = !self.project_safe_mode();
+        let admitted = self.script_authorized();
+        let authority = self.script_authority();
+        if !admitted {
+            self.plugin_runtime.script.consent = false;
+            self.plugin_runtime.script.consent_scope = None;
+            if self.plugin_runtime.entries.remove("ide-script").is_some() {
+                self.publish_plugin_diagnostics();
+            }
+        }
         let Some(pending) = self.plugin_runtime.script.pending.as_mut() else {
             return;
         };
-        let current = trusted
+        let current = admitted
+            && authority.as_ref() == Some(&pending.authority)
             && pending.workspace == self.file_session
             && self
                 .project
@@ -250,11 +301,286 @@ impl IdeApp {
             ui.horizontal(|ui|{ui.label("Python executable (empty: selected SDK)");if ui.text_edit_singleline(&mut self.settings.plugins.scripting_interpreter).changed(){self.plugin_runtime.script.consent=false;self.stop_all_plugin_scripts();self.plugin_runtime.entries.remove("ide-script");let _=self.settings.save();}});
             if ui.add(egui::TextEdit::multiline(&mut self.plugin_runtime.script.source).code_editor().desired_rows(14)).changed(){self.plugin_runtime.script.consent=false;self.stop_all_plugin_scripts();self.plugin_runtime.entries.remove("ide-script");}
             ui.label("API: ide.document (path/source/version/offset), ide.notify(text), ide.replace(start,end,text), ide.inspect(...), ide.complete(...), ide.register_action(id,title), ide.tool_window(id,title,text,actions). Offsets are UTF-8 bytes. Action callbacks rerun this script with ide.event / ide.action.");
-            ui.checkbox(&mut self.plugin_runtime.script.consent,"I authorize this script to run with my OS permissions");
+            let mut authorized = self.script_authorized();
+            if ui.checkbox(&mut authorized,"I authorize this script to run with my OS permissions").changed() {
+                self.stop_all_plugin_scripts();
+                self.plugin_runtime.entries.remove("ide-script");
+                if authorized && !self.project_safe_mode() {
+                    self.plugin_runtime.script.consent_scope = self.script_authority();
+                    self.plugin_runtime.script.consent = self.plugin_runtime.script.consent_scope.is_some();
+                }
+            }
             if ui.add_enabled(!self.project_safe_mode()&&self.plugin_runtime.script.consent&&self.plugin_runtime.script.pending.is_none(),egui::Button::new("Run script")).clicked(){self.run_ide_script(None);}
             if let Some(id)=self.plugin_script_jobs().first().map(|(id,_)|*id){if ui.button("Stop script").clicked(){self.stop_plugin_script(id);}}
             ui.label(&self.plugin_runtime.script.message);
         });
         self.plugin_runtime.scripting = open;
+    }
+}
+
+/// Reader handles stay in this owner until the process tree is reaped and both
+/// streams reach EOF. Capped collection keeps draining after overflow to avoid
+/// blocking a child while the supervising worker terminates its whole tree.
+struct ScriptProcess {
+    child: std::process::Child,
+    owner: rustpy_run::process_owner::ProcessOwner,
+    readers: Vec<std::thread::JoinHandle<std::io::Result<Vec<u8>>>>,
+}
+impl Drop for ScriptProcess {
+    fn drop(&mut self) {
+        self.owner.stop(&mut self.child);
+        while self.owner.poll(&mut self.child).ok().flatten().is_none() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for reader in self.readers.drain(..) {
+            let _ = reader.join();
+        }
+    }
+}
+fn script_reader(
+    mut stream: impl std::io::Read,
+    limit: usize,
+    overflow: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let count = match stream.read(&mut buffer) {
+            Ok(0) => return Ok(bytes),
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let retain = count.min(limit.saturating_sub(bytes.len()));
+        bytes.extend_from_slice(&buffer[..retain]);
+        if retain < count {
+            overflow.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+fn supervised_script(
+    command: &mut std::process::Command,
+    cancel: &rustpy_core::CancellationToken,
+    timeout: Duration,
+    limit: u64,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    use std::{
+        process::Stdio,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+        time::Instant,
+    };
+    cancel.check().map_err(|e| e.to_string())?;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    rustpy_run::process_owner::ProcessOwner::prepare(command);
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let owner = match rustpy_run::process_owner::ProcessOwner::attach(&mut child) {
+        Ok(owner) => owner,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error.to_string());
+        }
+    };
+    let mut process = ScriptProcess {
+        child,
+        owner,
+        readers: Vec::new(),
+    };
+    let overflow = Arc::new(AtomicBool::new(false));
+    let stdout = process.child.stdout.take().ok_or("Script stdout missing")?;
+    let stderr = process.child.stderr.take().ok_or("Script stderr missing")?;
+    let flag = overflow.clone();
+    process.readers.push(
+        std::thread::Builder::new()
+            .name("ide-script-stdout".into())
+            .spawn(move || script_reader(stdout, limit as usize, &flag))
+            .map_err(|e| e.to_string())?,
+    );
+    let flag = overflow.clone();
+    process.readers.push(
+        std::thread::Builder::new()
+            .name("ide-script-stderr".into())
+            .spawn(move || script_reader(stderr, limit as usize, &flag))
+            .map_err(|e| e.to_string())?,
+    );
+    let started = Instant::now();
+    let status = loop {
+        cancel.check().map_err(|e| e.to_string())?;
+        if started.elapsed() >= timeout {
+            return Err("IDE script deadline exceeded".into());
+        }
+        if overflow.load(Ordering::Acquire) {
+            return Err("IDE script output limit exceeded".into());
+        }
+        if let Some(status) = process
+            .owner
+            .poll(&mut process.child)
+            .map_err(|e| e.to_string())?
+        {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let mut outputs = Vec::new();
+    while !process.readers.is_empty() {
+        let reader = process.readers.remove(0);
+        outputs.push(
+            reader
+                .join()
+                .map_err(|_| "IDE script reader panicked")?
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    if overflow.load(Ordering::Acquire) {
+        return Err("IDE script output limit exceeded".into());
+    }
+    if !status.success() {
+        return Err(format!("IDE script failed: {status}"));
+    }
+    let stderr = outputs.pop().ok_or("Script stderr missing")?;
+    let stdout = outputs.pop().ok_or("Script stdout missing")?;
+    Ok((stdout, stderr))
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    #[test]
+    fn consent_is_bound_to_exact_source_sdk_and_workspace() {
+        let admitted = Authority {
+            root: "/project".into(),
+            workspace: 1,
+            interpreter: "/sdk/python".into(),
+            source: "print(1)".into(),
+        };
+        let mut changed = admitted.clone();
+        changed.source.push(' ');
+        assert!(changed != admitted);
+        let mut changed = admitted.clone();
+        changed.interpreter = "/other/python".into();
+        assert!(changed != admitted);
+        let mut changed = admitted.clone();
+        changed.workspace += 1;
+        assert!(changed != admitted);
+        let mut changed = admitted.clone();
+        changed.root = "/other".into();
+        assert!(changed != admitted);
+    }
+    #[test]
+    fn overflow_is_bounded_without_abandoning_pipe_drain() {
+        let overflow = std::sync::atomic::AtomicBool::new(false);
+        let mut source = std::io::Cursor::new(vec![b'x'; 65536]);
+        let bytes = script_reader(&mut source, 32, &overflow).unwrap();
+        assert_eq!(bytes.len(), 32);
+        assert_eq!(source.position(), 65536);
+        assert!(overflow.load(std::sync::atomic::Ordering::Acquire));
+    }
+    // These fixtures launch only this test executable when the deferred suite runs.
+    #[test]
+    fn script_process_fixture() {
+        let Ok(mode) = std::env::var("RUSTPY_SCRIPT_PROCESS_FIXTURE") else {
+            return;
+        };
+        if mode == "descendant" {
+            std::fs::write(
+                std::env::var_os("RUSTPY_SCRIPT_PID").unwrap(),
+                std::process::id().to_string(),
+            )
+            .unwrap();
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
+        if mode == "timeout" {
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
+        if mode == "pipes" {
+            let err = std::thread::spawn(|| {
+                std::io::stderr()
+                    .write_all(&vec![b'e'; 512 * 1024])
+                    .unwrap();
+            });
+            std::io::stdout()
+                .write_all(&vec![b'o'; 512 * 1024])
+                .unwrap();
+            err.join().unwrap();
+            return;
+        }
+        let mut child = fixture_command("descendant").spawn().unwrap();
+        let marker = std::env::var_os("RUSTPY_SCRIPT_PID").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !std::path::Path::new(&marker).exists() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Intentionally leave inherited output pipes open in a live descendant.
+        let _ = child.try_wait();
+    }
+    fn fixture_command(mode: &str) -> std::process::Command {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "app::plugin_scripting::admission_tests::script_process_fixture",
+                "--nocapture",
+            ])
+            .env("RUSTPY_SCRIPT_PROCESS_FIXTURE", mode);
+        command
+    }
+    #[test]
+    fn supervised_scripts_bound_both_pipes_and_retire_on_timeout() {
+        let token = rustpy_core::CancellationToken::new();
+        assert!(supervised_script(
+            &mut fixture_command("pipes"),
+            &token,
+            Duration::from_secs(5),
+            1024
+        )
+        .is_err());
+        assert!(supervised_script(
+            &mut fixture_command("timeout"),
+            &token,
+            Duration::from_millis(100),
+            1024
+        )
+        .is_err());
+        token.cancel();
+        assert!(supervised_script(
+            &mut fixture_command("timeout"),
+            &token,
+            Duration::from_secs(5),
+            1024
+        )
+        .is_err());
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn leader_exit_retires_pipe_holding_descendant_before_returning() {
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("descendant.pid");
+        let mut command = fixture_command("parent");
+        command.env("RUSTPY_SCRIPT_PID", &marker);
+        supervised_script(
+            &mut command,
+            &rustpy_core::CancellationToken::new(),
+            Duration::from_secs(8),
+            65536,
+        )
+        .unwrap();
+        let pid = std::fs::read_to_string(marker).unwrap();
+        let status = std::fs::read_to_string(format!("/proc/{}/status", pid.trim()));
+        assert!(
+            status.is_err()
+                || status
+                    .unwrap()
+                    .lines()
+                    .any(|line| line.starts_with("State:") && line.contains('Z'))
+        );
     }
 }

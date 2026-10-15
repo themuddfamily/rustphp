@@ -70,6 +70,7 @@ impl IdeApp {
             })
             .collect::<Vec<_>>();
         jobs.extend(self.plugin_script_jobs());
+        jobs.extend(self.plugin_background_jobs());
         jobs
     }
     pub(super) fn stop_plugin_job(&mut self, id: u64) -> bool {
@@ -83,7 +84,7 @@ impl IdeApp {
             self.plugin_runtime.queue.clear();
             return true;
         }
-        self.stop_plugin_script(id)
+        self.stop_plugin_script(id) || self.stop_plugin_background_job(id)
     }
     /// Poll-only retirement for the shared managed-quit owner. No dialogs,
     /// settings writes, new tasks or publication while the quit guard is frozen.
@@ -96,7 +97,8 @@ impl IdeApp {
             }
         }
         let script = self.retire_plugin_script(ctx);
-        let busy = self.plugin_runtime.pending.is_some() || script;
+        let background = self.retire_plugin_background_jobs(ctx);
+        let busy = self.plugin_runtime.pending.is_some() || script || background;
         if busy {
             ctx.request_repaint_after(Duration::from_millis(25));
         }
@@ -498,7 +500,7 @@ impl IdeApp {
             }
         }
     }
-    fn publish_plugin_diagnostics(&mut self) {
+    pub(super) fn publish_plugin_diagnostics(&mut self) {
         for tab in &mut self.tabs {
             let diagnostics = self
                 .plugin_runtime
