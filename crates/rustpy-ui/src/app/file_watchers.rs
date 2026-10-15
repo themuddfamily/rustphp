@@ -905,8 +905,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("source with spaces.py");
         std::fs::write(&path, "first = 1\n").unwrap();
-        let mut app = IdeApp::new(Settings::default(), Some(dir.path().to_path_buf()));
-        app.safe_mode = false;
+        let mut settings = Settings::default();
+        // Execution admission checks the canonical trust store and captured
+        // directory identity, not merely the cached safe-mode UI flag.
+        assert!(settings.trust_project(dir.path()));
+        let mut app = IdeApp::new(settings, Some(dir.path().to_path_buf()));
+        assert!(!app.project_safe_mode());
         let mut watcher = FileWatcher::template("Black");
         watcher.scope = rustpy_settings::scopes::ScopeSelection::Predefined(
             rustpy_settings::scopes::PredefinedScope::AllPlaces,
@@ -952,6 +956,20 @@ mod tests {
         app.cancel_file_watchers();
         assert!(app.watcher_runtime.pending.is_empty());
         app.safe_mode = true;
+        app.queue_file_watchers(&path, false);
+        assert!(app.watcher_runtime.pending.is_empty());
+        assert!(app.run_panel.sessions.is_empty());
+    }
+    #[test]
+    fn revoked_project_trust_cancels_captured_watchers_despite_cached_ui_flag() {
+        let (_dir, mut app, path) = queue_fixture();
+        app.queue_file_watchers(&path, false);
+        assert_eq!(app.watcher_runtime.pending.len(), 1);
+        app.settings.trusted_projects.clear();
+        assert!(!app.safe_mode, "cached UI admission has not refreshed");
+        assert!(app.project_safe_mode());
+        app.file_watchers_tick(&egui::Context::default());
+        assert!(app.watcher_runtime.pending.is_empty());
         app.queue_file_watchers(&path, false);
         assert!(app.watcher_runtime.pending.is_empty());
         assert!(app.run_panel.sessions.is_empty());
