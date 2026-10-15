@@ -74,6 +74,9 @@ impl DapClient {
         timeout: Duration,
         listener: Option<TcpListener>,
     ) -> anyhow::Result<Self> {
+        // Transport direction is captured at admission, not inferred later
+        // from a listener that cancellation may already have revoked.
+        let accepting = listener.is_some();
         let listener = Arc::new(Mutex::new(listener));
         let socket = Arc::new(Mutex::new(None::<TcpStream>));
         let peer_listener = listener.clone();
@@ -88,10 +91,6 @@ impl DapClient {
         std::thread::Builder::new()
             .name("dap-connect".into())
             .spawn(move || {
-                let accepting = peer_listener
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .is_some();
                 let connection = if accepting {
                     accept_until(peer_listener, timeout, &stop)
                 } else {
@@ -630,10 +629,17 @@ mod reverse_listener_ownership_tests {
     use super::*;
     #[test]
     fn dropping_pending_listener_releases_its_port_synchronously() {
-        let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = reserved.local_addr().unwrap();
-        drop(reserved);
-        let listener = DapClient::listen(&address.to_string(), Duration::from_secs(30)).unwrap();
+        // Keep the OS-selected listener bound throughout admission. A
+        // reserve/drop/rebind handoff lets parallel fixtures claim that port.
+        let listener = DapClient::listen("127.0.0.1:0", Duration::from_secs(30)).unwrap();
+        let address = listener
+            .listener
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .local_addr()
+            .unwrap();
         drop(listener);
         let rebound =
             TcpListener::bind(address).expect("cancelled reverse debugger must release port");

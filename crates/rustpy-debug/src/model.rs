@@ -606,6 +606,8 @@ mod tests {
             "--listen",
             "127.0.0.1:5678",
             "--wait-for-client",
+            "--configure-subProcess",
+            "true",
             &script,
             "--flag",
             "value",
@@ -638,7 +640,15 @@ mod tests {
             .collect();
         assert_eq!(
             tail,
-            vec!["--wait-for-client", "-m", "pkg.main", "--flag", "value"]
+            vec![
+                "--wait-for-client",
+                "--configure-subProcess",
+                "true",
+                "-m",
+                "pkg.main",
+                "--flag",
+                "value"
+            ]
         );
         assert_eq!(env.get("GEVENT_SUPPORT").map(String::as_str), Some("True"));
         cfg.kind = rustpy_project::RunConfigKind::ShellScript {

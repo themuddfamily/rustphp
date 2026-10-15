@@ -1173,19 +1173,26 @@ mod tests {
             .filter(|chunk| chunk.kind == OutputKind::Stdout)
             .find_map(|chunk| chunk.text.trim().parse::<u32>().ok())
             .expect("child PID");
+        // Natural exit now deliberately cleans up the owned descendant tree
+        // before reaping the leader. The former child-survival expectation
+        // contradicted that ownership contract. Stop after retirement must
+        // preserve an unrelated process/group, rather than keep an orphan alive.
+        use std::os::unix::process::CommandExt;
+        let mut sentinel = Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
         session.stop();
-        let alive = Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .status()
-            .unwrap()
-            .success();
-        let _ = Command::new("kill")
-            .args(["-KILL", &pid.to_string()])
-            .status();
+        let alive = sentinel.try_wait().unwrap().is_none();
+        let _ = sentinel.kill();
+        let _ = sentinel.wait();
+        // The descendant's PID was still collected from the actual run output.
+        assert_ne!(pid, sentinel.id());
         assert_eq!(session.status, SessionStatus::Exited(23));
         assert!(
             alive,
-            "stopping a reaped parent must not signal its old process group"
+            "stopping a retired session must not signal an unrelated process group"
         );
     }
 

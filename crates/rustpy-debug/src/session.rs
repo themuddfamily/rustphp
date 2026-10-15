@@ -2715,7 +2715,12 @@ mod tests {
         LaunchSetup {
             breakpoints: map,
             options: DebugOptions {
-                backend: Default::default(),
+                backend: rustpy_settings::debugger_workspace::DebuggerWorkspaceSettings {
+                    // Headless fixtures read locals without a UI expansion:
+                    // explicitly select eager loading, not the on-demand default.
+                    loading: rustpy_settings::debugger_workspace::LoadingPolicy::Synchronous,
+                    ..Default::default()
+                },
                 just_my_code: false,
                 ..Default::default()
             },
@@ -2850,6 +2855,53 @@ mod tests {
     }
 
     #[test]
+    fn on_demand_loading_waits_for_explicit_scope_expansion() {
+        let Some(py) = python_with_debugpy() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (mut session, _) = launch_script(
+            92,
+            &py,
+            dir.path(),
+            "on_demand.py",
+            "value = 41\nprint(value)\n",
+            "",
+            |path| {
+                let mut setup = setup(path, vec![Breakpoint::new(2)]);
+                setup.options.backend.loading =
+                    rustpy_settings::debugger_workspace::LoadingPolicy::OnDemand;
+                setup
+            },
+        );
+        assert!(wait_until(
+            &mut session,
+            |session| session.is_stopped()
+                && !session.frames.is_empty()
+                && !session.scopes.is_empty(),
+            30
+        ));
+        assert!(session.variables.is_empty());
+        let references = session
+            .scopes
+            .iter()
+            .filter(|scope| !scope.expensive)
+            .map(|scope| scope.variables_reference)
+            .collect::<Vec<_>>();
+        assert!(!references.is_empty());
+        for reference in references {
+            session.request_variables(reference);
+        }
+        assert!(wait_until(
+            &mut session,
+            |session| local(session, "value").as_deref() == Some("41"),
+            15
+        ));
+        session.continue_();
+        assert!(wait_until(&mut session, |session| !session.is_active(), 20));
+    }
+
+    #[test]
     fn breakpoint_stop_variables_and_continue() {
         let Some(py) = python_with_debugpy() else {
             return;
@@ -2952,6 +3004,8 @@ mod tests {
                 "--listen",
                 "127.0.0.1:5678",
                 "--wait-for-client",
+                "--configure-subProcess",
+                "true",
                 "/proj/app.py",
                 "--port",
                 "80"
@@ -2970,6 +3024,8 @@ mod tests {
             args[5..],
             [
                 "--wait-for-client",
+                "--configure-subProcess",
+                "true",
                 "-m",
                 "pytest",
                 "tests/test_a.py::TestK::test_x"
