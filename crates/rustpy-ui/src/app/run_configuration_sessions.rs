@@ -380,6 +380,71 @@ impl IdeApp {
         self.stop_retained_measurements();
         self.measured_sessions = State::default();
     }
+    pub(super) fn measured_service_rows(&self) -> Vec<crate::services_panel::ResourceRow> {
+        use crate::services_panel::{ResourceRow, ServiceId};
+        let mut rows = self
+            .measured_sessions
+            .retained
+            .iter()
+            .map(|retained| ResourceRow {
+                id: ServiceId::Measured(retained.owner.id),
+                name: retained.owner.name.clone(),
+                group: retained.panel.kind().label().into(),
+                status: if retained.panel.running() {
+                    "running"
+                } else {
+                    "finished"
+                }
+                .into(),
+                running: retained.panel.running(),
+                restartable: false,
+            })
+            .collect::<Vec<_>>();
+        // The selected Tests panel already exposes its native Services row.
+        for kind in [Kind::Coverage, Kind::Profile, Kind::Concurrency] {
+            if let Some(owner) = &self.measured_sessions.active[kind.index()] {
+                let running = self.active_measurement_running(kind);
+                rows.push(ResourceRow {
+                    id: ServiceId::Measured(owner.id),
+                    name: owner.name.clone(),
+                    group: kind.label().into(),
+                    status: if running { "running" } else { "finished" }.into(),
+                    running,
+                    restartable: false,
+                });
+            }
+        }
+        rows
+    }
+    pub(super) fn show_measured_service(&mut self, id: u64) -> Option<BottomTool> {
+        let kind = self
+            .measured_sessions
+            .retained
+            .iter()
+            .find(|r| r.owner.id == id)
+            .map(|r| r.panel.kind())
+            .or_else(|| {
+                [
+                    Kind::Tests,
+                    Kind::Coverage,
+                    Kind::Profile,
+                    Kind::Concurrency,
+                ]
+                .into_iter()
+                .find(|kind| {
+                    self.measured_sessions.active[kind.index()]
+                        .as_ref()
+                        .is_some_and(|o| o.id == id)
+                })
+            })?;
+        self.select_measurement(id);
+        Some(match kind {
+            Kind::Tests => BottomTool::Tests,
+            Kind::Coverage => BottomTool::Coverage,
+            Kind::Profile => BottomTool::Profiler,
+            Kind::Concurrency => BottomTool::Concurrency,
+        })
+    }
     pub(super) fn active_test_owner(&self) -> Option<u64> {
         self.measured_sessions.active[Kind::Tests.index()]
             .as_ref()
@@ -401,6 +466,12 @@ mod tests {
         let second = app.active_test_owner().unwrap();
         app.test_panel.next_id = 18;
         assert_ne!(first, second);
+        let rows = app.measured_service_rows();
+        assert!(rows
+            .iter()
+            .any(|row| row.id == crate::services_panel::ServiceId::Measured(first)));
+        assert_eq!(app.show_measured_service(first), Some(BottomTool::Tests));
+        assert_eq!(app.active_test_owner(), Some(first));
         app.select_measurement(first);
         assert_eq!(app.active_test_owner(), Some(first));
         assert_eq!(app.test_panel.next_id, 17);

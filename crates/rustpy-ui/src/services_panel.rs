@@ -45,6 +45,7 @@ pub struct ProcessRow {
 pub enum ServiceId {
     Configuration(String),
     Process(u64),
+    Measured(u64),
     Debug(u64),
     Tests(u64),
     Database(String),

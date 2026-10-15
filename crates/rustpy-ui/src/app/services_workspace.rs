@@ -93,6 +93,7 @@ impl IdeApp {
                 restartable: true,
             });
         }
+        resources.extend(self.measured_service_rows());
         for terminal in &mut self.terminal_panel.tabs {
             let running = terminal.terminal.is_alive();
             resources.push(ResourceRow {
@@ -297,6 +298,7 @@ impl IdeApp {
     }
     fn stop_service(&mut self, id: ServiceId) {
         match id {
+            ServiceId::Measured(id) => self.stop_measurement(id),
             ServiceId::Process(id) => {
                 if let Some(session) = self
                     .run_panel
@@ -400,6 +402,9 @@ impl IdeApp {
     }
     fn show_service(&mut self, id: ServiceId) {
         match id {
+            ServiceId::Measured(id) => {
+                if let Some(tool) = self.show_measured_service(id) { self.bottom = Some(tool); }
+            }
             ServiceId::Process(id) => {
                 if self
                     .run_panel
@@ -554,6 +559,15 @@ impl IdeApp {
                     }
                 } else {
                     ui.label("This terminal has closed.");
+                }
+            }
+            ServiceId::Measured(id) => {
+                if let Some(tool) = self.show_measured_service(id) {
+                    ui.heading(format!("{} run", tool.title()));
+                    if ui.button("Open console / report").clicked() { self.bottom = Some(tool); }
+                    if ui.button("Stop this run").clicked() { self.stop_measurement(id); }
+                } else {
+                    ui.label("This run has closed.");
                 }
             }
             ServiceId::Tests(id) => {
