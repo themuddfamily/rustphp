@@ -335,7 +335,7 @@ pub fn plan(kind: ProjectKind, options: &TemplateOptions) -> Result<TemplatePlan
         ProjectKind::Web2py => web2py(&mut plan, options)?,
         ProjectKind::Scientific => {
             plan.file("analysis.py","# %%\nimport numpy as np\nimport pandas as pd\nimport matplotlib.pyplot as plt\n\n# %%\ndata = pd.DataFrame({'x': np.arange(10)})\ndata['y'] = data['x'] ** 2\nprint(data)\n\n# %%\nplt.plot(data['x'], data['y'])\nplt.xlabel('x')\nplt.ylabel('y')\nplt.show()\n");
-            plan.file("analysis.ipynb",serde_json::to_string_pretty(&serde_json::json!({"cells":[{"cell_type":"markdown","metadata":{},"source":["# Scientific analysis\n"]},{"cell_type":"code","execution_count":null,"metadata":{},"outputs":[],"source":["import numpy as np\n","import pandas as pd\n","pd.DataFrame({'x': np.arange(10)})"]}],"metadata":{"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"},"language_info":{"name":"python"}},"nbformat":4,"nbformat_minor":5})).unwrap());
+            plan.file("analysis.ipynb",serde_json::to_string_pretty(&serde_json::json!({"cells":[{"id":"introduction","cell_type":"markdown","metadata":{},"source":["# Scientific analysis\n"]},{"id":"analysis","cell_type":"code","execution_count":null,"metadata":{},"outputs":[],"source":["import numpy as np\n","import pandas as pd\n","pd.DataFrame({'x': np.arange(10)})"]}],"metadata":{"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"},"language_info":{"name":"python"}},"nbformat":4,"nbformat_minor":5})).unwrap());
             plan.requirements("jupyterlab\nipykernel\nnumpy\npandas\nmatplotlib\n");
             plan.python("JupyterLab", &["-m", "jupyterlab", "analysis.ipynb"]);
             plan.python("Scientific script", &["analysis.py"]);
@@ -900,6 +900,11 @@ mod tests {
         let notebook: serde_json::Value =
             serde_json::from_str(contents(&scientific, "analysis.ipynb")).unwrap();
         assert_eq!(notebook["nbformat"], 4);
+        assert!(notebook["cells"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|cell| cell["id"].is_string()));
         assert!(contents(&scientific, "analysis.py").contains("plt.show()"));
         for kind in [
             ProjectKind::Angular,
