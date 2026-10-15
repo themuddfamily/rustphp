@@ -15,15 +15,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rustpy_core::{TextRange, TextSize};
-use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::SyntaxKind;
+use rustpy_syntax::ast::{self, AstNode};
 
 use crate::refactor2::MultiFileRefactoring;
 use rustpy_search::usages::function_call_sites;
 use rustpy_semantic::calls::CallSite;
 use rustpy_semantic::db::{Analysis, FileInfo};
 use rustpy_semantic::edit_helpers::{
-    ancestor_at, apply_edits, indent_at, is_identifier, node_with_range, slice, Edit,
+    Edit, ancestor_at, apply_edits, indent_at, is_identifier, node_with_range, slice,
 };
 use rustpy_semantic::scope::BindingKind;
 pub use rustpy_semantic::types::ParamKind;
@@ -100,6 +100,10 @@ pub struct SignatureModel {
     pub params: Vec<SigParam>,
     /// The first parameter (`self` / `cls`) is passed implicitly: it stays first.
     pub implicit_first: bool,
+    pub original_return_annotation: Option<String>,
+    pub return_annotation: Option<String>,
+    /// Update resolved overriding declarations together with their calls.
+    pub propagate_overrides: bool,
 }
 
 impl SignatureModel {
@@ -109,7 +113,7 @@ impl SignatureModel {
     }
 
     pub fn is_changed(&self) -> bool {
-        self.params != self.original
+        self.params != self.original || self.return_annotation != self.original_return_annotation
     }
 }
 
@@ -140,6 +144,54 @@ pub fn signature_model(file: &FileInfo, offset: TextSize) -> Result<SignatureMod
     let func = ancestor_at::<ast::FuncDef>(&file.parse.syntax_node(), offset)
         .ok_or("Place the caret inside a function")?;
     model_of(&func)
+}
+
+/// Resolve a declaration from a reference (including imported and bound calls),
+/// otherwise use the function containing the caret.
+pub fn signature_target(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+) -> Result<(Arc<FileInfo>, SignatureModel), String> {
+    let mut targets = Vec::new();
+    for location in rustpy_semantic::features::definition_at(db, file, offset) {
+        let Some(source) = db.file_for_path(&location.path) else {
+            continue;
+        };
+        let Some(function) =
+            ancestor_at::<ast::FuncDef>(&source.parse.syntax_node(), location.range.start())
+        else {
+            continue;
+        };
+        // A class or a local assigned inside a function is not a function target.
+        if function
+            .name()
+            .is_none_or(|name| name.text_range() != location.range)
+        {
+            continue;
+        }
+        if !targets
+            .iter()
+            .any(|(existing, model): &(Arc<FileInfo>, SignatureModel)| {
+                existing.id == source.id && model.def_range == function.syntax().text_range()
+            })
+        {
+            targets.push((source, model_of(&function)?));
+        }
+    }
+    if targets.len() > 1 {
+        return Err(
+            "The reference resolves to multiple function declarations; choose a declaration first"
+                .into(),
+        );
+    }
+    if let Some((source, model)) = targets.pop() {
+        if source.is_stub {
+            return Err("This declaration is in a stub; navigate to its source before changing the signature".into());
+        }
+        return Ok((source, model));
+    }
+    Ok((file.clone(), signature_model(file, offset)?))
 }
 
 fn model_of(func: &ast::FuncDef) -> Result<SignatureModel, String> {
@@ -193,6 +245,13 @@ fn model_of(func: &ast::FuncDef) -> Result<SignatureModel, String> {
         original: list.clone(),
         params: list,
         implicit_first,
+        original_return_annotation: func
+            .return_annotation()
+            .map(|value| value.syntax().text().to_string()),
+        return_annotation: func
+            .return_annotation()
+            .map(|value| value.syntax().text().to_string()),
+        propagate_overrides: true,
     })
 }
 
@@ -200,6 +259,7 @@ fn model_of(func: &ast::FuncDef) -> Result<SignatureModel, String> {
 /// positional-only, normal, `*args`, keyword-only, `**kwargs`, no required
 /// positional parameter after a defaulted one, `self` / `cls` kept first.
 pub fn validate(model: &SignatureModel) -> Result<(), String> {
+    let mut origins = HashSet::new();
     let mut names = HashSet::new();
     let mut stage = 0;
     let mut seen_default = false;
@@ -211,6 +271,9 @@ pub fn validate(model: &SignatureModel) -> Result<(), String> {
             return Err(format!("Duplicate parameter '{}'", p.name));
         }
         if let Some(o) = p.origin {
+            if !origins.insert(o) {
+                return Err("A parameter cannot appear twice in the edited signature".into());
+            }
             let was = model
                 .original
                 .get(o)
@@ -255,15 +318,75 @@ pub fn validate(model: &SignatureModel) -> Result<(), String> {
         }
     }
     if model.implicit_first
-        && model
-            .params
-            .first()
-            .is_none_or(|p| p.origin != Some(0) || !positional(p.kind))
+        && model.params.first().is_none_or(|p| {
+            p.origin != Some(0)
+                || p.name != model.original[0].name
+                || p.kind != model.original[0].kind
+                || p.default != model.original[0].default
+        })
     {
         return Err(format!(
             "'{}' must stay the first parameter",
             model.original[0].name
         ));
+    }
+    // Validate all editable source fragments as one real Python signature. This
+    // rejects hard keywords, broken annotations/defaults and source injection.
+    let annotation = model
+        .return_annotation
+        .as_ref()
+        .map(|value| format!(" -> {value}"))
+        .unwrap_or_default();
+    let source = format!(
+        "def __signature_probe({}){annotation}:\n    pass\n",
+        model.render()
+    );
+    let parsed = rustpy_syntax::parse(&source);
+    let functions: Vec<_> = parsed
+        .syntax_node()
+        .children()
+        .filter_map(ast::FuncDef::cast)
+        .collect();
+    if !parsed.errors().is_empty()
+        || parsed.syntax_node().children().count() != 1
+        || functions.len() != 1
+        || functions[0].params().is_none()
+    {
+        return Err(
+            "Parameters, defaults and annotations must form a valid Python signature".into(),
+        );
+    }
+    for parameter in &model.params {
+        if let Some(value) = &parameter.call_value {
+            let source = format!("__signature_value({value})\n");
+            let parsed = rustpy_syntax::parse(&source);
+            let root = parsed.syntax_node();
+            let calls: Vec<_> = root
+                .children()
+                .filter_map(ast::ExprStmt::cast)
+                .filter_map(|statement| statement.expr())
+                .filter_map(|expression| {
+                    if let ast::Expr::Call(call) = expression {
+                        Some(call)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if !parsed.errors().is_empty()
+                || root.children().count() != 1
+                || calls.len() != 1
+                || calls[0].arg_list().is_none_or(|arguments| {
+                    let args: Vec<_> = arguments.args().collect();
+                    args.len() != 1 || !matches!(args[0], ast::AnyArg::Positional(_))
+                })
+            {
+                return Err(format!(
+                    "The call-site value for '{}' must be one expression",
+                    parameter.name
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -273,6 +396,7 @@ pub fn validate(model: &SignatureModel) -> Result<(), String> {
 pub struct ChangeSummary {
     /// Calls rewritten.
     pub updated_calls: usize,
+    pub updated_overrides: usize,
     /// Files with rewritten calls.
     pub files: usize,
     /// Calls left alone (for a Find window), with the reason.
@@ -282,8 +406,8 @@ pub struct ChangeSummary {
 impl ChangeSummary {
     pub fn describe(&self) -> String {
         let mut s = format!(
-            "{} call site(s) updated in {} file(s)",
-            self.updated_calls, self.files
+            "{} call site(s) updated in {} file(s); {} overriding declaration(s)",
+            self.updated_calls, self.files, self.updated_overrides
         );
         if !self.skipped.is_empty() {
             s.push_str(&format!(
@@ -329,9 +453,136 @@ pub fn change_signature(
     project_files: &[PathBuf],
 ) -> Result<(MultiFileRefactoring, ChangeSummary), String> {
     validate(model)?;
+    let func = find_function(file, model).ok_or("The function changed; reopen Change Signature")?;
+    let mut family = vec![(file.clone(), model.clone())];
+    if model.propagate_overrides && func.is_method() {
+        let offset = func
+            .name()
+            .ok_or("Missing method name")?
+            .text_range()
+            .start();
+        for location in rustpy_semantic::hierarchy::implementations(db, file, offset, project_files)
+        {
+            if location.is_stub {
+                return Err(format!(
+                    "Override in {} is read-only; disable override propagation or edit its source",
+                    location.path.display()
+                ));
+            }
+            let other = db
+                .file_for_path(&location.path)
+                .ok_or_else(|| format!("Cannot load override {}", location.path.display()))?;
+            let mut changed = signature_model(&other, location.range.start())?;
+            if family
+                .iter()
+                .any(|(file, model)| file.id == other.id && model.def_range == changed.def_range)
+            {
+                continue;
+            }
+            if changed.original.len() != model.original.len()
+                || changed.implicit_first != model.implicit_first
+                || changed
+                    .original
+                    .iter()
+                    .zip(&model.original)
+                    .any(|(left, right)| left.kind != right.kind)
+            {
+                return Err(format!(
+                    "Override '{}' in {} has a different parameter layout; resolve it before propagation",
+                    changed.func_name,
+                    other.path.display()
+                ));
+            }
+            let original = changed.original.clone();
+            changed.params = model
+                .params
+                .iter()
+                .map(|parameter| {
+                    let mut mapped = parameter.clone();
+                    if let Some(origin) = parameter.origin {
+                        let before = &model.original[origin];
+                        let local = &original[origin];
+                        if parameter.name == before.name {
+                            mapped.name = local.name.clone();
+                        }
+                        if parameter.default == before.default {
+                            mapped.default = local.default.clone();
+                        }
+                        if parameter.annotation == before.annotation {
+                            mapped.annotation = local.annotation.clone();
+                        }
+                    }
+                    mapped
+                })
+                .collect();
+            if model.return_annotation != model.original_return_annotation {
+                changed.return_annotation = model.return_annotation.clone();
+            }
+            changed.propagate_overrides = false;
+            validate(&changed)?;
+            family.push((other, changed));
+        }
+    }
+    let mut merged = std::collections::BTreeMap::<PathBuf, Vec<Edit>>::new();
+    let mut summary = ChangeSummary::default();
+    let mut call_files = HashSet::new();
+    for (index, (source, change)) in family.iter().enumerate() {
+        let (multi, part) = change_single_signature(db, source, change, project_files)?;
+        if index > 0 {
+            summary.updated_overrides += 1;
+        }
+        summary.updated_calls += part.updated_calls;
+        summary.skipped.extend(part.skipped);
+        for (path, edits) in multi.changes {
+            if part.updated_calls > 0 {
+                if let Some(function) = find_function(source, change) {
+                    for site in function_call_sites(db, source, &function, project_files)
+                        .iter()
+                        .filter(|site| !site.unresolved && site.file.path == path)
+                    {
+                        call_files.insert(site.file.path.clone());
+                    }
+                }
+            }
+            merged.entry(path).or_default().extend(edits);
+        }
+    }
+    for (path, edits) in &mut merged {
+        edits.sort_by_key(|(range, _)| (range.start(), range.end()));
+        edits.dedup();
+        if edits
+            .windows(2)
+            .any(|pair| pair[0].0.end() > pair[1].0.start())
+        {
+            return Err(format!(
+                "Signature changes overlap in {}; review recursive calls across overrides separately",
+                path.display()
+            ));
+        }
+    }
+    summary.files = call_files.len();
+    Ok((
+        MultiFileRefactoring {
+            title: format!("Change signature of '{}'", model.func_name),
+            changes: merged.into_iter().collect(),
+        },
+        summary,
+    ))
+}
+
+fn change_single_signature(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    model: &SignatureModel,
+    project_files: &[PathBuf],
+) -> Result<(MultiFileRefactoring, ChangeSummary), String> {
+    validate(model)?;
     let stale = || "The function changed since Change Signature opened; open it again".to_string();
     let func = find_function(file, model).ok_or_else(stale)?;
-    if model_of(&func)?.original != model.original {
+    let current = model_of(&func)?;
+    if current.original != model.original
+        || current.original_return_annotation != model.original_return_annotation
+    {
         return Err(stale());
     }
     let text: &str = &file.text;
@@ -339,7 +590,7 @@ pub fn change_signature(
     // The parameter list.
     let list = func.params().ok_or("The function has no parameter list")?;
     let inner = inner_range(list.syntax()).ok_or("Malformed parameter list")?;
-    if model.is_changed() {
+    if model.params != model.original {
         if list
             .syntax()
             .descendants_with_tokens()
@@ -353,6 +604,28 @@ pub fn change_signature(
             inner,
             format_list(text, inner, &render_params(&model.params)),
         ));
+    }
+    if model.return_annotation != model.original_return_annotation {
+        if let Some(annotation) = func.return_annotation() {
+            if let Some(value) = &model.return_annotation {
+                def_edits.push((annotation.syntax().text_range(), value.trim().to_owned()));
+            } else {
+                // RETURN_ANNOTATION begins after the arrow in the parser;
+                // remove the whole header suffix, including `->` and its spaces.
+                def_edits.push((
+                    TextRange::new(
+                        list.syntax().text_range().end(),
+                        annotation.syntax().text_range().end(),
+                    ),
+                    String::new(),
+                ));
+            }
+        } else if let Some(value) = &model.return_annotation {
+            def_edits.push((
+                TextRange::empty(list.syntax().text_range().end()),
+                format!(" -> {}", value.trim()),
+            ));
+        }
     }
     // Renamed and removed parameters in the body and docstring.
     let scope = file
@@ -380,7 +653,7 @@ pub fn change_signature(
                 return Err(format!(
                     "'{}' is used in the body of '{}'; remove those uses first",
                     orig.name, model.func_name
-                ))
+                ));
             }
             Some(p) if p.name != orig.name => {
                 let clash = file.scopes.bindings_in(scope, &p.name).iter().any(|id| {
@@ -631,7 +904,7 @@ fn rebuild_call(
                         return Err(
                             "the call passes more positional arguments than the function takes"
                                 .into(),
-                        )
+                        );
                     }
                 }
                 next_slot += 1;
@@ -735,9 +1008,9 @@ fn rebuild_call(
                 (None, Some(_)) => None,
                 (None, None) => {
                     return Err(format!(
-                    "no value for the new parameter '{}' (set a value for call sites or a default)",
-                    p.name
-                ))
+                        "no value for the new parameter '{}' (set a value for call sites or a default)",
+                        p.name
+                    ));
                 }
             },
         };
@@ -917,8 +1190,14 @@ mod tests {
         m.params
             .insert(2, SigParam::added("retries", None, Some("0")));
         let (out, summary) = p.apply("lib.py", &m).unwrap();
-        assert_eq!(get(&out, "lib.py"), "def connect(host, port, retries, timeout=5):\n    return host, port, timeout\n\n\nconnect('a', 1, 0)\n");
-        assert_eq!(get(&out, "user.py"), "from lib import connect\n\n\nconnect('b', 2, 0, 3)\nconnect('c', port=4, retries=0)\nconnect(host='d', port=5, timeout=6, retries=0)\n");
+        assert_eq!(
+            get(&out, "lib.py"),
+            "def connect(host, port, retries, timeout=5):\n    return host, port, timeout\n\n\nconnect('a', 1, 0)\n"
+        );
+        assert_eq!(
+            get(&out, "user.py"),
+            "from lib import connect\n\n\nconnect('b', 2, 0, 3)\nconnect('c', port=4, retries=0)\nconnect(host='d', port=5, timeout=6, retries=0)\n"
+        );
         assert_eq!((summary.updated_calls, summary.files), (4, 2));
         // Without a value for call sites (and no default) existing calls are left for a manual look.
         let mut m = p.model("lib.py", "def connect");
@@ -927,10 +1206,11 @@ mod tests {
         // A required parameter after one with a default is refused.
         let mut m = p.model("lib.py", "def connect");
         m.params.push(SigParam::added("flag", None, Some("1")));
-        assert!(p
-            .apply("lib.py", &m)
-            .unwrap_err()
-            .contains("follows a parameter with one"));
+        assert!(
+            p.apply("lib.py", &m)
+                .unwrap_err()
+                .contains("follows a parameter with one")
+        );
     }
 
     #[test]
@@ -962,7 +1242,10 @@ mod tests {
         let mut m = p.model("lib.py", "def connect");
         m.params.remove(2);
         let (out, _) = p.apply("lib.py", &m).unwrap();
-        assert_eq!(get(&out, "user.py"), "from lib import connect\n\n\nconnect('b', 2)\nconnect('c', port=4)\nconnect(host='d', port=5)\n");
+        assert_eq!(
+            get(&out, "user.py"),
+            "from lib import connect\n\n\nconnect('b', 2)\nconnect('c', port=4)\nconnect(host='d', port=5)\n"
+        );
         // Reorder host and port.
         let mut m = p.model("lib.py", "def connect");
         m.params.swap(0, 1);
@@ -972,7 +1255,10 @@ mod tests {
             "def connect(port, host, timeout=5):\n    return host, port\n\n\nconnect(1, 'a')\n"
         );
         // Arguments that turn into keywords keep the order they are evaluated in.
-        assert_eq!(get(&out, "user.py"), "from lib import connect\n\n\nconnect(2, 'b', 3)\nconnect(host='c', port=4)\nconnect(host='d', port=5, timeout=6)\n");
+        assert_eq!(
+            get(&out, "user.py"),
+            "from lib import connect\n\n\nconnect(2, 'b', 3)\nconnect(host='c', port=4)\nconnect(host='d', port=5, timeout=6)\n"
+        );
         // Rename `port` to `number`: keywords and the body follow.
         let mut m = p.model("lib.py", "def connect");
         m.params[1].name = "number".into();
@@ -981,14 +1267,18 @@ mod tests {
             get(&out, "lib.py"),
             "def connect(host, number, timeout=5):\n    return host, number\n\n\nconnect('a', 1)\n"
         );
-        assert_eq!(get(&out, "user.py"), "from lib import connect\n\n\nconnect('b', 2, 3)\nconnect('c', number=4)\nconnect(host='d', number=5, timeout=6)\n");
+        assert_eq!(
+            get(&out, "user.py"),
+            "from lib import connect\n\n\nconnect('b', 2, 3)\nconnect('c', number=4)\nconnect(host='d', number=5, timeout=6)\n"
+        );
         // A removed parameter that the body uses is refused.
         let mut m = p.model("lib.py", "def connect");
         m.params.remove(0);
-        assert!(p
-            .apply("lib.py", &m)
-            .unwrap_err()
-            .contains("used in the body"));
+        assert!(
+            p.apply("lib.py", &m)
+                .unwrap_err()
+                .contains("used in the body")
+        );
     }
 
     #[test]
@@ -999,20 +1289,38 @@ mod tests {
         m.params[1].kind = ParamKind::KeywordOnly;
         m.params[2].kind = ParamKind::KeywordOnly;
         let (out, _) = p.apply("lib.py", &m).unwrap();
-        assert_eq!(get(&out, "lib.py"), "def connect(host, *, port, timeout=5):\n    return host, port, timeout\n\n\nconnect('a', port=1)\n");
-        assert_eq!(get(&out, "user.py"), "from lib import connect\n\n\nconnect('b', port=2, timeout=3)\nconnect('c', port=4)\nconnect(host='d', port=5, timeout=6)\n");
+        assert_eq!(
+            get(&out, "lib.py"),
+            "def connect(host, *, port, timeout=5):\n    return host, port, timeout\n\n\nconnect('a', port=1)\n"
+        );
+        assert_eq!(
+            get(&out, "user.py"),
+            "from lib import connect\n\n\nconnect('b', port=2, timeout=3)\nconnect('c', port=4)\nconnect(host='d', port=5, timeout=6)\n"
+        );
         // Positional-only `host`.
         let mut m = p.model("lib.py", "def connect");
         m.params[0].kind = ParamKind::PositionalOnly;
         let (out, _) = p.apply("lib.py", &m).unwrap();
-        assert_eq!(get(&out, "lib.py"), "def connect(host, /, port, timeout=5):\n    return host, port, timeout\n\n\nconnect('a', 1)\n");
-        assert_eq!(get(&out, "user.py"), "from lib import connect\n\n\nconnect('b', 2, 3)\nconnect('c', port=4)\nconnect('d', port=5, timeout=6)\n");
+        assert_eq!(
+            get(&out, "lib.py"),
+            "def connect(host, /, port, timeout=5):\n    return host, port, timeout\n\n\nconnect('a', 1)\n"
+        );
+        assert_eq!(
+            get(&out, "user.py"),
+            "from lib import connect\n\n\nconnect('b', 2, 3)\nconnect('c', port=4)\nconnect('d', port=5, timeout=6)\n"
+        );
         // Removing a default passes the old value where calls relied on it.
         let mut m = p.model("lib.py", "def connect");
         m.params[2].default = None;
         let (out, _) = p.apply("lib.py", &m).unwrap();
-        assert_eq!(get(&out, "lib.py"), "def connect(host, port, timeout):\n    return host, port, timeout\n\n\nconnect('a', 1, 5)\n");
-        assert_eq!(get(&out, "user.py"), "from lib import connect\n\n\nconnect('b', 2, 3)\nconnect('c', port=4, timeout=5)\nconnect(host='d', port=5, timeout=6)\n");
+        assert_eq!(
+            get(&out, "lib.py"),
+            "def connect(host, port, timeout):\n    return host, port, timeout\n\n\nconnect('a', 1, 5)\n"
+        );
+        assert_eq!(
+            get(&out, "user.py"),
+            "from lib import connect\n\n\nconnect('b', 2, 3)\nconnect('c', port=4, timeout=5)\nconnect(host='d', port=5, timeout=6)\n"
+        );
         // Invalid orders are refused.
         let mut m = p.model("lib.py", "def connect");
         m.params[0].default = Some("'x'".into());
@@ -1031,7 +1339,10 @@ mod tests {
         m.params[1].default = None;
         m.params[2].default = Some("1".into());
         let (out, summary) = p.apply("m.py", &m).unwrap();
-        assert_eq!(get(&out, "m.py"), "class Box:\n    def __init__(self, size, color='red'):\n        self.size = size\n\n    def grow(self, times, by=1):\n        self.size += by * times\n\n\nb = Box(1, color='blue')\nb.grow(1, 2)\nBox.grow(b, 4, 3)\n\n\ndef use(x):\n    x.grow(5)\n");
+        assert_eq!(
+            get(&out, "m.py"),
+            "class Box:\n    def __init__(self, size, color='red'):\n        self.size = size\n\n    def grow(self, times, by=1):\n        self.size += by * times\n\n\nb = Box(1, color='blue')\nb.grow(1, 2)\nBox.grow(b, 4, 3)\n\n\ndef use(x):\n    x.grow(5)\n"
+        );
         assert_eq!(summary.skipped.len(), 1, "{summary:?}");
         assert_eq!(summary.skipped[0].0.line + 1, 15);
         // `self` stays first.
@@ -1055,7 +1366,10 @@ mod tests {
         m.params.swap(0, 1);
         m.params[0].name = "level".into();
         let (out, _) = p.apply("w.py", &m).unwrap();
-        assert_eq!(get(&out, "w.py"), "def walk(level, node):\n    if node:\n        walk(\n            level + 1,\n            node.next,\n        )\n    return level\n");
+        assert_eq!(
+            get(&out, "w.py"),
+            "def walk(level, node):\n    if node:\n        walk(\n            level + 1,\n            node.next,\n        )\n    return level\n"
+        );
         // Unpacking calls are left alone unless the change keeps every parameter in place.
         let src = "def f(a, b):\n    return a\n\n\nargs = (1, 2)\nf(*args)\n";
         let p = Project::new(&[("u.py", src)]);
@@ -1103,5 +1417,117 @@ mod tests {
         assert!(text.contains("def f(value, extra=None):"));
         assert!(text.contains("f(1, 2)"));
         assert!(text.contains("f(3)"));
+    }
+    #[test]
+    fn return_annotation_insert_replace_remove_and_stale_conflict() {
+        let project = Project::new(&[(
+            "main.py",
+            "def answer(value: int):\n    return value\nanswer(1)\n",
+        )]);
+        let mut model = project.model("main.py", "def answer");
+        model.return_annotation = Some("list[int]".into());
+        let (output, summary) = project.apply("main.py", &model).unwrap();
+        assert!(get(&output, "main.py").contains("def answer(value: int) -> list[int]:"));
+        assert_eq!(summary.updated_calls, 0);
+        let project = Project::new(&[("main.py", "def answer(value) -> int:\n    return value\n")]);
+        let mut model = project.model("main.py", "def answer");
+        model.return_annotation = Some("str".into());
+        assert!(get(&project.apply("main.py", &model).unwrap().0, "main.py").contains("-> str:"));
+        model.return_annotation = None;
+        let output = project.apply("main.py", &model).unwrap().0;
+        assert!(
+            rustpy_syntax::parse(get(&output, "main.py"))
+                .errors()
+                .is_empty()
+        );
+        assert!(!get(&output, "main.py").contains("->"));
+        project.db.set_file_text(
+            Path::new("/proj/main.py"),
+            "def answer(value) -> bytes:\n    return value\n",
+        );
+        assert!(
+            project
+                .apply("main.py", &model)
+                .unwrap_err()
+                .contains("changed")
+        );
+    }
+    #[test]
+    fn override_family_propagates_order_renames_defaults_and_calls_without_touching_unrelated_method()
+     {
+        let source = "class Base:\n    def send(self, value, flag=False):\n        return value\nclass Child(Base):\n    def send(self, payload, flag=True):\n        return payload\nclass Other:\n    def send(self, value, flag=False):\n        return value\nBase().send(1)\nChild().send(2)\nOther().send(3)\n";
+        let project = Project::new(&[("main.py", source)]);
+        let mut model = project.model("main.py", "def send");
+        model.params[1].name = "data".into();
+        model.params[1].kind = ParamKind::KeywordOnly;
+        model.params[2].kind = ParamKind::KeywordOnly;
+        model
+            .params
+            .push(SigParam::added("timeout", Some("None"), Some("30")));
+        model.params.last_mut().unwrap().kind = ParamKind::KeywordOnly;
+        model.return_annotation = Some("int".into());
+        let (output, summary) = project.apply("main.py", &model).unwrap();
+        let text = get(&output, "main.py");
+        assert_eq!(summary.updated_overrides, 1);
+        assert!(text.contains("def send(self, *, data, flag=False, timeout=None) -> int:"));
+        assert!(text.contains("def send(self, *, data, flag=True, timeout=None) -> int:"));
+        assert!(text.contains("return data"));
+        assert!(text.contains("Base().send(data=1, timeout=30)"));
+        assert!(text.contains("Child().send(data=2, timeout=30)"));
+        assert!(text.contains("Other().send(3)"));
+        assert!(text.contains("def send(self, value, flag=False):"));
+        model.propagate_overrides = false;
+        let (output, summary) = project.apply("main.py", &model).unwrap();
+        assert_eq!(summary.updated_overrides, 0);
+        assert!(get(&output, "main.py").contains("def send(self, payload, flag=True):"));
+    }
+    #[test]
+    fn incompatible_override_and_invalid_source_are_atomic_conflicts_and_self_is_locked() {
+        let project = Project::new(&[(
+            "main.py",
+            "class Base:\n    def run(self, value):\n        return value\nclass Child(Base):\n    def run(self, value, extra):\n        return value\n",
+        )]);
+        let mut model = project.model("main.py", "def run");
+        model.params[1].name = "payload".into();
+        assert!(
+            project
+                .apply("main.py", &model)
+                .unwrap_err()
+                .contains("different parameter layout")
+        );
+        model.propagate_overrides = false;
+        model.params[0].name = "receiver".into();
+        assert!(validate(&model).unwrap_err().contains("first parameter"));
+        model.params[0].name = "self".into();
+        model.params[1].name = "for".into();
+        assert!(validate(&model).is_err());
+        model.params[1].name = "payload".into();
+        model.params[1].annotation = Some("list[".into());
+        assert!(validate(&model).is_err());
+        model.params[1].annotation = None;
+        model
+            .params
+            .push(SigParam::added("extra", None, Some("1, 2")));
+        assert!(validate(&model).unwrap_err().contains("one expression"));
+    }
+    #[test]
+    fn added_star_parameters_render_and_explicit_arguments_keep_their_binding() {
+        let project = Project::new(&[("main.py", "def f(value):\n    return value\nf(1)\n")]);
+        let mut model = project.model("main.py", "def f");
+        let mut args = SigParam::added("args", None, None);
+        args.kind = ParamKind::VarArgs;
+        let mut kwargs = SigParam::added("kwargs", None, None);
+        kwargs.kind = ParamKind::KwArgs;
+        model.params.extend([
+            args,
+            SigParam {
+                kind: ParamKind::KeywordOnly,
+                ..SigParam::added("flag", Some("False"), Some("True"))
+            },
+            kwargs,
+        ]);
+        let output = project.apply("main.py", &model).unwrap().0;
+        assert!(get(&output, "main.py").contains("def f(value, *args, flag=False, **kwargs):"));
+        assert!(get(&output, "main.py").contains("f(1, flag=True)"));
     }
 }
