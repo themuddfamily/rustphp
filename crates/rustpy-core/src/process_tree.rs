@@ -19,6 +19,8 @@ pub struct ProcessTree {
     reaped: AtomicBool,
     stopping: AtomicBool,
     interrupted: AtomicBool,
+    #[cfg(unix)]
+    retirement: std::sync::Mutex<unix::Retirement>,
     #[cfg(windows)]
     job: windows::Job,
 }
@@ -56,6 +58,8 @@ impl ProcessTree {
             reaped: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             interrupted: AtomicBool::new(false),
+            #[cfg(unix)]
+            retirement: std::sync::Mutex::new(unix::Retirement::default()),
             #[cfg(windows)]
             job,
         })
@@ -80,6 +84,8 @@ impl ProcessTree {
             reaped: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             interrupted: AtomicBool::new(false),
+            #[cfg(unix)]
+            retirement: std::sync::Mutex::new(unix::Retirement::default()),
             #[cfg(windows)]
             job,
         })
@@ -144,9 +150,14 @@ impl ProcessTree {
         // The Unix leader is still waitable here. Its reserved PID pins PGID
         // until group cleanup, including helpers whose parent has just exited.
         self.terminate_tree();
-        let status = child.wait()?;
-        self.reaped.store(true, Ordering::Release);
-        Ok(Some(status))
+        if !self.members_retired()? {
+            return Ok(None);
+        }
+        let status = child.try_wait()?;
+        if status.is_some() {
+            self.reaped.store(true, Ordering::Release);
+        }
+        Ok(status)
     }
     pub fn poll_pty(
         &self,
@@ -173,9 +184,14 @@ impl ProcessTree {
             }
         }
         self.terminate_tree();
-        let status = child.wait()?;
-        self.reaped.store(true, Ordering::Release);
-        Ok(Some(status))
+        if !self.members_retired()? {
+            return Ok(None);
+        }
+        let status = child.try_wait()?;
+        if status.is_some() {
+            self.reaped.store(true, Ordering::Release);
+        }
+        Ok(status)
     }
     /// Request SIGINT / console Ctrl-Break while the child is still owned.
     pub fn interrupt(&self, child: &mut Child) -> io::Result<()> {
@@ -196,32 +212,51 @@ impl ProcessTree {
     pub fn mark_interrupt(&self) {
         self.interrupted.store(true, Ordering::Release);
     }
-    /// Force-stop descendants and reap the leader; safe to call repeatedly.
-    pub fn force(&self, child: &mut Child) {
-        self.stopping.store(true, Ordering::Release);
-        if matches!(self.poll(child), Ok(Some(_))) {
-            return;
-        }
+    /// Signal the owned group/job without waiting for kernel retirement.
+    /// A caller must retain this owner and child, and keep polling to completion.
+    pub fn request_force(&self) {
         if self.reaped.load(Ordering::Acquire) {
             return;
         }
+        self.stopping.store(true, Ordering::Release);
         self.terminate_tree();
-        let _ = child.kill();
-        let _ = child.wait();
-        self.reaped.store(true, Ordering::Release);
     }
+    fn members_retired(&self) -> io::Result<bool> {
+        #[cfg(unix)]
+        {
+            self.retirement
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .poll(self.pid)
+        }
+        #[cfg(windows)]
+        {
+            self.job.retired()
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Ok(true)
+        }
+    }
+    /// Blocking background cleanup. UI owners use request_force plus poll.
+    pub fn force(&self, child: &mut Child) {
+        self.request_force();
+        while !self.reaped.load(Ordering::Acquire) {
+            if matches!(self.poll(child), Ok(Some(_))) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    /// Blocking background PTY cleanup; retains the group/job through retirement.
     pub fn force_pty(&self, child: &mut (dyn portable_pty::Child + Send + Sync)) {
-        self.stopping.store(true, Ordering::Release);
-        if matches!(self.poll_pty(child), Ok(Some(_))) {
-            return;
+        self.request_force();
+        while !self.reaped.load(Ordering::Acquire) {
+            if matches!(self.poll_pty(child), Ok(Some(_))) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        if self.reaped.load(Ordering::Acquire) {
-            return;
-        }
-        self.terminate_tree();
-        let _ = child.kill();
-        let _ = child.wait();
-        self.reaped.store(true, Ordering::Release);
     }
 }
 impl Drop for ProcessTree {
@@ -259,6 +294,163 @@ mod ownership_tests {
 #[cfg(unix)]
 mod unix {
     use super::*;
+    #[derive(Default)]
+    pub(super) struct Retirement {
+        #[cfg(target_os = "linux")]
+        entries: Option<std::fs::ReadDir>,
+        #[cfg(target_os = "macos")]
+        members: Option<std::vec::IntoIter<u32>>,
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn running_member(stat: &str, group: u32) -> io::Result<bool> {
+        // comm may contain spaces and parentheses. After its final ')':
+        // state(field3), ppid(4), process-group(5).
+        let fields = stat
+            .get(
+                stat.rfind(')')
+                    .ok_or_else(|| io::Error::other("Invalid process stat"))?
+                    + 1..,
+            )
+            .ok_or_else(|| io::Error::other("Invalid process stat"))?;
+        let mut fields = fields.split_whitespace();
+        let state = fields
+            .next()
+            .ok_or_else(|| io::Error::other("Missing process state"))?;
+        let _parent = fields.next();
+        let actual = fields
+            .next()
+            .and_then(|value| value.parse::<u32>().ok())
+            .ok_or_else(|| io::Error::other("Missing process group"))?;
+        Ok(actual == group && !matches!(state, "Z" | "X" | "x"))
+    }
+    impl Retirement {
+        #[cfg(target_os = "linux")]
+        pub(super) fn poll(&mut self, group: u32) -> io::Result<bool> {
+            use std::io::Read;
+            if self.entries.is_none() {
+                self.entries = Some(std::fs::read_dir("/proc")?);
+            }
+            // Bound each caller/UI pass. The waitable leader pins group identity
+            // across the scan; no recycled numeric process IDs are signalled.
+            for _ in 0..128 {
+                let Some(entry) = self.entries.as_mut().unwrap().next() else {
+                    self.entries = None;
+                    return Ok(true);
+                };
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        self.entries = None;
+                        return Err(error);
+                    }
+                };
+                let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                    continue;
+                };
+                let actual_group = unsafe { libc::getpgid(pid as i32) };
+                if actual_group < 0 {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() == Some(libc::ESRCH) {
+                        continue;
+                    }
+                    self.entries = None;
+                    return Err(error);
+                }
+                if actual_group as u32 != group {
+                    continue;
+                }
+                let result = (|| {
+                    let mut stat = String::new();
+                    std::fs::File::open(entry.path().join("stat"))?
+                        .take(16385)
+                        .read_to_string(&mut stat)?;
+                    if stat.len() > 16384 {
+                        return Err(io::Error::other("Process stat exceeds limit"));
+                    }
+                    running_member(&stat, group)
+                })();
+                match result {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        self.entries = None;
+                        return Ok(false);
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        self.entries = None;
+                        return Err(error);
+                    }
+                }
+            }
+            Ok(false)
+        }
+        #[cfg(target_os = "macos")]
+        pub(super) fn poll(&mut self, group: u32) -> io::Result<bool> {
+            if self.members.is_none() {
+                // PROC_PGRP_ONLY asks libproc for this pinned group alone.
+                const PROC_PGRP_ONLY: u32 = 2;
+                let mut members = vec![0u32; 65536];
+                let bytes = unsafe {
+                    libc::proc_listpids(
+                        PROC_PGRP_ONLY,
+                        group,
+                        members.as_mut_ptr().cast(),
+                        (members.len() * 4) as i32,
+                    )
+                };
+                if bytes < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if bytes as usize >= members.len() * 4 {
+                    return Err(io::Error::other(
+                        "Owned process group exceeds observation limit",
+                    ));
+                }
+                members.truncate(bytes as usize / 4);
+                self.members = Some(members.into_iter());
+            }
+            for _ in 0..128 {
+                let Some(pid) = self.members.as_mut().unwrap().next() else {
+                    self.members = None;
+                    return Ok(true);
+                };
+                let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+                let bytes = unsafe {
+                    libc::proc_pidinfo(
+                        pid as i32,
+                        libc::PROC_PIDTBSDINFO,
+                        0,
+                        (&mut info as *mut libc::proc_bsdinfo).cast(),
+                        std::mem::size_of_val(&info) as i32,
+                    )
+                };
+                if bytes == 0 {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() == Some(libc::ESRCH) {
+                        continue;
+                    }
+                    self.members = None;
+                    return Err(error);
+                }
+                if bytes as usize != std::mem::size_of_val(&info) {
+                    self.members = None;
+                    return Err(io::Error::other("Incomplete owned process observation"));
+                }
+                if info.pbi_pgid == group && info.pbi_status != libc::SZOMB {
+                    self.members = None;
+                    return Ok(false);
+                }
+            }
+            Ok(false)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        pub(super) fn poll(&mut self, _group: u32) -> io::Result<bool> {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Owned group retirement observation unavailable on this Unix target",
+            ))
+        }
+    }
     pub(super) fn verify_group(pid: u32) -> io::Result<()> {
         let group = unsafe { libc::getpgid(pid as i32) };
         if group == pid as i32 {
@@ -366,6 +558,26 @@ mod windows {
                 ))
             }
         }
+        pub(super) fn retired(&self) -> io::Result<bool> {
+            use windows_sys::Win32::System::JobObjects::{
+                JobObjectBasicAccountingInformation, QueryInformationJobObject,
+                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+            };
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+            let result = unsafe {
+                QueryInformationJobObject(
+                    self.handle.as_raw_handle(),
+                    JobObjectBasicAccountingInformation,
+                    (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                    std::mem::size_of_val(&info) as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            if result == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(info.ActiveProcesses == 0)
+        }
         pub(super) fn terminate(&self) {
             unsafe {
                 TerminateJobObject(self.handle.as_raw_handle(), 137);
@@ -374,5 +586,131 @@ mod windows {
         pub(super) fn identity(&self) -> usize {
             self.handle.as_raw_handle() as usize
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod retirement_tests {
+    use super::*;
+    use std::{
+        path::Path,
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+    const FIXTURE: &str = "process_tree::retirement_tests::closed_pipe_fixture";
+    #[test]
+    fn closed_pipe_fixture() {
+        let Ok(mode) = std::env::var("RUSTPY_TREE_RETIRE_FIXTURE") else {
+            return;
+        };
+        let marker = std::env::var_os("RUSTPY_TREE_RETIRE_PID").unwrap();
+        if mode == "child" {
+            std::fs::write(marker, std::process::id().to_string()).unwrap();
+            std::thread::sleep(Duration::from_secs(30));
+        } else {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", FIXTURE, "--nocapture"])
+                .env("RUSTPY_TREE_RETIRE_FIXTURE", "child")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let expires = Instant::now() + Duration::from_secs(5);
+            while !Path::new(&marker).exists() {
+                assert!(Instant::now() < expires);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = child.try_wait();
+        }
+    }
+    fn live(group: u32) -> bool {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                let stat = std::fs::read_to_string(entry.path().join("stat"));
+                stat.is_ok_and(|stat| super::unix::running_member(&stat, group).unwrap_or(false))
+            })
+    }
+    #[test]
+    fn closed_pipe_descendants_retire_before_leader_reap_and_request_force_does_not_wait() {
+        let marker = std::env::temp_dir().join(format!(
+            "rustpy-retirement-{}-{}.pid",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let unrelated_marker = marker.with_extension("unrelated.pid");
+        let mut unrelated_command = Command::new(std::env::current_exe().unwrap());
+        unrelated_command
+            .args(["--exact", FIXTURE, "--nocapture"])
+            .env("RUSTPY_TREE_RETIRE_FIXTURE", "child")
+            .env("RUSTPY_TREE_RETIRE_PID", &unrelated_marker)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        ProcessTree::prepare(&mut unrelated_command);
+        let mut unrelated = unrelated_command.spawn().unwrap();
+        let unrelated_owner = ProcessTree::new(&mut unrelated).unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", FIXTURE, "--nocapture"])
+            .env("RUSTPY_TREE_RETIRE_FIXTURE", "parent")
+            .env("RUSTPY_TREE_RETIRE_PID", &marker)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        ProcessTree::prepare(&mut command);
+        let mut child = command.spawn().unwrap();
+        let owner = ProcessTree::new(&mut child).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !marker.exists() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        while !super::unix::exited_without_reap(owner.pid()).unwrap() {
+            assert!(Instant::now() < deadline, "fixture leader did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let before = Instant::now();
+        owner.request_force();
+        assert!(before.elapsed() < Duration::from_secs(1));
+        loop {
+            if owner.poll(&mut child).unwrap().is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "retirement still pending");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !live(owner.pid()),
+            "completion requires physical group retirement even with closed pipes"
+        );
+        assert!(owner.stamp().contains("reaped=true"));
+        // A retired owner must never signal its numeric group again.
+        owner.request_force();
+        assert!(owner.poll(&mut child).unwrap().is_some());
+        let unrelated_alive = !super::unix::exited_without_reap(unrelated_owner.pid()).unwrap();
+        unrelated_owner.force(&mut unrelated);
+        let _ = std::fs::remove_file(marker);
+        let _ = std::fs::remove_file(unrelated_marker);
+        assert!(
+            unrelated_alive,
+            "retirement must not signal another owned group"
+        );
+    }
+    #[test]
+    fn killed_but_running_and_uninterruptible_members_are_not_retired() {
+        for state in ["R", "S", "D", "T"] {
+            assert!(
+                super::unix::running_member(&format!("7 (worker (name)) {state} 1 7 0"), 7)
+                    .unwrap()
+            );
+        }
+        for state in ["Z", "X", "x"] {
+            assert!(!super::unix::running_member(&format!("7 (worker) {state} 1 7 0"), 7).unwrap());
+        }
+        assert!(!super::unix::running_member("8 (other) R 1 8 0", 7).unwrap());
+        assert!(super::unix::running_member("malformed", 7).is_err());
     }
 }

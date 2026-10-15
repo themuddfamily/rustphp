@@ -109,7 +109,7 @@ fn terminate(child: &mut Child, _owner: &rustpy_core::process_tree::ProcessTree)
     }
     #[cfg(windows)]
     {
-        _owner.force(child);
+        _owner.request_force();
         true
     }
     #[cfg(not(any(unix, windows)))]
@@ -373,7 +373,7 @@ impl GitJob {
                 && !self.killed_hard
             {
                 if let Some(owner) = &self.owner {
-                    owner.force(child);
+                    owner.request_force();
                 }
                 self.killed_hard = true;
             }
@@ -392,19 +392,18 @@ impl GitJob {
                         }))
                     }
                     Ok(None) => None,
-                    Err(_) => {
-                        // A failed observation is not proof that the process
-                        // retired. Force through its retained owner, and publish
-                        // only a status actually obtained after reap.
+                    Err(error) => {
+                        // Observation failure never licenses release/reap on the
+                        // UI thread. Retain the child and continue owned cleanup.
+                        let message = format!("Git process cleanup pending: {error}");
+                        if self.lines.last() != Some(&message) {
+                            self.lines.push(message);
+                        }
                         self.owner
                             .as_ref()
                             .expect("Git child owns process tree")
-                            .force(child);
-                        child
-                            .try_wait()
-                            .ok()
-                            .flatten()
-                            .map(|status| status.code().unwrap_or(-1))
+                            .request_force();
+                        None
                     }
                 };
                 if let Some(code) = code {
@@ -497,7 +496,7 @@ impl GitJob {
         if self.stopped_at.is_some() {
             if !self.killed_hard {
                 if let Some(owner) = &self.owner {
-                    owner.force(child);
+                    owner.request_force();
                 }
                 self.killed_hard = true;
             }
