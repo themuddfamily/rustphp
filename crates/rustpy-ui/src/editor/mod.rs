@@ -3,6 +3,9 @@
 
 mod accessibility;
 pub mod caret;
+pub(crate) mod unicode_edit;
+pub(crate) mod unicode_view;
+pub(crate) mod ime;
 pub mod code_vision_view;
 pub mod color_preview;
 pub mod commands;

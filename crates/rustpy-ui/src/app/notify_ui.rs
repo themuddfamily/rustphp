@@ -360,8 +360,8 @@ impl IdeApp {
     /// Settings › Appearance & Behavior › Notifications: balloons per group.
     pub(super) fn page_notifications(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
-        ui.heading("Notifications");
-        ui.label(egui::RichText::new("Notifications show as balloons at the bottom right and are kept in View › Tool Windows › Notifications. Turn balloons off for a group to only log its notifications there (the same as \"Don't show again\" on a balloon).").color(theme.text_dim));
+        ui.heading(crate::i18n::tr_static("Notifications"));
+        ui.label(egui::RichText::new(crate::i18n::tr_static("Notifications show as balloons at the bottom right and are kept in View › Tool Windows › Notifications. Turn balloons off for a group to only log its notifications there (the same as \"Don't show again\" on a balloon).")).color(theme.text_dim));
         ui.add_space(6.0);
         let mut groups: std::collections::BTreeSet<String> =
             KNOWN_GROUPS.iter().map(|g| g.to_string()).collect();
@@ -372,14 +372,14 @@ impl IdeApp {
             .striped(true)
             .spacing([24.0, 6.0])
             .show(ui, |ui| {
-                ui.label(egui::RichText::new("Group").strong());
-                ui.label(egui::RichText::new("Balloons").strong());
+                ui.label(egui::RichText::new(crate::i18n::tr_static("Group")).strong());
+                ui.label(egui::RichText::new(crate::i18n::tr_static("Balloons")).strong());
                 ui.end_row();
                 for g in groups {
                     let disabled = &mut self.settings.notifications.disabled_groups;
                     let mut balloons = !disabled.contains(&g);
-                    ui.label(&g);
-                    if ui.checkbox(&mut balloons, "Show balloons").changed() {
+                    ui.label(crate::i18n::tr(&g));
+                    if ui.checkbox(&mut balloons, crate::i18n::tr_static("Show balloons")).changed() {
                         *disabled = with_group_balloons(disabled, &g, balloons);
                     }
                     ui.end_row();

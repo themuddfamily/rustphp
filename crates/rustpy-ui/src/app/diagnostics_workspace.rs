@@ -177,28 +177,28 @@ impl IdeApp {
 
     pub(super) fn diagnostics_settings_page(&mut self, ui: &mut egui::Ui) {
         let settings = &mut self.settings.diagnostics;
-        ui.heading("IDE diagnostic tools");
-        ui.label("Thread dumps use an installed debugger; CPU recording uses samply. Tools attach only to this RustPy process after an explicit action.");
-        ui.label("Debugger executable (gdb, lldb or cdb)");
+        ui.heading(crate::i18n::tr_static("IDE diagnostic tools"));
+        ui.label(crate::i18n::tr_static("Thread dumps use an installed debugger; CPU recording uses samply. Tools attach only to this RustPy process after an explicit action."));
+        ui.label(crate::i18n::tr_static("Debugger executable (gdb, lldb or cdb)"));
         ui.text_edit_singleline(&mut settings.debugger_program);
-        ui.label("Samply executable");
+        ui.label(crate::i18n::tr_static("Samply executable"));
         ui.text_edit_singleline(&mut settings.profiler_program);
         ui.horizontal(|ui| {
-            ui.label("Profile duration (seconds)");
+            ui.label(crate::i18n::tr_static("Profile duration (seconds)"));
             ui.add(egui::DragValue::new(&mut settings.profile_seconds).range(1..=60));
         });
-        ui.label("The executable is one path, with no shell expansion. Captures stay in the log directory. OS debugger/profiler attachment permissions may need configuration.");
+        ui.label(crate::i18n::tr_static("The executable is one path, with no shell expansion. Captures stay in the log directory. OS debugger/profiler attachment permissions may need configuration."));
     }
 
     pub(super) fn data_sharing_settings_page(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Data Sharing");
+        ui.heading(crate::i18n::tr_static("Data Sharing"));
         ui.checkbox(
             &mut self.settings.diagnostics.collect_usage_statistics,
-            "Collect local feature usage statistics for Productivity Guide",
+            crate::i18n::tr_static("Collect local feature usage statistics for Productivity Guide"),
         );
-        ui.label("Disabled by default. Stores bounded action IDs and counts locally, without code, filenames, typed text or credentials. Disabling stops collection; Productivity Guide can reset saved counts.");
-        ui.label("Usage statistics and diagnostic captures are never uploaded automatically. Review locally collected logs and crash backtraces before sharing them.");
-        if ui.button("Open Productivity Guide").clicked() {
+        ui.label(crate::i18n::tr_static("Disabled by default. Stores bounded action IDs and counts locally, without code, filenames, typed text or credentials. Disabling stops collection; Productivity Guide can reset saved counts."));
+        ui.label(crate::i18n::tr_static("Usage statistics and diagnostic captures are never uploaded automatically. Review locally collected logs and crash backtraces before sharing them."));
+        if ui.button(crate::i18n::tr_static("Open Productivity Guide")).clicked() {
             self.help_action(Action::ProductivityGuide, ui.ctx());
         }
     }
@@ -222,22 +222,22 @@ impl IdeApp {
                     state.cpu_sample = Some((now, cpu));
                 }
             }
-            egui::Window::new("IDE Activity Monitor").open(&mut state.monitor).default_width(700.0).show(ctx, |ui| {
-                ui.label(state.process_cpu_percent.map(|percent|format!("Process CPU: {percent:.1}% (100% = one CPU core)")).unwrap_or_else(||"Process CPU: waiting for an OS sample".into()));
-                if let Some(bytes) = layout::resident_memory_bytes() { ui.label(format!("Resident memory: {}", layout::format_memory(bytes))); }
-                ui.label("Worker CPU measures each task's own thread at progress checkpoints. Parallel helper threads and other IDE work are included in process CPU; they are not assigned to a task here.");
+            egui::Window::new(crate::i18n::tr_static("IDE Activity Monitor")).open(&mut state.monitor).default_width(700.0).show(ctx, |ui| {
+                ui.label(state.process_cpu_percent.map(|percent|crate::i18n::tr_fmt("Process CPU: {percent}% (100% = one CPU core)",&[("percent",&format!("{percent:.1}"))])).unwrap_or_else(||crate::i18n::tr("Process CPU: waiting for an OS sample").into_owned()));
+                if let Some(bytes) = layout::resident_memory_bytes() { ui.label(crate::i18n::tr_fmt("Resident memory: {memory}",&[("memory",&layout::format_memory(bytes))])); }
+                ui.label(crate::i18n::tr_static("Worker CPU measures each task's own thread at progress checkpoints. Parallel helper threads and other IDE work are included in process CPU; they are not assigned to a task here."));
                 let manager = TaskManager::global();
                 let mut tasks = manager.running_all();
                 tasks.extend(manager.finished());
                 egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                     egui::Grid::new("ide_activity_tasks").striped(true).show(ui, |ui| {
-                        for title in ["Task / subsystem", "Elapsed", "Worker CPU", "State"] { ui.strong(title); } ui.end_row();
+                        for title in ["Task / subsystem", "Elapsed", "Worker CPU", "State"] { ui.strong(crate::i18n::tr(title)); } ui.end_row();
                         for task in tasks {
                             ui.label(&task.title).on_hover_text(format!("{}\n{}", task.text, task.details));
                             ui.label(format!("{:.2} s", task.elapsed.as_secs_f64()));
-                            ui.label(task.cpu_time.map(|time|format!("{:.1} ms",time.as_secs_f64()*1000.0)).unwrap_or_else(||"Unavailable".into()));
+                            ui.label(task.cpu_time.map(|time|format!("{:.1} ms",time.as_secs_f64()*1000.0)).unwrap_or_else(||crate::i18n::tr("Unavailable").into_owned()));
                             if let Some(outcome) = task.outcome { ui.label(format!("{outcome:?}")); }
-                            else if ui.add_enabled(task.cancellable && !task.cancel_requested, egui::Button::new(if task.cancel_requested {"Stopping"} else {"Cancel"})).clicked() { manager.cancel(task.id); }
+                            else if ui.add_enabled(task.cancellable && !task.cancel_requested, egui::Button::new(if task.cancel_requested {crate::i18n::tr_static("Stopping")} else {crate::i18n::tr_static("Cancel")})).clicked() { manager.cancel(task.id); }
                             ui.end_row();
                         }
                     });
@@ -251,7 +251,7 @@ impl IdeApp {
             let mut load = false;
             let mut configure = false;
             let mut cancel = None;
-            egui::Window::new("IDE Diagnostic Capture")
+            egui::Window::new(crate::i18n::tr_static("IDE Diagnostic Capture"))
                 .open(&mut open)
                 .default_width(580.0)
                 .show(ctx, |ui| {
@@ -259,19 +259,19 @@ impl IdeApp {
                     if let Some((id, title)) = self.ide_capture_owner() {
                         ui.spinner();
                         ui.label(title);
-                        if ui.button("Cancel capture").clicked() {
+                        if ui.button(crate::i18n::tr_static("Cancel capture")).clicked() {
                             cancel = Some(id);
                         }
                     }
                     if let Some(artifact) = &self.diagnostics_workspace.artifact {
                         ui.monospace(artifact.path.display().to_string());
                         if artifact.text.is_some() {
-                            analyze = ui.button("Analyze captured thread stacks").clicked();
+                            analyze = ui.button(crate::i18n::tr_static("Analyze captured thread stacks")).clicked();
                         } else {
-                            load = ui.button("View profile in local samply server").clicked();
+                            load = ui.button(crate::i18n::tr_static("View profile in local samply server")).clicked();
                         }
                     }
-                    configure = ui.button("Configure diagnostic tools…").clicked();
+                    configure = ui.button(crate::i18n::tr_static("Configure diagnostic tools…")).clicked();
                 });
             self.diagnostics_workspace.tools = open;
             if let Some(id) = cancel {
@@ -306,15 +306,15 @@ impl IdeApp {
             let state = &mut self.diagnostics_workspace;
             let mut open = true;
             let mut draft = None;
-            egui::Window::new("Report a RustPy issue").open(&mut open).default_width(620.0).show(ctx, |ui| {
-                ui.label("Title"); ui.text_edit_singleline(&mut state.title);
-                ui.label("Steps to reproduce, expected behavior, and actual behavior");
+            egui::Window::new(crate::i18n::tr_static("Report a RustPy issue")).open(&mut open).default_width(620.0).show(ctx, |ui| {
+                ui.label(crate::i18n::tr_static("Title")); ui.text_edit_singleline(&mut state.title);
+                ui.label(crate::i18n::tr_static("Steps to reproduce, expected behavior, and actual behavior"));
                 ui.add(egui::TextEdit::multiline(&mut state.description).desired_rows(12).desired_width(f32::INFINITY));
-                ui.checkbox(&mut state.include_system, "Include build / runtime / OS information");
+                ui.checkbox(&mut state.include_system, crate::i18n::tr_static("Include build / runtime / OS information"));
                 let system = help_workspace::about_info();
-                if state.include_system { ui.collapsing("Preview system information", |ui| {ui.monospace(&system);}); }
-                ui.label("Opens a browser draft for your review. Logs, diagnostic captures and project files are not attached.");
-                if ui.button("Open issue draft in browser").clicked() {
+                if state.include_system { ui.collapsing(crate::i18n::tr_static("Preview system information"), |ui| {ui.monospace(&system);}); }
+                ui.label(crate::i18n::tr_static("Opens a browser draft for your review. Logs, diagnostic captures and project files are not attached."));
+                if ui.button(crate::i18n::tr_static("Open issue draft in browser")).clicked() {
                     match issue_url(&state.title, &state.description, state.include_system.then_some(system.as_str())) {
                         Ok(url) => draft = Some(url),
                         Err(error) => state.message = error,

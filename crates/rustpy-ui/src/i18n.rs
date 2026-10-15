@@ -138,6 +138,19 @@ impl<'u> LocalizedUi<'u> {
         })
     }
 
+    pub fn button<'a>(&mut self, label: impl IntoAtoms<'a>) -> egui::Response {
+        self.0.button(localize_with(label, tr))
+    }
+    pub fn small_button<'a>(&mut self, label: impl IntoAtoms<'a>) -> egui::Response {
+        self.0.small_button(localize_with(label, tr))
+    }
+    pub fn label(&mut self, label: impl Into<WidgetText>) -> egui::Response {
+        let text = label.into();
+        self.0.label(match text {
+            WidgetText::Text(source) => WidgetText::Text(tr(&source).into_owned()),
+            other => other,
+        })
+    }
     /// [`egui::Ui::checkbox`] with a translated label.
     pub fn checkbox<'a>(
         &mut self,
@@ -164,9 +177,22 @@ impl DerefMut for LocalizedUi<'_> {
 
 /// Whether a search filter (lower case) matches an English UI string or its translation.
 pub fn matches_filter(english: &str, filter: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization;
+    let filter = filter
+        .nfkc()
+        .flat_map(char::to_lowercase)
+        .collect::<String>();
     filter.is_empty()
-        || english.to_lowercase().contains(filter)
-        || tr(english).to_lowercase().contains(filter)
+        || english
+            .nfkc()
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+            .contains(&filter)
+        || tr(english)
+            .nfkc()
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+            .contains(&filter)
 }
 
 /// The language picker's entry for a locale code: its native name (`ja` → `日本語`), with
@@ -448,5 +474,12 @@ mod tests {
             walk(&s.shape, &mut out);
         }
         out
+    }
+    #[test]
+    fn settings_search_normalizes_search_keys_without_rewriting_source() {
+        let source = "Café Ａction";
+        assert!(matches_filter(source, "cafe\u{301}"));
+        assert!(matches_filter(source, "action"));
+        assert_eq!(source, "Café Ａction");
     }
 }

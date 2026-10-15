@@ -1703,7 +1703,7 @@ impl GitPanel {
                         "{} <{}> · {} · {}",
                         c.author,
                         c.email,
-                        c.date_string(),
+                        rustpy_i18n::regional::timestamp_seconds(c.time),
                         c.short_id
                     ))
                     .color(theme.text_dim)

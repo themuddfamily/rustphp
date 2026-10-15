@@ -94,6 +94,8 @@ pub struct Notification {
     pub posted: f64,
     /// Wall-clock time for the timeline ("14:03:12").
     pub clock: String,
+    /// Captured wall clock; rendered using the current region after locale changes.
+    pub timestamp_millis:i64,
     pub read: bool,
     /// The balloon stays until closed, whatever the kind.
     pub sticky: bool,
@@ -175,6 +177,7 @@ impl NotificationCenter {
                 n.posted = now;
                 n.read = false;
                 n.clock = clock_now();
+                n.timestamp_millis=chrono::Local::now().timestamp_millis();
                 let id = n.id;
                 if let Some(b) = self.balloons.iter_mut().find(|b| b.id == id) {
                     b.since = now;
@@ -193,6 +196,7 @@ impl NotificationCenter {
             actions,
             posted: now,
             clock: clock_now(),
+            timestamp_millis:chrono::Local::now().timestamp_millis(),
             read: false,
             sticky: false,
             count: 1,
@@ -352,25 +356,25 @@ impl NotificationCenter {
                         ui.set_width(BALLOON_WIDTH - 20.0);
                         ui.horizontal(|ui| {
                             kind_badge(ui, n.kind, theme);
-                            let title = if n.count > 1 { format!("{} ({})", n.title, n.count) } else { n.title.clone() };
+                            let title = if n.count > 1 { format!("{} ({})", crate::i18n::tr(&n.title), n.count) } else { crate::i18n::tr(&n.title).into_owned() };
                             ui.add(egui::Label::new(egui::RichText::new(title).strong().color(theme.text)).wrap());
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                if ui.add(egui::Button::new(egui::RichText::new("×").color(theme.text_dim)).frame(false)).on_hover_text("Close").clicked() {
+                                if ui.add(egui::Button::new(egui::RichText::new(crate::i18n::tr_static("×")).color(theme.text_dim)).frame(false)).on_hover_text("Close").clicked() {
                                     close.push(n.id);
                                 }
                             });
                         });
                         if !n.body.is_empty() {
-                            ui.add(egui::Label::new(egui::RichText::new(truncate_lines(&n.body, 6)).color(theme.text)).wrap());
+                            ui.add(egui::Label::new(egui::RichText::new(truncate_lines(&crate::i18n::tr(&n.body),6)).color(theme.text)).wrap());
                         }
                         ui.horizontal_wrapped(|ui| {
                             for (label, action) in &n.actions {
-                                if ui.link(egui::RichText::new(label).color(theme.accent)).clicked() {
+                                if ui.link(egui::RichText::new(crate::i18n::tr(label)).color(theme.accent)).clicked() {
                                     events.push(NotificationEvent::Action(action.clone()));
                                     close.push(n.id);
                                 }
                             }
-                            if ui.link(egui::RichText::new("Don't show again").color(theme.text_dim)).on_hover_text(format!("No more balloons for \"{}\" notifications (they still appear in View › Tool Windows › Notifications)", n.group)).clicked() {
+                            if ui.link(egui::RichText::new(crate::i18n::tr_static("Don't show again")).color(theme.text_dim)).on_hover_text(format!("No more balloons for \"{}\" notifications (they still appear in View › Tool Windows › Notifications)", n.group)).clicked() {
                                 events.push(NotificationEvent::DisableGroup(n.group.clone()));
                             }
                         });
@@ -408,20 +412,17 @@ impl NotificationCenter {
         ui.horizontal(|ui| {
             let unread = self.unread();
             ui.label(
-                egui::RichText::new(format!(
-                    "{} notification(s), {unread} unread",
-                    self.items.len()
-                ))
+                egui::RichText::new(crate::i18n::tr_fmt("{n} notification(s), {unread} unread", &[("n",&self.items.len()),("unread",&unread)]))
                 .color(theme.text_dim),
             );
             if ui
-                .add_enabled(unread > 0, egui::Button::new("Mark All as Read"))
+                .add_enabled(unread > 0, egui::Button::new(crate::i18n::tr_static("Mark All as Read")))
                 .clicked()
             {
                 self.mark_all_read();
             }
             if ui
-                .add_enabled(!self.items.is_empty(), egui::Button::new("Clear All"))
+                .add_enabled(!self.items.is_empty(), egui::Button::new(crate::i18n::tr_static("Clear All")))
                 .clicked()
             {
                 self.clear();
@@ -429,10 +430,10 @@ impl NotificationCenter {
             let groups = self.groups();
             let current = self.filter.clone().unwrap_or_else(|| "All groups".into());
             egui::ComboBox::from_id_salt("notification_group_filter")
-                .selected_text(current)
+                .selected_text(crate::i18n::tr(&current))
                 .show_ui(ui, |ui| {
                     if ui
-                        .selectable_label(self.filter.is_none(), "All groups")
+                        .selectable_label(self.filter.is_none(), crate::i18n::tr_static("All groups"))
                         .clicked()
                     {
                         self.filter = None;
@@ -447,14 +448,14 @@ impl NotificationCenter {
                     }
                 });
             if !self.disabled_groups.is_empty() {
-                ui.menu_button("Balloons Off", |ui| {
+                ui.menu_button(crate::i18n::tr_static("Balloons Off"), |ui| {
                     ui.label(
-                        egui::RichText::new("These groups only log to this window:")
+                        egui::RichText::new(crate::i18n::tr_static("These groups only log to this window:"))
                             .color(theme.text_dim)
                             .small(),
                     );
                     for g in self.disabled_groups.clone() {
-                        if ui.button(format!("Show balloons for \"{g}\"")).clicked() {
+                        if ui.button(crate::i18n::tr_fmt("Show balloons for {group}",&[("group",&g)])).clicked() {
                             self.enable_group(&g);
                             events.push(NotificationEvent::EnableGroup(g));
                             ui.close();
@@ -467,14 +468,14 @@ impl NotificationCenter {
         let filter = self.filter.clone();
         egui::ScrollArea::vertical().id_salt("notifications_timeline").auto_shrink([false, false]).show(ui, |ui| {
             if self.items.is_empty() {
-                ui.label(egui::RichText::new("No notifications yet. Errors, warnings and results of background tasks appear here.").color(theme.text_dim));
+                ui.label(egui::RichText::new(crate::i18n::tr_static("No notifications yet. Errors, warnings and results of background tasks appear here.")).color(theme.text_dim));
             }
             for n in self.items.iter().rev().filter(|n| filter.as_ref().is_none_or(|f| *f == n.group)) {
                 ui.horizontal(|ui| {
                     kind_badge(ui, n.kind, theme);
-                    ui.label(egui::RichText::new(&n.clock).color(theme.text_dim).monospace());
-                    ui.label(egui::RichText::new(&n.group).color(theme.text_dim));
-                    let mut title = egui::RichText::new(if n.count > 1 { format!("{} ({})", n.title, n.count) } else { n.title.clone() }).color(theme.text);
+                    ui.label(egui::RichText::new(rustpy_i18n::regional::time_millis(n.timestamp_millis)).color(theme.text_dim).monospace());
+                    ui.label(egui::RichText::new(crate::i18n::tr(&n.group)).color(theme.text_dim));
+                    let mut title = egui::RichText::new(if n.count > 1 { format!("{} ({})", crate::i18n::tr(&n.title), n.count) } else { crate::i18n::tr(&n.title).into_owned() }).color(theme.text);
                     if !n.read {
                         title = title.strong();
                     }
@@ -483,14 +484,14 @@ impl NotificationCenter {
                 if !n.body.is_empty() {
                     ui.horizontal(|ui| {
                         ui.add_space(22.0);
-                        ui.add(egui::Label::new(egui::RichText::new(&n.body).color(theme.text)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr(&n.body)).color(theme.text)).wrap());
                     });
                 }
                 if !n.actions.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         ui.add_space(22.0);
                         for (label, action) in &n.actions {
-                            if ui.link(egui::RichText::new(label).color(theme.accent)).clicked() {
+                            if ui.link(egui::RichText::new(crate::i18n::tr(label)).color(theme.accent)).clicked() {
                                 events.push(NotificationEvent::Action(action.clone()));
                             }
                         }
@@ -526,7 +527,7 @@ fn truncate_lines(text: &str, max: usize) -> String {
 }
 
 fn clock_now() -> String {
-    chrono::Local::now().format("%H:%M:%S").to_string()
+    rustpy_i18n::regional::clock_now()
 }
 
 #[cfg(test)]

@@ -95,6 +95,10 @@ pub struct AppearanceSettings {
     /// `LC_MESSAGES` / `LANG`; `LANGUAGE` counts only when one of those is set and is not
     /// `C`; English when none of them names a translated language).
     pub language: String,
+    /// Empty follows the UI locale; regional variants such as en-GB are retained.
+    pub date_locale: String,
+    pub date_iso: bool,
+    pub clock_12_hour: bool,
 }
 
 impl Default for AppearanceSettings {
@@ -111,6 +115,9 @@ impl Default for AppearanceSettings {
             dark_scheme: String::new(),
             light_scheme: String::new(),
             language: String::new(),
+            date_locale: String::new(),
+            date_iso: false,
+            clock_12_hour: false,
             ui_font_family: String::new(),
         }
     }
@@ -287,6 +294,9 @@ pub struct EditorSettings {
     pub render_doc_comments: bool,
     /// Editor › Reader Mode.
     pub reader_mode: ReaderModeSettings,
+    pub unicode_bidi: bool,
+    /// Auto, LTR or RTL display direction. Source bytes are never reordered.
+    pub unicode_base_direction: String,
 }
 
 /// Project tool-window presentation; changes never alter project membership/import roots.
@@ -504,6 +514,8 @@ impl Default for EditorSettings {
             project_view: ProjectViewSettings::default(),
             render_doc_comments: false,
             reader_mode: ReaderModeSettings::default(),
+            unicode_bidi: true,
+            unicode_base_direction: "Auto".into(),
         }
     }
 }

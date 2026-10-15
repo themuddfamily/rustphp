@@ -59,6 +59,11 @@ rustpy-console.workspace = true
 rustpy-plugins.workspace = true
 dirs.workspace = true
 chrono.workspace = true
+unicode-segmentation.workspace = true
+unicode-bidi = "0.3.18"
+unicode-bidi-mirroring = "0.4"
+arabic_reshaper = "0.4.2"
+unicode-normalization = "0.1"
 pulldown-cmark = { workspace = true, features = ["html"] }
 similar.workspace = true
 regex.workspace = true

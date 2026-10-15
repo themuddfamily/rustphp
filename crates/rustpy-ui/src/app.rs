@@ -157,6 +157,7 @@ mod language_injections_connected_tests;
 mod language_injections_ui;
 mod database_workspace;
 mod diagrams_workspace;
+mod i18n_workspace;
 mod layout;
 mod local_history;
 mod markdown_ui;
@@ -6700,6 +6701,7 @@ impl IdeApp {
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
         if ui.input(|input| input.viewport().focused == Some(false)) { return; }
+        if self.ime_owns_shortcuts(ui){return;}
         self.sync_shared_editors();
         if self.notebook_global_shortcuts(ui){return;}
         if self.stack_trace_keys(ui.ctx()) {return;}
@@ -9426,7 +9428,7 @@ impl IdeApp {
                 let mut open = true;
                 let mut go = false;
                 let mut cancel = false;
-                egui::Window::new("Go to Line:Column")
+                egui::Window::new(crate::i18n::tr_static("Go to Line:Column"))
                     .collapsible(false)
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -9441,10 +9443,10 @@ impl IdeApp {
                             go = true;
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("OK").clicked() {
+                            if ui.button(crate::i18n::tr_static("OK")).clicked() {
                                 go = true;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::i18n::tr_static("Cancel")).clicked() {
                                 cancel = true;
                             }
                         });
@@ -9487,7 +9489,7 @@ impl IdeApp {
                 let mut open = true;
                 let mut evaluate = false;
                 let theme = self.theme.clone();
-                egui::Window::new("Evaluate Expression")
+                egui::Window::new(crate::i18n::tr_static("Evaluate Expression"))
                     .collapsible(false)
                     .resizable(true)
                     .default_width(560.0)
@@ -9717,7 +9719,7 @@ impl IdeApp {
                 let mut answer = None;
                 let mut cancel_focused = false;
                 let mut open = true;
-                egui::Window::new("Make File Writable")
+                egui::Window::new(crate::i18n::tr_static("Make File Writable"))
                     .collapsible(false).resizable(false).open(&mut open)
                     .show(ctx, |ui| {
                         ui.label("Change the file's disk attribute and allow editing?");
@@ -9727,7 +9729,7 @@ impl IdeApp {
                             let make = ui.button("Make Writable");
                             if request.take_initial_focus() { make.request_focus(); }
                             if make.clicked() { answer = Some(true); }
-                            let cancel = ui.button("Cancel");
+                            let cancel = ui.button(crate::i18n::tr_static("Cancel"));
                             cancel_focused = cancel.has_focus();
                             if cancel.clicked() { answer = Some(false); }
                         });
@@ -9750,20 +9752,20 @@ impl IdeApp {
                     .map(|t| t.state.title())
                     .unwrap_or_default();
                 let mut decision: Option<layout::CloseAnswer> = None;
-                egui::Window::new("Unsaved Changes")
+                egui::Window::new(crate::i18n::tr_static("Unsaved Changes"))
                     .collapsible(false)
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .show(ctx, |ui| {
                         ui.label(format!("Save changes to {title}?"));
                         ui.horizontal(|ui| {
-                            if ui.button("Save").clicked() {
+                            if ui.button(crate::i18n::tr_static("Save")).clicked() {
                                 decision = Some(layout::CloseAnswer::Save);
                             }
-                            if ui.button("Don't Save").clicked() {
+                            if ui.button(crate::i18n::tr_static("Don't Save")).clicked() {
                                 decision = Some(layout::CloseAnswer::Discard);
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::i18n::tr_static("Cancel")).clicked() {
                                 decision = Some(layout::CloseAnswer::Cancel);
                             }
                         });
@@ -9827,10 +9829,10 @@ impl IdeApp {
                             create = true;
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("OK").clicked() {
+                            if ui.button(crate::i18n::tr_static("OK")).clicked() {
                                 create = true;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::i18n::tr_static("Cancel")).clicked() {
                                 cancel = true;
                             }
                         });
@@ -9898,7 +9900,7 @@ impl IdeApp {
                 let mut open = true;
                 let mut go = false;
                 let mut cancel = false;
-                egui::Window::new("Rename")
+                egui::Window::new(crate::i18n::tr_static("Rename"))
                     .collapsible(false)
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -9918,10 +9920,10 @@ impl IdeApp {
                             go = true;
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("Rename").clicked() {
+                            if ui.button(crate::i18n::tr_static("Rename")).clicked() {
                                 go = true;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::i18n::tr_static("Cancel")).clicked() {
                                 cancel = true;
                             }
                         });
@@ -9984,7 +9986,7 @@ impl IdeApp {
                 let mut open = true;
                 let mut reload = false;
                 let mut keep = false;
-                egui::Window::new("File Changed on Disk")
+                egui::Window::new(crate::i18n::tr_static("File Changed on Disk"))
                     .collapsible(false)
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -10059,7 +10061,7 @@ impl IdeApp {
                         Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
                     }
                 }
-                egui::Window::new("Check RegExp")
+                egui::Window::new(crate::i18n::tr_static("Check RegExp"))
                     .collapsible(false)
                     .resizable(true)
                     .default_size([640.0, 420.0])
@@ -10223,7 +10225,7 @@ impl IdeApp {
                 let mut open = true;
                 let mut go = false;
                 let mut cancel = false;
-                egui::Window::new("Rename Module")
+                egui::Window::new(crate::i18n::tr_static("Rename Module"))
                     .collapsible(false)
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -10241,10 +10243,10 @@ impl IdeApp {
                             go = true;
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("Rename").clicked() {
+                            if ui.button(crate::i18n::tr_static("Rename")).clicked() {
                                 go = true;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::i18n::tr_static("Cancel")).clicked() {
                                 cancel = true;
                             }
                         });
@@ -10310,7 +10312,7 @@ impl IdeApp {
                             });
                             reload = mode != 0 && result.as_ref().is_some_and(|r| r.is_ok());
                         }
-                        if ui.button("Close").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        if ui.button(crate::i18n::tr_static("Close")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             close = true;
                         }
                     });
@@ -10326,7 +10328,7 @@ impl IdeApp {
             }
             Dialog::SaveContext(mut name) => {
                 let mut done: Option<bool> = None;
-                egui::Window::new("Save Context")
+                egui::Window::new(crate::i18n::tr_static("Save Context"))
                     .collapsible(false)
                     .resizable(false)
                     .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0))
@@ -10338,12 +10340,12 @@ impl IdeApp {
                         );
                         r.request_focus();
                         ui.horizontal(|ui| {
-                            if ui.button("Save").clicked()
+                            if ui.button(crate::i18n::tr_static("Save")).clicked()
                                 || ui.input(|i| i.key_pressed(egui::Key::Enter))
                             {
                                 done = Some(true);
                             }
-                            if ui.button("Cancel").clicked()
+                            if ui.button(crate::i18n::tr_static("Cancel")).clicked()
                                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
                             {
                                 done = Some(false);
@@ -10367,14 +10369,14 @@ impl IdeApp {
             }
             Dialog::ConfirmPaste(text) => {
                 let mut choice: Option<bool> = None;
-                egui::Window::new("Paste Large Text").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+                egui::Window::new(crate::i18n::tr_static("Paste Large Text")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
                     let lines = text.lines().count();
                     ui.label(format!("The clipboard holds {:.1} MB ({lines} lines). Pasting it may make the editor slow.", text.len() as f64 / (1024.0 * 1024.0)));
                     ui.horizontal(|ui| {
-                        if ui.button("Paste").clicked() {
+                        if ui.button(crate::i18n::tr_static("Paste")).clicked() {
                             choice = Some(true);
                         }
-                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        if ui.button(crate::i18n::tr_static("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             choice = Some(false);
                         }
                     });
@@ -10530,7 +10532,7 @@ impl IdeApp {
                 let mut go = false;
                 let mut list_wsl = false;
                 let mut cancel = false;
-                egui::Window::new("Add Remote Interpreter").collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                egui::Window::new(crate::i18n::tr_static("Add Remote Interpreter")).collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         for (label, k) in [("SSH", "ssh"), ("Docker", "docker"), ("Compose", "compose"), ("WSL", "wsl"), ("Vagrant", "vagrant")] {
                             if ui.selectable_label(kind == k, label).clicked() {
@@ -10553,10 +10555,10 @@ impl IdeApp {
                         ui.colored_label(if e.starts_with("Registered distributions:") { theme.text_dim } else { theme.error }, e);
                     }
                     ui.horizontal(|ui| {
-                        if ui.button("Add").clicked() {
+                        if ui.button(crate::i18n::tr_static("Add")).clicked() {
                             go = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(crate::i18n::tr_static("Cancel")).clicked() {
                             cancel = true;
                         }
                     });
@@ -10603,7 +10605,7 @@ impl IdeApp {
                         Ok(Err(error)) => self.dialog = Dialog::RemoteInterpreter { kind: "wsl".into(), target: String::new(), python, error: Some(error) },
                         Err(crossbeam_channel::TryRecvError::Empty) => {
                             let mut cancel = false;
-                            egui::Window::new("WSL distributions").collapsible(false).show(ctx, |ui| { ui.spinner(); ui.label("Listing registered distributions…"); cancel = ui.button("Cancel").clicked(); });
+                            egui::Window::new(crate::i18n::tr_static("WSL distributions")).collapsible(false).show(ctx, |ui| { ui.spinner(); ui.label("Listing registered distributions…"); cancel = ui.button(crate::i18n::tr_static("Cancel")).clicked(); });
                             if !cancel { self.dialog = Dialog::WslDistributions { root, python, job }; }
                             ctx.request_repaint_after(std::time::Duration::from_millis(50));
                         }
@@ -10629,9 +10631,9 @@ impl IdeApp {
                         Err(crossbeam_channel::TryRecvError::Disconnected) => self.set_status("Interpreter probe cancelled"),
                         Err(crossbeam_channel::TryRecvError::Empty) => {
                             let mut cancel = false;
-                            egui::Window::new("Discovering interpreter").collapsible(false).show(ctx, |ui| {
+                            egui::Window::new(crate::i18n::tr_static("Discovering interpreter")).collapsible(false).show(ctx, |ui| {
                                 ui.spinner(); ui.label("Checking interpreter version, architecture and library paths…");
-                                cancel = ui.button("Cancel").clicked();
+                                cancel = ui.button(crate::i18n::tr_static("Cancel")).clicked();
                             });
                             if !cancel { self.dialog = Dialog::InterpreterProbe { root, job }; }
                             ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -10644,11 +10646,11 @@ impl IdeApp {
                 let mut decided = false;
                 let mut trust = false;
                 let theme = self.theme.clone();
-                egui::Window::new("Trust and Open Project?").collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                egui::Window::new(crate::i18n::tr_static("Trust and Open Project?")).collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
                     ui.label(format!("{}", root.display()));
                     ui.label(egui::RichText::new("Safe mode runs nothing from the project: no run configurations, tests, console, startup tasks, file watchers or external tools, and not the Python of its own virtual environment. Trust the project if you know its source.").color(theme.text_dim));
                     ui.horizontal(|ui| {
-                        if ui.button("Trust Project").clicked() {
+                        if ui.button(crate::i18n::tr_static("Trust Project")).clicked() {
                             trust = true;
                             decided = true;
                         }
@@ -10672,7 +10674,7 @@ impl IdeApp {
                 let mut open = true;
                 let mut go = false;
                 let mut cancel = false;
-                egui::Window::new("Run manage.py Task")
+                egui::Window::new(crate::i18n::tr_static("Run manage.py Task"))
                     .collapsible(false)
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -10691,10 +10693,10 @@ impl IdeApp {
                             go = true;
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("Run").clicked() {
+                            if ui.button(crate::i18n::tr_static("Run")).clicked() {
                                 go = true;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::i18n::tr_static("Cancel")).clicked() {
                                 cancel = true;
                             }
                         });
@@ -10729,7 +10731,7 @@ impl IdeApp {
             Dialog::KeymapReference => {
                 let mut open = true;
                 let theme = self.theme.clone();
-                egui::Window::new("Keyboard Shortcuts")
+                egui::Window::new(crate::i18n::tr_static("Keyboard Shortcuts"))
                     .collapsible(false)
                     .resizable(true)
                     .default_size([720.0, 560.0])
@@ -10764,7 +10766,7 @@ impl IdeApp {
             Dialog::HelpTopics => {
                 let mut open = true;
                 let theme = self.theme.clone();
-                egui::Window::new("Help")
+                egui::Window::new(crate::i18n::tr_static("Help"))
                     .collapsible(false)
                     .resizable(true)
                     .default_size([760.0, 560.0])
@@ -10785,27 +10787,27 @@ impl IdeApp {
                 let theme = self.theme.clone();
                 let tips = TIPS;
                 idx %= tips.len();
-                egui::Window::new("Tip of the Day")
+                egui::Window::new(crate::i18n::tr_static("Tip of the Day"))
                     .collapsible(false)
                     .resizable(false)
                     .default_width(520.0)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
                     .show(ctx, |ui| {
-                        crate::markdown_view::render_markdown(ui, &theme, tips[idx], 14.0);
+                        crate::markdown_view::render_markdown(ui, &theme, &crate::i18n::tr(tips[idx]), 14.0);
                         ui.separator();
                         ui.horizontal(|ui| {
                             ui.checkbox(
                                 &mut self.settings.show_tips_on_startup,
-                                "Show tips on startup",
+                                crate::i18n::tr_static("Show tips on startup"),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if ui.button("Next Tip").clicked() {
+                                    if ui.button(crate::i18n::tr_static("Next Tip")).clicked() {
                                         idx = (idx + 1) % tips.len();
                                     }
-                                    if ui.button("Previous Tip").clicked() {
+                                    if ui.button(crate::i18n::tr_static("Previous Tip")).clicked() {
                                         idx = (idx + tips.len() - 1) % tips.len();
                                     }
                                 },
@@ -10820,7 +10822,7 @@ impl IdeApp {
             }
             Dialog::About => {
                 let mut open = true;
-                egui::Window::new("About RustPy")
+                egui::Window::new(crate::i18n::tr_static("About RustPy"))
                     .collapsible(false)
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -11006,7 +11008,7 @@ impl IdeApp {
                 let mut chosen: Option<PathBuf> = None;
                 let mut chosen_tab=None;
                 let mut cancel = false;
-                egui::Window::new("Compare File with…")
+                egui::Window::new(crate::i18n::tr_static("Compare File with…"))
                     .collapsible(false)
                     .resizable(true)
                     .default_size([640.0, 460.0])
@@ -11021,7 +11023,7 @@ impl IdeApp {
                             if ui.button("Compare").clicked() {
                                 chosen = b.selected.clone().filter(|p| p.is_file());
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::i18n::tr_static("Cancel")).clicked() {
                                 cancel = true;
                             }
                         });
@@ -11105,6 +11107,7 @@ impl eframe::App for IdeApp {
         }
         self.reconcile_document_markers();
         crate::i18n::sync_language(ui.ctx(), &self.settings.appearance.language);
+        rustpy_i18n::regional::configure(&self.settings.appearance.date_locale,self.settings.appearance.date_iso,self.settings.appearance.clock_12_hour);
         // Freeze detector: this frame ends when the guard drops (end of `ui`).
         let mut frame_guard = self.bg.freeze.frame();
         if ui.input(|i| {

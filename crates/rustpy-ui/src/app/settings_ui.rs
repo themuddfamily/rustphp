@@ -26,6 +26,7 @@ pub(super) enum SettingsPage {
     InlayHints,
     ReaderMode,
     Inspections,
+    NaturalLanguages,
     CodeCompletion,
     PythonTools,
     Intentions,
@@ -95,6 +96,7 @@ impl SettingsPage {
             SettingsPage::PythonTools => "Tools › Python Integrated Tools",
             SettingsPage::AiAssistant => "Tools › AI Assistant",
             SettingsPage::Inspections => "Editor › Inspections",
+            SettingsPage::NaturalLanguages => "Editor › Natural Languages",
             SettingsPage::LiveTemplates => "Editor › Live Templates",
             SettingsPage::FileTemplates => "Editor › File and Code Templates",
             SettingsPage::TextMateBundles => "Editor › TextMate Bundles",
@@ -159,6 +161,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("Intentions", SettingsPage::Intentions),
             ("Refactoring", SettingsPage::Refactoring),
             ("Inspections", SettingsPage::Inspections),
+            ("Natural Languages", SettingsPage::NaturalLanguages),
             ("Live Templates", SettingsPage::LiveTemplates),
             ("TextMate Bundles", SettingsPage::TextMateBundles),
             ("TODO", SettingsPage::Todo),
@@ -570,6 +573,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         }
         SettingsPage::ReaderMode => a.reader_mode != b.reader_mode,
         SettingsPage::Inspections => old.inspections != new.inspections,
+        SettingsPage::NaturalLanguages => old.inspections != new.inspections || a.unicode_bidi != b.unicode_bidi || a.unicode_base_direction != b.unicode_base_direction,
         SettingsPage::CodeCompletion => old.completion != new.completion,
         SettingsPage::PythonStubs => old.python_stub_roots != new.python_stub_roots,
         SettingsPage::PythonTools => {
@@ -1406,6 +1410,7 @@ impl IdeApp {
                         self.test_generation_settings(ui);
                     }
                     SettingsPage::Inspections => self.page_inspections(ui),
+                    SettingsPage::NaturalLanguages => self.page_natural_languages(ui),
                     SettingsPage::LiveTemplates => self.page_live_templates(ui),
                     SettingsPage::FileTemplates => self.page_file_templates(ui),
                     SettingsPage::TextMateBundles => self.page_textmate_bundles(ui),
@@ -1763,6 +1768,7 @@ impl IdeApp {
         self.custom_ui_themes(ui, ctx);
         ui.add_space(8.0);
         crate::i18n::language_section(ui, &mut self.settings.appearance.language);
+        self.regional_settings(ui);
         ui.add_space(8.0);
         ui.heading(tr_static("UI Options"));
         let before = self.settings.appearance.ui_font_size;

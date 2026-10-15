@@ -528,17 +528,17 @@ impl Workspace {
     }
     pub fn date(&self, c: &CommitInfo) -> String {
         if !self.relative_dates {
-            return c.date_string();
+            return rustpy_i18n::regional::timestamp_seconds(c.time);
         }
         let seconds = (chrono::Utc::now().timestamp() - c.time).max(0);
         if seconds < 60 {
-            "just now".into()
+            rustpy_i18n::tr("just now").into_owned()
         } else if seconds < 3600 {
-            format!("{}m ago", seconds / 60)
+            rustpy_i18n::tr_fmt("{n}m ago",&[("n",&(seconds/60).to_string())])
         } else if seconds < 86400 {
-            format!("{}h ago", seconds / 3600)
+            rustpy_i18n::tr_fmt("{n}h ago",&[("n",&(seconds/3600).to_string())])
         } else {
-            format!("{}d ago", seconds / 86400)
+            rustpy_i18n::tr_fmt("{n}d ago",&[("n",&(seconds/86400).to_string())])
         }
     }
     pub fn refs(&self, c: &CommitInfo) -> Vec<String> {

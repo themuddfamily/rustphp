@@ -40,14 +40,7 @@ pub(super) struct FolderHistoryState {
     pub events: Vec<history_store::HistoryEvent>,
 }
 
-fn format_time(ms: i64) -> String {
-    use chrono::TimeZone;
-    chrono::Local
-        .timestamp_millis_opt(ms)
-        .single()
-        .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
-        .unwrap_or_else(|| ms.to_string())
-}
+fn format_time(ms:i64)->String { rustpy_i18n::regional::timestamp_millis(ms) }
 
 impl IdeApp {
     fn history_root(&self) -> Option<PathBuf> {

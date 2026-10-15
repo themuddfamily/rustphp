@@ -10,7 +10,8 @@ impl EditorState {
     /// identifier characters, matching the editor's existing word movement.
     pub fn word_range_with_opts(&self, offset: TextSize, opts: &EditOptions) -> Option<TextRange> {
         let offset = self.doc.clamp(offset);
-        let whole = self.doc.word_range_at(offset)?;
+        let raw=self.doc.word_range_at(offset)?;
+        let whole=TextRange::new(super::unicode_edit::floor_offset(self,raw.start()),super::unicode_edit::ceil_offset(self,raw.end()));
         if !opts.camel_humps {
             return Some(whole);
         }

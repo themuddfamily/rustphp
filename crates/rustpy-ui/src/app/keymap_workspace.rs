@@ -42,7 +42,7 @@ impl IdeApp {
     pub(super) fn keymap_workspace_ui(&mut self, ui: &mut egui::Ui) {
         self.named_quick_lists_ui(ui);
         ui.horizontal(|ui| {
-            ui.label("Custom keymap name:");
+            ui.label(crate::i18n::tr_static("Custom keymap name:"));
             ui.text_edit_singleline(&mut self.keymap_workspace.name);
             let name = self.keymap_workspace.name.trim().to_owned();
             let valid = !name.is_empty()
@@ -50,7 +50,7 @@ impl IdeApp {
                 && !name.chars().any(char::is_control)
                 && !crate::plugin_host::keymap_names().contains(&name)
                 && !self.settings.custom_keymaps.iter().any(|(n, _)| *n == name);
-            if ui.add_enabled(valid, egui::Button::new("Copy")).clicked() {
+            if ui.add_enabled(valid, egui::Button::new(crate::i18n::tr_static("Copy"))).clicked() {
                 let parent = self.keymap_parent().to_owned();
                 let overrides = self.settings.custom_shortcuts.clone();
                 self.settings.switch_keymap(&name);
@@ -64,7 +64,7 @@ impl IdeApp {
                 .iter()
                 .position(|(n, _)| n == &self.settings.keymap);
             if ui
-                .add_enabled(valid && custom.is_some(), egui::Button::new("Rename"))
+                .add_enabled(valid && custom.is_some(), egui::Button::new(crate::i18n::tr_static("Rename")))
                 .clicked()
             {
                 let index = custom.unwrap();
@@ -79,7 +79,7 @@ impl IdeApp {
                 self.apply_custom_shortcuts();
             }
             if ui
-                .add_enabled(custom.is_some(), egui::Button::new("Delete"))
+                .add_enabled(custom.is_some(), egui::Button::new(crate::i18n::tr_static("Delete")))
                 .clicked()
             {
                 let (name, parent) = self.settings.custom_keymaps.remove(custom.unwrap());
@@ -88,7 +88,7 @@ impl IdeApp {
                 self.apply_custom_shortcuts();
             }
         });
-        ui.collapsing("Add keyboard, mouse or abbreviation shortcut", |ui| {
+        ui.collapsing(crate::i18n::tr_static("Add keyboard, mouse or abbreviation shortcut"), |ui| {
             if self.keymap_workspace.target.is_empty() { self.keymap_workspace.target = Action::Save.id().into(); }
             egui::ComboBox::from_id_salt("extended_shortcut_action").selected_text(&self.keymap_workspace.target).show_ui(ui, |ui| {
                 for &a in Action::ALL { ui.selectable_value(&mut self.keymap_workspace.target, a.id().into(), a.text()); }
@@ -97,7 +97,7 @@ impl IdeApp {
                 for definition in self.keymap.shortcut_definitions(action) {
                     ui.horizontal(|ui| {
                         ui.label(&definition);
-                        if ui.small_button("Remove").clicked() {
+                        if ui.small_button(crate::i18n::tr_static("Remove")).clicked() {
                             self.keymap.remove_definition(action,&definition);
                             self.settings.custom_shortcuts = self.keymap_overrides();
                         }
@@ -107,22 +107,22 @@ impl IdeApp {
             ui.text_edit_singleline(&mut self.keymap_workspace.definition);
             ui.horizontal(|ui| {
                 for (label,count,mouse) in [("Record key",1,false),("Record two strokes",2,false),("Record mouse",1,true)] {
-                    let response = ui.button(label);
+                    let response = ui.button(crate::i18n::tr(label));
                     if response.clicked() { self.keymap_workspace.recorder = Some((count,mouse,Vec::new())); response.surrender_focus(); }
                 }
-                if self.keymap_workspace.recorder.is_some() { ui.label("Recording… Esc cancels"); }
+                if self.keymap_workspace.recorder.is_some() { ui.label(crate::i18n::tr_static("Recording… Esc cancels")); }
             });
-            if ui.button("Find actions using this shortcut").clicked() {
+            if ui.button(crate::i18n::tr_static("Find actions using this shortcut")).clicked() {
                 let query = self.keymap_workspace.definition.trim();
                 self.settings_ui.message = Some(Action::ALL.iter().filter(|a| self.keymap.shortcut_definitions(**a).iter().any(|s| s.eq_ignore_ascii_case(query))).map(|a| a.text()).collect::<Vec<_>>().join(", "));
             }
 
-            ui.label("Examples: Ctrl+K, Ctrl+C · Mouse:Alt+Middle · Mouse:Ctrl+WheelUp · Abbreviation:format");
-            ui.label("On macOS Ctrl denotes the Command key (⌘); use Control explicitly for the physical Control key (⌃).");
+            ui.label(crate::i18n::tr_static("Examples: Ctrl+K, Ctrl+C · Mouse:Alt+Middle · Mouse:Ctrl+WheelUp · Abbreviation:format"));
+            ui.label(crate::i18n::tr_static("On macOS Ctrl denotes the Command key (⌘); use Control explicitly for the physical Control key (⌃)."));
             if cfg!(target_os="linux") && Keymap::linux_global_conflict(&self.keymap_workspace.definition) {
-                ui.colored_label(self.theme.warning,"This combination is commonly reserved by the Linux desktop/window manager. Reassign the OS binding if RustPy does not receive it.");
+                ui.colored_label(self.theme.warning,crate::i18n::tr_static("This combination is commonly reserved by the Linux desktop/window manager. Reassign the OS binding if RustPy does not receive it."));
             }
-            if ui.button("Add shortcut").clicked() {
+            if ui.button(crate::i18n::tr_static("Add shortcut")).clicked() {
                 if let Some(action) = Keymap::action_by_id(&self.keymap_workspace.target) {
                     let value = self.keymap_workspace.definition.trim().to_owned();
                     if self.keymap.definition_conflicts(action, &value).is_empty() {
@@ -135,10 +135,10 @@ impl IdeApp {
             }
             if let Some((action, value)) = self.keymap_workspace.conflict.clone() {
                 let owners = self.keymap.definition_conflicts(action, &value).iter().map(|a| a.text()).collect::<Vec<_>>().join(", ");
-                ui.colored_label(self.theme.warning, format!("{value} conflicts with {owners}"));
+                ui.colored_label(self.theme.warning, crate::i18n::tr_fmt("{value} conflicts with {owners}",&[("value",&value),("owners",&owners)]));
                 ui.horizontal(|ui| {
                     for (label,leave) in [("Remove other assignments",false),("Leave other assignments",true)] {
-                        if ui.button(label).clicked() {
+                        if ui.button(crate::i18n::tr(label)).clicked() {
                             match self.keymap.bind_definition(action, &value, leave) {
                                 Ok(()) => self.settings.custom_shortcuts = self.keymap_overrides(),
                                 Err(e) => self.settings_ui.message = Some(e),
@@ -146,26 +146,26 @@ impl IdeApp {
                             self.keymap_workspace.conflict = None;
                         }
                     }
-                    if ui.button("Cancel").clicked() { self.keymap_workspace.conflict = None; }
+                    if ui.button(crate::i18n::tr_static("Cancel")).clicked() { self.keymap_workspace.conflict = None; }
                 });
             }
             if cfg!(target_os="linux") {
-                ui.label("Linux desktop shortcuts may intercept Alt+F1/F2/F4, Ctrl+Alt+arrows and Super combinations. Change the desktop binding if RustPy never receives the event.");
+                ui.label(crate::i18n::tr_static("Linux desktop shortcuts may intercept Alt+F1/F2/F4, Ctrl+Alt+arrows and Super combinations. Change the desktop binding if RustPy never receives the event."));
             }
         });
     }
     fn named_quick_lists_ui(&mut self, ui: &mut egui::Ui) {
-        ui.collapsing("Named Quick Lists and macro shortcuts", |ui| {
+        ui.collapsing(crate::i18n::tr_static("Named Quick Lists and macro shortcuts"), |ui| {
             let mut remove = None;
             for (i,(name,actions,shortcut)) in self.settings.keymap_quick_lists.iter_mut().enumerate() {
-                ui.horizontal(|ui| { ui.label(name.as_str()); ui.text_edit_singleline(shortcut); if ui.small_button("Delete").clicked() { remove = Some(i); } });
+                ui.horizontal(|ui| { ui.label(name.as_str()); ui.text_edit_singleline(shortcut); if ui.small_button(crate::i18n::tr_static("Delete")).clicked() { remove = Some(i); } });
                 ui.label(actions.join(", "));
             }
             if let Some(i) = remove { self.settings.keymap_quick_lists.remove(i); }
-            ui.horizontal(|ui| { ui.label("Name"); ui.text_edit_singleline(&mut self.keymap_workspace.quick_name); });
-            ui.horizontal(|ui| { ui.label("Action IDs"); ui.text_edit_singleline(&mut self.keymap_workspace.quick_actions); });
-            ui.horizontal(|ui| { ui.label("Shortcut"); ui.text_edit_singleline(&mut self.keymap_workspace.quick_shortcut); });
-            if ui.button("Add Quick List").clicked() {
+            ui.horizontal(|ui| { ui.label(crate::i18n::tr_static("Name")); ui.text_edit_singleline(&mut self.keymap_workspace.quick_name); });
+            ui.horizontal(|ui| { ui.label(crate::i18n::tr_static("Action IDs")); ui.text_edit_singleline(&mut self.keymap_workspace.quick_actions); });
+            ui.horizontal(|ui| { ui.label(crate::i18n::tr_static("Shortcut")); ui.text_edit_singleline(&mut self.keymap_workspace.quick_shortcut); });
+            if ui.button(crate::i18n::tr_static("Add Quick List")).clicked() {
                 let name = self.keymap_workspace.quick_name.trim().to_owned();
                 let actions: Vec<_> = self.keymap_workspace.quick_actions.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
                 if name.is_empty() || self.settings.keymap_quick_lists.iter().any(|(n,_,_)| *n == name) || actions.is_empty() || actions.iter().any(|s| Keymap::action_by_id(s).is_none()) {
@@ -183,7 +183,7 @@ impl IdeApp {
             for name in names {
                 let current = self.settings.macro_shortcuts.iter().find(|binding| binding.name == name).map(|binding| binding.shortcut.clone()).unwrap_or_default();
                 ui.horizontal(|ui| {
-                    ui.label(format!("Macro: {name}"));
+                    ui.label(crate::i18n::tr_fmt("Macro: {name}",&[("name",&name)]));
                     let draft = crate::parsed_field::singleline(ui,egui::Id::new(("keymap_macro",&name)),&current,|t| t.hint_text("Ctrl+Alt+M"));
                     if draft.changed {
                         match self.macro_chord(&name,&draft.text) {
@@ -196,7 +196,7 @@ impl IdeApp {
                     }
                 });
             }
-            ui.label("Create or record macros in Edit → Macros; their named shortcuts run in the editor.");
+            ui.label(crate::i18n::tr_static("Create or record macros in Edit → Macros; their named shortcuts run in the editor."));
         });
     }
     pub(super) fn capture_extended_shortcut(&mut self, ctx: &egui::Context) -> bool {
@@ -312,7 +312,7 @@ impl IdeApp {
         }
         ui.horizontal(|ui| {
             ui.text_edit_singleline(&mut self.keymap_workspace.reference_file);
-            if ui.button("Export printable PDF").clicked() {
+            if ui.button(crate::i18n::tr_static("Export printable PDF")).clicked() {
                 let path = PathBuf::from(self.keymap_workspace.reference_file.trim());
                 self.settings_ui.message =
                     Some(match std::fs::write(&path, self.keymap.reference_pdf()) {
@@ -340,7 +340,7 @@ impl IdeApp {
         if !self.keymap_workspace.choices.is_empty() {
             let mut selected = None;
             let mut open = true;
-            egui::Window::new("Choose shortcut action")
+            egui::Window::new(crate::i18n::tr_static("Choose shortcut action"))
                 .id(egui::Id::new("shared_keymap_action"))
                 .open(&mut open)
                 .collapsible(false)

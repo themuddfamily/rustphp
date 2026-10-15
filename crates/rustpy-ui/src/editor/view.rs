@@ -30,6 +30,7 @@ type ColorCache = (
 
 /// Per-tab view state that is not part of the document model.
 pub struct EditorView {
+    ime:super::ime::Composition,
     pub review_comments: Vec<super::review_comments::Marker>,
     pub scientific_cell_separators: bool,
     pub clipboard_payload: Option<super::commands::clipboard_payload::ClipboardPayload>,
@@ -115,6 +116,8 @@ struct DocAnchor {
 }
 
 impl EditorView {
+    pub fn ime_composing(&self)->bool{self.ime.composing()}
+
     /// Keyboard equivalent of the painted color tooltip, using only the current
     /// View cache. Eight colors per page keeps long declaration lines bounded.
     pub(crate) fn cached_line_color_information(
@@ -170,6 +173,7 @@ impl EditorView {
             smooth_scrolling: None,
             wheel_gesture: Default::default(),
             clipboard_payload: None,
+            ime:Default::default(),
             blink: super::caret::BlinkState::default(),
             method_cache: None,
             color_cache: None,
@@ -539,6 +543,7 @@ fn paint_breakpoint(painter: &egui::Painter, c: Pos2, glyph: BpGlyph, gutter_bg:
 }
 
 struct LineLayout {
+    visual:Option<super::unicode_view::VisualMap>,
     line: usize,
     galley: Arc<Galley>,
     origin: Pos2,
@@ -1075,6 +1080,7 @@ pub fn show(
             view.blink.reset(ui.input(|i| i.time));
         }
         view.focused = focused;
+        view.ime.validate(state,focused);
         if focused {
             ui.memory_mut(|m| m.set_focus_lock_filter(view.id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
         }
@@ -1226,10 +1232,12 @@ pub fn show(
             if job.sections.is_empty() {
                 job.append("", 0.0, TextFormat { font_id: font_id.clone(), color: default_color, line_height: Some(line_h), ..Default::default() });
             }
-            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            let job=if cfg.settings.unicode_bidi{super::unicode_view::shape(job)}else{job};
+            let logical_galley=ui.fonts_mut(|f|f.layout_job(job.clone()));
+            let (galley,visual)=if cfg.settings.unicode_bidi{let mut start=0;let row_ranges=logical_galley.rows.iter().map(|row|{let end=start+row.glyphs.len();let range=(start,end);start=end+usize::from(row.ends_with_newline);range}).collect::<Vec<_>>();let base=match cfg.settings.unicode_base_direction.as_str(){"LTR"=>Some(false),"RTL"=>Some(true),_=>None};let(job,map)=super::unicode_view::reorder(job,&row_ranges,base);if map.is_some(){(ui.fonts_mut(|f|f.layout_job(job)),map)}else{(logical_galley,None)}}else{(logical_galley,None)};
             let origin = Pos2::new(text_origin.x, row_y(row));
             let _ = display;
-            layouts.push(LineLayout { line, galley, origin, map, hints: hint_layout });
+            layouts.push(LineLayout { line, galley, origin, map, visual, hints: hint_layout });
         }
 
         // Boundaries are source positions; folding/wrapping determine their visible rows anew.
@@ -1253,6 +1261,12 @@ pub fn show(
             for line in (start.line as usize)..=(end.line as usize) {
                 let Some(ll) = layouts.iter().find(|l| l.line == line) else { continue };
                 let text = state.doc.line_text(line);
+                if ll.visual.is_some() {
+                    let begin=if line==start.line as usize{start.column as usize}else{0};
+                    let finish=if line==end.line as usize{end.column as usize}else{text.chars().count()};
+                    for rect in visual_source_rects(ll,&text,begin,finish,tab_size){painter.rect_filled(rect.translate(ll.origin.to_vec2()),0.0,sel_color);}
+                    continue;
+                }
                 let p0 = if line == start.line as usize { super::virtual_space_view::extend(pos_of_col(ll, &text, start.column as usize, tab_size), start.column as usize, text.chars().count(), char_w) } else { Pos2::new(0.0, 0.0) };
                 let (p1, tail) = if line == end.line as usize { (super::virtual_space_view::extend(pos_of_col(ll, &text, end.column as usize, tab_size), end.column as usize, text.chars().count(), char_w), false) } else { (Pos2::new(ll.galley.size().x, ll.galley.size().y - line_h), true) };
                 let gw = ll.galley.size().x.max(char_w);
@@ -1283,6 +1297,7 @@ pub fn show(
             }
             if let Some(ll) = layouts.iter().find(|l| l.line == s.line as usize) {
                 let text = state.doc.line_text(s.line as usize);
+                if ll.visual.is_some(){let color=if *is_write{rgb(cfg.scheme.editor.identifier_under_caret_write_bg)}else{rgb(cfg.scheme.editor.identifier_under_caret_bg)};for rect in visual_source_rects(ll,&text,s.column as usize,e.column as usize,tab_size){painter.rect_filled(rect.translate(ll.origin.to_vec2()),2.0,color);}continue;}
                 let p0 = pos_of_col(ll, &text, s.column as usize, tab_size);
                 let p1 = pos_of_col(ll, &text, e.column as usize, tab_size);
                 let color = if *is_write { rgb(cfg.scheme.editor.identifier_under_caret_write_bg) } else { rgb(cfg.scheme.editor.identifier_under_caret_bg) };
@@ -1306,6 +1321,7 @@ pub fn show(
                     let p = state.doc.offset_to_position(off);
                     if let Some(ll) = layouts.iter().find(|l| l.line == p.line as usize) {
                         let text = state.doc.line_text(p.line as usize);
+                        if ll.visual.is_some(){for rect in glyph_span_rects(ll,source_glyph_index(ll,&text,p.column as usize,tab_size),source_cluster_len(ll,&text,p.column as usize,tab_size)){painter.rect_filled(rect.translate(ll.origin.to_vec2()),2.0,rgb(cfg.scheme.editor.matched_brace_bg));}continue;}
                         let p0 = pos_of_col(ll, &text, p.column as usize, tab_size);
                         let x1 = p0.x + char_w;
                         painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x + p0.x, ll.origin.y + p0.y), Pos2::new(ll.origin.x + x1, ll.origin.y + p0.y + line_h)), 2.0, rgb(cfg.scheme.editor.matched_brace_bg));
@@ -1353,6 +1369,7 @@ pub fn show(
         let mut placeholder_clicks: Vec<usize> = Vec::new();
         for ll in &layouts {
             for (_, dstart, dlen) in &ll.hints {
+                if let Some(map)=&ll.visual{for logical in *dstart..dstart+dlen{let start=map.glyph_start.get(logical).copied().unwrap_or(logical);let len=map.glyph_len.get(logical).copied().unwrap_or(1);for rect in glyph_span_rects(ll,start,len){painter.rect_filled(rect.translate(ll.origin.to_vec2()),3.0,if cfg.theme.dark{Color32::from_white_alpha(20)}else{Color32::from_black_alpha(18)});}}continue;}
                 let x0 = ll.galley.pos_from_cursor(CCursor::new(*dstart)).min.x + ll.origin.x;
                 let x1 = ll.galley.pos_from_cursor(CCursor::new(dstart + dlen)).min.x + ll.origin.x;
                 let r = Rect::from_min_max(Pos2::new(x0 - 1.0, ll.origin.y + 2.0), Pos2::new(x1 + 1.0, ll.origin.y + line_h - 2.0));
@@ -1371,11 +1388,12 @@ pub fn show(
                 if !source_text.is_char_boundary(start)||!source_text.is_char_boundary(end){continue;}
                 let start_col=source_text[..start].chars().count();
                 let end_col=source_text[..end].chars().count();
+                if ll.visual.is_some(){for rect in visual_source_rects(ll,&source_text,start_col,end_col,tab_size){super::scheme_effects::paint(&painter,rect.translate(ll.origin.to_vec2()),style,style.fg.map(rgb).unwrap_or(default_color));}continue;}
                 let mut row_rect:Option<Rect>=None;
                 for col in start_col..end_col {
                     let index=source_glyph_index(ll,&source_text,col,tab_size);
                     let begin=ll.galley.pos_from_cursor(CCursor::new(index));
-                    let finish=ll.galley.pos_from_cursor(CCursor::new(index+source_glyph_len(&source_text,col,tab_size)));
+                    let finish=ll.galley.pos_from_cursor(CCursor::new(index+source_cluster_len(ll,&source_text,col,tab_size)));
                     if (begin.top()-finish.top()).abs()>0.5 {continue;}
                     let glyph=Rect::from_min_max(begin.min+ll.origin.to_vec2(),Pos2::new(finish.left()+ll.origin.x,begin.bottom()+ll.origin.y));
                     if let Some(current)=row_rect {
@@ -1471,6 +1489,7 @@ pub fn show(
             let e = state.doc.offset_to_position(d.range.end());
             let Some(ll) = layouts.iter().find(|l| l.line == s.line as usize) else { continue };
             let text = state.doc.line_text(s.line as usize);
+            if ll.visual.is_some(){let end_col=if e.line==s.line{e.column as usize}else{text.chars().count()};let color=match d.severity{rustpy_core::Severity::Error=>rgb(cfg.scheme.editor.error_underline),rustpy_core::Severity::Warning=>rgb(cfg.scheme.editor.warning_underline),rustpy_core::Severity::Typo=>rgb(cfg.scheme.editor.typo_underline),_=>rgb(cfg.scheme.editor.weak_warning_underline)};for rect in visual_source_rects(ll,&text,s.column as usize,end_col,tab_size){let rect=rect.translate(ll.origin.to_vec2());if look==super::diag_style::Look::StrikeOut{painter.line_segment([Pos2::new(rect.left(),rect.center().y),Pos2::new(rect.right(),rect.center().y)],Stroke::new(1.0,default_color));}else{let mut points=Vec::new();let mut x=rect.left();while x<=rect.right(){points.push(Pos2::new(x,rect.bottom()-2.0-if points.len()%2==0{0.0}else{2.0}));x+=2.0;}painter.add(egui::Shape::line(points,Stroke::new(1.0,color)));}}continue;}
             let p0 = pos_of_col(ll, &text, s.column as usize, tab_size);
             let x0 = p0.x;
             let end_col = if e.line == s.line { e.column as usize } else { text.chars().count() };
@@ -1524,11 +1543,12 @@ pub fn show(
                 let text = state.doc.line_text(line);
                 if p.column as usize > text.chars().count() { return None; }
                 let index = source_glyph_index(ll, &text, p.column as usize, tab_size);
-                let width = source_glyph_len(&text, p.column as usize, tab_size);
+                let width = source_cluster_len(ll,&text,p.column as usize,tab_size);
                 glyph_span_rects(ll, index, width).first().copied()
                     .map(|rect| rect.translate(ll.origin.to_vec2()))
             }).unwrap_or_else(|| Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, line_h)));
-            let rect = super::caret::caret_rect(cell.min, Vec2::new(cell.width().max(1.0), line_h), cfg.settings, state.overwrite_mode);
+            let caret_origin=if super::caret::effective_shape(cfg.settings,state.overwrite_mode)==rustpy_settings::CaretShape::Thin{Pos2::new(x,y)}else{cell.min};
+            let rect = super::caret::caret_rect(caret_origin, Vec2::new(cell.width().max(1.0), line_h), cfg.settings, state.overwrite_mode);
             if i == 0 {
                 primary_caret_rect = Some(rect);
             }
@@ -1567,7 +1587,10 @@ pub fn show(
                 state.scroll_to_caret = false;
             }
             if focused {
-                ui.ctx().output_mut(|o| o.ime = Some(egui::output::IMEOutput { purpose: egui::IMEPurpose::Normal, rect: content_rect, cursor_rect: rect, should_interrupt_composition: false }));
+                let mut ime_rect=rect;
+                if !view.ime.preedit.is_empty(){let preedit_job=super::unicode_view::shape(LayoutJob::simple(view.ime.preedit.clone(),font_id.clone(),default_color,f32::INFINITY));let count=preedit_job.text.chars().count();let(preedit_job,_)=super::unicode_view::reorder(preedit_job,&[(0,count)],None);let galley=ui.fonts_mut(|fonts|fonts.layout_job(preedit_job));let origin=Pos2::new(rect.min.x,rect.min.y);painter.rect_filled(Rect::from_min_size(origin,galley.size()),0.0,rgb(cfg.scheme.editor.background));painter.galley(origin,galley.clone(),default_color);ime_rect=Rect::from_min_size(origin+Vec2::new(galley.size().x,0.0),Vec2::new(1.0,line_h));painter.line_segment([origin+Vec2::new(0.0,line_h-1.0),origin+Vec2::new(galley.size().x,line_h-1.0)],Stroke::new(1.5,default_color));}
+                let interrupt=std::mem::take(&mut view.ime.interrupt);
+                ui.ctx().output_mut(|o| o.ime = Some(egui::output::IMEOutput { purpose: egui::IMEPurpose::Normal, rect: content_rect, cursor_rect: ime_rect, should_interrupt_composition: interrupt }));
             }
         }
 
@@ -2090,7 +2113,8 @@ pub fn show(
                 Some(ll) => {
                     let rel_y = if soft_wrap { (pointer.y - ll.origin.y).clamp(0.0, (ll.galley.size().y - 1.0).max(0.0)) } else { (line_h / 2.0).max(0.0) };
                     let rel = Vec2::new(pointer.x - ll.origin.x, rel_y);
-                    let display_col = ll.galley.cursor_from_pos(rel).index.0;
+                    let visual_col = ll.galley.cursor_from_pos(rel).index.0;
+                    let display_col=ll.visual.as_ref().and_then(|map|map.visual_to_logical.get(visual_col)).copied().unwrap_or(visual_col);
                     match &ll.map {
                         Some(map) => map.get(display_col).copied().unwrap_or(*map.last().unwrap_or(&0)),
                         None => display_col,
@@ -2098,7 +2122,8 @@ pub fn show(
                 }
                 None => ((pointer.x - text_origin.x) / char_w).round().max(0.0) as usize,
             };
-            let physical = state.doc.line_text(line).chars().count();
+            let source_text=state.doc.line_text(line);let col=super::unicode_edit::floor_column(&source_text,col);
+            let physical = source_text.chars().count();
             let end = layouts.iter().find(|ll| ll.line == line).map(|ll| {
                 let p = caret_pos_of_col(ll, &state.doc.line_text(line), physical, tab_size);
                 ll.origin + p.to_vec2()
@@ -2428,18 +2453,21 @@ pub fn show(
                 events.push(ViewEvent::Zoom(zoom.signum()));
             }
             let evs = ui.input(|i| i.events.clone());
+            let ime_commits=evs.iter().filter_map(|event|if let egui::Event::Ime(egui::ImeEvent::Commit(text))=event{Some(text.clone())}else{None}).collect::<Vec<_>>();
             for ev in evs {
                 match ev {
                     egui::Event::Text(t) => {
-                        if !mods.ctrl && !mods.alt {
+                        if !mods.ctrl && !mods.alt&&!view.ime.composing()&&!ime_commits.contains(&t) {
                             state.insert_text(&t, cfg.opts);
                             view.typed.push_str(&t);
                             view.blink.reset(time);
                         }
                     }
-                    egui::Event::Ime(egui::ImeEvent::Commit(t)) => {
-                        state.insert_text(&t, cfg.opts);
-                    }
+                    egui::Event::Ime(egui::ImeEvent::Enabled)=>view.ime.enabled(),
+                    egui::Event::Ime(egui::ImeEvent::Preedit(text))=>{view.ime.preedit(state,text);ui.ctx().request_repaint();},
+                    egui::Event::Ime(egui::ImeEvent::Commit(text))=>{if view.ime.commit(state,&text,cfg.opts){view.typed.push_str(&text);view.blink.reset(time);}},
+                    egui::Event::Ime(egui::ImeEvent::Disabled)=>view.ime.cancel(),
+                    egui::Event::Key{key,pressed:true,modifiers,..} if (view.ime.composing()||!ime_commits.is_empty())&&matches!(key,egui::Key::Enter|egui::Key::Backspace|egui::Key::Delete|egui::Key::Escape|egui::Key::ArrowLeft|egui::Key::ArrowRight|egui::Key::ArrowUp|egui::Key::ArrowDown)=>{if key==egui::Key::Escape{view.ime.cancel();}consumed.push((key,modifiers));},
                     // egui-winit reports every Ctrl+…+V as a paste: let the keymap have
                     // Ctrl+Shift+V (Paste from History) and Ctrl+Alt+Shift+V (Paste as Plain Text).
                     egui::Event::Paste(t) if mods.command && (mods.shift || mods.alt) => match cfg.keymap.lookup(crate::actions::KeyChord::new(egui::Key::V, mods)) {
@@ -2488,7 +2516,7 @@ pub fn show(
                                 ui.ctx().request_repaint();
                                 events.push(ViewEvent::Performed(action));
                                 consumed.push((key, modifiers));
-                            } else if handle_editor_action(action, state, &view_opts) {
+                            } else if visual_horizontal(action,state,&layouts,tab_size) || handle_editor_action(action, state, &view_opts) {
                                 events.push(ViewEvent::Performed(action));
                                 // Ctrl chords the editor handled must not reach egui's own
                                 // shortcuts (e.g. Ctrl+Minus/Equals GUI zoom) or other widgets.
@@ -2726,6 +2754,108 @@ pub fn is_editor_action(action: Action) -> bool {
             | ToggleRenderedDocAll
             | ToggleReaderMode
     )
+}
+
+/// Horizontal arrow keys follow the visible grapheme order; selections remain UTF-8 ranges.
+fn visual_horizontal(
+    action: Action,
+    state: &mut EditorState,
+    layouts: &[LineLayout],
+    tab_size: usize,
+) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+    let (right, select) = match action {
+        Action::CaretLeft => (false, false),
+        Action::CaretRight => (true, false),
+        Action::SelectLeft => (false, true),
+        Action::SelectRight => (true, true),
+        _ => return false,
+    };
+    if !state.carets.iter().any(|c| {
+        layouts
+            .iter()
+            .any(|l| l.line == state.doc.line_of(c.head()) && l.visual.is_some())
+    }) {
+        return false;
+    }
+    let mut carets = Vec::new();
+    for caret in &state.carets {
+        let line = state.doc.line_of(caret.head());
+        let Some(ll) = layouts
+            .iter()
+            .find(|l| l.line == line && l.visual.is_some())
+        else {
+            let next = if right {
+                super::unicode_edit::next(state, caret.head())
+            } else {
+                super::unicode_edit::previous(state, caret.head())
+            };
+            carets.push(super::state::Caret::new(
+                if select || state.sticky_selection {
+                    caret.sel.anchor
+                } else {
+                    next
+                },
+                next,
+            ));
+            continue;
+        };
+        let text = state.doc.line_text(line);
+        let mut points = text
+            .grapheme_indices(true)
+            .map(|(byte, _)| {
+                let col = text[..byte].chars().count();
+                (
+                    state.doc.line_range(line).start() + TextSize::new(byte as u32),
+                    pos_of_col(ll, &text, col, tab_size),
+                )
+            })
+            .collect::<Vec<_>>();
+        points.push((
+            state.doc.line_range(line).start() + TextSize::new(text.len() as u32),
+            pos_of_col(ll, &text, text.chars().count(), tab_size),
+        ));
+        points.sort_by(|a, b| a.1.y.total_cmp(&b.1.y).then(a.1.x.total_cmp(&b.1.x)));
+        let current = points.iter().position(|p| p.0 == caret.head()).unwrap_or(0);
+        let next = if !select && !state.sticky_selection && caret.has_selection() {
+            let anchor = points
+                .iter()
+                .position(|p| p.0 == caret.sel.anchor)
+                .unwrap_or(current);
+            points[if right {
+                anchor.max(current)
+            } else {
+                anchor.min(current)
+            }]
+            .0
+        } else {
+            let index = if right {
+                current.saturating_add(1).min(points.len() - 1)
+            } else {
+                current.saturating_sub(1)
+            };
+            if index == current {
+                if right {
+                    super::unicode_edit::next(state, caret.head())
+                } else {
+                    super::unicode_edit::previous(state, caret.head())
+                }
+            } else {
+                points[index].0
+            }
+        };
+        carets.push(super::state::Caret::new(
+            if select || state.sticky_selection {
+                caret.sel.anchor
+            } else {
+                next
+            },
+            next,
+        ));
+    }
+    state.set_carets(carets);
+    state.scroll_to_caret = true;
+    true
 }
 
 /// Executes editor-local actions. Returns false if the action is not editor-local.
@@ -3114,6 +3244,7 @@ fn paint_text_range(
             continue;
         };
         let text = state.doc.line_text(line);
+        if ll.visual.is_some(){let begin=if line==start.line as usize{start.column as usize}else{0};let finish=if line==end.line as usize{end.column as usize}else{text.chars().count()};for rect in visual_source_rects(ll,&text,begin,finish,tab_size){painter.rect_filled(rect.translate(ll.origin.to_vec2()),2.0,color);}continue;}
         let p0 = if line == start.line as usize {
             pos_of_col(ll, &text, start.column as usize, tab_size)
         } else {
@@ -3177,13 +3308,49 @@ fn paint_text_range(
 
 /// Source glyphs start after hints at the same source offset, including at wrap boundaries.
 fn source_glyph_index(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> usize {
-    display_col_of(ll, text, col, tab_size)
+    let logical = logical_display_col_of(ll, text, col, tab_size)
         + ll.hints
             .iter()
-            .filter(|(src, _, _)| *src == col)
-            .map(|(_, _, len)| *len)
-            .sum::<usize>()
+            .filter(|(source, _, _)| *source == col)
+            .map(|(_, _, len)| len)
+            .sum::<usize>();
+    ll.visual
+        .as_ref()
+        .and_then(|map| map.glyph_start.get(logical))
+        .copied()
+        .unwrap_or(logical)
 }
+
+fn source_cluster_len(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> usize {
+    let logical = logical_display_col_of(ll, text, col, tab_size)
+        + ll.hints
+            .iter()
+            .filter(|(source, _, _)| *source == col)
+            .map(|(_, _, len)| len)
+            .sum::<usize>();
+    ll.visual
+        .as_ref()
+        .and_then(|m| m.glyph_len.get(logical))
+        .copied()
+        .unwrap_or_else(|| {
+            use unicode_segmentation::UnicodeSegmentation;
+            if text.chars().nth(col) == Some('\t') {
+                source_glyph_len(text, col, tab_size)
+            } else {
+                let byte = text
+                    .char_indices()
+                    .nth(col)
+                    .map(|(i, _)| i)
+                    .unwrap_or(text.len());
+                text[byte..]
+                    .graphemes(true)
+                    .next()
+                    .map(|g| g.chars().count())
+                    .unwrap_or(0)
+            }
+        })
+}
+
 fn source_glyph_len(text: &str, col: usize, tab_size: usize) -> usize {
     let column = text
         .chars()
@@ -3195,6 +3362,58 @@ fn source_glyph_len(text: &str, col: usize, tab_size: usize) -> usize {
         None => 0,
     }
 }
+/// Logical selections can occupy disjoint visual runs in a mixed-direction line.
+fn visual_source_rects(
+    ll: &LineLayout,
+    text: &str,
+    start: usize,
+    end: usize,
+    tab_size: usize,
+) -> Vec<Rect> {
+    let mut output: Vec<Rect> = Vec::new();
+    for col in start..end.min(text.chars().count()) {
+        let logical = logical_display_col_of(ll, text, col, tab_size)
+            + ll.hints
+                .iter()
+                .filter(|(source, _, _)| *source == col)
+                .map(|(_, _, len)| len)
+                .sum::<usize>();
+        let index = ll
+            .visual
+            .as_ref()
+            .and_then(|m| m.glyph_start.get(logical))
+            .copied()
+            .unwrap_or(logical);
+        let len = ll
+            .visual
+            .as_ref()
+            .and_then(|m| m.glyph_len.get(logical))
+            .copied()
+            .unwrap_or_else(|| source_glyph_len(text, col, tab_size));
+        for rect in glyph_span_rects(ll, index, len) {
+            if !output.iter().any(|r| *r == rect) {
+                output.push(rect);
+            }
+        }
+    }
+    output.sort_by(|a, b| {
+        a.top()
+            .total_cmp(&b.top())
+            .then(a.left().total_cmp(&b.left()))
+    });
+    let mut merged: Vec<Rect> = Vec::new();
+    for rect in output {
+        if let Some(last) = merged.last_mut() {
+            if (last.top() - rect.top()).abs() < 0.5 && rect.left() <= last.right() + 0.5 {
+                *last = last.union(rect);
+                continue;
+            }
+        }
+        merged.push(rect);
+    }
+    merged
+}
+
 /// Actual glyph rectangles, grouped by visual row so expanded tabs never cross a row's clip.
 fn glyph_span_rects(ll: &LineLayout, index: usize, len: usize) -> Vec<Rect> {
     let mut base = 0;
@@ -3255,7 +3474,8 @@ fn caret_pos_of_col(ll: &LineLayout, text: &str, col: usize, tab_size: usize) ->
 }
 
 /// Galley character index of source column `col` (tabs expanded, inlay hints before it).
-fn display_col_of(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> usize {
+fn logical_display_col_of(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> usize {
+    if let Some(map)=&ll.map{return map.partition_point(|source|*source<col).min(map.len().saturating_sub(1));}
     let mut display_col = 0usize;
     let mut vis = 0usize;
     for c in text.chars().take(col) {
@@ -3269,6 +3489,15 @@ fn display_col_of(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> u
         }
     }
     display_col
+}
+
+fn display_col_of(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> usize {
+    let logical = logical_display_col_of(ll, text, col, tab_size);
+    ll.visual
+        .as_ref()
+        .and_then(|map| map.logical_to_visual.get(logical))
+        .copied()
+        .unwrap_or(logical)
 }
 
 fn expand_tabs(text: &str, tab_size: usize) -> (String, Option<Vec<usize>>) {
