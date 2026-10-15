@@ -1,5 +1,5 @@
 //! Explicit trusted-library native skeleton producer; run only in a managed task.
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use rustpy_core::CancellationToken;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -159,22 +159,84 @@ pub fn prepare_and_produce(
             && fingerprint_file(module_path, cancel)? == module_sha256,
         "binary changed during preparation"
     );
-    produce(
-        &Request {
-            interpreter: interpreter.to_path_buf(),
-            interpreter_sha256,
-            module_name: module_name.to_owned(),
-            module_path: module_path.to_path_buf(),
-            module_sha256,
-            library_root: library_root.to_path_buf(),
-            expected_version: probe.version,
-            expected_cache_tag: probe.cache_tag,
-            expected_soabi: probe.soabi,
-            explicitly_trusted: true,
-        },
-        cancel,
-    )
+    let request = Request {
+        interpreter: interpreter.to_path_buf(),
+        interpreter_sha256,
+        module_name: module_name.to_owned(),
+        module_path: module_path.to_path_buf(),
+        module_sha256,
+        library_root: library_root.to_path_buf(),
+        expected_version: probe.version,
+        expected_cache_tag: probe.cache_tag,
+        expected_soabi: probe.soabi,
+        explicitly_trusted: true,
+    };
+    let cache = skeleton_cache_dir();
+    let path = cache.join(format!(
+        "{}-{}.json",
+        request.interpreter_sha256, request.module_sha256
+    ));
+    if let Ok(bytes) = (|| -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        fs::File::open(&path)?
+            .take((MAX_STUB + 1024 * 1024 + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })() {
+        if bytes.len() <= MAX_STUB + 1024 * 1024 {
+            if let Ok(artifact) = serde_json::from_slice::<Artifact>(&bytes) {
+                if artifact.protocol == 1
+                    && artifact.interpreter == request.interpreter
+                    && artifact.interpreter_sha256 == request.interpreter_sha256
+                    && artifact.version == request.expected_version
+                    && artifact.cache_tag == request.expected_cache_tag
+                    && artifact.soabi == request.expected_soabi
+                    && artifact.module_path == request.module_path
+                    && artifact.module_name == request.module_name
+                    && artifact.module_sha256 == request.module_sha256
+                    && artifact.library_root == request.library_root
+                    && artifact.pyi.len() <= MAX_STUB
+                    && artifact.unsupported.len() <= 2048
+                {
+                    cancel.check()?;
+                    return Ok(artifact);
+                }
+            }
+        }
+    }
+    let artifact = produce(&request, cancel)?;
+    cancel.check()?;
+    if fs::create_dir_all(&cache).is_ok() {
+        if let Ok(bytes) = serde_json::to_vec(&artifact) {
+            let _ = fs::write(path, bytes);
+        }
+    }
+    Ok(artifact)
 }
+fn skeleton_cache_dir() -> PathBuf {
+    rustpy_settings::Settings::system_dir().join("native-skeleton-cache")
+}
+/// Rebuild invalidates only this interpreter's generated artifacts.
+pub fn clear_interpreter_cache(interpreter: &Path, cancel: &CancellationToken) -> Result<()> {
+    let hash = fingerprint_file(interpreter, cancel)?;
+    let Ok(entries) = fs::read_dir(skeleton_cache_dir()) else {
+        return Ok(());
+    };
+    for entry in entries.take(8192) {
+        cancel.check()?;
+        let entry = entry?;
+        if entry.file_type()?.is_file()
+            && entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{hash}-"))
+        {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 pub fn produce(request: &Request, cancel: &CancellationToken) -> Result<Artifact> {
     ensure!(
         request.explicitly_trusted,

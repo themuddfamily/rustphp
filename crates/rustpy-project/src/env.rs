@@ -60,16 +60,32 @@ pub fn terminal_env(
 pub fn venv_env(interpreter: Option<&Interpreter>, inherited_path: &str) -> Vec<(String, String)> {
     let mut env = Vec::new();
     if let Some(i) = interpreter {
-        if i.is_venv {
+        let conda =
+            i.kind.to_ascii_lowercase().contains("conda") || i.prefix.join("conda-meta").is_dir();
+        if i.is_venv || conda {
             let bin = i
                 .path
                 .parent()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| PathBuf::from("."));
-            env.push((
-                "VIRTUAL_ENV".into(),
-                i.prefix.to_string_lossy().into_owned(),
-            ));
+            if conda {
+                env.push((
+                    "CONDA_PREFIX".into(),
+                    i.prefix.to_string_lossy().into_owned(),
+                ));
+                env.push((
+                    "CONDA_DEFAULT_ENV".into(),
+                    i.prefix
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                ));
+            } else {
+                env.push((
+                    "VIRTUAL_ENV".into(),
+                    i.prefix.to_string_lossy().into_owned(),
+                ));
+            }
             env.push((
                 "PATH".into(),
                 format!(
@@ -89,4 +105,34 @@ pub fn venv_env(interpreter: Option<&Interpreter>, inherited_path: &str) -> Vec<
         }
     }
     env
+}
+
+#[cfg(test)]
+mod manager_environment_tests {
+    use super::*;
+    #[test]
+    fn selected_conda_activation_preserves_inherited_path_and_can_be_disabled() {
+        let interpreter = Interpreter {
+            path: "/envs/base/bin/python".into(),
+            version: "3.12.1".into(),
+            prefix: "/envs/base".into(),
+            sys_path: Vec::new(),
+            is_venv: false,
+            platform: "linux".into(),
+            kind: "Conda".into(),
+        };
+        let environment = terminal_env(true, Some(&interpreter), "/existing/bin");
+        assert!(
+            environment
+                .iter()
+                .any(|(key, value)| key == "CONDA_PREFIX" && value == "/envs/base")
+        );
+        assert!(
+            environment
+                .iter()
+                .any(|(key, value)| key == "PATH" && value.ends_with("/existing/bin"))
+        );
+        assert!(!environment.iter().any(|(key, _)| key == "VIRTUAL_ENV"));
+        assert!(terminal_env(false, Some(&interpreter), "/existing/bin").is_empty());
+    }
 }
