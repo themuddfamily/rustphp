@@ -9256,7 +9256,7 @@ impl IdeApp {
                             if let Some(index) = self.opened_editor_index(&path) {
                                 let text = self.tabs[index].state.doc.text();
                                 let name_position = text.lines().enumerate().skip(line.saturating_sub(1)).take(32).find_map(|(row, text)| {
-                                    text.find("def ").map(|column| (row + 1, column + 5))
+                                    if text.trim_start().starts_with("def ") || text.trim_start().starts_with("async def ") { text.find("def ").map(|column| (row + 1, column + 5)) } else { None }
                                 });
                                 let (line, column) = name_position.map(|(line, column)| (line, Some(column))).unwrap_or((line, None));
                                 self.tabs[index].state.go_to_line(line, column);

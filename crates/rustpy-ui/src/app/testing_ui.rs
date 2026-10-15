@@ -73,7 +73,20 @@ impl IdeApp {
         let targets = target.map(|target| vec![target]).unwrap_or_else(|| last.targets.clone());
         let module = if last.framework.label() == "trial" { "twisted.trial" } else { last.framework.label() };
         let mut arguments = last.args.clone();
-        let kind = if module == "pytest" && targets.len() <= 1 { RunConfigKind::Pytest { target: targets.first().cloned().unwrap_or_default(), keywords: String::new() } }
+        let kind = if matches!(last.framework.label(), "nose" | "nose2" | "lettuce" | "tox") {
+            let script = match rustpy_test::provision_reporter(&Settings::system_dir().join("test-reporters")) {
+                Ok(script) => script,
+                Err(error) => { self.set_status(format!("Cannot prepare the test measurement adapter: {error}")); return; }
+            };
+            let mut adapted = vec!["--framework".into(), last.framework.label().into(), "--root".into(), last.root.display().to_string(), "--".into()];
+            adapted.extend(arguments);
+            if last.framework.label() == "tox" {
+                let environments: Vec<_> = targets.iter().map(|target| target.strip_prefix("tox::").unwrap_or(target).split("::").next().unwrap_or(target).to_string()).collect();
+                if !environments.is_empty() { adapted.extend(["-e".into(), environments.join(",")]); }
+            } else { adapted.extend(targets); }
+            arguments = adapted;
+            RunConfigKind::Python { script }
+        } else if module == "pytest" && targets.len() <= 1 { RunConfigKind::Pytest { target: targets.first().cloned().unwrap_or_default(), keywords: String::new() } }
             else if module == "unittest" && targets.len() <= 1 { RunConfigKind::Unittest { target: targets.first().cloned().unwrap_or_default() } }
             else { arguments.extend(targets); RunConfigKind::PythonModule { module: module.into() } };
         let config = RunConfig { name: format!("{} tests ({})", if profile { "Profile" } else { "Coverage" }, last.framework.label()), kind, interpreter: Some(last.interpreter), working_dir: last.options.cwd.or(Some(last.root)), env: last.options.env.into_iter().collect(), parameters: crate::run_anything::quote_args(&arguments), interpreter_options: crate::run_anything::quote_args(&last.options.interpreter_options), temporary: true, ..Default::default() };
