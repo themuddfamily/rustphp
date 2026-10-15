@@ -389,6 +389,7 @@ impl IdeApp {
     /// The breakpoint popup: switches apply at once, typed text once complete
     /// (Enter, Done, leaving the field, closing the popup).
     pub(super) fn edit_breakpoint_dialog(&mut self, ctx: &egui::Context, popup: BreakpointPopup) {
+        let completion_names = self.breakpoint_completion_names();
         // Text typed for another breakpoint is complete.
         self.commit_breakpoint_edits(Some((popup.path.as_path(), popup.line)), None);
         let Some(stored) = self.breakpoints.get(&popup.path, popup.line).cloned() else {
@@ -415,7 +416,13 @@ impl IdeApp {
             .show(ctx, |ui| {
                 // A text field gives up its focus on Enter while it runs: look before.
                 let editing = ui.memory(|m| m.focused().is_some());
-                left_field = properties_ui(ui, &mut bp, &theme, popup.focus_condition);
+                left_field = properties_ui(
+                    ui,
+                    &mut bp,
+                    &theme,
+                    popup.focus_condition,
+                    &completion_names,
+                );
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui.button("Remove").clicked() {
@@ -476,12 +483,51 @@ impl IdeApp {
         }
     }
 
+    fn breakpoint_completion_names(&self) -> Vec<String> {
+        let mut names = [
+            "True",
+            "False",
+            "None",
+            "and",
+            "or",
+            "not",
+            "is",
+            "in",
+            "len",
+            "isinstance",
+            "hasattr",
+            "getattr",
+            "any",
+            "all",
+            "str",
+            "int",
+            "float",
+            "type",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<std::collections::BTreeSet<_>>();
+        if let Some(session) = &self.debug {
+            for variable in session.variables.values().flatten().take(4096) {
+                if variable
+                    .name
+                    .chars()
+                    .all(|character| character.is_alphanumeric() || character == '_')
+                {
+                    names.insert(variable.name.clone());
+                }
+            }
+        }
+        names.into_iter().collect()
+    }
+
     /// View Breakpoints: line breakpoints, exception breakpoints and mute.
     pub(super) fn breakpoints_dialog(
         &mut self,
         ctx: &egui::Context,
         mut state: Box<BreakpointsDialog>,
     ) {
+        let completion_names = self.breakpoint_completion_names();
         // Text typed for what is no longer selected is complete.
         match &state.selected {
             Some(Selection::Line(p, l)) => {
@@ -587,7 +633,7 @@ impl IdeApp {
                     Some(stored) => {
                         ui.label(egui::RichText::new(format!("{}:{line}", path.strip_prefix(&root).unwrap_or(&path).display())).strong());
                         let mut bp = pending.shown(&path, line, &stored);
-                        let left_field = properties_ui(ui, &mut bp, &theme, false);
+                        let left_field = properties_ui(ui, &mut bp, &theme, false,&completion_names);
                         let apply = pending.apply(&path, line, &stored, bp, left_field);
                         if apply != stored {
                             store.set(&path, line, apply);

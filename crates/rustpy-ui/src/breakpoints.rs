@@ -571,6 +571,7 @@ pub fn properties_ui(
     bp: &mut LineBp,
     theme: &crate::theme::UiTheme,
     focus_condition: bool,
+    completion_names: &[String],
 ) -> bool {
     let mut left_field = false;
     ui.checkbox(&mut bp.enabled, "Enabled");
@@ -584,6 +585,9 @@ pub fn properties_ui(
             r.request_focus();
         }
         left_field |= r.lost_focus();
+        let prefix=bp.condition.chars().rev().take_while(|character|character.is_alphanumeric()||*character=='_').collect::<String>().chars().rev().collect::<String>();
+        ui.menu_button("Complete condition",|ui|{for name in completion_names.iter().filter(|name|name.starts_with(&prefix)).take(80){if ui.button(name).clicked(){let start=bp.condition.len().saturating_sub(prefix.len());bp.condition.replace_range(start..,name);left_field=true;ui.close();}}});
+
         ui.end_row();
         ui.label("Hit count:");
         left_field |= ui.add(egui::TextEdit::singleline(&mut bp.hit_condition).hint_text("e.g. 3, >= 5, % 2").desired_width(120.0)).on_hover_text("Fire only on these hits: a number (that hit), >= N, > N, == N or % N (every N-th)").lost_focus();
