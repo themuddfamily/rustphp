@@ -12,6 +12,7 @@ mod interpreter_provider_fixture;
 pub mod native_skeleton;
 pub mod probe;
 pub mod project;
+pub mod project_templates;
 pub mod schema_store;
 pub mod scope;
 pub mod setup;

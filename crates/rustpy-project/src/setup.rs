@@ -39,6 +39,51 @@ pub enum ProjectKind {
     Flask,
     FastApi,
     Django,
+    Empty,
+    Pyramid,
+    AppEngine,
+    Web2py,
+    Scientific,
+    Angular,
+    React,
+    Vue,
+    Html5,
+}
+impl ProjectKind {
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Pure,
+            Self::Empty,
+            Self::Django,
+            Self::Flask,
+            Self::FastApi,
+            Self::Pyramid,
+            Self::AppEngine,
+            Self::Web2py,
+            Self::Scientific,
+            Self::Angular,
+            Self::React,
+            Self::Vue,
+            Self::Html5,
+        ]
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pure => "Pure Python",
+            Self::Empty => "Empty Project",
+            Self::Django => "Django",
+            Self::Flask => "Flask",
+            Self::FastApi => "FastAPI",
+            Self::Pyramid => "Pyramid",
+            Self::AppEngine => "Google App Engine",
+            Self::Web2py => "web2py",
+            Self::Scientific => "Jupyter / Scientific",
+            Self::Angular => "Angular",
+            Self::React => "React",
+            Self::Vue => "Vue",
+            Self::Html5 => "HTML5",
+        }
+    }
 }
 
 /// The setup steps for a new project.
