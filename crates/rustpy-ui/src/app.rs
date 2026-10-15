@@ -257,6 +257,7 @@ mod keymap_workspace;
 mod coverage_ui;
 mod profiler_ui;
 mod services_workspace;
+mod docker_services;
 mod code_style_ui;
 mod python_style_ui;
 mod shell_lifecycle;

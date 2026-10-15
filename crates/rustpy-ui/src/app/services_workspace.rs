@@ -199,8 +199,7 @@ impl IdeApp {
             processes,
             resources,
         };
-        self.services_panel.docker.program = self.settings.docker_path.clone();
-        self.services_panel.docker_enabled = self.builtin_plugin_enabled("docker") && !self.project_safe_mode();
+        self.poll_docker_services(ui.ctx());
         let events = egui::Panel::left("service_tree")
             .resizable(true)
             .default_size(440.0)

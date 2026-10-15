@@ -2,12 +2,10 @@
 //! Colima, remote `DOCKER_HOST`s and Podman's docker-compatible CLI):
 //! containers, images and Compose projects, plus lifecycle commands.
 
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::time::Duration;
-
-use anyhow::{bail, Context};
 use serde::Deserialize;
+use std::time::Duration;
+mod supervised;
+pub use supervised::{Capture, SnapshotTask};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -85,6 +83,7 @@ pub struct Snapshot {
     pub containers: Vec<Container>,
     pub images: Vec<Image>,
     pub compose: Vec<ComposeProject>,
+    pub warnings: Vec<String>,
 }
 
 /// `docker ps --format '{{json .}}'` / `docker images --format '{{json .}}'`: one JSON object per line.
@@ -108,81 +107,15 @@ pub fn parse_compose_ls(out: &str) -> Vec<ComposeProject> {
     serde_json::from_str(out.trim()).unwrap_or_else(|_| parse_lines(out))
 }
 
-/// Runs `program args…` with a timeout; returns stdout or an error with stderr.
+/// Runs a captured command with a timeout. Timeout/cancellation cleans the
+/// complete owned process tree and drains both bounded readers before returning.
 pub fn run(program: &str, args: &[&str], timeout: Duration) -> anyhow::Result<String> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("cannot run {program}"))?;
-    let (tx, rx) = mpsc::channel();
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-    std::thread::spawn(move || {
-        use std::io::Read;
-        let mut out = String::new();
-        let mut err = String::new();
-        if let Some(s) = stdout.as_mut() {
-            let _ = s.read_to_string(&mut out);
-        }
-        if let Some(s) = stderr.as_mut() {
-            let _ = s.read_to_string(&mut err);
-        }
-        let _ = tx.send((out, err));
-    });
-    match rx.recv_timeout(timeout) {
-        Ok((out, err)) => {
-            let status = child.wait()?;
-            if status.success() {
-                Ok(out)
-            } else {
-                // Some wrappers (e.g. the WSL stub) explain themselves on stdout.
-                let msg = if err.trim().is_empty() {
-                    out.trim()
-                } else {
-                    err.trim()
-                };
-                bail!(
-                    "{}",
-                    if msg.is_empty() {
-                        format!("{program} exited with {status}")
-                    } else {
-                        msg.lines().next().unwrap_or(msg).to_string()
-                    }
-                )
-            }
-        }
-        Err(_) => {
-            let _ = child.kill();
-            bail!("{program} {} timed out", args.join(" "))
-        }
-    }
+    supervised::run_compat(program, args, timeout)
 }
 
 /// Collects containers, images and Compose projects.
 pub fn snapshot(program: &str) -> anyhow::Result<Snapshot> {
-    let t = Duration::from_secs(10);
-    let server_version = run(program, &["version", "--format", "{{.Server.Version}}"], t)?
-        .trim()
-        .to_string();
-    let containers = parse_containers(&run(
-        program,
-        &["ps", "-a", "--no-trunc", "--format", "{{json .}}"],
-        t,
-    )?);
-    let images =
-        parse_images(&run(program, &["images", "--format", "{{json .}}"], t).unwrap_or_default());
-    let compose = parse_compose_ls(
-        &run(program, &["compose", "ls", "--all", "--format", "json"], t).unwrap_or_default(),
-    );
-    Ok(Snapshot {
-        server_version,
-        containers,
-        images,
-        compose,
-    })
+    supervised::snapshot_compat(program)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,6 +163,7 @@ pub fn compose_args(project: &ComposeProject, verb: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     const PS: &str = r#"{"Command":"\"python app.py\"","CreatedAt":"2026-10-01 10:00:00 +0000 UTC","ID":"3f2c1b","Image":"python:3.12","Labels":"com.docker.compose.project=shop,com.docker.compose.service=web","Names":"shop-web-1","Ports":"0.0.0.0:8000->8000/tcp","State":"running","Status":"Up 2 hours"}
 {"Command":"\"redis-server\"","ID":"9a8b7c","Image":"redis:7","Labels":"","Names":"cache","Ports":"","State":"exited","Status":"Exited (0) 3 days ago"}

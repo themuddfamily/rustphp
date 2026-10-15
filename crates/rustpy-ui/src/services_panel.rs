@@ -9,6 +9,8 @@ use rustpy_run::SessionStatus;
 
 use crate::theme::UiTheme;
 mod tabs;
+mod docker_state;
+pub use docker_state::DockerState;
 
 pub enum ServicesEvent {
     Select(ServiceId),
@@ -113,47 +115,6 @@ pub struct ServicesPanel {
     pub debug_inputs: std::collections::HashMap<u64, String>,
 }
 
-/// Docker node of the Services tool window (refreshed in the background).
-#[derive(Default)]
-pub struct DockerState {
-    pub snapshot: Option<Result<rustpy_docker::Snapshot, String>>,
-    rx: Option<std::sync::mpsc::Receiver<Result<rustpy_docker::Snapshot, String>>>,
-    last_refresh: f64,
-    pub program: String,
-    pub force_refresh: bool,
-}
-
-impl DockerState {
-    fn poll(&mut self, now: f64, ctx: &egui::Context) {
-        if let Some(rx) = &self.rx {
-            if let Ok(r) = rx.try_recv() {
-                self.snapshot = Some(r);
-                self.rx = None;
-                self.last_refresh = now;
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(250));
-            }
-            return;
-        }
-        let stale = self.snapshot.is_none() || now - self.last_refresh > 10.0 || self.force_refresh;
-        if stale {
-            self.force_refresh = false;
-            let program = if self.program.is_empty() {
-                "docker".to_string()
-            } else {
-                self.program.clone()
-            };
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(rustpy_docker::snapshot(&program).map_err(|e| e.to_string()));
-            });
-            self.rx = Some(rx);
-            self.last_refresh = now;
-        }
-        ctx.request_repaint_after(Duration::from_secs(10));
-    }
-}
-
 impl ServicesPanel {
     pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
         self.accessibility_blocked = !available;
@@ -191,12 +152,15 @@ impl ServicesPanel {
     fn docker_ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, events: &mut Vec<ServicesEvent>) {
         use rustpy_docker::{compose_args, container_args, ContainerAction};
         let now = ui.input(|i| i.time);
+        let mut refresh_requested=false;
+        if self.docker.pending().is_some(){ui.horizontal(|ui|{ui.label("Docker refresh is running or draining");if ui.small_button("Cancel refresh").clicked(){self.docker.cancel();}});}
+        if self.docker.paused(){ui.horizontal(|ui|{ui.label("Docker refresh paused");if ui.small_button("Refresh Docker").clicked(){refresh_requested=true;}});}
         let open = egui::CollapsingHeader::new(egui::RichText::new("Docker").strong())
             .id_salt("svc_docker")
             .default_open(true)
             .show(ui, |ui| match &self.docker.snapshot {
                 None => {
-                    ui.label(egui::RichText::new("Connecting…").color(theme.text_dim));
+                    ui.label(egui::RichText::new(if self.docker.paused(){"Refresh cancelled"}else{"Waiting for Docker snapshot…"}).color(theme.text_dim));
                 }
                 Some(Err(e)) => {
                     ui.label(
@@ -204,10 +168,11 @@ impl ServicesPanel {
                             .color(theme.text_dim),
                     );
                     if ui.small_button("Retry").clicked() {
-                        self.docker.force_refresh = true;
+                        refresh_requested = true;
                     }
                 }
                 Some(Ok(snap)) => {
+                    for warning in &snap.warnings{ui.colored_label(theme.warning,warning);}
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new(format!("Engine {}", snap.server_version))
@@ -215,7 +180,7 @@ impl ServicesPanel {
                                 .small(),
                         );
                         if ui.small_button("⟳").on_hover_text("Refresh").clicked() {
-                            self.docker.force_refresh = true;
+                            refresh_requested = true;
                         }
                     });
                     egui::CollapsingHeader::new(format!("Containers ({})", snap.containers.len()))
@@ -440,8 +405,9 @@ impl ServicesPanel {
                         });
                 }
             });
+        if refresh_requested{self.docker.request_refresh();}
         if open.fully_open() || open.openness > 0.0 {
-            self.docker.poll(now, ui.ctx());
+            self.docker.refresh_if_needed(now, ui.ctx());
         }
     }
 
