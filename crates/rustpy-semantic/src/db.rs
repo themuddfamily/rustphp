@@ -1118,6 +1118,45 @@ impl Analysis {
             || self.project_buffer_has_import_authority(path, name)
     }
 
+    // This predicate only consults immutable resolver policy and FileInfo;
+    // it must never acquire the files lock or resolve/load another module.
+    fn module_cache_admits(&self, name: &str, file: &FileInfo, selected: Option<&Path>) -> bool {
+        let selected_file = selected.is_some_and(|path| path == file.path.as_path());
+        let project_buffer =
+            file.is_open && self.project_buffer_has_import_authority(&file.path, name);
+        let selected_priority =
+            selected.is_some_and(|path| self.selected_path_has_import_priority(path, name));
+        !self.resolver.is_excluded(&file.path)
+            && (selected_file || (project_buffer && !selected_priority))
+    }
+
+    fn publish_module_result(
+        &self,
+        name: &str,
+        selected: Option<&Path>,
+        result: Option<Arc<FileInfo>>,
+    ) -> Option<Arc<FileInfo>> {
+        let mut files = self.files.write();
+        // Loading/parsing happened outside this lock. An editor may have
+        // published the authoritative provider or newer overlay meanwhile.
+        // Recheck under the same lock that publishes the result so a late
+        // library completion cannot replace that winner (including with None).
+        let current = files
+            .by_module
+            .get(name)
+            .and_then(|id| *id)
+            .and_then(|id| files.by_id.get(&id));
+        if let Some(current) =
+            current.filter(|file| self.module_cache_admits(name, file, selected))
+        {
+            return Some(current.clone());
+        }
+        files
+            .by_module
+            .insert(name.to_string(), result.as_ref().map(|file| file.id));
+        result
+    }
+
     /// The file implementing a dotted module name, if resolvable.
     pub fn module(&self, name: &str) -> Option<Arc<FileInfo>> {
         // The name cache is populated by indexing and editor buffers as well as
@@ -1132,54 +1171,55 @@ impl Analysis {
         } else {
             self.resolver.resolve(name)
         };
+        let selected_path = match &src {
+            Some(ModuleSource::File { path, .. }) | Some(ModuleSource::Binary(path)) => {
+                Some(path.clone())
+            }
+            Some(ModuleSource::Namespace(path)) => Some(path.join("__init__.py")),
+            Some(ModuleSource::Stub(stub)) => Some(PathBuf::from(format!(
+                "<typeshed>/{}.pyi",
+                stub.replace('.', "/")
+            ))),
+            None => None,
+        }
+        .map(|path| {
+            if self.frozen || path.starts_with("<typeshed>") {
+                path
+            } else {
+                normalize_path(&path)
+            }
+        });
         let hit = self.files.read().by_module.get(name).copied();
         match hit {
             Some(None) => {
                 if self.frozen {
                     self.missing_dependency.store(true, Ordering::Release);
                 }
-                src.as_ref()?;
             }
             Some(Some(id)) => {
                 let cached = self.files.read().by_id.get(&id).cloned();
-                if let Some(f) = match cached {
+                let observed = match cached {
                     Some(f) => self.fresh(f, false),
                     None => self.file(id),
-                } {
-                    let selected_path = match &src {
-                        Some(ModuleSource::File { path, .. })
-                        | Some(ModuleSource::Binary(path)) => Some(path.clone()),
-                        Some(ModuleSource::Namespace(path)) => Some(path.join("__init__.py")),
-                        Some(ModuleSource::Stub(stub)) => Some(PathBuf::from(format!(
-                            "<typeshed>/{}.pyi",
-                            stub.replace('.', "/")
-                        ))),
-                        None => None,
-                    };
-                    let selected = selected_path.as_ref().is_some_and(|path| {
-                        if self.frozen || path.starts_with("<typeshed>") {
-                            path == &f.path
-                        } else {
-                            normalize_path(path) == f.path
-                        }
-                    });
-                    // Unsaved source modules may not exist on disk yet. Retain
-                    // their project authority, but never override an explicit
-                    // stub library or a different selected project provider.
-                    let project_buffer = f.is_open
-                        && self.project_buffer_has_import_authority(&f.path, name);
-                    let selected_priority = selected_path
-                        .as_ref()
-                        .is_some_and(|path| self.selected_path_has_import_priority(path, name));
-                    if !self.resolver.is_excluded(&f.path)
-                        && (selected || (project_buffer && !selected_priority))
-                    {
-                        return Some(f);
-                    }
+                };
+                if let Some(file) = observed
+                    .as_ref()
+                    .filter(|file| self.module_cache_admits(name, file, selected_path.as_deref()))
+                {
+                    return Some(file.clone());
                 }
                 // Gone or excluded from imports: resolve the name again. Explicit
-                // file_for_path/editor ownership remains available.
-                self.files.write().by_module.remove(name);
+                // file_for_path/editor ownership remains available. Never erase
+                // a provider/overlay installed after the rejected observation.
+                let mut files = self.files.write();
+                let unchanged = match (observed.as_ref(), files.by_id.get(&id)) {
+                    (Some(observed), Some(current)) => Arc::ptr_eq(observed, current),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if unchanged && files.by_module.get(name) == Some(&Some(id)) {
+                    files.by_module.remove(name);
+                }
             }
             None => {}
         }
@@ -1202,11 +1242,7 @@ impl Analysis {
             Some(ModuleSource::Binary(path)) => self.binary_module(&path, Some(name.to_string())),
             None => None,
         };
-        self.files
-            .write()
-            .by_module
-            .insert(name.to_string(), result.as_ref().map(|f| f.id));
-        result
+        self.publish_module_result(name, selected_path.as_deref(), result)
     }
 
     /// Resolve from a module's SDK without allowing another module's cached
@@ -1694,6 +1730,84 @@ impl Analysis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_library_publication_keeps_the_intervening_project_overlay() {
+        let root = Path::new("/module-publication-interleave");
+        let db = Arc::new(Analysis::for_project(root));
+        let loaded = Arc::new(std::sync::Barrier::new(2));
+        let publish = Arc::new(std::sync::Barrier::new(2));
+        let worker = {
+            let db = db.clone();
+            let loaded = loaded.clone();
+            let publish = publish.clone();
+            std::thread::spawn(move || {
+                let path = PathBuf::from("<typeshed>/random.pyi");
+                let library = db
+                    .insert_virtual(
+                        path.clone(),
+                        Some("random".into()),
+                        crate::typeshed::stub_for_module("random").unwrap().into(),
+                        true,
+                    )
+                    .unwrap();
+                // Exactly the module() interleaving: library load is complete,
+                // but its name-map publication has not happened yet.
+                loaded.wait();
+                publish.wait();
+                db.publish_module_result("random", Some(&path), Some(library))
+                    .unwrap()
+            })
+        };
+        loaded.wait();
+        let path = root.join("random.py");
+        db.set_file_text(&path, "local = 1\n");
+        let id = db.set_file_text(&path, "local = 2\n");
+        let latest = db.file(id).unwrap();
+        publish.wait();
+        let winner = worker.join().unwrap();
+        assert!(Arc::ptr_eq(&winner, &latest));
+        assert!(Arc::ptr_eq(&db.module("random").unwrap(), &latest));
+        assert_eq!(&*winner.text, "local = 2\n");
+
+        let unknown = root.join("new_project_module.py");
+        let id = db.set_file_text(&unknown, "value = 3\n");
+        let winner = db
+            .publish_module_result("new_project_module", None, None)
+            .unwrap();
+        assert_eq!(
+            winner.id, id,
+            "a late negative lookup must not erase an open module"
+        );
+    }
+
+    #[test]
+    fn publication_recheck_preserves_explicit_stubs_and_protected_builtins() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path().join("project");
+        let custom = directory.path().join("custom");
+        std::fs::create_dir_all(&custom).unwrap();
+        let stub = custom.join("random.pyi");
+        std::fs::write(&stub, "custom_value: int\n").unwrap();
+        let db = Analysis::new(
+            ModuleResolver::new(vec![project.clone()], Vec::new(), (3, 12))
+                .with_stub_roots([custom]),
+        );
+        let selected = db.module("random").unwrap();
+        db.set_file_text(&project.join("random.py"), "project_value = 1\n");
+        let winner = db
+            .publish_module_result("random", Some(&stub), None)
+            .unwrap();
+        assert!(Arc::ptr_eq(&winner, &selected));
+        assert_eq!(winner.path, stub);
+
+        let selected = db.builtins().unwrap();
+        db.set_file_text(&project.join("builtins.py"), "project_value = 2\n");
+        let winner = db
+            .publish_module_result("builtins", Some(&selected.path), None)
+            .unwrap();
+        assert!(Arc::ptr_eq(&winner, &selected));
+    }
 
     #[test]
     fn scoped_sdk_imports_keep_distinct_providers_and_snapshot_environments() {
