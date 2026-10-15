@@ -1,6 +1,8 @@
 //! Project usage scans and call-site aggregation. Semantic queries resolve
 //! and classify symbols; this owner controls candidate loading and execution.
 
+pub mod results;
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};

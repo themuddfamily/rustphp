@@ -246,6 +246,8 @@ actions! {
     ReplaceStructurally => ("StructuralSearchPlugin.StructuralReplaceAction", "Replace Structurally…", []),
     ReplaceInFiles => ("ReplaceInPath", "Replace in Files…", ["Ctrl+Shift+R"]),
     FindUsages => ("FindUsages", "Find Usages", ["Alt+F7"]),
+    FindUsagesInFile => ("FindUsagesInFile", "Find Usages in File", ["Alt+Shift+F7"]),
+    FindUsagesSettings => ("FindUsagesSettings", "Find Usages Settings", []),
     ShowUsages => ("ShowUsages", "Show Usages", ["Ctrl+Alt+F7"]),
     HighlightUsagesInFile => ("HighlightUsagesInFile", "Highlight Usages in File", ["Ctrl+Shift+F7"]),
     // ----- Navigate --------------------------------------------------------

@@ -187,6 +187,7 @@ mod todo_settings_ui;
 #[cfg(test)]
 mod tool_tree_accessibility_tests;
 mod tool_window_accessibility;
+mod usage_results_ui;
 mod virtual_insertions;
 #[cfg(test)]
 mod virtual_space_connected_tests;
@@ -703,6 +704,7 @@ pub struct IdeApp {
     /// Find Usages results shown in the Find tool window.
     usages: Vec<Usage>,
     usages_title: String,
+    usage_ui: usage_results_ui::UsageUi,
     /// Line and exception breakpoints.
     breakpoints: crate::breakpoints::BreakpointStore,
     debug: Option<DebugSession>,
@@ -953,6 +955,7 @@ impl IdeApp {
             quick_doc_at: None,
             usages: Vec::new(),
             usages_title: String::new(),
+            usage_ui: Default::default(),
             breakpoints: Default::default(),
             debug: None,
             debug_panel: DebugPanel::default(),
@@ -5837,6 +5840,11 @@ impl IdeApp {
             ShowIntentionActions => self.open_intentions(),
             ParameterInfo => self.update_param_info(true),
             FindUsages => self.find_usages(),
+            FindUsagesInFile => {
+                self.usage_ui.in_file();
+                self.find_usages();
+            }
+            FindUsagesSettings => self.open_usage_settings(),
             HighlightUsagesInFile => self.highlight_usages_sticky(),
             Rename => self.rename_at_caret(),
             OptimizeImports => {
@@ -8805,91 +8813,6 @@ impl IdeApp {
             tab.state
                 .set_carets(vec![crate::editor::Caret::new(r.start(), r.end())]);
             self.focus_editor = true;
-        }
-    }
-
-    /// Find tool window: usages results.
-    fn usages_view(&mut self, ui: &mut egui::Ui) {
-        let theme = self.theme.clone();
-        if self.usages.is_empty() {
-            ui.label(
-                egui::RichText::new(
-                    "No usages searched yet. Use Find Usages (Alt+F7) on a symbol.",
-                )
-                .color(theme.text_dim),
-            );
-            return;
-        }
-        ui.label(egui::RichText::new(&self.usages_title).strong());
-        ui.separator();
-        let root = self
-            .project
-            .as_ref()
-            .map(|p| p.root.clone())
-            .unwrap_or_default();
-        let mut open: Option<(PathBuf, TextRange)> = None;
-        egui::ScrollArea::vertical()
-            .id_salt("usages")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let mut last: Option<&Path> = None;
-                for u in &self.usages {
-                    if last != Some(u.path.as_path()) {
-                        ui.label(
-                            egui::RichText::new(
-                                u.path
-                                    .strip_prefix(&root)
-                                    .unwrap_or(&u.path)
-                                    .display()
-                                    .to_string(),
-                            )
-                            .strong()
-                            .color(theme.text),
-                        );
-                        last = Some(u.path.as_path());
-                    }
-                    // "dynamic": matched by name on an object of unknown type.
-                    let kind = if u.is_definition {
-                        "def "
-                    } else if u.dynamic {
-                        "dynamic "
-                    } else if u.is_write {
-                        "write "
-                    } else {
-                        "read "
-                    };
-                    let resp = ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        ui.label(
-                            egui::RichText::new(format!("{:>4}", u.line + 1))
-                                .monospace()
-                                .color(theme.text_dim),
-                        );
-                        ui.label(
-                            egui::RichText::new(kind)
-                                .color(if u.is_write {
-                                    theme.warning
-                                } else {
-                                    theme.text_dim
-                                })
-                                .small(),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(u.line_text.trim())
-                                    .monospace()
-                                    .color(theme.text),
-                            )
-                            .sense(Sense::click()),
-                        )
-                    });
-                    if resp.inner.clicked() {
-                        open = Some((u.path.clone(), u.range));
-                    }
-                }
-            });
-        if let Some((p, r)) = open {
-            self.navigate_to(&p, r);
         }
     }
 
