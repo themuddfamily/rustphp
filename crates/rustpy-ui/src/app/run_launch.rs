@@ -24,6 +24,39 @@ fn is_test_kind(cfg: &RunConfig) -> bool {
     ) || matches!(&cfg.kind,RunConfigKind::PythonModule{module}if module=="doctest")
 }
 
+/// Run overrides win; otherwise the target file's module supplies its SDK
+/// and default working directory. Resolve targets before changing that directory.
+fn materialize_project_run_config(cfg: &RunConfig, root: &Path, model: &rustpy_project::ProjectModel) -> RunConfig {
+    let mut launch = cfg.clone();
+    let script = cfg.script_path(root);
+    let target = match &cfg.kind {
+        RunConfigKind::Pytest { target, .. } | RunConfigKind::Unittest { target } => Some(target.split("::").next().unwrap_or(target)),
+        _ => None,
+    };
+    let anchor = script.clone().or_else(|| target.filter(|target| !target.is_empty()).map(|target| {
+        let path = PathBuf::from(target);
+        if path.is_absolute() { path } else { cfg.working_dir_in(root).join(path) }
+    })).unwrap_or_else(|| cfg.working_dir_in(root));
+    let anchor = rustpy_core::vfs::normalize_path(&anchor);
+    if launch.interpreter.is_none() { launch.interpreter = model.sdk_for(&anchor).map(Path::to_path_buf); }
+    if let Some(module) = model.module_for(&anchor) {
+        if cfg.working_dir.is_none() || (cfg.temporary && cfg.working_dir_in(root) == root) {
+            launch.working_dir = Some(module.content_root.clone());
+            match &mut launch.kind {
+                RunConfigKind::Python { script: path } | RunConfigKind::ShellScript { script: path } => {
+                    if let Some(script) = script { *path = script; }
+                }
+                RunConfigKind::Pytest { target, .. } | RunConfigKind::Unittest { target } if !target.is_empty() => {
+                    let suffix = target.find("::").map(|index| target[index..].to_owned()).unwrap_or_default();
+                    *target = format!("{}{suffix}", anchor.display());
+                }
+                _ => {},
+            }
+        }
+    }
+    launch
+}
+
 impl IdeApp {
     fn project_root(&self) -> PathBuf {
         self.project
@@ -54,6 +87,9 @@ impl IdeApp {
             }
         }
         let root = self.project_root();
+        if let Some(project) = &self.project {
+            launch = materialize_project_run_config(&launch, &root, &project.tree.model());
+        }
         if !launch.env.contains_key("PYTHONPATH")
             && !launch.load_env(&root).0.contains_key("PYTHONPATH")
         {
@@ -320,7 +356,8 @@ impl IdeApp {
             return Some(cfg);
         }
         let root = self.project_root();
-        let interp = cfg.interpreter.clone().or_else(|| {
+        let routed = self.launch_cfg(&cfg);
+        let interp = routed.interpreter.clone().or_else(|| {
             self.project
                 .as_ref()
                 .and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()))
@@ -1135,6 +1172,30 @@ impl IdeApp {
 mod tests {
     /// Every action of the Run menu has its own `handle_action` arm ("Debug…"
     /// used to end in the "is not implemented yet" catch-all).
+    #[test]
+    fn module_run_sdk_and_cwd_follow_target_and_preserve_explicit_overrides() {
+        let root = Path::new("/work/app");
+        let module = PathBuf::from("/work/service");
+        let model = rustpy_project::ProjectModel {
+            sdk: Some(PathBuf::from("/python/project")),
+            modules: vec![rustpy_project::project::ProjectModule { content_root: module.clone(), sdk: Some(PathBuf::from("/python/service")), ..Default::default() }],
+            ..Default::default()
+        };
+        let config = RunConfig::for_script(&module.join("main.py"));
+        let launch = materialize_project_run_config(&config, root, &model);
+        assert_eq!(launch.interpreter.as_deref(), Some(Path::new("/python/service")));
+        assert_eq!(launch.working_dir, Some(module.clone()));
+        let mut explicit = config;
+        explicit.interpreter = Some(PathBuf::from("/python/override"));
+        explicit.working_dir = Some(PathBuf::from("/work/custom"));
+        let launch = materialize_project_run_config(&explicit, root, &model);
+        assert_eq!(launch.interpreter, explicit.interpreter);
+        assert_eq!(launch.working_dir, explicit.working_dir);
+        let test = RunConfig::for_pytest("../service/tests/test_api.py::test_get", root);
+        let launch = materialize_project_run_config(&test, root, &model);
+        assert_eq!(launch.interpreter.as_deref(), Some(Path::new("/python/service")));
+    }
+
     #[test]
     fn run_menu_actions_are_handled() {
         let src = include_str!("../app.rs");

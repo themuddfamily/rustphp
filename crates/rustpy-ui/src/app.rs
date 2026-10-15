@@ -1683,15 +1683,24 @@ impl IdeApp {
         // Stub `sys.version_info` / `sys.platform` branches follow the interpreter;
         // source and content roots apply even without one.
         let model = p.tree.model();
-        let selected = model.sdk.as_deref().and_then(|sdk| p.interpreters.iter().find(|interpreter| interpreter.path == sdk))
-            .or_else(|| if model.sdk.is_none() { p.interpreter.as_ref() } else { None });
+        let registry = rustpy_project::environment_manager::Registry::load(&rustpy_project::environment_manager::registry_path());
+        let interpreters: Vec<_> = p.interpreters.iter().cloned().map(|mut interpreter| {
+            registry.apply_paths(&mut interpreter);
+            interpreter
+        }).collect();
+        let current = p.interpreter.clone().map(|mut interpreter| {
+            registry.apply_paths(&mut interpreter);
+            interpreter
+        });
+        let selected = model.sdk.as_deref().and_then(|sdk| interpreters.iter().find(|interpreter| interpreter.path == sdk))
+            .or_else(|| if model.sdk.is_none() { current.as_ref() } else { None });
         let mut resolver = code_insight::resolver_for(roots.clone(), selected)
             .with_stub_roots(self.settings.python_stub_roots.iter().cloned())
             .with_excluded(p.tree.excluded.iter().cloned());
         if let Some(level) = model.language_level { resolver.python_version = level; }
         for module in &model.modules {
             let sdk = module.sdk.as_deref().or(model.sdk.as_deref());
-            let interpreter = sdk.and_then(|sdk| p.interpreters.iter().find(|interpreter| interpreter.path == sdk))
+            let interpreter = sdk.and_then(|sdk| interpreters.iter().find(|interpreter| interpreter.path == sdk))
                 .or_else(|| if sdk.is_none() { selected } else { None });
             let mut module_roots = vec![module.content_root.clone()];
             module_roots.extend(roots.iter().filter(|root| root.starts_with(&module.content_root) && **root != module.content_root).cloned());
