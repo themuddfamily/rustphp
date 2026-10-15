@@ -1,0 +1,482 @@
+//! Explicit remote discovery: only configured, admitted targets are executed.
+use super::interpreter::{InterpreterMetadata, InvalidInterpreter};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteKind {
+    Wsl,
+    Ssh,
+    Docker,
+    Compose,
+    Vagrant,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteCandidate {
+    pub kind: RemoteKind,
+    pub target: String,
+    pub python: String,
+    /// Compose/Vagrant commands must run against this explicitly selected project.
+    pub project_root: PathBuf,
+}
+impl RemoteCandidate {
+    pub fn label(&self) -> String {
+        format!("{:?}: {}", self.kind, self.target)
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        for value in [&self.target, &self.python] {
+            if value.contains(['\0', '\n', '\r']) {
+                return Err("Target and Python must be single-line values".into());
+            }
+        }
+        if self.python.trim().is_empty() || self.python.starts_with('-') {
+            return Err("Choose a Python executable".into());
+        }
+        if self.target.starts_with('-') || (self.target.is_empty() && self.kind != RemoteKind::Wsl)
+        {
+            return Err("Choose a target".into());
+        }
+        if !self.project_root.is_absolute() {
+            return Err("Choose an absolute project directory".into());
+        }
+        Ok(())
+    }
+}
+
+/// The caller supplies the admitted transport. Enumeration never opens a host,
+/// starts a container, reads SSH config, or guesses a Vagrant machine.
+pub fn discover_configured(
+    configured: &[RemoteCandidate],
+    trusted: bool,
+    mut admitted_transport: impl FnMut(&RemoteCandidate) -> Result<InterpreterMetadata, String>,
+) -> Vec<Result<InterpreterMetadata, InvalidInterpreter>> {
+    configured
+        .iter()
+        .take(64)
+        .map(|candidate| {
+            let result = candidate.validate().and_then(|_| {
+                if !trusted {
+                    return Err("Project trust is required".into());
+                }
+                admitted_transport(candidate)
+            });
+            result.map_err(|reason| InvalidInterpreter {
+                path: PathBuf::from(candidate.label()),
+                kind: "remote".into(),
+                reason,
+            })
+        })
+        .collect()
+}
+
+fn quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// A wrapper is the admitted transport adapter used by run, console and probes.
+/// No remote connection is performed while constructing it. Arguments remain
+/// arguments even when targets, project paths or Python paths contain spaces.
+pub fn install_wrapper(candidate: &RemoteCandidate, directory: &Path) -> Result<PathBuf, String> {
+    candidate.validate()?;
+    if cfg!(windows) {
+        return install_windows_wrapper(candidate, directory);
+    }
+    let (tool, prefix, shell_remote): (&str, Vec<String>, bool) = match candidate.kind {
+        RemoteKind::Ssh => (
+            "ssh",
+            vec![
+                "-o".into(),
+                "BatchMode=yes".into(),
+                "-o".into(),
+                "ConnectTimeout=5".into(),
+                "-o".into(),
+                "StrictHostKeyChecking=yes".into(),
+                "--".into(),
+                candidate.target.clone(),
+            ],
+            true,
+        ),
+        RemoteKind::Docker => (
+            "docker",
+            vec![
+                "run".into(),
+                "--rm".into(),
+                "-i".into(),
+                "-v".into(),
+                format!("{}:/work", candidate.project_root.display()),
+                "-w".into(),
+                "/work".into(),
+                candidate.target.clone(),
+            ],
+            false,
+        ),
+        RemoteKind::Compose => (
+            "docker",
+            vec![
+                "compose".into(),
+                "exec".into(),
+                "-T".into(),
+                "--".into(),
+                candidate.target.clone(),
+            ],
+            false,
+        ),
+        RemoteKind::Wsl => (
+            "wsl.exe",
+            if candidate.target.is_empty() {
+                vec!["--exec".into()]
+            } else {
+                vec![
+                    "--distribution".into(),
+                    candidate.target.clone(),
+                    "--exec".into(),
+                ]
+            },
+            false,
+        ),
+        RemoteKind::Vagrant => (
+            "vagrant",
+            vec!["ssh".into(), candidate.target.clone(), "-c".into()],
+            true,
+        ),
+    };
+    let executable =
+        which::which(tool).map_err(|_| format!("Required tool {tool} is not installed"))?;
+    let mut script = format!(
+        "#!/bin/sh\ncd -- {} || exit 125\n",
+        quote(&candidate.project_root.to_string_lossy())
+    );
+    let program = std::iter::once(executable.to_string_lossy().into_owned())
+        .chain(prefix)
+        .map(|v| quote(&v))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if shell_remote {
+        // sed quotes each argv word for the one remote shell command ssh accepts.
+        script.push_str("remote_quote() { printf \"'\"; printf '%s' \"$1\" | sed \"s/'/'\\\\''/g\"; printf \"'\"; }\n");
+        script.push_str(&format!("remote=$(remote_quote {})\nfor arg do remote=\"$remote $(remote_quote \"$arg\")\"; done\nexec {program} \"$remote\"\n", quote(&candidate.python)));
+    } else {
+        script.push_str(&format!(
+            "exec {program} {} \"$@\"\n",
+            quote(&candidate.python)
+        ));
+    }
+    use sha2::{Digest, Sha256};
+    let key = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(candidate).map_err(|e| e.to_string())?)
+    );
+    std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+    let wrapper = directory.join(format!("remote-{key}.sh"));
+    std::fs::write(&wrapper, script).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    std::fs::write(
+        directory.join(format!("remote-{key}.json")),
+        serde_json::to_vec(candidate).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(wrapper)
+}
+
+/// Read only explicitly configured targets belonging to this project.
+pub fn configured_candidates(directory: &Path, root: &Path) -> Vec<RemoteCandidate> {
+    let mut files: Vec<_> = std::fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .take(4096)
+        .map(|e| e.path())
+        .collect();
+    files.sort();
+    files
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .filter_map(|p| {
+            let bytes = std::fs::read(p).ok()?;
+            if bytes.len() > 65536 {
+                return None;
+            }
+            let candidate: RemoteCandidate = serde_json::from_slice(&bytes).ok()?;
+            (candidate.project_root == root && candidate.validate().is_ok()).then_some(candidate)
+        })
+        .take(64)
+        .collect()
+}
+
+/// One outstanding explicit probe per process. Dropping the dialog revokes
+/// delivery; a timed subprocess already in flight is reaped within eight seconds.
+pub struct ProbeJob<T> {
+    pub receiver: crossbeam_channel::Receiver<T>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl<T> Drop for ProbeJob<T> {
+    fn drop(&mut self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+static EXPLICIT_PROBE_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+impl<T: Send + 'static> ProbeJob<T> {
+    fn start(work: impl FnOnce() -> T + Send + 'static) -> Result<Self, String> {
+        use std::sync::atomic::Ordering;
+        EXPLICIT_PROBE_ACTIVE
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| "An interpreter probe is already running".to_string())?;
+        let (tx, receiver) = crossbeam_channel::bounded(1);
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let token = cancelled.clone();
+        let spawn = std::thread::Builder::new()
+            .name("interpreter-probe".into())
+            .spawn(move || {
+                struct Active;
+                impl Drop for Active {
+                    fn drop(&mut self) {
+                        EXPLICIT_PROBE_ACTIVE.store(false, Ordering::Release);
+                    }
+                }
+                let _active = Active;
+                if token.load(Ordering::Acquire) {
+                    return;
+                }
+                let result = work();
+                if !token.load(Ordering::Acquire) {
+                    let _ = tx.send(result);
+                }
+            });
+        if let Err(error) = spawn {
+            EXPLICIT_PROBE_ACTIVE.store(false, Ordering::Release);
+            return Err(error.to_string());
+        }
+        Ok(Self {
+            receiver,
+            cancelled,
+        })
+    }
+}
+pub type DiscoveryJob = ProbeJob<Result<InterpreterMetadata, String>>;
+pub type WslRegistrationJob = ProbeJob<Result<Vec<String>, String>>;
+impl ProbeJob<Result<Vec<String>, String>> {
+    pub fn registrations() -> Result<Self, String> {
+        Self::start(registered_wsl_distributions)
+    }
+}
+impl ProbeJob<Result<InterpreterMetadata, String>> {
+    pub fn local(path: PathBuf, trusted: bool) -> Result<Self, String> {
+        if !trusted {
+            return Err("Project trust is required to execute an interpreter".into());
+        }
+        Self::start(move || {
+            super::interpreter::probe_detailed(&path, "custom").map_err(|e| e.label())
+        })
+    }
+    pub fn remote(
+        candidate: RemoteCandidate,
+        directory: PathBuf,
+        trusted: bool,
+    ) -> Result<Self, String> {
+        if !trusted {
+            return Err("Project trust is required to execute a remote interpreter".into());
+        }
+        candidate.validate()?;
+        Self::start(move || {
+            discover_configured(std::slice::from_ref(&candidate), true, |admitted| {
+                let path = install_wrapper(admitted, &directory)?;
+                super::interpreter::probe_detailed(&path, &admitted.label()).map_err(|e| e.label())
+            })
+            .pop()
+            .ok_or("No configured interpreter")?
+            .map_err(|e| e.label())
+        })
+    }
+}
+
+fn install_windows_wrapper(
+    candidate: &RemoteCandidate,
+    directory: &Path,
+) -> Result<PathBuf, String> {
+    let adapter_python = ["python.exe", "python3.exe", "py.exe"]
+        .iter()
+        .find_map(|p| which::which(p).ok())
+        .ok_or("A local Python is required for the Windows remote transport adapter")?;
+    if adapter_python.starts_with(&candidate.project_root) {
+        return Err("The transport adapter must be installed outside the project".into());
+    }
+    let tool = match candidate.kind {
+        RemoteKind::Wsl => "wsl.exe",
+        RemoteKind::Ssh => "ssh.exe",
+        RemoteKind::Docker | RemoteKind::Compose => "docker.exe",
+        RemoteKind::Vagrant => "vagrant.exe",
+    };
+    let tool = which::which(tool).map_err(|_| format!("Required tool {tool} is not installed"))?;
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(candidate).map_err(|e| e.to_string())?;
+    let key = format!("{:x}", Sha256::digest(&bytes));
+    std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+    let adapter = directory.join(format!("remote-{key}.py"));
+    let config = serde_json::json!({"tool":tool, "candidate":candidate});
+    let config_literal = serde_json::to_string(&config.to_string()).map_err(|e| e.to_string())?;
+    let script = format!(
+        r#"import json, shlex, subprocess, sys
+config = json.loads({config_literal})
+c = config['candidate']
+kind = c['kind']
+target = c['target']
+python = [c['python']] + sys.argv[1:]
+if kind == 'wsl':
+    args = (['--distribution', target] if target else []) + ['--exec'] + python
+elif kind == 'ssh':
+    args = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=yes', '--', target, shlex.join(python)]
+elif kind == 'docker':
+    args = ['run', '--rm', '-i', '-v', c['project_root'] + ':/work', '-w', '/work', target] + python
+elif kind == 'compose':
+    args = ['compose', 'exec', '-T', '--', target] + python
+elif kind == 'vagrant':
+    args = ['ssh', target, '-c', shlex.join(python)]
+else:
+    raise SystemExit('Unsupported interpreter transport')
+raise SystemExit(subprocess.call([config['tool']] + args, cwd=c['project_root']))
+"#
+    );
+    std::fs::write(&adapter, script).map_err(|e| e.to_string())?;
+    // cmd's percent expansion applies to the generated command itself. All
+    // externally supplied target values live in JSON, never batch syntax.
+    let batch_quote = |p: &Path| -> Result<String, String> {
+        let text = p.to_string_lossy();
+        if text.contains(['"', '\n', '\r']) {
+            return Err("Unsupported adapter path".into());
+        }
+        Ok(format!("\"{}\"", text.replace('%', "%%")))
+    };
+    let wrapper = directory.join(format!("remote-{key}.cmd"));
+    std::fs::write(
+        &wrapper,
+        format!(
+            "@echo off\r\n{} -I {} %*\r\n",
+            batch_quote(&adapter_python)?,
+            batch_quote(&adapter)?
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(directory.join(format!("remote-{key}.json")), bytes)
+        .map_err(|e| e.to_string())?;
+    Ok(wrapper)
+}
+
+/// Windows emits distribution names as UTF-16LE; this lists registrations only,
+/// never starts a distribution or probes a guessed target.
+pub fn registered_wsl_distributions() -> Result<Vec<String>, String> {
+    if !cfg!(windows) {
+        return Err("WSL registration discovery is available on Windows".into());
+    }
+    let tool = which::which("wsl.exe").map_err(|_| "WSL is not installed")?;
+    let bytes = crate::probe::probe_output(
+        &tool,
+        &["--list", "--quiet"],
+        std::time::Duration::from_secs(3),
+    )
+    .ok_or("Could not list WSL distributions")?;
+    let text = if bytes.contains(&0) {
+        String::from_utf16_lossy(
+            &bytes
+                .chunks_exact(2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    Ok(text
+        .lines()
+        .map(|l| l.trim().trim_matches('\u{feff}').to_string())
+        .filter(|s| !s.is_empty())
+        .take(64)
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn candidate(kind: RemoteKind) -> RemoteCandidate {
+        RemoteCandidate {
+            kind,
+            target: "configured-target".into(),
+            python: "/opt/Python Space/bin/python".into(),
+            project_root: std::env::current_dir().unwrap(),
+        }
+    }
+    #[test]
+    fn untrusted_and_malformed_candidates_never_reach_transport() {
+        let calls = std::cell::Cell::new(0);
+        let candidate = candidate(RemoteKind::Ssh);
+        let results = discover_configured(&[candidate.clone()], false, |_| {
+            calls.set(calls.get() + 1);
+            Err("should not execute".into())
+        });
+        assert_eq!(calls.get(), 0);
+        assert!(results[0].as_ref().unwrap_err().reason.contains("trust"));
+        let mut bad = candidate;
+        bad.target = "-oProxyCommand=unexpected".into();
+        assert!(
+            discover_configured(&[bad], true, |_| {
+                calls.set(1);
+                Err("should not execute".into())
+            })[0]
+                .is_err()
+        );
+        assert_eq!(calls.get(), 0);
+    }
+    #[test]
+    fn explicit_transport_receives_each_named_provider_and_preserves_failures() {
+        let kinds = [
+            RemoteKind::Wsl,
+            RemoteKind::Ssh,
+            RemoteKind::Docker,
+            RemoteKind::Compose,
+            RemoteKind::Vagrant,
+        ];
+        let candidates: Vec<_> = kinds.iter().cloned().map(candidate).collect();
+        let mut received = Vec::new();
+        let results = discover_configured(&candidates, true, |candidate| {
+            received.push(candidate.kind.clone());
+            Err("tool unavailable".into())
+        });
+        assert_eq!(received, kinds);
+        assert!(
+            results
+                .iter()
+                .all(|r| r.as_ref().unwrap_err().reason == "tool unavailable")
+        );
+    }
+    #[test]
+    fn configuration_listing_is_project_scoped_and_does_not_execute() {
+        let temp = tempfile::tempdir().unwrap();
+        let candidate = candidate(RemoteKind::Compose);
+        std::fs::write(
+            temp.path().join("configured.json"),
+            serde_json::to_vec(&candidate).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(temp.path().join("malformed.json"), "not json").unwrap();
+        assert_eq!(
+            configured_candidates(temp.path(), &candidate.project_root),
+            vec![candidate]
+        );
+        assert!(
+            configured_candidates(temp.path(), &temp.path().join("different-project")).is_empty()
+        );
+    }
+    #[test]
+    fn shell_quote_keeps_metacharacters_inside_one_argument() {
+        assert_eq!(
+            quote("a'b $HOME; $(touch marker)"),
+            "'a'\\''b $HOME; $(touch marker)'"
+        );
+    }
+}

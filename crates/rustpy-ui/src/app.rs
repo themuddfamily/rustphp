@@ -614,6 +614,15 @@ enum Dialog {
         offset: usize,
         filter: String,
     },
+    WslDistributions {
+        root: PathBuf,
+        python: String,
+        job: rustpy_project::interpreter_remote::WslRegistrationJob,
+    },
+    InterpreterProbe {
+        root: PathBuf,
+        job: rustpy_project::interpreter_remote::DiscoveryJob,
+    },
     RemoteInterpreter {
         kind: String,
         target: String,
@@ -1238,16 +1247,7 @@ impl IdeApp {
             })
             .collect();
         let preferred = ws.interpreter.clone();
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let root_for_thread = root.clone();
-        std::thread::spawn(move || {
-            let found = rustpy_project::interpreter::discover_interpreters_with_preferred(
-                Some(&root_for_thread),
-                trusted,
-                preferred.as_deref(),
-            );
-            let _ = tx.send(found);
-        });
+        let rx = rustpy_project::interpreter::discovery_receiver(Some(root.clone()), trusted, preferred);
         let git = GitRepo::discover(&root);
         self.project = Some(Project {
             root: root.clone(),
@@ -1664,8 +1664,7 @@ impl IdeApp {
         };
         {
             p.interpreters = found;
-            let preferred = ws
-                .interpreter
+            let preferred = p.tree.model().sdk.or(ws.interpreter)
                 .and_then(|path| p.interpreters.iter().find(|i| i.path == path).cloned());
             p.interpreter = preferred
                 .or_else(|| {
@@ -1743,6 +1742,11 @@ impl IdeApp {
 
     fn select_interpreter(&mut self, i: Interpreter) {
         let path = i.path.clone();
+        if let Some(project) = &self.project {
+            let mut model = project.tree.model();
+            model.sdk = Some(path.clone());
+            if !self.apply_project_model(model) { return; }
+        }
         if let Some(p) = &mut self.project {
             p.interpreter = Some(i);
         }
@@ -10469,18 +10473,20 @@ impl IdeApp {
                 let theme = self.theme.clone();
                 let mut open = true;
                 let mut go = false;
+                let mut list_wsl = false;
                 let mut cancel = false;
                 egui::Window::new("Add Remote Interpreter").collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        for (label, k) in [("SSH", "ssh"), ("Docker", "docker"), ("WSL", "wsl")] {
+                        for (label, k) in [("SSH", "ssh"), ("Docker", "docker"), ("Compose", "compose"), ("WSL", "wsl"), ("Vagrant", "vagrant")] {
                             if ui.selectable_label(kind == k, label).clicked() {
                                 kind = k.into();
                             }
                         }
                     });
-                    let hint = match kind.as_str() { "ssh" => "user@host", "docker" => "image:tag (the project is mounted at /work)", _ => "distribution name (optional)" };
+                    if kind == "wsl" && cfg!(windows) { list_wsl = ui.button("List registered WSL distributions").clicked(); }
+                    let hint = match kind.as_str() { "ssh" => "user@host", "docker" => "image:tag (the project is mounted at /work)", "compose" => "running service name", "vagrant" => "configured machine name", _ => "distribution name (optional)" };
                     ui.horizontal(|ui| {
-                        ui.label(match kind.as_str() { "ssh" => "Host:", "docker" => "Image:", _ => "Distro:" });
+                        ui.label(match kind.as_str() { "ssh" => "Host:", "docker" => "Image:", "compose" => "Service:", "vagrant" => "Machine:", _ => "Distro:" });
                         ui.add(egui::TextEdit::singleline(&mut target).hint_text(hint).desired_width(320.0));
                     });
                     ui.horizontal(|ui| {
@@ -10489,7 +10495,7 @@ impl IdeApp {
                     });
                     ui.label(egui::RichText::new("A wrapper script forwards `python` invocations (run, console, tests) through ssh / docker run / wsl.exe; debugging needs the remote debugpy port and is not forwarded.").color(theme.text_dim).small());
                     if let Some(e) = &error {
-                        ui.colored_label(theme.error, e);
+                        ui.colored_label(if e.starts_with("Registered distributions:") { theme.text_dim } else { theme.error }, e);
                     }
                     ui.horizontal(|ui| {
                         if ui.button("Add").clicked() {
@@ -10503,65 +10509,23 @@ impl IdeApp {
                         cancel = true;
                     }
                 });
-                if go {
-                    let root = self
-                        .project
-                        .as_ref()
-                        .map(|p| p.root.clone())
-                        .unwrap_or_default();
-                    let py = if python.trim().is_empty() {
-                        "python3".to_string()
-                    } else {
-                        python.trim().to_string()
-                    };
-                    let script = match kind.as_str() {
-                        "ssh" => format!(
-                            "#!/bin/sh\nexec ssh -o BatchMode=yes {} {} \"$@\"\n",
-                            target.trim(),
-                            py
-                        ),
-                        "docker" => format!(
-                            "#!/bin/sh\nexec docker run --rm -i -v {}:/work -w /work {} {} \"$@\"\n",
-                            root.display(),
-                            target.trim(),
-                            py
-                        ),
-                        _ => format!(
-                            "#!/bin/sh\nexec wsl.exe {} {} \"$@\"\n",
-                            if target.trim().is_empty() {
-                                String::new()
-                            } else {
-                                format!("-d {}", target.trim())
-                            },
-                            py
-                        ),
-                    };
-                    let dir = Settings::config_dir().join("interpreters");
-                    let _ = std::fs::create_dir_all(&dir);
-                    let safe: String = target
-                        .trim()
-                        .chars()
-                        .map(|c| if c.is_alphanumeric() { c } else { '_' })
-                        .collect();
-                    let path = dir.join(format!("{kind}-{safe}.sh"));
-                    let _ = std::fs::write(&path, script);
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ =
-                            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+                if list_wsl {
+                    match rustpy_project::interpreter_remote::WslRegistrationJob::registrations() {
+                        Ok(job) => self.dialog = Dialog::WslDistributions { root: self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default(), python, job },
+                        Err(error) => self.dialog = Dialog::RemoteInterpreter { kind, target, python, error: Some(error) },
                     }
-                    match rustpy_project::interpreter::probe(&path, &kind) {
-                        Some(i) => {
-                            if let Some(p) = &mut self.project {
-                                p.interpreters.retain(|x| x.path != i.path);
-                                p.interpreters.insert(0, i.clone());
-                            }
-                            self.select_interpreter(i);
-                            self.set_status(format!("Remote interpreter added ({kind})"));
-                            self.focus_editor = true;
-                        }
-                        None => self.dialog = Dialog::RemoteInterpreter { kind, target, python, error: Some("The remote interpreter did not respond (check the host/image and that the tool is installed)".into()) },
+                } else if go {
+                    use rustpy_project::interpreter_remote::{DiscoveryJob, RemoteCandidate, RemoteKind};
+                    let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                    let candidate = RemoteCandidate {
+                        kind: match kind.as_str() { "ssh" => RemoteKind::Ssh, "docker" => RemoteKind::Docker, "compose" => RemoteKind::Compose, "vagrant" => RemoteKind::Vagrant, _ => RemoteKind::Wsl },
+                        target: target.trim().into(),
+                        python: if python.trim().is_empty() { "python3".into() } else { python.trim().into() },
+                        project_root: root.clone(),
+                    };
+                    match DiscoveryJob::remote(candidate, Settings::config_dir().join("interpreters"), !self.safe_mode) {
+                        Ok(job) => self.dialog = Dialog::InterpreterProbe { root, job },
+                        Err(error) => self.dialog = Dialog::RemoteInterpreter { kind, target, python, error: Some(error) },
                     }
                 } else if open && !cancel {
                     self.dialog = Dialog::RemoteInterpreter {
@@ -10572,6 +10536,52 @@ impl IdeApp {
                     };
                 } else {
                     self.focus_editor = true;
+                }
+            }
+            Dialog::WslDistributions { root, python, job } => {
+                if self.project.as_ref().is_some_and(|p| p.root == root) {
+                    match job.receiver.try_recv() {
+                        Ok(Ok(names)) => self.dialog = Dialog::RemoteInterpreter {
+                            kind: "wsl".into(), target: names.first().cloned().unwrap_or_default(), python,
+                            error: Some(if names.is_empty() { "No registered WSL distributions".into() } else { format!("Registered distributions: {}", names.join(", ")) }),
+                        },
+                        Ok(Err(error)) => self.dialog = Dialog::RemoteInterpreter { kind: "wsl".into(), target: String::new(), python, error: Some(error) },
+                        Err(crossbeam_channel::TryRecvError::Empty) => {
+                            let mut cancel = false;
+                            egui::Window::new("WSL distributions").collapsible(false).show(ctx, |ui| { ui.spinner(); ui.label("Listing registered distributions…"); cancel = ui.button("Cancel").clicked(); });
+                            if !cancel { self.dialog = Dialog::WslDistributions { root, python, job }; }
+                            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                        }
+                        Err(_) => self.set_status("WSL registration discovery cancelled"),
+                    }
+                }
+            }
+            Dialog::InterpreterProbe { root, job } => {
+                if self.safe_mode || self.project.as_ref().is_none_or(|p| p.root != root) {
+                    self.set_status("Interpreter discovery cancelled because the project or trust changed");
+                } else {
+                    match job.receiver.try_recv() {
+                        Ok(Ok(metadata)) => {
+                            let interpreter = metadata.interpreter;
+                            if let Some(project) = &mut self.project {
+                                project.interpreters.retain(|i| i.path != interpreter.path);
+                                project.interpreters.insert(0, interpreter.clone());
+                            }
+                            self.select_interpreter(interpreter);
+                            self.set_status(format!("Interpreter added ({} / {} bit)", metadata.architecture, metadata.bits));
+                        }
+                        Ok(Err(error)) => self.set_status(format!("Invalid interpreter: {error}")),
+                        Err(crossbeam_channel::TryRecvError::Disconnected) => self.set_status("Interpreter probe cancelled"),
+                        Err(crossbeam_channel::TryRecvError::Empty) => {
+                            let mut cancel = false;
+                            egui::Window::new("Discovering interpreter").collapsible(false).show(ctx, |ui| {
+                                ui.spinner(); ui.label("Checking interpreter version, architecture and library paths…");
+                                cancel = ui.button("Cancel").clicked();
+                            });
+                            if !cancel { self.dialog = Dialog::InterpreterProbe { root, job }; }
+                            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                        }
+                    }
                 }
             }
             Dialog::TrustProject(root) => {

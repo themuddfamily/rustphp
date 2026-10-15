@@ -224,10 +224,7 @@ pub(super) struct NewProjectState {
 
 impl NewProjectState {
     pub fn new(start: PathBuf) -> Self {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        std::thread::spawn(move || {
-            let _ = tx.send(rustpy_project::discover_interpreters(None));
-        });
+        let rx = rustpy_project::interpreter::discovery_receiver(None, true, None);
         let uv = super::project_setup::find_on_path("uv");
         Self {
             browser: FileBrowser::new(start),
@@ -1120,19 +1117,9 @@ impl IdeApp {
         let preferred = self.effective_workspace().interpreter;
         let trusted = !self.safe_mode;
         let Some(p) = &mut self.project else { return };
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let root = p.root.clone();
-
-        std::thread::spawn(move || {
-            let _ = tx.send(
-                rustpy_project::interpreter::discover_interpreters_with_preferred(
-                    Some(&root),
-                    trusted,
-                    preferred.as_deref(),
-                ),
-            );
-        });
-        p.interpreter_rx = Some(rx);
+        p.interpreter_rx = Some(rustpy_project::interpreter::discovery_receiver(
+            Some(p.root.clone()), trusted, preferred,
+        ));
     }
 
     pub(super) fn clone_dialog(&mut self, ctx: &egui::Context, mut st: Box<CloneState>) {
