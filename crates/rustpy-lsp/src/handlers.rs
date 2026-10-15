@@ -789,22 +789,23 @@ pub fn incoming_calls(
     let offset = doc.offset(params.item.selection_range.start, snap.enc);
     let files = snap.project_files();
     snap.check_cancelled()?;
-    let callers = rustpy_search::usages::callers(&snap.analysis, &doc.file, offset, &files);
+    let usages = rustpy_search::usages::find_usages(&snap.analysis, &doc.file, offset, &files);
     snap.check_cancelled()?;
     // Group the call sites by the function (or module) containing them.
     let mut groups: Vec<(CallHierarchyItem, Vec<lsp_types::Range>)> = Vec::new();
-    for c in callers {
+    for c in usages {
         let Some(file) = snap.file_for_path(&c.path) else {
             continue;
         };
         let Some(index) = snap.line_index(&c.path) else {
             continue;
         };
-        let caller = def_node(&file, c.range.start()).filter(|n| {
-            !ast::FuncDef::cast(n.clone())
-                .and_then(|f| f.name())
-                .is_some_and(|t| t.text_range() == c.range)
-        });
+        // Hierarchy nodes navigate to caller declarations. LSP also needs the
+        // original call-site ranges, so classify usages before aggregating.
+        if rustpy_semantic::hierarchy::caller_in_file(&file, &c).is_none() {
+            continue;
+        }
+        let caller = def_node(&file, c.range.start());
         let item = match caller {
             Some(n) => call_item(snap, &c.path, &file, &n),
             None => module_item(snap, &c.path, &file),

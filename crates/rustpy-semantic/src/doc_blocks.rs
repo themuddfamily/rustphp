@@ -770,6 +770,7 @@ fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<
     {
         start += 1;
     }
+    let options = &content[..start];
     let content = &content[start..];
     let first_line = content.first().map(|l| l.1).unwrap_or(head.1);
     match name {
@@ -826,7 +827,7 @@ fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<
             ));
         }
         "image" | "figure" => {
-            let alt = content
+            let alt = options
                 .iter()
                 .find_map(|line| line.0.trim().strip_prefix(":alt:").map(str::trim))
                 .unwrap_or(&arg)
@@ -2183,7 +2184,7 @@ mod tests {
                 "Use ``x`` or :func:`~pkg.mod.run` with *care* and **force**.",
                 false
             )),
-            "Use `x` or `run` with *care* and **force**."
+            "Use `x` or [`run`](python:pkg.mod.run) with *care* and **force**."
         );
         assert_eq!(
             show(&inline(

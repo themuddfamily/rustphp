@@ -656,6 +656,16 @@ pub fn hover_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option
         return None;
     }
     let parent = tok.parent()?;
+    // The imported name is wrapped in DOTTED_NAME; an explicit `as` name
+    // belongs directly to IMPORT_ALIAS. Both refer to the import binding.
+    let parent = if parent.kind() == SyntaxKind::DOTTED_NAME {
+        parent
+            .ancestors()
+            .find(|node| node.kind() == SyntaxKind::IMPORT_ALIAS)
+            .unwrap_or(parent)
+    } else {
+        parent
+    };
     let name = tok.text().to_string();
     let (ty, origin) = match parent.kind() {
         SyntaxKind::NAME_EXPR => {

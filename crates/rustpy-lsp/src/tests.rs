@@ -1357,7 +1357,21 @@ fn call_hierarchy_follows_callers_and_callees() {
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
         });
-    let mut callers: Vec<String> = incoming.unwrap().into_iter().map(|c| c.from.name).collect();
+    let incoming = incoming.unwrap();
+    for call in &incoming {
+        let source = if call.from.name == "greet" { UTIL } else { MAIN };
+        assert!(!call.from_ranges.is_empty());
+        for range in &call.from_ranges {
+            assert_eq!(range.start.line, range.end.line);
+            let line = source.lines().nth(range.start.line as usize).unwrap();
+            assert_eq!(
+                &line[range.start.character as usize..range.end.character as usize],
+                "helper",
+                "incoming ranges must identify calls, not caller declarations"
+            );
+        }
+    }
+    let mut callers: Vec<String> = incoming.into_iter().map(|c| c.from.name).collect();
     callers.sort();
     assert_eq!(callers, vec!["greet", "main"]);
     let main_uri = c.open("main.py");
@@ -1377,6 +1391,32 @@ fn call_hierarchy_follows_callers_and_callees() {
         callees.contains(&"helper".to_string()) && callees.contains(&"greet".to_string()),
         "{callees:?}"
     );
+    c.shutdown();
+}
+
+#[test]
+fn incoming_calls_distinguish_module_calls_from_method_declarations() {
+    let source = "def target(): pass\ntarget()\nclass Owner:\n    def method(self):\n        target()\n";
+    let mut c = Client::start(&[("calls.py", source)]);
+    let uri = c.open("calls.py");
+    let items: Option<Vec<CallHierarchyItem>> =
+        c.request::<request::CallHierarchyPrepare>(CallHierarchyPrepareParams {
+            text_document_position_params: tdp(&uri, find(source, "target", 0)),
+            work_done_progress_params: Default::default(),
+        });
+    let incoming: Option<Vec<CallHierarchyIncomingCall>> = c
+        .request::<request::CallHierarchyIncomingCalls>(CallHierarchyIncomingCallsParams {
+            item: items.unwrap().remove(0),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        });
+    let incoming = incoming.unwrap();
+    assert_eq!(incoming.len(), 2);
+    for (name, line) in [("calls", 1), ("method", 4)] {
+        let call = incoming.iter().find(|call| call.from.name == name).unwrap();
+        assert_eq!(call.from_ranges.len(), 1);
+        assert_eq!(call.from_ranges[0].start.line, line);
+    }
     c.shutdown();
 }
 

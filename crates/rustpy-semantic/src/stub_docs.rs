@@ -114,45 +114,35 @@ fn definitions(stmts: impl Iterator<Item = ast::Stmt>, out: &mut Vec<ast::Stmt>)
     }
 }
 
-/// Parse of an interpreter source file, cached by path and modification
-/// time (hover and Parameter Info ask for the same modules repeatedly).
-fn parsed_source(path: &std::path::Path) -> Option<rustpy_syntax::Parse> {
-    type Cache = std::collections::HashMap<
-        std::path::PathBuf,
-        (Option<std::time::SystemTime>, rustpy_syntax::Parse),
-    >;
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    if let Some((t, p)) = cache.lock().ok()?.get(path) {
-        if *t == mtime {
-            return Some(p.clone());
+/// The selected provider's physical source counterpart precedes interpreter
+/// fallback. In particular, a project stub must not borrow an unrelated
+/// interpreter module's docs. Analysis owns overlays and snapshot admission.
+fn source_parse(db: &Analysis, module: &str) -> Option<rustpy_syntax::Parse> {
+    if let Some(selected) = db.module(module) {
+        if !selected.path.starts_with("<typeshed>") {
+            if !selected.is_stub {
+                return Some(selected.parse.clone());
+            }
+            let sibling = selected.path.with_extension("py");
+            if let Some(source) = db.file_for_path(&sibling) {
+                return Some(source.parse.clone());
+            }
+            // Only interpreter libraries may fall back to the interpreter's
+            // source search. A project-only stub has no such authority.
+            if !crate::usages::is_library_file(db, &selected) {
+                return None;
+            }
         }
     }
-    let text = std::fs::read_to_string(path).ok()?;
-    // Parsed on its own: the module itself keeps resolving to its stub.
-    let parse = rustpy_syntax::parse(&text);
-    let mut c = cache.lock().ok()?;
-    if c.len() >= 128 {
-        c.clear();
-    }
-    c.insert(path.to_path_buf(), (mtime, parse.clone()));
-    Some(parse)
+    let path = db.resolver.resolve_source(module)?;
+    db.file_for_path(&path).map(|file| file.parse.clone())
 }
 
 /// Whether the interpreter's Python source of `module` binds `name` at module
 /// level: names typeshed leaves out (`urllib.request.proxy_bypass_environment`,
 /// `socket._GLOBAL_DEFAULT_TIMEOUT`) still exist at run time.
 pub fn source_defines(db: &Analysis, module: &str, name: &str) -> bool {
-    let Some(path) = db.resolver.resolve_source(module) else {
-        return false;
-    };
-    let parse = if db.is_snapshot() {
-        db.file_for_path(&path).map(|file| file.parse.clone())
-    } else {
-        parsed_source(&path)
-    };
-    let Some(parse) = parse else {
+    let Some(parse) = source_parse(db, module) else {
         return false;
     };
     let scopes = crate::scope::build(&parse);
@@ -162,10 +152,7 @@ pub fn source_defines(db: &Analysis, module: &str, name: &str) -> bool {
 /// Docstring of `qualname` (empty: the module) in the Python source of
 /// `module` found on the interpreter's search paths.
 pub fn source_docstring(db: &Analysis, module: &str, qualname: &[String]) -> Option<String> {
-    let path = db.resolver.resolve_source(module)?;
-    // Analysis owns open-buffer overlays and captured snapshot authority;
-    // documentation must not bypass them by reopening the source from disk.
-    let parse = db.file_for_path(&path)?.parse.clone();
+    let parse = source_parse(db, module)?;
     let root = ast::Module::cast(parse.syntax_node())?;
     if qualname.is_empty() {
         return root.docstring().map(|d| d.value());
@@ -222,6 +209,22 @@ mod documentation_source_tests {
         assert!(std::fs::read_to_string(&source)
             .unwrap()
             .contains("Disk function."));
+        let snapshot = db
+            .snapshot(
+                &[source.clone(), root.path().join("library.pyi")],
+                &rustpy_core::CancellationToken::new(),
+            )
+            .unwrap();
+        db.set_file_text(&source, "def call():\n    'Later function.'\n    pass\n");
+        assert_eq!(
+            source_docstring(snapshot.analysis(), "library", &["call".into()]).as_deref(),
+            Some("Unsaved function.")
+        );
+        assert!(snapshot.complete());
+        assert_eq!(
+            source_docstring(&db, "library", &["call".into()]).as_deref(),
+            Some("Later function.")
+        );
     }
     #[test]
     fn project_shadow_stub_does_not_borrow_interpreter_standard_library_docs() {

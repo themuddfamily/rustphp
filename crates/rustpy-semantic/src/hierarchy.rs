@@ -267,18 +267,10 @@ pub fn subtypes(
 fn load_files(db: &Analysis, project_files: &[PathBuf]) -> Vec<Arc<FileInfo>> {
     let mut files: Vec<Arc<FileInfo>> = Vec::new();
     for p in project_files {
-        if db.file_for_path(p).is_none() {
-            if let Ok(text) = std::fs::read_to_string(p) {
-                db.set_file_text(p, &text);
-            }
-        }
         if let Some(f) = db.file_for_path(p) {
-            files.push(f);
-        }
-    }
-    for f in db.open_files() {
-        if !files.iter().any(|x| x.id == f.id) && !f.path.starts_with("<typeshed>") {
-            files.push(f);
+            if !files.iter().any(|existing| existing.id == f.id) {
+                files.push(f);
+            }
         }
     }
     files

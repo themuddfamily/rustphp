@@ -79,6 +79,18 @@ fn special(
                     .is_some_and(|callee| callee.syntax() == expression.syntax())
             })
         {
+            // `super` itself is a class, but calling the canonical builtin
+            // creates an MRO proxy, not an instance of its __init__ owner.
+            if let Type::Super { after, receiver } =
+                inf.type_of_expr(file, &ast::Expr::Call(call.clone()))
+            {
+                let first = inf.super_mro(&after, &receiver)?.0.into_iter().next()?.0;
+                let source = db.file(first.file)?;
+                return Some(vec![location(
+                    &source,
+                    crate::hierarchy::class_name_range(&source, &first),
+                )]);
+            }
             let callee = inf.type_of_expr(file, &expression);
             if let Type::Class(class, args) = callee {
                 let target = member_locations(db, inf, &Type::Instance(class, args), "__init__");
@@ -91,21 +103,6 @@ fn special(
                 {
                     return Some(target);
                 }
-            }
-            if let Type::Super { after, receiver } = inf.type_of_expr(file, &ast::Expr::Call(call))
-            {
-                let first = inf.super_mro(&after, &receiver)?.0.into_iter().next()?.0;
-                let source = db.file(first.file)?;
-                let range = source
-                    .scopes
-                    .bindings
-                    .iter()
-                    .find(|binding| {
-                        binding.name == first.name && first.range.contains_range(binding.range)
-                    })
-                    .map(|binding| binding.range)
-                    .unwrap_or(first.range);
-                return Some(vec![location(&source, range)]);
             }
         }
     }
