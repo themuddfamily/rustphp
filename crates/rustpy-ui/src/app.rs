@@ -39,10 +39,10 @@ mod basic_completion_ui;
 #[cfg(test)]
 mod binary_view_connected_tests;
 mod bookmark_lists_ui;
-mod breadcrumbs_ui;
 #[cfg(test)]
 mod bookmark_shortcuts_connected_tests;
 mod bottom_dock;
+mod breadcrumbs_ui;
 mod choice_popup;
 mod cli_requests;
 mod clipboard_shortcuts;
@@ -132,8 +132,8 @@ mod markdown_preview_connected_tests;
 mod menu_tests;
 mod native_skeleton_ui;
 mod navigation;
-mod navigation_history;
 mod navigation_bar;
+mod navigation_history;
 #[cfg(test)]
 mod navigation_scroll_tests;
 mod netsec_ui;
@@ -165,6 +165,7 @@ mod python_stubs;
 mod quick_documentation_connected_tests;
 mod quick_documentation_ui;
 mod refactor_ui;
+mod refactoring_infrastructure;
 mod refactoring_preferences;
 mod related_navigation;
 mod remotes_dialog;
@@ -176,10 +177,10 @@ mod save_pipeline_tests;
 mod save_synchronization;
 mod save_ui;
 mod scheme_editor;
+mod scope_ui;
 #[cfg(test)]
 mod scratch_todo_connected_tests;
 mod scratches_ui;
-mod scope_ui;
 mod search_everywhere_gesture;
 #[cfg(test)]
 mod search_everywhere_gesture_ownership_tests;
@@ -521,6 +522,8 @@ enum Dialog {
     Rename(Box<rename_ui::RenameDialogState>),
     /// Refactoring Preview of a rename.
     RenamePreview(Box<rename_ui::RenamePreviewState>),
+    RefactoringPreview(Box<refactoring_infrastructure::PreviewState>),
+    UndoWorkspaceRefactoring(usize),
     EvaluateExpression(String),
     Breakpoints(Box<crate::breakpoints::BreakpointsDialog>),
     /// The popup of one breakpoint (right-click it, or Ctrl+Shift+F8 on its line).
@@ -851,6 +854,7 @@ pub struct IdeApp {
     step_defs_cache: Option<(f64, Vec<rustpy_gherkin::StepDef>)>,
     /// Active in-place rename (Shift+F6 in place, or a refactoring's new name).
     inplace_rename: Option<inplace_rename::InplaceRename>,
+    refactoring_groups: Vec<refactoring_infrastructure::UndoGroup>,
     /// How often each completion was accepted (ranks the popup).
     completion_stats: std::collections::HashMap<String, u32>,
     /// Messages from background jobs (shown in the status bar when they finish).
@@ -1079,6 +1083,7 @@ impl IdeApp {
             step_defs_cache: None,
             notebook_synced: 0.0,
             inplace_rename: None,
+            refactoring_groups: Vec::new(),
             completion_stats: load_completion_stats(),
             rt_checked: -10.0,
             rt_mtime: None,
@@ -2064,6 +2069,9 @@ impl IdeApp {
 
     /// Runs editor-level actions (caret moves, edits) directly on the active editor state.
     fn dispatch_editor_action(&mut self, action: Action) -> bool {
+        if action == Action::Undo && self.request_workspace_refactoring_undo() {
+            return true;
+        }
         if !Self::is_emacs_action(action) {
             self.emacs_editing.interrupt();
         }
@@ -3133,7 +3141,11 @@ impl IdeApp {
 
     /// Applies file operations from multi-file refactorings (edits to open tabs or disk, create/move/delete).
     fn apply_file_ops(&mut self, ops: Vec<rustpy_refactor::refactor2::FileOp>, title: &str) {
-        self.apply_file_ops_failures(ops, title);
+        if self.settings.refactoring.preview_refactoring {
+            self.preview_file_ops(ops, title);
+        } else {
+            self.apply_file_ops_failures(ops, title);
+        }
     }
 
     /// [`Self::apply_file_ops`], returning the edits of closed files that could not be written.
@@ -3142,6 +3154,10 @@ impl IdeApp {
         ops: Vec<rustpy_refactor::refactor2::FileOp>,
         title: &str,
     ) -> Vec<String> {
+        if let Err(error) = self.validate_refactoring_ops(&ops) {
+            self.set_status(&error);
+            return vec![error];
+        }
         let _operation = match self.project.as_ref().and_then(|p| p.git.as_ref()) {
             Some(git) => match rustpy_vcs::RepositoryOperation::enter(git.root(), title) {
                 Ok(operation) => Some(operation),
@@ -3150,6 +3166,19 @@ impl IdeApp {
             None => None,
         };
         use rustpy_refactor::refactor2::FileOp;
+        let mut undo_group = self.capture_refactoring_group(&ops);
+        if let Some(group) = &mut undo_group {
+            group.set_title(title);
+        }
+        if ops
+            .iter()
+            .any(|op| !matches!(op, rustpy_refactor::refactor2::FileOp::Edit(_, _)))
+            && undo_group.is_none()
+        {
+            let error="Cannot retain a bounded, writable filesystem Undo snapshot; refactoring was not applied".to_string();
+            self.set_status(&error);
+            return vec![error];
+        }
         let mut touched = 0;
         let touched_paths = refactor_ui::file_op_paths(&ops);
         let mut failed: Vec<String> = Vec::new();
@@ -3186,10 +3215,20 @@ impl IdeApp {
                 }
                 FileOp::Create(path, text) => {
                     if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
+                        if let Err(error) = std::fs::create_dir_all(parent) {
+                            failed.push(error.to_string());
+                            continue;
+                        }
                     }
-                    let _ = std::fs::write(&path, text);
-                    touched += 1;
+                    match std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                        .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()))
+                    {
+                        Ok(()) => touched += 1,
+                        Err(error) => failed.push(error.to_string()),
+                    }
                 }
                 FileOp::Move(from, to) => {
                     if let Some(parent) = to.parent() {
@@ -3218,6 +3257,12 @@ impl IdeApp {
                         }
                         self.nav.history.rename_file(&from, Some(&to));
                         touched += 1;
+                    } else {
+                        failed.push(format!(
+                            "Could not move {} to {}",
+                            from.display(),
+                            to.display()
+                        ));
                     }
                 }
                 FileOp::Delete(path) => {
@@ -3234,17 +3279,23 @@ impl IdeApp {
                     for i in idxs.into_iter().rev() {
                         self.close_tab(i);
                     }
-                    let _ = if path.is_dir() {
+                    let removed = if path.is_dir() {
                         std::fs::remove_dir_all(&path)
                     } else {
                         std::fs::remove_file(&path)
                     };
-                    touched += 1;
+                    match removed {
+                        Ok(()) => touched += 1,
+                        Err(error) => failed.push(error.to_string()),
+                    }
                 }
             }
         }
         if let Some(p) = &mut self.project {
             p.tree.invalidate_all();
+        }
+        if let Some(group) = undo_group {
+            self.finish_refactoring_group(group);
         }
         self.invalidate_analysis_paths(&touched_paths);
         self.reload_changed_files();
@@ -3324,6 +3375,17 @@ impl IdeApp {
 
     /// Applies a refactoring result: edits, then an in-place rename session on the new name.
     fn apply_refactoring(&mut self, r: Result<Refactoring, String>) {
+        if self.settings.refactoring.preview_refactoring {
+            match r {
+                Ok(refactoring) => self.preview_single_refactoring(refactoring),
+                Err(error) => self.set_status(format!("Cannot refactor: {error}")),
+            }
+        } else {
+            self.apply_refactoring_now(r);
+        }
+    }
+
+    fn apply_refactoring_now(&mut self, r: Result<Refactoring, String>) {
         if self.non_text_source_hidden() {
             self.set_status("Choose Source to apply text changes");
             return;
@@ -3335,24 +3397,29 @@ impl IdeApp {
                     self.snapshot(i, &format!("Before {title}"));
                 }
                 if let Some(i) = self.active.filter(|i| *i < self.tabs.len()) {
-                    let previous = self.tabs[i].state.doc.current_history();
+                    self.finish_inplace_rename();
+                    let transaction = self.tabs[i].state.begin_transaction(&title).ok();
                     self.tabs[i].state.apply_text_edits(r.edits.clone(), &title);
-                    if self.tabs[i].state.doc.current_history() != previous {
-                        self.tabs[i].state.doc.mark_refactoring();
-                    }
                     // The new name is renamed in place; Enter finishes.
                     match r.rename_ranges.first() {
                         Some(first) => {
                             let name = self.tabs[i].state.doc.slice(*first);
-                            self.start_inplace_rename(
+                            self.start_inplace_rename_transaction(
                                 i,
                                 r.rename_ranges.clone(),
                                 first.start(),
                                 inplace_rename::InplaceKind::Introduced(title),
                                 rustpy_refactor::rename::RenameCheck::identifier_only(&name),
+                                transaction,
                             );
                         }
-                        None => self.set_status(title),
+                        None => {
+                            if let Some(token) = transaction {
+                                let _ = self.tabs[i].state.commit_transaction(token);
+                            }
+                            self.tabs[i].state.doc.mark_refactoring();
+                            self.set_status(title);
+                        }
                     }
                 }
                 self.focus_editor = true;
@@ -8657,11 +8724,26 @@ impl IdeApp {
         let theme = self.theme.clone();
         let now = ui.input(|i| i.time);
         self.request_todo_scan(now);
-        let names=self.scope_names();
-        scope_ui::scope_selector(ui,&mut self.settings.scopes.todo,&names,"todo-shared-scope");
-        let context=self.capture_scope_context();
-        let scope=match self.settings.scopes.compile(&self.settings.scopes.todo) {Ok(scope)=>scope,Err(error)=>{ui.colored_label(egui::Color32::RED,error);return;}};
-        let visible_count=self.todo_items.iter().filter(|(path,_,_)|scope.matches(path,&context)).count();
+        let names = self.scope_names();
+        scope_ui::scope_selector(
+            ui,
+            &mut self.settings.scopes.todo,
+            &names,
+            "todo-shared-scope",
+        );
+        let context = self.capture_scope_context();
+        let scope = match self.settings.scopes.compile(&self.settings.scopes.todo) {
+            Ok(scope) => scope,
+            Err(error) => {
+                ui.colored_label(egui::Color32::RED, error);
+                return;
+            }
+        };
+        let visible_count = self
+            .todo_items
+            .iter()
+            .filter(|(path, _, _)| scope.matches(path, &context))
+            .count();
         let scanning = if self.todo_scan_running() {
             " (scanning…)"
         } else {
@@ -8691,7 +8773,12 @@ impl IdeApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let mut last_file: Option<&Path> = None;
-                for (index, (path, line, text)) in self.todo_items.iter().enumerate().filter(|(_, (path,_,_))|scope.matches(path,&context)) {
+                for (index, (path, line, text)) in self
+                    .todo_items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (path, _, _))| scope.matches(path, &context))
+                {
                     if last_file != Some(path.as_path()) {
                         ui.label(
                             egui::RichText::new(
@@ -9844,6 +9931,10 @@ impl IdeApp {
             }
             Dialog::Rename(st) => self.rename_dialog(ctx, st),
             Dialog::RenamePreview(st) => self.rename_preview_dialog(ctx, st),
+            Dialog::RefactoringPreview(st) => self.refactoring_preview_dialog(ctx, st),
+            Dialog::UndoWorkspaceRefactoring(index) => {
+                self.workspace_refactoring_undo_dialog(ctx, index)
+            }
             Dialog::RunConfigurations => {
                 // See run_config_dialog.rs; Run / Debug close the dialog.
                 if self.run_configurations_dialog(ctx) && matches!(self.dialog, Dialog::None) {
@@ -10663,7 +10754,13 @@ impl IdeApp {
                             .unwrap_or_default();
                         let files = self.project_files();
                         match rustpy_refactor::refactor2::move_symbol_with_import_style(
-                            &analysis, &file, caret, &target, &root, &files, self.settings.refactoring.prefer_from_imports,
+                            &analysis,
+                            &file,
+                            caret,
+                            &target,
+                            &root,
+                            &files,
+                            self.settings.refactoring.prefer_from_imports,
                         ) {
                             Ok(ops) => self.apply_file_ops(ops, "Move symbol"),
                             Err(e) => self.set_status(format!("Cannot move: {e}")),

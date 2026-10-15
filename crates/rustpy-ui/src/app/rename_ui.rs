@@ -253,7 +253,12 @@ impl IdeApp {
         }
         let old_name = sym.name().to_string();
         let search_in_comments = self.settings.refactoring.search_in_comments;
-        if self.settings.refactoring.rename_in_place && !force_dialog {
+        if self.settings.refactoring.rename_in_place
+            && (!matches!(sym.kind(), "variable" | "parameter" | "class attribute")
+                || self.settings.refactoring.rename_variables_in_place)
+            && !self.settings.refactoring.preview_refactoring
+            && !force_dialog
+        {
             let files = self.project_files();
             if let (Some(r), Ok(check)) = (
                 rename::inplace_rename(&analysis, &file, caret, &files, search_in_comments),
@@ -425,7 +430,7 @@ impl IdeApp {
                 return;
             }
         };
-        if preview || plan.needs_preview() {
+        if preview || self.settings.refactoring.preview_refactoring || plan.needs_preview() {
             let (tree, reasons) = rename_preview(&plan);
             self.dialog = Dialog::RenamePreview(Box::new(RenamePreviewState {
                 old_name: plan.old_name,

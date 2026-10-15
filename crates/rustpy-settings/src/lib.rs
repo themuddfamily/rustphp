@@ -4,17 +4,17 @@
 //! lives in `<project>/.rustpy/workspace.json` (the `.idea` equivalent), and
 //! the shareable project structure in `<project>/.rustpy/project.json`.
 
-pub mod navigation_search;
-pub mod navigation_history;
-pub mod scopes;
 pub mod bundle;
 pub mod copyright;
 pub mod editorconfig;
 pub mod inspection_profiles;
 pub mod macro_shortcuts;
+pub mod navigation_history;
+pub mod navigation_search;
 pub mod network;
 pub mod persist;
 pub mod save_synchronization;
+pub mod scopes;
 pub mod tab_policy;
 pub mod tasks;
 pub mod todo;
@@ -549,6 +549,8 @@ impl ExternalFormatterSettings {
 #[serde(default)]
 pub struct RefactoringSettings {
     pub rename_in_place: bool,
+    pub rename_variables_in_place: bool,
+    pub preview_refactoring: bool,
     pub search_in_comments: bool,
     pub prefer_from_imports: bool,
     pub confirm_undo: bool,
@@ -558,6 +560,8 @@ impl Default for RefactoringSettings {
     fn default() -> Self {
         Self {
             rename_in_place: true,
+            rename_variables_in_place: true,
+            preview_refactoring: false,
             search_in_comments: true,
             prefer_from_imports: true,
             confirm_undo: true,

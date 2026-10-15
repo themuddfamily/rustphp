@@ -510,9 +510,11 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
             old.collect_runtime_types != new.collect_runtime_types
                 || old.docstring_format != new.docstring_format
         }
-        SettingsPage::Intentions => old.disabled_intentions != new.disabled_intentions
-            || a.show_intention_bulb != b.show_intention_bulb
-            || a.show_intention_preview != b.show_intention_preview,
+        SettingsPage::Intentions => {
+            old.disabled_intentions != new.disabled_intentions
+                || a.show_intention_bulb != b.show_intention_bulb
+                || a.show_intention_preview != b.show_intention_preview
+        }
         SettingsPage::Refactoring => old.refactoring != new.refactoring,
         SettingsPage::ExternalTools => old.external_tools != new.external_tools,
         SettingsPage::FileWatchers => old.file_watchers != new.file_watchers,
@@ -1170,6 +1172,8 @@ impl IdeApp {
                         let r = &mut self.settings.refactoring;
                         ui.heading("Refactorings");
                         ui.checkbox(&mut r.rename_in_place, "Enable in-place mode for Rename (multi-caret editing when all usages are in the current file)");
+                        ui.checkbox(&mut r.rename_variables_in_place, "Rename variables in place");
+                        ui.checkbox(&mut r.preview_refactoring, "Preview refactoring before applying changes");
                         ui.checkbox(&mut r.search_in_comments, "Search in comments and strings when renaming");
                         ui.checkbox(&mut r.prefer_from_imports, "Prefer `from module import name` when moving symbols");
                         ui.checkbox(&mut r.confirm_undo, "Confirm undo of refactorings");
@@ -1992,7 +1996,10 @@ impl IdeApp {
         ui.checkbox(&mut e.show_right_margin, "Show right margin");
         ui.checkbox(&mut e.show_breadcrumbs, "Show breadcrumbs");
         ui.add_enabled_ui(e.show_breadcrumbs, |ui| {
-            ui.checkbox(&mut e.breadcrumbs_at_top, "Show breadcrumbs above the editor");
+            ui.checkbox(
+                &mut e.breadcrumbs_at_top,
+                "Show breadcrumbs above the editor",
+            );
         });
         ui.checkbox(
             &mut e.allow_caret_after_end_of_line,

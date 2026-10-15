@@ -20,6 +20,7 @@ impl IdeApp {
         {
             return;
         }
+        let mut collected = None;
         for tab in &mut self.tabs {
             let Some((history, version)) = tab.state.pending_refactoring_undo.take() else {
                 continue;
@@ -32,7 +33,7 @@ impl IdeApp {
             {
                 continue;
             }
-            self.dialog = Dialog::ConfirmRefactoringUndo(UndoRequest {
+            collected = Some(UndoRequest {
                 document: document.identity(),
                 history,
                 version,
@@ -43,6 +44,13 @@ impl IdeApp {
                 do_not_ask: false,
             });
             break;
+        }
+        if let Some(request) = collected {
+            if self.settings.refactoring.confirm_undo {
+                self.dialog = Dialog::ConfirmRefactoringUndo(request);
+            } else {
+                self.apply_refactoring_undo(&request);
+            }
         }
     }
 
@@ -63,6 +71,10 @@ impl IdeApp {
         {
             return false;
         }
+        if let Some(undone) = self.undo_refactoring_group(request.document, request.history) {
+            return undone;
+        }
+        let state = &mut self.tabs[index].state;
         let undone = state.undo();
         if undone {
             self.active = Some(index);

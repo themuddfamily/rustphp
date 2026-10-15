@@ -51,6 +51,7 @@ pub(super) struct InplaceRename {
     /// Checks the new name; holds the old one.
     check: RenameCheck,
     original_content: ContentCheckpoint,
+    transaction: Option<rustpy_text::TransactionToken>,
 }
 
 impl InplaceRename {
@@ -78,6 +79,7 @@ impl InplaceRename {
             version: doc.version(),
             check,
             original_content: doc.content_checkpoint(),
+            transaction: None,
         }
     }
 
@@ -187,7 +189,14 @@ impl InplaceRename {
         if !matches!(result, Finish::Renamed(_)) {
             state.doc.recognize_restored_content(&self.original_content);
         }
+        self.commit(state);
         result
+    }
+
+    fn commit(&mut self, state: &mut EditorState) {
+        if let Some(token) = self.transaction.take() {
+            let _ = state.commit_transaction(token);
+        }
     }
 
     /// Puts the old name back in every occurrence and returns the name typed
@@ -200,6 +209,7 @@ impl InplaceRename {
         let old = self.check.old_name.clone();
         self.set_all(state, &old, self.segments[k].end(), true);
         state.doc.recognize_restored_content(&self.original_content);
+        self.commit(state);
         typed
     }
 
@@ -304,6 +314,19 @@ impl IdeApp {
         kind: InplaceKind,
         check: RenameCheck,
     ) {
+        self.start_inplace_rename_transaction(i, ranges, at, kind, check, None);
+    }
+
+    pub(super) fn start_inplace_rename_transaction(
+        &mut self,
+        i: usize,
+        ranges: Vec<TextRange>,
+        at: TextSize,
+        kind: InplaceKind,
+        check: RenameCheck,
+        transaction: Option<rustpy_text::TransactionToken>,
+    ) {
+        self.finish_inplace_rename();
         let mut sess = InplaceRename::new(
             self.tabs[i].view.id,
             kind,
@@ -313,17 +336,21 @@ impl IdeApp {
             check,
         );
         // A session going on ends first; putting its old name back moves the new occurrences.
-        self.finish_inplace_rename();
         // Tab and Enter belong to the rename now; the lookup stays closed.
         self.template_session = None;
         self.completion.visible = false;
         let tab = &mut self.tabs[i];
         if sess.segments.is_empty() || !sess.sync(&tab.state.doc) {
+            if let Some(token) = transaction {
+                let _ = tab.state.commit_transaction(token);
+                tab.state.doc.mark_refactoring();
+            }
             if let InplaceKind::Introduced(title) = sess.kind {
                 self.set_status(title);
             }
             return;
         }
+        sess.transaction = transaction.or_else(|| tab.state.begin_transaction("Rename").ok());
         sess.original_content = tab.state.doc.content_checkpoint();
         let seg = sess.segments[sess.primary];
         tab.state
@@ -348,11 +375,13 @@ impl IdeApp {
             return;
         };
         if !sess.sync(&tab.state.doc) {
+            sess.commit(&mut tab.state);
+            tab.state.doc.mark_refactoring();
             self.set_status("In-place rename ended: its occurrences were edited");
             return;
         }
         let finish = sess.finish(&mut tab.state);
-        if matches!(finish, Finish::Renamed(_)) {
+        if matches!(finish, Finish::Renamed(_)) || matches!(sess.kind, InplaceKind::Introduced(_)) {
             tab.state.doc.mark_refactoring();
         }
         let msg = finish_message(&sess.kind, sess.old_name(), &finish, sess.occurrences());
@@ -372,6 +401,13 @@ impl IdeApp {
             || !matches!(self.dialog, Dialog::None)
             || !ui.memory(|m| m.has_focus(self.tabs[i].view.id))
         {
+            return false;
+        }
+        if ui.input(|input| {
+            input.modifiers.command && !input.modifiers.shift && input.key_pressed(egui::Key::Z)
+        }) {
+            // Finish the scope before the ordinary Undo handler sees this key.
+            self.finish_inplace_rename();
             return false;
         }
         let keys: &[egui::Key] = if self.param_info.is_some() || self.quick_doc.is_some() {
@@ -405,8 +441,7 @@ impl IdeApp {
             return;
         };
         if !sess.sync(&tab.state.doc) {
-            self.inplace_rename = None;
-            self.set_status("In-place rename ended: its occurrences were edited");
+            self.finish_inplace_rename();
         } else if !sess.follow_carets(&mut tab.state) {
             self.finish_inplace_rename();
         }
@@ -423,6 +458,8 @@ impl IdeApp {
         };
         let tab = &mut self.tabs[i];
         if !sess.sync(&tab.state.doc) {
+            sess.commit(&mut tab.state);
+            tab.state.doc.mark_refactoring();
             return false;
         }
         let typed = sess.revert(&mut tab.state);

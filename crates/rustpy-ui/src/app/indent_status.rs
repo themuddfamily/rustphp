@@ -14,7 +14,8 @@ impl IdeApp {
                 let mut opts =
                     indent_options::file_edit_options(&self.settings.editor, &tab.state).0;
                 opts.page_lines = tab.view.page_lines;
-                opts.confirm_refactoring_undo = self.settings.refactoring.confirm_undo;
+                opts.confirm_refactoring_undo = self.settings.refactoring.confirm_undo
+                    || self.needs_grouped_refactoring_undo(&tab.state.doc);
                 let style = &self.settings.code_style;
                 opts.paste_format_options.indent = opts.indent_size.max(1);
                 opts.paste_format_options.continuation_indent = opts.continuation_indent;

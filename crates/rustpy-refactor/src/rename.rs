@@ -358,7 +358,14 @@ pub fn rename_plan(
     if old_name == new_name {
         return Err(format!("The symbol is already named '{new_name}'"));
     }
-    let usages = find_usages(db, file, offset, project_files);
+    let mut usages = find_usages(db, file, offset, project_files);
+    let paired = source_stub_counterparts(db, &sym, project_files);
+    for (owner, range) in &paired {
+        usages.extend(find_usages(db, owner, range.start(), project_files));
+        usages.push(rustpy_semantic::usages::usage_at(owner, *range, true, true));
+    }
+    usages.sort_by_key(|usage| (usage.path.clone(), usage.range.start(), usage.range.end()));
+    usages.dedup_by(|a, b| a.path == b.path && a.range == b.range);
     if usages.is_empty() {
         return Err("Cannot find a symbol to rename".into());
     }
@@ -372,7 +379,12 @@ pub fn rename_plan(
     } else {
         Vec::new()
     };
-    let conflicts = rename_conflicts(db, &sym, &code, new_name, project_files);
+    let mut conflicts = rename_conflicts(db, &sym, &code, new_name, project_files);
+    for (owner, range) in paired {
+        if let Some(other) = symbol_at(db, &owner, range.start()) {
+            conflicts.extend(rename_conflicts(db, &other, &code, new_name, project_files));
+        }
+    }
     Ok(RenamePlan {
         old_name,
         new_name: new_name.to_string(),
@@ -381,6 +393,75 @@ pub fn rename_plan(
         text,
         conflicts,
     })
+}
+
+/// Match paired declarations by their complete physical lexical path, never
+/// by spelling across unrelated modules or classes. Each overload declaration
+/// in the paired file participates. Imports and function-local temporaries do
+/// not acquire a fictional paired declaration.
+fn source_stub_counterparts(
+    db: &Analysis,
+    symbol: &Symbol,
+    project_files: &[PathBuf],
+) -> Vec<(Arc<FileInfo>, TextRange)> {
+    let (owner, range) = match symbol {
+        Symbol::Name { def, .. } => (def.file.clone(), def.range()),
+        Symbol::Member {
+            decl: Some((file, range)),
+            ..
+        } => (file.clone(), *range),
+        _ => return Vec::new(),
+    };
+    let Some((_, binding)) = owner.scopes.binding_at(range.start()) else {
+        return Vec::new();
+    };
+    if matches!(binding.kind, BindingKind::Import(_)) {
+        return Vec::new();
+    }
+    let extension = match owner.path.extension().and_then(|s| s.to_str()) {
+        Some("py") => "pyi",
+        Some("pyi") => "py",
+        _ => return Vec::new(),
+    };
+    if !project_files.contains(&owner.path) {
+        return Vec::new();
+    }
+    let path = owner.path.with_extension(extension);
+    let Some(other) = db.file_for_path(&path) else {
+        return Vec::new();
+    };
+    let Some(key) = declaration_path(&owner, range) else {
+        return Vec::new();
+    };
+    other
+        .scopes
+        .bindings
+        .iter()
+        .filter(|candidate| {
+            candidate.name == binding.name
+                && std::mem::discriminant(&candidate.kind) == std::mem::discriminant(&binding.kind)
+                && declaration_path(&other, candidate.range).as_ref() == Some(&key)
+        })
+        .take(128)
+        .map(|b| (other.clone(), b.range))
+        .collect()
+}
+fn declaration_path(file: &FileInfo, range: TextRange) -> Option<Vec<String>> {
+    let root = file.parse.syntax_node();
+    let token = root
+        .token_at_offset(range.start())
+        .find(|token| token.text_range() == range)?;
+    let mut path = Vec::new();
+    for ancestor in token.parent_ancestors().take(128) {
+        if let Some(function) = ast::FuncDef::cast(ancestor.clone()) {
+            path.push(function.name()?.text().to_string())
+        } else if let Some(class) = ast::ClassDef::cast(ancestor) {
+            path.push(class.name()?.text().to_string())
+        }
+    }
+    path.reverse();
+    path.push(token.text().to_string());
+    Some(path)
 }
 
 /// An in-place rename (multi-caret editing in one file).
@@ -423,6 +504,9 @@ pub fn inplace_rename(
     let offset = rustpy_semantic::clamp_offset(file, offset);
     let sym = symbol_at(db, file, offset)?;
     check_rename_target(db, &sym).ok()?;
+    if !source_stub_counterparts(db, &sym, project_files).is_empty() {
+        return None;
+    }
     let usages = find_usages(db, file, offset, project_files);
     if usages.is_empty() || usages.iter().any(|u| u.path != file.path || u.dynamic) {
         return None;

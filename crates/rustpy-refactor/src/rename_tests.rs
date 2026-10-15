@@ -1059,3 +1059,32 @@ fn a_union_with_another_class_that_has_the_member_is_a_dynamic_usage() {
         vec![16]
     );
 }
+
+#[test]
+fn source_stub_rename_couples_only_same_qualified_declaration() {
+    let source="class Box:\n    def run(self, value):\n        return value\nclass Other:\n    def run(self): pass\n";
+    let stub="class Box:\n    def run(self, value: int) -> int: ...\nclass Other:\n    def run(self) -> None: ...\n";
+    let (db, paths) = setup(&[("paired.py", source), ("paired.pyi", stub)]);
+    let file = db.file_for_path(&paths[0]).unwrap();
+    let plan = rename_plan(
+        &db,
+        &file,
+        TextSize::new(source.find("run").unwrap() as u32),
+        "execute",
+        &paths,
+        RenameOptions::default(),
+    )
+    .unwrap();
+    let edits = rename_edits(plan.code.iter(), "execute");
+    let result = apply(stub, edits_for(&edits, "paired.pyi"));
+    assert!(result.contains("def execute(self, value: int)"));
+    assert!(result.contains("class Other:\n    def run(self)"));
+    assert!(inplace_rename(
+        &db,
+        &file,
+        TextSize::new(source.find("run").unwrap() as u32),
+        &paths,
+        false
+    )
+    .is_none());
+}
