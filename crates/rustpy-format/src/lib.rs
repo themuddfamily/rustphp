@@ -43,6 +43,8 @@ pub mod style_policy;
 
 mod black;
 mod equiv;
+mod logical_range;
+pub use logical_range::{format_logical_ranges, LogicalRangeEdits};
 
 /// Preferred string quote style.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

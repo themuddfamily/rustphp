@@ -112,11 +112,109 @@ pub fn fixture(text: &str) -> (Vec<String>, String, String) {
     }
     (flags, trim(&input), trim(&output))
 }
-fn options(flags: &[String]) -> Result<rustpy_format::FormatOptions, String> {
+pub struct FixtureMode {
+    options: rustpy_format::FormatOptions,
+    line_ranges: Option<Vec<(usize, usize)>>,
+}
+pub struct FormattedCase {
+    pub text: String,
+    mapped_ranges: Option<Vec<rustpy_syntax::TextRange>>,
+}
+impl FixtureMode {
+    pub fn format(&self, source: &str) -> Result<FormattedCase, rustpy_format::FormatError> {
+        let ranges = self
+            .line_ranges
+            .as_ref()
+            .map(|ranges| {
+                let lines = source.split_inclusive('\n').collect::<Vec<_>>();
+                let starts = std::iter::once(0)
+                    .chain(source.match_indices('\n').map(|(at, _)| at + 1))
+                    .collect::<Vec<_>>();
+                ranges
+                    .iter()
+                    .filter_map(|&(first, last)| {
+                        if first > lines.len() {
+                            return None;
+                        }
+                        Some((
+                            starts[first - 1],
+                            starts
+                                .get(last.min(lines.len()))
+                                .copied()
+                                .unwrap_or(source.len()),
+                        ))
+                    })
+                    .map(|(start, end)| {
+                        let start = u32::try_from(start).map_err(|_| {
+                            rustpy_format::FormatError::Unsafe(
+                                "range fixture exceeds offset capacity".into(),
+                            )
+                        })?;
+                        let end = u32::try_from(end).map_err(|_| {
+                            rustpy_format::FormatError::Unsafe(
+                                "range fixture exceeds offset capacity".into(),
+                            )
+                        })?;
+                        Ok(rustpy_syntax::TextRange::new(start.into(), end.into()))
+                    })
+                    .collect::<Result<Vec<_>, rustpy_format::FormatError>>()
+            })
+            .transpose()?;
+        self.format_owned(source, ranges.as_deref())
+    }
+    pub fn format_again(
+        &self,
+        previous: &FormattedCase,
+    ) -> Result<FormattedCase, rustpy_format::FormatError> {
+        self.format_owned(&previous.text, previous.mapped_ranges.as_deref())
+    }
+    fn format_owned(
+        &self,
+        source: &str,
+        ranges: Option<&[rustpy_syntax::TextRange]>,
+    ) -> Result<FormattedCase, rustpy_format::FormatError> {
+        let (text, mapped_ranges) = if let Some(ranges) = ranges {
+            let result = rustpy_format::format_logical_ranges(source, ranges, &self.options)?;
+            let text = rustpy_syntax::printer::apply_text_edits(source, &result.edits)
+                .map_err(|error| rustpy_format::FormatError::Unsafe(error.to_string()))?;
+            (text, Some(result.mapped_ranges))
+        } else {
+            (rustpy_format::format_source(source, &self.options)?, None)
+        };
+        if rustpy_format::semantic_fingerprint(source).is_none()
+            || rustpy_format::semantic_fingerprint(source)
+                != rustpy_format::semantic_fingerprint(&text)
+        {
+            return Err(rustpy_format::FormatError::Unsafe(
+                "fixture formatting changed syntax/meaning".into(),
+            ));
+        }
+        Ok(FormattedCase {
+            text,
+            mapped_ranges,
+        })
+    }
+}
+pub fn options(flags: &[String]) -> Result<FixtureMode, String> {
     let mut options = rustpy_format::FormatOptions::black();
+    let mut line_ranges = None;
     for flag in flags {
         if let Some(value) = flag.strip_prefix("--line-length=") {
             options.max_line_length = value.parse().map_err(|_| format!("invalid {flag}"))?;
+        } else if let Some(value) = flag.strip_prefix("--line-ranges=") {
+            let (first, last) = value
+                .split_once('-')
+                .ok_or_else(|| format!("invalid {flag}"))?;
+            let first = first
+                .parse::<usize>()
+                .map_err(|_| format!("invalid {flag}"))?;
+            let last = last
+                .parse::<usize>()
+                .map_err(|_| format!("invalid {flag}"))?;
+            if first == 0 || last < first {
+                return Err(format!("invalid {flag}"));
+            }
+            line_ranges.get_or_insert_with(Vec::new).push((first, last));
         } else if flag == "--skip-string-normalization" {
             options.quote = rustpy_format::QuoteStyle::Preserve;
         } else if flag == "--skip-magic-trailing-comma" {
@@ -127,7 +225,10 @@ fn options(flags: &[String]) -> Result<rustpy_format::FormatOptions, String> {
             return Err(format!("unsupported upstream fixture mode: {flag}"));
         }
     }
-    Ok(options)
+    Ok(FixtureMode {
+        options,
+        line_ranges,
+    })
 }
 pub fn assess() -> Result<Assessment, String> {
     let manifest = verified_manifest()?;
@@ -152,46 +253,49 @@ pub fn assess() -> Result<Assessment, String> {
                 report.unsupported += 1;
                 ("unsupported", reason)
             }
-            Ok(options) => match rustpy_format::format_source(&source, &options) {
+            Ok(options) => match options.format(&source) {
                 Err(error) => {
                     report.refused += 1;
                     ("refused", error.to_string())
                 }
                 Ok(actual) => {
-                    if !rustpy_format::comments_preserved(&source, &actual) {
+                    if !rustpy_format::comments_preserved(&source, &actual.text) {
                         report.comments_changed += 1;
                         (
                             "comments_changed",
                             "comment payload/multiplicity changed".into(),
                         )
-                    } else if rustpy_format::format_source(&actual, &options)
+                    } else if options
+                        .format_again(&actual)
+                        .map(|result| result.text)
                         .as_ref()
                         .ok()
-                        != Some(&actual)
+                        != Some(&actual.text)
                     {
                         report.unstable += 1;
                         (
                             "unstable",
                             "second formatting pass differs or refuses".into(),
                         )
-                    } else if actual == expected {
+                    } else if actual.text == expected {
                         report.exact += 1;
                         ("exact", String::new())
                     } else {
                         report.different += 1;
                         let line = actual
+                            .text
                             .lines()
                             .zip(expected.lines())
                             .position(|(a, b)| a != b)
                             .unwrap_or_else(|| {
-                                actual.lines().count().min(expected.lines().count())
+                                actual.text.lines().count().min(expected.lines().count())
                             })
                             + 1;
                         (
                             "different",
                             format!(
                                 "first difference at line {line}; actual {} bytes, expected {} bytes",
-                                actual.len(),
+                                actual.text.len(),
                                 expected.len()
                             ),
                         )
