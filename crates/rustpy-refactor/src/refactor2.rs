@@ -136,7 +136,7 @@ pub(crate) fn load_files(db: &Analysis, project_files: &[PathBuf]) -> Vec<Arc<Fi
     files
 }
 
-fn body_statements(class: &ast::ClassDef) -> Vec<ast::Stmt> {
+pub(crate) fn body_statements(class: &ast::ClassDef) -> Vec<ast::Stmt> {
     class
         .body()
         .map(|b| b.statements().collect())
@@ -191,7 +191,7 @@ pub(crate) fn defined_names(class: &ast::ClassDef) -> HashSet<String> {
 }
 
 /// The statements defining `names` in the class body, in body order.
-fn member_statements(class: &ast::ClassDef, names: &[String]) -> Result<Vec<ast::Stmt>, String> {
+pub(crate) fn member_statements(class: &ast::ClassDef, names: &[String]) -> Result<Vec<ast::Stmt>, String> {
     let body = body_statements(class);
     let mut out = Vec::new();
     for name in names {
@@ -331,7 +331,7 @@ fn member_deletion_range(text: &str, class: &ast::ClassDef, stmt: &ast::Stmt) ->
 }
 
 /// Edits removing `stmts` from `class`; a body left empty gets `pass`.
-fn remove_members(text: &str, class: &ast::ClassDef, stmts: &[ast::Stmt]) -> Vec<Edit> {
+pub(crate) fn remove_members(text: &str, class: &ast::ClassDef, stmts: &[ast::Stmt]) -> Vec<Edit> {
     let body = body_statements(class);
     let removed: HashSet<TextSize> = stmts
         .iter()
@@ -368,7 +368,7 @@ fn class_header_colon(class: &ast::ClassDef) -> Option<SyntaxToken> {
 }
 
 /// Edit adding `base` to the class header (as first base when `first`).
-fn add_base_edit(class: &ast::ClassDef, base: &str, first: bool) -> Option<Edit> {
+pub(crate) fn add_base_edit(class: &ast::ClassDef, base: &str, first: bool) -> Option<Edit> {
     match class.arguments() {
         Some(args) => {
             let open = args

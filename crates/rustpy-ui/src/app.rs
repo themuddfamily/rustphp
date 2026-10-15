@@ -171,6 +171,7 @@ mod quick_documentation_ui;
 mod refactor_ui;
 mod safe_delete_ui;
 mod move_ui;
+mod member_refactoring_ui;
 mod refactoring_infrastructure;
 mod refactoring_preferences;
 mod related_navigation;
@@ -406,7 +407,6 @@ enum ChoiceKind {
 enum MemberRefactoring {
     PullUp,
     PushDown,
-    ExtractSuperclass,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -577,16 +577,8 @@ enum Dialog {
     ExternalChange(PathBuf),
     EncodingReload(encoding_ui::EncodingReloadRequest),
     TrustProject(PathBuf),
-    /// Member chooser for Pull Up / Push Down / Extract Superclass.
-    Members {
-        kind: MemberRefactoring,
-        class_offset: TextSize,
-        members: Vec<(String, bool)>,
-        bases: Vec<String>,
-        target: String,
-        new_name: String,
-        error: Option<String>,
-    },
+    /// Captured member selection and physical destinations.
+    Members(Box<member_refactoring_ui::MemberState>),
     Move(Box<move_ui::MoveState>),
     /// Very large clipboard paste awaiting confirmation.
     ConfirmPaste(String),
@@ -3180,53 +3172,6 @@ impl IdeApp {
             }
             Err(e) => self.set_status(format!("Cannot refactor: {e}")),
         }
-    }
-
-    /// Opens the member chooser for Pull Up / Push Down / Extract Superclass.
-    fn open_member_refactoring(&mut self, kind: MemberRefactoring) {
-        let Some(i) = self.active else { return };
-        self.sync_analysis_now();
-        let Some((analysis, file)) = self.analysis_file(i) else {
-            self.set_status("Refactorings are available for Python files in a project");
-            return;
-        };
-        let caret = self.tabs[i].state.primary().head();
-        let Some(class) = hierarchy::class_at(&analysis, &file, caret) else {
-            self.set_status("Place the caret inside a class");
-            return;
-        };
-        let inf = rustpy_semantic::infer::Inferer::new(&analysis);
-        let members: Vec<(String, bool)> = inf
-            .class_info(&class)
-            .map(|info| {
-                info.members
-                    .keys()
-                    .filter(|k| !k.starts_with("__") || k.as_str() == "__init__")
-                    .map(|k| (k.to_string(), false))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let bases: Vec<String> = inf
-            .mro(&class)
-            .iter()
-            .skip(1)
-            .filter(|b| b.name.as_str() != "object")
-            .map(|b| b.name.to_string())
-            .collect();
-        if members.is_empty() {
-            self.set_status("The class has no members to move");
-            return;
-        }
-        let target = bases.first().cloned().unwrap_or_default();
-        self.dialog = Dialog::Members {
-            kind,
-            class_offset: class.range.start(),
-            members,
-            bases,
-            target,
-            new_name: "Base".into(),
-            error: None,
-        };
     }
 
     /// Applies a refactoring result: edits, then an in-place rename session on the new name.
@@ -6042,16 +5987,7 @@ impl IdeApp {
                     self.open_extract_dialog(extract_ui::ExtractRequest::Superclass, range);
                 }
             }
-            MakeAbstract => {
-                let Some(i) = self.active else { return };
-                self.sync_analysis_now();
-                let Some((analysis, file)) = self.analysis_file(i) else {
-                    return;
-                };
-                let caret = self.tabs[i].state.primary().head();
-                let r = rustpy_refactor::refactor2::make_abstract(&analysis, &file, caret);
-                self.apply_refactoring(r);
-            }
+            MakeAbstract => self.make_member_abstract(),
             ImplementAbstractMethods => {
                 let Some(i) = self.active else { return };
                 self.sync_analysis_now();
@@ -10268,168 +10204,8 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
-            Dialog::Members {
-                kind,
-                class_offset,
-                mut members,
-                bases,
-                mut target,
-                mut new_name,
-                error,
-            } => {
-                let theme = self.theme.clone();
-                let mut open = true;
-                let mut go = false;
-                let mut cancel = false;
-                let title = match kind {
-                    MemberRefactoring::PullUp => "Pull Members Up",
-                    MemberRefactoring::PushDown => "Push Members Down",
-                    MemberRefactoring::ExtractSuperclass => "Extract Superclass",
-                };
-                egui::Window::new(title).collapsible(false).resizable(true).default_width(460.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    match kind {
-                        MemberRefactoring::PullUp => {
-                            ui.horizontal(|ui| {
-                                ui.label("Pull up to:");
-                                egui::ComboBox::from_id_salt("pullup_base").selected_text(&target).show_ui(ui, |ui| {
-                                    for b in &bases {
-                                        if ui.selectable_label(&target == b, b).clicked() {
-                                            target = b.clone();
-                                        }
-                                    }
-                                });
-                            });
-                        }
-                        MemberRefactoring::ExtractSuperclass => {
-                            ui.horizontal(|ui| {
-                                ui.label("Superclass name:");
-                                ui.add(egui::TextEdit::singleline(&mut new_name).desired_width(200.0));
-                            });
-                        }
-                        MemberRefactoring::PushDown => {
-                            ui.label(egui::RichText::new("Members are copied into every direct subclass in the project and removed here.").color(theme.text_dim).small());
-                        }
-                    }
-                    ui.separator();
-                    ui.label(egui::RichText::new("Members to move").strong());
-                    for (name, on) in members.iter_mut() {
-                        ui.checkbox(on, name.as_str());
-                    }
-                    if let Some(e) = &error {
-                        ui.colored_label(theme.error, e);
-                    }
-                    ui.horizontal(|ui| {
-                        let any = members.iter().any(|(_, on)| *on);
-                        if ui.add_enabled(any, egui::Button::new("Refactor")).clicked() {
-                            go = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            cancel = true;
-                        }
-                    });
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        cancel = true;
-                    }
-                });
-                if go {
-                    let selected: Vec<String> = members
-                        .iter()
-                        .filter(|(_, on)| *on)
-                        .map(|(n, _)| n.clone())
-                        .collect();
-                    let Some(i) = self.active else { return };
-                    if let Some((analysis, file)) = self.analysis_file(i) {
-                        match kind {
-                            MemberRefactoring::PullUp => {
-                                let r = rustpy_refactor::refactor2::pull_members_up(
-                                    &analysis,
-                                    &file,
-                                    class_offset,
-                                    &selected,
-                                    &target,
-                                );
-                                match r {
-                                    Err(e) => {
-                                        self.dialog = Dialog::Members {
-                                            kind,
-                                            class_offset,
-                                            members,
-                                            bases,
-                                            target,
-                                            new_name,
-                                            error: Some(e),
-                                        }
-                                    }
-                                    ok => self.apply_multi(ok),
-                                }
-                            }
-                            MemberRefactoring::PushDown => {
-                                let files = self.project_files();
-                                let r = rustpy_refactor::refactor2::push_members_down(
-                                    &analysis,
-                                    &file,
-                                    class_offset,
-                                    &selected,
-                                    &files,
-                                );
-                                match r {
-                                    Err(e) => {
-                                        self.dialog = Dialog::Members {
-                                            kind,
-                                            class_offset,
-                                            members,
-                                            bases,
-                                            target,
-                                            new_name,
-                                            error: Some(e),
-                                        }
-                                    }
-                                    ok => self.apply_multi(ok),
-                                }
-                            }
-                            MemberRefactoring::ExtractSuperclass => {
-                                let r = rustpy_refactor::refactor2::extract_superclass(
-                                    &analysis,
-                                    &file,
-                                    class_offset,
-                                    new_name.trim(),
-                                    &selected,
-                                );
-                                match r {
-                                    Err(e) => {
-                                        self.dialog = Dialog::Members {
-                                            kind,
-                                            class_offset,
-                                            members,
-                                            bases,
-                                            target,
-                                            new_name,
-                                            error: Some(e),
-                                        }
-                                    }
-                                    ok => self.apply_refactoring(ok),
-                                }
-                            }
-                        }
-                    }
-                    if !matches!(self.dialog, Dialog::Members { .. }) {
-                        self.focus_editor = true;
-                    }
-                } else if open && !cancel {
-                    self.dialog = Dialog::Members {
-                        kind,
-                        class_offset,
-                        members,
-                        bases,
-                        target,
-                        new_name,
-                        error,
-                    };
-                } else {
-                    self.focus_editor = true;
-                }
-            }
-            Dialog::Move(state)=>self.draw_move_dialog(ctx,state),
+            Dialog::Members(state) => self.draw_member_refactoring(ctx, state),
+            Dialog::Move(state) => self.draw_move_dialog(ctx, state),
             Dialog::RenameModule { path, mut name } => {
                 let mut open = true;
                 let mut go = false;
