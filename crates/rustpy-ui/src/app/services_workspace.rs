@@ -98,6 +98,14 @@ impl IdeApp {
             });
         }
         resources.extend(self.measured_service_rows());
+        resources.extend(self.deploy.pending_transfers().into_iter().map(|(id, label, stamp)| ResourceRow {
+            id: ServiceId::Deployment(id, stamp),
+            name: label,
+            group: "Deployment".into(),
+            status: if id == 0 { "queued" } else { "running" }.into(),
+            running: true,
+            restartable: false,
+        }));
         if self.web_preview_pending() {
             resources.push(ResourceRow {
                 id: ServiceId::WebPreview(self.web_preview_stamps()),
@@ -338,6 +346,7 @@ impl IdeApp {
     }
     fn stop_service(&mut self, id: ServiceId) {
         match id {
+            ServiceId::Deployment(id, stamp) => self.stop_deployment(id, &stamp),
             ServiceId::WebPreview(stamps) => self.stop_web_preview(&stamps),
             ServiceId::Http(id) => {
                 self.stop_http_request(id);
@@ -446,6 +455,13 @@ impl IdeApp {
     }
     fn show_service(&mut self, id: ServiceId) {
         match id {
+            ServiceId::Deployment(id, stamp) => {
+                if self.deploy.pending_transfers().iter().any(|(key, _, state)| *key == id && state == &stamp) {
+                    if let Some(project) = &self.project {
+                        self.deploy.open_targets(&project.root);
+                    }
+                }
+            }
             ServiceId::WebPreview(stamps) => {
                 if stamps == self.web_preview_stamps() {
                     self.bottom = Some(BottomTool::WebPreview);
@@ -538,6 +554,19 @@ impl IdeApp {
             return;
         };
         match selected {
+            ServiceId::Deployment(id, stamp) => {
+                if let Some((_, label, _)) = self.deploy.pending_transfers().into_iter().find(|(key, _, state)| *key == id && state == &stamp) {
+                    ui.heading(label);
+                    if ui.button("Stop operation").clicked() {
+                        self.stop_deployment(id, &stamp);
+                    }
+                    if ui.button("Open Deployment targets").clicked() {
+                        self.show_service(ServiceId::Deployment(id, stamp));
+                    }
+                } else {
+                    ui.label("This deployment operation has finished or changed.");
+                }
+            }
             ServiceId::WebPreview(stamps) => {
                 if stamps == self.web_preview_stamps() {
                     self.web_preview_tool(ui);

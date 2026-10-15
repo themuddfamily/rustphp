@@ -183,6 +183,8 @@ impl ServerKind {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Mapping {
     #[serde(default)]
+    pub web_path: String,
+    #[serde(default)]
     pub local: String,
     #[serde(default)]
     pub remote: String,
@@ -192,6 +194,7 @@ impl Mapping {
     pub fn new(local: impl Into<String>, remote: impl Into<String>) -> Self {
         Self {
             local: local.into(),
+            web_path: String::new(),
             remote: remote.into(),
         }
     }
@@ -200,6 +203,8 @@ impl Mapping {
 /// A deployment target.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Server {
+    #[serde(default)]
+    pub options: crate::options::Options,
     pub name: String,
     pub kind: ServerKind,
     /// Base directory on the server. Absolute (`/var/www/app`) or relative to the login
@@ -218,6 +223,7 @@ impl Server {
     pub fn new(name: impl Into<String>, kind: ServerKind, root_path: impl Into<String>) -> Self {
         Self {
             name: name.into(),
+            options: Default::default(),
             kind,
             root_path: root_path.into(),
             mappings: Vec::new(),
@@ -348,7 +354,7 @@ impl Server {
 
     /// Problems that prevent (or will likely break) deployment; empty when the server looks usable.
     pub fn validate(&self) -> Vec<String> {
-        let mut problems = Vec::new();
+        let mut problems = self.options.validate();
         if self.name.trim().is_empty() {
             problems.push("Server name is empty".to_string());
         }
@@ -592,6 +598,9 @@ impl DeploymentConfig {
         let abs = normalize_local(&project_root.join(file));
         let rel = rel_string(&normalize_local(project_root), &abs)?;
         if rel.is_empty() || self.is_excluded(&rel) {
+            return None;
+        }
+        if ExcludeSet::new(&server.options.excluded).is_excluded(&rel) {
             return None;
         }
         remote_path(server, project_root, &abs)?;

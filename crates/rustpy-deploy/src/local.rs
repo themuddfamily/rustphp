@@ -57,14 +57,38 @@ fn copy_file(src: &Path, dst: &Path) -> anyhow::Result<()> {
         }
     }
     download_via_temp(dst, |tmp| {
-        fs::copy(src, tmp)
-            .with_context(|| format!("cannot copy {} to {}", src.display(), dst.display()))?;
-        if let Ok(mtime) = meta.modified() {
-            if let Err(e) = set_file_mtime(tmp, mtime) {
-                log::warn!(
-                    "deployment: cannot keep the modification time of {}: {e}",
-                    dst.display()
+        use std::io::{Read, Write};
+        let mut source = fs::File::open(src)?;
+        let mut destination = fs::File::create(tmp)?;
+        let mut buffer = [0u8; 65536];
+        let mut copied = 0;
+        loop {
+            crate::transfer::check()?;
+            let count = source.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            destination.write_all(&buffer[..count])?;
+            copied += count;
+            if let Some(owner) = crate::transfer::current().owner {
+                owner.progress(
+                    copied,
+                    meta.len().min(usize::MAX as u64) as usize,
+                    &dst.display().to_string(),
+                    "Copying",
                 );
+            }
+        }
+        destination.sync_all()?;
+        fs::set_permissions(tmp, meta.permissions())?;
+        if crate::transfer::current().options.preserve_timestamps {
+            if let Ok(mtime) = meta.modified() {
+                if let Err(e) = set_file_mtime(tmp, mtime) {
+                    log::warn!(
+                        "deployment: cannot keep the modification time of {}: {e}",
+                        dst.display()
+                    );
+                }
             }
         }
         Ok(())
@@ -93,6 +117,29 @@ fn entry_of(name: String, path: &Path) -> Option<RemoteEntry> {
 }
 
 impl Transport for LocalTransport {
+    fn rename(&self, source: &str, destination: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !crate::paths::is_root_like(source) && !crate::paths::is_root_like(destination),
+            "Cannot rename a deployment root"
+        );
+        fs::rename(self.resolve(source)?, self.resolve(destination)?)?;
+        Ok(())
+    }
+    fn permissions(&self, path: &str, mode: u32) -> anyhow::Result<()> {
+        anyhow::ensure!(mode <= 0o7777, "Invalid permission bits");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(self.resolve(path)?, fs::Permissions::from_mode(mode))?;
+        }
+        #[cfg(not(unix))]
+        {
+            let mut permissions = fs::metadata(self.resolve(path)?)?.permissions();
+            permissions.set_readonly(mode & 0o222 == 0);
+            fs::set_permissions(self.resolve(path)?, permissions)?;
+        }
+        Ok(())
+    }
     fn upload(&self, local: &Path, remote: &str) -> anyhow::Result<()> {
         copy_file(local, &self.resolve(remote)?)
     }

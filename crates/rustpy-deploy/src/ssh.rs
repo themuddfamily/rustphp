@@ -153,6 +153,7 @@ pub(crate) fn check_user(user: &str) -> Result<(), String> {
 }
 
 fn ssh_options(target: &SshTarget, port_flag: &str) -> Vec<String> {
+    let options = crate::transfer::current().options;
     let mut a: Vec<String> = [
         "-o",
         "BatchMode=yes",
@@ -165,6 +166,22 @@ fn ssh_options(target: &SshTarget, port_flag: &str) -> Vec<String> {
     ]
     .map(String::from)
     .to_vec();
+    if options.ssh_auth == "password" {
+        a[1] = "BatchMode=no".into();
+        a.extend([
+            "-o".into(),
+            "PreferredAuthentications=publickey,keyboard-interactive,password".into(),
+        ]);
+    }
+    if !options.ssh_config_file.is_empty() {
+        a.extend(["-F".into(), options.ssh_config_file]);
+    }
+    if !options.jump_host.is_empty() {
+        a.extend(["-J".into(), options.jump_host]);
+    }
+    if options.accept_new_host_keys {
+        a.extend(["-o".into(), "StrictHostKeyChecking=accept-new".into()]);
+    }
     if target.accept_new_host_keys {
         a.push("-o".into());
         a.push("StrictHostKeyChecking=accept-new".into());
@@ -366,6 +383,12 @@ fn scp_remote_arg(path: &str, mode: ScpMode, is_source: bool) -> (String, bool) 
 
 /// `scp [-O] -o … -P PORT [-i KEY] [-S SSH] -p`
 fn scp_base(target: &SshTarget, ssh_program: &str, mode: ScpMode) -> CommandSpec {
+    let options = crate::transfer::current().options;
+    let ssh_program = if options.ssh_executable.is_empty() {
+        ssh_program
+    } else {
+        &options.ssh_executable
+    };
     let spec = CommandSpec::new("scp");
     let spec = if mode == ScpMode::ForcedLegacy {
         spec.arg("-O")
@@ -427,6 +450,12 @@ fn rsync_word(s: &str) -> String {
 
 /// The `-e` value: `ssh -o BatchMode=yes … -p PORT [-i KEY]`.
 pub fn rsync_shell(target: &SshTarget, ssh_program: &str) -> String {
+    let options = crate::transfer::current().options;
+    let ssh_program = if options.ssh_executable.is_empty() {
+        ssh_program
+    } else {
+        &options.ssh_executable
+    };
     std::iter::once(ssh_program.to_string())
         .chain(ssh_options(target, "-p"))
         .map(|w| rsync_word(&w))
@@ -799,6 +828,28 @@ impl SftpTransport {
 }
 
 impl Transport for SftpTransport {
+    fn rename(&self, source: &str, destination: &str) -> anyhow::Result<()> {
+        let source = check_file_path(source)?;
+        let destination = check_file_path(destination)?;
+        self.shell.run(ssh_command(
+            &self.shell.target,
+            &format!(
+                "mv -- {} {}",
+                sh_quote(&shell_path(&source)),
+                sh_quote(&shell_path(&destination))
+            ),
+        ))?;
+        Ok(())
+    }
+    fn permissions(&self, path: &str, mode: u32) -> anyhow::Result<()> {
+        let path = check_file_path(path)?;
+        anyhow::ensure!(mode <= 0o7777, "Invalid permission bits");
+        self.shell.run(ssh_command(
+            &self.shell.target,
+            &format!("chmod {mode:o} -- {}", sh_quote(&shell_path(&path))),
+        ))?;
+        Ok(())
+    }
     fn upload(&self, local: &Path, remote: &str) -> anyhow::Result<()> {
         check_local_file(local)?;
         let remote = check_file_path(remote)?;
@@ -909,6 +960,28 @@ impl RsyncTransport {
 }
 
 impl Transport for RsyncTransport {
+    fn rename(&self, source: &str, destination: &str) -> anyhow::Result<()> {
+        let source = check_file_path(source)?;
+        let destination = check_file_path(destination)?;
+        self.shell.run(ssh_command(
+            &self.shell.target,
+            &format!(
+                "mv -- {} {}",
+                sh_quote(&shell_path(&source)),
+                sh_quote(&shell_path(&destination))
+            ),
+        ))?;
+        Ok(())
+    }
+    fn permissions(&self, path: &str, mode: u32) -> anyhow::Result<()> {
+        let path = check_file_path(path)?;
+        anyhow::ensure!(mode <= 0o7777, "Invalid permission bits");
+        self.shell.run(ssh_command(
+            &self.shell.target,
+            &format!("chmod {mode:o} -- {}", sh_quote(&shell_path(&path))),
+        ))?;
+        Ok(())
+    }
     fn upload(&self, local: &Path, remote: &str) -> anyhow::Result<()> {
         check_local_file(local)?;
         let remote = check_file_path(remote)?;

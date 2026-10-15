@@ -224,6 +224,31 @@ pub fn web_url(server: &Server, project_root: &Path, local_file: &Path) -> Optio
         .as_deref()
         .map(str::trim)
         .filter(|u| !u.is_empty())?;
+    let file = normalize_local(&project_root.join(local_file));
+    if let Some(mapping) = server
+        .effective_mappings()
+        .into_iter()
+        .filter(|mapping| {
+            !mapping.web_path.is_empty()
+                && file.starts_with(mapping_local_root(project_root, mapping))
+        })
+        .max_by_key(|mapping| {
+            mapping_local_root(project_root, mapping)
+                .components()
+                .count()
+        })
+    {
+        let local = mapping_local_root(project_root, &mapping);
+        let relative = file.strip_prefix(local).ok()?;
+        let suffix = relative.to_string_lossy().replace('\\', "/");
+        let path = format!("{}/{}", mapping.web_path.trim_matches('/'), suffix)
+            .trim_matches('/')
+            .split('/')
+            .map(percent_encode_segment)
+            .collect::<Vec<_>>()
+            .join("/");
+        return Some(format!("{}/{}", base.trim_end_matches('/'), path));
+    }
     let remote = remote_path(server, project_root, local_file)?;
     let root = normalize_remote(server.root_path.trim());
     let rel = remote_strip_prefix(&remote, &root)?;
@@ -540,5 +565,35 @@ mod tests {
         assert_eq!(percent_encode_segment("it's"), "it%27s");
         assert_eq!(percent_encode_segment("é"), "%C3%A9");
         assert_eq!(percent_encode_segment("A-z_0.9~"), "A-z_0.9~");
+    }
+}
+#[cfg(test)]
+mod web_mapping_fixtures {
+    use super::*;
+    #[test]
+    fn local_deployed_and_web_roots_are_independent() {
+        let mut server =
+            Server::sftp("prod", "host", "user", "/srv").with_web_url("https://example.org");
+        let mut mapping = Mapping::new("src", "application");
+        mapping.web_path = "static".into();
+        server.mappings.push(mapping);
+        assert_eq!(
+            remote_path(
+                &server,
+                Path::new("/project"),
+                Path::new("/project/src/a b.py")
+            )
+            .as_deref(),
+            Some("/srv/application/a b.py")
+        );
+        assert_eq!(
+            web_url(
+                &server,
+                Path::new("/project"),
+                Path::new("/project/src/a b.py")
+            )
+            .as_deref(),
+            Some("https://example.org/static/a%20b.py")
+        );
     }
 }

@@ -54,6 +54,7 @@ pub enum ServiceId {
     Terminal(u64),
     Http(u64),
     WebPreview(Vec<String>),
+    Deployment(u64, String),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddService {

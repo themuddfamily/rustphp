@@ -713,6 +713,7 @@ impl IdeApp {
         out.extend(self.file_watcher_pending_labels());
         out.extend(self.other_vcs_process_labels());
         out.extend(self.web_preview_labels());
+        out.extend(self.deploy.pending_transfers().into_iter().map(|(_, label, _)| label));
         out.extend(self.notebook_process_labels());
         if self.data_files.busy() {
             out.push("Data-file operation".into());
@@ -935,6 +936,7 @@ impl IdeApp {
     }
 
     pub(super) fn terminate_processes(&mut self) {
+        self.deploy.cancel_all();
         self.data_files.cancel();
         for notebook in self.tabs.iter_mut().filter_map(|tab| tab.notebook.as_mut()) {
             notebook.stop_quit_process();

@@ -428,6 +428,7 @@ impl IdeApp {
         if self.coordinated_quit_committed {
             self.poll_branch_workspace_jobs(ctx);
             self.poll_data_files(ctx);
+            self.deploy.poll_retirement(ctx);
             self.poll_github(ctx);
             self.poll_svg_previews(ctx);
             self.poll_directory_comparison(ctx);
@@ -435,6 +436,7 @@ impl IdeApp {
             self.poll_run_workflows(ctx);
             let notebooks_pending = self.poll_notebook_retirement(ctx);
             if self.shell_defer_committed_close
+                || self.deploy.is_busy()
                 || notebooks_pending
                 || self.data_files.busy()
                 || self.github.busy()
@@ -575,6 +577,7 @@ impl IdeApp {
         labels.extend(self.file_watcher_pending_labels());
         labels.extend(self.other_vcs_process_labels());
         labels.extend(self.web_preview_labels());
+        labels.extend(self.deploy.pending_transfers().into_iter().map(|(_, label, _)| label));
         if let Some((_, host)) = self.shared_index_download_owner() {
             labels.push(format!("Shared index from {host}"));
         }
@@ -683,7 +686,7 @@ impl IdeApp {
                                 self.file_watcher_lifecycle_stamp(),
                                 (
                                     self.other_vcs_lifecycle_stamp(),
-                                    (self.shared_index_download_stamp(), self.web_preview_stamps())
+                                    (self.shared_index_download_stamp(), self.web_preview_stamps(), self.deploy.pending_transfers())
                                 )
                             ),
                             (

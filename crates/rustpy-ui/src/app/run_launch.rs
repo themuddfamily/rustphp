@@ -820,7 +820,7 @@ impl IdeApp {
     /// The ▶ of `line` in tab `i` was used: run it in `mode`.
     pub(super) fn gutter_run(&mut self, i: usize, line: usize, mode: RunMode) {
         let language = self.tabs[i].state.language;
-        if matches!(language,Language::Shell|Language::Dockerfile){self.data_run_file(i);return;}
+        if language==Language::Shell{self.data_run_file(i);return;}
         if language==Language::Requirements{self.data_requirement_gutter(i,line);return;}
         if language == Language::Http {
             self.run_http_at(i, line);
@@ -865,6 +865,7 @@ impl IdeApp {
             self.run_tests(vec![target], "");
             return;
         }
+        if self.deployment_document_run(&path,mode){return;}
         let text = self.tabs[i].state.doc.text();
         let Some(target) = run_context::target_at(&root, &path, &text, line) else {
             self.set_status("Run target changed; reopen the gutter menu");
@@ -1135,6 +1136,7 @@ impl IdeApp {
         items.extend(self.py_console.configuration_stop_items());
         items.extend(self.before_launch_stop_items());
         items.extend(self.measured_stop_items());
+        items.extend(self.deploy.pending_transfers().into_iter().map(|(id, label, stamp)| StopItem::Deployment(id, label, stamp)));
         if let Some((id, host)) = self.shared_index_download_owner() {
             items.push(StopItem::SharedIndex(id, host));
         }
@@ -1163,6 +1165,9 @@ impl IdeApp {
     fn stop_items(&mut self, items: Vec<StopItem>) {
         for item in items {
             match item {
+                StopItem::Deployment(id, _, stamp) => {
+                    self.stop_deployment(id, &stamp);
+                }
                 StopItem::Session(id, _) => {
                     self.run_panel.request_stop(id);
                     self.bottom = Some(BottomTool::Run);

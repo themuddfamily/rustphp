@@ -24,7 +24,9 @@ use std::path::{Path, PathBuf};
 use anyhow::anyhow;
 use serde::{Deserialize, Serialize};
 
-use crate::config::{default_excluded, Server};
+#[cfg(test)]
+use crate::config::default_excluded;
+use crate::config::Server;
 use crate::glob::ExcludeSet;
 use crate::paths::{
     join_remote, local_path, mapping_local_root, mapping_remote_root, normalize_local, push_rel,
@@ -417,6 +419,9 @@ fn collect(
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for p in paths {
+        if crate::transfer::check().is_err() {
+            break;
+        }
         let abs = normalize_local(&project.join(p));
         if !abs.is_dir() {
             if !(filter_explicit && excluded(&abs)) && seen.insert(abs.clone()) {
@@ -426,6 +431,9 @@ fn collect(
         }
         let mut stack = vec![abs];
         while let Some(dir) = stack.pop() {
+            if crate::transfer::check().is_err() {
+                return out;
+            }
             let Ok(rd) = std::fs::read_dir(&dir) else {
                 continue;
             };
@@ -529,16 +537,17 @@ pub fn upload_paths_while(
     mut on_progress: impl FnMut(usize, usize, &str) -> bool,
 ) -> Vec<(PathBuf, anyhow::Result<()>)> {
     let project = normalize_local(project_root);
-    let files = collect(
-        &project,
-        files,
-        &ExcludeSet::new(&default_excluded()),
-        false,
-    );
+    let mut patterns = crate::DeploymentConfig::load_or_default(project_root).excluded;
+    patterns.extend(server.options.excluded.clone());
+    let files = collect(&project, files, &ExcludeSet::new(&patterns), false);
     let total = files.len();
     let mut made = HashSet::new();
     let mut results = Vec::with_capacity(total);
     for (i, file) in files.into_iter().enumerate() {
+        if let Err(error) = crate::transfer::check() {
+            results.push((file, Err(error)));
+            break;
+        }
         if !on_progress(i, total, &display_rel(&project, &file)) {
             break;
         }
@@ -609,6 +618,10 @@ pub fn download_paths(
     let total = jobs.len();
     let mut results = Vec::with_capacity(total);
     for (i, (local, remote)) in jobs.into_iter().enumerate() {
+        if let Err(error) = crate::transfer::check() {
+            results.push((local, Err(error)));
+            break;
+        }
         on_progress(i, total, &display_rel(&project, &local));
         let result = remote.and_then(|r| transport.download(&r, &local));
         results.push((local, result));
@@ -640,6 +653,10 @@ pub fn execute_sync(
     let mut made = HashSet::new();
     let mut results = Vec::with_capacity(total);
     for (i, item) in todo.into_iter().enumerate() {
+        if let Err(error) = crate::transfer::check() {
+            results.push((push_rel(&project, &item.rel_path), Err(error)));
+            break;
+        }
         on_progress(i, total, &item.rel_path);
         let local = push_rel(&project, &item.rel_path);
         let result = match remote_path(server, &project, &local) {

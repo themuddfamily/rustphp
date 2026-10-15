@@ -30,9 +30,15 @@ pub mod ftp;
 pub mod glob;
 pub mod listing;
 pub mod local;
+pub mod options;
 pub mod paths;
+mod policy_transport;
 pub mod ssh;
+pub mod ssh_config;
+pub mod ssh_tools;
 pub mod sync;
+pub mod targets;
+pub mod transfer;
 
 #[cfg(test)]
 pub(crate) mod test_util;
@@ -95,6 +101,12 @@ impl RemoteEntry {
 /// A way to reach a deployment server. Implementations are cheap to create and thread-safe;
 /// every call blocks until the underlying tool finishes (or times out).
 pub trait Transport: Send + Sync {
+    fn rename(&self, _source: &str, _destination: &str) -> anyhow::Result<()> {
+        anyhow::bail!("This transport does not support renaming")
+    }
+    fn permissions(&self, _path: &str, _mode: u32) -> anyhow::Result<()> {
+        anyhow::bail!("This transport does not support permissions")
+    }
     /// Copies the local file `local` to the remote file path `remote`, replacing it and keeping
     /// the local modification time where the protocol allows it. The parent directory must
     /// exist unless [`Transport::creates_parent_dirs`] (see [`upload_paths`], which creates it).
@@ -204,7 +216,7 @@ pub(crate) fn walk_with_root<T: Transport + ?Sized>(
 
 /// Creates the transport for a configured server.
 pub fn transport_for(server: &Server) -> anyhow::Result<Box<dyn Transport>> {
-    Ok(match &server.kind {
+    let inner: Box<dyn Transport> = match &server.kind {
         ServerKind::Local { root } => {
             Box::new(LocalTransport::new(root.clone()).with_root_path(&server.root_path))
         }
@@ -214,11 +226,29 @@ pub fn transport_for(server: &Server) -> anyhow::Result<Box<dyn Transport>> {
             user,
             key_file,
         } => Box::new(SftpTransport::new(
-            SshTarget::new(host, *port, user, key_file.clone()),
+            SshTarget::new(
+                if server.options.ssh_alias.is_empty() {
+                    host
+                } else {
+                    &server.options.ssh_alias
+                },
+                *port,
+                user,
+                key_file.clone(),
+            ),
             &server.root_path,
         )?),
         ServerKind::Rsync { host, user, port } => Box::new(RsyncTransport::new(
-            SshTarget::new(host, *port, user, None),
+            SshTarget::new(
+                if server.options.ssh_alias.is_empty() {
+                    host
+                } else {
+                    &server.options.ssh_alias
+                },
+                *port,
+                user,
+                None,
+            ),
             &server.root_path,
         )?),
         ServerKind::Ftp {
@@ -231,7 +261,11 @@ pub fn transport_for(server: &Server) -> anyhow::Result<Box<dyn Transport>> {
             FtpTarget::new(host, *port, user, password.clone()),
             &server.root_path,
         )?),
-    })
+    };
+    Ok(Box::new(policy_transport::PolicyTransport {
+        inner,
+        options: server.options.clone(),
+    }))
 }
 
 /// Current time as Unix seconds.

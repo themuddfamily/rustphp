@@ -392,6 +392,38 @@ fn check_path(remote: &str) -> anyhow::Result<()> {
 }
 
 impl Transport for FtpTransport {
+    fn rename(&self, source: &str, destination: &str) -> anyhow::Result<()> {
+        check_path(source)?;
+        check_path(destination)?;
+        anyhow::ensure!(
+            !is_root_like(source) && !is_root_like(destination),
+            "Cannot rename a deployment root"
+        );
+        let spec = curl_base(&self.target).args([
+            "-Q".into(),
+            format!("RNFR {}", ftp_arg(source)),
+            "-Q".into(),
+            format!("RNTO {}", ftp_arg(destination)),
+            ftp_url(
+                &self.target,
+                &remote_parent(source).unwrap_or_default(),
+                true,
+            ),
+        ]);
+        self.run(spec, self.timeout)?;
+        Ok(())
+    }
+    fn permissions(&self, path: &str, mode: u32) -> anyhow::Result<()> {
+        check_path(path)?;
+        anyhow::ensure!(mode <= 0o7777, "Invalid permission bits");
+        let spec = curl_base(&self.target).args([
+            "-Q".into(),
+            format!("SITE CHMOD {mode:o} {}", ftp_arg(path)),
+            ftp_url(&self.target, &remote_parent(path).unwrap_or_default(), true),
+        ]);
+        self.run(spec, self.timeout)?;
+        Ok(())
+    }
     fn coarse_times(&self) -> bool {
         true
     }
@@ -407,7 +439,16 @@ impl Transport for FtpTransport {
             bail!("{remote:?} is not a file path");
         }
         self.run(
-            curl_upload_command(&self.target, local, remote, mtime_secs(&meta)),
+            curl_upload_command(
+                &self.target,
+                local,
+                remote,
+                if crate::transfer::current().options.preserve_timestamps {
+                    mtime_secs(&meta)
+                } else {
+                    None
+                },
+            ),
             self.transfer_timeout,
         )?;
         Ok(())

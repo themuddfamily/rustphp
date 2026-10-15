@@ -135,6 +135,10 @@ impl Output {
 /// Why running an external command failed. The `Display` text is meant for the user.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ExecError {
+    #[error("Transfer output exceeded the 64 MiB limit")]
+    OutputLimit,
+    #[error("Transfer cancelled")]
+    Cancelled,
     #[error("`{program}` was not found; install it or make sure it is on PATH")]
     NotFound { program: String },
     #[error("could not start `{program}`: {message}")]
@@ -229,18 +233,30 @@ fn no_console_window(_cmd: &mut Command) {}
 fn spawn_reader<R: Read + Send + 'static>(
     pipe: Option<R>,
     is_stdout: bool,
-    tx: mpsc::Sender<(bool, Vec<u8>)>,
+    tx: mpsc::Sender<(bool, Vec<u8>, bool)>,
 ) {
     match pipe {
         Some(mut reader) => {
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
-                let _ = reader.read_to_end(&mut buf);
-                let _ = tx.send((is_stdout, buf));
+                let mut chunk = [0u8; 8192];
+                let mut truncated = false;
+                loop {
+                    match reader.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(count) => {
+                            let retained =
+                                count.min((64 * 1024 * 1024usize).saturating_sub(buf.len()));
+                            buf.extend_from_slice(&chunk[..retained]);
+                            truncated |= retained < count;
+                        }
+                    }
+                }
+                let _ = tx.send((is_stdout, buf, truncated));
             });
         }
         None => {
-            let _ = tx.send((is_stdout, Vec::new()));
+            let _ = tx.send((is_stdout, Vec::new(), false));
         }
     }
 }
@@ -248,8 +264,27 @@ fn spawn_reader<R: Read + Send + 'static>(
 /// Runs `spec`, killing it after `timeout`. Output is collected on background threads, so
 /// large outputs cannot dead-lock the child. A non-zero exit is **not** an error here.
 pub fn run(spec: &CommandSpec, timeout: Duration) -> Result<Output, ExecError> {
+    let context = crate::transfer::current();
+    if context
+        .owner
+        .as_ref()
+        .is_some_and(|owner| owner.cancelled())
+    {
+        return Err(ExecError::Cancelled);
+    }
+    let configured = configure(spec, &context.options);
+    let spec = &configured;
+    let timeout = timeout.min(Duration::from_secs(
+        context.options.timeout_seconds.clamp(5, 3600),
+    ));
+    crate::transfer::note(&spec.display());
     log::debug!("deploy: running {}", spec.display());
     let mut cmd = Command::new(&spec.program);
+    if let Some(owner) = &context.owner {
+        if owner.root.is_dir() {
+            cmd.current_dir(&owner.root);
+        }
+    }
     cmd.args(&spec.args)
         .stdin(if spec.stdin.is_some() {
             Stdio::piped()
@@ -259,6 +294,10 @@ pub fn run(spec: &CommandSpec, timeout: Duration) -> Result<Output, ExecError> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     no_console_window(&mut cmd);
+    for (key, value) in &context.environment {
+        cmd.env(key, value);
+    }
+    rustpy_run::process_owner::ProcessOwner::prepare(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             ExecError::NotFound {
@@ -271,6 +310,18 @@ pub fn run(spec: &CommandSpec, timeout: Duration) -> Result<Output, ExecError> {
             }
         }
     })?;
+    let owner = match rustpy_run::process_owner::ProcessOwner::attach(&mut child) {
+        Ok(owner) => owner,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ExecError::Spawn {
+                program: spec.program.clone(),
+                message: error.to_string(),
+            });
+        }
+    };
+    crate::transfer::process_stamp(owner.stamp());
     if let (Some(data), Some(mut pipe)) = (spec.stdin.clone(), child.stdin.take()) {
         std::thread::spawn(move || {
             let _ = pipe.write_all(data.as_bytes());
@@ -283,12 +334,22 @@ pub fn run(spec: &CommandSpec, timeout: Duration) -> Result<Output, ExecError> {
 
     let start = Instant::now();
     let mut delay = Duration::from_millis(2);
+    let mut was_cancelled = false;
     let status = loop {
-        match child.try_wait() {
+        if context
+            .owner
+            .as_ref()
+            .is_some_and(|owner| owner.cancelled())
+        {
+            owner.stop(&mut child);
+            crate::transfer::process_stamp(owner.stamp());
+            was_cancelled = true;
+            break None;
+        }
+        match owner.poll(&mut child) {
             Ok(Some(status)) => break Some(status),
             Ok(None) if start.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
+                owner.stop(&mut child);
                 break None;
             }
             Ok(None) => {
@@ -296,8 +357,7 @@ pub fn run(spec: &CommandSpec, timeout: Duration) -> Result<Output, ExecError> {
                 delay = (delay * 2).min(Duration::from_millis(40));
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                owner.stop(&mut child);
                 return Err(ExecError::Spawn {
                     program: spec.program.clone(),
                     message: e.to_string(),
@@ -305,6 +365,7 @@ pub fn run(spec: &CommandSpec, timeout: Duration) -> Result<Output, ExecError> {
             }
         }
     };
+    crate::transfer::process_stamp(owner.stamp());
     // The pipes reach EOF once the process (and anything it spawned holding them) is gone;
     // never wait long for stragglers.
     let grace = if status.is_some() {
@@ -314,14 +375,27 @@ pub fn run(spec: &CommandSpec, timeout: Duration) -> Result<Output, ExecError> {
     };
     let deadline = Instant::now() + grace;
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let mut truncated = false;
     for _ in 0..2 {
         match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok((true, data)) => stdout = data,
-            Ok((false, data)) => stderr = data,
+            Ok((true, data, limit)) => {
+                stdout = data;
+                truncated |= limit;
+            }
+            Ok((false, data, limit)) => {
+                stderr = data;
+                truncated |= limit;
+            }
             Err(_) => break,
         }
     }
     let stderr = String::from_utf8_lossy(&stderr).trim_end().to_string();
+    if was_cancelled {
+        return Err(ExecError::Cancelled);
+    }
+    if truncated {
+        return Err(ExecError::OutputLimit);
+    }
     match status {
         None => Err(ExecError::Timeout {
             command: short_display(spec),
@@ -516,5 +590,100 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, ExecError::Timeout { .. }), "{err:?}");
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+}
+
+/// Transform only configured options; command builders retain their stable default API.
+pub fn configure(spec: &CommandSpec, options: &crate::options::Options) -> CommandSpec {
+    let mut result = spec.clone();
+    let tool = std::path::Path::new(&spec.program)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let executable: &str = match tool.as_str() {
+        "curl" => &options.curl_executable,
+        "ssh" => &options.ssh_executable,
+        "scp" => &options.scp_executable,
+        "rsync" => &options.rsync_executable,
+        _ => "",
+    };
+    if !executable.is_empty() {
+        result.program = executable.into();
+    }
+    if tool == "curl" {
+        if options.ftp_tls == "explicit" {
+            result.args.splice(0..0, ["--ssl-reqd".into()]);
+        } else if options.ftp_tls == "implicit" {
+            for arg in &mut result.args {
+                if let Some(path) = arg.strip_prefix("ftp://") {
+                    *arg = format!("ftps://{path}");
+                }
+            }
+        }
+        for (flag, value) in [
+            ("--cacert", &options.tls_ca_file),
+            ("--cert", &options.tls_client_certificate),
+        ] {
+            if !value.is_empty() {
+                result.args.splice(0..0, [flag.into(), value.clone()]);
+            }
+        }
+        if !options.passive_ftp {
+            result.args.splice(0..0, ["--ftp-port".into(), "-".into()]);
+        }
+        if !options.preserve_timestamps {
+            result.args.retain(|arg| arg != "-R");
+        }
+    }
+    if !options.preserve_timestamps && tool == "scp" {
+        result.args.retain(|arg| arg != "-p");
+    }
+    if !options.preserve_timestamps && tool == "rsync" {
+        for arg in &mut result.args {
+            if arg == "-az" {
+                *arg = "-rlpz".into();
+            }
+        }
+    }
+    result
+}
+#[cfg(test)]
+mod option_fixtures {
+    use super::*;
+    #[test]
+    fn ftps_uses_tls_without_disabling_certificate_checks() {
+        let command = CommandSpec::new("curl").arg("ftp://host:990/%2Ffile");
+        let implicit = configure(
+            &command,
+            &crate::options::Options {
+                ftp_tls: "implicit".into(),
+                tls_ca_file: "/cert/ca.pem".into(),
+                ..Default::default()
+            },
+        );
+        assert!(implicit.args.contains(&"ftps://host:990/%2Ffile".into()));
+        assert!(implicit.args.contains(&"--cacert".into()));
+        assert!(!implicit.args.contains(&"--insecure".into()));
+        let explicit = configure(
+            &command,
+            &crate::options::Options {
+                ftp_tls: "explicit".into(),
+                ..Default::default()
+            },
+        );
+        assert!(explicit.args.contains(&"--ssl-reqd".into()));
+    }
+    #[test]
+    fn timestamp_preference_changes_real_transfer_arguments() {
+        let options = crate::options::Options {
+            preserve_timestamps: false,
+            ..Default::default()
+        };
+        assert!(
+            !configure(&CommandSpec::new("scp").args(["-p", "a", "h:b"]), &options)
+                .args
+                .contains(&"-p".into())
+        );
     }
 }

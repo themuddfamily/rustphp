@@ -26,17 +26,33 @@ use rustpy_secrets::SafeError;
 
 use crate::netsec::{self, SecretOp};
 use crate::theme::UiTheme;
+#[path = "deployment_workspace.rs"]
+mod workspace;
 
 pub enum DeployEvent {
+    DockerDebug(rustpy_deploy::CommandSpec, String, u16, String, PathBuf),
+    OpenFile(PathBuf),
+    Compare(PathBuf, PathBuf),
+    Terminal(String, String, Vec<String>, PathBuf),
+    Interpreter(Server, PathBuf),
+    InterpreterReady(rustpy_project::Interpreter, PathBuf),
     Status(String),
     /// Local files changed (downloads): reload open editors.
     FilesChanged,
 }
 
 enum JobResult {
+    RemoteConflict(PathBuf, Server, String, PathBuf, PathBuf),
+    RemoteSaved(PathBuf, u64),
+    TargetOutput(u64, String, String),
+    SshResolved(String, rustpy_deploy::ssh_config::Resolved),
+    InterpreterReady(rustpy_project::Interpreter, PathBuf),
+    Newer(PathBuf, Server, Vec<PathBuf>, Vec<String>),
+    Edited(Server, PathBuf, String, PathBuf, u64),
+    Compare(PathBuf, PathBuf),
     Message(String, bool),
-    Plan(Result<Vec<SyncItem>, String>),
-    Listing(String, Result<Vec<RemoteEntry>, String>),
+    Plan(String, SyncDirection, Result<Vec<SyncItem>, String>),
+    Listing(String, String, Result<Vec<RemoteEntry>, String>),
     /// Passwords found in the password safe, by key.
     Passwords(HashMap<String, String>),
     /// Finished without anything to report.
@@ -44,6 +60,8 @@ enum JobResult {
 }
 
 struct Job {
+    owner: rustpy_deploy::transfer::TransferOwner,
+    auth_id: u64,
     label: String,
     rx: Receiver<JobResult>,
 }
@@ -100,7 +118,25 @@ pub fn take_passwords(cfg: &mut DeploymentConfig) -> Vec<(String, Option<String>
 /// (keyring, the user): deployment worker threads only.
 fn with_unlock<T>(op: impl Fn() -> Result<T, SafeError>) -> Result<T, SafeError> {
     match op() {
-        Err(SafeError::Locked) if netsec::wait_for_unlock(netsec::UNLOCK_WAIT) => op(),
+        Err(SafeError::Locked) => {
+            let deadline = std::time::Instant::now() + netsec::UNLOCK_WAIT;
+            while std::time::Instant::now() < deadline {
+                if rustpy_deploy::transfer::current()
+                    .owner
+                    .is_some_and(|owner| owner.cancelled())
+                {
+                    return Err(SafeError::Locked);
+                }
+                let tick = std::time::Instant::now();
+                if netsec::wait_for_unlock(std::time::Duration::from_millis(200)) {
+                    return op();
+                }
+                if tick.elapsed() < std::time::Duration::from_millis(150) {
+                    return Err(SafeError::Locked);
+                }
+            }
+            Err(SafeError::Locked)
+        }
         other => other,
     }
 }
@@ -138,6 +174,12 @@ fn hinted(e: anyhow::Error) -> anyhow::Error {
 }
 
 impl rustpy_deploy::Transport for WithoutSavedPassword {
+    fn rename(&self, source: &str, destination: &str) -> anyhow::Result<()> {
+        self.0.rename(source, destination).map_err(hinted)
+    }
+    fn permissions(&self, path: &str, mode: u32) -> anyhow::Result<()> {
+        self.0.permissions(path, mode).map_err(hinted)
+    }
     fn upload(&self, local: &Path, remote: &str) -> anyhow::Result<()> {
         self.0.upload(local, remote).map_err(hinted)
     }
@@ -307,6 +349,7 @@ fn store_passwords(
 }
 
 struct SyncState {
+    captured: Server,
     server: String,
     direction: SyncDirection,
     items: Option<Vec<(SyncItem, bool)>>,
@@ -314,6 +357,8 @@ struct SyncState {
 }
 
 struct BrowseState {
+    captured: Server,
+    last_refresh: f64,
     server: String,
     dir: String,
     entries: Vec<RemoteEntry>,
@@ -322,6 +367,12 @@ struct BrowseState {
 
 #[derive(Default)]
 pub struct DeployUi {
+    background_paused: bool,
+    remote_edits: HashMap<PathBuf, (PathBuf, Server, String, u64)>,
+    extra: workspace::Workspace,
+    root: Option<PathBuf>,
+    credentials: crate::git_jobs::GitJobs,
+    console_open: bool,
     config_dialog: Option<ConfigState>,
     sync_dialog: Option<SyncState>,
     browser: Option<BrowseState>,
@@ -339,19 +390,113 @@ fn kind_name(k: &ServerKind) -> &'static str {
 }
 
 impl DeployUi {
+    pub fn open_targets(&mut self, root: &Path) {
+        self.open_target_tools(root);
+    }
+
     pub fn is_busy(&self) -> bool {
-        !self.jobs.is_empty()
+        !self.jobs.is_empty() || !self.extra.external.is_empty()
     }
 
     fn spawn(&mut self, label: impl Into<String>, f: impl FnOnce() -> JobResult + Send + 'static) {
+        let label = label.into();
+        let owner = rustpy_deploy::transfer::TransferOwner::new(
+            self.root.clone().unwrap_or_default(),
+            label.clone(),
+        );
+        let worker = owner.clone();
+        let (auth_id, environment) = self.credentials.new_job();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _ = tx.send(f());
+            struct Finish(rustpy_deploy::transfer::TransferOwner);
+            impl Drop for Finish {
+                fn drop(&mut self) {
+                    self.0.finish();
+                }
+            }
+            let _finish = Finish(worker.clone());
+            let _ = tx.send(worker.run(|| {
+                let mut context = rustpy_deploy::transfer::current();
+                context.environment = environment.vars;
+                rustpy_deploy::transfer::with_context(context, f)
+            }));
         });
         self.jobs.push(Job {
-            label: label.into(),
+            owner,
+            auth_id,
+            label,
             rx,
         });
+    }
+    pub fn pending_transfers(&self) -> Vec<(u64, String, String)> {
+        let mut pending = self
+            .jobs
+            .iter()
+            .map(|job| (job.owner.id, job.label.clone(), job.owner.lifecycle_stamp()))
+            .collect::<Vec<_>>();
+        if !self.extra.external.is_empty() {
+            pending.push((
+                0,
+                format!("{} queued deployment changes", self.extra.external.len()),
+                format!("{:?}", self.extra.external.keys().collect::<Vec<_>>()),
+            ));
+        }
+        pending
+    }
+    pub fn stop_transfer(&mut self, id: u64) -> bool {
+        if id == 0 && !self.extra.external.is_empty() {
+            self.extra.external.clear();
+            return true;
+        }
+        if let Some(job) = self.jobs.iter().find(|job| job.owner.id == id) {
+            job.owner.cancel();
+            true
+        } else {
+            false
+        }
+    }
+    pub fn cancel_all(&mut self) {
+        self.credentials.cancel();
+        self.background_paused = true;
+        self.extra.external.clear();
+        self.extra.upload_choice = None;
+        self.extra.newer = None;
+        self.extra.remote_conflict = None;
+        for job in &self.jobs {
+            job.owner.cancel();
+        }
+    }
+    pub fn resume_background(&mut self) {
+        self.background_paused = false;
+    }
+    /// Drain cancelled owners without publishing results or drawing their old dialogs.
+    pub fn poll_retirement(&mut self, ctx: &egui::Context) {
+        let mut finished = Vec::new();
+        self.jobs.retain(|job| {
+            if job.owner.finished() {
+                finished.push(job.auth_id);
+                false
+            } else {
+                true
+            }
+        });
+        for id in finished {
+            self.credentials.job_finished(id, false, "Cancelled");
+        }
+        if !self.jobs.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+    fn capture_root(&mut self, root: &Path) {
+        if self.root.as_deref() != Some(root) {
+            self.cancel_all();
+            self.config_dialog = None;
+            self.sync_dialog = None;
+            self.browser = None;
+            self.extra = Default::default();
+            self.root = Some(root.into());
+            self.background_paused = false;
+        }
     }
 
     fn server_or_default(
@@ -372,6 +517,8 @@ impl DeployUi {
     }
 
     pub fn open_config(&mut self, root: &Path) {
+        self.capture_root(root);
+        self.resume_background();
         let config = DeploymentConfig::load_or_default(root);
         // The password fields show what the password safe holds (read off the UI thread).
         let keys: Vec<String> = config.servers.iter().filter_map(password_key).collect();
@@ -398,128 +545,71 @@ impl DeployUi {
         });
     }
 
-    /// Uploads `paths` (files or folders) to the default server.
+    /// Uploads paths to the default server (before-launch callers retain this API).
     pub fn upload(&mut self, root: &Path, paths: Vec<PathBuf>) -> Option<String> {
+        self.capture_root(root);
         let (_, server) = match Self::server_or_default(root, None) {
-            Ok(v) => v,
-            Err(e) => return Some(e),
+            Ok(value) => value,
+            Err(error) => return Some(error),
         };
-        let root = root.to_path_buf();
-        let label = format!("Uploading {} item(s) to {}", paths.len(), server.name);
-        self.spawn(label.clone(), move || {
-            let transport = match transport(&server) {
-                Ok(t) => t,
-                Err(e) => return JobResult::Message(format!("Upload failed: {e}"), false),
-            };
-            let results = rustpy_deploy::upload_paths(
-                transport.as_ref(),
-                &server,
-                &root,
-                &paths,
-                |_, _, _| {},
-            );
-            let failed: Vec<String> = results
-                .iter()
-                .filter_map(|(p, r)| r.as_ref().err().map(|e| format!("{}: {e}", p.display())))
-                .collect();
-            if failed.is_empty() {
-                JobResult::Message(
-                    format!("Uploaded {} file(s) to {}", results.len(), server.name),
-                    false,
-                )
-            } else {
-                JobResult::Message(
-                    format!(
-                        "Upload to {}: {} failed — {}",
-                        server.name,
-                        failed.len(),
-                        failed.join("; ")
-                    ),
-                    false,
-                )
-            }
-        });
+        self.transfer_selected(root, server, paths, false, false);
         None
     }
-
-    /// Downloads `paths` from the default server.
     pub fn download(&mut self, root: &Path, paths: Vec<PathBuf>) -> Option<String> {
-        let (cfg, server) = match Self::server_or_default(root, None) {
-            Ok(v) => v,
-            Err(e) => return Some(e),
+        self.capture_root(root);
+        let (_, server) = match Self::server_or_default(root, None) {
+            Ok(value) => value,
+            Err(error) => return Some(error),
         };
-        let root = root.to_path_buf();
-        self.spawn(format!("Downloading from {}", server.name), move || {
-            let transport = match transport(&server) {
-                Ok(t) => t,
-                Err(e) => return JobResult::Message(format!("Download failed: {e}"), false),
-            };
-            let results = rustpy_deploy::download_paths(
-                transport.as_ref(),
-                &server,
-                &root,
-                &paths,
-                &cfg.excluded,
-                |_, _, _| {},
-            );
-            let failed = results.iter().filter(|(_, r)| r.is_err()).count();
-            JobResult::Message(
-                format!(
-                    "Downloaded {} file(s) from {}{}",
-                    results.len() - failed,
-                    server.name,
-                    if failed > 0 {
-                        format!(", {failed} failed")
-                    } else {
-                        String::new()
-                    }
-                ),
-                true,
-            )
-        });
+        self.transfer_selected(root, server, paths, true, false);
         None
     }
-
-    /// Automatic upload after saving (per the configured policy).
+    pub fn choose_transfer(
+        &mut self,
+        root: &Path,
+        paths: Vec<PathBuf>,
+        download: bool,
+    ) -> Option<String> {
+        self.capture_root(root);
+        let config = DeploymentConfig::load_or_default(root);
+        if config.servers.len() > 1 {
+            self.extra.upload_choice = Some((root.into(), paths, download));
+            None
+        } else if download {
+            self.download(root, paths)
+        } else {
+            self.upload(root, paths)
+        }
+    }
     pub fn on_saved(&mut self, root: &Path, file: &Path, explicit: bool) {
-        let cfg = DeploymentConfig::load_or_default(root);
-        if cfg.servers.is_empty() {
+        self.capture_root(root);
+        if self.background_paused {
             return;
         }
-        if let Some(server) = cfg.auto_upload_target(root, file, explicit).cloned() {
-            let root = root.to_path_buf();
-            let file = file.to_path_buf();
-            self.spawn(format!("Auto-upload {}", file.display()), move || {
-                let transport = match transport(&server) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        return JobResult::Message(format!("Automatic upload failed: {e}"), false)
-                    }
-                };
-                let results = rustpy_deploy::upload_paths(
-                    transport.as_ref(),
-                    &server,
-                    &root,
-                    &[file],
-                    |_, _, _| {},
-                );
-                match results.iter().find_map(|(_, r)| r.as_ref().err()) {
-                    Some(e) => JobResult::Message(
-                        format!("Automatic upload to {} failed: {e}", server.name),
-                        false,
-                    ),
-                    None => JobResult::Message(format!("Uploaded to {}", server.name), false),
-                }
-            });
+        if explicit {
+            if let Some((_, server, remote, baseline)) = self
+                .remote_edits
+                .get(file)
+                .cloned()
+                .filter(|(owner, _, _, _)| owner == root)
+            {
+                self.save_remote_edit(root, server, remote, file.to_path_buf(), baseline, false);
+                return;
+            }
+        }
+        let config = DeploymentConfig::load_or_default(root);
+        if let Some(server) = config.auto_upload_target(root, file, explicit).cloned() {
+            self.transfer_selected(root, server, vec![file.into()], false, false);
         }
     }
-
     pub fn open_sync(&mut self, root: &Path) -> Option<String> {
+        self.capture_root(root);
         let (cfg, server) = match Self::server_or_default(root, None) {
             Ok(v) => v,
             Err(e) => return Some(e),
         };
         self.sync_dialog = Some(SyncState {
+            captured: server.clone(),
             server: server.name.clone(),
             direction: SyncDirection::Both,
             items: None,
@@ -542,17 +632,21 @@ impl DeployUi {
                 rustpy_deploy::plan_server_sync(t.as_ref(), &server, &root, &excluded, direction)
                     .map_err(|e| e.to_string())
             });
-            JobResult::Plan(res)
+            JobResult::Plan(server.name, direction, res)
         });
     }
 
     pub fn open_browser(&mut self, root: &Path) -> Option<String> {
+        self.capture_root(root);
+        self.resume_background();
         let (_, server) = match Self::server_or_default(root, None) {
             Ok(v) => v,
             Err(e) => return Some(e),
         };
         let dir = server.root_path.clone();
         self.browser = Some(BrowseState {
+            captured: server.clone(),
+            last_refresh: 0.0,
             server: server.name.clone(),
             dir: dir.clone(),
             entries: Vec::new(),
@@ -567,7 +661,7 @@ impl DeployUi {
             let res = transport(&server)
                 .map_err(|e| e.to_string())
                 .and_then(|t| t.list(&dir).map_err(|e| e.to_string()));
-            JobResult::Listing(dir, res)
+            JobResult::Listing(server.name, dir, res)
         });
     }
 
@@ -578,22 +672,125 @@ impl DeployUi {
         theme: &UiTheme,
         root: Option<&Path>,
     ) -> Vec<DeployEvent> {
+        if self.root.as_deref() != root {
+            self.cancel_all();
+            self.config_dialog = None;
+            self.sync_dialog = None;
+            self.browser = None;
+            self.extra = Default::default();
+            self.root = root.map(Path::to_path_buf);
+            self.background_paused = false;
+        }
         let mut events = Vec::new();
         // Finished jobs.
         let mut finished = Vec::new();
         self.jobs.retain(|j| match j.rx.try_recv() {
             Ok(r) => {
-                finished.push((j.label.clone(), r));
+                finished.push((j.label.clone(), j.owner.root.clone(), j.auth_id, r));
                 false
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => true,
-            Err(_) => false,
+            Err(_) => {
+                finished.push((
+                    j.label.clone(),
+                    j.owner.root.clone(),
+                    j.auth_id,
+                    JobResult::Message("Transfer worker ended without a result".into(), false),
+                ));
+                false
+            }
         });
         if !self.jobs.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
         }
-        for (_, r) in finished {
+        if !self.extra.external.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        for (_, owner_root, auth_id, r) in finished {
+            let success = match &r {
+                JobResult::Message(message, _) => {
+                    !message.to_ascii_lowercase().contains("failed")
+                        && !message.to_ascii_lowercase().contains("cancelled")
+                }
+                JobResult::Plan(_, _, result) => result.is_ok(),
+                JobResult::Listing(_, _, result) => result.is_ok(),
+                _ => true,
+            };
+            self.credentials.job_finished(auth_id, success, "");
+            if root != Some(owner_root.as_path()) {
+                continue;
+            }
             match r {
+                JobResult::RemoteSaved(local, baseline) => {
+                    if let Some(binding) = self.remote_edits.get_mut(&local) {
+                        binding.3 = baseline;
+                    }
+                    events.push(DeployEvent::Status("Remote edit saved".into()));
+                }
+                JobResult::RemoteConflict(root, server, remote, local, comparison) => {
+                    self.extra.remote_conflict = Some((root, server, remote, local, comparison))
+                }
+                JobResult::TargetOutput(id, label, output) => {
+                    self.log.push(format!("{label}: {output}"));
+                    if let Some(state) = &mut self.extra.tools {
+                        if state.expected != Some(id) {
+                            continue;
+                        }
+                        state.operation = label;
+                        state.rows = serde_json::from_str::<Vec<serde_json::Value>>(&output)
+                            .unwrap_or_else(|_| {
+                                output
+                                    .lines()
+                                    .filter_map(|line| serde_json::from_str(line).ok())
+                                    .collect()
+                            });
+                        state.output = output;
+                    }
+                }
+                JobResult::SshResolved(name, resolved) => {
+                    if let Some(server) = self.config_dialog.as_mut().and_then(|state| {
+                        state
+                            .config
+                            .servers
+                            .iter_mut()
+                            .find(|server| server.name == name)
+                    }) {
+                        match &mut server.kind {
+                            ServerKind::Sftp {
+                                host,
+                                user,
+                                port,
+                                key_file,
+                            } => {
+                                *host = resolved.hostname;
+                                *user = resolved.user;
+                                *port = resolved.port;
+                                *key_file = resolved.identity;
+                            }
+                            ServerKind::Rsync { host, user, port } => {
+                                *host = resolved.hostname;
+                                *user = resolved.user;
+                                *port = resolved.port;
+                            }
+                            _ => {}
+                        }
+                        server.options.jump_host = resolved.proxy_jump;
+                    }
+                }
+                JobResult::InterpreterReady(interpreter, root) => {
+                    events.push(DeployEvent::InterpreterReady(interpreter, root))
+                }
+                JobResult::Newer(root, server, paths, warnings) => {
+                    self.extra.newer = Some((root, server, paths, warnings))
+                }
+                JobResult::Edited(server, owner_root, remote, local, baseline) => {
+                    self.remote_edits
+                        .insert(local.clone(), (owner_root, server, remote, baseline));
+                    events.push(DeployEvent::OpenFile(local));
+                }
+                JobResult::Compare(local, remote) => {
+                    events.push(DeployEvent::Compare(local, remote))
+                }
                 JobResult::Message(m, changed) => {
                     self.log.push(m.clone());
                     events.push(DeployEvent::Status(m));
@@ -601,8 +798,11 @@ impl DeployUi {
                         events.push(DeployEvent::FilesChanged);
                     }
                 }
-                JobResult::Plan(res) => {
+                JobResult::Plan(server, direction, res) => {
                     if let Some(s) = &mut self.sync_dialog {
+                        if s.server != server || s.direction != direction {
+                            continue;
+                        }
                         match res {
                             Ok(items) => {
                                 s.items = Some(
@@ -622,9 +822,18 @@ impl DeployUi {
                         }
                     }
                 }
-                JobResult::Listing(dir, res) => {
+                JobResult::Listing(server, dir, res) => {
                     if let Some(b) = &mut self.browser {
-                        if b.dir == dir {
+                        if b.dir == dir && b.server == server {
+                            if b.captured.options.notify_remote_changes
+                                && !b.entries.is_empty()
+                                && res.as_ref().is_ok_and(|entries| entries != &b.entries)
+                            {
+                                events.push(DeployEvent::Status(format!(
+                                    "Remote files changed on {}",
+                                    b.server
+                                )));
+                            }
                             match res {
                                 Ok(mut entries) => {
                                     entries.sort_by(|a, b| {
@@ -657,6 +866,24 @@ impl DeployUi {
                 JobResult::Done => {}
             }
         }
+        for job in &self.jobs {
+            for progress in job.owner.drain_progress() {
+                self.log.push(format!(
+                    "{}: {} {}/{} {}",
+                    job.label, progress.message, progress.current, progress.total, progress.path
+                ));
+            }
+        }
+        if self.log.len() > 2000 {
+            self.log.drain(..self.log.len() - 2000);
+        }
+        for message in self.credentials.poll_prompts() {
+            self.log.push(message);
+        }
+        self.credentials.prompt_window(ctx, theme);
+        self.transfer_console(ctx);
+        self.workspace_windows(ctx, theme, &mut events);
+        self.targets_window(ctx, &mut events);
         let Some(root) = root else { return events };
         self.config_window(ctx, theme, root, &mut events);
         self.sync_window(ctx, theme, root, &mut events);
@@ -677,15 +904,18 @@ impl DeployUi {
         let mut open = true;
         let mut save = false;
         let mut test: Option<Server> = None;
+        let mut ssh_action = None;
+        let mut target_tools = false;
         egui::Window::new("Deployment Configuration").collapsible(false).resizable(true).default_size([760.0, 460.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                for (label, kind) in [("+ SFTP", 0), ("+ rsync", 1), ("+ FTP", 2), ("+ Local folder", 3)] {
+                for (label, kind) in [("+ SFTP", 0), ("+ rsync", 1), ("+ FTP", 2), ("+ Local folder", 3),("+ FTPS",4)] {
                     if ui.button(label).clicked() {
                         let n = st.config.servers.len() + 1;
                         let server = match kind {
                             0 => Server::sftp(format!("server{n}"), "example.com", "", "/var/www"),
                             1 => Server::rsync(format!("server{n}"), "example.com", "", "/var/www"),
                             2 => Server::ftp(format!("server{n}"), "ftp.example.com", "", None, "www"),
+                            4 => {let mut server=Server::ftp(format!("server{n}"),"ftp.example.com","",None,"www");server.options.ftp_tls="explicit".into();server},
                             _ => Server::local(format!("server{n}"), root.join("deploy")),
                         };
                         st.config.upsert_server(server);
@@ -801,6 +1031,8 @@ impl DeployUi {
                 if matches!(s.kind, ServerKind::Ftp { .. }) {
                     ui.label(RichText::new("The password is kept in the IDE's password safe, not in .rustpy/deployment.json.").color(theme.text_dim).small());
                 }
+                Self::server_options(ui,s);
+                if matches!(s.kind,ServerKind::Sftp{..}|ServerKind::Rsync{..}){ui.horizontal_wrapped(|ui|{for action in ["Parse SSH config","SSH terminal","Use SSH interpreter","Sync folders","Upload helpers"]{if ui.button(action).clicked(){ssh_action=Some((s.clone(),action.to_string()));}}});ui.horizontal(|ui|{ui.text_edit_singleline(&mut self.extra.external_command);if ui.button("Run SSH external tool").clicked(){ssh_action=Some((s.clone(),"Run SSH external tool".into()));}});}
                 ui.add_space(4.0);
                 ui.label(RichText::new("Mappings (local path relative to the project → deployment path)").strong());
                 let mut remove: Option<usize> = None;
@@ -809,6 +1041,7 @@ impl DeployUi {
                         ui.add(egui::TextEdit::singleline(&mut m.local).hint_text("(project root)").desired_width(200.0));
                         ui.label("→");
                         ui.add(egui::TextEdit::singleline(&mut m.remote).hint_text("(root path)").desired_width(200.0));
+                        ui.label("Web:");ui.add(egui::TextEdit::singleline(&mut m.web_path).hint_text("web path").desired_width(130.0));
                         if ui.small_button("×").clicked() {
                             remove = Some(i);
                         }
@@ -832,9 +1065,11 @@ impl DeployUi {
                 });
             }
             ui.separator();
+            if ui.button("Docker / Compose / Vagrant targets…").clicked(){target_tools=true;}
             for e in &st.errors {
                 ui.colored_label(theme.error, e);
             }
+            ui.label("Project excluded paths / names (one glob per line)");let mut excluded=st.config.excluded.join("\n");if ui.text_edit_multiline(&mut excluded).changed(){st.config.excluded=excluded.lines().map(str::trim).filter(|line|!line.is_empty()).map(str::to_string).collect();}if ui.button("File Transfer console").clicked(){self.console_open=true;}
             ui.horizontal(|ui| {
                 if ui.button("Save").clicked() {
                     save = true;
@@ -842,6 +1077,16 @@ impl DeployUi {
                 ui.label(RichText::new("Saved to .rustpy/deployment.json").color(theme.text_dim).small());
             });
         });
+        if target_tools {
+            self.open_target_tools(root);
+        }
+        if let Some((server, action)) = ssh_action {
+            if action == "Parse SSH config" {
+                self.parse_ssh_configuration(server);
+            } else {
+                self.ssh_configuration_controls(root, server, &action, events);
+            }
+        }
         if let Some(server) = test {
             self.spawn(
                 format!("Testing {}", server.name),
@@ -901,6 +1146,7 @@ impl DeployUi {
         };
         let mut open = true;
         let mut run = false;
+        let mut compare = None;
         let mut replan: Option<SyncDirection> = None;
         let busy = !self.jobs.is_empty();
         egui::Window::new(format!("Sync with {}", st.server))
@@ -911,6 +1157,20 @@ impl DeployUi {
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("sync-deployment-server")
+                        .selected_text(&st.server)
+                        .show_ui(ui, |ui| {
+                            for server in DeploymentConfig::load_or_default(root).servers {
+                                if ui
+                                    .selectable_label(server.name == st.server, &server.name)
+                                    .clicked()
+                                {
+                                    st.server = server.name.clone();
+                                    st.captured = server;
+                                    replan = Some(st.direction);
+                                }
+                            }
+                        });
                     for (label, d) in [
                         ("Both ways", SyncDirection::Both),
                         ("Upload only", SyncDirection::Upload),
@@ -948,12 +1208,22 @@ impl DeployUi {
                                     .show(ui, |ui| {
                                         ui.label("");
                                         ui.label(RichText::new("File").strong());
+                                        ui.label("Compare");
                                         ui.label(RichText::new("Action").strong());
                                         ui.label(RichText::new("Local / remote size").strong());
                                         ui.end_row();
                                         for (item, on) in items.iter_mut() {
                                             ui.checkbox(on, "");
                                             ui.label(&item.rel_path);
+                                            if ui
+                                                .add_enabled(
+                                                    item.exists_locally() && item.exists_remotely(),
+                                                    egui::Button::new("Compare"),
+                                                )
+                                                .clicked()
+                                            {
+                                                compare = Some(item.rel_path.clone());
+                                            }
                                             let mut action = item.action;
                                             egui::ComboBox::from_id_salt((
                                                 "sync_action",
@@ -1049,11 +1319,20 @@ impl DeployUi {
                     }
                 }
             });
-        let server_name = st.server.clone();
+        let captured = st.captured.clone();
         if let Some(d) = replan {
             st.items = None;
-            if let Ok((cfg, server)) = Self::server_or_default(root, Some(&server_name)) {
-                self.plan(root, server, cfg.excluded, d);
+            self.plan(
+                root,
+                captured.clone(),
+                DeploymentConfig::load_or_default(root).excluded,
+                d,
+            );
+        }
+        if let Some(path) = compare {
+            let local = root.join(path);
+            if let Some(remote) = rustpy_deploy::remote_path(&captured, root, &local) {
+                self.remote_operation(root, captured.clone(), remote, "Compare with local");
             }
         }
         if run {
@@ -1069,7 +1348,8 @@ impl DeployUi {
                         .collect()
                 })
                 .unwrap_or_default();
-            if let Ok((_, server)) = Self::server_or_default(root, Some(&server_name)) {
+            {
+                let server = captured;
                 let root_c = root.to_path_buf();
                 self.spawn(format!("Synchronizing with {}", server.name), move || {
                     let transport = match transport(&server) {
@@ -1081,7 +1361,11 @@ impl DeployUi {
                         &server,
                         &root_c,
                         &chosen,
-                        |_, _, _| {},
+                        |current, total, path| {
+                            if let Some(owner) = rustpy_deploy::transfer::current().owner {
+                                owner.progress(current, total, path, "Synchronizing");
+                            }
+                        },
                     );
                     let failed: Vec<String> = results
                         .iter()
@@ -1128,6 +1412,16 @@ impl DeployUi {
         let mut open = true;
         let mut go: Option<String> = None;
         let mut download: Option<String> = None;
+        let mut operation = None;
+        let now = ctx.input(|input| input.time);
+        if st.captured.options.notify_remote_changes
+            && !self.background_paused
+            && now - st.last_refresh >= 10.0
+            && self.jobs.is_empty()
+        {
+            go = Some(st.dir.clone());
+            st.last_refresh = now;
+        }
         egui::Window::new(format!("Remote Host: {}", st.server))
             .collapsible(false)
             .resizable(true)
@@ -1135,6 +1429,21 @@ impl DeployUi {
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("remote-host-server")
+                        .selected_text(&st.server)
+                        .show_ui(ui, |ui| {
+                            for server in DeploymentConfig::load_or_default(root).servers {
+                                if ui
+                                    .selectable_label(server.name == st.server, &server.name)
+                                    .clicked()
+                                {
+                                    st.server = server.name.clone();
+                                    st.dir = server.root_path.clone();
+                                    st.captured = server;
+                                    go = Some(st.dir.clone());
+                                }
+                            }
+                        });
                     if ui.button("Up").clicked() {
                         go = Some(
                             rustpy_deploy::remote_parent(&st.dir).unwrap_or_else(|| "/".into()),
@@ -1148,6 +1457,15 @@ impl DeployUi {
                 if let Some(e) = &st.error {
                     ui.colored_label(theme.error, e);
                 }
+                ui.horizontal(|ui| {
+                    ui.label("Rename to");
+                    ui.text_edit_singleline(&mut self.extra.rename);
+                    ui.label("Mode (octal)");
+                    ui.text_edit_singleline(&mut self.extra.permissions);
+                    if ui.button("Transfer console").clicked() {
+                        self.console_open = true;
+                    }
+                });
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for e in &st.entries {
                         ui.horizontal(|ui| {
@@ -1166,41 +1484,53 @@ impl DeployUi {
                                     download = Some(rustpy_deploy::join_remote(&st.dir, &e.name));
                                 }
                             }
+                            for action in [
+                                "Edit",
+                                "Compare with local",
+                                "Upload local",
+                                "Rename",
+                                "Delete",
+                                "Permissions",
+                            ] {
+                                if ui.small_button(action).clicked() {
+                                    operation = Some((
+                                        rustpy_deploy::join_remote(&st.dir, &e.name),
+                                        action,
+                                    ));
+                                }
+                            }
                         });
                     }
                 });
             });
-        let server_name = st.server.clone();
+        let captured = st.captured.clone();
+        if let Some((remote, action)) = operation {
+            self.remote_operation(root, captured.clone(), remote, action);
+        }
         if let Some(dir) = go {
             if let Some(b) = &mut self.browser {
                 b.dir = dir.clone();
                 b.entries.clear();
             }
-            if let Ok((_, server)) = Self::server_or_default(root, Some(&server_name)) {
-                self.list(server, dir);
-            }
+            self.list(captured.clone(), dir);
         }
         if let Some(remote) = download {
-            if let Ok((_, server)) = Self::server_or_default(root, Some(&server_name)) {
-                match rustpy_deploy::local_path(&server, root, &remote) {
-                    Some(local) => {
-                        let label = format!("Downloading {remote}");
-                        self.spawn(label, move || {
-                            match transport(&server).and_then(|t| t.download(&remote, &local)) {
-                                Ok(()) => JobResult::Message(
-                                    format!("Downloaded {}", local.display()),
-                                    true,
-                                ),
-                                Err(e) => {
-                                    JobResult::Message(format!("Download failed: {e}"), false)
-                                }
+            let server = captured;
+            match rustpy_deploy::local_path(&server, root, &remote) {
+                Some(local) => {
+                    let label = format!("Downloading {remote}");
+                    self.spawn(label, move || {
+                        match transport(&server).and_then(|t| t.download(&remote, &local)) {
+                            Ok(()) => {
+                                JobResult::Message(format!("Downloaded {}", local.display()), true)
                             }
-                        });
-                    }
-                    None => events.push(DeployEvent::Status(format!(
-                        "{remote} is outside the deployment mappings"
-                    ))),
+                            Err(e) => JobResult::Message(format!("Download failed: {e}"), false),
+                        }
+                    });
                 }
+                None => events.push(DeployEvent::Status(format!(
+                    "{remote} is outside the deployment mappings"
+                ))),
             }
         }
         if !open {
@@ -1499,5 +1829,10 @@ mod tests {
         fn describe(&self) -> String {
             "ftp://bob@ftp.example.com:21".into()
         }
+    }
+}
+impl Drop for DeployUi {
+    fn drop(&mut self) {
+        self.cancel_all();
     }
 }

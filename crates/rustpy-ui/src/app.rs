@@ -66,6 +66,7 @@ mod csv_table_ui;
 mod debug_tree_accessibility_tests;
 mod debugger_ui;
 mod debug_sessions;
+mod deployment_host;
 #[cfg(test)]
 mod declaration_navigation_tests;
 mod diagnostics;
@@ -2000,6 +2001,7 @@ impl IdeApp {
     /// Lines of the active editor that show a ▶ gutter icon.
     fn run_lines(&mut self, i: usize) -> Vec<usize> {
         let tab = &mut self.tabs[i];
+        if tab.state.path.as_deref().and_then(rustpy_deploy::targets::document_kind).is_some(){return tab.state.doc.text().lines().position(|line|!line.trim().is_empty()&&!line.trim_start().starts_with('#')).into_iter().collect();}
         if matches!(tab.state.language,Language::Shell|Language::Dockerfile){return vec![0];}
         if tab.state.language==Language::Requirements{if tab.state.is_large_file()||usize::from(tab.state.doc.len())>2*1024*1024{return Vec::new();}return rustpy_packages::parse_requirements(&tab.state.doc.text()).into_iter().map(|requirement|requirement.line.saturating_sub(1)).collect();}
         if tab.state.language == Language::Http {
@@ -2799,6 +2801,7 @@ impl IdeApp {
     }
 
     fn open_completion(&mut self, explicit: bool) {
+        if self.open_deployment_completion(explicit){return;}
         if self.open_data_completion(explicit){return;}
         if self.open_doctest_completion(explicit){return;}
         if self.open_rst_completion(explicit) { return; }
@@ -5101,10 +5104,13 @@ impl IdeApp {
         self.reconcile_document_markers();
         if disk_changed {
             self.web_preview_saved(&path);
+            let deployment_root=self.project.as_ref().map(|project|project.root.clone());
+            self.deploy.note_local_save(&path);
+            let remote_edit_saved=deployment_root.as_ref().is_some_and(|root|self.deploy.remote_edit_saved(root,&path));
             let actions = self.save_actions_apply(&path);
             if actions && self.settings.save_actions.run_file_watchers { self.run_file_watchers(&path); }
             if !self.safe_mode { self.test_panel.on_source_change(&path); }
-            if actions && self.settings.save_actions.upload {
+            if !remote_edit_saved && actions && self.settings.save_actions.upload {
                 if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
                     self.deploy.on_saved(&root, &path, true);
                 }
@@ -5784,9 +5790,9 @@ impl IdeApp {
                         if !self.save_all() {
                             return;
                         }
-                        self.deploy.upload(&root, target)
+                        self.deploy.choose_transfer(&root, target,false)
                     }
-                    DeploymentDownload => self.deploy.download(&root, target),
+                    DeploymentDownload => self.deploy.choose_transfer(&root, target,true),
                     DeploymentSync => {
                         if !self.save_all() {
                             return;
@@ -11160,7 +11166,13 @@ impl eframe::App for IdeApp {
             for ev in self.deploy.ui(&ctx, &theme, root.as_deref()) {
                 match ev {
                     crate::deploy_ui::DeployEvent::Status(m) => self.set_status(m),
+                    crate::deploy_ui::DeployEvent::DockerDebug(command,host,port,remote,root)=>self.attach_deployment_docker(command,host,port,remote,root),
                     crate::deploy_ui::DeployEvent::FilesChanged => self.reload_changed_files(),
+                    crate::deploy_ui::DeployEvent::OpenFile(path)=>self.open_file(&path),
+                    crate::deploy_ui::DeployEvent::Compare(local,remote)=>{if let Err(error)=self.open_asset_diff(local,remote){self.set_status(error);}},
+                    crate::deploy_ui::DeployEvent::Terminal(title,program,args,cwd)=>{match self.terminal_panel.open_command(&title,&program,&args,&cwd,&[]){Ok(())=>self.bottom=Some(BottomTool::Terminal),Err(error)=>self.set_status(error.to_string())}},
+                    crate::deploy_ui::DeployEvent::Interpreter(server,root)=>{if !self.safe_mode{self.deploy.prepare_interpreter(&root,server);}},
+                    crate::deploy_ui::DeployEvent::InterpreterReady(interpreter,root)=>{if self.project.as_ref().is_some_and(|project|project.root==root){self.select_interpreter(interpreter);}},
                 }
             }
         }
@@ -12016,6 +12028,8 @@ impl eframe::App for IdeApp {
             }
         }
         if self.exit_requested {
+            self.deploy.cancel_all();
+            self.deploy.poll_retirement(&ctx);
             self.data_files.cancel();
             let notebooks_pending = self.poll_notebook_retirement(&ctx);
             self.cancel_web_preview_project();
@@ -12028,6 +12042,7 @@ impl eframe::App for IdeApp {
             self.poll_directory_comparison(&ctx);
             self.poll_native_skeletons(&ctx);
             if self.svg_jobs.is_active()
+                || self.deploy.is_busy()
                 || self.data_files.busy()
                 || notebooks_pending
                 || self.web_preview_pending()

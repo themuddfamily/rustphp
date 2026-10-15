@@ -185,7 +185,7 @@ impl IdeApp {
                         self.fs_dirty_since = Some(now);
                         self.project_index.note_project_file(&event.paths);
                         self.project_index.note_fs_event(&event.kind);
-                        for path in event.paths {
+                        for (deployment_index,path) in event.paths.into_iter().enumerate() {
                             templates_changed |= self.is_template_store_event(&path);
                             native_changed |= self.is_native_skeleton_event(&path);
                             open_paths.push(rustpy_core::vfs::normalize_path(&path));
@@ -213,6 +213,7 @@ impl IdeApp {
                                     });
                                 }
                                 if !self.safe_mode {
+                                    if let Some(project)=&self.project {self.deploy.on_external_change(&project.root,&path,matches!(event.kind,notify::EventKind::Remove(_))||(deployment_index==0&&matches!(event.kind,notify::EventKind::Modify(notify::event::ModifyKind::Name(_)))));}
                                     self.test_panel.on_source_change(&path);
                                 }
                                 touched.push(rustpy_core::vfs::normalize_path(&path));

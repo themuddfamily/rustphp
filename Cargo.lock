@@ -4782,6 +4782,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "log",
+ "rustpy-run",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -5017,7 +5018,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "toml",
+ "toml 1.1.8+spec-1.1.0",
  "url",
  "which",
 ]

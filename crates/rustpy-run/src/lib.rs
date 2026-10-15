@@ -14,6 +14,7 @@ pub mod redirect_input;
 mod process_tree;
 pub mod pty_owner;
 pub use pty_owner::PtyOwner;
+pub mod process_owner;
 #[cfg(windows)]
 mod windows_pty;
 pub mod output_encoding;
