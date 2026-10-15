@@ -53,9 +53,10 @@ python3 scripts/quality.py deny --execute
 
 Run `python3 -m unittest discover -s qa -p 'test_*.py'` for the authored recipe/generator guards.
 
-The separate `qa/Cargo.toml` and `qa/fuzz/Cargo.toml` need their own first dependency
-resolution/lockfile review at final verification; no lockfiles were generated during
-source work. `criterion`, `libfuzzer-sys`, cargo-fuzz/nightly and cargo-deny are not
+The separate `qa/Cargo.toml` and `qa/fuzz/Cargo.toml` have reviewed lockfiles
+resolved at final verification (Criterion 0.5.1 and libfuzzer-sys 0.4.13). Shared
+dependency versions match the main lockfile; Criterion additionally needs
+itertools 0.10.5. Dependency archives, cargo-fuzz/nightly and cargo-deny are not
 assumed installed. Run `cargo fmt --manifest-path qa/Cargo.toml -- --check` and the
 fuzz manifest equivalent too. fmt/Clippy for QA crates are separate from workspace
 checks. The license policy allows listed permissive licenses and MPL-2.0; it is a
