@@ -130,7 +130,7 @@ pub fn write_bundle(snapshot: &Snapshot, path: &Path) -> anyhow::Result<()> {
 fn fields(selection: &Selection) -> Vec<&'static str> {
     let mut fields = Vec::new();
     if selection.appearance {
-        fields.extend(["appearance", "notifications"]);
+        fields.extend(["appearance", "notifications", "chrome"]);
     }
     if selection.editor {
         fields.extend([
@@ -849,7 +849,7 @@ pub fn copy_selected_preferences(
 ) {
     macro_rules! copy {($($field:ident),*)=>{$(destination.$field=source.$field.clone();)*};}
     if selection.appearance {
-        copy!(appearance, notifications);
+        copy!(appearance, notifications, chrome);
     }
     if selection.editor {
         copy!(

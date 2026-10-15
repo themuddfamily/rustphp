@@ -64,6 +64,7 @@ pub(super) enum SettingsPage {
     ServerCertificates,
     Updates,
     DiagnosticTools,
+    WindowChrome,
     DataSharing,
 }
 
@@ -124,6 +125,7 @@ impl SettingsPage {
             SettingsPage::ServerCertificates => "Tools › Server Certificates",
             SettingsPage::Updates => "Appearance & Behavior › System Settings › Updates",
             SettingsPage::DiagnosticTools => "Tools › Diagnostic Tools",
+            SettingsPage::WindowChrome => "Appearance & Behavior › Menus, Toolbars and Window",
             SettingsPage::DataSharing => "Appearance & Behavior › System Settings › Data Sharing",
         })
     }
@@ -135,6 +137,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
         "Appearance & Behavior",
         &[
             ("Appearance", SettingsPage::Appearance),
+            ("Menus, Toolbars and Window",SettingsPage::WindowChrome),
             ("Scopes and File Colors", SettingsPage::Scopes),
             ("System Settings/HTTP Proxy", SettingsPage::HttpProxy),
             ("System Settings/Passwords", SettingsPage::Passwords),
@@ -615,6 +618,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::Updates => super::updates_ui::page_modified(old, new),
         SettingsPage::DiagnosticTools => old.diagnostics.profiler_program != new.diagnostics.profiler_program || old.diagnostics.debugger_program != new.diagnostics.debugger_program || old.diagnostics.profile_seconds != new.diagnostics.profile_seconds,
         SettingsPage::DataSharing => old.diagnostics.collect_usage_statistics != new.diagnostics.collect_usage_statistics,
+        SettingsPage::WindowChrome => old.chrome != new.chrome,
         SettingsPage::Notifications => old.notifications != new.notifications,
         SettingsPage::StartupTasks
         | SettingsPage::LiveTemplates
@@ -1452,6 +1456,7 @@ impl IdeApp {
                     SettingsPage::ServerCertificates => self.page_server_certificates(ui),
                     SettingsPage::Updates => self.page_updates(ui),
                     SettingsPage::DiagnosticTools => self.diagnostics_settings_page(ui),
+                    SettingsPage::WindowChrome => self.window_chrome_settings(ui),
                     SettingsPage::DataSharing => self.data_sharing_settings_page(ui),
                 }
             });

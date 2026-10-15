@@ -17,6 +17,7 @@ pub mod coverage;
 pub mod jupyter;
 pub mod debugger_workspace;
 pub mod diagnostics;
+pub mod chrome;
 pub mod diff_merge;
 pub mod documentation;
 pub mod editorconfig;
@@ -976,6 +977,7 @@ impl Default for UpdateSettings {
 pub struct Settings {
     pub web_development:web_development::WebDevelopment,
     pub diagnostics: diagnostics::Settings,
+    pub chrome: chrome::Settings,
     pub tool_window_layouts: tool_windows::Layouts,
     pub scientific: scientific::ScientificSettings,
     pub shared_indexes: shared_indexes::SharedIndexesSettings,

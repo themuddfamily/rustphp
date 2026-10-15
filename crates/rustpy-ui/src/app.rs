@@ -75,6 +75,7 @@ mod deployment_host;
 mod declaration_navigation_tests;
 mod diagnostics;
 mod diagnostics_workspace;
+mod chrome_ui;
 mod directory_comparison_ui;
 pub(crate) mod directory_diff;
 mod document_markers;
@@ -5969,6 +5970,10 @@ impl IdeApp {
             }
             CreateLauncherScript => self.create_command_line_launcher(),
             CollectDiagnostics => self.collect_diagnostics(),
+            CustomizeToolbar => self.configure_chrome(),
+            ZoomIdeIn => self.settings.chrome.scale=(self.settings.chrome.effective_scale()+0.1).min(3.0),
+            ZoomIdeOut => self.settings.chrome.scale=(self.settings.chrome.effective_scale()-0.1).max(0.5),
+            ZoomIdeReset => self.settings.chrome.scale=1.0,
             IdeActivityMonitor | DumpIdeThreads | ProfileIdeCpu | ReportIdeIssue => self.diagnostics_action(action),
             ShowLogInFiles => {
                 let dir = rustpy_settings::Settings::log_dir();
@@ -7296,7 +7301,7 @@ impl IdeApp {
                 });
             });
             ui.menu_button("Run", |ui| {
-                if ui.button("Attach to Local Python Process…").clicked(){self.debug_panel.discover_python_processes(self.project.as_ref().and_then(|project|project.interpreter.as_ref()).map(|interpreter|interpreter.path.as_path()));self.bottom=Some(BottomTool::Debug);ui.close();}
+                if ui.add_enabled(!self.project_safe_mode(), egui::Button::new("Attach to Local Python Process…")).clicked(){self.debug_panel.discover_python_processes(self.project.as_ref().and_then(|project|project.interpreter.as_ref()).map(|interpreter|interpreter.path.as_path()));self.bottom=Some(BottomTool::Debug);ui.close();}
                 if ui.add_enabled(self.debug.as_ref().is_some_and(|session|session.is_stopped()),egui::Button::new("Force Run to Cursor").shortcut_text("Ctrl+Alt+F9")).clicked(){self.debugger_force_run_to_cursor();ui.close();}
 
                 for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::ChooseRunConfiguration, Action::ChooseDebugConfiguration, Action::Rerun, Action::RunAnything, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests, Action::RunDoctests, Action::RunWithCoverage, Action::ProfileRun, Action::RunWithConcurrencyDiagram, Action::RestartDebug, Action::ToggleTemporaryLineBreakpoint, Action::MuteBreakpoints, Action::SmartStepInto, Action::RunToCursor, Action::JumpToCursor, Action::ShowExecutionPoint, Action::QuickEvaluateExpression] {
@@ -7447,24 +7452,11 @@ impl IdeApp {
     }
 
     /// Main toolbar: project name, run configuration selector, Run/Debug/Stop.
-    fn main_toolbar(&mut self, ui: &mut egui::Ui) {
+    fn main_toolbar(&mut self, ui: &mut egui::Ui) { self.chrome_toolbar(ui); }
+
+    pub(super) fn run_toolbar_widget(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
-            if let Some(p) = &self.project {
-                ui.label(
-                    egui::RichText::new(
-                        p.root
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
-                    )
-                    .strong(),
-                );
-            }
-            if let Some(branch)=self.project.as_ref().and_then(|project|project.git_branch.clone()) {
-                if ui.button(format!("{branch} ▾")).on_hover_text("Git Branches").clicked(){self.dialog=Dialog::Branches;}
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let running = self.run_panel.has_running()
                     || self.debug.as_ref().is_some_and(|d| d.is_active())
                     || self.test_panel.is_running()
@@ -7539,7 +7531,6 @@ impl IdeApp {
                             self.dialog = Dialog::RunConfigurations;
                         }
                     });
-            });
         });
     }
 
@@ -11129,6 +11120,7 @@ impl eframe::App for IdeApp {
                 self.bg.freeze.note_action("typing");
             }
         }
+        self.chrome_frame_start(ui.ctx());
         self.refresh_editor_window_title(ui.ctx());
         if !self.shortcuts_applied {
             self.shortcuts_applied = true;
@@ -11398,7 +11390,8 @@ impl eframe::App for IdeApp {
         self.collaboration_ui(&ctx);
         self.ai_inline_ui(&ctx);
 
-        if self.shows_menu_bar() {
+        self.custom_window_header(ui);
+        if self.shows_menu_bar() && (self.settings.chrome.native_header || self.settings.chrome.separate_main_menu) {
             egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
         }
         if self.settings.appearance.show_main_toolbar
