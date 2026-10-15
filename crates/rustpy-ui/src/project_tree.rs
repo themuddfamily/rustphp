@@ -47,6 +47,7 @@ pub enum TreeAction {
     CopyReference(PathBuf),
     /// Run a script, a test file or the tests of a directory.
     Run(PathBuf),
+    ContextRun(crate::run_context::PathRequest),
     /// Debug a script, a test file or the tests of a directory.
     Debug(PathBuf),
     OpenInTerminal(PathBuf),
@@ -1317,21 +1318,6 @@ impl ProjectTree {
         ] {
             invoke(ui, label, value, action);
         }
-        if entry.is_dir
-            || entry
-                .path
-                .extension()
-                .is_some_and(|extension| extension == "py" || extension == "pyw")
-        {
-            invoke(ui, "Run with Coverage", Action::RunWithCoverage, action);
-            invoke(ui, "Profile", Action::ProfileRun, action);
-            invoke(
-                ui,
-                "Create Run Configuration…",
-                Action::EditRunConfigurations,
-                action,
-            );
-        }
         ui.menu_button("Git", |ui| {
             for (label, value) in [
                 ("Changes", Action::ToggleGitView),
@@ -1702,7 +1688,7 @@ impl ProjectTree {
             }
             self.selected = Some(entry.path.clone());
         }
-        let menu_authority = egui::Id::new((&self.root, &entry.path, &self.selected));
+        let menu_authority = egui::Id::new((&self.root, &entry.path, &self.selected, crate::run_context::PathStamp::read(&entry.path)));
         crate::a11y::bound_context_menu_for_owner(
             &resp,
             focused,
@@ -1805,29 +1791,27 @@ impl ProjectTree {
                     ui.close();
                 }
             });
-            if entry.is_dir || entry.name.ends_with(".py") {
-                // Scripts run as scripts; test files and directories run their tests.
-                // The label parses the file: keep it while the menu is open (per file version).
-                let modified = std::fs::metadata(&entry.path)
-                    .and_then(|m| m.modified())
-                    .ok();
-                let label_id = egui::Id::new(("run_menu_label", &entry.path, modified));
-                let name = match ui.data(|d| d.get_temp::<String>(label_id)) {
-                    Some(name) => name,
-                    None => {
-                        let name =
-                            crate::run_context::config_for_path(&self.root, &entry.path).name;
-                        ui.data_mut(|d| d.insert_temp(label_id, name.clone()));
-                        name
+            if entry.is_dir || entry.path.extension().is_some_and(|extension| extension == "py" || extension == "pyw") {
+                if let Some(stamp) = crate::run_context::PathStamp::read(&entry.path) {
+                    let cache_id = egui::Id::new(("run-context-configuration", &self.root, &entry.path, &stamp));
+                    let configuration = ui.data(|data| data.get_temp::<rustpy_project::RunConfig>(cache_id)).unwrap_or_else(|| {
+                        let configuration = crate::run_context::config_for_path(&self.root, &entry.path);
+                        ui.data_mut(|data| data.insert_temp(cache_id, configuration.clone()));
+                        configuration
+                    });
+                    for context_action in crate::run_context::ContextAction::ALL {
+                        let label = match context_action {
+                            crate::run_context::ContextAction::Launch(mode) => format!("{} '{}'", mode.label(), configuration.name),
+                            _ => context_action.label().to_string(),
+                        };
+                        if ui.button(label).clicked() {
+                            let owner = ui.data(|data| data.get_temp::<crate::run_context::ProjectOwner>(crate::run_context::tree_owner_key())).unwrap_or_else(|| crate::run_context::ProjectOwner {root:self.root.clone(),session:0});
+                            *action = Some(TreeAction::ContextRun(crate::run_context::PathRequest {
+                                owner, path:entry.path.clone(), stamp:stamp.clone(), configuration:configuration.clone(), action:context_action,
+                            }));
+                            ui.close();
+                        }
                     }
-                };
-                if ui.button(format!("▶ Run '{name}'")).clicked() {
-                    *action = Some(TreeAction::Run(entry.path.clone()));
-                    ui.close();
-                }
-                if ui.button(format!("🐞 Debug '{name}'")).clicked() {
-                    *action = Some(TreeAction::Debug(entry.path.clone()));
-                    ui.close();
                 }
             }
             if ui.button("Open in Terminal").clicked() {
