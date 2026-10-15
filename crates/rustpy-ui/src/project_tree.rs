@@ -1732,6 +1732,7 @@ impl ProjectTree {
         )
         .show(|ui| {
             self.selected = Some(entry.path.clone());
+            crate::external_tools::context_submenu_at(ui,Some(&entry.path),crate::external_tools::MenuPlace::Project);
             if !entry.is_dir && ui.button("Open in Right Split").clicked() {
                 *action = Some(TreeAction::OpenInRightSplit(entry.path.clone()));
                 ui.close();

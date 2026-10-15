@@ -60,6 +60,7 @@ pub struct RunPanel {
 #[derive(Default)]
 struct TabState {
     console: ConsoleView,
+    external_links: Option<crate::external_tool_workspace::ConsoleLinks>,
     input: String,
     pinned: bool,
     paused: Option<rustpy_run::console_buffer::ConsoleBuffer>,
@@ -120,6 +121,7 @@ impl Default for RunPanel {
 }
 
 impl RunPanel {
+    pub(crate) fn set_external_tool_links(&mut self,id:u64,links:crate::external_tool_workspace::ConsoleLinks){self.tabs.entry(id).or_default().external_links=Some(links);}
     pub(crate) fn claims_context_menu(
         &self,
         ctx: &egui::Context,
@@ -605,7 +607,9 @@ impl RunPanel {
                 (ui.available_height() / height).max(4.0) as u16,
             );
         }
-        tab.console.configure(&self.settings);
+        let mut console_settings=self.settings.clone();
+        if let Some(links)=&tab.external_links{let mut filters=links.filters.clone();filters.extend(console_settings.link_filters);console_settings.link_filters=filters;}
+        tab.console.configure(&console_settings);
         tab.console.set_announcement_owner(self.announcement_owner);
         let buffer = tab.paused.as_ref().unwrap_or(&session.console);
         let keys = tab.console.focused || (self.secondary.is_none() && self.focused);
@@ -623,11 +627,11 @@ impl RunPanel {
         for action in actions {
             match action {
                 ConsoleAction::OpenFile(path, line) => {
-                    events.push(RunPanelEvent::OpenFile(path, line))
+                    if let Some(path)=tab.external_links.as_ref().map(|links|crate::external_tool_workspace::output_path(&path,links)).unwrap_or(Some(path)){events.push(RunPanelEvent::OpenFile(path,line));}
                 }
                 ConsoleAction::OpenUrl(url) => events.push(RunPanelEvent::OpenUrl(url)),
                 ConsoleAction::SelectInProject(path) => {
-                    events.push(RunPanelEvent::SelectInProject(path))
+                    if let Some(path)=tab.external_links.as_ref().map(|links|crate::external_tool_workspace::output_path(&path,links)).unwrap_or(Some(path)){events.push(RunPanelEvent::SelectInProject(path));}
                 }
                 ConsoleAction::ClearAll => {
                     session.clear_output();

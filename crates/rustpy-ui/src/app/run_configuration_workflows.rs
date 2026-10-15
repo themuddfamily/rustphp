@@ -45,12 +45,39 @@ impl IdeApp {
             self.run_workflows.approved = Some((project.root.clone(), cfg.clone(), mode));
         }
     }
+    pub(super) fn before_launch_requires_prompt(&self, cfg: &RunConfig) -> bool {
+        let Some(project) = &self.project else {
+            return false;
+        };
+        let Ok(plan) = run_workflow::before_plan(cfg, &project.run_configs.configs) else {
+            return false;
+        };
+        let context = self.macro_context(None);
+        plan.iter().any(|entry| {
+            let Planned::Task(Task::ExternalTool { name }) = entry else {
+                return false;
+            };
+            self.settings
+                .external_tools
+                .iter()
+                .find(|tool| tool.name == *name)
+                .is_some_and(|tool| {
+                    matches!(
+                        crate::external_tool_workspace::plan(tool, &context),
+                        Err(crate::external_tool_workspace::PlanError::Invocation(
+                            crate::external_tools::InvocationError::NeedsPrompt
+                        ))
+                    )
+                })
+        })
+    }
     /// A true result consumes this launch (dialog, pending work or refusal).
     pub(super) fn prepare_run_workflow(
         &mut self,
         cfg: &RunConfig,
         mode: RunMode,
         replaces: Option<u64>,
+        prompt: Option<&str>,
     ) -> bool {
         let Some(project) = &self.project else {
             return false;
@@ -87,7 +114,7 @@ impl IdeApp {
         if !self.save_all() {
             return true;
         }
-        let steps = match self.prepare_before_steps(cfg, plan.clone()) {
+        let steps = match self.prepare_before_steps(cfg, plan.clone(), prompt) {
             Ok(steps) => steps,
             Err(error) => {
                 self.set_status(error);
@@ -221,6 +248,7 @@ impl IdeApp {
         &self,
         parent: &RunConfig,
         plan: Vec<Planned>,
+        prompt: Option<&str>,
     ) -> Result<Vec<Step>, String> {
         let project = self.project.as_ref().ok_or("Open a project first")?;
         let root = &project.root;
@@ -317,31 +345,61 @@ impl IdeApp {
                     Task::Configuration { .. } => {
                         return Err("Unexpanded configuration prerequisite".into())
                     }
+                    Task::ExternalTool { name } => {
+                        let tool = self
+                            .settings
+                            .external_tools
+                            .iter()
+                            .find(|tool| tool.name == name)
+                            .ok_or_else(|| format!("External tool '{name}' does not exist"))?;
+                        let mut context = self.macro_context(file);
+                        context.prompt = prompt.map(str::to_owned);
+                        if [&tool.program, &tool.arguments, &tool.working_dir]
+                            .into_iter()
+                            .chain(tool.options.environment.values())
+                            .any(|value| value.contains("$ClipboardContent$"))
+                        {
+                            context.clipboard = self.clipboard_text();
+                        }
+                        let launch = crate::external_tool_workspace::plan(tool, &context)
+                            .map_err(|error| format!("External tool {name}: {error}"))?
+                            .config;
+                        let (tool_environment, errors) = launch.load_env(root);
+                        if let Some(error) = errors.first() {
+                            return Err(error.clone());
+                        }
+                        let mut env = environment.clone();
+                        env.extend(tool_environment);
+                        let RunConfigKind::Program { program, args } = launch.kind else {
+                            unreachable!()
+                        };
+                        let cwd = launch.working_dir.unwrap_or_else(|| root.clone());
+                        (
+                            format!("External tool {name}"),
+                            Action::Command {
+                                command: make_command(
+                                    &program,
+                                    args,
+                                    cwd,
+                                    launch.workflow.inherit_environment,
+                                    &env,
+                                ),
+                                input: None,
+                            },
+                        )
+                    }
                     task => {
                         let (label, program, args, cwd) = match task {
-                            Task::ExternalTool { name } => {
-                                let tool = self
-                                    .settings
-                                    .external_tools
-                                    .iter()
-                                    .find(|tool| tool.name == name)
-                                    .ok_or_else(|| {
-                                        format!("External tool '{name}' does not exist")
-                                    })?;
-                                (
-                                    format!("External tool {name}"),
-                                    PathBuf::from(expand(&tool.program)),
-                                    RunConfig::split_args(&expand(&tool.arguments)),
-                                    directory(Path::new(&tool.working_dir)),
-                                )
-                            }
                             Task::FileWatcher { name } => {
                                 let invocation = self.named_watcher_invocation(&name, file)?;
                                 (
                                     format!("File watcher {name}"),
                                     invocation.program,
                                     invocation.args,
-                                    invocation.working_dir.map(|path|directory(&path)).unwrap_or_else(||root.clone()),
+                                    invocation
+                                        .working_dir
+                                        .map(|path| directory(&path))
+                                        .unwrap_or_else(|| root.clone()),
                                 )
                             }
                             Task::Npm {
@@ -381,7 +439,9 @@ impl IdeApp {
                                 RunConfig::split_args(&expand(&arguments)),
                                 directory(&path),
                             ),
-                            Task::Configuration { .. } | Task::Upload { .. } => unreachable!(),
+                            Task::Configuration { .. }
+                            | Task::Upload { .. }
+                            | Task::ExternalTool { .. } => unreachable!(),
                         };
                         if program.as_os_str().is_empty() {
                             return Err(format!("{label}: specify an executable"));
@@ -549,7 +609,7 @@ mod tests {
             arguments: "--name 'two words'".into(),
             directory: PathBuf::new(),
         })];
-        let mut steps = app.prepare_before_steps(&cfg, plan).unwrap();
+        let mut steps = app.prepare_before_steps(&cfg, plan, None).unwrap();
         let Action::Command { command, .. } = steps.remove(0).action else {
             panic!("expected command")
         };
@@ -581,10 +641,10 @@ mod tests {
                 name: "missing".into(),
             },
         });
-        assert!(app.prepare_run_workflow(&cfg, RunMode::Run, None));
+        assert!(app.prepare_run_workflow(&cfg, RunMode::Run, None, None));
         assert!(app.run_workflows.pending.is_empty());
         cfg.workflow.show_settings = true;
-        assert!(app.prepare_run_workflow(&cfg, RunMode::Run, None));
+        assert!(app.prepare_run_workflow(&cfg, RunMode::Run, None, None));
         assert!(matches!(app.dialog, Dialog::RunConfigurations));
         assert!(app.run_workflows.pending.is_empty());
     }

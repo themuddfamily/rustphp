@@ -365,7 +365,7 @@ pub fn tools_menu(ui: &mut egui::Ui, groups: &[(String, Vec<String>)]) -> Option
                 }
             }
         };
-        if group.is_empty() || groups.len() == 1 {
+        if group.is_empty() {
             items(ui);
         } else {
             ui.menu_button(group, items);
@@ -381,6 +381,14 @@ pub struct ToolRequest {
     pub file: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuPlace {
+    Editor,
+    Project,
+}
+fn project_menu_id() -> egui::Id {
+    egui::Id::new("rustpy.external_tools.project-menu")
+}
 fn menu_id() -> egui::Id {
     egui::Id::new("rustpy.external_tools.menu")
 }
@@ -406,7 +414,21 @@ pub struct ToolEntry {
 /// Makes the configured tools available to the context menus and Find Action
 /// (cheap when unchanged).
 pub fn publish(ctx: &egui::Context, tools: &[ExternalTool], keymap: &Keymap) {
-    let groups = grouped(tools);
+    let groups = grouped(
+        &tools
+            .iter()
+            .filter(|tool| tool.options.editor_menu)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    let project_groups = grouped(
+        &tools
+            .iter()
+            .filter(|tool| tool.options.project_menu)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    ctx.data_mut(|data| data.insert_temp(project_menu_id(), Arc::new(project_groups)));
     let same = ctx.data(|d| {
         d.get_temp::<Arc<Vec<(String, Vec<String>)>>>(menu_id())
             .is_some_and(|g| *g == groups)
@@ -414,11 +436,12 @@ pub fn publish(ctx: &egui::Context, tools: &[ExternalTool], keymap: &Keymap) {
     if !same {
         ctx.data_mut(|d| d.insert_temp(menu_id(), Arc::new(groups)));
     }
-    let shortcut = |t: &ExternalTool| {
-        tool_chord(&t.shortcut, keymap)
-            .ok()
-            .flatten()
-            .map(|c| c.to_string())
+    let active = tool_shortcuts(tools, keymap);
+    let shortcut = |tool: &ExternalTool| {
+        active
+            .iter()
+            .find(|(_, name)| name == &tool.name)
+            .map(|(chord, _)| chord.to_string())
             .unwrap_or_default()
     };
     let entries: Vec<ToolEntry> = tools
@@ -480,10 +503,21 @@ pub fn tool_chord(shortcut: &str, keymap: &Keymap) -> Result<Option<KeyChord>, S
 
 /// The tools' working shortcuts: `(shortcut, tool name)` (see [`tool_chord`]).
 pub fn tool_shortcuts(tools: &[ExternalTool], keymap: &Keymap) -> Vec<(KeyChord, String)> {
-    tools
+    let candidates: Vec<_> = tools
         .iter()
-        .filter(|t| !t.name.trim().is_empty())
-        .filter_map(|t| Some((tool_chord(&t.shortcut, keymap).ok()??, t.name.clone())))
+        .filter(|tool| !tool.name.trim().is_empty())
+        .filter_map(|tool| Some((tool_chord(&tool.shortcut, keymap).ok()??, tool.name.clone())))
+        .collect();
+    let mut counts = std::collections::HashMap::new();
+    for (chord, _) in &candidates {
+        *counts.entry(*chord).or_insert(0usize) += 1;
+    }
+    candidates
+        .into_iter()
+        .filter(|(chord, name)| {
+            counts.get(chord) == Some(&1)
+                && tools.iter().filter(|tool| &tool.name == name).count() == 1
+        })
         .collect()
 }
 
@@ -534,10 +568,15 @@ pub fn take_shortcut(
 /// An "External Tools" submenu for a context menu (nothing when no tool is
 /// configured); a click asks the application to run the tool on `file`.
 pub fn context_submenu(ui: &mut egui::Ui, file: Option<&Path>) {
-    let Some(groups) = ui
-        .ctx()
-        .data(|d| d.get_temp::<Arc<Vec<(String, Vec<String>)>>>(menu_id()))
-    else {
+    context_submenu_at(ui, file, MenuPlace::Editor);
+}
+pub fn context_submenu_at(ui: &mut egui::Ui, file: Option<&Path>, place: MenuPlace) {
+    let Some(groups) = ui.ctx().data(|d| {
+        d.get_temp::<Arc<Vec<(String, Vec<String>)>>>(match place {
+            MenuPlace::Editor => menu_id(),
+            MenuPlace::Project => project_menu_id(),
+        })
+    }) else {
         return;
     };
     if groups.is_empty() {
@@ -1064,5 +1103,64 @@ mod tests {
                 ("Linters".to_string(), vec!["Ruff".to_string()])
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+    #[test]
+    fn editor_and_project_placements_are_independent_of_shortcut_publication() {
+        let ctx = egui::Context::default();
+        let mut tool = ExternalTool {
+            name: "Tool".into(),
+            shortcut: "Ctrl+Alt+Shift+B".into(),
+            ..Default::default()
+        };
+        tool.options.editor_menu = false;
+        publish(&ctx, &[tool.clone()], &Keymap::default_keymap());
+        assert!(ctx
+            .data(|data| data.get_temp::<Arc<Vec<(String, Vec<String>)>>>(menu_id()))
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            ctx.data(|data| data.get_temp::<Arc<Vec<(String, Vec<String>)>>>(project_menu_id()))
+                .unwrap()[0]
+                .1,
+            vec!["Tool"]
+        );
+        assert_eq!(published_tools(&ctx).len(), 1);
+        tool.options.project_menu = false;
+        publish(&ctx, &[tool], &Keymap::default_keymap());
+        assert!(ctx
+            .data(|data| data.get_temp::<Arc<Vec<(String, Vec<String>)>>>(project_menu_id()))
+            .unwrap()
+            .is_empty());
+    }
+}
+
+#[cfg(test)]
+mod duplicate_shortcut_tests {
+    use super::*;
+    #[test]
+    fn ambiguous_dynamic_bindings_never_run_the_first_tool_accidentally() {
+        let tools = vec![
+            ExternalTool {
+                name: "First".into(),
+                shortcut: "Ctrl+Alt+Shift+B".into(),
+                ..Default::default()
+            },
+            ExternalTool {
+                name: "Second".into(),
+                shortcut: "Ctrl+Alt+Shift+B".into(),
+                ..Default::default()
+            },
+        ];
+        assert!(tool_shortcuts(&tools, &Keymap::default_keymap()).is_empty());
+        let ctx = egui::Context::default();
+        publish(&ctx, &tools, &Keymap::default_keymap());
+        assert!(published_tools(&ctx)
+            .iter()
+            .all(|tool| tool.shortcut.is_empty()));
     }
 }

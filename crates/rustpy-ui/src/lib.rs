@@ -24,6 +24,8 @@ mod documentation_view;
 pub mod editor;
 pub mod endpoints_panel;
 pub mod external_tools;
+mod external_tool_workspace;
+mod external_tool_settings;
 pub mod fonts;
 pub mod freeze;
 pub mod git_jobs;

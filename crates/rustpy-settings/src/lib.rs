@@ -35,6 +35,7 @@ pub mod scopes;
 pub mod sphinx;
 pub mod style_inspections;
 pub mod tab_policy;
+pub mod external_tools;
 pub mod tasks;
 pub mod tasks_workspace;
 pub mod terminal;
@@ -693,6 +694,7 @@ pub struct ExternalTool {
     pub show_console: bool,
     /// Keyboard shortcut that runs the tool ("Ctrl+Alt+B"); empty: none.
     pub shortcut: String,
+    pub options: external_tools::Options,
 }
 
 /// Settings › Editor › TextMate Bundles entry: a TextMate bundle folder

@@ -1110,6 +1110,7 @@ fn resolve_tool(
         show_console: decl.show_console,
         // Plugin tools have no shortcut of their own (the keymap can bind one).
         shortcut: String::new(),
+        options:Default::default(),
     };
     Ok((tool, program_file))
 }

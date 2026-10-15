@@ -277,6 +277,7 @@ mod textmate_bundles;
 mod tool_stripes;
 mod tools_ui;
 mod file_watchers;
+mod external_tool_sessions;
 mod undo_history;
 mod updates_ui;
 mod vcs_gutter;
@@ -943,6 +944,7 @@ pub struct IdeApp {
     bottom_maximized: bool,
     watcher_runtime: file_watchers::Runtime,
     pending_tool: Option<rustpy_settings::ExternalTool>,
+    external_tool_sessions: external_tool_sessions::Workspace,
     startup_tasks_done: bool,
     macro_playing: bool,
     /// Blame annotations for the active tab: `(path, doc version, lines)`.
@@ -1166,6 +1168,7 @@ impl IdeApp {
             bottom_maximized: false,
             watcher_runtime: file_watchers::Runtime::default(),
             pending_tool: None,
+            external_tool_sessions: Default::default(),
             startup_tasks_done: false,
             input_player: None,
             clipboard_shortcuts: Default::default(),

@@ -1018,6 +1018,9 @@ impl IdeApp {
             self.set_status(SAFE_MODE);
             return;
         }
+        if self.rerun_external_tool(id) {
+            return;
+        }
         // An External Tool's session repeats its command line (tools_ui.rs).
         if let Some(cfg) = self
             .run_panel

@@ -11,6 +11,8 @@ pub(super) struct ToolPromptState {
     pub tool: ExternalTool,
     pub file: Option<PathBuf>,
     pub value: String,
+    pub context: MacroContext,
+    pub owner: super::external_tool_sessions::Owner,
 }
 
 impl IdeApp {
@@ -22,14 +24,15 @@ impl IdeApp {
             .map(Path::to_path_buf)
             .or_else(|| tab.and_then(|t| t.state.path.clone()));
         let tab = tab.filter(|t| t.state.path.is_some() && t.state.path == file);
+        let interpreter = self.project.as_ref().and_then(|project| {
+            file.as_ref()
+                .and_then(|file| project.tree.model().sdk_for(file).map(Path::to_path_buf))
+                .or_else(|| project.interpreter.as_ref().map(|sdk| sdk.path.clone()))
+        });
         let mut ctx = MacroContext {
             file,
+            interpreter,
             project_root: self.project.as_ref().map(|p| p.root.clone()),
-            interpreter: self
-                .project
-                .as_ref()
-                .and_then(|p| p.interpreter.as_ref())
-                .map(|i| i.path.clone()),
             ..Default::default()
         };
         if let Some(t) = tab {
@@ -60,33 +63,41 @@ impl IdeApp {
         file: Option<PathBuf>,
         prompt: Option<String>,
     ) {
+        if self.safe_mode {
+            self.set_status("Trust the project before running external tools");
+            return;
+        }
+        if !self.save_all() {
+            return;
+        }
         let mut ctx = self.macro_context(file.as_deref());
-        // The clipboard is read only for tools that use it.
         if [&tool.program, &tool.arguments, &tool.working_dir]
-            .iter()
-            .any(|s| s.contains("$ClipboardContent$"))
+            .into_iter()
+            .chain(tool.options.environment.values())
+            .any(|value| value.contains("$ClipboardContent$"))
         {
             ctx.clipboard = self.clipboard_text();
         }
         ctx.prompt = prompt;
-        match external_tools::tool_invocation(&tool, &ctx) {
-            Ok(inv) => self.run_invocation(&tool.name, inv, tool.show_console),
-            Err(InvocationError::NeedsPrompt) => {
-                self.dialog = Dialog::ToolPrompt(Box::new(ToolPromptState {
-                    tool,
-                    file,
-                    value: String::new(),
-                }))
-            }
-            Err(InvocationError::NoProgram) => self.set_status(format!(
-                "External tool \"{}\" has no program (Settings › Tools › External Tools)",
-                tool.name
-            )),
-        }
+        let owner = self.tool_owner(ctx.file.as_deref());
+        self.run_tool_context(tool, ctx, owner);
     }
 
     /// Runs the configured tool called `name`.
     fn run_tool_named(&mut self, name: &str, file: Option<PathBuf>) {
+        if self
+            .settings
+            .external_tools
+            .iter()
+            .filter(|tool| tool.name == name)
+            .count()
+            > 1
+        {
+            self.set_status(format!(
+                "External tool name '{name}' is ambiguous; rename duplicate tools"
+            ));
+            return;
+        }
         match self
             .settings
             .external_tools
@@ -162,6 +173,7 @@ impl IdeApp {
     /// chosen in a menu.
     pub(super) fn external_tools_tick(&mut self, ctx: &egui::Context) {
         self.file_watchers_tick(ctx);
+        self.poll_external_tool_sessions();
         external_tools::publish(ctx, &self.settings.external_tools, &self.keymap);
         if let Some(t) = self.pending_tool.take() {
             self.run_tool(t, None, None);
@@ -182,6 +194,10 @@ impl IdeApp {
 
     /// The `$Prompt$` dialog: OK runs the tool with the value.
     pub(super) fn tool_prompt_dialog(&mut self, ctx: &egui::Context, mut st: Box<ToolPromptState>) {
+        if !self.tool_owner_current(&st.owner) {
+            self.set_status("External tool context changed; invoke it again");
+            return;
+        }
         let mut open = true;
         let (mut ok, mut cancel) = (false, false);
         egui::Window::new(format!("Run {}", st.tool.name))
@@ -209,8 +225,15 @@ impl IdeApp {
                 });
             });
         if ok {
-            let ToolPromptState { tool, file, value } = *st;
-            self.run_tool(tool, file, Some(value));
+            let ToolPromptState {
+                tool,
+                file: _,
+                value,
+                mut context,
+                owner,
+            } = *st;
+            context.prompt = Some(value);
+            self.run_tool_context(tool, context, owner);
             self.focus_editor = true;
         } else if open && !cancel {
             self.dialog = Dialog::ToolPrompt(st);

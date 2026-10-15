@@ -445,6 +445,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 || old.custom_shortcuts != new.custom_shortcuts
                 || old.keymap_overrides != new.keymap_overrides
                 || old.quick_list != new.quick_list
+                || old.external_tools != new.external_tools
         }
         SettingsPage::EditorGeneral => {
             let strip = |e: &rustpy_settings::EditorSettings| {
@@ -1239,7 +1240,7 @@ impl IdeApp {
                             });
                         });
                         if ui.button("+ Add tool").clicked() {
-                            self.settings.external_tools.push(rustpy_settings::ExternalTool { name: format!("Tool {}", self.settings.external_tools.len() + 1), group: "External Tools".into(), program: "echo".into(), arguments: "$FilePath$".into(), working_dir: "$ProjectFileDir$".into(), show_console: true, shortcut: String::new() });
+                            self.settings.external_tools.push(rustpy_settings::ExternalTool { name: format!("Tool {}", self.settings.external_tools.len() + 1), group: "External Tools".into(), program: "echo".into(), arguments: "$FilePath$".into(), working_dir: "$ProjectFileDir$".into(), show_console: true, shortcut: String::new(), ..Default::default() });
                         }
                         let mut remove: Option<usize> = None;
                         for (i, t) in self.settings.external_tools.iter_mut().enumerate() {
@@ -1269,6 +1270,7 @@ impl IdeApp {
                                     });
                                     ui.end_row();
                                 });
+                                ui.push_id(("external-tool-options",i),|ui|crate::external_tool_settings::options(ui,t));
                                 ui.horizontal(|ui| {
                                     ui.checkbox(&mut t.show_console, "Open console");
                                     if ui.button("Remove").clicked() {
@@ -1739,6 +1741,7 @@ impl IdeApp {
 
     fn page_keymap(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
+        crate::external_tool_settings::shortcuts(ui,&mut self.settings.external_tools,&self.keymap);
         ui.horizontal(|ui| {
             ui.label("Keymap:");
             let current = if self.settings.keymap.is_empty() {
