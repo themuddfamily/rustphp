@@ -3,7 +3,7 @@
 //! menus, and running a tool directly (no shell script) in the Run tool window.
 
 use super::*;
-use crate::external_tools::{self, InvocationError, MacroContext};
+use crate::external_tools::{self, MacroContext};
 use rustpy_settings::ExternalTool;
 
 /// `$Prompt$`: the value asked before a tool runs.

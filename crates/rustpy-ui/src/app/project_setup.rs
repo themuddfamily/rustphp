@@ -2,7 +2,7 @@
 //! notifications, editor opening and selecting the current project remain here.
 
 use super::*;
-pub(super) use rustpy_project::setup::{django_project_name, find_on_path, plan, EnvTool, Step};
+pub(super) use rustpy_project::setup::{django_project_name, find_on_path, EnvTool, Step};
 use rustpy_project::setup::{CommandTask, Setup, SetupAction, SetupError, SetupEvent};
 
 enum Running {
@@ -411,6 +411,7 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustpy_project::setup::plan;
 
     #[test]
     fn setup_problems_offer_the_fitting_links() {

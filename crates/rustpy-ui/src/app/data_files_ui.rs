@@ -1,7 +1,7 @@
 //! Data-document commands reuse shared buffers, schema snapshots and tool runners.
 use super::*;
 use rustpy_core::{TaskHandle, TaskManager};
-use rustpy_project::data_formats::{self, JsonMode};
+use rustpy_project::data_formats;
 #[derive(Default)]
 pub(super) struct State {
     owner: Option<(egui::Id, rustpy_text::DocumentId, u64)>,

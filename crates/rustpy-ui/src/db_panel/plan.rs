@@ -1,4 +1,4 @@
-use rustpy_db::{QueryResult, Value};
+use rustpy_db::QueryResult;
 #[derive(Clone)]
 struct Node {
     id: String,

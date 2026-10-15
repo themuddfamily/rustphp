@@ -3,7 +3,7 @@ use super::{DbEvent, DbPanel};
 use rustpy_db::{
     session::{Reply, Request, Session},
     workspace::*,
-    QueryResult, Value,
+    QueryResult,
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
