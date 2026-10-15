@@ -1941,8 +1941,20 @@ fn plan_delete(
                 .find(|n| ast::Stmt::can_cast(n.kind()))
                 .ok_or("Cannot find the definition statement")?;
             if let Some(a) = ast::AssignStmt::cast(stmt.clone()) {
-                if a.targets().len() != 1 || !matches!(a.targets()[0], ast::Expr::Name(_)) {
-                    return Err("Cannot delete one target of a multiple assignment".into());
+                if a.targets().len() != 1
+                    || !matches!(
+                        &a.targets()[0],
+                        ast::Expr::Name(_) | ast::Expr::Attribute(_)
+                    )
+                {
+                    return Err(
+                        "Cannot delete one target of a multiple/destructuring assignment".into(),
+                    );
+                }
+                if matches!(&a.targets()[0], ast::Expr::Attribute(_))
+                    && !matches!(&sym, Symbol::Member { .. })
+                {
+                    return Err("Cannot determine the attribute's physical declaration".into());
                 }
             }
             for (r, t) in statement_removals(text, &[stmt]) {

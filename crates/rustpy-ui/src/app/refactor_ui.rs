@@ -4,24 +4,8 @@
 //! and Delete in the Project view, and Move (F6).
 
 use super::*;
-use rustpy_refactor::refactor::{MoveTarget, SafeDeleteError};
+use rustpy_refactor::refactor::MoveTarget;
 use rustpy_refactor::refactor2::{self, FileOp};
-
-/// Safe Delete found usages: offer "Delete Anyway".
-pub(super) struct SafeDeleteState {
-    pub path: PathBuf,
-    pub offset: TextSize,
-    /// Document version when the usages were collected.
-    pub version: u64,
-    pub name: String,
-    pub usages: Vec<Usage>,
-}
-
-/// Deleting a module or package that other files import.
-pub(super) struct DeleteModuleState {
-    pub path: PathBuf,
-    pub importers: Vec<Usage>,
-}
 
 /// Paths touched by planned file operations.
 pub(super) fn file_op_paths(ops: &[FileOp]) -> Vec<PathBuf> {
@@ -205,97 +189,6 @@ impl IdeApp {
         }
     }
 
-    // ----- Safe Delete -----------------------------------------------------
-
-    /// Alt+Delete: deletes the definition at the caret when nothing in the
-    /// project uses it; otherwise lists the usages and offers "Delete Anyway".
-    pub(super) fn safe_delete_at_caret(&mut self) {
-        let Some(i) = self.active else { return };
-        self.sync_open_tabs_now();
-        let Some((analysis, file)) = self.analysis_file(i) else {
-            return;
-        };
-        let caret = self.tabs[i].state.primary().head();
-        let files = self.project_files();
-        match refactor::safe_delete(&analysis, &file, caret, &files) {
-            Ok(r) => self.apply_refactoring(Ok(r)),
-            Err(SafeDeleteError::Invalid(e)) => self.set_status(format!("Cannot refactor: {e}")),
-            Err(SafeDeleteError::Used { name, usages }) => {
-                self.usages_title =
-                    format!("Usages of '{name}' found by Safe Delete ({})", usages.len());
-                self.usages = usages.clone();
-                self.bottom = Some(BottomTool::Find);
-                let version = self.tabs[i].state.doc.version();
-                self.dialog = Dialog::SafeDelete(Box::new(SafeDeleteState {
-                    path: file.path.clone(),
-                    offset: caret,
-                    version,
-                    name,
-                    usages,
-                }));
-            }
-        }
-    }
-
-    pub(super) fn draw_safe_delete(&mut self, ctx: &egui::Context, st: Box<SafeDeleteState>) {
-        let theme = self.theme.clone();
-        let root = self
-            .project
-            .as_ref()
-            .map(|p| p.root.clone())
-            .unwrap_or_default();
-        let files: std::collections::BTreeSet<&Path> =
-            st.usages.iter().map(|u| u.path.as_path()).collect();
-        let (mut open, mut anyway, mut cancel) = (true, false, false);
-        egui::Window::new("Safe Delete").collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-            ui.label(format!("'{}' is still used: {} usage(s) in {} file(s). They are listed in the Find tool window.", st.name, st.usages.len(), files.len()));
-            ui.add_space(4.0);
-            for u in st.usages.iter().take(8) {
-                let rel = u.path.strip_prefix(&root).unwrap_or(&u.path).display().to_string();
-                ui.label(egui::RichText::new(format!("{rel}:{}  {}", u.line + 1, u.line_text.trim())).monospace().small().color(theme.text_dim));
-            }
-            if st.usages.len() > 8 {
-                ui.label(egui::RichText::new(format!("… and {} more", st.usages.len() - 8)).small().color(theme.text_dim));
-            }
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new("Delete Anyway also removes `from … import` lines naming it; the other usages will fail at run time.").small().color(theme.text_dim));
-            ui.horizontal(|ui| {
-                if ui.button("Delete Anyway").clicked() {
-                    anyway = true;
-                }
-                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    cancel = true;
-                }
-            });
-        });
-        if anyway {
-            self.safe_delete_anyway(&st);
-            self.focus_editor = true;
-        } else if open && !cancel {
-            self.dialog = Dialog::SafeDelete(st);
-        } else {
-            self.focus_editor = true;
-        }
-    }
-
-    fn safe_delete_anyway(&mut self, st: &SafeDeleteState) {
-        let Some(i) = self.tab_of(&st.path) else {
-            self.set_status(format!("{} is no longer open", st.path.display()));
-            return;
-        };
-        if self.tabs[i].state.doc.version() != st.version {
-            self.set_status("The file changed since Safe Delete ran; run it again");
-            return;
-        }
-        self.sync_open_tabs_now();
-        let Some((analysis, file)) = self.analysis_file(i) else {
-            return;
-        };
-        let files = self.project_files();
-        let r = refactor::safe_delete_anyway(&analysis, &file, st.offset, &files);
-        self.apply_multi(r);
-    }
-
     // ----- Extract Variable / Constant occurrences -------------------------
 
     /// Extracts the expression at `range`. For a variable or constant that
@@ -338,8 +231,15 @@ impl IdeApp {
                 return;
             }
         }
-        if matches!(kind,ExtractKind::Field|ExtractKind::Parameter) {
-            self.open_extract_dialog(if kind==ExtractKind::Field {super::extract_ui::ExtractRequest::Field}else{super::extract_ui::ExtractRequest::Parameter},range);
+        if matches!(kind, ExtractKind::Field | ExtractKind::Parameter) {
+            self.open_extract_dialog(
+                if kind == ExtractKind::Field {
+                    super::extract_ui::ExtractRequest::Field
+                } else {
+                    super::extract_ui::ExtractRequest::Parameter
+                },
+                range,
+            );
             return;
         }
         let all = replace_all.unwrap_or(false);
@@ -473,113 +373,6 @@ impl IdeApp {
             new_path.display()
         ));
         Ok(())
-    }
-
-    /// Project view › Delete…: a module or package that other files import
-    /// first lists its importers ("Delete Anyway" / "Show Usages").
-    pub(super) fn open_tree_delete(&mut self, path: PathBuf) {
-        if is_module_file(&path) || is_package_dir(&path) {
-            if let Some(analysis) = self.analysis_handle() {
-                self.sync_open_tabs_now();
-                let root = self
-                    .project
-                    .as_ref()
-                    .map(|p| p.root.clone())
-                    .unwrap_or_default();
-                let files = self.project_files();
-                let importers = refactor2::module_import_sites(&analysis, &root, &path, &files);
-                if !importers.is_empty() {
-                    self.dialog =
-                        Dialog::DeleteModule(Box::new(DeleteModuleState { path, importers }));
-                    return;
-                }
-            }
-        }
-        self.dialog = Dialog::ConfirmDelete(path);
-    }
-
-    pub(super) fn draw_delete_module(&mut self, ctx: &egui::Context, st: Box<DeleteModuleState>) {
-        let theme = self.theme.clone();
-        let root = self
-            .project
-            .as_ref()
-            .map(|p| p.root.clone())
-            .unwrap_or_default();
-        let files: std::collections::BTreeSet<&Path> =
-            st.importers.iter().map(|u| u.path.as_path()).collect();
-        let rel = st
-            .path
-            .strip_prefix(&root)
-            .unwrap_or(&st.path)
-            .display()
-            .to_string();
-        let (mut open, mut anyway, mut show, mut cancel) = (true, false, false, false);
-        egui::Window::new("Safe Delete")
-            .collapsible(false)
-            .resizable(false)
-            .default_width(520.0)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.label(format!(
-                    "{} file(s) import {rel} ({} import statement(s)):",
-                    files.len(),
-                    st.importers.len()
-                ));
-                for u in st.importers.iter().take(8) {
-                    let file = u
-                        .path
-                        .strip_prefix(&root)
-                        .unwrap_or(&u.path)
-                        .display()
-                        .to_string();
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{file}:{}  {}",
-                            u.line + 1,
-                            u.line_text.trim()
-                        ))
-                        .monospace()
-                        .small()
-                        .color(theme.text_dim),
-                    );
-                }
-                if st.importers.len() > 8 {
-                    ui.label(
-                        egui::RichText::new(format!("… and {} more", st.importers.len() - 8))
-                            .small()
-                            .color(theme.text_dim),
-                    );
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Delete Anyway").clicked() {
-                        anyway = true;
-                    }
-                    if ui.button("Show Usages").clicked() {
-                        show = true;
-                    }
-                    if ui.button("Cancel").clicked()
-                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                    {
-                        cancel = true;
-                    }
-                });
-            });
-        if anyway {
-            self.apply_file_ops(
-                vec![FileOp::Delete(st.path.clone())],
-                &format!("Delete {rel}"),
-            );
-            self.focus_editor = true;
-        } else if show {
-            self.usages_title = format!("Imports of {rel} ({})", st.importers.len());
-            self.usages = st.importers;
-            self.bottom = Some(BottomTool::Find);
-        } else if open && !cancel {
-            self.dialog = Dialog::DeleteModule(st);
-        } else {
-            self.focus_editor = true;
-        }
     }
 }
 

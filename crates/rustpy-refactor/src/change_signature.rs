@@ -452,6 +452,27 @@ pub fn change_signature(
     model: &SignatureModel,
     project_files: &[PathBuf],
 ) -> Result<(MultiFileRefactoring, ChangeSummary), String> {
+    change_signature_impl(db, file, model, project_files, false)
+}
+
+/// Explicit Safe Delete confirmation may intentionally leave body references dangling.
+/// Argument binding, unknown call-site conflicts and receiver locking remain identical.
+pub(crate) fn delete_parameter_anyway(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    model: &SignatureModel,
+    project_files: &[PathBuf],
+) -> Result<(MultiFileRefactoring, ChangeSummary), String> {
+    change_signature_impl(db, file, model, project_files, true)
+}
+
+fn change_signature_impl(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    model: &SignatureModel,
+    project_files: &[PathBuf],
+    allow_removed_uses: bool,
+) -> Result<(MultiFileRefactoring, ChangeSummary), String> {
     validate(model)?;
     let func = find_function(file, model).ok_or("The function changed; reopen Change Signature")?;
     let mut family = vec![(file.clone(), model.clone())];
@@ -527,7 +548,8 @@ pub fn change_signature(
     let mut summary = ChangeSummary::default();
     let mut call_files = HashSet::new();
     for (index, (source, change)) in family.iter().enumerate() {
-        let (multi, part) = change_single_signature(db, source, change, project_files)?;
+        let (multi, part) =
+            change_single_signature(db, source, change, project_files, allow_removed_uses)?;
         if index > 0 {
             summary.updated_overrides += 1;
         }
@@ -575,6 +597,7 @@ fn change_single_signature(
     file: &Arc<FileInfo>,
     model: &SignatureModel,
     project_files: &[PathBuf],
+    allow_removed_uses: bool,
 ) -> Result<(MultiFileRefactoring, ChangeSummary), String> {
     validate(model)?;
     let stale = || "The function changed since Change Signature opened; open it again".to_string();
@@ -649,7 +672,7 @@ fn change_single_signature(
         };
         let refs = file.scopes.references_to(pid);
         match model.params.iter().find(|p| p.origin == Some(o)) {
-            None if !refs.is_empty() => {
+            None if !refs.is_empty() && !allow_removed_uses => {
                 return Err(format!(
                     "'{}' is used in the body of '{}'; remove those uses first",
                     orig.name, model.func_name
@@ -723,6 +746,20 @@ fn change_single_signature(
     // (a renamed parameter in a recursive call, a nested call) are folded into it.
     let sites = function_call_sites(db, file, &func, project_files);
     let mut summary = ChangeSummary::default();
+    if allow_removed_uses {
+        for (origin, original) in model.original.iter().enumerate() {
+            if model.params.iter().any(|parameter| parameter.origin == Some(origin)) { continue; }
+            for id in file.scopes.bindings_in(scope, &original.name) {
+                if !is_param(&file.scopes.binding(*id).kind) { continue; }
+                for reference in file.scopes.references_to(*id) {
+                    summary.skipped.push((
+                        rustpy_semantic::usages::usage_at(file, reference.range, reference.is_write, false),
+                        format!("Deleted parameter '{}' remains used in '{}'", original.name, model.func_name),
+                    ));
+                }
+            }
+        }
+    }
     let mut paths: Vec<PathBuf> = vec![file.path.clone()];
     for s in &sites {
         if !paths.contains(&s.file.path) {
