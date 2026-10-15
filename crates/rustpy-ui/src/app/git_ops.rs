@@ -53,6 +53,14 @@ impl IdeApp {
         let depth = self.settings.vcs.preferences.shallow_depth;
         if depth > 0 && op == GitOp::Fetch {
             args.push(format!("--depth={depth}"));
+        } else if op == GitOp::Fetch
+            && self
+                .project
+                .as_ref()
+                .and_then(|p| p.git.as_ref())
+                .is_some_and(|g| g.is_shallow())
+        {
+            args.push("--unshallow".into());
         }
         if op == GitOp::Fetch && self.vcs_workspace.mappings.all_roots {
             self.vcs_workspace.fetch_queue = self
@@ -115,6 +123,8 @@ impl IdeApp {
                 let depth = self.settings.vcs.preferences.shallow_depth;
                 if depth > 0 {
                     args.push(format!("--depth={depth}"));
+                } else if GitRepo::discover(&root).is_some_and(|repo| repo.is_shallow()) {
+                    args.push("--unshallow".into());
                 }
                 if let Err(error) = self.git_panel.git_jobs.start(GitOp::Fetch, &root, args) {
                     self.set_status(error);

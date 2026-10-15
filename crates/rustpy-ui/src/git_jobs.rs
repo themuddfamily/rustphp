@@ -93,9 +93,19 @@ pub struct GitJobs {
     /// when the job fails to authenticate).
     answered: HashMap<u64, Vec<String>>,
     next_id: u64,
+    background: Vec<(u64, std::sync::mpsc::Receiver<String>)>,
+    finished: VecDeque<u64>,
 }
 
 impl GitJobs {
+    /// Credential lifecycle for existing repository workers which report through
+    /// the app's background status queues rather than owning a GitJob console tab.
+    pub fn new_background_job(&mut self) -> (GitEnv, std::sync::mpsc::Sender<String>) {
+        let (id, env) = self.new_job();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.background.push((id, rx));
+        (env, tx)
+    }
     /// Id and environment for a new git process: its prompts come to this IDE.
     pub fn new_job(&mut self) -> (u64, GitEnv) {
         self.next_id += 1;
@@ -202,6 +212,28 @@ impl GitJobs {
     /// after an authentication failure the answers it was given from memory
     /// are forgotten, so the next attempt asks again.
     pub fn job_finished(&mut self, id: u64, success: bool, output: &str) {
+        self.finished.push_back(id);
+        while self.finished.len() > 512 {
+            self.finished.pop_front();
+        }
+        if self
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.request.job == id)
+        {
+            if let Some(prompt) = self.prompt.take() {
+                prompt.request.cancel();
+            }
+        }
+        let mut pending = VecDeque::new();
+        while let Some(request) = self.queue.pop_front() {
+            if request.job == id {
+                request.cancel();
+            } else {
+                pending.push_back(request);
+            }
+        }
+        self.queue = pending;
         let used = self.answered.remove(&id).unwrap_or_default();
         if !success && rustpy_vcs::is_auth_failure(output) {
             for prompt in used {
@@ -213,8 +245,27 @@ impl GitJobs {
     /// Takes new prompts from the ask-pass listener. Remembered answers are
     /// sent at once; notices are returned for the status bar.
     pub fn poll_prompts(&mut self) -> Vec<String> {
+        let mut finished = Vec::new();
+        self.background.retain(|(id, rx)| match rx.try_recv() {
+            Ok(output) => {
+                finished.push((*id, output));
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => {
+                finished.push((*id, String::new()));
+                false
+            }
+        });
+        for (id, output) in finished {
+            self.job_finished(id, !rustpy_vcs::is_auth_failure(&output), &output);
+        }
         let mut notices = Vec::new();
         while let Some(req) = self.server.as_ref().and_then(|s| s.try_recv()) {
+            if self.finished.contains(&req.job) {
+                req.cancel();
+                continue;
+            }
             match req.kind() {
                 PromptKind::Info => notices.push(req.prompt.trim().to_string()),
                 PromptKind::Secret | PromptKind::Text

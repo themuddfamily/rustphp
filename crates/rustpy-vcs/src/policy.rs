@@ -2,16 +2,64 @@
 use crate::{GitEnv, GitRepo};
 use rustpy_settings::VcsPreferences;
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{LazyLock, RwLock},
 };
 static POLICY: LazyLock<RwLock<VcsPreferences>> =
     LazyLock::new(|| RwLock::new(VcsPreferences::default()));
-static GITHUB_AUTH: RwLock<String> = RwLock::new(String::new());
+static GITHUB_AUTH: LazyLock<RwLock<BTreeMap<String, String>>> =
+    LazyLock::new(|| RwLock::new(BTreeMap::new()));
 pub fn github_authorization(header: String) {
-    if let Ok(mut value) = GITHUB_AUTH.write() {
-        *value = header;
+    let _ = github_authorization_for("https://github.com", header);
+}
+fn https_origin(value: &str) -> anyhow::Result<String> {
+    let url = url::Url::parse(value)?;
+    anyhow::ensure!(
+        url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.path() == "/",
+        "Use an HTTPS origin without credentials, path, query or fragment"
+    );
+    Ok(url.origin().ascii_serialization())
+}
+/// Installs or removes a session-only Git authentication header for one exact
+/// HTTPS origin (including a non-default enterprise port). Never persisted.
+pub fn github_authorization_for(origin: &str, header: String) -> anyhow::Result<()> {
+    let origin = https_origin(origin)?;
+    anyhow::ensure!(
+        !header.contains(['\r', '\n', '\0'])
+            && (header.is_empty()
+                || header
+                    .split_once(':')
+                    .is_some_and(|(name, value)| name.eq_ignore_ascii_case("authorization")
+                        && !value.trim().is_empty())),
+        "An Authorization header must contain a single nonempty value"
+    );
+    let mut headers = GITHUB_AUTH
+        .write()
+        .map_err(|_| anyhow::anyhow!("Git authorization state is unavailable"))?;
+    if header.is_empty() {
+        headers.remove(&origin);
+    } else {
+        headers.insert(origin, header);
     }
+    Ok(())
+}
+pub(crate) fn github_header(url: &str) -> Option<String> {
+    let url = url::Url::parse(url).ok()?;
+    if url.scheme() != "https" {
+        return None;
+    }
+    GITHUB_AUTH
+        .read()
+        .ok()?
+        .get(&url.origin().ascii_serialization())
+        .cloned()
 }
 pub fn configure(value: &VcsPreferences) {
     if let Ok(mut policy) = POLICY.write() {
@@ -22,12 +70,17 @@ pub fn current() -> VcsPreferences {
     POLICY.read().map(|p| p.clone()).unwrap_or_default()
 }
 pub fn apply(command: &mut std::process::Command) {
-    if let Ok(header) = GITHUB_AUTH.read() {
-        if !header.is_empty() {
-            command
-                .env("GIT_CONFIG_COUNT", "1")
-                .env("GIT_CONFIG_KEY_0", "http.https://github.com/.extraheader")
-                .env("GIT_CONFIG_VALUE_0", header.as_str());
+    if let Ok(headers) = GITHUB_AUTH.read() {
+        if !headers.is_empty() {
+            command.env("GIT_CONFIG_COUNT", headers.len().to_string());
+            for (index, (origin, header)) in headers.iter().enumerate() {
+                command
+                    .env(
+                        format!("GIT_CONFIG_KEY_{index}"),
+                        format!("http.{origin}/.extraheader"),
+                    )
+                    .env(format!("GIT_CONFIG_VALUE_{index}"), header);
+            }
         }
     }
     let policy = current();
@@ -260,6 +313,16 @@ impl GitRepo {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn account_origins_are_https_and_cannot_contain_credentials_or_paths() {
+        assert_eq!(
+            super::https_origin("https://git.example.test:8443/").unwrap(),
+            "https://git.example.test:8443"
+        );
+        assert!(super::https_origin("https://git.example.test/account/path").is_err());
+        assert!(super::https_origin("https://user:secret@git.example.test").is_err());
+        assert!(super::https_origin("http://git.example.test").is_err());
+    }
     #[test]
     fn protected_patterns_are_anchored() {
         assert!(super::protected("release/2026", "main,release/*"));

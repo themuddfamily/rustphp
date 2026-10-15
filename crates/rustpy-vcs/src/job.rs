@@ -62,7 +62,7 @@ pub fn git_command(cwd: &Path, args: &[String], env: &GitEnv) -> Command {
 }
 
 #[cfg(unix)]
-fn detach(cmd: &mut Command) {
+pub(crate) fn detach(cmd: &mut Command) {
     use std::os::unix::process::CommandExt;
     // SAFETY: setsid() is async-signal-safe and touches no Rust state.
     unsafe {
@@ -74,14 +74,14 @@ fn detach(cmd: &mut Command) {
 }
 
 #[cfg(windows)]
-fn detach(cmd: &mut Command) {
+pub(crate) fn detach(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(any(unix, windows)))]
-fn detach(_cmd: &mut Command) {}
+pub(crate) fn detach(_cmd: &mut Command) {}
 
 #[cfg(unix)]
 extern "C" {
@@ -124,7 +124,7 @@ fn terminate(child: &mut Child) -> bool {
 }
 
 /// Kills the process and its helpers.
-fn kill_hard(child: &mut Child) {
+pub(crate) fn kill_hard(child: &mut Child) {
     #[cfg(unix)]
     signal_group(child, SIGKILL);
     #[cfg(windows)]
@@ -163,7 +163,7 @@ fn kill_tree(child: &Child) {
         .status();
 }
 
-enum Chunk {
+pub(crate) enum Chunk {
     Line(String),
     Progress(String),
 }
@@ -221,6 +221,7 @@ fn pump(mut stream: impl Read, tx: Sender<Chunk>) {
 /// A running (or finished) git process. Poll it from the UI thread; `stop`
 /// or drop it to terminate the process.
 pub struct GitJob {
+    builtin: Option<crate::ssh_transport::Control>,
     /// `git <args>` for logs and the Git console.
     pub command_line: String,
     pub started: Instant,
@@ -252,6 +253,27 @@ impl GitJob {
             .collect::<Vec<_>>()
             .join(" ");
         let reservation = crate::RepositoryReservation::try_acquire(cwd, &command_line)?;
+        if let Some(plan) = crate::ssh_transport::plan(cwd, args)? {
+            let (tx, rx) = channel();
+            let builtin =
+                crate::ssh_transport::start(cwd.to_path_buf(), plan, env.clone(), reservation, tx);
+            return Ok(GitJob {
+                command_line: format!("{command_line} [built-in SSH]"),
+                started: Instant::now(),
+                lines: Vec::new(),
+                progress: None,
+                builtin: Some(builtin),
+                child: None,
+                rx,
+                readers_done: false,
+                ended: None,
+                exit: None,
+                stopped_at: None,
+                killed_hard: false,
+                stop_grace: STOP_GRACE,
+                reservation: None,
+            });
+        }
         let mut cmd = git_command(cwd, args, env);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd
@@ -268,6 +290,7 @@ impl GitJob {
         }
         drop(tx);
         Ok(GitJob {
+            builtin: None,
             command_line,
             started: Instant::now(),
             lines: Vec::new(),
@@ -306,6 +329,17 @@ impl GitJob {
         self.lines.extend(new.iter().cloned());
         if self.exit.is_some() {
             return new;
+        }
+        if let Some(builtin) = &self.builtin {
+            match builtin.completion.try_recv() {
+                Ok(code) => {
+                    self.ended = Some((code, Instant::now()));
+                }
+                Err(TryRecvError::Disconnected) if self.ended.is_none() => {
+                    self.ended = Some((-1, Instant::now()));
+                }
+                _ => {}
+            }
         }
         if let Some(child) = &mut self.child {
             // Stopping: once git is gone (it held the pipes until it exited,
@@ -403,6 +437,13 @@ impl GitJob {
     /// a grace period (at once when `stop` is called again). On Windows the
     /// process tree is killed.
     pub fn stop(&mut self) {
+        if let Some(builtin) = &self.builtin {
+            self.stopped_at.get_or_insert_with(Instant::now);
+            builtin
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
         let Some(child) = &mut self.child else { return };
         if self.stopped_at.is_some() {
             if !self.killed_hard {
@@ -433,6 +474,11 @@ impl Drop for GitJob {
     /// A job dropped while running (its dialog was closed) is stopped, and
     /// finishes in the background: git may need a moment to clean up.
     fn drop(&mut self) {
+        if let Some(builtin) = &self.builtin {
+            builtin
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         if self.child.is_none() {
             return;
         }
@@ -441,6 +487,7 @@ impl Drop for GitJob {
         }
         let (_, closed) = channel();
         let mut rest = GitJob {
+            builtin: None,
             command_line: std::mem::take(&mut self.command_line),
             started: self.started,
             lines: Vec::new(),
@@ -485,6 +532,18 @@ pub fn describe_failure(line: &str) -> String {
 
 /// Did the git output say that authentication failed?
 pub fn is_auth_failure(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    if [
+        "failed to authenticate",
+        "authentication failed",
+        "authentication required",
+        "invalid credentials",
+    ]
+    .iter()
+    .any(|message| lower.contains(message))
+    {
+        return true;
+    }
     [
         "could not read Username",
         "could not read Password",

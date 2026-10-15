@@ -734,6 +734,10 @@ impl GitPanel {
             GitTab::LocalChanges => {
                 if rustpy_vcs::policy::current().non_modal_commit {
                     self.local_changes(ui, theme, repo, now, &mut events);
+                } else if self.busy.is_some() || self.git_jobs.has_prompt() {
+                    // A modal commit pane must not obscure the foreground
+                    // credential dialog used by its running hooks/signing job.
+                    ui.label("The Git operation is running; credentials appear in the authentication dialog.");
                 } else {
                     egui::Modal::new(egui::Id::new("vcs_modal_commit")).show(ui.ctx(), |ui| {
                         ui.set_min_size(egui::vec2(800.0, 500.0));

@@ -20,7 +20,9 @@ mod merge_text;
 mod operation;
 mod ops;
 pub mod policy;
+pub mod provider;
 mod push;
+mod ssh_transport;
 mod workflow;
 
 pub use graph::GraphCommit;
@@ -151,6 +153,7 @@ pub struct CommitFile {
 
 /// A git repository containing the project.
 pub struct GitRepo {
+    command_env: GitEnv,
     repo: Repository,
     root: PathBuf,
     operation_key: PathBuf,
@@ -166,6 +169,7 @@ impl GitRepo {
             .canonicalize()
             .unwrap_or_else(|_| repo.commondir().to_path_buf());
         Some(GitRepo {
+            command_env: GitEnv::default(),
             repo,
             root,
             operation_key,
@@ -184,10 +188,17 @@ impl GitRepo {
             .canonicalize()
             .unwrap_or_else(|_| repo.commondir().to_path_buf());
         Ok(GitRepo {
+            command_env: GitEnv::default(),
             repo,
             root,
             operation_key,
         })
+    }
+
+    /// Attach an IDE credential bridge to background repository workflows.
+    pub fn with_git_environment(mut self, env: GitEnv) -> Self {
+        self.command_env = env;
+        self
     }
 
     /// The current operation, using the cached common-directory key for UI polling.
@@ -197,6 +208,9 @@ impl GitRepo {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+    pub fn is_shallow(&self) -> bool {
+        self.repo.is_shallow()
     }
 
     fn rel(&self, path: &Path) -> Option<PathBuf> {
@@ -883,7 +897,10 @@ impl GitRepo {
     pub fn run_git(&self, args: &[&str]) -> anyhow::Result<String> {
         let _operation = crate::RepositoryOperation::enter(&self.root, "Git run git")?;
         let owned: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        let out = git_command(&self.root, &owned, &GitEnv::default()).output()?;
+        if let Some(result) = ssh_transport::run_inline(&self.root, &owned, &self.command_env) {
+            return result;
+        }
+        let out = git_command(&self.root, &owned, &self.command_env).output()?;
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         if out.status.success() {
@@ -934,8 +951,19 @@ impl GitRepo {
 
     /// Runs `git <args>` in `root` without terminal prompts (for background threads).
     pub fn run_git_in(root: &std::path::Path, args: &[String]) -> anyhow::Result<String> {
+        Self::run_git_in_with_environment(root, args, &GitEnv::default())
+    }
+
+    pub fn run_git_in_with_environment(
+        root: &Path,
+        args: &[String],
+        env: &GitEnv,
+    ) -> anyhow::Result<String> {
         let _operation = RepositoryOperation::enter(root, format!("git {}", args.join(" ")))?;
-        let out = git_command(root, args, &GitEnv::default()).output()?;
+        if let Some(result) = ssh_transport::run_inline(root, args, env) {
+            return result;
+        }
+        let out = git_command(root, args, env).output()?;
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         if out.status.success() {
@@ -958,6 +986,10 @@ impl GitRepo {
         }
         let _operation = RepositoryOperation::enter(root, format!("git {}", args.join(" ")))
             .map_err(|e| rustpy_core::TaskError::Failed(e.to_string()))?;
+        if let Some(result) = ssh_transport::run_cancellable(root, args, &GitEnv::default(), token)
+        {
+            return result;
+        }
         let mut cmd = git_command(root, args, &GitEnv::default());
         let out = rustpy_core::process::output_cancellable(&mut cmd, token)?;
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();

@@ -1631,6 +1631,7 @@ impl IdeApp {
                 }
             }
             p.git_branch = git.current_branch();
+            p.tree.vcs_status.retain(|path,_|self.vcs_workspace.mappings.provider_for(path).is_none_or(|(_,provider)|provider==rustpy_vcs::provider::Provider::Git));
             p.git_refreshed = now;
             self.line_changes = None;
         }
@@ -1646,7 +1647,7 @@ impl IdeApp {
                     .unwrap_or(true);
                 if stale {
                     let routed = self.vcs_workspace.mappings.root_for(path).filter(|root|root.as_path()!=git.root()).and_then(|root|GitRepo::discover(root));
-                    let changes = routed.as_ref().unwrap_or(git).line_changes(path, &tab.state.doc.text());
+                    let changes = if self.vcs_workspace.mappings.provider_for(path).is_some_and(|(_,provider)|provider!=rustpy_vcs::provider::Provider::Git) {Vec::new()} else {routed.as_ref().unwrap_or(git).line_changes(path, &tab.state.doc.text())};
                     self.line_changes = Some((path.clone(), version, changes));
                 }
             }

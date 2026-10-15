@@ -1,5 +1,6 @@
 use super::*;
 use rustpy_vcs::mapping::{Detection, DetectionLimits, Detector, DirectoryMappings};
+use rustpy_vcs::provider::{Integration, Provider};
 
 pub(super) struct PendingCommit {
     pub rx: std::sync::mpsc::Receiver<Result<String, String>>,
@@ -13,6 +14,9 @@ pub(super) struct PendingCommit {
 
 #[derive(Default)]
 pub(super) struct VcsWorkspace {
+    integration: Integration,
+    integration_project: PathBuf,
+    integration_job: Option<std::sync::mpsc::Receiver<Result<(PathBuf, Provider, String), String>>>,
     pub fetch_queue: std::collections::VecDeque<PathBuf>,
     pub commit: Option<PendingCommit>,
     pub retry_push: Option<(rustpy_vcs::PushRequest, Option<usize>, PathBuf)>,
@@ -31,6 +35,46 @@ pub(super) struct VcsWorkspace {
 }
 impl IdeApp {
     pub(super) fn poll_vcs_mappings(&mut self, ctx: &egui::Context) {
+        if let Some(result) = self
+            .vcs_workspace
+            .integration_job
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+        {
+            self.vcs_workspace.integration_job = None;
+            match result {
+                Ok((_, _, message))
+                    if self.project.as_ref().map(|p| &p.root)
+                        != Some(&self.vcs_workspace.integration_project) =>
+                {
+                    self.set_status(format!("Previous project: {message}"))
+                }
+                Ok((root, provider, message)) => {
+                    self.vcs_workspace
+                        .mappings
+                        .register_provider(root, provider);
+                    if let Err(error) = self
+                        .vcs_workspace
+                        .mappings
+                        .save(&self.vcs_workspace.project)
+                    {
+                        self.set_status(error.to_string());
+                    } else {
+                        self.set_status(message);
+                    }
+                    self.vcs_workspace.detector = Some(Detector::start(
+                        self.vcs_workspace.project.clone(),
+                        DetectionLimits::default(),
+                    ));
+                }
+                Err(error) => self.set_status(format!(
+                    "Cannot enable version control integration: {error}"
+                )),
+            }
+        }
+        if self.vcs_workspace.integration_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         let committed = self
             .vcs_workspace
             .commit
@@ -121,6 +165,12 @@ impl IdeApp {
                 authorization_code: previous.authorization_code.take(),
                 authenticated: previous.authenticated,
                 version: previous.version.take(),
+                integration_job: previous.integration_job.take(),
+                integration_project: previous.integration_project.clone(),
+                integration: Integration {
+                    root: root.clone(),
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             if !root.as_os_str().is_empty() {
@@ -159,6 +209,7 @@ impl IdeApp {
         }
         let unregistered = self.vcs_workspace.detected.roots.iter().any(|r| {
             !self.vcs_workspace.mappings.roots.contains(&r.path)
+                && !self.vcs_workspace.mappings.providers.contains_key(&r.path)
                 && !self.vcs_workspace.mappings.ignored.contains(&r.path)
         });
         if unregistered && self.bottom != Some(BottomTool::Git) {
@@ -203,6 +254,10 @@ impl IdeApp {
         }
         let now = ctx.input(|i| i.time);
         if self.settings.vcs.preferences.check_incoming
+            && self.project.as_ref().is_some_and(|project| {
+                rustpy_settings::trust_all_from_env()
+                    || self.settings.is_project_trusted(&project.root)
+            })
             && now - self.vcs_workspace.last_incoming > 300.0
             && !self.git_panel.git_jobs.is_busy()
         {
@@ -211,6 +266,17 @@ impl IdeApp {
         }
     }
     pub(super) fn vcs_roots_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(path) = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .and_then(|tab| tab.state.path.as_ref())
+        {
+            if let Some((root, provider)) = self.vcs_workspace.mappings.provider_for(path) {
+                if provider != Provider::Git {
+                    ui.label(format!("{} mapping: {}", provider.label(), root.display()));
+                }
+            }
+        }
         let mut changed = false;
         let mappings = &mut self.vcs_workspace.mappings;
         ui.horizontal_wrapped(|ui| {
@@ -234,12 +300,16 @@ impl IdeApp {
             }
         });
         for root in self.vcs_workspace.detected.roots.clone() {
-            if mappings.roots.contains(&root.path) || mappings.ignored.contains(&root.path) {
+            if mappings.roots.contains(&root.path)
+                || mappings.providers.contains_key(&root.path)
+                || mappings.ignored.contains(&root.path)
+            {
                 continue;
             }
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!(
-                    "Unregistered VCS root detected: {}{}",
+                    "Unregistered {} root detected: {}{}",
+                    root.provider.label(),
                     root.path.display(),
                     if root.linked_worktree {
                         " (worktree)"
@@ -250,7 +320,7 @@ impl IdeApp {
                     }
                 ));
                 if ui.button("Add root").clicked() {
-                    mappings.register(root.path.clone());
+                    mappings.register_provider(root.path.clone(), root.provider);
                     changed = true;
                 }
                 if ui.button("Ignore").clicked() {
@@ -327,22 +397,53 @@ impl IdeApp {
         ui.heading("Directory mappings");
         self.vcs_roots_ui(ui);
         ui.horizontal(|ui| {
+            ui.label("VCS provider");
+            for provider in Provider::ALL {
+                ui.radio_value(
+                    &mut self.vcs_workspace.integration.provider,
+                    provider,
+                    provider.label(),
+                );
+            }
+        });
+        ui.horizontal(|ui| {
             ui.text_edit_singleline(&mut self.vcs_workspace.path_input);
-            if ui.button("Add Git mapping").clicked() {
+            if ui.button("Add mapping").clicked() {
                 let path = PathBuf::from(self.vcs_workspace.path_input.trim());
-                if let Some(repo) = GitRepo::discover(&path) {
+                let path = if path.is_absolute() {
+                    path
+                } else {
+                    self.vcs_workspace.project.join(path)
+                };
+                let provider = self.vcs_workspace.integration.provider;
+                if provider != Provider::Git && provider.detect(&path) {
                     self.vcs_workspace
                         .mappings
-                        .register(repo.root().to_path_buf());
+                        .register_provider(path, provider);
                     let _ = self
                         .vcs_workspace
                         .mappings
                         .save(&self.vcs_workspace.project);
-                } else {
-                    self.settings_ui.message = Some(
+                } else if provider == Provider::Git {
+                    if let Some(repo) = GitRepo::discover(&path) {
+                        self.vcs_workspace
+                            .mappings
+                            .register(repo.root().to_path_buf());
+                        let _ = self
+                            .vcs_workspace
+                            .mappings
+                            .save(&self.vcs_workspace.project);
+                    } else {
+                        self.settings_ui.message = Some(
                         "No Git repository at this path. Enable Version Control Integration first."
                             .into(),
                     );
+                    }
+                } else {
+                    self.settings_ui.message = Some(format!(
+                        "No {} working copy at this path; use Enable Version Control Integration",
+                        provider.label()
+                    ));
                 }
             }
             if ui.button("Detect again").clicked() {
@@ -352,6 +453,19 @@ impl IdeApp {
                 ));
             }
         });
+        self.vcs_integration_settings(ui);
+        for (root, provider) in self.vcs_workspace.mappings.providers.clone() {
+            ui.horizontal(|ui| {
+                ui.label(format!("{} — {}", root.display(), provider.label()));
+                if ui.small_button("Remove mapping").clicked() {
+                    self.vcs_workspace.mappings.providers.remove(&root);
+                    let _ = self
+                        .vcs_workspace
+                        .mappings
+                        .save(&self.vcs_workspace.project);
+                }
+            });
+        }
         for root in self.vcs_workspace.mappings.roots.clone() {
             ui.horizontal(|ui| {
                 ui.label(root.display().to_string());
@@ -383,6 +497,15 @@ impl IdeApp {
         let p = &mut self.settings.vcs.preferences;
         ui.separator();
         ui.heading("Authentication and SSH");
+        ui.horizontal(|ui| {
+            ui.label("SSH transport");
+            ui.radio_value(&mut p.ssh_transport, "native".into(), "Native OpenSSH");
+            ui.radio_value(
+                &mut p.ssh_transport,
+                "builtin".into(),
+                "Built-in libgit2 / libssh2",
+            );
+        });
         ui.checkbox(&mut p.credential_helper, "Use credential helper");
         ui.label("HTTPS tokens and SSH key passphrases use the Git ask-pass dialog. SSH inherits SSH_AUTH_SOCK and the operating system agent; host verification stays enabled.");
         ui.horizontal(|ui| {
@@ -487,6 +610,36 @@ impl IdeApp {
         ui.horizontal(|ui| {
             ui.label("Filter Update Project information by paths");
             ui.text_edit_singleline(&mut p.update_path_filter);
+        });
+    }
+
+    fn vcs_integration_settings(&mut self, ui: &mut egui::Ui) {
+        ui.collapsing("Enable Version Control Integration…",|ui| {
+            ui.label("Uses the directory above, or the project directory when it is empty. Existing files are preserved.");
+            let plan=&mut self.vcs_workspace.integration;
+            if matches!(plan.provider,Provider::Subversion|Provider::Perforce) {
+                ui.checkbox(&mut plan.create_local,"Create a local repository / personal server");
+                if plan.provider==Provider::Subversion && plan.create_local {
+                    let mut value=plan.repository.to_string_lossy().into_owned();
+                    ui.horizontal(|ui| {ui.label("SVN repository directory (outside the checkout)");if ui.text_edit_singleline(&mut value).changed(){plan.repository=PathBuf::from(value.clone());}});
+                } else if !plan.create_local {
+                    ui.horizontal(|ui| {ui.label(if plan.provider==Provider::Subversion{"SVN repository URL"}else{"Perforce server"});ui.text_edit_singleline(&mut plan.endpoint);});
+                    if plan.provider==Provider::Perforce {
+                        for (label,value) in [("Workspace",&mut plan.workspace),("User",&mut plan.user),("Depot view",&mut plan.depot)] {ui.horizontal(|ui|{ui.label(label);ui.text_edit_singleline(value);});}
+                    }
+                }
+            }
+            let preferences=&mut self.settings.vcs.preferences;
+            let executable=match plan.provider {Provider::Git=>&mut self.settings.vcs.git_executable,Provider::Mercurial=>&mut preferences.hg_executable,Provider::Subversion=>&mut preferences.svn_executable,Provider::Perforce=>&mut preferences.p4_executable};
+            ui.horizontal(|ui|{ui.label("Provider executable (empty = PATH)");ui.text_edit_singleline(executable);});
+            if ui.add_enabled(self.vcs_workspace.integration_job.is_none(),egui::Button::new(format!("Enable {} integration",plan.provider.label()))).clicked() {
+                let mut request=plan.clone();request.executable=executable.clone();
+                request.root=if self.vcs_workspace.path_input.trim().is_empty(){self.vcs_workspace.project.clone()}else{PathBuf::from(self.vcs_workspace.path_input.trim())};
+                if !request.root.is_absolute(){request.root=self.vcs_workspace.project.join(request.root);}
+                let (tx,rx)=std::sync::mpsc::channel();self.vcs_workspace.integration_job=Some(rx);self.vcs_workspace.integration_project=self.vcs_workspace.project.clone();
+                std::thread::spawn(move || {let result=request.enable().map(|message|(request.root.clone(),request.provider,message)).map_err(|e|e.to_string());let _=tx.send(result);});
+            }
+            if self.vcs_workspace.integration_job.is_some(){ui.label("Enabling integration…");}
         });
     }
 }

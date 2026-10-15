@@ -1234,13 +1234,14 @@ impl IdeApp {
                 dirs_home()
             };
             let (id, env) = self.git_panel.git_jobs.new_job();
-            let args = vec![
+            let mut args = vec![
                 "clone".to_string(),
                 "--progress".into(),
                 url,
                 target.display().to_string(),
             ];
             let prior = clone_prior(&target);
+            if self.settings.vcs.preferences.shallow_depth>0 {args.insert(1,format!("--depth={}",self.settings.vcs.preferences.shallow_depth));}
             match rustpy_vcs::GitJob::spawn(&cwd, &args, &env) {
                 Ok(job) => {
                     self.git_panel.git_jobs.log(

@@ -242,6 +242,92 @@ pub fn ask(
     Ok(Some(unescape(answer.trim_end_matches(['\n', '\r']))))
 }
 
+/// In-process libgit2 credential callbacks use the same authenticated UI bridge,
+/// with bounded reads so cancelling a transfer also cancels a waiting prompt.
+pub fn ask_cancellable(
+    env: &crate::GitEnv,
+    cancel: &AtomicBool,
+    hint: &str,
+    prompt: &str,
+) -> std::io::Result<Option<String>> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let value = |key: &str| {
+        env.vars
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    };
+    let addr = value(ADDR_ENV)
+        .and_then(|s| s.parse::<SocketAddr>().ok())
+        .filter(|a| a.ip().is_loopback())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotConnected,
+                "The IDE credential bridge is unavailable",
+            )
+        })?;
+    let token = value(TOKEN_ENV).filter(|s| !s.is_empty()).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Missing IDE credential bridge token",
+        )
+    })?;
+    let job = value(JOB_ENV)
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_read_timeout(Some(Duration::from_millis(200)))?;
+    write!(
+        stream,
+        "{MAGIC}\n{}\n{job}\n{}\n{}\n",
+        escape(token),
+        escape(hint),
+        escape(prompt)
+    )?;
+    stream.flush()?;
+    let mut reader = BufReader::new(stream);
+    let deadline = std::time::Instant::now() + Duration::from_secs(300);
+    let mut line = String::new();
+    let mut status = None;
+    loop {
+        if cancel.load(Ordering::Relaxed) || std::time::Instant::now() >= deadline {
+            return Ok(None);
+        }
+        match reader.read_line(&mut line) {
+            Ok(0) => return Ok(None),
+            Ok(_) => {
+                if line.len() > 64 * 1024 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "Credential reply is too long",
+                    ));
+                }
+                if !line.ends_with('\n') {
+                    continue;
+                }
+                if status.is_none() {
+                    if line.trim_end() != "OK" {
+                        return Ok(None);
+                    }
+                    status = Some(());
+                    line.clear();
+                } else {
+                    return Ok(Some(unescape(line.trim_end_matches(['\n', '\r']))));
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Runs the helper when this process was started as `GIT_ASKPASS` /
 /// `SSH_ASKPASS` by a git process of the IDE: returns the exit code to use,
 /// or `None` for a normal start. Call it first thing in `main`.
@@ -324,6 +410,17 @@ fn random_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cancelling_before_a_builtin_prompt_never_contacts_the_bridge() {
+        assert!(ask_cancellable(
+            &crate::GitEnv::default(),
+            &AtomicBool::new(true),
+            "",
+            "Password:"
+        )
+        .unwrap()
+        .is_none());
+    }
 
     fn wait_request(server: &AskpassServer) -> AskpassRequest {
         for _ in 0..500 {

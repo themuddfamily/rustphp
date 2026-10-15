@@ -235,10 +235,11 @@ impl IdeApp {
         let Some(operation) = self.reserve_git_operation("Pushing") else {
             return;
         };
+        let (env, auth_finished) = self.git_panel.git_jobs.new_background_job();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             operation.run(|| {
-            let msg = match rustpy_vcs::GitRepo::run_git_in(&root, &args) {
+            let msg = match rustpy_vcs::GitRepo::run_git_in_with_environment(&root, &args,&env) {
                 Ok(o) => format!("Pushed: {}", o.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("done").trim()),
                 Err(e) => {
                     let text = e.to_string();
@@ -249,6 +250,7 @@ impl IdeApp {
                     }
                 }
             };
+            let _ = auth_finished.send(msg.clone());
             let _ = tx.send(msg);
         })
         });
@@ -279,16 +281,19 @@ impl IdeApp {
         };
         operation.run(|| self.save_for_vcs());
         let label = history_label.to_string();
+        let (env, auth_finished) = self.git_panel.git_jobs.new_background_job();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             operation.run(|| {
                 let msg = match GitRepo::discover(&root) {
                     Some(repo) => {
+                        let repo = repo.with_git_environment(env);
                         crate::git_panel::snapshot_working_tree(&repo, &hist_root, &label, false);
                         job(&repo)
                     }
                     None => "Not a Git repository".to_string(),
                 };
+                let _ = auth_finished.send(msg.clone());
                 let _ = tx.send(msg);
             })
         });
@@ -521,10 +526,11 @@ impl IdeApp {
         let Some(operation) = self.reserve_git_operation("Force pushing") else {
             return;
         };
+        let (env, auth_finished) = self.git_panel.git_jobs.new_background_job();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             operation.run(|| {
-                let msg = match GitRepo::run_git_in(&root, &args) {
+                let msg = match GitRepo::run_git_in_with_environment(&root, &args, &env) {
                     Ok(o) => format!(
                         "Force pushed: {}",
                         o.lines()
@@ -534,6 +540,7 @@ impl IdeApp {
                     ),
                     Err(e) => format!("Force push failed: {}", short_error(&e)),
                 };
+                let _ = auth_finished.send(msg.clone());
                 let _ = tx.send(msg);
             })
         });
@@ -572,6 +579,7 @@ impl IdeApp {
                 .map(|p| p.root.clone())
                 .unwrap_or_default();
             let filter = self.settings.vcs.preferences.update_path_filter.clone();
+            let (env, auth_finished) = self.git_panel.git_jobs.new_background_job();
             self.save_for_vcs();
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
@@ -581,6 +589,7 @@ impl IdeApp {
                         messages.push(format!("{}: repository unavailable", root.display()));
                         continue;
                     };
+                    let repo = repo.with_git_environment(env.clone());
                     crate::git_panel::snapshot_working_tree(
                         &repo,
                         &project,
@@ -594,7 +603,9 @@ impl IdeApp {
                     };
                     messages.push(format!("{}: {message}", root.display()));
                 }
-                let _ = tx.send(messages.join("\n"));
+                let output = messages.join("\n");
+                let _ = auth_finished.send(output.clone());
+                let _ = tx.send(output);
             });
             self.git_panel.jobs.push(rx);
             self.set_status("Updating all mapped roots…");

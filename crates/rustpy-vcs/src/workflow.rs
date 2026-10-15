@@ -483,7 +483,12 @@ impl GitRepo {
     pub(crate) fn git_cli(&self, args: &[&str]) -> anyhow::Result<String> {
         let _operation = crate::RepositoryOperation::enter(&self.root, "Git git cli")?;
         let owned: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        let out = crate::git_command(&self.root, &owned, &crate::GitEnv::default())
+        if let Some(result) =
+            crate::ssh_transport::run_inline(&self.root, &owned, &self.command_env)
+        {
+            return result;
+        }
+        let out = crate::git_command(&self.root, &owned, &self.command_env)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_EDITOR", "true")
             .env("GIT_SEQUENCE_EDITOR", "true")
@@ -603,7 +608,7 @@ impl GitRepo {
     }
 
     /// Merges or rebases the current branch onto `target` with the git CLI.
-    fn integrate(
+    pub(crate) fn integrate(
         &self,
         target: &str,
         method: UpdateMethod,

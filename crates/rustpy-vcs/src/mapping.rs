@@ -1,7 +1,7 @@
 //! Project directory mappings. Detection never follows symlinks or enters Git object stores.
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -13,6 +13,8 @@ use std::{
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Root {
+    #[serde(default)]
+    pub provider: crate::provider::Provider,
     pub path: PathBuf,
     pub git_dir: PathBuf,
     pub common_dir: PathBuf,
@@ -22,31 +24,87 @@ pub struct Root {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DirectoryMappings {
+    /// Non-Git providers have their own operation adapters; never route them into GitRepo.
+    pub providers: BTreeMap<PathBuf, crate::provider::Provider>,
     pub roots: BTreeSet<PathBuf>,
     pub ignored: BTreeSet<PathBuf>,
     pub selected: Option<PathBuf>,
     pub all_roots: bool,
 }
 impl DirectoryMappings {
+    pub fn register_provider(&mut self, root: PathBuf, provider: crate::provider::Provider) {
+        let root = root.canonicalize().unwrap_or(root);
+        if provider == crate::provider::Provider::Git {
+            self.providers.remove(&root);
+            self.register(root);
+        } else {
+            self.roots.remove(&root);
+            self.ignored.remove(&root);
+            self.providers.insert(root, provider);
+        }
+    }
+    pub fn provider_for(&self, path: &Path) -> Option<(&Path, crate::provider::Provider)> {
+        self.roots
+            .iter()
+            .map(|root| (root.as_path(), crate::provider::Provider::Git))
+            .chain(
+                self.providers
+                    .iter()
+                    .map(|(root, provider)| (root.as_path(), *provider)),
+            )
+            .filter(|(root, _)| path.starts_with(root))
+            .max_by_key(|(root, _)| root.components().count())
+    }
     pub fn load(project: &Path) -> Self {
-        std::fs::read(project.join(".rustpy/vcs-mappings.json"))
+        let mut mappings: Self = std::fs::read(project.join(".rustpy/vcs-mappings.json"))
             .ok()
             .and_then(|v| serde_json::from_slice(&v).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let resolve = |path: PathBuf| {
+            if path.is_absolute() {
+                path
+            } else {
+                project.join(path)
+            }
+        };
+        mappings.roots = mappings.roots.into_iter().map(resolve).collect();
+        mappings.ignored = mappings.ignored.into_iter().map(resolve).collect();
+        mappings.providers = mappings
+            .providers
+            .into_iter()
+            .map(|(root, provider)| (resolve(root), provider))
+            .collect();
+        mappings.selected = mappings.selected.map(resolve);
+        mappings
     }
     pub fn save(&self, project: &Path) -> anyhow::Result<()> {
         let dir = project.join(".rustpy");
         std::fs::create_dir_all(&dir)?;
         let pending = dir.join("vcs-mappings.json.pending");
-        std::fs::write(&pending, serde_json::to_vec_pretty(self)?)?;
+        let relative = |path: PathBuf| {
+            path.strip_prefix(project)
+                .map(Path::to_path_buf)
+                .unwrap_or(path)
+        };
+        let mut stored = self.clone();
+        stored.roots = stored.roots.into_iter().map(relative).collect();
+        stored.ignored = stored.ignored.into_iter().map(relative).collect();
+        stored.providers = stored
+            .providers
+            .into_iter()
+            .map(|(root, provider)| (relative(root), provider))
+            .collect();
+        stored.selected = stored.selected.map(relative);
+        std::fs::write(&pending, serde_json::to_vec_pretty(&stored)?)?;
         std::fs::rename(pending, dir.join("vcs-mappings.json"))?;
         Ok(())
     }
     pub fn root_for(&self, path: &Path) -> Option<&PathBuf> {
-        self.roots
-            .iter()
-            .filter(|r| path.starts_with(r))
-            .max_by_key(|r| r.components().count())
+        let (root, provider) = self.provider_for(path)?;
+        if provider != crate::provider::Provider::Git {
+            return None;
+        }
+        self.roots.get(root)
     }
     pub fn operation_roots(&self) -> Vec<PathBuf> {
         if self.all_roots {
@@ -110,6 +168,7 @@ fn inspect(path: &Path) -> Result<Root, git2::Error> {
     let common_dir = repo.commondir().to_path_buf();
     let submodule = git_dir.components().any(|c| c.as_os_str() == "modules");
     Ok(Root {
+        provider: crate::provider::Provider::Git,
         path: root,
         linked_worktree: git_dir != common_dir,
         git_dir,
@@ -121,11 +180,33 @@ pub fn detect(project: &Path, limits: DetectionLimits, cancel: &AtomicBool) -> D
     let start = Instant::now();
     let mut result = Detection::default();
     let mut seen = BTreeSet::new();
+    for ancestor in project.ancestors() {
+        if cancel.load(Ordering::Relaxed) || start.elapsed() >= limits.duration {
+            result.truncated = true;
+            return result;
+        }
+        for provider in [
+            crate::provider::Provider::Mercurial,
+            crate::provider::Provider::Subversion,
+            crate::provider::Provider::Perforce,
+        ] {
+            if provider.detect(ancestor) && seen.insert((ancestor.to_path_buf(), provider)) {
+                result.roots.push(Root {
+                    provider,
+                    path: ancestor.to_path_buf(),
+                    git_dir: PathBuf::new(),
+                    common_dir: PathBuf::new(),
+                    linked_worktree: false,
+                    submodule: false,
+                });
+            }
+        }
+    }
     // Discover an ancestor root too, without recursively traversing its siblings.
     if let Ok(repo) = git2::Repository::discover(project) {
         if let Some(root) = repo.workdir() {
             if let Ok(found) = inspect(root) {
-                seen.insert(found.path.clone());
+                seen.insert((found.path.clone(), found.provider));
                 result.roots.push(found);
             }
         }
@@ -142,9 +223,27 @@ pub fn detect(project: &Path, limits: DetectionLimits, cancel: &AtomicBool) -> D
             break;
         }
         visited += 1;
+        for provider in [
+            crate::provider::Provider::Mercurial,
+            crate::provider::Provider::Subversion,
+            crate::provider::Provider::Perforce,
+        ] {
+            if provider.detect(&dir) && seen.insert((dir.clone(), provider)) {
+                result.roots.push(Root {
+                    provider,
+                    path: dir.clone(),
+                    git_dir: PathBuf::new(),
+                    common_dir: PathBuf::new(),
+                    linked_worktree: false,
+                    submodule: false,
+                });
+            }
+        }
         if dir.join(".git").exists() {
             match inspect(&dir) {
-                Ok(root) if seen.insert(root.path.clone()) => result.roots.push(root),
+                Ok(root) if seen.insert((root.path.clone(), root.provider)) => {
+                    result.roots.push(root)
+                }
                 Ok(_) => {}
                 Err(error) => result.errors.push((dir.clone(), error.to_string())),
             }
@@ -184,6 +283,9 @@ pub fn detect(project: &Path, limits: DetectionLimits, cancel: &AtomicBool) -> D
                     name.to_str(),
                     Some(
                         ".git"
+                            | ".hg"
+                            | ".svn"
+                            | ".p4root"
                             | ".venv"
                             | "venv"
                             | "node_modules"
@@ -205,6 +307,66 @@ pub fn detect(project: &Path, limits: DetectionLimits, cancel: &AtomicBool) -> D
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_relative_mappings_survive_a_project_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original");
+        let moved = dir.path().join("moved");
+        std::fs::create_dir_all(original.join("hg/.hg")).unwrap();
+        let mut mappings = DirectoryMappings::default();
+        mappings.register_provider(original.join("hg"), crate::provider::Provider::Mercurial);
+        mappings.save(&original).unwrap();
+        std::fs::rename(&original, &moved).unwrap();
+        let restored = DirectoryMappings::load(&moved);
+        assert_eq!(
+            restored
+                .provider_for(&moved.join("hg/file.py"))
+                .map(|(_, provider)| provider),
+            Some(crate::provider::Provider::Mercurial)
+        );
+    }
+    #[test]
+    fn provider_mappings_override_enclosing_git_without_becoming_git_roots() {
+        use crate::provider::Provider;
+        let mut mappings = DirectoryMappings::default();
+        mappings.register(PathBuf::from("/project"));
+        mappings.register_provider(PathBuf::from("/project/vendor/hg"), Provider::Mercurial);
+        assert!(mappings
+            .root_for(Path::new("/project/vendor/hg/file.py"))
+            .is_none());
+        assert_eq!(
+            mappings
+                .provider_for(Path::new("/project/vendor/hg/file.py"))
+                .map(|(_, p)| p),
+            Some(Provider::Mercurial)
+        );
+        let decoded: DirectoryMappings =
+            serde_json::from_slice(&serde_json::to_vec(&mappings).unwrap()).unwrap();
+        assert_eq!(
+            decoded.providers.get(Path::new("/project/vendor/hg")),
+            Some(&Provider::Mercurial)
+        );
+    }
+    #[test]
+    fn detects_non_git_nested_working_copies_without_spawning_executables() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("hg/.hg")).unwrap();
+        std::fs::create_dir_all(dir.path().join("svn/.svn")).unwrap();
+        std::fs::write(dir.path().join("svn/.svn/wc.db"), b"fixture marker").unwrap();
+        let detection = detect(
+            dir.path(),
+            DetectionLimits::default(),
+            &AtomicBool::new(false),
+        );
+        assert!(detection
+            .roots
+            .iter()
+            .any(|r| r.provider == crate::provider::Provider::Mercurial));
+        assert!(detection
+            .roots
+            .iter()
+            .any(|r| r.provider == crate::provider::Provider::Subversion));
+    }
     #[test]
     fn recognizes_linked_worktree_without_scanning_git_objects() {
         let dir = tempfile::tempdir().unwrap();
