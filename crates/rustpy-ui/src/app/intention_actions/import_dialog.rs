@@ -72,24 +72,36 @@ impl IdeApp {
             return Err("Module destination is outside the project".into());
         }
         let parent = path.parent().ok_or("Module has no parent directory")?;
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+        // Validate every existing ancestor BEFORE any filesystem mutation. A
+        // project-relative spelling must not traverse a symlink outside it.
         let mut current = root.clone();
-        if let Ok(relative) = parent.strip_prefix(&root) {
-            for component in relative.components() {
-                current.push(component);
-                if current.with_extension("py").is_file() {
-                    return Err("A module file already occupies a parent package name".into());
+        for component in parent
+            .strip_prefix(&root)
+            .map_err(|_| "Module destination is outside the project")?
+            .components()
+        {
+            current.push(component);
+            match std::fs::symlink_metadata(&current) {
+                Ok(_) => {
+                    let resolved = current.canonicalize().map_err(|error| error.to_string())?;
+                    if !resolved.starts_with(&canonical_root) || !resolved.is_dir() {
+                        return Err(
+                            "Module parent resolves outside the project or is not a directory"
+                                .into(),
+                        );
+                    }
                 }
-                let init = current.join("__init__.py");
-                if init != path && !init.exists() {
-                    std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(init)
-                        .map_err(|e| e.to_string())?;
-                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.to_string()),
+            }
+            if current.with_extension("py").is_file() {
+                return Err("A module file already occupies a parent package name".into());
             }
         }
+        // Existing namespace packages remain namespaces. Only the explicitly
+        // requested package receives an __init__.py, at `path` itself.
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -293,7 +305,7 @@ mod tests {
             package: false,
         });
         assert!(path.exists());
-        assert!(root.path().join("generated/__init__.py").exists());
+        assert!(!root.path().join("generated/__init__.py").exists());
         std::fs::write(&path, "value=1\n").unwrap();
         assert!(app.create_import_target(&path, false).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "value=1\n");
@@ -303,9 +315,44 @@ mod tests {
             package: true,
         });
         assert!(package.exists());
-        assert!(root.path().join("other/__init__.py").exists());
+        assert!(!root.path().join("other/__init__.py").exists());
         assert!(app
             .create_import_target(&root.path().join("../outside.py"), false)
             .is_err());
+    }
+    #[test]
+    fn creating_module_preserves_an_existing_namespace_parent() {
+        let (mut app, root) = app("import namespace.added\n");
+        let namespace = root.path().join("namespace");
+        std::fs::create_dir(&namespace).unwrap();
+        std::fs::write(namespace.join("existing.py"), "sentinel = 1\n").unwrap();
+        app.create_import_target(&namespace.join("added.py"), false)
+            .unwrap();
+        assert!(namespace.join("added.py").exists());
+        assert!(!namespace.join("__init__.py").exists());
+        assert_eq!(
+            std::fs::read_to_string(namespace.join("existing.py")).unwrap(),
+            "sentinel = 1\n"
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn outside_symlink_parent_is_refused_before_creating_any_files() {
+        let (mut app, root) = app("import linked.added\n");
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("linked")).unwrap();
+        for package in [false, true] {
+            let target = if package {
+                root.path().join("linked/new_package/__init__.py")
+            } else {
+                root.path().join("linked/new_package/added.py")
+            };
+            assert!(app.create_import_target(&target, package).is_err());
+            assert_eq!(
+                std::fs::read_dir(outside.path()).unwrap().count(),
+                0,
+                "no mutation outside project"
+            );
+        }
     }
 }

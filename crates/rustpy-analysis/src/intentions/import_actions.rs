@@ -109,45 +109,12 @@ pub fn alias_import(
     })
 }
 fn valid_identifier(name: &str) -> bool {
-    !name.is_empty()
-        && name.chars().next().is_some_and(rustpy_core::is_ident_start)
-        && name.chars().all(rustpy_core::is_ident_continue)
-        && !matches!(
-            name,
-            "as" | "import"
-                | "from"
-                | "class"
-                | "def"
-                | "return"
-                | "None"
-                | "True"
-                | "False"
-                | "for"
-                | "in"
-                | "if"
-                | "else"
-                | "try"
-                | "except"
-                | "with"
-                | "async"
-                | "await"
-                | "pass"
-                | "global"
-                | "nonlocal"
-                | "lambda"
-                | "while"
-                | "del"
-                | "and"
-                | "or"
-                | "not"
-                | "is"
-                | "raise"
-                | "finally"
-                | "yield"
-                | "break"
-                | "continue"
-                | "assert"
-        )
+    let (tokens, diagnostics) = rustpy_syntax::tokenize(name);
+    diagnostics.is_empty()
+        && tokens.iter().any(|token| {
+            token.kind == SyntaxKind::IDENT
+                && token.range == TextRange::new(TextSize::new(0), TextSize::new(name.len() as u32))
+        })
 }
 /// Non-text actions are typed; no path or command is reconstructed from labels.
 pub fn requests(
@@ -665,7 +632,28 @@ mod tests {
         let (_, id) = alias_at(&file, TextSize::new(22)).unwrap();
         let intention = alias_import(&file, id, "FilePath").unwrap();
         assert_eq!(apply_edits(source,&intention.edits),"from pathlib import Path as FilePath\ndef f(Path): return Path\nvalue = FilePath('x')\n");
-        assert!(alias_import(&file, id, "class").is_none());
+        for invalid in [
+            "class",
+            "elif",
+            "except",
+            "import",
+            "a b",
+            "name; pass",
+            "",
+            "1name",
+        ] {
+            assert!(
+                alias_import(&file, id, invalid).is_none(),
+                "invalid alias {invalid:?}"
+            );
+        }
+        for soft in ["match", "case", "type", "_"] {
+            let edited = apply_edits(source, &alias_import(&file, id, soft).unwrap().edits);
+            assert!(
+                rustpy_syntax::parse(&edited).errors().is_empty(),
+                "valid soft-keyword alias {soft}"
+            );
+        }
         let (_, file) = setup("import os\nother=1\nprint(os.name)\n", "/project/main.py");
         let (_, id) = alias_at(&file, TextSize::new(8)).unwrap();
         assert!(alias_import(&file, id, "other").is_none());
