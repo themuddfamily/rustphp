@@ -851,6 +851,13 @@ mod tests {
     fn actual_project_batch_collects_warning_results_and_retains_scope_for_rerun() {
         let (mut app, root, path) = app();
         std::fs::write(root.path().join("other.py"), "import sys\n").unwrap();
+        // Deliver the explicit refresh before capturing shared-scope membership;
+        // the fixture does not poll filesystem watcher notifications.
+        app.refresh_project_files();
+        assert!(app
+            .project_index
+            .files
+            .wait_idle(std::time::Duration::from_secs(20)));
         app.settings
             .inspections
             .disabled_inspections

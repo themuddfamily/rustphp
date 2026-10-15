@@ -880,19 +880,22 @@ mod tests {
         // the Project view's Refresh rebuild the list.
         app.fs_watcher = None;
         app.fs_events = None;
-        // Invalidate Caches now asks for explicit maintenance confirmation.
-        // This fixture exercises the accepted non-destructive rebuild route.
-        app.dialog_workspace.prefs.remember("rebuild-caches", true);
-        assert_eq!(
-            app.dialog_workspace.prefs.answer("rebuild-caches"),
-            Some(true)
-        );
         for (i, action) in [Action::Synchronize, Action::InvalidateCaches]
             .into_iter()
             .enumerate()
         {
             let missed = root.join(format!("missed_{i}.py"));
             std::fs::write(&missed, "x = 1\n").unwrap();
+            if action == Action::InvalidateCaches {
+                // Synchronize has loaded the dialog workspace's persisted
+                // preferences. Set consent afterwards so lazy loading cannot
+                // replace the fixture's accepted non-destructive rebuild choice.
+                app.dialog_workspace.prefs.remember("rebuild-caches", true);
+                assert_eq!(
+                    app.dialog_workspace.prefs.answer("rebuild-caches"),
+                    Some(true)
+                );
+            }
             app.handle_action(action, &ctx);
             assert!(app
                 .project_index

@@ -147,6 +147,9 @@ fn profile_selection_is_typed_and_same_version_replaced_document_refuses_old_men
     assert!(ctx.memory(|memory| memory.focused().is_some()));
     output.drop_without_applying_deltas();
     app.dialog = Dialog::None;
+    // Rendering Settings refreshes the effective inspection policy and expires
+    // semantic results. Complete that analysis before capturing another menu.
+    analyze(&mut app);
     open(&mut app);
     let version = app.tabs[0].state.doc.version();
     app.tabs[0].state.doc = rustpy_text::Document::new("import os\n");
