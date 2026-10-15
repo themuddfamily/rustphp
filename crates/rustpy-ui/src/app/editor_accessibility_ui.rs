@@ -605,6 +605,7 @@ mod tests {
         app.diagram_panel.set(
             "Target".into(),
             vec![crate::diagram_panel::DiagramClass {
+                id: "accessible-class".into(),
                 name: "Unicodeπ".into(),
                 path: target.clone(),
                 range: rustpy_core::TextRange::new(TextSize::new(0), TextSize::new(15)),

@@ -11,6 +11,7 @@ use crate::theme::UiTheme;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HierarchyKind {
+    Both,
     Supertypes,
     Subtypes,
     Method,
@@ -21,6 +22,7 @@ pub enum HierarchyKind {
 impl HierarchyKind {
     pub fn title(self) -> &'static str {
         match self {
+            HierarchyKind::Both => "Type Hierarchy",
             HierarchyKind::Supertypes => "Supertypes",
             HierarchyKind::Subtypes => "Subtypes",
             HierarchyKind::Method => "Method Hierarchy",
@@ -35,10 +37,34 @@ pub enum HierarchyEvent {
     /// Expand a call-hierarchy node lazily: `(path, range, kind)`.
     Expand(PathBuf, TextRange, HierarchyKind),
     SwitchKind(HierarchyKind),
+    Refresh,
+    Rebase(PathBuf, TextRange),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HierarchyScope {
+    #[default]
+    Project,
+    Directory,
+    File,
+}
+#[derive(Clone)]
+struct HistoryEntry {
+    kind: HierarchyKind,
+    title: String,
+    roots: Vec<HierarchyNode>,
+    origin: Option<(PathBuf, TextRange)>,
+    scope: HierarchyScope,
+    pinned: bool,
 }
 
 #[derive(Default)]
 pub struct HierarchyPanel {
+    pub origin: Option<(PathBuf, TextRange)>,
+    pub scope: HierarchyScope,
+    pub pinned: bool,
+    history: Vec<HistoryEntry>,
+    rendered_scope: HierarchyScope,
     accessibility_blocked: bool,
     tree_epoch: u64,
     pub kind: Option<HierarchyKind>,
@@ -55,6 +81,23 @@ impl HierarchyPanel {
     }
 
     pub fn set(&mut self, kind: HierarchyKind, title: String, roots: Vec<HierarchyNode>) {
+        if let Some(previous) = self.kind {
+            self.history.push(HistoryEntry {
+                kind: previous,
+                title: self.root_title.clone(),
+                roots: self.roots.clone(),
+                origin: self.origin.clone(),
+                scope: self.rendered_scope,
+                pinned: self.pinned,
+            });
+            if self.history.len() > 32 {
+                if let Some(index) = self.history.iter().position(|entry| !entry.pinned) {
+                    self.history.remove(index);
+                }
+            }
+        }
+        self.rendered_scope = self.scope;
+        self.pinned = false;
         self.tree_epoch = crate::app::window_lifecycle::next_process_owner();
         self.kind = Some(kind);
         self.root_title = title;
@@ -97,9 +140,14 @@ impl HierarchyPanel {
             ui.label(egui::RichText::new(&self.root_title).strong());
             ui.separator();
             let group: &[HierarchyKind] = match kind {
-                HierarchyKind::Supertypes | HierarchyKind::Subtypes => {
-                    &[HierarchyKind::Subtypes, HierarchyKind::Supertypes]
-                }
+                HierarchyKind::Both
+                | HierarchyKind::Both
+                | HierarchyKind::Supertypes
+                | HierarchyKind::Subtypes => &[
+                    HierarchyKind::Both,
+                    HierarchyKind::Subtypes,
+                    HierarchyKind::Supertypes,
+                ],
                 HierarchyKind::Callers | HierarchyKind::Callees => {
                     &[HierarchyKind::Callers, HierarchyKind::Callees]
                 }
@@ -114,6 +162,48 @@ impl HierarchyPanel {
                 ui.label(egui::RichText::new(m).color(theme.text_dim));
             }
         });
+        let mut restore = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.pinned, "Pin this hierarchy");
+            egui::ComboBox::from_id_salt("hierarchy_history")
+                .selected_text("Hierarchy history")
+                .show_ui(ui, |ui| {
+                    for (index, entry) in self.history.iter().enumerate().rev() {
+                        if ui
+                            .selectable_label(
+                                false,
+                                format!("{}{}", if entry.pinned { "📌 " } else { "" }, entry.title),
+                            )
+                            .clicked()
+                        {
+                            restore = Some(index);
+                        }
+                    }
+                });
+            let before = self.scope;
+            egui::ComboBox::from_id_salt("hierarchy_scope")
+                .selected_text(format!("Scope: {:?}", self.scope))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.scope, HierarchyScope::Project, "Project");
+                    ui.selectable_value(
+                        &mut self.scope,
+                        HierarchyScope::Directory,
+                        "Base directory",
+                    );
+                    ui.selectable_value(&mut self.scope, HierarchyScope::File, "Base file");
+                });
+            if before != self.scope || ui.button("Refresh").clicked() {
+                events.push(HierarchyEvent::Refresh);
+            }
+        });
+        if let Some(index) = restore {
+            let entry = self.history.remove(index);
+            self.set(entry.kind, entry.title, entry.roots);
+            self.origin = entry.origin;
+            self.scope = entry.scope;
+            self.rendered_scope = entry.scope;
+            self.pinned = entry.pinned;
+        }
         ui.separator();
         let roots = self.roots.clone();
         egui::ScrollArea::both()
@@ -150,6 +240,12 @@ impl HierarchyPanel {
             .id()
             .with(("hierarchy-node", self.tree_epoch, kind.title(), &key));
         let resp = ui.interact(rect, id, Sense::click());
+        resp.context_menu(|ui| {
+            if ui.button("Base hierarchy on this symbol").clicked() {
+                events.push(HierarchyEvent::Rebase(node.path.clone(), node.range));
+                ui.close();
+            }
+        });
         let available = !self.accessibility_blocked;
         let label = format!(
             "{}. {}. {}",
@@ -208,7 +304,7 @@ impl HierarchyPanel {
             theme.text
         } else {
             match kind {
-                HierarchyKind::Supertypes | HierarchyKind::Subtypes => {
+                HierarchyKind::Both | HierarchyKind::Supertypes | HierarchyKind::Subtypes => {
                     Color32::from_rgb(0x4A, 0x88, 0xC7)
                 }
                 _ => Color32::from_rgb(0x59, 0xA8, 0x69),
@@ -418,5 +514,38 @@ mod accessibility_tests {
                 modifiers: egui::Modifiers::NONE,
             },
         ]
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    fn node(name: &str) -> HierarchyNode {
+        HierarchyNode {
+            name: name.into(),
+            path: PathBuf::from(format!("{name}.py")),
+            range: TextRange::empty(0.into()),
+            detail: String::new(),
+            children: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn pinned_history_preserves_origin_and_scope_when_a_new_hierarchy_opens() {
+        let mut panel = HierarchyPanel::default();
+        panel.scope = HierarchyScope::Directory;
+        panel.set(HierarchyKind::Both, "Base".into(), vec![node("Base")]);
+        panel.origin = Some((PathBuf::from("base.py"), TextRange::empty(7.into())));
+        panel.scope = HierarchyScope::Directory;
+        panel.pinned = true;
+        panel.set(HierarchyKind::Callees, "Other".into(), vec![node("Other")]);
+        let entry = &panel.history[0];
+        assert!(entry.pinned);
+        assert_eq!(entry.scope, HierarchyScope::Directory);
+        assert_eq!(entry.origin.as_ref().unwrap().0, PathBuf::from("base.py"));
+        assert_eq!(entry.kind, HierarchyKind::Both);
+        assert_eq!(entry.roots[0].name, "Base");
+        assert!(!panel.pinned);
     }
 }
