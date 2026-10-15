@@ -55,7 +55,9 @@ pub(crate) struct State {
     stacks: HashMap<String, Vec<Value>>,
     refs: HashMap<i64, Reference>,
     pending: HashMap<u64, Pending>,
-    breakpoints: HashMap<String, Vec<i64>>,
+    breakpoints: HashMap<String, (String, Vec<i64>)>,
+    django: bool,
+    jinja: bool,
 }
 impl State {
     fn id(&mut self) -> i64 {
@@ -179,7 +181,7 @@ impl State {
         let command = request["command"].as_str().unwrap_or("").to_owned();
         match command.as_str(){
    "initialize"=>self.response(&request,json!({"supportsConfigurationDoneRequest":true,"supportsSetVariable":true,"supportsCompletionsRequest":true,"supportsExceptionInfoRequest":true,"supportsVariablePaging":true,"exceptionBreakpointFilters":[{"filter":"raised","label":"On raise"},{"filter":"uncaught","label":"On termination"}]}),None),
-   "attach"=>{self.just_my_code=args["justMyCode"].as_bool().unwrap_or(true);self.attach=Some(request);self.send(146,&format!("\t{}",if args["showReturnValue"].as_bool().unwrap_or(false){1}else{0}));if self.connected{self.event("initialized",json!({}));}},
+   "attach"=>{self.django=args["django"].as_bool().unwrap_or(false);self.jinja=args["jinja"].as_bool().unwrap_or(false);self.just_my_code=args["justMyCode"].as_bool().unwrap_or(true);self.attach=Some(request);self.send(146,&format!("\t{}",if args["showReturnValue"].as_bool().unwrap_or(false){1}else{0}));if self.connected{self.event("initialized",json!({}));}},
    "configurationDone"=>{self.send(101,"");self.response(&request,json!({}),None);if let Some(attach)=self.attach.take(){self.response(&attach,json!({}),None);}},
    "threads"=>self.pending(request,102,"",Reply::Threads),
    "stackTrace"=>{let Some(thread)=args["threadId"].as_i64().and_then(|id|self.wire_thread(id))else{self.response(&request,json!({}),Some("Unknown thread"));return;};self.pending(request,152,&thread,Reply::Stack{thread:thread.clone()});},
@@ -210,9 +212,21 @@ impl State {
             self.response(request, json!({}), Some("Invalid breakpoint path"));
             return;
         }
-        for id in self.breakpoints.remove(path).unwrap_or_default() {
-            self.send(112, &format!("python-line\t{path}\t{id}"));
+        if let Some((kind, ids)) = self.breakpoints.remove(path) {
+            for id in ids {
+                self.send(112, &format!("{kind}\t{path}\t{id}"));
+            }
         }
+        let python = std::path::Path::new(path)
+            .extension()
+            .is_some_and(|ext| ext == "py" || ext == "pyw");
+        let kind = if !python && self.django {
+            "django-line"
+        } else if !python && self.jinja {
+            "jinja2-line"
+        } else {
+            "python-line"
+        };
         let mut result = Vec::new();
         let mut ids = Vec::new();
         if let Some(points) = args["breakpoints"].as_array() {
@@ -223,12 +237,12 @@ impl State {
                 let hit = markers(point["hitCondition"].as_str().unwrap_or("None"));
                 let log = point["logMessage"].as_str();
                 let expression = log.map(log_expression).unwrap_or_else(|| "None".into());
-                self.send(111,&format!("{id}\tpython-line\t{path}\t{line}\tNone\t{condition}\t{expression}\t{hit}\t{}\tALL",if log.is_some(){"True"}else{"False"}));
+                self.send(111,&format!("{id}\t{kind}\t{path}\t{line}\tNone\t{condition}\t{expression}\t{hit}\t{}\tALL",if log.is_some(){"True"}else{"False"}));
                 ids.push(id);
                 result.push(json!({"id":id,"line":line,"verified":false,"message":"Legacy pydevd installs breakpoints without executable-line verification"}));
             }
         }
-        self.breakpoints.insert(path.into(), ids);
+        self.breakpoints.insert(path.into(), (kind.into(), ids));
         self.response(request, json!({"breakpoints":result}), None);
     }
     pub fn expire(&mut self) {
@@ -583,6 +597,46 @@ mod tests {
         assert!(state.wire.iter().any(|line| line.starts_with("106\t")));
         assert!(!state.wire.iter().any(|line| line.starts_with("129\t")));
     }
+    #[test]
+    fn template_breakpoint_removal_preserves_original_plugin_kind() {
+        let mut state = State::default();
+        state.request(request(1, "attach", json!({"django":true})));
+        state.request(request(
+            2,
+            "setBreakpoints",
+            json!({"source":{"path":"/app/templates/page.html"},"breakpoints":[{"line":3}]}),
+        ));
+        assert!(state
+            .wire
+            .iter()
+            .any(|line| line.contains("django-line\t/app/templates/page.html\t3")));
+        state.django = false;
+        state.jinja = true;
+        state.request(request(
+            3,
+            "setBreakpoints",
+            json!({"source":{"path":"/app/templates/page.html"},"breakpoints":[{"line":4}]}),
+        ));
+        assert!(state
+            .wire
+            .iter()
+            .any(|line| line.starts_with("112\t") && line.contains("django-line\t")));
+        assert!(state
+            .wire
+            .iter()
+            .any(|line| line.starts_with("111\t") && line.contains("jinja2-line\t")));
+        state.request(request(
+            4,
+            "setBreakpoints",
+            json!({"source":{"path":"/app/main.py"},"breakpoints":[{"line":1}]}),
+        ));
+        assert!(state
+            .wire
+            .last()
+            .unwrap()
+            .contains("python-line\t/app/main.py"));
+    }
+
     #[test]
     fn invalid_percent_sequences_and_xml_entities_remain_bounded() {
         assert_eq!(decode("%λ + %20"), "%λ +  ");

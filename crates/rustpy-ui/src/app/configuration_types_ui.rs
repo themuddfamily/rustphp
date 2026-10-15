@@ -102,6 +102,40 @@ impl IdeApp {
             .as_ref()
             .map(|p| p.root.clone())
             .unwrap_or_default();
+        if spec.debug_options["subProcessId"].as_u64().is_some() {
+            let owner = self
+                .debug
+                .iter()
+                .chain(self.debug_sessions.iter().map(|(session, _)| session))
+                .find(|session| {
+                    session.is_active()
+                        && session
+                            .protocol
+                            .endpoint
+                            .as_ref()
+                            .is_some_and(|(host, port, _)| host == &spec.host && *port == spec.port)
+                });
+            let attached = owner.map(|owner| {
+                owner.attach_subprocess(&serde_json::json!({
+                    "connect":{"host":spec.host,"port":spec.port},
+                    "subProcessId":spec.debug_options["subProcessId"], "name":cfg.name
+                }))
+            });
+            if let Some(result) = attached {
+                match result {
+                    Ok(mut session) => {
+                        session.id = self.next_session_id;
+                        self.next_session_id += 1;
+                        session.config = cfg;
+                        self.retain_debug_session();
+                        self.debug = Some(session);
+                        self.bottom = Some(BottomTool::Debug);
+                    }
+                    Err(error) => self.set_status(format!("Cannot reconnect subprocess: {error}")),
+                }
+                return;
+            }
+        }
         let setup = self.debug_launch_setup();
         let direct_pydevd = spec.kind == ConfigurationType::PythonDebugServer
             && spec.listen

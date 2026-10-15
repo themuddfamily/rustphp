@@ -321,11 +321,11 @@ impl IdeApp {
                 });
                 if let Some(cfg) = run_cfg {
                     self.run_config(cfg);
-                } else if let Some(cfg) = self.debug.as_ref().map(|d| d.config.clone()) {
+                } else if self.debug.is_some() {
                     if let Some(session) = &mut self.debug {
                         session.stop();
                     }
-                    self.debug_config(cfg);
+                    self.debug_panel.restart_requested = Some(std::time::Instant::now());
                 } else {
                     self.set_status("Nothing to rerun");
                 }

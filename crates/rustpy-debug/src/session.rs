@@ -2240,6 +2240,17 @@ impl DebugSession {
         self.request("pause", json!({ "threadId": t }), Pending::Control);
     }
 
+    /// Disconnect acknowledgements are polled before a replacement claims the endpoint.
+    pub fn disconnect_completed(&self) -> bool {
+        self.client
+            .as_ref()
+            .is_none_or(|client| !client.is_connected())
+            || !self
+                .pending
+                .values()
+                .any(|pending| matches!(pending, Pending::Disconnect))
+    }
+
     /// Terminates the debuggee.
     pub fn stop(&mut self) {
         if self.client.as_ref().is_some_and(|c| !c.is_connected()) {

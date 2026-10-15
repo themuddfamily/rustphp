@@ -88,6 +88,7 @@ fn hover_popup_key(frame: HoverFrame, expression: &str) -> String {
 }
 
 pub struct DebugPanel {
+    pub restart_requested: Option<std::time::Instant>,
     pub setup_task: Option<rustpy_debug::backend_tasks::BackendTask>,
     setup_interpreter: String,
     setup_processes: Vec<rustpy_debug::backend_tasks::PythonProcess>,
@@ -135,6 +136,7 @@ pub struct DebugPanel {
 impl Default for DebugPanel {
     fn default() -> Self {
         Self {
+            restart_requested: None,
             setup_task: None,
             setup_interpreter: "python".into(),
             setup_processes: Vec::new(),

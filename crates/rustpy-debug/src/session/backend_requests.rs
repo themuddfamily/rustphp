@@ -251,6 +251,7 @@ impl DebugSession {
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| format!("Subprocess {pid}"));
+        child.config.name = child.name.clone();
         child.exceptions = self.exceptions.clone();
         child.muted = self.muted;
         Ok(child)
