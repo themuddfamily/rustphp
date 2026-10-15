@@ -1273,7 +1273,7 @@ mod tests {
     fn gateway_requires_captured_root_and_preserves_explicit_admission() {
         assert!(parse(["remote-server"]).is_err());
         assert!(
-            matches!(p(&["remote-server","--root","/chosen root","--admit-client"]).command,Command::RemoteServer{root,admit_client:true} if root==PathBuf::from("/chosen root"))
+            matches!(p(&["remote-server","--root","/chosen root","--admit-client"]).command,Command::RemoteServer{root,admit_client:true} if root==std::path::Path::new("/chosen root"))
         );
         assert!(matches!(
             p(&["remote-server", "--root", "/chosen"]).command,

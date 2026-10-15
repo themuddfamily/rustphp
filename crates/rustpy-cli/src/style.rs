@@ -304,7 +304,7 @@ pub enum StyleFile {
     /// RustPy settings: their code style applies (without `.editorconfig`).
     Settings(Box<Settings>),
     /// Fixed options from a PyCharm scheme or a pyproject.toml / ruff.toml.
-    Options(FormatOptions),
+    Options(Box<FormatOptions>),
 }
 
 /// Reads the `-s` file: `.xml` (PyCharm scheme), `.toml` (pyproject.toml with
@@ -320,7 +320,7 @@ pub fn load_style_file(path: &Path) -> Result<StyleFile, String> {
             let text =
                 std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
             intellij_scheme_options(&text)
-                .map(StyleFile::Options)
+                .map(|options| StyleFile::Options(Box::new(options)))
                 .map_err(|e| format!("{}: {e}", path.display()))
         }
         "toml" => {
@@ -331,13 +331,13 @@ pub fn load_style_file(path: &Path) -> Result<StyleFile, String> {
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if name == "ruff.toml" || name == ".ruff.toml" {
-                return Ok(StyleFile::Options(ruff_options(Some(&table))));
+                return Ok(StyleFile::Options(Box::new(ruff_options(Some(&table)))));
             }
             if let Some(black) = tool_table(&table, "black") {
-                return Ok(StyleFile::Options(black_options(Some(black))));
+                return Ok(StyleFile::Options(Box::new(black_options(Some(black)))));
             }
             if let Some(ruff) = tool_table(&table, "ruff") {
-                return Ok(StyleFile::Options(ruff_options(Some(ruff))));
+                return Ok(StyleFile::Options(Box::new(ruff_options(Some(ruff)))));
             }
             Err(format!(
                 "{}: no [tool.black] or [tool.ruff] table",
@@ -351,7 +351,7 @@ pub fn load_style_file(path: &Path) -> Result<StyleFile, String> {
 /// What to do with one file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
-    Format(FormatOptions),
+    Format(Box<FormatOptions>),
     /// Not formatted, with the reason.
     Skip(String),
 }
@@ -426,10 +426,10 @@ impl StyleResolver {
         let restrict = |mut options: FormatOptions| {
             rustpy_format::style_policy::apply(&mut options, &policy_settings.code_style, &ec);
             options.changed_lines = lines.clone();
-            Decision::Format(options)
+            Decision::Format(Box::new(options))
         };
         match &self.style_file {
-            Some(StyleFile::Options(o)) => return restrict(o.clone()),
+            Some(StyleFile::Options(o)) => return restrict(o.as_ref().clone()),
             Some(StyleFile::Settings(s)) => {
                 return restrict(match s.code_style.formatter.as_str() {
                     "black" | "ruff" => FormatOptions::black(),
@@ -755,9 +755,9 @@ mod tests {
         assert!(
             matches!(r.decide(&in_proj, ""), Decision::Format(o) if o.max_line_length == 72 && o.quote == QuoteStyle::Double)
         );
-        let mut r = StyleResolver::new(s, Some(StyleFile::Options(FormatOptions::pep8())), false);
+        let mut r = StyleResolver::new(s, Some(StyleFile::Options(Box::new(FormatOptions::pep8()))), false);
         assert!(
-            matches!(r.decide(&loose, ""), Decision::Format(o) if o == FormatOptions::pep8()),
+            matches!(r.decide(&loose, ""), Decision::Format(o) if *o == FormatOptions::pep8()),
             "-s applies everywhere"
         );
     }
