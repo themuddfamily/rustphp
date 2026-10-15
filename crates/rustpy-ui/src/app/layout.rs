@@ -470,7 +470,7 @@ impl IdeApp {
         if self.safe_mode {
             self.terminal_panel.hold_shell(SAFE_MODE_TERMINAL_NOTE);
         } else {
-            self.terminal_panel.set_auto_shell(true);
+            self.terminal_panel.set_auto_shell(!self.project_safe_mode());
         }
     }
 
@@ -518,7 +518,7 @@ impl IdeApp {
                 match t {
                     BottomTool::Terminal => {
                         // Asked for explicitly: a shell may start even in safe mode.
-                        self.terminal_panel.set_auto_shell(true);
+                        self.terminal_panel.set_auto_shell(!self.project_safe_mode());
                         self.terminal_panel.request_focus();
                     }
                     BottomTool::PythonConsole => self.py_console.request_focus(),

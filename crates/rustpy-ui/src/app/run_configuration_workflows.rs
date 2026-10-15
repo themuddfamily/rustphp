@@ -17,6 +17,7 @@ struct Pending {
     mode: RunMode,
     replaces: Option<u64>,
     task: TaskHandle<()>,
+    ssh_auth: Option<u64>,
 }
 impl Drop for Pending {
     fn drop(&mut self) {
@@ -118,14 +119,44 @@ impl IdeApp {
         if !self.save_all() {
             return true;
         }
-        let steps = match self.prepare_before_steps(cfg, plan.clone(), prompt) {
+        let needs_ssh = plan.iter().any(|entry| match entry {
+            Planned::Task(Task::ExternalTool { name }) => self
+                .settings
+                .external_tools
+                .iter()
+                .any(|tool| tool.name == *name && tool.options.ssh.is_some()),
+            _ => false,
+        });
+        let ssh_auth = needs_ssh.then(|| self.git_panel.git_jobs.new_job());
+        let planned = match &ssh_auth {
+            Some((_, environment)) => self.prepare_before_steps_authorized(
+                cfg,
+                plan.clone(),
+                prompt,
+                Some(&environment.vars),
+            ),
+            None => self.prepare_before_steps(cfg, plan.clone(), prompt),
+        };
+        let steps = match planned {
             Ok(steps) => steps,
             Err(error) => {
+                if let Some((id, _)) = &ssh_auth {
+                    self.git_panel
+                        .git_jobs
+                        .job_finished(*id, false, "Before-launch plan failed");
+                }
                 self.set_status(error);
                 return true;
             }
         };
         if let Err(error) = self.prepare_watcher_prerequisites(&plan) {
+            if let Some((id, _)) = &ssh_auth {
+                self.git_panel.git_jobs.job_finished(
+                    *id,
+                    false,
+                    "Before-launch watcher preparation failed",
+                );
+            }
             self.set_status(error);
             return true;
         }
@@ -206,6 +237,7 @@ impl IdeApp {
             mode,
             replaces,
             task,
+            ssh_auth: ssh_auth.map(|(id, _)| id),
         });
         self.set_status(format!("Running before-launch tasks for {}", cfg.name));
         true
@@ -253,6 +285,15 @@ impl IdeApp {
         parent: &RunConfig,
         plan: Vec<Planned>,
         prompt: Option<&str>,
+    ) -> Result<Vec<Step>, String> {
+        self.prepare_before_steps_authorized(parent, plan, prompt, None)
+    }
+    fn prepare_before_steps_authorized(
+        &self,
+        parent: &RunConfig,
+        plan: Vec<Planned>,
+        prompt: Option<&str>,
+        ssh_environment: Option<&[(String, String)]>,
     ) -> Result<Vec<Step>, String> {
         let project = self.project.as_ref().ok_or("Open a project first")?;
         let root = &project.root;
@@ -365,7 +406,16 @@ impl IdeApp {
                         {
                             context.clipboard = self.clipboard_text();
                         }
-                        let launch = crate::external_tool_workspace::plan(tool, &context)
+                        let planned = if let Some(environment) = ssh_environment {
+                            crate::external_tool_workspace::plan_with_ssh_confirmation(
+                                tool,
+                                &context,
+                                environment,
+                            )
+                        } else {
+                            crate::external_tool_workspace::plan(tool, &context)
+                        };
+                        let launch = planned
                             .map_err(|error| format!("External tool {name}: {error}"))?
                             .config;
                         let (tool_environment, errors) = launch.load_env(root);
@@ -489,7 +539,21 @@ impl IdeApp {
             if !valid {
                 job.task.cancel();
             }
-            match job.task.try_result() {
+            let result = job.task.try_result();
+            if let Some(result) = &result {
+                if let Some(auth) = job.ssh_auth.take() {
+                    self.git_panel.git_jobs.job_finished(
+                        auth,
+                        result.is_ok() && !job.task.is_cancelled(),
+                        &result
+                            .as_ref()
+                            .err()
+                            .map(ToString::to_string)
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+            match result {
                 Some(Ok(())) if valid && !job.task.is_cancelled() => {
                     if let Some(problem) =
                         self.parallel_configuration_problem(&job.cfg, job.replaces)
@@ -539,7 +603,9 @@ impl IdeApp {
             self.bottom = previous;
         }
         if cfg.workflow.activate_window || cfg.workflow.focus_window {
-            if let Some(tool) = self.bottom { self.reveal_tool_window_content(layout::ToolRef::Bottom(tool)); }
+            if let Some(tool) = self.bottom {
+                self.reveal_tool_window_content(layout::ToolRef::Bottom(tool));
+            }
         }
         if cfg.workflow.focus_window {
             if self.bottom == Some(BottomTool::Run) {
