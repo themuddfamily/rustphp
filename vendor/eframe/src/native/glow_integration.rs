@@ -780,7 +780,7 @@ impl GlowWinitRunning<'_> {
         egui_winit.handle_platform_output_with_event_loop(&window, event_loop, platform_output);
 
         if is_visible {
-            let clipped_primitives = integration.egui_ctx.tessellate(egui_glow::text_rendering::prepare_shapes(&integration.egui_ctx, shapes, clear_color[3] >= 1.0 && !viewport.builder.transparent.unwrap_or(false)), pixels_per_point);
+            let clipped_primitives = integration.egui_ctx.tessellate(egui_glow::text_rendering::prepare_shapes_for_viewport(&integration.egui_ctx, viewport_id, shapes, clear_color[3] >= 1.0 && !viewport.builder.transparent.unwrap_or(false)), pixels_per_point);
 
             {
                 // We may need to switch contexts again, because of immediate viewports:
@@ -1679,7 +1679,7 @@ fn render_immediate_viewport(
 
     // ---------------------------------------------------
 
-    let clipped_primitives = egui_ctx.tessellate(egui_glow::text_rendering::prepare_shapes(&egui_ctx, shapes, !glutin.borrow().viewports.get(&viewport_id).is_some_and(|viewport| viewport.builder.transparent.unwrap_or(false))), pixels_per_point);
+    let clipped_primitives = egui_ctx.tessellate(egui_glow::text_rendering::prepare_shapes_for_viewport(&egui_ctx, viewport_id, shapes, !glutin.borrow().viewports.get(&viewport_id).is_some_and(|viewport| viewport.builder.transparent.unwrap_or(false))), pixels_per_point);
 
     let mut glutin = glutin.borrow_mut();
 
