@@ -70,7 +70,9 @@ CPython intentionally invalid fixtures and then suppress errors. For the existin
 oracle gates set `RUSTPY_CORPUS_DIRS` and `RUSTPY_CORPUS_PYTHON`, and run `python3 scripts/quality.py oracle-valid --execute` and
 `python3 scripts/quality.py oracle-mutation --execute` under the same resource envelope.
 Its `corpus_perf_100k_lines` and any million-line workload remain performance gates.
-Record corpus repository revisions, interpreter version and every exclusion.
+Record corpus repository revisions, interpreter version and every exclusion. Empty roots/files, zero parsed sources or zero mutants fail the ignored
+acceptance gates; unreadable declared inputs are failures. Non-UTF8 skips remain
+explicitly counted and cannot make an otherwise unexercised gate pass.
 
 At the final stage run `python3 scripts/quality.py fuzz --execute` and
 `python3 scripts/quality.py bench --execute` separately. Fuzz memory/length/time
@@ -81,12 +83,25 @@ regression threshold without a measured baseline.
 
 ## Native and integration gates
 
-Headless egui is not a native-window test. On Linux use the existing Xvfb smoke
-script with an explicit config/temp directory and the built binary; adjust its
-binary path when using the shared target. A scripted capture can use
-`--input-script qa/ui-smoke.txt --screenshot <capture.png>`; the authored script
-opens Find Action and Settings without executing project code. Its timing and final
-capture still need visual review at the exact scale/theme/font configuration.
+Headless egui is not a native-window test. Linux GUI acceptance uses the **unchanged**
+`scripts/smoke.sh`: it creates a private Xvfb, launches exactly
+`./target/debug/rustpy` and forces `LIBGL_ALWAYS_SOFTWARE=1`. Do not edit its binary
+path, use an external/real `DISPLAY`, or bypass the wrapper with the shared-target
+binary. Set isolated config/temp directories inside the existing RustPy temporary
+root and remove inherited `DISPLAY` and `WAYLAND_DISPLAY` from the child environment;
+the wrapper creates its own display. Before capture, the actual fixed-path binary's
+SHA must match the centrally verified build/`--binary` identity; the performance
+driver additionally checks the traced process executable SHA. A missing fixed-path
+binary or SHA mismatch makes this gate unavailable until centrally prepared, not a
+reason to change the wrapper or claim another binary was measured.
+
+A scripted capture can use `--input-script qa/ui-smoke.txt --screenshot <capture.png>`
+through that wrapper; the authored script opens Find Action and Settings without
+executing project code. Its timing and final capture still need visual review at
+the exact scale/theme/font configuration. This path is **software-only**: hardware
+GPU/native presentation requests are explicitly unavailable here and require a
+separately authorized native-platform path. A requested renderer is not evidence
+of the adapter that actually rendered the frames.
 `RUSTPY_SMOKE_UNTRUSTED=1` exercises Safe Mode; default smoke mode explicitly trusts
 the fixture project and must never target an arbitrary real checkout.
 

@@ -59,7 +59,9 @@ fn corpus_roots(with_extra: bool) -> Vec<PathBuf> {
     roots.sort();
     if with_extra {
         if let Some(extra) = std::env::var_os("RUSTPY_CORPUS_DIRS") {
-            roots.extend(std::env::split_paths(&extra).filter(|p| p.is_dir()));
+            // Explicit roots are declarations, not optional discovery hints: an
+            // absent/unreadable path must fail collection rather than disappear.
+            roots.extend(std::env::split_paths(&extra));
         }
     }
     roots
@@ -68,18 +70,42 @@ fn corpus_roots(with_extra: bool) -> Vec<PathBuf> {
 /// Recursively collects `*.py` files. Symlinked directories are not followed
 /// (they would only produce duplicates or cycles).
 fn collect_py_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in rd.flatten() {
+    let rd = std::fs::read_dir(dir).unwrap_or_else(|error| {
+        panic!(
+            "corpus: cannot enumerate declared input {}: {error}",
+            dir.display()
+        )
+    });
+    for entry in rd {
+        let entry = entry.unwrap_or_else(|error| {
+            panic!(
+                "corpus: cannot enumerate entry in {}: {error}",
+                dir.display()
+            )
+        });
         let path = entry.path();
-        let Ok(ft) = entry.file_type() else { continue };
+        let ft = entry
+            .file_type()
+            .unwrap_or_else(|error| panic!("corpus: cannot inspect {}: {error}", path.display()));
         if ft.is_dir() {
             if entry.file_name() != "__pycache__" {
                 collect_py_files(&path, out);
             }
-        } else if path.extension().is_some_and(|e| e == "py") && path.is_file() {
-            out.push(path);
+        } else if path.extension().is_some_and(|e| e == "py") {
+            // Keep the existing file-symlink behavior, but metadata failures
+            // must not turn a declared fixture into an invisible omission.
+            let is_file = if ft.is_symlink() {
+                std::fs::metadata(&path)
+                    .unwrap_or_else(|error| {
+                        panic!("corpus: cannot inspect {}: {error}", path.display())
+                    })
+                    .is_file()
+            } else {
+                ft.is_file()
+            };
+            if is_file {
+                out.push(path);
+            }
         }
     }
 }
@@ -92,6 +118,26 @@ fn corpus_files(roots: &[PathBuf]) -> Vec<PathBuf> {
     files.sort();
     files.dedup();
     files
+}
+
+/// An ignored acceptance gate with no exercised input is unavailable, not a pass.
+fn require_corpus_work(count: usize, kind: &str) {
+    assert!(count > 0, "corpus: no actual {kind}; configure readable corpus roots with eligible UTF-8 Python sources");
+}
+
+#[test]
+#[should_panic(expected = "no actual parsed mutants")]
+fn empty_mutation_work_is_not_a_successful_gate() {
+    require_corpus_work(0, "parsed mutants");
+}
+#[test]
+#[should_panic(expected = "cannot enumerate declared input")]
+fn missing_declared_root_is_not_silently_skipped() {
+    collect_py_files(Path::new(""), &mut Vec::new());
+}
+#[test]
+fn unreadable_declared_source_retains_its_error() {
+    assert!(matches!(process(Path::new("")), Outcome::Unreadable(error) if !error.is_empty()));
 }
 
 /// Files that are intentionally invalid Python 3 (CPython's own test data):
@@ -237,7 +283,7 @@ fn check_file(src: &str) -> Option<Problem> {
 /// What happened to one corpus file.
 enum Outcome {
     Excluded,
-    Unreadable,
+    Unreadable(String),
     NotUtf8,
     Parsed {
         bytes: usize,
@@ -250,8 +296,9 @@ fn process(path: &Path) -> Outcome {
     if excluded_by_name(path) {
         return Outcome::Excluded;
     }
-    let Ok(data) = std::fs::read(path) else {
-        return Outcome::Unreadable;
+    let data = match std::fs::read(path) {
+        Ok(data) => data,
+        Err(error) => return Outcome::Unreadable(error.to_string()),
     };
     let Ok(src) = String::from_utf8(data) else {
         return Outcome::NotUtf8;
@@ -301,14 +348,10 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
 fn corpus_stdlib_parses_without_errors() {
     let _serial = exclusive();
     let roots = corpus_roots(true);
-    if roots.is_empty() {
-        eprintln!(
-            "corpus: no /usr/lib/python3.* directory (and no RUSTPY_CORPUS_DIRS); nothing to check"
-        );
-        return;
-    }
+    require_corpus_work(roots.len(), "declared roots");
     let python = std::env::var("RUSTPY_CORPUS_PYTHON").unwrap_or_else(|_| "python3".to_string());
     let files = corpus_files(&roots);
+    require_corpus_work(files.len(), "discovered Python files");
 
     let started = Instant::now();
     let outcomes = par_map(&files, |path| process(path));
@@ -325,8 +368,12 @@ fn corpus_stdlib_parses_without_errors() {
                 excluded += 1;
                 continue;
             }
-            Outcome::Unreadable => {
+            Outcome::Unreadable(error) => {
                 unreadable += 1;
+                failures.push(format!(
+                    "{}: unreadable declared input: {error}",
+                    path.display()
+                ));
                 continue;
             }
             Outcome::NotUtf8 => {
@@ -369,7 +416,7 @@ fn corpus_stdlib_parses_without_errors() {
     let _ = writeln!(report, "files: {} found, {excluded} excluded by name, {non_utf8} not UTF-8 (skipped), {unreadable} unreadable", files.len());
     let _ = writeln!(
         report,
-        "parsed: {parsed} files, {lines} lines, {:.1} MB in {secs:.2} s wall clock on all cores",
+        "parsed: {parsed} files, {lines} lines, {:.1} MB in {secs:.2} s wall clock on available capped workers",
         bytes as f64 / 1e6
     );
     let _ = writeln!(report, "clean: {clean}; rejected by CPython too (intentionally invalid, not counted): {}; FAILURES: {}", invalid.len(), failures.len());
@@ -389,6 +436,7 @@ fn corpus_stdlib_parses_without_errors() {
         }
     }
     eprintln!("{report}");
+    require_corpus_work(parsed, "parsed source files");
     assert!(
         failures.is_empty(),
         "{} corpus file(s) failed to parse cleanly:\n{}",
@@ -564,21 +612,31 @@ fn corpus_mutated_sources_never_panic() {
         .into_iter()
         .filter(|p| !excluded_by_name(p))
         .collect();
-    if files.is_empty() {
-        eprintln!(
-            "corpus: no /usr/lib/python3.* directory (and no RUSTPY_CORPUS_DIRS); nothing to check"
-        );
-        return;
-    }
+    require_corpus_work(files.len(), "eligible mutation source files");
     let seed: u64 = std::env::var("RUSTPY_CORPUS_SEED")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(0x5EED);
     let started = Instant::now();
-    // Per file: (mutants parsed, failures, slowest parse and the size of that mutant).
+    // Per file: (mutants parsed, failures, slowest parse/size, non-UTF8 skip).
     let results = par_map(&files, |path| {
-        let Ok(src) = std::fs::read_to_string(path) else {
-            return (0, Vec::new(), (Duration::ZERO, 0));
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return (
+                    0,
+                    vec![format!(
+                        "{}: unreadable declared mutation input: {error}",
+                        path.display()
+                    )],
+                    (Duration::ZERO, 0),
+                    0,
+                )
+            }
+        };
+        let src = match String::from_utf8(bytes) {
+            Ok(source) => source,
+            Err(_) => return (0, Vec::new(), (Duration::ZERO, 0), 1),
         };
         let mut rng = Rng(seed
             ^ path
@@ -604,8 +662,10 @@ fn corpus_mutated_sources_never_panic() {
                 ));
             }
         }
-        (MUTANTS_PER_FILE, failures, slowest)
+        (MUTANTS_PER_FILE, failures, slowest, 0)
     });
+    let parsed_sources = results.iter().filter(|result| result.0 > 0).count();
+    let non_utf8: usize = results.iter().map(|result| result.3).sum();
     let mutants: usize = results.iter().map(|r| r.0).sum();
     let (slowest, slowest_file) = files
         .iter()
@@ -615,7 +675,7 @@ fn corpus_mutated_sources_never_panic() {
         .map_or(((Duration::ZERO, 0), None), |(s, f)| (s, Some(f)));
     let failures: Vec<String> = results.into_iter().flat_map(|r| r.1).collect();
     eprintln!(
-        "\n=== rustpy-syntax mutation fuzzing: {mutants} mutants of {} files in {:.2} s; FAILURES: {} ===\nslowest parse: {:.1} ms for a {:.0} kB mutant of {}",
+        "\n=== rustpy-syntax mutation fuzzing: {mutants} mutants of {parsed_sources} parsed sources ({} eligible files; {non_utf8} not UTF-8, skipped) in {:.2} s; FAILURES: {} ===\nslowest parse: {:.1} ms for a {:.0} kB mutant of {}",
         files.len(),
         started.elapsed().as_secs_f64(),
         failures.len(),
@@ -626,9 +686,11 @@ fn corpus_mutated_sources_never_panic() {
     for f in &failures {
         eprintln!("   {f}");
     }
+    require_corpus_work(parsed_sources, "parsed mutation sources");
+    require_corpus_work(mutants, "parsed mutants");
     assert!(
         failures.is_empty(),
-        "{} mutant(s) made the parser panic or lose text",
+        "{} mutation input/parser contract failure(s)",
         failures.len()
     );
 }
