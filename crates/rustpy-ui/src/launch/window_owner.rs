@@ -240,6 +240,36 @@ mod tests {
             .unwrap();
         query_window_owner(&window, Duration::from_secs(2))
     }
+    // Authored for final verification; never executed during feature work.
+    #[test]
+    fn native_router_keeps_same_process_project_owners_independent() {
+        let config = tempfile::tempdir().unwrap();
+        let admission = lease(config.path());
+        let router = Server::start(config.path()).unwrap();
+        router.become_native_project_router().unwrap();
+        let first = Server::start_secondary(config.path()).unwrap();
+        let second = Server::start_secondary(config.path()).unwrap();
+        let a = config.path().join("project-a");
+        let b = config.path().join("project-b");
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        let mut owner_a = WindowOwnerLifetime::accept(config.path(), &first, Some(&a), &admission).unwrap();
+        let mut owner_b = WindowOwnerLifetime::accept(config.path(), &second, Some(&b), &admission).unwrap();
+        owner_a.sync(&first, Some(&a), &admission).unwrap();
+        owner_b.sync(&second, Some(&b), &admission).unwrap();
+        assert_ne!(first.window_id(), second.window_id());
+        assert_ne!(owner_a.token().owner(), owner_b.token().owner());
+        assert_eq!(owner_a.store().load().unwrap().live_windows().len(), 2);
+        let survivor = probe(config.path(), &second).unwrap();
+        owner_a.retire(&first, &admission).unwrap();
+        drop(first);
+        assert_eq!(owner_b.store().load().unwrap().live_windows().len(), 1);
+        assert_eq!(probe(config.path(), &second).unwrap(), survivor);
+        owner_b.retire(&second, &admission).unwrap();
+        drop(second);
+        assert!(owner_b.store().load().unwrap().live_windows().is_empty());
+        drop(router);
+    }
     #[test]
     fn foreign_endpoint_validation_failure_does_not_clear_foreign_owner() {
         let config = tempfile::tempdir().unwrap();

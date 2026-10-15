@@ -46,6 +46,7 @@ pub(super) fn decide_open(
 /// processes, see `rustpy_settings::persist`). `--new-window` keeps it from
 /// handing the folder back to this IDE (the single-instance launcher).
 pub(super) fn spawn_new_window(root: &Path) -> std::io::Result<()> {
+    if let Some(result)=crate::launch::native_project_windows::open_project(root){return result.map_err(std::io::Error::other);}
     let exe = std::env::current_exe()?;
     let mut child = rustpy_cli::instance::spawn_detached(
         &exe,

@@ -681,7 +681,7 @@ impl WgpuWinitRunning<'_> {
             };
             let mut raw_input = egui_winit.take_egui_input(window);
 
-            let show_ui = is_visible || is_viewport_or_descendant_visible(viewports, viewport_id);
+            let show_ui = is_visible || is_viewport_or_descendant_visible(viewports, viewport_id) || (viewport_id==egui::ViewportId::ROOT && crate::native_window::root_ui_when_hidden(&integration.egui_ctx));
 
             integration.pre_update();
 

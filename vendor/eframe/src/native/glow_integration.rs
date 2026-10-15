@@ -621,7 +621,7 @@ impl GlowWinitRunning<'_> {
             let viewport_ui_cb = viewport.viewport_ui_cb.clone();
 
             let show_ui =
-                is_visible || is_viewport_or_descendant_visible(&glutin.viewports, viewport_id);
+                is_visible || is_viewport_or_descendant_visible(&glutin.viewports, viewport_id) || (viewport_id==egui::ViewportId::ROOT && crate::native_window::root_ui_when_hidden(&egui_ctx));
 
             self.integration.pre_update();
 

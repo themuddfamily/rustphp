@@ -48,6 +48,7 @@ actions! {
     NewScratchFile => ("NewScratchFile", "New Scratch File", ["Ctrl+Alt+Shift+Insert"]),
     NewScratchBuffer => ("ScratchNewBuffer", "New Scratch Buffer", []),
     SaveFileAsTemplate => ("SaveFileAsTemplate", "Save File as Template…", []),
+    MergeAllProjectWindows => ("MergeAllProjectWindows", "Merge All Project Windows", []),
     OpenProject => ("OpenFile", "Open…", ["Ctrl+O"]),
     NewProject => ("NewProject", "New Project…", []),
     CloseProject => ("CloseProject", "Close Project", []),

@@ -116,12 +116,14 @@ impl OpenTarget {
 }
 
 /// Arguments of the IDE itself.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct OpenArgs {
     pub targets: Vec<OpenTarget>,
     /// `--wait`: block until the files' tabs (or the folder's project) are closed.
     pub wait: bool,
-    /// `--new-window`: never forward to a running IDE; start another window.
+    /// `--new-window`: create an independent project window. On macOS the
+    /// authenticated native project host owns its same-process viewport.
     pub new_window: bool,
     /// `dontReopenProjects`: start on the Welcome screen when no path is given.
     pub dont_reopen_projects: bool,

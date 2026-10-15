@@ -557,14 +557,13 @@ impl IdeApp {
             }
         }
     }
-    /// Project windows currently belong to different OS processes. AppKit
-    /// mergeAllWindows only operates on NSWindows within one NSApplication.
     pub(super) fn native_project_window_merge_available(&self) -> bool {
-        false
+        crate::launch::native_project_windows::available()&&self.native_project_binding.is_some()
     }
     pub(super) fn merge_all_project_windows_native(&mut self) {
-        self.set_status("Project windows run in separate processes; native macOS window tab merging is unavailable in this shell");
+        if let Err(error)=crate::launch::native_project_windows::merge(self.native_project_binding.as_ref()){self.set_status(error);}
     }
+
 }
 fn valid_filename(name: &str) -> bool {
     !name.is_empty()

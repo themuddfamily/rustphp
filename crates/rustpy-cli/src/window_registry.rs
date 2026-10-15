@@ -62,6 +62,14 @@ impl Registration {
     pub fn unregister(&self) {
         let _ = std::fs::remove_file(self.directory.join(RECORD));
     }
+    /// Remove this endpoint from the logical-window cohort while retaining its
+    /// transport. The process host has no documents or durable window token.
+    pub(crate) fn detach_from_discovery(&mut self)->io::Result<()> {
+        self.unregister();
+        self.lease.take();
+        match std::fs::remove_file(self.directory.join("lease")){Ok(())=>{},Err(error) if error.kind()==io::ErrorKind::NotFound=>{},Err(error)=>return Err(error)}
+        match std::fs::remove_dir(&self.directory){Ok(())=>Ok(()),Err(error) if error.kind()==io::ErrorKind::NotFound=>Ok(()),Err(error)=>Err(error)}
+    }
     fn publish(&self) -> io::Result<()> {
         let temporary = self.directory.join(format!("{}.tmp", ipc::new_token()?));
         let result = (|| {
@@ -830,6 +838,7 @@ mod tests {
         );
         assert!(find_project(directory.path(), &a).unwrap().is_none());
         let request = ipc::Request {
+            native_window: None,
             protocol: ipc::PROTOCOL,
             token: original.endpoint.token,
             targets: vec![OpenTarget::new(&a)],
@@ -864,6 +873,7 @@ mod tests {
         let registration = Registration::create(
             directory.path(),
             InstanceInfo {
+                native_project_host: false,
                 pid: 0,
                 port: listener.local_addr().unwrap().port(),
                 token: token.clone(),
@@ -1059,6 +1069,7 @@ mod restore_presence_tests {
         let registration = Registration::create(
             config.path(),
             InstanceInfo {
+                native_project_host: false,
                 pid: std::process::id(),
                 port: listener.local_addr().unwrap().port(),
                 token: ipc::new_token().unwrap(),
@@ -1083,6 +1094,7 @@ mod restore_presence_tests {
         let registration = Registration::create(
             config.path(),
             InstanceInfo {
+                native_project_host: false,
                 pid: std::process::id(),
                 port: listener.local_addr().unwrap().port(),
                 token: ipc::new_token().unwrap(),

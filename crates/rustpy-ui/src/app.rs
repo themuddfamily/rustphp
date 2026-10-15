@@ -174,6 +174,7 @@ mod markdown_preview_connected_tests;
 mod menu_tests;
 mod native_skeleton_ui;
 mod native_ui;
+mod native_project_windows;
 mod interpreter_management;
 mod run_configuration_workflows;
 mod run_configuration_sessions;
@@ -790,6 +791,7 @@ struct StartupTerminalDispatch {
 
 pub struct IdeApp {
     native_ui:native_ui::State,
+    native_project_binding:Option<crate::launch::native_project_windows::Binding>,
     settings: Settings,
     theme: UiTheme,
     scheme: ColorScheme,
@@ -1096,6 +1098,7 @@ impl IdeApp {
         documentation.auto_update = settings.documentation.auto_update;
         let mut app = Self {
             native_ui:Default::default(),
+            native_project_binding:None,
             settings,
             theme,
             scheme,
@@ -6095,6 +6098,7 @@ impl IdeApp {
             RunManageTask => {
                 self.open_frameworks();
             }
+            MergeAllProjectWindows=>self.merge_all_project_windows_native(),
             OpenProject => {
                 let start = self
                     .project
@@ -11120,7 +11124,7 @@ impl eframe::App for IdeApp {
             }
         }
         // Files macOS asked to open (Finder's Open With, the Dock icon); empty elsewhere.
-        for p in crate::macos_open::take_opened_paths(&ctx) {
+        for p in self.take_macos_window_paths(&ctx) {
             if p.is_dir() {
                 self.request_open_project(&p);
             } else {

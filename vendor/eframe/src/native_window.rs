@@ -66,3 +66,8 @@ mod tests {
         assert_eq!(*registry.get(id).unwrap(), "replacement");
     }
 }
+
+/// Opt-in project-window hosts keep a hidden root solely to drive independent
+/// native viewports. Ordinary applications retain the occluded-window fast path.
+pub fn set_root_ui_when_hidden(ctx:&egui::Context,enabled:bool){ctx.data_mut(|data|data.insert_temp(egui::Id::new("eframe-root-ui-when-hidden"),enabled));}
+pub(crate) fn root_ui_when_hidden(ctx:&egui::Context)->bool{ctx.data(|data|data.get_temp::<bool>(egui::Id::new("eframe-root-ui-when-hidden"))).unwrap_or(false)}
