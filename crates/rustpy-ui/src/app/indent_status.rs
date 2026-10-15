@@ -33,7 +33,7 @@ impl IdeApp {
                 opts.paste_format_options.blank_lines_top_level = style.blank_lines_top_level;
                 opts.paste_format_options.blank_lines_in_class = style.blank_lines_in_class;
                 if let Some(path) = &tab.state.path {
-                    let ec = rustpy_settings::editorconfig::resolve_cached(path);
+                    let ec = self.settings.editor.editorconfig_for(path);
                     apply_ide_format_options(&ec, &mut opts.paste_format_options);
                     if ec.ide.formatter_enabled == Some(false) {
                         opts.paste_reformat = false;
@@ -63,6 +63,8 @@ impl IdeApp {
         };
         let file_name = self.tabs[i].state.title();
         let mut open_settings = false;
+        let mut redetect = false;
+        let mut save_preferences = false;
         let resp = ui.menu_button(egui::RichText::new(label).color(theme.text), |ui| {
             ui.label(
                 egui::RichText::new(format!("Indent for {file_name}"))
@@ -84,6 +86,16 @@ impl IdeApp {
                     ui.close();
                 }
             }
+            ui.horizontal(|ui| {
+                ui.label("Spaces per indent:");
+                let mut size = opts.indent_size.clamp(1, 16);
+                if ui
+                    .add(egui::DragValue::new(&mut size).range(1..=16))
+                    .changed()
+                {
+                    tab.state.indent_override = Some(IndentStyle::Spaces(size));
+                }
+            });
             if tab.state.indent_override.is_some()
                 && ui
                     .button("Use Default Indent (settings, detected or EditorConfig)")
@@ -128,7 +140,17 @@ impl IdeApp {
                 )
                 .changed()
             {
-                let _ = self.settings.save();
+                save_preferences = true;
+                redetect = self.settings.editor.detect_indents;
+            }
+            if ui
+                .checkbox(
+                    &mut self.settings.editor.editorconfig_enabled,
+                    "Enable EditorConfig",
+                )
+                .changed()
+            {
+                save_preferences = true;
             }
             if ui.button("Configure Indents…").clicked() {
                 open_settings = true;
@@ -140,6 +162,18 @@ impl IdeApp {
             current.label(),
             source.describe()
         ));
+        if redetect {
+            for tab in &mut self.tabs {
+                if !tab.state.is_large_file() {
+                    tab.state.redetect_indent();
+                }
+            }
+        }
+        if save_preferences {
+            if let Err(error) = self.settings.save() {
+                self.set_status(format!("Cannot save indentation preferences: {error}"));
+            }
+        }
         if open_settings {
             self.settings_ui.page = settings_ui::SettingsPage::CodeStyle;
             self.dialog = Dialog::Settings;

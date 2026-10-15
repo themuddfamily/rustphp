@@ -109,6 +109,8 @@ mod image_grid;
 #[cfg(test)]
 mod implementation_navigation_tests;
 mod indent_status;
+#[cfg(test)]
+mod indentation_preferences_tests;
 mod index_ui;
 mod inlay_code_vision;
 mod inlay_code_vision_ui;

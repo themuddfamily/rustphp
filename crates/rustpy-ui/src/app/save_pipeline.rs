@@ -58,7 +58,7 @@ impl IdeApp {
     ) -> anyhow::Result<Vec<Edit>> {
         let tab = &self.tabs[index];
         let path = tab.state.path.as_deref().unwrap_or_else(|| Path::new("."));
-        let ec = rustpy_settings::editorconfig::resolve_cached(path);
+        let ec = self.settings.editor.editorconfig_for(path);
         if ec.ide.formatter_enabled == Some(false) {
             return Ok(Vec::new());
         }
@@ -157,7 +157,7 @@ impl IdeApp {
             .ok_or_else(|| anyhow::anyhow!("the editor has no file path"))?;
         let settings = self.settings.editor.clone();
         let style = self.settings.code_style.clone();
-        let ec = rustpy_settings::editorconfig::resolve_cached(&path);
+        let ec = self.settings.editor.editorconfig_for(&path);
         let original_text = tab.state.doc.text();
         let mut candidate = Document::new(&original_text);
         candidate.set_encoding(tab.state.doc.encoding());

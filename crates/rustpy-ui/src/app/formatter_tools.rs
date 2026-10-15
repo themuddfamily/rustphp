@@ -224,7 +224,7 @@ impl IdeApp {
                 .path
                 .as_deref()
                 .unwrap_or_else(|| Path::new("."));
-            let ec = rustpy_settings::editorconfig::resolve_cached(path);
+            let ec = self.settings.editor.editorconfig_for(path);
             if ec.ide.formatter_enabled == Some(false) {
                 self.set_status("Formatting disabled by EditorConfig");
                 return;

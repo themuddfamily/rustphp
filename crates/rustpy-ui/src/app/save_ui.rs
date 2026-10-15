@@ -80,7 +80,7 @@ impl IdeApp {
         if tab.state.doc.is_read_only() || tab.image.is_some() {
             return Ok(());
         }
-        let ec = rustpy_settings::editorconfig::resolve_cached(&path);
+        let ec = self.settings.editor.editorconfig_for(&path);
         let baseline_encoding = self.encoding_override(&path).map_err(anyhow::Error::msg)?;
         let (edits, encoding, ending) = prepare_save_cleanup(
             &tab.state.doc,

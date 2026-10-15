@@ -580,7 +580,7 @@ impl IdeApp {
                     &mut edits,
                     false,
                     None,
-                    &rustpy_settings::editorconfig::resolve(path),
+                    &self.settings.editor.editorconfig_for(path),
                     None,
                 );
                 options.indent = edits.indent_size.max(1);

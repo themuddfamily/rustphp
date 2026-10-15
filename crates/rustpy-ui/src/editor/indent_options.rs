@@ -131,7 +131,7 @@ pub fn file_edit_options(
     let mut opts = EditOptions::from_settings(settings);
     let ec = match &state.path {
         Some(path) if !path.starts_with("<typeshed>") => {
-            rustpy_settings::editorconfig::resolve_cached(path)
+            settings.editorconfig_for(path)
         }
         _ => EditorConfigProps::default(),
     };

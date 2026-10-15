@@ -428,7 +428,8 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                     e.use_tab_character,
                     e.right_margin,
                     e.detect_indents,
-                ) = (0, 0, false, 0, false);
+                    e.editorconfig_enabled,
+                ) = (0, 0, false, 0, false, false);
                 e.visual_guides.clear();
                 e.wrap_on_typing = false;
                 (
@@ -474,6 +475,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                     a.wrap_on_typing,
                     &a.visual_guides,
                     a.detect_indents,
+                    a.editorconfig_enabled,
                 ) != (
                     b.tab_size,
                     b.indent_size,
@@ -482,6 +484,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                     b.wrap_on_typing,
                     &b.visual_guides,
                     b.detect_indents,
+                    b.editorconfig_enabled,
                 )
         }
         SettingsPage::InlayHints => {
@@ -2412,6 +2415,7 @@ impl IdeApp {
             ui.add(egui::Slider::new(&mut e.indent_size, 1..=8));
         });
         ui.checkbox(&mut e.detect_indents, "Detect and use existing file indents for editing").on_hover_text("A file that is consistently indented with tabs or another number of spaces keeps its indentation (an .editorconfig or the status-bar Indent widget still wins).");
+        ui.checkbox(&mut e.editorconfig_enabled, "Enable EditorConfig");
         ui.heading("Wrapping and Braces");
         ui.checkbox(&mut e.wrap_on_typing, "Wrap text at right margin while typing")
             .on_hover_text("Wraps plain text, Python comments and bracket continuations. Preserves long words, string literals and statements that require explicit continuation.");

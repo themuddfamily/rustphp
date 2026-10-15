@@ -147,6 +147,8 @@ pub struct EditorSettings {
     pub use_tab_character: bool,
     /// Code Style › "Detect and use existing file indents for editing".
     pub detect_indents: bool,
+    /// Apply .editorconfig properties to editing, formatting and saving.
+    pub editorconfig_enabled: bool,
     pub show_line_numbers: bool,
     pub relative_line_numbers: bool,
     pub show_whitespaces: bool,
@@ -321,6 +323,16 @@ pub enum ReformatOnPaste {
     Reformat,
 }
 
+impl EditorSettings {
+    pub fn editorconfig_for(&self, path: &Path) -> editorconfig::EditorConfigProps {
+        if self.editorconfig_enabled && !path.starts_with("<typeshed>") {
+            editorconfig::resolve_cached(path)
+        } else {
+            editorconfig::EditorConfigProps::default()
+        }
+    }
+}
+
 impl Default for EditorSettings {
     fn default() -> Self {
         Self {
@@ -333,6 +345,7 @@ impl Default for EditorSettings {
             indent_size: 4,
             use_tab_character: false,
             detect_indents: true,
+            editorconfig_enabled: true,
             show_line_numbers: true,
             relative_line_numbers: false,
             show_whitespaces: false,
