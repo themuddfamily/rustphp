@@ -4,7 +4,7 @@ use super::job::DirectoryJob;
 use rustpy_core::{CancellationToken, TaskManager};
 use std::path::PathBuf;
 
-pub(in crate::app) struct DirectoryDiff {
+pub(crate) struct DirectoryDiff {
     pub left: PathBuf,
     pub right: PathBuf,
     job: Option<DirectoryJob>,
@@ -18,7 +18,7 @@ pub(in crate::app) struct DirectoryDiff {
     owner: CancellationToken,
 }
 impl DirectoryDiff {
-    pub(in crate::app) fn with_domain(
+    pub(crate) fn with_domain(
         manager: &TaskManager,
         owner: &CancellationToken,
         left: PathBuf,
@@ -39,10 +39,10 @@ impl DirectoryDiff {
             owner: owner.clone(),
         }
     }
-    pub(in crate::app) fn set_unsaved(&mut self, paths: std::collections::HashSet<PathBuf>) {
+    pub(crate) fn set_unsaved(&mut self, paths: std::collections::HashSet<PathBuf>) {
         self.unsaved = paths;
     }
-    pub(in crate::app) fn file_pairs(&self) -> Vec<(PathBuf, PathBuf)> {
+    pub(crate) fn file_pairs(&self) -> Vec<(PathBuf, PathBuf)> {
         self.report
             .as_ref()
             .map(|report| {
@@ -60,20 +60,20 @@ impl DirectoryDiff {
             })
             .unwrap_or_default()
     }
-    pub(in crate::app) fn pending(&self) -> bool {
+    pub(crate) fn pending(&self) -> bool {
         self.job.as_ref().is_some_and(DirectoryJob::pending)
     }
     /// Caller retains this exact job in its App-owned drain list on dialog close.
-    pub(in crate::app) fn take_job_for_drain(&mut self) -> Option<DirectoryJob> {
+    pub(crate) fn take_job_for_drain(&mut self) -> Option<DirectoryJob> {
         self.job.take().inspect(|job| job.cancel())
     }
-    pub(in crate::app) fn quit_stamp(&self) -> String {
+    pub(crate) fn quit_stamp(&self) -> String {
         self.job
             .as_ref()
             .map(DirectoryJob::quit_stamp)
             .unwrap_or_else(|| "directory-task:none".into())
     }
-    pub(in crate::app) fn poll(&mut self) {
+    pub(crate) fn poll(&mut self) {
         if self.report.is_none() && self.failed.is_none() {
             if let Some(result) = self.job.as_mut().and_then(DirectoryJob::take_result) {
                 match result {
@@ -87,7 +87,7 @@ impl DirectoryDiff {
             }
         }
     }
-    pub(in crate::app) fn show(&mut self, ui: &mut egui::Ui) -> Option<(PathBuf, PathBuf)> {
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui) -> Option<(PathBuf, PathBuf)> {
         self.poll();
         ui.label(format!("Left: {}", self.left.display()));
         ui.label(format!("Right: {}", self.right.display()));

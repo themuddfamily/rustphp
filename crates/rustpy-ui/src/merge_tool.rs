@@ -214,13 +214,16 @@ fn read_text(path: &Path) -> anyhow::Result<Option<(String, LineEnding, rustpy_t
             path.display()
         );
     }
-    let bytes = std::fs::read(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let snapshot = rustpy_core::vfs::Vfs::new()
+        .read(path, merge_read_limits())
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let bytes = snapshot.bytes.as_ref();
     let utf16 = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
     if !utf16 && bytes[..bytes.len().min(8192)].contains(&0) {
         return Ok(None);
     }
     let (text, encoding) =
-        rustpy_text::Encoding::decode_with_policy(&bytes, rustpy_text::SourcePolicy::Generic, None)
+        rustpy_text::Encoding::decode_with_policy(bytes, rustpy_text::SourcePolicy::Generic, None)
             .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     let (ending, _) = LineEnding::detect(&text);
     Ok(Some((
@@ -358,6 +361,9 @@ fn pane_tabs(ui: &mut egui::Ui, panes: &[DiffPane], selected: &mut usize) {
 }
 
 struct DiffApp {
+    directory: Option<crate::app::directory_diff::DirectoryDiff>,
+    draining: Vec<crate::app::directory_diff::DirectoryJob>,
+    closing: bool,
     theme: UiTheme,
     mono: FontId,
     panes: Vec<DiffPane>,
@@ -371,8 +377,25 @@ struct DiffApp {
 impl eframe::App for DiffApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let shot_done = self.shot.as_mut().is_some_and(|s| s.tick(ui.ctx()));
-        if shot_done || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        let native_close = ui.input(|input| input.viewport().close_requested());
+        if native_close {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        self.closing |= shot_done || native_close || ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if self.closing {
+            if let Some(mut directory) = self.directory.take() {
+                if let Some(job) = directory.take_job_for_drain() {
+                    self.draining.push(job);
+                }
+            }
+            self.draining.retain_mut(|job| !job.drained());
+            if self.draining.is_empty() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(20));
+            }
         }
         let theme = self.theme.clone();
         egui::Panel::top("diff_header").show(ui, |ui| {
@@ -389,6 +412,28 @@ impl eframe::App for DiffApp {
             pane_tabs(ui, &self.panes, &mut self.selected);
             ui.add_space(2.0);
         });
+        if let Some(directory) = &mut self.directory {
+            let selected = egui::Panel::left("standalone_directory_inventory")
+                .resizable(true)
+                .default_size(460.0)
+                .show(ui, |ui| directory.show(ui))
+                .inner;
+            if let Some((left, right)) = selected {
+                match prepare_diff(&DiffArgs {
+                    left,
+                    right,
+                    base: None,
+                    screenshot: None,
+                }) {
+                    Ok(preview) => {
+                        self.panes = preview.panes;
+                        self.message = preview.message;
+                        self.selected = 0;
+                    }
+                    Err(error) => self.message = Some(error.to_string()),
+                }
+            }
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             match (&self.message, self.panes.get(self.selected)) {
                 (Some(m), _) => {
@@ -406,7 +451,35 @@ impl eframe::App for DiffApp {
 
 /// `rustpy diff <left> <right> [<base>]`: shows the diff until the window is
 /// closed. Exit status 0, or an error (status 2) when a file cannot be read.
-pub fn run_diff(args: DiffArgs) -> anyhow::Result<i32> {
+fn prepare_diff(args: &DiffArgs) -> anyhow::Result<DiffApp> {
+    if args.left.is_dir() || args.right.is_dir() {
+        anyhow::ensure!(
+            args.left.is_dir() && args.right.is_dir(),
+            "Compare two directories or two files"
+        );
+        anyhow::ensure!(
+            args.base.is_none(),
+            "Directory comparison takes two roots; a third base is only supported for files"
+        );
+        let (theme, mono) = editor_font();
+        return Ok(DiffApp {
+            directory: Some(crate::app::directory_diff::DirectoryDiff::with_domain(
+                rustpy_core::TaskManager::global(),
+                &rustpy_core::CancellationToken::new(),
+                args.left.clone(),
+                args.right.clone(),
+            )),
+            draining: Vec::new(),
+            closing: false,
+            theme,
+            mono,
+            panes: Vec::new(),
+            selected: 0,
+            message: None,
+            header: format!("{} ↔ {}", args.left.display(), args.right.display()),
+            shot: SmokeShot::new(args.screenshot.clone()),
+        });
+    }
     let mut files = vec![("Left", args.left.clone()), ("Right", args.right.clone())];
     if let Some(b) = &args.base {
         files.push(("Base", b.clone()));
@@ -425,6 +498,9 @@ pub fn run_diff(args: DiffArgs) -> anyhow::Result<i32> {
         None => format!("{}  ↔  {}", names[0], names[1]),
     };
     let mut app = DiffApp {
+        directory: None,
+        draining: Vec::new(),
+        closing: false,
         theme,
         mono,
         panes: Vec::new(),
@@ -443,9 +519,13 @@ pub fn run_diff(args: DiffArgs) -> anyhow::Result<i32> {
                 )
             })
             .collect();
-        let same = files
+        let identities = files
+            .iter()
+            .map(|(_, path)| merge_output_revision(path))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let same = identities
             .windows(2)
-            .all(|w| std::fs::read(&w[0].1).ok() == std::fs::read(&w[1].1).ok());
+            .all(|pair| pair[0].is_some() && pair[0] == pair[1]);
         app.message = Some(format!(
             "{} ({})",
             if same {
@@ -473,6 +553,12 @@ pub fn run_diff(args: DiffArgs) -> anyhow::Result<i32> {
             None => app.panes.push(pane("Left | Right", left, right)),
         }
     }
+    Ok(app)
+}
+
+/// Standalone files or directory inventory with guarded synchronization and file previews.
+pub fn run_diff(args: DiffArgs) -> anyhow::Result<i32> {
+    let app = prepare_diff(&args)?;
     let title = format!(
         "{} vs {} – RustPy Diff",
         file_title(&args.left),
@@ -553,11 +639,13 @@ fn result_layout(text: &str, mono: &FontId, theme: &UiTheme) -> LayoutJob {
 }
 
 struct MergeApp {
-    visual:crate::diff_view::merge::MergeViewer,
-    advanced:bool,
+    visual: crate::diff_view::merge::MergeViewer,
+    advanced: bool,
+    three_way: bool,
     theme: UiTheme,
     mono: FontId,
     output: PathBuf,
+    expected_output: Option<rustpy_core::vfs::ContentRevision>,
     header: String,
     left: String,
     right: String,
@@ -576,21 +664,57 @@ struct MergeApp {
     shot: Option<SmokeShot>,
 }
 
+fn merge_output_revision(path: &Path) -> anyhow::Result<Option<rustpy_core::vfs::ContentRevision>> {
+    match rustpy_core::vfs::Vfs::new().read(path, merge_read_limits()) {
+        Ok(snapshot) => Ok(Some(snapshot.revision)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+fn merge_read_limits() -> rustpy_core::vfs::ReadLimits {
+    rustpy_core::vfs::ReadLimits {
+        max_file_bytes: 32 * 1024 * 1024,
+        max_cached_bytes: 0,
+        max_cached_files: 0,
+    }
+}
+#[cfg(test)]
 fn write_merge_result(
     path: &Path,
     result: &str,
     ending: LineEnding,
     encoding: rustpy_text::Encoding,
 ) -> anyhow::Result<()> {
+    write_captured_merge_result(path, result, ending, encoding, merge_output_revision(path)?)
+}
+fn write_captured_merge_result(
+    path: &Path,
+    result: &str,
+    ending: LineEnding,
+    encoding: rustpy_text::Encoding,
+    expected: Option<rustpy_core::vfs::ContentRevision>,
+) -> anyhow::Result<()> {
     let bytes =
         encoding.encode_with_policy(&ending.apply(result), rustpy_text::SourcePolicy::Generic)?;
-    crate::editor::save_actions::safe_write(path, &bytes)?;
+    crate::editor::save_actions::checked_write(
+        &rustpy_core::vfs::Vfs::new(),
+        path,
+        &bytes,
+        expected,
+        merge_read_limits(),
+    )?;
     Ok(())
 }
 
 impl MergeApp {
     fn apply(&mut self, ctx: &egui::Context) {
-        match write_merge_result(&self.output, &self.result, self.line_ending, self.encoding) {
+        match write_captured_merge_result(
+            &self.output,
+            &self.result,
+            self.line_ending,
+            self.encoding,
+            self.expected_output,
+        ) {
             Ok(()) => {
                 self.exit.store(0, Ordering::SeqCst);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -616,8 +740,33 @@ impl eframe::App for MergeApp {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !self.confirm_apply {
             self.cancel(&ctx);
         }
-        ui.horizontal(|ui|{ui.checkbox(&mut self.advanced,"Three-way visual merge");});
-        if self.advanced {let mut apply=false;egui::CentralPanel::default().show(ui,|ui|{ui.label(&self.header);apply=self.visual.ui(ui,&theme);});self.result=self.visual.result.clone();if apply{self.apply(&ctx);}return;}
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    self.three_way,
+                    egui::Checkbox::new(&mut self.advanced, "Three-way visual merge"),
+                )
+                .changed()
+                && self.advanced
+            {
+                self.visual.set_result(self.result.clone());
+            }
+        });
+        if self.advanced {
+            let mut apply = false;
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.label(&self.header);
+                if let Some(error) = &self.error {
+                    ui.colored_label(theme.error, error);
+                }
+                apply = self.visual.ui(ui, &theme);
+            });
+            self.result = self.visual.result.clone();
+            if apply {
+                self.apply(&ctx);
+            }
+            return;
+        }
         egui::Panel::top("merge_header").show(ui, |ui| {
             ui.add_space(4.0);
             ui.label(
@@ -817,6 +966,7 @@ pub fn run_merge(args: MergeArgs) -> anyhow::Result<i32> {
         read_text(p)?
             .ok_or_else(|| anyhow::anyhow!("{} is a binary file; it cannot be merged", p.display()))
     };
+    let expected_output = merge_output_revision(&args.output)?;
     let (left, mut ending, mut encoding) = read(&args.left)?;
     let (right, _, _) = read(&args.right)?;
     let base = match &args.base {
@@ -848,12 +998,20 @@ pub fn run_merge(args: MergeArgs) -> anyhow::Result<i32> {
         None => format!("Left: {}   Right: {}", names.0, names.1),
     };
     let exit = Arc::new(AtomicI32::new(1));
-    let visual=crate::diff_view::merge::MergeViewer::new(base.as_deref().unwrap_or(""),&left,&right,rustpy_settings::Settings::load().diff_merge);
+    let visual = crate::diff_view::merge::MergeViewer::new(
+        base.as_deref().unwrap_or(""),
+        &left,
+        &right,
+        rustpy_settings::Settings::load().diff_merge,
+    );
     let app = MergeApp {
-        visual,advanced:true,
+        visual,
+        advanced: base.is_some(),
+        three_way: base.is_some(),
         theme: theme.clone(),
         mono,
         output: args.output.clone(),
+        expected_output,
         header,
         left,
         right,
@@ -918,6 +1076,78 @@ mod tests {
         }
         std::fs::write(&path, b"\xff\xfea").unwrap();
         assert!(read_text(&path).is_err());
+    }
+
+    #[test]
+    fn standalone_merge_refuses_changed_or_newly_created_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("merge.txt");
+        std::fs::write(&path, "original\n").unwrap();
+        let original = merge_output_revision(&path).unwrap();
+        std::fs::write(&path, "concurrent\n").unwrap();
+        assert!(write_captured_merge_result(
+            &path,
+            "resolved\n",
+            LineEnding::Lf,
+            rustpy_text::Encoding::Utf8,
+            original
+        )
+        .is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "concurrent\n");
+        let missing = dir.path().join("new.txt");
+        assert_eq!(merge_output_revision(&missing).unwrap(), None);
+        std::fs::write(&missing, "created by another process").unwrap();
+        assert!(write_captured_merge_result(
+            &missing,
+            "resolved",
+            LineEnding::Lf,
+            rustpy_text::Encoding::Utf8,
+            None
+        )
+        .is_err());
+        assert_eq!(
+            std::fs::read_to_string(&missing).unwrap(),
+            "created by another process"
+        );
+    }
+    #[test]
+    fn standalone_diff_dispatches_directories_and_keeps_the_scan_owned_until_drained() {
+        let dir = tempfile::tempdir().unwrap();
+        let left = dir.path().join("left");
+        let right = dir.path().join("right");
+        std::fs::create_dir(&left).unwrap();
+        std::fs::create_dir(&right).unwrap();
+        std::fs::write(left.join("same.txt"), "same").unwrap();
+        std::fs::write(right.join("same.txt"), "same").unwrap();
+        let mut app = prepare_diff(&DiffArgs {
+            left: left.clone(),
+            right: right.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut directory = app.directory.take().unwrap();
+        let mut job = directory.take_job_for_drain().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !job.drained() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            job.drained(),
+            "standalone close must observe task retirement"
+        );
+        assert!(prepare_diff(&DiffArgs {
+            left: left.clone(),
+            right: right.join("same.txt"),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(prepare_diff(&DiffArgs {
+            left,
+            right,
+            base: Some(dir.path().into()),
+            screenshot: None
+        })
+        .is_err());
     }
 
     #[test]

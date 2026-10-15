@@ -67,7 +67,7 @@ mod debug_sessions;
 mod declaration_navigation_tests;
 mod diagnostics;
 mod directory_comparison_ui;
-mod directory_diff;
+pub(crate) mod directory_diff;
 mod document_markers;
 mod editor_accessibility_ui;
 mod editor_actions;

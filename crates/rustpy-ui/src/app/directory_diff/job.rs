@@ -3,7 +3,7 @@ use super::inventory::{self, Limits, Report};
 use rustpy_core::{CancellationToken, TaskHandle, TaskManager};
 use std::path::PathBuf;
 
-pub(in crate::app) struct DirectoryJob {
+pub(crate) struct DirectoryJob {
     manager: TaskManager,
     handle: TaskHandle<Report>,
     result: Option<Result<Report, String>>,
@@ -11,11 +11,11 @@ pub(in crate::app) struct DirectoryJob {
 impl DirectoryJob {
     /// Retain ownership until both result acknowledgement and manager retirement.
     /// Observation only: consent/stamp checks must not consume the task result.
-    pub(in crate::app) fn pending(&self) -> bool {
+    pub(crate) fn pending(&self) -> bool {
         self.result.is_none() || self.manager.is_running(self.handle.id())
     }
 
-    pub(in crate::app) fn spawn(
+    pub(crate) fn spawn(
         manager: &TaskManager,
         owner: &CancellationToken,
         left: PathBuf,
@@ -38,10 +38,10 @@ impl DirectoryJob {
             result: None,
         }
     }
-    pub(in crate::app) fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         self.handle.cancel();
     }
-    pub(in crate::app) fn poll(&mut self) {
+    pub(crate) fn poll(&mut self) {
         if self.result.is_none() {
             if let Some(result) = self.handle.try_result() {
                 self.result = Some(result.map_err(|error| error.to_string()));
@@ -49,7 +49,7 @@ impl DirectoryJob {
         }
     }
     /// Worker result AND manager retirement must both be observed before draining.
-    pub(in crate::app) fn drained(&mut self) -> bool {
+    pub(crate) fn drained(&mut self) -> bool {
         self.poll();
         self.result.is_some() && !self.manager.is_running(self.handle.id())
     }
@@ -58,7 +58,7 @@ impl DirectoryJob {
         // Keep the result acknowledgement independently of UI delivery.
         self.result.clone()
     }
-    pub(in crate::app) fn quit_stamp(&self) -> String {
+    pub(crate) fn quit_stamp(&self) -> String {
         format!(
             "directory-task:{}:{}:{}",
             self.handle.id(),
