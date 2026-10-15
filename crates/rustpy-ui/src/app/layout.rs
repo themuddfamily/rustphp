@@ -978,6 +978,11 @@ impl IdeApp {
         if self.directory_comparisons_pending() {
             out.push("Directory comparison".into());
         }
+        out.extend(
+            rustpy_terminal::poll_retiring_terminals()
+                .into_iter()
+                .map(|stamp| format!("Terminal cleanup: {stamp}")),
+        );
         let mut count = out.len();
         let terminals = self
             .terminal_panel

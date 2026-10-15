@@ -12246,6 +12246,9 @@ impl eframe::App for IdeApp {
             self.bottom = Some(BottomTool::Run);
         }
         self.poll_terminal_workspace(&ctx);
+        if !rustpy_terminal::poll_retiring_terminals().is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(25));
+        }
         if self.terminal_panel.poll() {
             ctx.request_repaint();
         } else if matches!(

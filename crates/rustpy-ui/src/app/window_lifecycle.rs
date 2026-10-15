@@ -488,6 +488,7 @@ impl IdeApp {
         Ok(())
     }
     pub fn coordinated_quit_guard_ui(&mut self, ctx: &egui::Context) {
+        let terminals_pending = !rustpy_terminal::poll_retiring_terminals().is_empty();
         self.cancel_dialog_workspace_job();
         self.poll_dialog_workspace_retirement(ctx);
         let native_ui_pending = self.retire_native_ui(ctx);
@@ -529,6 +530,7 @@ impl IdeApp {
             let diagnostic_capture_pending = self.poll_ide_capture(ctx, true);
             let diagnostic_export_pending = self.diagnostic_export.retire();
             if self.shell_defer_committed_close
+                || terminals_pending
                 || self.update_transfer_state().is_some()
                 || self.deploy.is_busy()
                 || notebooks_pending
@@ -663,6 +665,11 @@ impl IdeApp {
             .filter(|session| session.is_running())
             .map(|session| format!("Run '{}'", session.name))
             .collect();
+        labels.extend(
+            rustpy_terminal::poll_retiring_terminals()
+                .into_iter()
+                .map(|stamp| format!("Terminal cleanup: {stamp}")),
+        );
         if let Some(job) = self.git_panel.log_job_label() {
             labels.push(format!("Git Log: {job}"));
         }
@@ -824,11 +831,14 @@ impl IdeApp {
                         .as_ref()
                         .map(|run| run.lifecycle_stamp())
                 ),
-                self.terminal_panel
-                    .tabs
-                    .iter()
-                    .map(|tab| (tab.id, tab.terminal.lifecycle_stamp()))
-                    .collect::<Vec<_>>(),
+                (
+                    self.terminal_panel
+                        .tabs
+                        .iter()
+                        .map(|tab| (tab.id, tab.terminal.lifecycle_stamp()))
+                        .collect::<Vec<_>>(),
+                    rustpy_terminal::poll_retiring_terminals()
+                ),
                 self.pending_venv
                     .as_ref()
                     .map(|setup| setup.quit_guard_state()),
