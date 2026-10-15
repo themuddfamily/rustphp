@@ -17,6 +17,7 @@ impl IdeApp {
     }
     fn service_resources(&mut self) -> Vec<ResourceRow> {
         let mut resources = Vec::new();
+        for (id, name) in self.plugin_jobs() { resources.push(ResourceRow {id:ServiceId::PluginJob(id),name,group:"Plugins and IDE scripts".into(),status:"running or stopping".into(),running:true,restartable:false}); }
         for (id, name, stamp) in self.remote_development_pending() {
             resources.push(ResourceRow { id:ServiceId::RemoteDevelopment(id,stamp), name,group:"Remote Development".into(),status:"connected or stopping".into(),running:true,restartable:false });
         }
@@ -27,7 +28,7 @@ impl IdeApp {
         for (id, name, stamp) in self.settings_sync_pending() {
             resources.push(ResourceRow { id:ServiceId::SettingsSync(id,stamp), name,group:"Settings".into(),status:"running".into(),running:true,restartable:false });
         }
-        self.db_panel.set_database_execution_allowed(!self.project_safe_mode());
+        self.db_panel.set_database_execution_allowed(self.builtin_plugin_enabled("database") && !self.project_safe_mode());
         for (id,name,busy,stopping) in self.db_panel.database_owners() {
             resources.push(ResourceRow {id:ServiceId::DatabaseSession(id),name,group:"Database sessions".into(),status:if stopping {"stopping"} else if busy {"running"} else {"connected"}.into(),running:true,restartable:false});
         }
@@ -198,6 +199,7 @@ impl IdeApp {
             resources,
         };
         self.services_panel.docker.program = self.settings.docker_path.clone();
+        self.services_panel.docker_enabled = self.builtin_plugin_enabled("docker") && !self.project_safe_mode();
         let events = egui::Panel::left("service_tree")
             .resizable(true)
             .default_size(440.0)
@@ -252,7 +254,7 @@ impl IdeApp {
             ServicesEvent::ShowTerminal => self.bottom = Some(BottomTool::Terminal),
             ServicesEvent::Docker(args) => self.service_docker_command(args),
             ServicesEvent::DockerTerminal(title, args) => {
-                if self.project_safe_mode() {
+                if self.project_safe_mode() || !self.builtin_plugin_enabled("docker") {
                     self.set_status("Trust the project before starting Docker commands");
                     return;
                 }
@@ -279,7 +281,7 @@ impl IdeApp {
         }
     }
     fn service_docker_command(&mut self, args: Vec<String>) {
-        if self.project_safe_mode() {
+        if self.project_safe_mode() || !self.builtin_plugin_enabled("docker") {
             self.set_status("Trust the project before starting Docker commands");
             return;
         }
@@ -391,6 +393,7 @@ impl IdeApp {
             ServiceId::WebLanguages(stamps) => { if stamps==self.web_languages.stamps() { self.stop_web_languages(); } },
             ServiceId::Collaboration(stamp) => { if stamp==self.collaboration_stamp() { self.stop_collaboration(); } },
             ServiceId::AiWorkers(ids) => rustpy_ai::cancel_workers(&ids),
+            ServiceId::PluginJob(id) => { self.stop_plugin_job(id); },
             ServiceId::RemoteDevelopment(id, stamp) => { if self.remote_development_pending().iter().any(|owner| owner.0==id && owner.2==stamp) { self.stop_remote_development(id); } },
             ServiceId::DatabaseSession(id) => self.db_panel.stop_database(id),
             ServiceId::Notebook(id) => {
@@ -442,13 +445,14 @@ impl IdeApp {
                 }
             }
             ServiceId::SettingsSync(_, _) => self.set_status("Open Settings Sync to start a new operation"),
+            ServiceId::PluginJob(_) => self.plugin_runtime.open=true,
             ServiceId::WebLanguages(_) => { self.dialog=Dialog::WebLanguages; },
             ServiceId::Collaboration(_) => { self.collaboration.visible=true; },
             ServiceId::AiWorkers(_) => self.ai_panel.visible=true,
             ServiceId::RemoteDevelopment(_, _) => self.remote_development.open=true,
             ServiceId::DatabaseSession(_) => self.set_status("Open a new database console to reconnect a stopped session"),
             ServiceId::Database(id) => {
-                self.db_panel.set_database_execution_allowed(!self.project_safe_mode());
+                self.db_panel.set_database_execution_allowed(self.builtin_plugin_enabled("database") && !self.project_safe_mode());
                 self.db_panel.disconnect_service(&id);
                 if let Err(error) = self.db_panel.connect_service(&id) {
                     self.set_status(error);
@@ -524,6 +528,7 @@ impl IdeApp {
                 }
             }
             ServiceId::SettingsSync(_, _) => self.open_settings_sync(false),
+            ServiceId::PluginJob(_) => self.plugin_runtime.open=true,
             ServiceId::WebLanguages(_) => { self.dialog=Dialog::WebLanguages; },
             ServiceId::Collaboration(_) => { self.collaboration.visible=true; },
             ServiceId::AiWorkers(_) => self.ai_panel.visible=true,
@@ -636,6 +641,13 @@ impl IdeApp {
                 if let Some(active) = self.run_panel.active {
                     self.services_panel.selected = Some(ServiceId::Process(active));
                 }
+            }
+            ServiceId::PluginJob(id) => {
+                if let Some((_, name)) = self.plugin_jobs().into_iter().find(|owner| owner.0==id) {
+                    ui.label(name);
+                    if ui.button("Open Executable Plugins / IDE Scripting").clicked() { self.plugin_runtime.open=true; }
+                    if ui.button("Stop").clicked() { self.stop_plugin_job(id); }
+                } else { ui.label("This plugin job has retired."); }
             }
             ServiceId::SettingsSync(id, stamp) => {
                 if self.settings_sync_pending().iter().any(|owner|owner.0==id && owner.2==stamp) {

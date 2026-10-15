@@ -80,6 +80,7 @@ impl IdeApp {
             .filter(|pending| pending.task.id() == id)
         {
             pending.task.cancel();
+            self.plugin_runtime.queue.clear();
             return true;
         }
         self.stop_plugin_script(id)

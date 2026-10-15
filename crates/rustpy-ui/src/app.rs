@@ -9051,7 +9051,7 @@ impl IdeApp {
                     .as_ref()
                     .map(|p| p.root.clone())
                     .unwrap_or_default();
-                self.db_panel.set_database_execution_allowed(!self.project_safe_mode());
+                self.db_panel.set_database_execution_allowed(self.builtin_plugin_enabled("database") && !self.project_safe_mode());
                 let events = self.db_panel.ui(ui, &theme, mono, &root);
                 for ev in events {
                     match ev {
@@ -10958,6 +10958,7 @@ impl eframe::App for IdeApp {
             ctx.request_repaint();
         }
         self.clipboard_shortcuts.normalize(raw_input);
+        if !self.coordinated_quit_active() && !self.coordinated_quit_committed { self.plugin_modal_input(ctx, raw_input); }
         self.save_synchronization.note_input(raw_input);
     }
 
@@ -11090,7 +11091,7 @@ impl eframe::App for IdeApp {
         self.poll_interpreters();
         self.poll_background(&ctx);
         self.poll_data_files(&ctx);
-        self.db_panel.set_database_execution_allowed(!self.project_safe_mode());
+        self.db_panel.set_database_execution_allowed(self.builtin_plugin_enabled("database") && !self.project_safe_mode());
         self.db_panel.poll_database();
         if self.diagram_panel.poll_capture() { ctx.request_repaint_after(std::time::Duration::from_millis(80)); }
         if self.db_panel.database_has_owners() { ctx.request_repaint_after(std::time::Duration::from_millis(50)); }
@@ -11150,6 +11151,10 @@ impl eframe::App for IdeApp {
         self.index_tick(&ctx);
         self.updates_tick(&ctx);
         self.settings_sync_tick(&ctx, true);
+        if !self.exit_requested {
+            self.plugin_runtime_tick(&ctx);
+            self.plugin_runtime_windows(&ctx);
+        }
         {
             let theme = self.theme.clone();
             let root = self.project.as_ref().map(|p| p.root.clone());
@@ -11682,6 +11687,7 @@ impl eframe::App for IdeApp {
             self.diagram_panel.cancel_capture();
             let diagram_pending = self.diagram_panel.poll_capture();
             self.stop_ai_workers();
+            let plugins_pending = self.retire_plugin_runtime(&ctx);
             self.stop_all_remote_development();
             self.poll_remote_development_retirement(&ctx);
             self.stop_web_languages();
@@ -11711,6 +11717,7 @@ impl eframe::App for IdeApp {
                 || diagram_pending
                 || diagnostic_export_pending
                 || self.web_languages.is_running()
+                || plugins_pending
                 || !self.remote_development_pending().is_empty()
                 || self.collaboration_running()
                 || !self.ai_worker_ids().is_empty()

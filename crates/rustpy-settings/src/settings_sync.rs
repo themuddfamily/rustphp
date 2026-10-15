@@ -160,6 +160,9 @@ fn fields(selection: &Selection) -> Vec<&'static str> {
     if selection.inspections {
         fields.push("inspections");
     }
+    if selection.plugins {
+        fields.push("plugins");
+    }
     fields
 }
 fn allowed(key: &str) -> bool {
@@ -216,9 +219,18 @@ pub fn capture(
     let object = serde_json::to_value(settings)?;
     for field in fields(selection) {
         if let Some(value) = object.get(field) {
-            snapshot
-                .entries
-                .insert(format!("settings/{field}"), value.clone());
+            snapshot.entries.insert(
+                format!("settings/{field}"),
+                if field == "plugins" {
+                    serde_json::to_value(crate::plugins::Settings {
+                        disabled_builtins: settings.plugins.disabled_builtins.clone(),
+                        vim_enabled: settings.plugins.vim_enabled,
+                        ..Default::default()
+                    })?
+                } else {
+                    value.clone()
+                },
+            );
         }
     }
     let mut files = Vec::new();
@@ -462,7 +474,14 @@ pub fn apply(
             );
         }
     }
+    let local_plugin_authority = settings.plugins.clone();
     settings = serde_json::from_value(object)?;
+    let portable_plugin_preferences = settings.plugins.clone();
+    settings.plugins = local_plugin_authority;
+    // A remote bundle cannot grant code execution, trust a publisher, weaken
+    // signature checks or choose an executable on the receiving machine.
+    settings.plugins.disabled_builtins = portable_plugin_preferences.disabled_builtins;
+    settings.plugins.vim_enabled = portable_plugin_preferences.vim_enabled;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let backup = config.join("backups").join(format!(
         "settings-sync-{}-{}-{}",
@@ -589,6 +608,75 @@ pub fn from_bundle(text: &str) -> anyhow::Result<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hostile_plugin_preferences_cannot_replace_local_execution_authority() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut local = crate::Settings::default();
+        local.plugins.require_signatures = true;
+        local
+            .plugins
+            .runtime_grants
+            .insert("local-plugin".into(), "locally-admitted-digest".into());
+        local
+            .plugins
+            .publishers
+            .insert("local-publisher".into(), "local-public-key".into());
+        local.plugins.scripting_interpreter = "/local/approved-python".into();
+        std::fs::write(
+            directory.path().join("settings.json"),
+            serde_json::to_vec(&local).unwrap(),
+        )
+        .unwrap();
+        let expected = capture(
+            &local,
+            directory.path(),
+            &Selection::default(),
+            vec![],
+            &|| false,
+        )
+        .unwrap();
+        let exported: crate::plugins::Settings =
+            serde_json::from_value(expected.entries["settings/plugins"].clone()).unwrap();
+        assert!(exported.runtime_grants.is_empty());
+        assert!(exported.publishers.is_empty());
+        assert!(exported.scripting_interpreter.is_empty());
+        let mut incoming = crate::plugins::Settings::default();
+        incoming
+            .runtime_grants
+            .insert("remote-plugin".into(), "unadmitted-digest".into());
+        incoming
+            .publishers
+            .insert("remote-publisher".into(), "remote-public-key".into());
+        incoming.scripting_interpreter = "/remote/unapproved-python".into();
+        incoming.disabled_builtins.insert("database".into());
+        incoming.vim_enabled = true;
+        let mut hostile = expected.clone();
+        hostile.entries.insert(
+            "settings/plugins".into(),
+            serde_json::to_value(&incoming).unwrap(),
+        );
+        apply(directory.path(), &hostile, &expected, &|| false).unwrap();
+        let saved: crate::Settings =
+            serde_json::from_slice(&std::fs::read(directory.path().join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved.plugins.runtime_grants, local.plugins.runtime_grants);
+        assert_eq!(saved.plugins.publishers, local.plugins.publishers);
+        assert!(saved.plugins.require_signatures);
+        assert_eq!(
+            saved.plugins.scripting_interpreter,
+            local.plugins.scripting_interpreter
+        );
+        assert!(!saved.plugins.builtin_enabled("database"));
+        assert!(saved.plugins.vim_enabled);
+        let mut live = local.clone();
+        let mut remote = crate::Settings::default();
+        remote.plugins = incoming;
+        copy_selected_preferences(&mut live, &remote, &Selection::default());
+        assert_eq!(
+            live.plugins, saved.plugins,
+            "in-memory application preserves the same local authorities as disk import"
+        );
+    }
     #[test]
     fn import_is_bound_to_the_selected_configuration_and_preserves_local_fields() {
         let directory = tempfile::tempdir().unwrap();
@@ -878,5 +966,9 @@ pub fn copy_selected_preferences(
     }
     if selection.inspections {
         copy!(inspections);
+    }
+    if selection.plugins {
+        destination.plugins.disabled_builtins = source.plugins.disabled_builtins.clone();
+        destination.plugins.vim_enabled = source.plugins.vim_enabled;
     }
 }

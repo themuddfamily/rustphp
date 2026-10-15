@@ -995,6 +995,7 @@ impl IdeApp {
     }
 
     pub(super) fn terminate_processes(&mut self) {
+        self.cancel_plugin_runtime();
         self.stop_all_remote_development();
         self.stop_ai_workers();
         self.stop_web_languages();

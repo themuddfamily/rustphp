@@ -584,6 +584,7 @@ impl IdeApp {
 
     /// Stops the work that belongs to the open project (closing it).
     pub(super) fn cancel_project_tasks(&mut self) {
+        self.cancel_plugin_runtime();
         self.cancel_remote_development_project();
         self.stop_ai_workers();
         self.stop_web_languages();

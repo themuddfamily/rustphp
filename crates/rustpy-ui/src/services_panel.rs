@@ -56,6 +56,7 @@ pub enum ServiceId {
     Collaboration(String),
     AiWorkers(Vec<u64>),
     RemoteDevelopment(u64, String),
+    PluginJob(u64),
     Notebook(u64),
     Console(u64),
     Terminal(u64),
@@ -102,6 +103,7 @@ pub struct ServicesPanel {
     menu_owner: Option<(egui::Id, bool, String)>,
     pub selected_config: Option<String>,
     pub docker: DockerState,
+    pub docker_enabled: bool,
     pub selected: Option<ServiceId>,
     grouping: Grouping,
     filter: String,
@@ -664,7 +666,7 @@ impl ServicesPanel {
                             }
                         });
                 }
-                self.docker_ui(ui, theme, &mut events);
+                if self.docker_enabled { self.docker_ui(ui, theme, &mut events); }
             });
         events
     }
