@@ -14,6 +14,7 @@ pub enum TaskResult {
     Processes(Vec<PythonProcess>),
 }
 pub struct BackendTask {
+    pub owner_id: u64,
     cancel: CancellationToken,
     receiver: crossbeam_channel::Receiver<Result<TaskResult, String>>,
 }
@@ -61,13 +62,19 @@ impl BackendTask {
     fn spawn(
         work: impl FnOnce(&CancellationToken) -> Result<TaskResult, String> + Send + 'static,
     ) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let owner_id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let cancel = CancellationToken::new();
         let token = cancel.clone();
         let (sender, receiver) = crossbeam_channel::bounded(1);
         std::thread::spawn(move || {
             let _ = sender.send(work(&token));
         });
-        Self { cancel, receiver }
+        Self {
+            owner_id,
+            cancel,
+            receiver,
+        }
     }
     pub fn poll(&self) -> Option<Result<TaskResult, String>> {
         self.receiver.try_recv().ok()

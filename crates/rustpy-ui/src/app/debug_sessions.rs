@@ -35,6 +35,28 @@ impl IdeApp {
             Err(error) => self.set_status(format!("Cannot attach failed-test debugger: {error}")),
         }
     }
+    pub(super) fn debug_sessions_quit_state(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                self.debug
+                    .as_ref()
+                    .map(|session| (session.id, &session.state)),
+                self.debug_sessions
+                    .iter()
+                    .map(|(session, panel)| (
+                        session.id,
+                        &session.state,
+                        panel.setup_task.as_ref().map(|task| task.owner_id)
+                    ))
+                    .collect::<Vec<_>>(),
+                self.debug_panel
+                    .setup_task
+                    .as_ref()
+                    .map(|task| task.owner_id)
+            )
+        )
+    }
     pub(super) fn retain_debug_session(&mut self) {
         if let Some(session) = self.debug.take() {
             let panel = std::mem::take(&mut self.debug_panel);

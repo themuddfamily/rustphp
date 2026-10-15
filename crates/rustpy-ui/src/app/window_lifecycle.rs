@@ -544,6 +544,7 @@ impl IdeApp {
         if self.debug_sessions.iter().any(|(session,_)|session.is_active()) {
             labels.push("Additional debug sessions".into());
         }
+        if self.debug_panel.setup_task.is_some()||self.debug_sessions.iter().any(|(_,panel)|panel.setup_task.is_some()){labels.push("Debugger setup".into());}
         if self.test_panel.is_running() {
             labels.push("Tests".into());
         }
@@ -585,9 +586,7 @@ impl IdeApp {
             "{:?}",
             (
                 self.run_panel.process_stamps(),
-                self.debug
-                    .as_ref()
-                    .map(|session| (session.id, &session.state)),
+                self.debug_sessions_quit_state(),
                 self.coverage_panel.run.as_ref().map(|run| run.id),
                 (self.profiler_panel.run.as_ref().map(|run| run.id), self.concurrency_panel.run.as_ref().map(|run| run.lifecycle_stamp())),
                 self.terminal_panel

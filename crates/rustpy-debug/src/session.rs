@@ -640,6 +640,8 @@ impl DebugSession {
                     }
                 };
                 let client = result.map_err(anyhow::Error::msg).and_then(|address| {
+                    let endpoint_port=address.rsplit_once(':').and_then(|(_,port)|port.parse::<u16>().ok()).ok_or_else(||anyhow::anyhow!("Invalid owned debugger endpoint"))?;
+                    self._port_lease=DebugPortLease::claim(endpoint_port)?;
                     let remaining = Duration::from_secs(20).saturating_sub(self.started.elapsed());
                     let mut client = DapClient::connect(&address, remaining)?;
                     let seq = client.request("initialize", json!({ "clientID": "rustpy", "clientName": "RustPy", "adapterID": "debugpy", "pathFormat": "path", "linesStartAt1": true, "columnsStartAt1": true, "supportsVariableType": true, "supportsVariablePaging": true, "supportsRunInTerminalRequest": false, "locale": "en" }))?;
