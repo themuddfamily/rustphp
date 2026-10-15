@@ -2,10 +2,11 @@
 //!
 //! Two engines:
 //!
-//! * the `black` module: a port of Black 26's stable style. With
-//!   [`FormatOptions::black()`] the output is byte-identical to `black -q -`
-//!   (line length, `QuoteStyle::Preserve` and `magic_trailing_comma` map to
-//!   Black's `-l`, `-S` and `-C`; other indent widths are supported too).
+//! * the `black` module: a port of Black 26's stable style. Compatibility with
+//!   [`FormatOptions::black()`] is measured against the pinned corpus; explicit
+//!   safety refusals, unsupported modes and safe divergences remain reported.
+//!   Line length, `QuoteStyle::Preserve` and `magic_trailing_comma` map to
+//!   Black's `-l`, `-S` and `-C`; other indent widths are supported too.
 //!   Used whenever the options are Black-compatible (not single quotes,
 //!   default blank-line counts).
 //! * The token-based formatter below (tokenize + parse → logical items →
