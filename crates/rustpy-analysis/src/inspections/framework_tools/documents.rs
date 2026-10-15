@@ -383,55 +383,15 @@ fn duplicates(source: &str, ignore: bool, out: &mut Vec<Problem>) {
     }
 }
 fn editorconfig(source: &str, out: &mut Vec<Problem>) {
-    let mut keys = HashSet::new();
-    for (i, line) in source.lines().enumerate() {
-        let text = line.trim();
-        if text.starts_with('[') {
-            keys.clear();
-            continue;
-        }
-        if text.starts_with(['#', ';']) {
-            continue;
-        }
-        let Some((key, value)) = text.split_once('=') else {
-            continue;
-        };
-        let key = key.trim().to_lowercase();
-        let value = value.trim().to_lowercase();
-        if !keys.insert(key.clone()) {
-            push(
-                out,
-                position(source, i + 1),
-                "EditorConfig",
-                "Duplicate property in this section",
-            );
-        }
-        let valid = match key.as_str() {
-            "root" | "insert_final_newline" | "trim_trailing_whitespace" => {
-                matches!(value.as_str(), "true" | "false" | "unset")
-            }
-            "indent_style" => matches!(value.as_str(), "tab" | "space" | "unset"),
-            "end_of_line" => matches!(value.as_str(), "lf" | "cr" | "crlf" | "unset"),
-            "charset" => matches!(
-                value.as_str(),
-                "latin1" | "utf-8" | "utf-8-bom" | "utf-16be" | "utf-16le" | "unset"
-            ),
-            "indent_size" | "tab_width" | "max_line_length" => {
-                matches!(value.as_str(), "unset" | "tab" | "off")
-                    || value.parse::<u32>().is_ok_and(|n| n > 0)
-            }
-            _ => true,
-        };
-        if !valid {
-            push(
-                out,
-                position(source, i + 1),
-                "EditorConfig",
-                format!("Invalid {key} value '{value}'"),
-            );
-        }
+    for issue in rustpy_settings::editorconfig::document::parse(source).issues.into_iter().filter(|issue| !issue.error) {
+        let range = TextRange::new(TextSize::new(issue.range.start as u32), TextSize::new(issue.range.end as u32));
+        out.push(Problem {
+            diagnostic: rustpy_core::Diagnostic::warning(range, "EditorConfig", issue.message),
+            fixes: issue.replacement.map(|text| super::super::QuickFix { title: "Use supported EditorConfig value".into(), edits: vec![(range, text)] }).into_iter().collect(),
+        });
     }
 }
+
 fn docker(source: &str, out: &mut Vec<Problem>) {
     let mut aliases = HashSet::new();
     for (i, line) in source.lines().enumerate() {

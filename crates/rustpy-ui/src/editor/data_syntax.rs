@@ -192,11 +192,18 @@ fn parse(source: &str, language: Language, path: Option<&Path>) -> Vec<Diagnosti
             let editorconfig = path
                 .and_then(Path::file_name)
                 .is_some_and(|name| name == ".editorconfig");
-            let dialect = if editorconfig {
-                rustpy_syntax::ini::Dialect::EditorConfig
-            } else {
-                rustpy_syntax::ini::Dialect::ConfigParser
-            };
+            if editorconfig {
+                return rustpy_settings::editorconfig::document::parse(source)
+                    .issues
+                    .into_iter()
+                    .filter(|issue| issue.error)
+                    .take(MAX_DIAGNOSTICS + 1)
+                    .map(|issue| {
+                        Diagnostic::error(range(source, issue.range), "ini-syntax", issue.message)
+                    })
+                    .collect();
+            }
+            let dialect = rustpy_syntax::ini::Dialect::ConfigParser;
             rustpy_syntax::ini::parse(source, dialect)
                 .diagnostics
                 .into_iter()
@@ -298,21 +305,17 @@ mod tests {
         ));
         let version = state.doc.version();
         let errors = state.diagnostics();
-        assert!(
-            errors.iter().any(|d| {
-                d.code.as_str() == "template-syntax" && d.message == "InvalidStatement"
-            })
-        );
+        assert!(errors
+            .iter()
+            .any(|d| { d.code.as_str() == "template-syntax" && d.message == "InvalidStatement" }));
         assert_eq!(state.doc.version(), version);
         assert!(state.data_syntax_current());
         for error in errors {
-            assert!(
-                state
-                    .doc
-                    .text()
-                    .get(usize::from(error.range.start())..usize::from(error.range.end()))
-                    .is_some()
-            );
+            assert!(state
+                .doc
+                .text()
+                .get(usize::from(error.range.start())..usize::from(error.range.end()))
+                .is_some());
         }
         assert!(state.undo());
         assert_eq!(state.doc.text(), source);
@@ -331,8 +334,8 @@ mod tests {
         assert!(!state.doc.can_undo());
     }
     #[test]
-    fn actual_editor_json_edit_undo_and_language_change_recompute_diagnostics_without_extra_history()
-     {
+    fn actual_editor_json_edit_undo_and_language_change_recompute_diagnostics_without_extra_history(
+    ) {
         let mut state = EditorState::from_text("{\"π\": 1}", Language::Json);
         let identity = state.doc.identity();
         let version = state.doc.version();
@@ -355,13 +358,11 @@ mod tests {
         assert!(state.data_syntax_current());
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].code.as_str(), "json-syntax");
-        assert!(
-            state
-                .doc
-                .text()
-                .get(usize::from(errors[0].range.start())..usize::from(errors[0].range.end()))
-                .is_some()
-        );
+        assert!(state
+            .doc
+            .text()
+            .get(usize::from(errors[0].range.start())..usize::from(errors[0].range.end()))
+            .is_some());
         assert_eq!(state.doc.version(), invalid_version);
         assert!(state.undo());
         assert!(!state.data_syntax_current());
@@ -387,12 +388,10 @@ mod tests {
         assert!(state.diagnostics().is_empty());
         let version = state.doc.version();
         state.path = Some(PathBuf::from("setup.cfg"));
-        assert!(
-            state
-                .diagnostics()
-                .iter()
-                .any(|d| d.message == "MissingSection")
-        );
+        assert!(state
+            .diagnostics()
+            .iter()
+            .any(|d| d.message == "MissingSection"));
         assert_eq!(state.doc.version(), version);
         state.path = Some(PathBuf::from(".editorconfig"));
         assert!(state.diagnostics().is_empty());

@@ -152,8 +152,31 @@ fn analyze_with_policy_checkpoint(
         return Ok(problems);
     }
     let text = file.text.as_ref();
+    let configured_language = if options.inspections.editorconfig_enabled {
+        options
+            .inspections
+            .editorconfig
+            .as_ref()
+            .map(|props| props.spelling_language.clone())
+            .unwrap_or_else(|| {
+                rustpy_settings::editorconfig::resolve_cached(&file.path).spelling_language
+            })
+    } else {
+        None
+    };
+    let language = configured_language
+        .as_deref()
+        .and_then(|language| rustpy_grammar::policy::Language::from_key(language).ok());
+    let supported_language = configured_language.is_none() || language.is_some();
+    let grammar_policy = language
+        .map(|language| {
+            let mut policy = grammar_policy.unwrap_or_default();
+            policy.language = language;
+            policy
+        })
+        .or(grammar_policy);
     check(Stage::Grammar)?;
-    if options.grammar {
+    if options.grammar && supported_language {
         let issues = match grammar_policy {
             Some(policy) => {
                 rustpy_grammar::policy::check(text, rustpy_grammar::policy::Context::Python, policy)
@@ -163,14 +186,19 @@ fn analyze_with_policy_checkpoint(
         problems.extend(grammar_problems(&issues));
     }
     check(Stage::Spelling)?;
-    if let Some(dictionary) = options.dictionary {
+    if let Some(dictionary) = options.dictionary.filter(|_| supported_language) {
         problems.extend(spelling_problems(
             &rustpy_spell::check_text(text, dictionary, rustpy_spell::CheckOptions::default()),
             options.dictionary_actions,
         ));
     }
     check(Stage::Docstrings)?;
-    for (range, message) in rustpy_semantic::docstrings::docstring_problems(analysis, file) {
+    let docstring_problems = if analysis.analyze_doc_comments() {
+        rustpy_semantic::docstrings::docstring_problems(analysis, file)
+    } else {
+        Vec::new()
+    };
+    for (range, message) in docstring_problems {
         cancel.check()?;
         problems.push(Problem {
             diagnostic: Diagnostic {

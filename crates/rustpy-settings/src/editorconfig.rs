@@ -1,10 +1,13 @@
-//! Minimal `.editorconfig` support: walks from the file's directory upwards,
+//! `.editorconfig` support: walks from the file's directory upwards,
 //! collects matching sections and resolves indent/line-length properties.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub mod document;
+mod glob;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct EditorConfigProps {
     pub indent_style: Option<String>,
     pub indent_size: Option<usize>,
@@ -21,10 +24,11 @@ pub struct EditorConfigProps {
     pub insert_final_newline: Option<bool>,
     pub trim_trailing_whitespace: Option<bool>,
     pub charset: Option<String>,
+    pub spelling_language: Option<String>,
 }
 
 /// Verified rustphp properties with actual consumers in this IDE.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct IdeCodeStyle {
     pub wrap_on_typing: Option<bool>,
     /// None inherits the IDE guides; Some(empty) explicitly clears them.
@@ -148,140 +152,27 @@ fn parse_visual_guides(value: &str) -> Option<Vec<usize>> {
     Some(guides)
 }
 
-struct Section {
-    pattern: String,
-    props: BTreeMap<String, String>,
-}
-
-struct File {
-    root: bool,
-    sections: Vec<Section>,
-    dir: PathBuf,
-}
-
-fn parse(text: &str, dir: &Path) -> File {
-    let mut file = File {
-        root: false,
-        sections: Vec::new(),
-        dir: dir.to_path_buf(),
-    };
-    let mut current: Option<Section> = None;
-    for raw in text.trim_start_matches('\u{feff}').lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            if let Some(s) = current.take() {
-                file.sections.push(s);
-            }
-            current = Some(Section {
-                pattern: line[1..line.len() - 1].to_string(),
-                props: BTreeMap::new(),
-            });
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        let (k, v) = (k.trim().to_lowercase(), v.trim().to_string());
-        match &mut current {
-            Some(s) => {
-                s.props.insert(k, v);
-            }
-            None => {
-                if k == "root" && v.eq_ignore_ascii_case("true") {
-                    file.root = true;
-                }
-            }
-        }
-    }
-    if let Some(s) = current.take() {
-        file.sections.push(s);
-    }
-    file
-}
-
-/// Glob matching for editorconfig patterns: `*`, `**`, `?`, `[abc]`, `{a,b}`.
+/// EditorConfig wildcard matching (including nested alternatives, decimal
+/// ranges, escaped characters and literal bracket sequences).
 pub fn glob_match(pattern: &str, path: &str) -> bool {
-    // Expand braces first.
-    if let Some(start) = pattern.find('{') {
-        if let Some(end) = pattern[start..].find('}') {
-            let end = start + end;
-            let prefix = &pattern[..start];
-            let suffix = &pattern[end + 1..];
-            return pattern[start + 1..end]
-                .split(',')
-                .any(|alt| glob_match(&format!("{prefix}{alt}{suffix}"), path));
-        }
-    }
-    let p: Vec<char> = pattern.chars().collect();
-    let s: Vec<char> = path.chars().collect();
-    fn rec(p: &[char], s: &[char]) -> bool {
-        if p.is_empty() {
-            return s.is_empty();
-        }
-        match p[0] {
-            '*' => {
-                if p.len() > 1 && p[1] == '*' {
-                    // `**` matches across separators.
-                    let rest = &p[2..];
-                    (0..=s.len()).any(|i| rec(rest, &s[i..]))
-                } else {
-                    let rest = &p[1..];
-                    (0..=s.len())
-                        .take_while(|i| *i == 0 || s[i - 1] != '/')
-                        .any(|i| rec(rest, &s[i..]))
-                }
-            }
-            '?' => !s.is_empty() && s[0] != '/' && rec(&p[1..], &s[1..]),
-            '[' => {
-                let Some(close) = p.iter().position(|c| *c == ']') else {
-                    return false;
-                };
-                if s.is_empty() {
-                    return false;
-                }
-                let set = &p[1..close];
-                let (negate, set) = if set.first() == Some(&'!') {
-                    (true, &set[1..])
-                } else {
-                    (false, set)
-                };
-                let mut hit = false;
-                let mut i = 0;
-                while i < set.len() {
-                    if i + 2 < set.len() && set[i + 1] == '-' {
-                        if set[i] <= s[0] && s[0] <= set[i + 2] {
-                            hit = true;
-                        }
-                        i += 3;
-                    } else {
-                        if set[i] == s[0] {
-                            hit = true;
-                        }
-                        i += 1;
-                    }
-                }
-                hit != negate && rec(&p[close + 1..], &s[1..])
-            }
-            c => !s.is_empty() && s[0] == c && rec(&p[1..], &s[1..]),
-        }
-    }
-    rec(&p, &s)
+    glob::Glob::compile(pattern).is_some_and(|glob| glob.matches(path))
 }
 
 fn section_matches(section_dir: &Path, pattern: &str, file: &Path) -> bool {
     let rel = file
         .strip_prefix(section_dir)
         .unwrap_or(file)
-        .to_string_lossy()
-        .replace('\\', "/");
+        .to_string_lossy();
+    let rel = if cfg!(windows) {
+        rel.replace('\\', "/")
+    } else {
+        rel.into_owned()
+    };
     let name = file
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    if pattern.contains('/') {
+    if glob::has_separator(pattern) {
         let pat = pattern.trim_start_matches('/');
         glob_match(pat, &rel)
     } else {
@@ -289,34 +180,140 @@ fn section_matches(section_dir: &Path, pattern: &str, file: &Path) -> bool {
     }
 }
 
-/// Resolves the properties applying to `file` (closest `.editorconfig` wins).
-pub fn resolve(file: &Path) -> EditorConfigProps {
-    let mut files: Vec<File> = Vec::new();
-    let mut dir = file.parent().map(Path::to_path_buf);
-    while let Some(d) = dir {
-        let p = d.join(".editorconfig");
-        if let Ok(text) = std::fs::read_to_string(&p) {
-            let f = parse(&text, &d);
-            let is_root = f.root;
-            files.push(f);
-            if is_root {
-                break;
+#[derive(Clone, Debug)]
+pub struct ResolvedValue {
+    pub value: String,
+    pub config: PathBuf,
+    pub range: std::ops::Range<usize>,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Resolution {
+    pub props: EditorConfigProps,
+    pub values: BTreeMap<String, ResolvedValue>,
+    pub configs: Vec<PathBuf>,
+    pub errors: Vec<String>,
+}
+fn normalized(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut result = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                result.pop();
             }
+            component => result.push(component.as_os_str()),
         }
-        dir = d.parent().map(Path::to_path_buf);
     }
-    // Apply from the farthest to the closest so closer files override.
-    let mut merged: BTreeMap<String, String> = BTreeMap::new();
-    for f in files.iter().rev() {
-        for s in &f.sections {
-            if section_matches(&f.dir, &s.pattern, file) {
-                for (k, v) in &s.props {
-                    merged.insert(k.clone(), v.clone());
+    result
+}
+/// Resolve with the origin of every effective raw property retained for preview.
+pub fn resolve_detailed(file: &Path) -> Resolution {
+    resolve_with_overlay(file, None)
+}
+/// Preview an unsaved `.editorconfig` without changing the disk or shared cache.
+pub fn resolve_with_overlay(file: &Path, overlay: Option<(&Path, &str)>) -> Resolution {
+    use std::io::Read;
+    let file = normalized(file);
+    let overlay = overlay.map(|(path, text)| (normalized(path), text));
+    let mut result = Resolution::default();
+    let mut files = Vec::new();
+    let mut dir = file.parent();
+    while let Some(directory) = dir {
+        let path = directory.join(".editorconfig");
+        let text = if let Some((_, text)) = overlay.as_ref().filter(|(overlay, _)| overlay == &path)
+        {
+            Ok((*text).to_string())
+        } else {
+            std::fs::File::open(&path).and_then(|file| {
+                let mut text = String::new();
+                file.take(8 * 1024 * 1024 + 1).read_to_string(&mut text)?;
+                Ok(text)
+            })
+        };
+        match text {
+            Ok(text) => {
+                let document = document::parse(&text);
+                result.configs.push(path.clone());
+                if text.len() > 8 * 1024 * 1024 {
+                    result
+                        .errors
+                        .push(format!("{} exceeds 8 MiB", path.display()));
+                } else {
+                    let root = document.root;
+                    files.push((path, document));
+                    if root {
+                        break;
+                    }
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => result.errors.push(format!("{}: {error}", path.display())),
+        }
+        dir = directory.parent();
+    }
+    for (path, document) in files.iter().rev() {
+        for section in &document.sections {
+            if section_matches(
+                path.parent().unwrap_or(Path::new("")),
+                &section.pattern,
+                &file,
+            ) {
+                for property in &section.properties {
+                    if property.value.eq_ignore_ascii_case("unset") {
+                        result.values.remove(&property.key);
+                    } else {
+                        result.values.insert(
+                            property.key.clone(),
+                            ResolvedValue {
+                                value: property.value.clone(),
+                                config: path.clone(),
+                                range: property.value_range.clone(),
+                            },
+                        );
+                    }
                 }
             }
         }
     }
-    let get_usize = |k: &str| merged.get(k).and_then(|v| v.parse::<usize>().ok());
+    let merged: BTreeMap<_, _> = result
+        .values
+        .iter()
+        .map(|(key, value)| (key.clone(), value.value.clone()))
+        .collect();
+    result.props = props_from_properties(&file, &merged);
+    result
+}
+/// Resolves the properties applying to `file` (closest `.editorconfig` wins).
+pub fn resolve(file: &Path) -> EditorConfigProps {
+    resolve_detailed(file).props
+}
+fn props_from_properties(file: &Path, values: &BTreeMap<String, String>) -> EditorConfigProps {
+    let mut merged = values.clone();
+    // Standard enumerations are case-insensitive; custom values such as
+    // formatter tags keep their spelling and punctuation.
+    for key in [
+        "indent_style",
+        "indent_size",
+        "charset",
+        "end_of_line",
+        "max_line_length",
+        "ij_python_quote_style",
+    ] {
+        if let Some(value) = merged.get_mut(key) {
+            value.make_ascii_lowercase();
+        }
+    }
+    let get_usize = |k: &str| {
+        merged
+            .get(k)
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|value| *value > 0)
+    };
     // `unset` (or an unknown value) removes a property instead of turning it off.
     let get_bool = |k: &str| match merged.get(k).map(|v| v.to_ascii_lowercase()).as_deref() {
         Some("true") => Some(true),
@@ -367,11 +364,29 @@ pub fn resolve(file: &Path) -> EditorConfigProps {
             .filter(|(k, _)| k.starts_with("ij_") && !known.contains(&k.as_str()))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
-        end_of_line: merged.get("end_of_line").cloned(),
+        end_of_line: merged
+            .get("end_of_line")
+            .filter(|value| matches!(value.as_str(), "lf" | "cr" | "crlf"))
+            .cloned(),
         insert_final_newline: get_bool("insert_final_newline"),
         trim_trailing_whitespace: get_bool("trim_trailing_whitespace"),
-        charset: merged.get("charset").cloned(),
+        charset: merged
+            .get("charset")
+            .filter(|value| {
+                matches!(
+                    value.as_str(),
+                    "latin1" | "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be"
+                )
+            })
+            .cloned(),
+        spelling_language: merged
+            .get("spelling_language")
+            .and_then(|value| document::spelling_language(value)),
     };
+    if props.indent_style.as_deref() == Some("tab") && !merged.contains_key("indent_size") {
+        props.indent_size_is_tab = true;
+        props.indent_size = props.tab_width;
+    }
     if props.indent_size.is_none()
         && merged
             .get("indent_size")
@@ -428,6 +443,40 @@ pub fn invalidate_cache() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detailed_resolution_and_unsaved_preview_preserve_origins_unset_and_parent_files() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join(".editorconfig");
+        let sub = root.path().join("pkg");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(&config, "root = true\n[*.py]\nindent_style = TAB\nindent_size = 4\ncharset = UTF-8\nend_of_line = CRLF\nspelling_language = EN-gb\ncustom = Keep My Case # literal\n").unwrap();
+        let child = sub.join(".editorconfig");
+        std::fs::write(&child, "[test{1..3}.py]\nindent_size = 2\n").unwrap();
+        let file = sub.join("test2.py");
+        let result = resolve_detailed(&file);
+        assert_eq!(result.props.indent_size, Some(2));
+        assert_eq!(result.props.indent_style.as_deref(), Some("tab"));
+        assert_eq!(result.props.end_of_line.as_deref(), Some("crlf"));
+        assert_eq!(result.props.charset.as_deref(), Some("utf-8"));
+        assert_eq!(result.props.spelling_language.as_deref(), Some("en-GB"));
+        assert_eq!(result.values["indent_size"].config, child);
+        assert_eq!(result.values["custom"].value, "Keep My Case # literal");
+        let overlay = "[*.py]\nindent_size = unset\ncharset = UTF-16LE\n";
+        let preview = resolve_with_overlay(&file, Some((&child, overlay)));
+        assert_eq!(preview.props.indent_size, None);
+        assert!(preview.props.indent_size_is_tab);
+        assert_eq!(preview.props.charset.as_deref(), Some("utf-16le"));
+        assert_eq!(
+            &overlay[preview.values["charset"].range.clone()],
+            "UTF-16LE"
+        );
+        assert_eq!(
+            resolve(&file).indent_size,
+            Some(2),
+            "preview never writes or replaces cached settings"
+        );
+    }
 
     #[test]
     fn globs() {

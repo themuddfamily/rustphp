@@ -365,7 +365,15 @@ impl IdeApp {
             .collapsible(false)
             .resizable(true)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {ui.label("Named scope:");super::scope_ui::scope_selector(ui,&mut self.settings.scopes.inspections,&scope_names,"inspection-shared-scope");});
+                ui.horizontal(|ui| {
+                    ui.label("Named scope:");
+                    super::scope_ui::scope_selector(
+                        ui,
+                        &mut self.settings.scopes.inspections,
+                        &scope_names,
+                        "inspection-shared-scope",
+                    );
+                });
                 let state = &mut self.bg.problems.infrastructure;
                 ui.label("Inspection (empty = entire profile)");
                 ui.text_edit_singleline(&mut state.search);
@@ -626,6 +634,8 @@ impl IdeApp {
             if selected.is_some() {
                 inputs.inspections = InspectionOptions {
                     max_line_length: inputs.inspections.max_line_length,
+                    editorconfig_enabled: inputs.inspections.editorconfig_enabled,
+                    editorconfig: inputs.inspections.editorconfig.clone(),
                     style: inputs.inspections.style.clone(),
                     structural_rules: inputs.inspections.structural_rules.clone(),
                     framework: inputs.inspections.framework.clone(),

@@ -109,6 +109,7 @@ impl Config {
         let i = &self.settings.inspections;
         rustpy_analysis::inspections::InspectionOptions {
             max_line_length: self.settings.editor.right_margin,
+            editorconfig_enabled: self.settings.editor.editorconfig_enabled,
             style: {
                 let mut style = self.settings.inspections.style.clone();
                 if style.quote_style == "code_style" {

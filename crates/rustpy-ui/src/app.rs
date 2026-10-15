@@ -85,6 +85,7 @@ mod endpoint_package_accessibility_tests;
 #[cfg(test)]
 mod error_description_connected_tests;
 mod error_description_ui;
+mod editorconfig_ui;
 mod documentation_preferences;
 mod extract_ui;
 mod file_comparisons;
@@ -532,6 +533,7 @@ enum Dialog {
     RenamePreview(Box<rename_ui::RenamePreviewState>),
     RefactoringPreview(Box<refactoring_infrastructure::PreviewState>),
     UndoWorkspaceRefactoring(usize),
+    EditorConfig(Box<editorconfig_ui::PreviewState>),
     EvaluateExpression(String),
     Breakpoints(Box<crate::breakpoints::BreakpointsDialog>),
     /// The popup of one breakpoint (right-click it, or Ctrl+Shift+F8 on its line).
@@ -2652,6 +2654,7 @@ impl IdeApp {
     }
 
     fn open_completion(&mut self, explicit: bool) {
+        if self.open_editorconfig_completion(explicit) { return; }
         if self.open_basic_completion(explicit) {
             return;
         }
@@ -9639,6 +9642,7 @@ impl IdeApp {
             Dialog::Rename(st) => self.rename_dialog(ctx, st),
             Dialog::Inline(state) => self.inline_dialog(ctx, state),
             Dialog::RenamePreview(st) => self.rename_preview_dialog(ctx, st),
+            Dialog::EditorConfig(state) => self.draw_editorconfig_preview(ctx, state),
             Dialog::RefactoringPreview(st) => self.refactoring_preview_dialog(ctx, st),
             Dialog::UndoWorkspaceRefactoring(index) => {
                 self.workspace_refactoring_undo_dialog(ctx, index)

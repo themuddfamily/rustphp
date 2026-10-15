@@ -17,6 +17,7 @@ use rustpy_text::{Document, Edit, Encoding, LineEnding};
 pub struct SavePolicy {
     pub strip: StripTrailing,
     pub final_newline: bool,
+    pub remove_final_newline: bool,
     /// EditorConfig `end_of_line`.
     pub line_ending: Option<LineEnding>,
     /// EditorConfig `charset`.
@@ -39,6 +40,7 @@ impl SavePolicy {
         Self {
             strip,
             final_newline: ec.insert_final_newline.unwrap_or(ensure_newline),
+            remove_final_newline: ec.insert_final_newline == Some(false),
             line_ending: ec.end_of_line.as_deref().and_then(parse_end_of_line),
             encoding: ec.charset.as_deref().and_then(parse_charset),
         }
@@ -162,6 +164,25 @@ pub fn save_edits(
             trailing_ws_edits(doc, None, keep, strings)
         }
     };
+    if policy.remove_final_newline {
+        let mut start = doc.len();
+        while let Some(ch) = doc.char_before(start) {
+            let previous = start - TextSize::new(ch.len_utf8() as u32);
+            if ch == '\n'
+                || edits
+                    .iter()
+                    .any(|edit| edit.text.is_empty() && edit.range.contains(previous))
+            {
+                start = previous;
+            } else {
+                break;
+            }
+        }
+        if start != doc.len() {
+            edits.retain(|edit| edit.range.end() <= start);
+            edits.push(Edit::delete(TextRange::new(start, doc.len())));
+        }
+    }
     if policy.final_newline && !doc.is_empty() && doc.char_before(doc.len()) != Some('\n') {
         edits.push(Edit::insert(doc.len(), "\n"));
     }
@@ -286,6 +307,30 @@ fn write_impl(
 mod tests {
     use super::*;
 
+    #[test]
+    fn explicit_editorconfig_false_removes_final_newlines_after_whitespace_edits() {
+        let mut doc = Document::new("value = 1   \n \n\n");
+        let config = EditorConfigProps {
+            insert_final_newline: Some(false),
+            trim_trailing_whitespace: Some(true),
+            ..Default::default()
+        };
+        let policy = SavePolicy::resolve(StripTrailing::None, true, &config);
+        let edits = save_edits(&doc, &policy, None, &HashSet::new(), &[]);
+        apply(&mut doc, edits);
+        assert_eq!(doc.text(), "value = 1");
+        assert!(doc.undo().is_some());
+        assert_eq!(doc.text(), "value = 1   \n \n\n");
+        let policy = SavePolicy::resolve(StripTrailing::None, false, &EditorConfigProps::default());
+        assert!(
+            save_edits(&doc, &policy, None, &HashSet::new(), &[]).is_empty(),
+            "ordinary settings do not strip authored final lines"
+        );
+        let doc = Document::new("");
+        let policy = SavePolicy::resolve(StripTrailing::None, true, &EditorConfigProps::default());
+        assert!(save_edits(&doc, &policy, None, &HashSet::new(), &[]).is_empty());
+    }
+
     fn apply(doc: &mut Document, edits: Vec<Edit>) {
         doc.edit(edits, &[], &[], rustpy_text::EditGroup::Separate, None)
             .unwrap();
@@ -295,6 +340,7 @@ mod tests {
         SavePolicy {
             strip,
             final_newline,
+            remove_final_newline: false,
             line_ending: None,
             encoding: None,
         }
@@ -403,6 +449,7 @@ mod tests {
             SavePolicy {
                 strip: StripTrailing::None,
                 final_newline: false,
+                remove_final_newline: true,
                 line_ending: Some(LineEnding::CrLf),
                 encoding: Some(Encoding::Utf8Bom)
             }
@@ -425,6 +472,7 @@ mod tests {
             SavePolicy {
                 strip: StripTrailing::ModifiedLines,
                 final_newline: true,
+                remove_final_newline: false,
                 line_ending: None,
                 encoding: None
             }

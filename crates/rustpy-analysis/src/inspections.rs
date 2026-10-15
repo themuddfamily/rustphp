@@ -75,6 +75,9 @@ impl Problem {
 pub struct InspectionOptions {
     pub policy: Option<infrastructure::Policy>,
     pub max_line_length: usize,
+    pub editorconfig_enabled: bool,
+    /// Immutable per-file settings captured by an asynchronous caller.
+    pub editorconfig: Option<Arc<rustpy_settings::editorconfig::EditorConfigProps>>,
     pub style: rustpy_settings::style_inspections::StyleInspections,
     /// User-saved structural templates explicitly enabled as inspections.
     pub structural_rules: Arc<Vec<rustpy_search::structural::Template>>,
@@ -115,6 +118,8 @@ impl Default for InspectionOptions {
         Self {
             policy: None,
             max_line_length: 120,
+            editorconfig_enabled: true,
+            editorconfig: None,
             style: Default::default(),
             structural_rules: Arc::default(),
             pep8: true,

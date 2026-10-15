@@ -66,6 +66,8 @@ impl AnalysisInputs {
         let InspectionOptions {
             policy,
             max_line_length,
+            editorconfig_enabled,
+            editorconfig,
             style,
             structural_rules,
             framework,
@@ -87,6 +89,8 @@ impl AnalysisInputs {
         let mut h = DefaultHasher::new();
         policy.hash(&mut h);
         style.hash(&mut h);
+        editorconfig_enabled.hash(&mut h);
+        editorconfig.hash(&mut h);
         framework.hash(&mut h);
         rustpy_search::structural::library_key(structural_rules.as_ref()).hash(&mut h);
         (
@@ -397,6 +401,7 @@ struct CacheKey {
     /// [`Analysis::revision_excluding`] the file: other editors, disk files,
     /// module lookups.
     revision: u64,
+    editorconfig: rustpy_settings::editorconfig::EditorConfigProps,
 }
 
 struct Job {
@@ -483,7 +488,7 @@ impl AnalysisScheduler {
         analysis: &Arc<Analysis>,
         file: Arc<FileInfo>,
         version: u64,
-        inputs: AnalysisInputs,
+        mut inputs: AnalysisInputs,
     ) -> Request {
         if !Weak::ptr_eq(&self.db, &Arc::downgrade(analysis)) {
             // Holding the `Weak` keeps the old allocation, so a new database never reuses its address.
@@ -503,6 +508,7 @@ impl AnalysisScheduler {
                 .map(SharedId::of),
             dictionary: inputs.dictionary.as_ref().map(SharedId::of),
             revision: analysis.revision_excluding(&file.path),
+            editorconfig: if inputs.inspections.editorconfig_enabled { rustpy_settings::editorconfig::resolve_cached(&file.path) } else { Default::default() },
         };
         if let Some(hit) = self.cache.get(&key) {
             self.cache_hits += 1;
@@ -529,6 +535,7 @@ impl AnalysisScheduler {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        inputs.inspections.editorconfig = Some(Arc::new(key.editorconfig.clone()));
         let db = analysis.clone();
         let path = file.path.clone();
         let handle = TaskManager::global()
@@ -644,6 +651,7 @@ impl IdeApp {
             framework,
             policy,
             max_line_length: s.editor.right_margin,
+            editorconfig_enabled: s.editor.editorconfig_enabled,
             style: {
                 let mut style = s.inspections.style.clone();
                 if style.quote_style == "code_style" {

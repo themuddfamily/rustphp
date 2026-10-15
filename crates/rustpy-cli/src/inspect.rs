@@ -755,6 +755,7 @@ pub fn run_with(
             .map(|i| i.major_minor())
             .unwrap_or((3, 12)),
     );
+    opts.editorconfig_enabled = settings.editor.editorconfig_enabled;
     opts.style = settings.inspections.style.clone();
     if opts.style.quote_style == "code_style" {
         opts.style.quote_style = settings.code_style.quote_style.clone()

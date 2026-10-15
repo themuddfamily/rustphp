@@ -83,6 +83,44 @@ pub fn completion(
     params: CompletionParams,
 ) -> HResult<Option<CompletionResponse>> {
     let pos = params.text_document_position;
+    if let Some(path) = snap
+        .path_of(&pos.text_document.uri)
+        .filter(|path| path.file_name().is_some_and(|name| name == ".editorconfig"))
+    {
+        snap.check_cancelled()?;
+        let Some(doc) = snap.docs.get(&path) else {
+            return Ok(None);
+        };
+        let text = doc.text();
+        let offset = usize::from(doc.index.offset(pos.position, snap.enc));
+        let result =
+            rustpy_settings::editorconfig::document::complete(text, offset).map(|completion| {
+                let range = doc.index.range(
+                    TextRange::new(
+                        TextSize::new(completion.range.start as u32),
+                        TextSize::new(completion.range.end as u32),
+                    ),
+                    snap.enc,
+                );
+                CompletionResponse::Array(
+                    completion
+                        .items
+                        .into_iter()
+                        .map(|item| CompletionItem {
+                            label: item.label,
+                            kind: Some(CompletionItemKind::PROPERTY),
+                            detail: Some(item.detail),
+                            text_edit: Some(CompletionTextEdit::Edit(TextEdit::new(
+                                range,
+                                item.insert,
+                            ))),
+                            ..Default::default()
+                        })
+                        .collect(),
+                )
+            });
+        return Ok(result);
+    }
     let doc = snap.doc(&pos.text_document.uri)?;
     let offset = usize::from(doc.offset(pos.position, snap.enc));
     let text = doc.text();

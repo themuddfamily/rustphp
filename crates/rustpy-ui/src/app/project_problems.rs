@@ -144,6 +144,8 @@ impl IdeApp {
         if code != "*" {
             inputs.inspections = InspectionOptions {
                 max_line_length: inputs.inspections.max_line_length,
+                editorconfig_enabled: inputs.inspections.editorconfig_enabled,
+                editorconfig: inputs.inspections.editorconfig.clone(),
                 style: inputs.inspections.style.clone(),
                 structural_rules: inputs.inspections.structural_rules.clone(),
                 framework: inputs.inspections.framework.clone(),
@@ -621,11 +623,9 @@ mod tests {
         );
         let errors = errors_of(src, problems);
         assert!(!errors.is_empty());
-        assert!(
-            errors
-                .iter()
-                .all(|(_, _, d)| d.severity == rustpy_core::Severity::Error)
-        );
+        assert!(errors
+            .iter()
+            .all(|(_, _, d)| d.severity == rustpy_core::Severity::Error));
         assert!(
             errors
                 .iter()
@@ -671,20 +671,18 @@ mod selected_inspection_tests {
         app.run_selected_inspection("PyUnusedImports".into(), true);
         wait(&mut app);
         assert_eq!(app.bg.problems.summary.as_ref().unwrap().0, 1);
-        assert!(
-            app.bg
-                .problems
-                .results
-                .iter()
-                .any(|(path, _)| path == &included)
-        );
-        assert!(
-            !app.bg
-                .problems
-                .results
-                .iter()
-                .any(|(path, _)| path == &excluded)
-        );
+        assert!(app
+            .bg
+            .problems
+            .results
+            .iter()
+            .any(|(path, _)| path == &included));
+        assert!(!app
+            .bg
+            .problems
+            .results
+            .iter()
+            .any(|(path, _)| path == &excluded));
     }
     #[test]
     fn actual_project_run_lists_selected_warnings_and_inspects_open_and_closed_files() {
@@ -707,15 +705,14 @@ mod selected_inspection_tests {
         wait(&mut app);
         assert_eq!(app.bg.problems.summary.unwrap().0, 2);
         assert_eq!(app.bg.problems.results.len(), 2);
-        assert!(
-            app.bg
-                .problems
-                .results
-                .iter()
-                .flat_map(|(_, items)| items)
-                .all(|(_, _, d)| d.code == "PyUnusedImports"
-                    && d.severity == rustpy_core::Severity::Warning)
-        );
+        assert!(app
+            .bg
+            .problems
+            .results
+            .iter()
+            .flat_map(|(_, items)| items)
+            .all(|(_, _, d)| d.code == "PyUnusedImports"
+                && d.severity == rustpy_core::Severity::Warning));
         assert_eq!(std::fs::read_to_string(&open).unwrap(), "value = 1\n");
         assert_eq!(
             std::fs::read_to_string(closed).unwrap(),
@@ -771,14 +768,13 @@ mod selected_inspection_tests {
         wait(&mut app);
         assert_eq!(app.bg.problems.summary.unwrap().0, 1);
         assert!(!app.bg.problems.results.is_empty());
-        assert!(
-            app.bg
-                .problems
-                .results
-                .iter()
-                .flat_map(|(_, items)| items)
-                .all(|(_, _, d)| d.code == "PyIncorrectDocstring")
-        );
+        assert!(app
+            .bg
+            .problems
+            .results
+            .iter()
+            .flat_map(|(_, items)| items)
+            .all(|(_, _, d)| d.code == "PyIncorrectDocstring"));
         assert_eq!(app.tabs[0].state.doc.text(), source);
         assert!(!app.tabs[0].state.doc.can_undo());
         assert_eq!(std::fs::read_to_string(path).unwrap(), source);

@@ -74,6 +74,7 @@ impl IdeApp {
         };
         let file_name = self.tabs[i].state.title();
         let mut open_settings = false;
+        let mut editorconfig_preview = false;
         let mut redetect = false;
         let mut save_preferences = false;
         let resp = ui.menu_button(egui::RichText::new(label).color(theme.text), |ui| {
@@ -163,6 +164,10 @@ impl IdeApp {
             {
                 save_preferences = true;
             }
+            if ui.button("EditorConfig preview…").clicked() {
+                editorconfig_preview = true;
+                ui.close();
+            }
             if ui.button("Configure Indents…").clicked() {
                 open_settings = true;
                 ui.close();
@@ -184,6 +189,9 @@ impl IdeApp {
             if let Err(error) = self.settings.save() {
                 self.set_status(format!("Cannot save indentation preferences: {error}"));
             }
+        }
+        if editorconfig_preview {
+            self.dialog = Dialog::EditorConfig(Box::new(self.editorconfig_preview_state()));
         }
         if open_settings {
             self.settings_ui.page = settings_ui::SettingsPage::CodeStyle;
