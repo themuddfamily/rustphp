@@ -8,6 +8,19 @@ use rustpy_project::run_workflow::{self, Planned, Task};
 pub(super) struct State {
     pending: Vec<Pending>,
     approved: Option<(PathBuf, RunConfig, RunMode)>,
+    replacements: Vec<Replacement>,
+}
+pub(super) enum ReplacementLaunch {
+    Configuration(RunConfig, RunMode),
+    Command(String, crate::run_anything::CommandSpec),
+}
+struct Replacement {
+    root: PathBuf,
+    analysis: Arc<Analysis>,
+    file_session: u64,
+    old: u64,
+    launch: ReplacementLaunch,
+    configuration_identity: Option<RunConfig>,
 }
 struct Pending {
     root: PathBuf,
@@ -41,6 +54,51 @@ struct Step {
 }
 
 impl IdeApp {
+    /// Stop is nonblocking. A replacement must await the process owner's
+    /// physical retirement before executing (servers may reuse its socket).
+    pub(super) fn defer_run_replacement(
+        &mut self,
+        old: Option<u64>,
+        launch: ReplacementLaunch,
+    ) -> bool {
+        let Some(old) = old else { return false };
+        let Some(session) = self.run_panel.sessions.iter_mut().find(|s| s.id == old) else {
+            return false;
+        };
+        session.poll();
+        if !session.is_running() {
+            return false;
+        }
+        let Some(project) = &self.project else {
+            return false;
+        };
+        session.stop();
+        if !self
+            .run_workflows
+            .replacements
+            .iter()
+            .any(|pending| pending.old == old)
+        {
+            self.run_workflows.replacements.push(Replacement {
+                root: project.root.clone(),
+                analysis: project.analysis.clone(),
+                file_session: self.file_session,
+                old,
+                configuration_identity: match &launch {
+                    ReplacementLaunch::Configuration(cfg, _) => project
+                        .run_configs
+                        .configs
+                        .iter()
+                        .find(|stored| stored.name == cfg.name)
+                        .cloned(),
+                    ReplacementLaunch::Command(_, _) => None,
+                },
+                launch,
+            });
+        }
+        true
+    }
+
     pub(super) fn approve_run_configuration(&mut self, cfg: &RunConfig, mode: RunMode) {
         if let Some(project) = &self.project {
             self.run_workflows.approved = Some((project.root.clone(), cfg.clone(), mode));
@@ -523,6 +581,53 @@ impl IdeApp {
         Ok(steps)
     }
     pub(super) fn poll_run_workflows(&mut self, ctx: &egui::Context) {
+        let replacements = std::mem::take(&mut self.run_workflows.replacements);
+        for pending in replacements {
+            let valid = !self.project_safe_mode()
+                && pending.file_session == self.file_session
+                && self.project.as_ref().is_some_and(|project| {
+                    project.root == pending.root
+                        && Arc::ptr_eq(&project.analysis, &pending.analysis)
+                        && match &pending.launch {
+                            ReplacementLaunch::Configuration(_, _) => pending
+                                .configuration_identity
+                                .as_ref()
+                                .is_some_and(|identity| {
+                                    project
+                                        .run_configs
+                                        .configs
+                                        .iter()
+                                        .any(|stored| stored == identity)
+                                }),
+                            ReplacementLaunch::Command(_, _) => true,
+                        }
+                });
+            if !valid {
+                self.set_status("Rerun cancelled because the project or configuration changed");
+                continue;
+            }
+            if let Some(old) = self
+                .run_panel
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == pending.old)
+            {
+                old.poll();
+                if old.is_running() {
+                    self.run_workflows.replacements.push(pending);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(20));
+                    continue;
+                }
+            }
+            match pending.launch {
+                ReplacementLaunch::Configuration(cfg, mode) => {
+                    self.launch_after_workflow(cfg, mode, Some(pending.old))
+                }
+                ReplacementLaunch::Command(name, spec) => {
+                    self.spawn_command_session_replacing(&name, spec, Some(pending.old))
+                }
+            }
+        }
         let project_safe_mode = self.project_safe_mode();
         let pending = std::mem::take(&mut self.run_workflows.pending);
         for mut job in pending {
@@ -652,13 +757,14 @@ impl IdeApp {
             .collect()
     }
     pub(super) fn run_workflows_pending(&self) -> bool {
-        !self.run_workflows.pending.is_empty()
+        !self.run_workflows.pending.is_empty() || !self.run_workflows.replacements.is_empty()
     }
     pub(super) fn cancel_run_workflows(&mut self) {
         for pending in &self.run_workflows.pending {
             pending.task.cancel();
         }
         self.run_workflows.approved = None;
+        self.run_workflows.replacements.clear();
     }
 }
 
@@ -668,7 +774,9 @@ mod tests {
     #[test]
     fn external_prerequisite_captures_prompt_as_one_argument_and_tool_environment() {
         let directory = tempfile::tempdir().unwrap();
-        let mut app = IdeApp::new(Settings::default(), Some(directory.path().into()));
+        let mut settings = Settings::default();
+        settings.trust_project(directory.path());
+        let mut app = IdeApp::new(settings, Some(directory.path().into()));
         let mut tool = rustpy_settings::ExternalTool {
             name: "Prepare".into(),
             program: "provider".into(),
@@ -745,7 +853,9 @@ mod tests {
     #[test]
     fn missing_prerequisite_and_unapproved_settings_do_not_start_a_task() {
         let directory = tempfile::tempdir().unwrap();
-        let mut app = IdeApp::new(Settings::default(), Some(directory.path().into()));
+        let mut settings = Settings::default();
+        settings.trust_project(directory.path());
+        let mut app = IdeApp::new(settings, Some(directory.path().into()));
         let mut cfg = RunConfig {
             name: "checked".into(),
             ..Default::default()

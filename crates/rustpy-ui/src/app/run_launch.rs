@@ -345,6 +345,12 @@ impl IdeApp {
             self.set_status(problem);
             return;
         }
+        if self.defer_run_replacement(
+            replaces,
+            super::run_configuration_workflows::ReplacementLaunch::Configuration(cfg.clone(), mode),
+        ) {
+            return;
+        }
         let previous_bottom = self.bottom;
         self.checkpoint_execution_history(if is_test_kind(&cfg) {
             "Before test run"
@@ -1119,12 +1125,25 @@ impl IdeApp {
         self.spawn_command_session_replacing(name, spec, None);
     }
 
-    fn spawn_command_session_replacing(
+    pub(super) fn spawn_command_session_replacing(
         &mut self,
         name: &str,
         spec: CommandSpec,
         replaces: Option<u64>,
     ) {
+        if self.project_safe_mode() {
+            self.set_status(SAFE_MODE);
+            return;
+        }
+        if self.defer_run_replacement(
+            replaces,
+            super::run_configuration_workflows::ReplacementLaunch::Command(
+                name.into(),
+                spec.clone(),
+            ),
+        ) {
+            return;
+        }
         let id = self.next_session_id;
         self.next_session_id += 1;
         let env: std::collections::BTreeMap<String, String> = spec.env.iter().cloned().collect();
@@ -1781,8 +1800,10 @@ mod rerun_tests {
     fn app_with_project(root: &Path) -> IdeApp {
         let mut settings = Settings::default();
         settings.run_console.confirm_rerun = false;
+        settings.trust_project(root);
         let mut app = IdeApp::new(settings, None);
         app.run_panel.settings.confirm_rerun = false;
+        app.project_trust_identity = rustpy_settings::trust::DirectoryIdentity::capture(root).ok();
         app.project = Some(Project {
             root: root.to_path_buf(),
             tree: ProjectTree::new(root.to_path_buf()),
@@ -1958,6 +1979,16 @@ mod rerun_tests {
         id
     }
 
+    fn poll_replacement(app: &mut IdeApp) {
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while app.run_workflows_pending() && std::time::Instant::now() < deadline {
+            app.run_panel.poll();
+            app.poll_run_workflows(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     fn is_running(app: &IdeApp, id: u64) -> bool {
         app.run_panel
             .sessions
@@ -1992,11 +2023,13 @@ mod rerun_tests {
             .upsert(cfg.clone());
         let id = running(&mut app, &cfg);
         app.rerun_session(id);
+        poll_replacement(&mut app);
         let asked = app.run_panel.launcher.is_open();
         let kept_while_asking = is_running(&app, id);
         app.run_panel.launcher.popup = None; // Cancel
         let kept_after_cancel = is_running(&app, id);
         app.rerun_session(id);
+        poll_replacement(&mut app);
         let answered = match app.run_panel.launcher.popup.take() {
             Some(Popup::Prompt {
                 cfg,
@@ -2014,6 +2047,7 @@ mod rerun_tests {
             }
             _ => None,
         };
+        poll_replacement(&mut app);
         let sessions: Vec<(u64, String)> = app
             .run_panel
             .sessions
@@ -2058,6 +2092,7 @@ mod rerun_tests {
         let first_pid = std::fs::read_to_string(dir.0.join("ready")).ok();
         let id = app.run_panel.sessions[0].id;
         app.rerun_session(id);
+        poll_replacement(&mut app);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut second_pid = first_pid.clone();
         while second_pid == first_pid && std::time::Instant::now() < deadline {
@@ -2091,6 +2126,7 @@ mod rerun_tests {
                 text: "valuable output".into(),
             });
         app.rerun_session(id);
+        poll_replacement(&mut app);
         let kept =
             app.run_panel.sessions.iter().any(|s| {
                 s.id == id && s.output.iter().any(|chunk| chunk.text == "valuable output")
@@ -2134,9 +2170,78 @@ mod rerun_tests {
         }
         assert!(!old.is_running());
         app.rerun_session(id);
+        poll_replacement(&mut app);
         app.run_panel.poll();
         app.rerun_session(id);
+        poll_replacement(&mut app);
         assert!(app.run_panel.sessions.iter().any(|s| s.id == id && s.output.iter().any(|chunk| chunk.text == "valuable output")), "repeated failed reruns preserve finished output");
+    }
+
+    #[test]
+    fn missing_rerun_prerequisite_keeps_running_session_and_output() {
+        let dir = scratch("missing-prerequisite");
+        let mut app = app_with_project(&dir.0);
+        let mut cfg = RunConfig::for_script(&dir.0.join("srv.py"));
+        cfg.workflow
+            .before_launch
+            .push(rustpy_project::run_workflow::BeforeLaunch {
+                enabled: true,
+                task: rustpy_project::run_workflow::Task::Configuration {
+                    name: "missing".into(),
+                },
+            });
+        let id = running(&mut app, &cfg);
+        app.run_panel
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id)
+            .unwrap()
+            .output
+            .push(rustpy_run::OutputChunk {
+                kind: rustpy_run::OutputKind::Stdout,
+                text: "valuable output".into(),
+            });
+        app.rerun_session(id);
+        assert!(is_running(&app, id));
+        assert!(!app.run_workflows_pending());
+        assert!(app
+            .run_panel
+            .sessions
+            .iter()
+            .any(|s| s.id == id && s.output.iter().any(|chunk| chunk.text == "valuable output")));
+        stop_all(&mut app);
+    }
+
+    #[test]
+    fn deferred_rerun_is_cancelled_if_configuration_changes_before_retirement() {
+        let dir = scratch("changed-before-retirement");
+        let mut app = app_with_project(&dir.0);
+        let cfg = RunConfig::for_script(&dir.0.join("srv.py"));
+        app.project
+            .as_mut()
+            .unwrap()
+            .run_configs
+            .upsert(cfg.clone());
+        let id = running(&mut app, &cfg);
+        app.rerun_session(id);
+        assert!(
+            app.run_workflows_pending(),
+            "termination must be polled before replacement execution"
+        );
+        app.project
+            .as_mut()
+            .unwrap()
+            .run_configs
+            .configs
+            .iter_mut()
+            .find(|stored| stored.name == cfg.name)
+            .unwrap()
+            .parameters = "changed".into();
+        poll_replacement(&mut app);
+        assert_eq!(app.run_panel.sessions.len(), 1);
+        assert_eq!(app.run_panel.sessions[0].id, id);
+        assert!(!app.run_workflows_pending());
+        stop_all(&mut app);
     }
 
     #[test]
@@ -2157,6 +2262,7 @@ mod rerun_tests {
         );
         app.safe_mode = true;
         app.rerun_session(id);
+        poll_replacement(&mut app);
         let kept = is_running(&app, id) && app.run_panel.sessions.len() == 1;
         stop_all(&mut app);
         assert!(kept, "safe mode must not rerun bare commands");
@@ -2179,6 +2285,7 @@ mod rerun_tests {
             },
         );
         app.rerun_session(id);
+        poll_replacement(&mut app);
         let kept = app.run_panel.sessions.iter().any(|s| s.id == id);
         let failed = app
             .run_panel
@@ -2207,6 +2314,7 @@ mod rerun_tests {
         // Started from `cfg`, which is no longer in the store.
         let id = running(&mut app, &cfg);
         app.rerun_session(id);
+        poll_replacement(&mut app);
         let stored = app
             .project
             .as_ref()
