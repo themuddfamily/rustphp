@@ -442,7 +442,7 @@ fn unittest(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
         let selected = inf.mro(class).iter().find_map(|owner| {
             inf.class_info(owner).and_then(|info| {
                 info.members
-                    .contains_key(&attribute.attr_text())
+                    .contains_key(attribute.attr_text().as_str())
                     .then(|| owner.clone())
             })
         });

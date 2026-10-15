@@ -179,7 +179,7 @@ pub(super) fn run(
         // an uppercase callee is still an ordinary variable.
         if matches!(
             inf.type_of_binding(file, BindingId(index as u32)),
-            Type::Class(_) | Type::TypeVar(_) | Type::DeclaredTypeVar(_)
+            Type::Class(..) | Type::TypeVar(_) | Type::DeclaredTypeVar(_)
         ) {
             continue;
         }

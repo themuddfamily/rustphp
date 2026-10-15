@@ -1,6 +1,7 @@
 //! Additional compiler/type contracts. Unknown and open-world values are not
 //! evidence of a type error; each check requires a concrete static obligation.
-use super::{QuickFix, Sink};
+use super::Sink;
+use crate::inspections::QuickFix;
 use rustpy_core::{Severity, TextRange};
 use rustpy_semantic::{
     db::FileInfo,
