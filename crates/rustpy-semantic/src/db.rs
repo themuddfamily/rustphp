@@ -410,10 +410,6 @@ impl Analysis {
         self.revisions.lock().last
     }
 
-    pub(crate) fn is_snapshot(&self) -> bool {
-        self.frozen
-    }
-
     /// Load a bounded, complete index catalogue on a background thread, then
     /// freeze its source and resolution answers. Cached dependencies are retained.
     /// The caller must also bind/recheck its project/index content generation.
