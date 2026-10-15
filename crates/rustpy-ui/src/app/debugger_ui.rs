@@ -671,9 +671,32 @@ impl IdeApp {
             return Vec::new();
         };
         let doc = &tab.state.doc;
-        self.debug_panel
-            .inline
-            .values_for(d, path, |l| doc.line_text(l), doc.line_count())
+        let mut values = self.debug_panel.inline.values_for(
+            d,
+            path,
+            |line| doc.line_text(line),
+            doc.line_count(),
+        );
+        if d.is_stopped() {
+            for watch in &d.watches {
+                if let Some((watch_path, line)) = d.backend.inline_watches.get(&watch.expression) {
+                    if watch_path == path {
+                        if let Some(result) = &watch.result {
+                            values.push(InlineValue {
+                                line: line.saturating_sub(1),
+                                text: format!(
+                                    "{} = {}",
+                                    watch.expression,
+                                    result.value.chars().take(200).collect::<String>()
+                                ),
+                                changed: false,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        values
     }
 
     /// The value popup under the mouse while suspended; true when it replaces
@@ -807,8 +830,34 @@ impl IdeApp {
         ui.checkbox(&mut workspace.show_special, "Show special variables");
         ui.checkbox(&mut workspace.show_protected, "Show protected variables");
         ui.checkbox(&mut workspace.sort_variables, "Sort variables by name");
+        ui.horizontal(|ui| {
+            ui.label("Debug server host");
+            ui.text_edit_singleline(&mut workspace.server_host);
+            ui.label("Port");
+            ui.add(egui::DragValue::new(&mut workspace.server_port).range(1..=65535));
+        });
+        let server = ui
+            .button("Start Python debug server")
+            .clicked()
+            .then(|| (workspace.server_host.clone(), workspace.server_port));
         ui.add_space(8.0);
         ui.label(egui::RichText::new("Stepping, return values and gevent apply to the next debug session; inline values update at once.").color(dim));
+        if let Some((host, port)) = server {
+            let mut spec = rustpy_project::configuration_types::ConfigurationSpec::new(
+                rustpy_project::configuration_types::ConfigurationType::PythonDebugServer,
+            );
+            spec.host = host;
+            spec.port = port;
+            spec.listen = true;
+            self.launch_config(
+                RunConfig {
+                    name: "Python debug server".into(),
+                    type_options: Some(spec),
+                    ..Default::default()
+                },
+                crate::run_context::RunMode::Debug,
+            );
+        }
     }
 
     /// The Evaluate dialog's result tree; returns an expression to evaluate next.

@@ -1939,7 +1939,8 @@ impl DebugSession {
 
     pub fn remove_watch(&mut self, idx: usize) {
         if idx < self.watches.len() {
-            self.watches.remove(idx);
+            let watch = self.watches.remove(idx);
+            self.backend.inline_watches.remove(&watch.expression);
         }
     }
 

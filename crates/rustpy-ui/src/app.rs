@@ -6594,6 +6594,7 @@ impl IdeApp {
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
         self.sync_shared_editors();
         if self.stack_trace_keys(ui.ctx()) {return;}
+        if matches!(self.dialog,Dialog::None)&&!self.ide_shortcuts_blocked()&&self.debug.as_ref().is_some_and(|session|session.is_stopped())&&ui.input_mut(|input|input.consume_key(egui::Modifiers::CTRL|egui::Modifiers::ALT,egui::Key::F9)){self.debugger_force_run_to_cursor();return;}
         if self.generate_methods_keys(ui.ctx()) {
             return;
         }
@@ -7175,6 +7176,9 @@ impl IdeApp {
                 });
             });
             ui.menu_button("Run", |ui| {
+                if ui.button("Attach to Local Python Process…").clicked(){self.debug_panel.discover_python_processes(self.project.as_ref().and_then(|project|project.interpreter.as_ref()).map(|interpreter|interpreter.path.as_path()));self.bottom=Some(BottomTool::Debug);ui.close();}
+                if ui.add_enabled(self.debug.as_ref().is_some_and(|session|session.is_stopped()),egui::Button::new("Force Run to Cursor").shortcut_text("Ctrl+Alt+F9")).clicked(){self.debugger_force_run_to_cursor();ui.close();}
+
                 for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::ChooseRunConfiguration, Action::ChooseDebugConfiguration, Action::Rerun, Action::RunAnything, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests, Action::RunDoctests, Action::RunWithCoverage, Action::ProfileRun, Action::RunWithConcurrencyDiagram, Action::RestartDebug, Action::ToggleTemporaryLineBreakpoint, Action::MuteBreakpoints, Action::SmartStepInto, Action::RunToCursor, Action::JumpToCursor, Action::ShowExecutionPoint, Action::QuickEvaluateExpression] {
                     item(ui, &mut pending, a);
                 }

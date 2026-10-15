@@ -5,6 +5,7 @@ use std::path::PathBuf;
 pub struct BackendWorkspace {
     pub subprocesses: Vec<Value>,
     pub labels: BTreeMap<String, String>,
+    pub inline_watches: BTreeMap<String, (PathBuf, usize)>,
     pub label_input: String,
     pub value_view: Option<(String, String, String)>,
     pub data_view: Option<Value>,
@@ -34,6 +35,7 @@ impl Default for BackendWorkspace {
         Self {
             subprocesses: Vec::new(),
             labels: BTreeMap::new(),
+            inline_watches: BTreeMap::new(),
             label_input: String::new(),
             value_view: None,
             data_view: None,

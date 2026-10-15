@@ -269,6 +269,13 @@ fn statement_on_disk(path: &Path, line: usize) -> String {
 }
 
 impl DebugPanel {
+    pub fn discover_python_processes(&mut self, interpreter: Option<&Path>) {
+        if let Some(interpreter) = interpreter {
+            self.setup_interpreter = interpreter.to_string_lossy().into_owned();
+        }
+        self.setup_task = Some(rustpy_debug::backend_tasks::BackendTask::processes());
+    }
+
     /// Whether the panel handles the key that the keymap resolved to `action`
     /// itself: F2 (Set Value / Edit Watch) on a selected tree row and completion
     /// (Ctrl+Space) in the debug console, whatever the keymap binds them to.
@@ -1344,6 +1351,21 @@ impl DebugPanel {
                 .clicked()
             {
                 events.push(DebugEvent::Evaluate(expr.clone()));
+                ui.close();
+            }
+            if ui.button("Add Inline Watch").clicked() {
+                let location = session
+                    .current_frame()
+                    .and_then(|frame| frame.path.clone().map(|path| (path, frame.line)));
+                if let Some(location) = location {
+                    session
+                        .backend
+                        .inline_watches
+                        .insert(expr.clone(), location);
+                    if !session.watches.iter().any(|watch| watch.expression == expr) {
+                        session.add_watch(&expr);
+                    }
+                }
                 ui.close();
             }
             if ui.button("Evaluate in Console").clicked() {
