@@ -2404,9 +2404,7 @@ impl IdeApp {
                     diags.extend(d);
                     fixes.extend(f);
                 }
-                tab.state.extra_diagnostics = diags;
-                tab.state.quick_fixes = fixes;
-                tab.state.semantic_version = Some(v);
+                tab.state.set_prose_diagnostics(diags, fixes);
             }
             return;
         }

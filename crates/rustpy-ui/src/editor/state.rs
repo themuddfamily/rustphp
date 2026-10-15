@@ -28,6 +28,16 @@ use super::textmate::{TextMateHighlight, FRAME_BUDGET, LOOKAHEAD_LINES};
 /// Lines Copy as Rich Text may tokenize beyond what the view already has.
 const RICH_COPY_EXTRA_LINES: usize = 3_000;
 
+/// Independently owned prose results; displayed data fixes must never become
+/// the source of a later merge, even after repeated renderer frames.
+#[derive(Debug)]
+struct ProseFindings {
+    document: DocumentId,
+    version: u64,
+    diagnostics: Vec<Diagnostic>,
+    fixes: Vec<(TextRange, Vec<rustpy_analysis::inspections::QuickFix>)>,
+}
+
 /// Language of the edited file (drives highlighting and smart keys).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
@@ -430,6 +440,7 @@ pub struct EditorState {
     pub inlay_hints: Vec<rustpy_semantic::features::InlayHint>,
     /// Quick fixes per diagnostic range (parallel to `extra_diagnostics` entries that have fixes).
     pub quick_fixes: Vec<(TextRange, Vec<rustpy_analysis::inspections::QuickFix>)>,
+    prose_findings: Option<ProseFindings>,
     /// Usages of the symbol under the caret: `(range, is_write)`.
     pub usage_highlights: Vec<(TextRange, bool)>,
     /// Caret offset the usage highlights were computed for.
@@ -511,6 +522,7 @@ impl EditorState {
             plugin_diagnostics: None,
             inlay_hints: Vec::new(),
             quick_fixes: Vec::new(),
+            prose_findings: None,
             usage_highlights: Vec::new(),
             usage_highlight_caret: None,
             semantic_version: None,
@@ -1250,6 +1262,7 @@ impl EditorState {
         // Findings of the previous language (plain-text spelling and grammar).
         self.extra_diagnostics.clear();
         self.quick_fixes.clear();
+        self.prose_findings = None;
         self.semantic_version = None;
     }
 
@@ -1312,6 +1325,7 @@ impl EditorState {
         self.synced_version = None;
         self.extra_diagnostics.clear();
         self.quick_fixes.clear();
+        self.prose_findings = None;
         self.inlay_hints.clear();
         self.redetect_indent();
     }
@@ -1563,9 +1577,29 @@ impl EditorState {
         diagnostics
     }
 
+    /// Publish prose analysis independently of structural language results.
+    pub fn set_prose_diagnostics(
+        &mut self,
+        diagnostics: Vec<Diagnostic>,
+        fixes: Vec<(TextRange, Vec<rustpy_analysis::inspections::QuickFix>)>,
+    ) {
+        self.prose_findings = Some(ProseFindings {
+            document: self.doc.identity(),
+            version: self.doc.version(),
+            diagnostics: diagnostics.clone(),
+            fixes: fixes.clone(),
+        });
+        self.extra_diagnostics = diagnostics;
+        self.quick_fixes = fixes;
+        self.semantic_version = Some(self.doc.version());
+    }
+
     fn built_in_diagnostics(&mut self) -> Vec<Diagnostic> {
         use rustpy_settings::inspection_profiles::HighlightingLevel;
         if self.inspection_level == HighlightingLevel::None {
+            if data_syntax::supports(self.language) {
+                self.quick_fixes.clear();
+            }
             return Vec::new();
         }
         if self.language == Language::Cython {
@@ -1599,6 +1633,14 @@ impl EditorState {
                 self.quick_fixes.clear();
             } else {
                 self.quick_fixes = self.data_syntax.fixes.clone();
+                if let Some(prose) = self.prose_findings.as_ref().filter(|prose| {
+                    prose.document == self.doc.identity()
+                        && prose.version == self.doc.version()
+                        && self.semantic_version == Some(prose.version)
+                }) {
+                    diagnostics.extend(prose.diagnostics.iter().cloned());
+                    self.quick_fixes.extend(prose.fixes.iter().cloned());
+                }
             }
             if let Some((version, external)) = &self.external_diagnostics {
                 if *version == self.doc.version() {
@@ -1607,7 +1649,11 @@ impl EditorState {
             }
             return diagnostics;
         }
-        let mut diagnostics = if self.semantic_version == Some(self.doc.version()) {
+        let semantic_current = self.semantic_version == Some(self.doc.version())
+            && self.prose_findings.as_ref().is_none_or(|prose| {
+                prose.document == self.doc.identity() && prose.version == self.doc.version()
+            });
+        let mut diagnostics = if semantic_current {
             self.extra_diagnostics.clone()
         } else {
             syntax_support::diagnostics(self.syntax())

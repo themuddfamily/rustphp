@@ -81,6 +81,9 @@ impl Cache {
                 return diagnostics.clone();
             }
         }
+        // Every new authority replaces the old fix payload, including limit
+        // and pending results that cannot publish any actionable ranges.
+        self.fixes.clear();
         // Refuse before rope flattening; large-file and binary/viewer presentation
         // must not cause synchronous parsing of arbitrary source sizes.
         let diagnostics = if usize::from(doc.len()) > MAX_BYTES {
@@ -137,7 +140,6 @@ impl Cache {
                 }
             }
 
-            self.fixes.clear();
             if let Some(path) = path {
                 for problem in
                     rustpy_analysis::inspections::framework_tools::documents::inspect_with_inputs(
@@ -155,6 +157,7 @@ impl Cache {
         if doc.identity() != key.document || doc.version() != key.version {
             // A shared editor changed during snapshot/parse: never publish an old
             // result as diagnostics for its new version, or cache it.
+            self.fixes.clear();
             return vec![Diagnostic::warning(
                 TextRange::empty(TextSize::new(0)),
                 "data-syntax-pending",
@@ -475,6 +478,72 @@ mod tests {
             assert!(!state.doc.can_undo());
         }
     }
+    #[test]
+    fn markdown_structural_frames_preserve_current_prose_fixes_without_accumulating() {
+        use rustpy_analysis::inspections::QuickFix;
+        let source = "the the π\n# First\n### Third\n";
+        let mut state = EditorState::from_text(source, Language::Markdown);
+        state.path = Some(PathBuf::from("notes.md"));
+        let range = TextRange::new(TextSize::new(0), TextSize::new(7));
+        state.set_prose_diagnostics(
+            vec![Diagnostic::warning(range, "Grammar", "Repeated word")],
+            vec![(
+                range,
+                vec![QuickFix {
+                    title: "Replace with 'the'".into(),
+                    edits: vec![(range, "the".into())],
+                }],
+            )],
+        );
+        for _ in 0..3 {
+            let diagnostics = state.diagnostics();
+            assert!(
+                diagnostics.iter().any(|d| d.code == "Markdown"),
+                "{diagnostics:?}"
+            );
+            assert_eq!(
+                diagnostics.iter().filter(|d| d.code == "Grammar").count(),
+                1
+            );
+            assert_eq!(state.quick_fixes.len(), 1);
+        }
+        // Read-only documents retain discoverable fixes, but refuse their edits.
+        state.doc.set_read_only(true);
+        state.diagnostics();
+        let edits = state.quick_fixes[0].1[0].edits.clone();
+        state.apply_text_edits(edits, "Grammar correction");
+        assert_eq!(state.doc.text(), source);
+        assert!(!state.doc.can_undo());
+        // Replacing a document at the same numeric version is a new authority.
+        state.doc = Document::new(source);
+        let diagnostics = state.diagnostics();
+        assert!(!diagnostics.iter().any(|d| d.code == "Grammar"));
+        assert!(state.quick_fixes.is_empty());
+        // A fresh publication can be hidden by Syntax mode and restored without
+        // destroying its separately owned fixes or reviving a replaced snapshot.
+        state.set_prose_diagnostics(
+            vec![Diagnostic::warning(range, "Grammar", "Repeated word")],
+            vec![(
+                range,
+                vec![QuickFix {
+                    title: "Fix repeat".into(),
+                    edits: vec![],
+                }],
+            )],
+        );
+        state.inspection_level = rustpy_settings::inspection_profiles::HighlightingLevel::Syntax;
+        assert!(!state.diagnostics().iter().any(|d| d.code == "Grammar"));
+        assert!(state.quick_fixes.is_empty());
+        state.inspection_level = rustpy_settings::inspection_profiles::HighlightingLevel::All;
+        assert!(state.diagnostics().iter().any(|d| d.code == "Grammar"));
+        assert_eq!(state.quick_fixes.len(), 1);
+        state.semantic_version = None;
+        assert!(!state.diagnostics().iter().any(|d| d.code == "Grammar"));
+        assert!(state.quick_fixes.is_empty());
+        state.set_language(Language::PlainText);
+        assert!(state.diagnostics().is_empty());
+    }
+
     #[test]
     fn semantic_result_for_same_version_cannot_hide_nonpython_syntax_errors() {
         let mut state = EditorState::from_text("[", Language::Json);
