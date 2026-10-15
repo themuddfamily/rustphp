@@ -42,6 +42,10 @@ pub enum Command {
     Http(HttpArgs),
     /// Language server over stdio.
     Lsp,
+    RemoteServer {
+        root: PathBuf,
+        admit_client: bool,
+    },
     /// `rustpy [--line N] [--column M] [--wait] [path …]`: the IDE.
     Open(OpenArgs),
     /// `rustpy diff <left> <right> [<base>]`.
@@ -283,6 +287,7 @@ pub const COMMANDS: &[&str] = &[
     "format",
     "inspect",
     "lsp",
+    "remote-server",
     "completions",
     "install-launcher",
     "diagnostics",
@@ -483,6 +488,49 @@ where
         Some("test") => {
             it.next();
             parse_test(&mut it, &mut global)?
+        }
+        Some("remote-server") => {
+            it.next();
+            let mut root = None;
+            let mut admitted = false;
+            let mut help = false;
+            while let Some(arg) = it.next() {
+                if global_option(&arg, &mut it, &mut global, Some("remote-server"))? {
+                    continue;
+                }
+                match arg.as_str() {
+                    "--root" => {
+                        if root.is_some() {
+                            return Err(ArgError::new(
+                                Some("remote-server"),
+                                "--root specified twice",
+                            ));
+                        }
+                        root = Some(PathBuf::from(it.value("--root", Some("remote-server"))?));
+                    }
+                    "--admit-client" => {
+                        it.reject_inline(&arg, Some("remote-server"))?;
+                        admitted = true;
+                    }
+                    "--help" | "-h" => help = true,
+                    _ => {
+                        return Err(ArgError::new(
+                            Some("remote-server"),
+                            format!("unexpected argument '{arg}'"),
+                        ))
+                    }
+                }
+            }
+            if help {
+                Command::Help(Some("remote-server".into()))
+            } else {
+                Command::RemoteServer {
+                    root: root.ok_or_else(|| {
+                        ArgError::new(Some("remote-server"), "--root is required")
+                    })?,
+                    admit_client: admitted,
+                }
+            }
         }
         Some("lsp") => {
             it.next();
@@ -1218,6 +1266,25 @@ fn parse_install_launcher(it: &mut Args, global: &mut GlobalOptions) -> Result<C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gateway_requires_captured_root_and_preserves_explicit_admission() {
+        assert!(parse(["remote-server"]).is_err());
+        assert!(
+            matches!(p(&["remote-server","--root","/chosen root","--admit-client"]).command,Command::RemoteServer{root,admit_client:true} if root==PathBuf::from("/chosen root"))
+        );
+        assert!(matches!(
+            p(&["remote-server", "--root", "/chosen"]).command,
+            Command::RemoteServer {
+                admit_client: false,
+                ..
+            }
+        ));
+        assert!(!crate::opens_window(
+            &p(&["remote-server", "--root", "/chosen"]).command
+        ));
+        assert!(parse(["remote-server", "--root", "/a", "--root", "/b"]).is_err());
+    }
 
     fn p(args: &[&str]) -> Cli {
         parse(args.iter().copied()).unwrap_or_else(|e| panic!("{args:?}: {e}"))

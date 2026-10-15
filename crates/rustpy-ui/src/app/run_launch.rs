@@ -217,6 +217,7 @@ impl IdeApp {
 
     /// Project view Run / Debug: a script, a test file or the tests of a directory.
     pub(super) fn launch_path(&mut self, path: &Path, mode: RunMode) {
+        if self.remote_development_document_run(path,mode){return;}
         let cfg = run_context::config_for_path(&self.project_root(), path);
         self.launch_context(cfg, mode);
     }
@@ -885,6 +886,7 @@ impl IdeApp {
             self.run_tests(vec![target], "");
             return;
         }
+        if self.remote_development_document_run(&path,mode){return;}
         if self.deployment_document_run(&path,mode){return;}
         let text = self.tabs[i].state.doc.text();
         let Some(target) = run_context::target_at(&root, &path, &text, line) else {

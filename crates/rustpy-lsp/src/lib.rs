@@ -15,6 +15,7 @@
 //! ever written to stdout (logs go to stderr and the IDE log file).
 
 mod caps;
+pub mod gateway;
 mod code_actions;
 mod completion;
 mod config;

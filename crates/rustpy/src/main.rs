@@ -38,6 +38,17 @@ fn main() -> ExitCode {
         return exit(2);
     }
     // Stdio belongs to the protocol; initialize logging only after global options.
+    if let Command::RemoteServer { root, admit_client } = &cli.command {
+        rustpy_cli::attach_parent_console();
+        logging::init(cli.global.verbose, logging::Mode::Protocol);
+        return match rustpy_lsp::gateway::run_stdio(root.clone(), *admit_client) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("rustpy remote-server: {error}");
+                ExitCode::from(1)
+            }
+        };
+    }
     if cli.command == Command::Lsp {
         rustpy_cli::attach_parent_console();
         logging::init(cli.global.verbose, logging::Mode::Protocol);

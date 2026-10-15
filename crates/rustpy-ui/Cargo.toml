@@ -16,6 +16,7 @@ flate2 = "1"
 roxmltree = "=0.20.0"
 tempfile.workspace = true
 rustpy-project.workspace = true
+rustpy-lsp.workspace = true
 rustpy-core.workspace = true
 rustpy-text.workspace = true
 rustpy-syntax.workspace = true

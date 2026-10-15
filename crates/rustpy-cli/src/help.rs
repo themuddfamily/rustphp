@@ -18,6 +18,7 @@ Usage:
   rustpy inspect <project> <profile> <output-dir> [options]
   rustpy test [options] [<target> ...] [-- <framework-argument> ...]
   rustpy lsp [global options]
+  rustpy remote-server --root <absolute-directory> --admit-client
   rustpy completions <bash|zsh|fish|powershell>
   rustpy install-launcher [<dir-or-file>] [--force]
   rustpy diagnostics [--output <archive.tar.gz>]
@@ -231,6 +232,7 @@ pub fn usage(command: Option<&str>) -> String {
         Some("format") => FORMAT,
         Some("inspect") => INSPECT,
         Some("test") => TEST,
+        Some("remote-server") => "Usage: rustpy remote-server --root DIRECTORY --admit-client\n\nRuns the bounded Gateway protocol over stdio for one explicitly admitted client. Requires matching client/server versions. Does not execute project startup hooks or probe interpreters. Use an authenticated SSH/container/WSL transport.\n",
         Some("lsp") => "Usage: rustpy lsp [global options]\n\nRuns the language server over stdio. Logs never go to stdout.\nGlobal options are accepted before or after lsp.\n",
         Some("completions") => COMPLETIONS,
         Some("install-launcher") => INSTALL_LAUNCHER,

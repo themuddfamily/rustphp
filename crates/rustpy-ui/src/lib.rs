@@ -34,6 +34,7 @@ pub mod git_jobs;
 pub mod git_panel;
 mod github_panel;
 pub mod hierarchy_panel;
+mod remote_gateway;
 pub mod history_store;
 pub mod http_panel;
 pub mod i18n;

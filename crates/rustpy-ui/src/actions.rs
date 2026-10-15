@@ -524,6 +524,7 @@ actions! {
     HelpTopics => ("HelpTopics", "Help", ["F1"]),
     WelcomeGuide => ("Help.WelcomeGuide", "Welcome Guide", []),
     GettingStarted => ("Help.GettingStarted", "Getting Started", []),
+    RemoteDevelopment => ("RemoteDevelopment.Open", "Remote Development…", []),
     StartGuidedTour => ("Help.GuidedTour", "Start Guided Tour", []),
     ProductivityGuide => ("Help.ProductivityGuide", "Productivity Guide", []),
     AccessibilityGuide => ("Help.AccessibilityGuide", "Accessibility Guide", []),

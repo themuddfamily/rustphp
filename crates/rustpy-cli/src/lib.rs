@@ -113,7 +113,11 @@ pub fn run_headless(
     }
     let code = match command {
         Command::Test(args) => test::run(args, &rustpy_settings::Settings::load(), out, err),
-        Command::Open(_) | Command::Diff(_) | Command::Merge(_) | Command::Lsp => return None,
+        Command::Open(_)
+        | Command::Diff(_)
+        | Command::Merge(_)
+        | Command::Lsp
+        | Command::RemoteServer { .. } => return None,
         Command::Help(topic) => {
             let _ = out.write_all(help::usage(topic.as_deref()).as_bytes());
             0

@@ -308,6 +308,7 @@ mod updates_ui;
 mod help_workspace;
 mod collaboration_ui;
 mod ai_inline;
+mod remote_development;
 mod vcs_gutter;
 pub mod window_lifecycle;
 mod workspace_ui;
@@ -956,6 +957,7 @@ pub struct IdeApp {
     updates: updates_ui::UpdatesUi,
     help_workspace: help_workspace::State,
     settings_sync: settings_sync::State,
+    remote_development: remote_development::State,
     endpoints_panel: crate::endpoints_panel::EndpointsPanel,
     deploy: crate::deploy_ui::DeployUi,
     ai_panel: crate::ai_panel::AiPanel,
@@ -1291,6 +1293,7 @@ impl IdeApp {
             updates: Default::default(),
             help_workspace: Default::default(),
             settings_sync: Default::default(),
+            remote_development: Default::default(),
             docs: Default::default(),
             bg: Default::default(),
             diagnostic_export: Default::default(),
@@ -2126,6 +2129,7 @@ impl IdeApp {
             let Some(path) = tab.state.path.clone() else {
                 continue;
             };
+            if remote_development::is_remote_mirror(&path) { continue; }
             // Large-file mode: nothing is analysed (code insight syncs on demand).
             if tab.state.language != Language::Python
                 || path.starts_with("<typeshed>")
@@ -2149,6 +2153,7 @@ impl IdeApp {
         }
         let Some(i) = self.active else { return };
         let grammar_settings = self.settings.inspections.clone();
+        if self.remote_bound(i) { return; }
         if grammar_settings.grammar
             && !grammar_settings
                 .disabled_inspections
@@ -2760,6 +2765,7 @@ impl IdeApp {
 
     /// Pushes the active document's text into the analysis immediately (for chained refactorings).
     fn sync_analysis_now(&mut self) {
+        if self.active.is_some_and(|i| self.remote_bound(i)) { return; }
         self.apply_documentation_policy();
         let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
             return;
@@ -2783,6 +2789,7 @@ impl IdeApp {
     }
 
     fn analysis_file(&self, i: usize) -> Option<(Arc<Analysis>, Arc<rustpy_semantic::FileInfo>)> {
+        if self.remote_bound(i) { return None; }
         self.apply_documentation_policy();
         let analysis = self.project.as_ref()?.analysis.clone();
         // A large-file placeholder holds no text (not loaded): nothing to analyse.
@@ -2858,6 +2865,7 @@ impl IdeApp {
     }
 
     fn open_completion(&mut self, explicit: bool) {
+        if self.open_remote_completion(explicit) { return; }
         if self.web_completion(explicit){return;}
         if self.open_deployment_completion(explicit){return;}
         if self.open_data_completion(explicit){return;}
@@ -5143,6 +5151,7 @@ impl IdeApp {
     }
 
     fn save_tab(&mut self, i: usize) -> bool {
+        if let Some(saved) = self.remote_development_save(i) { return saved; }
         self.save_tab_prepared(i)
     }
 
@@ -5443,6 +5452,7 @@ impl IdeApp {
         self.reconcile_document_markers();
         self.bg.freeze.note_action(action.text());
         self.learn_observe(action);
+        if self.remote_development_action(action) { return; }
         self.macro_record_action(action);
         if self.route_other_vcs_action(action) {return;}
         if let Some(digit) = action.bookmark_digit() {
@@ -5574,6 +5584,7 @@ impl IdeApp {
                 self.dialog = Dialog::Structural(Box::new(st));
             }
             HelpTopics => self.dialog = Dialog::HelpTopics,
+            RemoteDevelopment => self.remote_development.open = true,
             WelcomeGuide | GettingStarted | StartGuidedTour | ProductivityGuide | AccessibilityGuide | ContactSupport | SubmitFeedback | EditCustomProperties | OnlineHelp => self.help_action(action, ctx),
             TipOfTheDay => self.dialog = Dialog::TipOfTheDay(0),
             CheckForUpdates => self.check_for_updates(),
@@ -7321,6 +7332,7 @@ impl IdeApp {
                 item(ui,&mut pending,Action::WebDevelopment);
                 item(ui, &mut pending, Action::CodeWithMe);
                 item(ui, &mut pending, Action::AiInlineCompletion);
+                item(ui, &mut pending, Action::RemoteDevelopment);
                 item(ui,&mut pending,Action::DataFileTools);
                 item(ui, &mut pending, Action::Frameworks);
                 item(ui, &mut pending, Action::AnalyzeStackTrace);
@@ -11458,6 +11470,7 @@ impl eframe::App for IdeApp {
         self.draw_notifications(&ctx);
         self.layout_frame_end(&ctx);
         self.help_workspace_tick(&ctx);
+        self.remote_development_tick(&ctx);
         self.diagnostics_workspace_ui(&ctx);
         self.frame_count += 1;
         if self.run_on_start && self.frame_count == 3 {
