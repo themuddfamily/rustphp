@@ -115,10 +115,12 @@ pub(super) fn run(file: &FileInfo, sink: &mut Sink) {
                             .resolve(file.scopes.scope_at(node.text_range().start()), "__class__")
                             .is_none()
                     {
-                        error(
-                            &node,
+                        sink.push(
+                            node.text_range(),
+                            Severity::Warning,
+                            "PyClassCell",
                             "__class__ cell is only available in a class method",
-                            sink,
+                            Vec::new(),
                         );
                     }
                 }
