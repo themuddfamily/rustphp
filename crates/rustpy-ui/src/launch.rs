@@ -438,9 +438,11 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
             // through its own Increase/Decrease Font Size actions instead.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
             crate::netsec::install_certificate_prompts(&cc.egui_ctx);
+            #[cfg(target_os="macos")]
             let mut initial_endpoint=Some(server);
             #[cfg(target_os="macos")]
             let mut native_host=if native_host_enabled {Some(native_project_windows::Host::new(&cc.egui_ctx,initial_endpoint.take().unwrap(),config_dir.clone(),global.clone()).map_err(std::io::Error::other)?)}else{None};
+            #[cfg(target_os="macos")]
             let server=match initial_endpoint {Some(server)=>server,None=>Server::start_secondary(&config_dir)?};
             let startup::StartupWindow {
                 mut app,
