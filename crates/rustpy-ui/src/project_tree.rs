@@ -193,6 +193,7 @@ pub struct ProjectTree {
     pub extended_definitions: Vec<PathBuf>,
     drag_paths: Vec<PathBuf>,
     flatten_fallback: HashSet<PathBuf>,
+    flattened_packages: HashSet<PathBuf>,
     pub root: PathBuf,
     pub expanded: HashSet<PathBuf>,
     pub source_roots: HashSet<PathBuf>,
@@ -253,6 +254,7 @@ impl ProjectTree {
             extended_definitions: Vec::new(),
             drag_paths: Vec::new(),
             flatten_fallback: HashSet::new(),
+            flattened_packages: HashSet::new(),
             root: root.clone(),
             expanded: HashSet::new(),
             source_roots: HashSet::new(),
@@ -457,9 +459,6 @@ impl ProjectTree {
                 Err(_) => Vec::new(),
             }
         };
-        if self.options.flatten_packages && dir.join("__init__.py").is_file() {
-            entries.retain(|entry| !entry.is_dir || !entry.path.join("__init__.py").is_file());
-        }
         entries.sort_by(|a, b| {
             b.is_dir
                 .cmp(&a.is_dir)
@@ -472,6 +471,7 @@ impl ProjectTree {
     pub fn configure(&mut self, options: &rustpy_settings::ProjectViewSettings) {
         if self.options != *options {
             self.flatten_fallback.clear();
+            self.flattened_packages.clear();
         }
         self.options = options.clone();
     }
@@ -619,6 +619,8 @@ impl ProjectTree {
                                 self.flatten_fallback.insert(entry.path.clone());
                                 expanded.push(entry.clone());
                             } else {
+                                self.flattened_packages
+                                    .extend(flattened.iter().map(|package| package.path.clone()));
                                 expanded.extend(flattened);
                             }
                             break;
@@ -638,6 +640,9 @@ impl ProjectTree {
                 }
             }
             entries = expanded;
+        }
+        if flatten && self.flattened_packages.contains(dir) {
+            entries.retain(|entry| !entry.is_dir || !self.package_directory(&entry.path));
         }
         entries.sort_by(|a, b| {
             (if self.options.folders_first {
@@ -2706,6 +2711,7 @@ mod project_view_feature_tests {
     #[test]
     fn compact_and_flat_packages_preserve_resource_siblings_and_all_package_levels() {
         let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("__init__.py"), "").unwrap();
         for directory in ["a", "a/b", "a/b/c", "a/assets"] {
             std::fs::create_dir_all(root.path().join(directory)).unwrap();
         }
