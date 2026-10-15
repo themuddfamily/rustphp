@@ -7,6 +7,7 @@ rust-version.workspace = true
 description = "RustPy IDE: test discovery and pytest/unittest/behave/Twisted Trial runner with streamed results"
 
 [dependencies]
+rustpy-run.workspace = true
 rustpy-syntax.workspace = true
 rustpy-gherkin.workspace = true
 anyhow.workspace = true

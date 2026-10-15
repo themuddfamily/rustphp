@@ -17,6 +17,10 @@ rustpy-semantic.workspace = true
 rustpy-analysis.workspace = true
 rustpy-search.workspace = true
 rustpy-project.workspace = true
+rustpy-test.workspace = true
+rustpy-run.workspace = true
+which.workspace = true
+ctrlc = { version = "3.4", features = ["termination"] }
 rustpy-vcs.workspace = true
 rustpy-regex.workspace = true
 rustpy-spell.workspace = true

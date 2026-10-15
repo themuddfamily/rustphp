@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -479,6 +479,7 @@ pub struct TestRun {
     interpreter: PathBuf,
     rx: Receiver<Raw>,
     child: Option<Arc<Mutex<Child>>>,
+    tree: Arc<rustpy_run::ProcessTree>,
     mode: Mode,
     /// Events produced before the process printed anything (static collection).
     pending: Vec<TestEvent>,
@@ -809,14 +810,18 @@ impl TestRun {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
+        rustpy_run::ProcessTree::prepare(&mut cmd);
         let mut child = cmd
             .spawn()
             .with_context(|| format!("Cannot run program \"{}\"", interpreter.display()))?;
+        let tree = match rustpy_run::ProcessTree::new(&mut child) {
+            Ok(tree) => Arc::new(tree),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error).context("Cannot own test process tree");
+            }
+        };
         let (tx, rx) = channel();
         if let Some(out) = child.stdout.take() {
             spawn_reader(out, false, tx.clone());
@@ -830,12 +835,20 @@ impl TestRun {
         }
         let child = Arc::new(Mutex::new(child));
         let watcher = child.clone();
+        let watcher_tree = tree.clone();
         std::thread::spawn(move || {
             let status = loop {
-                let r = watcher.lock().map(|mut c| c.try_wait().ok().flatten());
+                let r = watcher.lock().map(|mut c| watcher_tree.poll(&mut c));
                 match r {
-                    Ok(Some(s)) => break s,
-                    Ok(None) => std::thread::sleep(Duration::from_millis(30)),
+                    Ok(Ok(Some(s))) => break s,
+                    Ok(Ok(None)) => std::thread::sleep(Duration::from_millis(30)),
+                    Ok(Err(_)) => {
+                        if let Ok(mut child) = watcher.lock() {
+                            watcher_tree.force(&mut child);
+                        }
+                        let _ = tx.send(Raw::Exited(-1));
+                        return;
+                    }
                     Err(_) => return,
                 }
             };
@@ -851,6 +864,7 @@ impl TestRun {
             interpreter: interpreter.to_path_buf(),
             rx,
             child: Some(child),
+            tree,
             mode,
             pending,
             eofs: 0,
@@ -953,45 +967,17 @@ impl TestRun {
         self.started.elapsed()
     }
 
-    /// Terminates the test process (and its process group on Unix).
+    /// Terminates and reaps the owned group/job, including descendants. The
+    /// reader threads still deliver buffered output and the terminal event.
     pub fn stop(&mut self) {
         if let Some(child) = &self.child {
             if let Ok(mut c) = child.lock() {
-                #[cfg(unix)]
-                {
-                    let pid = c.id() as i32;
-                    // SAFETY: plain libc call with a valid pid and signal number.
-                    unsafe {
-                        kill(-pid, 15);
-                    }
-                    std::thread::sleep(Duration::from_millis(150));
-                }
-                #[cfg(windows)]
-                {
-                    if let Ok(mut killer) = Command::new("taskkill.exe")
-                        .args(["/F", "/T", "/PID", &c.id().to_string()])
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn()
-                    {
-                        let deadline = Instant::now() + Duration::from_millis(250);
-                        while matches!(killer.try_wait(), Ok(None)) && Instant::now() < deadline {
-                            std::thread::sleep(Duration::from_millis(10));
-                        }
-                        let _ = killer.kill();
-                        let _ = killer.wait();
-                    }
-                }
-                let _ = c.kill();
+                let _ = self.tree.interrupt(&mut c);
+                std::thread::sleep(Duration::from_millis(150));
+                self.tree.force(&mut c);
             }
         }
     }
-}
-
-#[cfg(unix)]
-extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
 }
 
 impl Drop for TestRun {
@@ -1803,11 +1789,9 @@ class Case(unittest.TestCase):
             err.message.contains("does_not_exist") || err.traceback.contains("does_not_exist"),
             "{err:?}"
         );
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, TestEvent::Done(s) if s.errors == 1))
-        );
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, TestEvent::Done(s) if s.errors == 1)));
     }
 
     const KEYWORD_ASSERTS: &str = r#"import unittest
@@ -2566,29 +2550,23 @@ def test_teardown_error(broken_teardown):
             .is_success(),
             "runners that report no exit code"
         );
-        assert!(
-            !Summary {
-                failed: 1,
-                exit_code: Some(1),
-                ..passed.clone()
-            }
-            .is_success()
-        );
+        assert!(!Summary {
+            failed: 1,
+            exit_code: Some(1),
+            ..passed.clone()
+        }
+        .is_success());
         // pytest: "ERROR: not found" (usage error) and "no tests collected".
-        assert!(
-            !Summary {
-                exit_code: Some(4),
-                ..Default::default()
-            }
-            .is_success()
-        );
-        assert!(
-            !Summary {
-                exit_code: Some(5),
-                ..Default::default()
-            }
-            .is_success()
-        );
+        assert!(!Summary {
+            exit_code: Some(4),
+            ..Default::default()
+        }
+        .is_success());
+        assert!(!Summary {
+            exit_code: Some(5),
+            ..Default::default()
+        }
+        .is_success());
         assert!(
             !Summary {
                 exit_code: Some(0),
@@ -2598,13 +2576,11 @@ def test_teardown_error(broken_teardown):
             "unittest exits 0 when it ran nothing"
         );
         // Interrupted or crashed after some passes.
-        assert!(
-            !Summary {
-                exit_code: Some(2),
-                ..passed
-            }
-            .is_success()
-        );
+        assert!(!Summary {
+            exit_code: Some(2),
+            ..passed
+        }
+        .is_success());
     }
 
     /// QA: the gutter ▶ of a method ran `file::method` (no class); pytest
@@ -2756,11 +2732,9 @@ def test_teardown_error(broken_teardown):
         )
         .unwrap();
         let events = run_to_end(&mut missing);
-        assert!(
-            events
-                .iter()
-                .any(|event| matches!(event,TestEvent::Done(summary)if summary.errors==1))
-        );
+        assert!(events
+            .iter()
+            .any(|event| matches!(event,TestEvent::Done(summary)if summary.errors==1)));
     }
 }
 

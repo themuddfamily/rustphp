@@ -12,6 +12,7 @@ pub use rustpy_project::interpreter;
 pub mod process;
 pub mod redirect_input;
 mod process_tree;
+pub use process_tree::ProcessTree;
 pub mod pty_owner;
 pub use pty_owner::PtyOwner;
 pub mod process_owner;

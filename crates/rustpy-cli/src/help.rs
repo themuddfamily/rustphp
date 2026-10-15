@@ -16,6 +16,7 @@ Usage:
   rustpy http <file.http> [--env name] [--request name-or-index] [--var key=value] [--timeout ms] [--json]
   rustpy format [options] <path> ...
   rustpy inspect <project> <profile> <output-dir> [options]
+  rustpy test [options] [<target> ...] [-- <framework-argument> ...]
   rustpy lsp [global options]
   rustpy completions <bash|zsh|fish|powershell>
   rustpy install-launcher [<dir-or-file>] [--force]
@@ -33,6 +34,7 @@ Opening files and projects:
   --new-window          Start another window instead of using the running one.
 
 Global options:
+  --headless            Refuse every command that opens or forwards to a GUI window.
   --config-dir <dir>    Settings, templates and schemes (default ~/.config/rustpy;
                         also RUSTPY_CONFIG_DIR). Each directory has its own instance.
   --system-dir <dir>    Local History and logs (default: the configuration directory;
@@ -153,6 +155,36 @@ Exit status: 0 when no problem has the Error severity, 1 when some do, 2 when th
 inspection could not run (bad arguments, unknown profile, unwritable output).
 ";
 
+const TEST: &str = "\
+Usage: rustpy [--headless] test [options] [<target> ...] [-- <framework-argument> ...]
+
+Runs the IDE test engine without a window. Targets use paths or pytest-style node
+ids; absent targets run the project suite. Framework arguments after -- are passed
+unchanged as argv, without a shell.
+
+  --project <dir>       Project root (default: current directory).
+  --framework <name>    auto, pytest, unittest, doctest, nose, nose2, trial, behave,
+                        tox or lettuce (default: configured runner, then detection).
+  --interpreter <path>  Override module/project SDK, local .venv/venv and PATH Python.
+  --cwd <dir>           Working directory relative to the project (where supported).
+  --python-option <arg> Repeat for interpreter options such as -X and dev.
+  --env <NAME=value>    Repeat for environment overrides; inherited by default.
+  --no-inherit-env      Start the test process with an empty environment.
+  --timeout <seconds>   Positive deadline, including automatic framework detection.
+  --json               Write one JSON result object; console output goes to stderr.
+  --junit <file>        Also write a JUnit XML report (relative to launcher cwd).
+
+Project settings supply framework, pytest arguments/path and unittest discovery
+preferences. Explicit command options win. SIGINT, SIGTERM/SIGHUP (Unix) and
+Ctrl-C/Break (Windows) stop the owned test process tree and drain final results.
+
+Exit status: 0 passed, 1 failures, 2 setup/protocol/report error, 5 no tests,
+124 timeout, 130 cancellation. A runner's nonzero exit never counts as a pass.
+
+Example:
+  rustpy --headless test --project . --framework pytest --junit tests.xml -- -q
+";
+
 const COMPLETIONS: &str = "\
 Usage: rustpy completions <bash|zsh|fish|powershell>
 
@@ -198,6 +230,7 @@ pub fn usage(command: Option<&str>) -> String {
         Some("http") => "Usage: rustpy http <file.http> [--env name] [--request name-or-index] [--var key=value] [--timeout ms] [--json]\n\nRuns captured HTTP requests, environments, authentication helpers, JavaScript handlers and protocol adapters. Exit 0 when all requests and assertions succeed; 1 on request failures; 2 on invalid input.\n",
         Some("format") => FORMAT,
         Some("inspect") => INSPECT,
+        Some("test") => TEST,
         Some("lsp") => "Usage: rustpy lsp [global options]\n\nRuns the language server over stdio. Logs never go to stdout.\nGlobal options are accepted before or after lsp.\n",
         Some("completions") => COMPLETIONS,
         Some("install-launcher") => INSTALL_LAUNCHER,

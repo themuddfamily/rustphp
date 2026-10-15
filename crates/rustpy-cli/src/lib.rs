@@ -21,6 +21,7 @@ pub mod profile;
 pub mod quit_coordinator;
 pub mod report;
 pub mod style;
+pub mod test;
 pub mod window_admission;
 pub mod window_registry;
 pub mod window_sessions;
@@ -103,7 +104,15 @@ pub fn run_headless(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Option<i32> {
+    if _global.headless && opens_window(command) {
+        let _ = writeln!(
+            err,
+            "rustpy: --headless forbids opening an IDE, diff or merge window"
+        );
+        return Some(2);
+    }
     let code = match command {
+        Command::Test(args) => test::run(args, &rustpy_settings::Settings::load(), out, err),
         Command::Open(_) | Command::Diff(_) | Command::Merge(_) | Command::Lsp => return None,
         Command::Help(topic) => {
             let _ = out.write_all(help::usage(topic.as_deref()).as_bytes());
@@ -198,6 +207,27 @@ mod tests {
             text.starts_with("rustpy: format needs") && text.contains("rustpy format -h"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn headless_guard_also_rejects_programmatically_constructed_window_commands() {
+        let global = GlobalOptions {
+            headless: true,
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(
+            run_headless(
+                &Command::Open(Default::default()),
+                &global,
+                &mut out,
+                &mut err
+            ),
+            Some(2)
+        );
+        assert!(out.is_empty());
+        assert!(String::from_utf8(err).unwrap().contains("forbids"));
     }
 
     #[test]

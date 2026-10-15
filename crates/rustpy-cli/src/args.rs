@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 /// Options accepted before (and between) the arguments of every command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GlobalOptions {
+    /// Refuse every command that would create or forward to a GUI window.
+    pub headless: bool,
     /// `--config-dir`: settings, templates, color schemes (`RUSTPY_CONFIG_DIR`).
     pub config_dir: Option<PathBuf>,
     /// `--system-dir`: Local History and the log (`RUSTPY_SYSTEM_DIR`).
@@ -36,6 +38,7 @@ pub struct Cli {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    Test(TestArgs),
     Http(HttpArgs),
     /// Language server over stdio.
     Lsp,
@@ -59,6 +62,24 @@ pub enum Command {
     Help(Option<String>),
     /// `rustpy --version`.
     Version,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestArgs {
+    /// Internal supervised framework detector; never opens a window.
+    pub(crate) probe_framework: bool,
+    pub project: PathBuf,
+    pub framework: String,
+    pub interpreter: Option<PathBuf>,
+    pub targets: Vec<String>,
+    pub extra: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub inherit_environment: bool,
+    pub cwd: Option<PathBuf>,
+    pub interpreter_options: Vec<String>,
+    pub timeout_seconds: Option<u64>,
+    pub json: bool,
+    pub junit: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -255,6 +276,7 @@ impl std::error::Error for ArgError {}
 
 /// The subcommand names (shell completion uses the same list).
 pub const COMMANDS: &[&str] = &[
+    "test",
     "http",
     "diff",
     "merge",
@@ -388,6 +410,10 @@ fn global_option(
     command: Option<&'static str>,
 ) -> Result<bool, ArgError> {
     match arg {
+        "--headless" => {
+            it.reject_inline(arg, command)?;
+            global.headless = true;
+        }
         "--config-dir" => {
             global.config_dir = Some(nonempty_path(arg, it.value(arg, command)?, command)?)
         }
@@ -454,6 +480,10 @@ where
         }
     }
     let command = match it.peek() {
+        Some("test") => {
+            it.next();
+            parse_test(&mut it, &mut global)?
+        }
         Some("lsp") => {
             it.next();
             let mut command = Command::Lsp;
@@ -565,7 +595,204 @@ where
         }
         _ => parse_open(&mut it, &mut global)?,
     };
+    if global.headless
+        && matches!(
+            command,
+            Command::Open(_) | Command::Diff(_) | Command::Merge(_)
+        )
+    {
+        return Err(ArgError::new(None, "--headless requires a non-window command (format, inspect, test, http, lsp, help, completions, diagnostics or install-launcher)"));
+    }
     Ok(Cli { global, command })
+}
+
+fn parse_test(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, ArgError> {
+    let mut args = TestArgs {
+        probe_framework: false,
+        project: PathBuf::from("."),
+        framework: "auto".into(),
+        interpreter: None,
+        targets: Vec::new(),
+        extra: Vec::new(),
+        env: Vec::new(),
+        inherit_environment: true,
+        cwd: None,
+        interpreter_options: Vec::new(),
+        timeout_seconds: None,
+        json: false,
+        junit: None,
+    };
+    while let Some(option) = it.next() {
+        if option == "--" {
+            args.extra.extend(it.items[it.pos..].iter().cloned());
+            it.pos = it.items.len();
+            break;
+        }
+        if global_option(&option, it, global, Some("test"))? {
+            continue;
+        }
+        match option.as_str() {
+            "--internal-framework-probe" => {
+                it.reject_inline(&option, Some("test"))?;
+                args.probe_framework = true;
+            }
+            "-h" | "--help" => return Ok(Command::Help(Some("test".into()))),
+            "--project" => {
+                args.project =
+                    nonempty_path(&option, it.value(&option, Some("test"))?, Some("test"))?
+            }
+            "--interpreter" => {
+                args.interpreter = Some(nonempty_path(
+                    &option,
+                    it.value(&option, Some("test"))?,
+                    Some("test"),
+                )?)
+            }
+            "--framework" => {
+                args.framework = it.value(&option, Some("test"))?;
+                if args.framework != "auto"
+                    && rustpy_test::Framework::from_key(&args.framework).is_none()
+                {
+                    return Err(ArgError::new(Some("test"), "unknown test framework"));
+                }
+            }
+            "--cwd" => {
+                args.cwd = Some(nonempty_path(
+                    &option,
+                    it.value(&option, Some("test"))?,
+                    Some("test"),
+                )?)
+            }
+            "--python-option" => args
+                .interpreter_options
+                .push(it.value(&option, Some("test"))?),
+            "--timeout" => {
+                let seconds = it
+                    .value(&option, Some("test"))?
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| {
+                        ArgError::new(Some("test"), "--timeout requires positive seconds")
+                    })?;
+                args.timeout_seconds = Some(seconds);
+            }
+            "--env" => {
+                let value = it.value(&option, Some("test"))?;
+                let (key, value) = value
+                    .split_once('=')
+                    .filter(|(key, value)| {
+                        !key.is_empty() && !key.contains('\0') && !value.contains('\0')
+                    })
+                    .ok_or_else(|| ArgError::new(Some("test"), "--env requires NAME=value"))?;
+                args.env.push((key.into(), value.into()));
+            }
+            "--no-inherit-env" => {
+                it.reject_inline(&option, Some("test"))?;
+                args.inherit_environment = false;
+            }
+            "--json" => {
+                it.reject_inline(&option, Some("test"))?;
+                args.json = true;
+            }
+            "--junit" => {
+                args.junit = Some(nonempty_path(
+                    &option,
+                    it.value(&option, Some("test"))?,
+                    Some("test"),
+                )?)
+            }
+            value if value.starts_with('-') => {
+                return Err(ArgError::new(
+                    Some("test"),
+                    format!("unknown option '{value}'; pass framework options after --"),
+                ))
+            }
+            _ => args.targets.push(option),
+        }
+    }
+    Ok(Command::Test(args))
+}
+
+#[cfg(test)]
+mod ci_tests {
+    use super::*;
+    #[test]
+    fn headless_never_falls_back_to_windows_even_for_typos() {
+        for arguments in [
+            vec!["--headless"],
+            vec!["--headless", "tset"],
+            vec!["project", "--headless"],
+            vec!["--headless", "diff", "a", "b"],
+            vec!["merge", "a", "b", "out", "--headless"],
+        ] {
+            assert!(parse(arguments).is_err());
+        }
+        for arguments in [
+            vec!["--headless", "test", "--help"],
+            vec!["--headless", "lsp"],
+            vec!["format", "--headless", "a.py"],
+            vec!["--headless", "inspect", ".", "Default", "out"],
+        ] {
+            assert!(!crate::opens_window(&parse(arguments).unwrap().command));
+        }
+    }
+    #[test]
+    fn ci_keeps_exact_framework_argv_and_environment_values() {
+        let cli = parse([
+            "--headless",
+            "test",
+            "--project=app",
+            "--framework",
+            "pytest",
+            "--interpreter",
+            "my python",
+            "--env",
+            "TOKEN=x=y",
+            "--no-inherit-env",
+            "--timeout=30",
+            "--json",
+            "--junit=out.xml",
+            "tests/test_a.py::test_a",
+            "--",
+            "--capture=tee-sys",
+            "-k",
+            "space or quotes",
+            "--headless=false",
+        ])
+        .unwrap();
+        let Command::Test(args) = cli.command else {
+            panic!("test command")
+        };
+        assert!(cli.global.headless);
+        assert_eq!(
+            args.extra,
+            [
+                "--capture=tee-sys",
+                "-k",
+                "space or quotes",
+                "--headless=false"
+            ]
+        );
+        assert_eq!(args.env, [("TOKEN".into(), "x=y".into())]);
+        assert_eq!(args.timeout_seconds, Some(30));
+        assert!(!args.inherit_environment);
+        assert_eq!(args.targets, ["tests/test_a.py::test_a"]);
+    }
+    #[test]
+    fn invalid_test_options_do_not_turn_into_open_requests() {
+        for arguments in [
+            vec!["test", "--framework=unknown"],
+            vec!["test", "--timeout=0"],
+            vec!["test", "--env=EMPTY"],
+            vec!["test", "--json=yes"],
+            vec!["test", "--interpreter="],
+            vec!["test", "--unknown"],
+            vec!["--headless=true", "test"],
+        ] {
+            assert!(parse(arguments).is_err());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1134,6 +1361,7 @@ mod tests {
         assert_eq!(
             cli.global,
             GlobalOptions {
+                headless: false,
                 config_dir: Some("/c".into()),
                 system_dir: Some("/s".into()),
                 log_dir: Some("/l".into()),

@@ -32,6 +32,11 @@ fn main() -> ExitCode {
         }
     };
     rustpy_cli::apply_global_options(&cli.global);
+    if cli.global.headless && rustpy_cli::opens_window(&cli.command) {
+        rustpy_cli::attach_parent_console();
+        eprintln!("rustpy: --headless forbids window-opening commands");
+        return exit(2);
+    }
     // Stdio belongs to the protocol; initialize logging only after global options.
     if cli.command == Command::Lsp {
         rustpy_cli::attach_parent_console();
@@ -54,7 +59,7 @@ fn main() -> ExitCode {
             &mut std::io::stdout(),
             &mut std::io::stderr(),
         )
-        .unwrap_or(0);
+        .unwrap_or(2);
         return exit(code);
     }
     logging::init(cli.global.verbose, logging::Mode::Window);

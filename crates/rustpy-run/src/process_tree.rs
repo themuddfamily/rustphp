@@ -6,7 +6,13 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 static NEXT: AtomicU64 = AtomicU64::new(1);
-pub(crate) struct ProcessTree {
+/// Cross-platform ownership of a prepared command and its descendants.
+///
+/// Call [`Self::prepare`] before spawning, then [`Self::new`] immediately after
+/// spawn. Attach failure requires killing and waiting for the child. Use
+/// [`Self::poll`] rather than `Child::try_wait`: Unix PID/PGID identity stays
+/// reserved until descendant cleanup, while Windows uses a kill-on-close Job.
+pub struct ProcessTree {
     owner: u64,
     pid: u32,
     pty: bool,
@@ -17,7 +23,9 @@ pub(crate) struct ProcessTree {
     job: windows::Job,
 }
 impl ProcessTree {
-    pub(crate) fn prepare(command: &mut Command) {
+    /// Reserve a Unix group or create a suspended Windows process/group.
+    /// A suspended Windows child must be attached via [`Self::new`] to resume.
+    pub fn prepare(command: &mut Command) {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -32,7 +40,8 @@ impl ProcessTree {
             command.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
         }
     }
-    pub(crate) fn new(child: &mut Child) -> io::Result<Self> {
+    /// Attach the owned group/job, resuming a Windows child only after attach.
+    pub fn new(child: &mut Child) -> io::Result<Self> {
         #[cfg(unix)]
         unix::verify_group(child.id())?;
         #[cfg(windows)]
@@ -110,7 +119,8 @@ impl ProcessTree {
         #[cfg(windows)]
         self.job.terminate();
     }
-    pub(crate) fn poll(&self, child: &mut Child) -> io::Result<Option<ExitStatus>> {
+    /// Poll without releasing Unix identity before descendant cleanup.
+    pub fn poll(&self, child: &mut Child) -> io::Result<Option<ExitStatus>> {
         if self.reaped.load(Ordering::Acquire) {
             return child.try_wait();
         }
@@ -167,7 +177,8 @@ impl ProcessTree {
         self.reaped.store(true, Ordering::Release);
         Ok(Some(status))
     }
-    pub(crate) fn interrupt(&self, child: &mut Child) -> io::Result<()> {
+    /// Request SIGINT / console Ctrl-Break while the child is still owned.
+    pub fn interrupt(&self, child: &mut Child) -> io::Result<()> {
         if self.poll(child)?.is_some() {
             return Ok(());
         }
@@ -185,7 +196,8 @@ impl ProcessTree {
     pub(crate) fn mark_interrupt(&self) {
         self.interrupted.store(true, Ordering::Release);
     }
-    pub(crate) fn force(&self, child: &mut Child) {
+    /// Force-stop descendants and reap the leader; safe to call repeatedly.
+    pub fn force(&self, child: &mut Child) {
         self.stopping.store(true, Ordering::Release);
         if matches!(self.poll(child), Ok(Some(_))) {
             return;
