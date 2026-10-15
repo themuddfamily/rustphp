@@ -12,6 +12,12 @@ pub(super) struct BookmarkListsUi {
     draft: String,
     path_input: String,
     preview: Option<usize>,
+    query: String,
+    group_folders: bool,
+    select_only: bool,
+    follow_source: bool,
+    pin_preview: bool,
+    hide_preview: bool,
 }
 impl BookmarkListsUi {
     pub(super) fn restore(&mut self, names: Vec<String>) {
@@ -309,6 +315,44 @@ impl IdeApp {
             let path = PathBuf::from(&self.bookmark_lists.path_input);
             self.add_path_bookmark(&path);
         }
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.bookmark_lists.query)
+                    .hint_text("Speed search bookmarks"),
+            );
+            ui.checkbox(&mut self.bookmark_lists.group_folders, "Group by directory");
+            let mut follow = !self.bookmark_lists.select_only;
+            ui.checkbox(&mut follow, "Autoscroll to source");
+            self.bookmark_lists.select_only = !follow;
+            ui.checkbox(
+                &mut self.bookmark_lists.follow_source,
+                "Autoscroll from source",
+            );
+            ui.checkbox(&mut self.bookmark_lists.pin_preview, "Pin preview");
+            let mut preview = !self.bookmark_lists.hide_preview;
+            ui.checkbox(&mut preview, "Preview");
+            self.bookmark_lists.hide_preview = !preview;
+        });
+        if self.bookmark_lists.follow_source && !self.bookmark_lists.pin_preview {
+            if let Some(tab) = self.active.and_then(|index| self.tabs.get(index)) {
+                if let Some(path) = tab.state.path.as_ref() {
+                    let line = tab.state.doc.line_of(tab.state.primary().head()) as usize + 1;
+                    if let Some((index, _)) = self
+                        .bookmarks
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, bookmark)| {
+                            &bookmark.path == path
+                                && list_name(bookmark) == self.bookmark_lists.selected
+                                && bookmark.line <= line
+                        })
+                        .max_by_key(|(_, bookmark)| bookmark.line)
+                    {
+                        self.bookmark_lists.preview = Some(index);
+                    }
+                }
+            }
+        }
         let mut open = None;
         let mut remove = None;
         let mut edit = None;
@@ -321,13 +365,24 @@ impl IdeApp {
                     .bookmarks
                     .iter()
                     .enumerate()
-                    .filter(|(_, b)| list_name(b) == self.bookmark_lists.selected)
+                    .filter(|(_, b)| {
+                        list_name(b) == self.bookmark_lists.selected
+                            && crate::project_tree::speed_search_matches(
+                                &format!("{} {} {:?}", b.path.display(), b.description, b.kind),
+                                &self.bookmark_lists.query,
+                            )
+                    })
                     .collect();
                 rows.sort_by_key(|(_, b)| (&b.path, b.line));
                 if rows.is_empty() {
                     ui.label("No bookmarks in this list");
                 }
+                let mut last_folder = None;
                 for (index, bookmark) in rows {
+                    if self.bookmark_lists.group_folders && last_folder != bookmark.path.parent() {
+                        last_folder = bookmark.path.parent();
+                        ui.strong(last_folder.unwrap_or(Path::new(".")).display().to_string());
+                    }
                     let kind = match bookmark.kind {
                         BookmarkKind::Line => format!("line {}", bookmark.line),
                         BookmarkKind::File => "file".into(),
@@ -345,12 +400,27 @@ impl IdeApp {
                     );
                     ui.push_id(index, |ui| {
                         ui.horizontal(|ui| {
-                            if ui
+                            let response = ui
                                 .selectable_label(self.bookmark_lists.preview == Some(index), label)
-                                .on_hover_text(self.bookmark_preview(bookmark))
-                                .clicked()
+                                .on_hover_text(self.bookmark_preview(bookmark));
+                            if response.clicked() {
+                                if !self.bookmark_lists.pin_preview {
+                                    self.bookmark_lists.preview = Some(index);
+                                }
+                                if !self.bookmark_lists.select_only {
+                                    open = Some(index);
+                                }
+                            }
+                            if response.double_clicked()
+                                || response.has_focus()
+                                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
                             {
                                 open = Some(index);
+                            }
+                            if self.bookmark_lists.follow_source
+                                && self.bookmark_lists.preview == Some(index)
+                            {
+                                response.scroll_to_me(Some(egui::Align::Center));
                             }
                             egui::ComboBox::from_id_salt("membership")
                                 .selected_text(list_name(bookmark))
@@ -383,7 +453,9 @@ impl IdeApp {
                 }
             });
         if let Some(index) = open {
-            self.bookmark_lists.preview = Some(index);
+            if !self.bookmark_lists.pin_preview {
+                self.bookmark_lists.preview = Some(index);
+            }
             let bookmark = self.bookmarks[index].clone();
             self.open_bookmark_target(&bookmark);
         }
@@ -402,10 +474,13 @@ impl IdeApp {
             self.bookmark_lists.preview = None;
             self.save_workspace();
         }
-        if let Some(bookmark) = self
-            .bookmark_lists
-            .preview
-            .and_then(|index| self.bookmarks.get(index))
+        if let Some(bookmark) = (!self.bookmark_lists.hide_preview)
+            .then(|| {
+                self.bookmark_lists
+                    .preview
+                    .and_then(|index| self.bookmarks.get(index))
+            })
+            .flatten()
         {
             ui.separator();
             ui.label(self.bookmark_preview(bookmark));

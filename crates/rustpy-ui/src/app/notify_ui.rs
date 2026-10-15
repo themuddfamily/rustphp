@@ -254,6 +254,7 @@ impl IdeApp {
             "project-structure" => settings_ui::SettingsPage::ProjectStructure,
             "github" => settings_ui::SettingsPage::GitHub,
             "notifications" => settings_ui::SettingsPage::Notifications,
+            "todo" => settings_ui::SettingsPage::Todo,
             _ => settings_ui::SettingsPage::Appearance,
         };
         self.dialog = Dialog::Settings;

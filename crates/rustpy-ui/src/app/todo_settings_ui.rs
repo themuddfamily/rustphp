@@ -4,7 +4,9 @@ impl IdeApp {
     pub(super) fn todo_settings(&mut self, ui: &mut egui::Ui) {
         let before = self.settings.todo.clone();
         ui.heading("TODO patterns");
-        ui.label("Regex patterns apply to editor comments; case and color belong to each pattern.");
+        ui.label("Regex patterns apply to selected lexical contexts; case and color belong to each pattern.");
+        ui.checkbox(&mut self.settings.todo.comments, "Show TODO in comments / prose");
+        ui.checkbox(&mut self.settings.todo.strings, "Show TODO in strings");
         ui.checkbox(
             &mut self.settings.todo.multiline,
             "Include indented continuation comment lines",

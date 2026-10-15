@@ -20,6 +20,8 @@ impl Row {
 #[derive(Default)]
 pub(super) struct State {
     query: String,
+    pinned: Option<(PathBuf, egui::Id)>,
+    preview: bool,
     pub(super) focus_popup: bool,
     pub(super) focus_tool: bool,
     selected: Option<Key>,
@@ -157,7 +159,13 @@ fn controls(ui: &mut egui::Ui, options: &mut rustpy_settings::StructureSettings)
 }
 impl IdeApp {
     fn structure_rows(&mut self) -> Vec<Row> {
-        let Some(index) = self.active else {
+        let pinned = self.structure_ui.pinned.as_ref().and_then(|(root, id)| {
+            self.project
+                .as_ref()
+                .filter(|project| &project.root == root)?;
+            self.tabs.iter().position(|tab| tab.view.id == *id)
+        });
+        let Some(index) = pinned.or(self.active) else {
             return Vec::new();
         };
         let state = &self.tabs[index].state;
@@ -317,6 +325,20 @@ impl IdeApp {
         }
         ui.horizontal(|ui| {
             controls(ui, &mut self.settings.editor.structure);
+            let mut pin = self.structure_ui.pinned.is_some();
+            if ui.checkbox(&mut pin, "Pin file").changed() {
+                self.structure_ui.pinned = if pin {
+                    self.active.and_then(|index| {
+                        Some((
+                            self.project.as_ref()?.root.clone(),
+                            self.tabs[index].view.id,
+                        ))
+                    })
+                } else {
+                    None
+                };
+            }
+            ui.checkbox(&mut self.structure_ui.preview, "Preview");
             if ui.small_button("Expand all").clicked() {
                 self.structure_ui.collapsed.clear();
             }
@@ -354,7 +376,8 @@ impl IdeApp {
                 state.primary().head(),
             )
         });
-        let follow = self.settings.editor.structure.autoscroll_from_source
+        let follow = self.structure_ui.pinned.is_none()
+            && self.settings.editor.structure.autoscroll_from_source
             && self.structure_ui.caret != stamp;
         self.structure_ui.caret = stamp;
         if follow && !search.has_focus() {
@@ -468,6 +491,20 @@ impl IdeApp {
                     });
                 }
             });
+        if self.structure_ui.preview {
+            if let Some(row) = rows
+                .iter()
+                .find(|row| self.structure_ui.selected.as_ref() == Some(&row.key()))
+            {
+                let line = self
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.state.path.as_ref() == Some(&row.path))
+                    .map(|tab| tab.state.doc.line_of(row.item.name_range.start()) as usize)
+                    .unwrap_or(0);
+                self.tool_source_preview(ui, &row.path, line);
+            }
+        }
         if let Some((row, focus)) = jump {
             self.structure_jump(&row, focus);
         }

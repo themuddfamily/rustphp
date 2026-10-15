@@ -269,6 +269,7 @@ mod rst_workspace;
 mod terminal_accessibility_tests;
 mod terminal_workspace;
 mod todo_settings_ui;
+mod tool_window_lists;
 #[cfg(test)]
 mod tool_tree_accessibility_tests;
 mod tool_window_accessibility;
@@ -1005,6 +1006,7 @@ pub struct IdeApp {
     markdown_workspace: markdown_ui::Workspace,
     /// New Project setup in progress (environment, requirements, Django project).
     pending_venv: Option<Box<project_setup::ProjectSetup>>,
+    tool_lists: tool_window_lists::State,
     todo_items: project_index::TodoList,
     todo_colors: Vec<[u8; 3]>,
     todo_refreshed: f64,
@@ -1259,6 +1261,7 @@ impl IdeApp {
             pending_venv: None,
             markdown_mode: MarkdownMode::default(),
             markdown_workspace: markdown_ui::Workspace::default(),
+            tool_lists: Default::default(),
             todo_items: Vec::new(),
             todo_colors: Vec::new(),
             todo_refreshed: -100.0,
@@ -8591,8 +8594,12 @@ impl IdeApp {
         if self.problems_scope(ui) {
             return;
         }
+        self.problems_filters(ui);
         let theme = self.theme.clone();
-        let Some(i) = self.active else {
+        let pinned=self.tool_lists.problems_pin.as_ref().and_then(|(root,id)|{
+            (self.project.as_ref().is_some_and(|project|&project.root==root)).then(||self.tabs.iter().position(|tab|tab.view.id==*id)).flatten()
+        });
+        let Some(i) = pinned.or(self.active) else {
             ui.label(egui::RichText::new("No file open").color(theme.text_dim));
             return;
         };
@@ -8611,6 +8618,7 @@ impl IdeApp {
         });
         ui.separator();
         let mut jump: Option<TextRange> = None;
+        let mut fixes = false;
         egui::ScrollArea::vertical()
             .id_salt("problems")
             .auto_shrink([false, false])
@@ -8619,6 +8627,7 @@ impl IdeApp {
                     ui.label(egui::RichText::new("✔ No problems found").color(theme.success));
                 }
                 for d in &diags {
+                    if !self.problem_visible(self.tabs[i].state.path.as_deref().unwrap_or(Path::new("")),d){continue;}
                     let pos = self.tabs[i].state.doc.offset_to_position(d.range.start());
                     let color = match d.severity {
                         rustpy_core::Severity::Error => theme.error,
@@ -8649,128 +8658,35 @@ impl IdeApp {
                             ),
                         )
                     });
+                    resp.inner.context_menu(|ui|{
+                        if ui.button("Quick fixes…").clicked(){jump=Some(d.range);fixes=true;ui.close();}
+                    });
                     if resp.inner.clicked() {
-                        jump = Some(d.range);
+                        if let Some(path)=self.tabs[i].state.path.clone(){self.tool_lists.problem_selected=Some((path,self.tabs[i].state.doc.line_of(d.range.start()) as usize));}
+                        if self.tool_lists.problems_follow || resp.inner.double_clicked(){jump=Some(d.range);}
                     }
+                    if resp.inner.double_clicked(){jump=Some(d.range);}
+                    if resp.inner.hovered(){resp.inner.on_hover_text("Double-click to navigate; right-click for quick fixes");}
                 }
             });
+        if self.tool_lists.problems_preview {
+            if let Some((path,line))=&self.tool_lists.problem_selected{self.tool_source_preview(ui,path,*line);}
+        }
         if let Some(r) = jump {
+            self.active=Some(i);
             self.mark_nav_jump();
             let tab = &mut self.tabs[i];
             tab.state.reveal_offset(r.start());
             tab.state
                 .set_carets(vec![crate::editor::Caret::at(r.start())]);
             self.focus_editor = true;
+            if fixes{self.open_intentions();}
         }
     }
 
     /// TODO tool window: `TODO`/`FIXME` comments across the project.
     fn todo_view(&mut self, ui: &mut egui::Ui) {
-        let theme = self.theme.clone();
-        let now = ui.input(|i| i.time);
-        self.request_todo_scan(now);
-        let names = self.scope_names();
-        scope_ui::scope_selector(
-            ui,
-            &mut self.settings.scopes.todo,
-            &names,
-            "todo-shared-scope",
-        );
-        let context = self.capture_scope_context();
-        let scope = match self.settings.scopes.compile(&self.settings.scopes.todo) {
-            Ok(scope) => scope,
-            Err(error) => {
-                ui.colored_label(egui::Color32::RED, error);
-                return;
-            }
-        };
-        let visible_count = self
-            .todo_items
-            .iter()
-            .filter(|(path, _, _)| scope.matches(path, &context))
-            .count();
-        let scanning = if self.todo_scan_running() {
-            " (scanning…)"
-        } else {
-            ""
-        };
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} TODO item(s) in project{scanning}",
-                    visible_count
-                ))
-                .color(theme.text_dim),
-            );
-            if ui.small_button("⟳").clicked() {
-                self.todo_refreshed = -100.0;
-            }
-        });
-        ui.separator();
-        let root = self
-            .project
-            .as_ref()
-            .map(|p| p.root.clone())
-            .unwrap_or_default();
-        let mut open: Option<(PathBuf, usize)> = None;
-        egui::ScrollArea::vertical()
-            .id_salt("todo_list")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let mut last_file: Option<&Path> = None;
-                for (index, (path, line, text)) in self
-                    .todo_items
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (path, _, _))| scope.matches(path, &context))
-                {
-                    if last_file != Some(path.as_path()) {
-                        ui.label(
-                            egui::RichText::new(
-                                path.strip_prefix(&root)
-                                    .unwrap_or(path)
-                                    .display()
-                                    .to_string(),
-                            )
-                            .strong()
-                            .color(theme.text),
-                        );
-                        last_file = Some(path.as_path());
-                    }
-                    let resp = ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!("({}) {}", line + 1, text))
-                                    .color({
-                                        let [r, g, b] = self
-                                            .todo_colors
-                                            .get(index)
-                                            .copied()
-                                            .unwrap_or([0xA8, 0xC0, 0x23]);
-                                        Color32::from_rgb(r, g, b)
-                                    })
-                                    .italics(),
-                            )
-                            .sense(Sense::click()),
-                        )
-                    });
-                    if resp.inner.clicked() {
-                        open = Some((path.clone(), *line));
-                    }
-                }
-            });
-        if let Some((p, line)) = open {
-            self.mark_nav_jump();
-            self.open_file(&p);
-            if let Some(tab) = self
-                .opened_editor_index(&p)
-                .and_then(|i| self.tabs.get_mut(i))
-            {
-                tab.view.cancel_session_restore();
-                tab.state.go_to_line(line + 1, None);
-            }
-        }
+        self.todo_workspace(ui);
     }
 
     fn bottom_panel(&mut self, ui: &mut egui::Ui) {
@@ -9247,7 +9163,15 @@ impl IdeApp {
             }
             BottomTool::Services => self.services_workspace_ui(ui, &theme),
             BottomTool::Hierarchy => {
+                if let Some(tab)=self.active.and_then(|index|self.tabs.get(index)) {if let Some(path)=tab.state.path.as_ref(){self.hierarchy_panel.follow_editor(path,tab.state.primary().head());}}
                 let events = self.hierarchy_panel.ui(ui, &theme);
+                if let Some((path,range))=self.hierarchy_panel.preview_location(){
+                    let line=self.tabs.iter().find(|tab|tab.state.path.as_ref()==Some(&path)).map(|tab|tab.state.doc.line_of(range.start()) as usize).or_else(||{
+                        let snapshot=rustpy_core::vfs::Vfs::new().read(&path,rustpy_core::vfs::ReadLimits{max_file_bytes:1024*1024,max_cached_bytes:0,max_cached_files:0}).ok()?;
+                        let source=std::str::from_utf8(&snapshot.bytes).ok()?;Some(source[..rustpy_core::floor_char_boundary(source,usize::from(range.start()))].bytes().filter(|byte|*byte==b'\n').count())
+                    }).unwrap_or(0);
+                    self.tool_source_preview(ui,&path,line);
+                }
                 for ev in events {
                     match ev {
                         HierarchyEvent::Navigate(path, range) => self.navigate_to(&path, range),

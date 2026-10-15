@@ -21,6 +21,8 @@ impl Default for TodoPattern {
 pub struct TodoSettings {
     pub patterns: Vec<TodoPattern>,
     pub multiline: bool,
+    pub comments: bool,
+    pub strings: bool,
 }
 impl Default for TodoSettings {
     fn default() -> Self {
@@ -33,6 +35,8 @@ impl Default for TodoSettings {
                 })
                 .collect(),
             multiline: true,
+            comments: true,
+            strings: false,
         }
     }
 }

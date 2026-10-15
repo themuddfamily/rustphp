@@ -180,7 +180,9 @@ impl IdeApp {
         }
         inputs.dictionary = (code == "SpellCheckingInspection"
             || (code == "*" && self.settings.inspections.spelling))
-            .then(|| spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path())));
+            .then(|| {
+                spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path()))
+            });
         inputs.parameter_hints = false;
         inputs.type_hints = false;
         let open_text: std::collections::BTreeMap<PathBuf, String> = self
@@ -227,7 +229,7 @@ impl IdeApp {
             let mut files:Vec<PathBuf> = match selected_file {
                 Some(file) if file.is_dir()=>rustpy_search::project_files_with_progress(&file,&excluded,progress).into_iter().filter(|p|p.extension().and_then(|extension|extension.to_str()).is_some_and(|extension|matches!(extension,"py"|"pyi"|"md"|"markdown"|"txt"|"rst"))).collect(),
                 Some(file) => vec![file],
-                None => rustpy_search::project_files_with_progress(&root, &excluded, progress).into_iter().filter(|p| p.extension().and_then(|s| s.to_str()).is_some_and(|extension|matches!(extension,"py"|"pyi"|"md"|"markdown"|"txt"|"rst"))).collect(),
+                None => captured_project_scope.as_ref().map(|scope|rustpy_project::files::project_files_in_with_cancel(scope,&||progress.is_cancelled())).unwrap_or_else(||rustpy_search::project_files_with_progress(&root, &excluded, progress)).into_iter().filter(|p| p.extension().and_then(|s| s.to_str()).is_some_and(|extension|matches!(extension,"py"|"pyi"|"md"|"markdown"|"txt"|"rst"))).collect(),
             };
             // Project membership comes from this run's actual ProjectScope enumeration,
             // even if the asynchronous editor file catalogue was not ready at launch.
@@ -280,7 +282,9 @@ impl IdeApp {
     pub(super) fn inspect_project(&mut self) {
         let Some(p) = &self.project else { return };
         let (root, db) = (p.root.clone(), p.analysis.clone());
-        let excluded = self.excluded_dirs();
+        let scope = self
+            .project_scope()
+            .unwrap_or_else(|| rustpy_project::ProjectScope::new(root));
         // Open editors' texts are what gets inspected.
         self.sync_open_tabs_now();
         let inputs = self.analysis_inputs();
@@ -296,10 +300,16 @@ impl IdeApp {
             .spawn(move |progress| {
                 progress.set_text("Inspecting project files");
                 let files: Vec<PathBuf> =
-                    rustpy_search::project_files_with_progress(&root, &excluded, progress)
-                        .into_iter()
-                        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py"))
-                        .collect();
+                    rustpy_project::files::project_files_in_with_cancel(&scope, &|| {
+                        progress.is_cancelled()
+                    })
+                    .into_iter()
+                    .filter(|p| {
+                        p.extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|extension| matches!(extension, "py" | "pyi"))
+                    })
+                    .collect();
                 progress.check()?;
                 let found = inspections::inspect_files(&db, &files, &opts, progress)?;
                 let fix_titles: Vec<_> = found
@@ -365,6 +375,7 @@ impl IdeApp {
         ui.horizontal(|ui| {
             if ui.selectable_label(!project, "Current File").clicked() {
                 project = false;
+                self.tool_lists.vulnerabilities = false;
             }
             if ui
                 .selectable_label(
@@ -383,8 +394,44 @@ impl IdeApp {
                 .clicked()
             {
                 project = true;
+                self.tool_lists.vulnerabilities = false;
+            }
+            if ui
+                .selectable_label(self.tool_lists.vulnerabilities, "Vulnerable Dependencies")
+                .clicked()
+            {
+                self.tool_lists.vulnerabilities = true;
             }
         });
+        if self.tool_lists.vulnerabilities {
+            let interpreter = self
+                .project
+                .as_ref()
+                .and_then(|project| project.interpreter.as_ref())
+                .map(|interpreter| interpreter.path.clone());
+            let (installed, advisories) = self
+                .packages_panel
+                .inspection_snapshot(interpreter.as_deref());
+            ui.label("OSV results from the selected interpreter's Python Packages ledger. An empty result is meaningful only after an explicit check.");
+            if ui
+                .button("Open Python Packages / Check vulnerabilities…")
+                .clicked()
+            {
+                self.bottom = Some(BottomTool::Packages);
+            }
+            if installed.is_none() {
+                ui.label(
+                    "Load the interpreter's package inventory before checking vulnerabilities.",
+                );
+            }
+            for (package, version, id) in advisories {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{package} {version}"));
+                    ui.hyperlink_to(&id, format!("https://osv.dev/vulnerability/{id}"));
+                });
+            }
+            return true;
+        }
         if project
             && !self.bg.problems.show
             && self.bg.problems.summary.is_none()
@@ -401,6 +448,7 @@ impl IdeApp {
 
     fn project_errors_view(&mut self, ui: &mut egui::Ui) {
         self.inspection_result_toolbar(ui);
+        self.problems_filters(ui);
         let selected = self.bg.problems.inspection.clone();
         let theme = self.theme.clone();
         let root = self
@@ -486,6 +534,9 @@ impl IdeApp {
                 > = std::collections::BTreeMap::new();
                 for (path, errors) in &self.bg.problems.results {
                     for (line, col, diagnostic) in errors {
+                        if !self.problem_visible(path, diagnostic) {
+                            continue;
+                        }
                         let label = match group {
                             rustpy_analysis::inspections::infrastructure::GroupBy::Directory => {
                                 path.parent()
@@ -563,12 +614,23 @@ impl IdeApp {
                                 )
                             });
                             if resp.inner.clicked() {
+                                self.tool_lists.problem_selected = Some((path.clone(), *line));
+                                if self.tool_lists.problems_follow {
+                                    open = Some((path.clone(), *line, *col));
+                                }
+                            }
+                            if resp.inner.double_clicked() {
                                 open = Some((path.clone(), *line, *col));
                             }
                         }
                     }
                 }
             });
+        if self.tool_lists.problems_preview {
+            if let Some((path, line)) = &self.tool_lists.problem_selected {
+                self.tool_source_preview(ui, path, *line);
+            }
+        }
         if rerun {
             if let Some((code, file)) = selected {
                 self.bg.problems.infrastructure.rerun_policy = true;

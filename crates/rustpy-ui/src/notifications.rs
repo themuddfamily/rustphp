@@ -48,10 +48,21 @@ impl NotificationKind {
 /// What a notification link does; the application carries it out.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NotificationAction {
-    GitContinuation{root:PathBuf,operation:String,action:String},
-    GitLog {root:PathBuf,revision:String},
+    GitContinuation {
+        root: PathBuf,
+        operation: String,
+        action: String,
+    },
+    GitLog {
+        root: PathBuf,
+        revision: String,
+    },
     RetrySetupWorkspace,
-    RestoreBranch { root: PathBuf, name: String, oid: String },
+    RestoreBranch {
+        root: PathBuf,
+        name: String,
+        oid: String,
+    },
     /// Open a file (at a 0-based line).
     OpenFile(PathBuf, Option<usize>),
     RunAction(Action),
@@ -137,6 +148,12 @@ pub struct NotificationCenter {
     next_id: u64,
     /// Tool window group filter (None = all groups).
     pub filter: Option<String>,
+    category: usize,
+    query: String,
+    collapsed: BTreeSet<u64>,
+    pin: Option<u64>,
+    autoscroll: bool,
+    last_visible: Option<u64>,
 }
 
 impl NotificationCenter {
@@ -205,6 +222,7 @@ impl NotificationCenter {
             let drop = self.items.len() - MAX_ITEMS;
             let gone: Vec<u64> = self.items.drain(..drop).map(|n| n.id).collect();
             self.balloons.retain(|b| !gone.contains(&b.id));
+            self.collapsed.retain(|id| !gone.contains(id));
         }
         if !self.disabled_groups.contains(group) {
             self.balloons.push(Balloon { id, since: now });
@@ -258,6 +276,8 @@ impl NotificationCenter {
     pub fn clear(&mut self) {
         self.items.clear();
         self.balloons.clear();
+        self.collapsed.clear();
+        self.pin = None;
     }
 
     /// Closes a balloon (the entry stays in the timeline, read).
@@ -327,11 +347,17 @@ impl NotificationCenter {
         theme: &UiTheme,
         now: f64,
     ) -> Vec<NotificationEvent> {
-        self.show_balloons_at(ctx,theme,now,None)
+        self.show_balloons_at(ctx, theme, now, None)
     }
 
     /// Anchor the notification stack to the owning tool's actual stripe button.
-    pub fn show_balloons_at(&mut self,ctx:&egui::Context,theme:&UiTheme,now:f64,anchor:Option<Pos2>)->Vec<NotificationEvent> {
+    pub fn show_balloons_at(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &UiTheme,
+        now: f64,
+        anchor: Option<Pos2>,
+    ) -> Vec<NotificationEvent> {
         self.expire(now);
         let mut events = Vec::new();
         if self.balloons.is_empty() {
@@ -344,8 +370,13 @@ impl NotificationCenter {
             .iter()
             .filter_map(|b| self.get(b.id).cloned())
             .collect();
-        let area=egui::Area::new(egui::Id::new("notification_balloons")).order(egui::Order::Foreground);
-        let area=if let Some(pos)=anchor {area.fixed_pos(pos).constrain(true)}else{area.anchor(Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -34.0))};
+        let area =
+            egui::Area::new(egui::Id::new("notification_balloons")).order(egui::Order::Foreground);
+        let area = if let Some(pos) = anchor {
+            area.fixed_pos(pos).constrain(true)
+        } else {
+            area.anchor(Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -34.0))
+        };
         area.show(ctx, |ui| {
             ui.set_width(BALLOON_WIDTH);
             for n in &shown {
@@ -464,44 +495,80 @@ impl NotificationCenter {
                 });
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            for (category, label) in [(0, "Timeline"), (1, "Important"), (2, "Suggestions")] {
+                ui.selectable_value(&mut self.category, category, label);
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut self.query).hint_text("Speed search notifications"),
+            );
+            if ui.button("Expand all").clicked() {
+                self.collapsed.clear();
+            }
+            if ui.button("Collapse all").clicked() {
+                self.collapsed = self.items.iter().map(|item| item.id).collect();
+            }
+            let mut pin = self.pin.is_some();
+            if ui.checkbox(&mut pin, "Pin timeline").changed() {
+                self.pin = pin.then(|| self.items.last().map_or(0, |item| item.id));
+            }
+            ui.checkbox(&mut self.autoscroll, "Autoscroll to latest");
+            if ui.link("Notification settings…").clicked() {
+                events.push(NotificationEvent::Action(NotificationAction::OpenSettings(
+                    "notifications",
+                )));
+            }
+        });
         ui.separator();
         let filter = self.filter.clone();
-        egui::ScrollArea::vertical().id_salt("notifications_timeline").auto_shrink([false, false]).show(ui, |ui| {
-            if self.items.is_empty() {
-                ui.label(egui::RichText::new(crate::i18n::tr_static("No notifications yet. Errors, warnings and results of background tasks appear here.")).color(theme.text_dim));
-            }
-            for n in self.items.iter().rev().filter(|n| filter.as_ref().is_none_or(|f| *f == n.group)) {
+        let query = self.query.clone();
+        let category = self.category;
+        let cutoff = self.pin;
+        let mut read = Vec::new();
+        let newest = self.items.last().map(|item| item.id);
+        let mut scroll = egui::ScrollArea::vertical()
+            .id_salt("notifications_timeline")
+            .auto_shrink([false, false]);
+        if self.autoscroll && cutoff.is_none() && newest != self.last_visible {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        self.last_visible = newest;
+        scroll.show(ui, |ui| {
+            if self.items.is_empty() {ui.label(egui::RichText::new(crate::i18n::tr_static("No notifications yet. Errors, warnings and results of background tasks appear here.")).color(theme.text_dim));}
+            for n in self.items.iter().rev().filter(|n| filter.as_ref().is_none_or(|f| *f == n.group)
+                && cutoff.is_none_or(|cutoff|n.id<=cutoff)
+                && notification_category(n,category)
+                && crate::project_tree::speed_search_matches(&format!("{} {} {}",n.group,n.title,n.body),&query)) {
+                let expanded=!self.collapsed.contains(&n.id);
                 ui.horizontal(|ui| {
-                    kind_badge(ui, n.kind, theme);
+                    if ui.small_button(if expanded{"▾"}else{"▸"}).clicked(){if expanded{self.collapsed.insert(n.id);}else{self.collapsed.remove(&n.id);}}
+                    kind_badge(ui,n.kind,theme);
                     ui.label(egui::RichText::new(rustpy_i18n::regional::time_millis(n.timestamp_millis)).color(theme.text_dim).monospace());
                     ui.label(egui::RichText::new(crate::i18n::tr(&n.group)).color(theme.text_dim));
-                    let mut title = egui::RichText::new(if n.count > 1 { format!("{} ({})", crate::i18n::tr(&n.title), n.count) } else { crate::i18n::tr(&n.title).into_owned() }).color(theme.text);
-                    if !n.read {
-                        title = title.strong();
-                    }
+                    let mut title=egui::RichText::new(if n.count>1{format!("{} ({})",crate::i18n::tr(&n.title),n.count)}else{crate::i18n::tr(&n.title).into_owned()}).color(theme.text);
+                    if !n.read{title=title.strong();}
                     ui.add(egui::Label::new(title).wrap());
+                    if !n.read && ui.small_button("Mark read").clicked(){read.push(n.id);}
                 });
-                if !n.body.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.add_space(22.0);
-                        ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr(&n.body)).color(theme.text)).wrap());
-                    });
-                }
-                if !n.actions.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add_space(22.0);
-                        for (label, action) in &n.actions {
-                            if ui.link(egui::RichText::new(crate::i18n::tr(label)).color(theme.accent)).clicked() {
-                                events.push(NotificationEvent::Action(action.clone()));
-                            }
-                        }
-                    });
+                if expanded {
+                    if !n.body.is_empty(){ui.horizontal(|ui|{ui.add_space(22.0);ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr(&n.body)).color(theme.text)).wrap());});}
+                    ui.horizontal_wrapped(|ui|{ui.add_space(22.0);for(label,action)in &n.actions{if ui.link(egui::RichText::new(crate::i18n::tr(label)).color(theme.accent)).clicked(){read.push(n.id);events.push(NotificationEvent::Action(action.clone()));}}});
                 }
                 ui.add_space(4.0);
             }
         });
-        self.mark_all_read();
+        for id in read {
+            self.dismiss(id);
+        }
         events
+    }
+}
+
+fn notification_category(notification: &Notification, category: usize) -> bool {
+    match category {
+        1 => notification.kind != NotificationKind::Info || notification.sticky,
+        2 => notification.kind == NotificationKind::Info && !notification.actions.is_empty(),
+        _ => true,
     }
 }
 
@@ -671,5 +738,97 @@ mod tests {
         }
         assert_eq!(c.items().len(), MAX_ITEMS);
         assert!(c.balloon_ids().iter().all(|id| c.get(*id).is_some()));
+    }
+}
+
+#[cfg(test)]
+mod timeline_fixtures {
+    use super::*;
+    #[test]
+    fn categories_use_actual_severity_sticky_state_and_suggested_actions() {
+        let mut center = NotificationCenter::default();
+        let info = center.notify(
+            0.0,
+            NotificationKind::Info,
+            "Build",
+            "Done",
+            "Built",
+            vec![],
+        );
+        let warning = center.notify(
+            1.0,
+            NotificationKind::Warning,
+            "Build",
+            "Failed",
+            "Read details",
+            vec![],
+        );
+        assert!(!notification_category(center.get(info).unwrap(), 1));
+        assert!(notification_category(center.get(warning).unwrap(), 1));
+        assert!(!notification_category(center.get(info).unwrap(), 2));
+        center
+            .items
+            .iter_mut()
+            .find(|item| item.id == info)
+            .unwrap()
+            .actions
+            .push((
+                "Settings".into(),
+                NotificationAction::OpenSettings("notifications"),
+            ));
+        assert!(notification_category(center.get(info).unwrap(), 2));
+        center.set_sticky(info);
+        assert!(notification_category(center.get(info).unwrap(), 1));
+        assert_eq!(center.unread(), 2);
+        center.mark_all_read();
+        assert_eq!(center.unread(), 0);
+        center.collapsed.insert(info);
+        center.pin = Some(info);
+        center.clear();
+        assert!(center.collapsed.is_empty() && center.pin.is_none());
+    }
+}
+
+#[cfg(test)]
+mod timeline_ui_fixtures {
+    use super::*;
+    #[test]
+    fn opening_timeline_preserves_unread_and_exposes_real_category_and_settings_controls() {
+        let mut center = NotificationCenter::default();
+        center.notify(
+            0.0,
+            NotificationKind::Warning,
+            "Git",
+            "Review failed",
+            "Details",
+            vec![],
+        );
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                center.tool_window(ui, &UiTheme::dark());
+            },
+        );
+        for label in [
+            "Timeline",
+            "Important",
+            "Suggestions",
+            "Expand all",
+            "Collapse all",
+            "Mark All as Read",
+            "Notification settings…",
+        ] {
+            assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text()==label)),"missing actual event-log control {label}");
+        }
+        assert_eq!(center.unread(), 1);
+        output.drop_without_applying_deltas();
     }
 }

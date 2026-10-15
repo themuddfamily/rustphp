@@ -31,6 +31,8 @@ pub(super) struct DocumentationUi {
     pub auto_update: bool,
     pub font_size: f32,
     rendered: bool,
+    query: String,
+    match_index: usize,
     hover: Option<(HoverTarget, f64)>,
     shown_hover: Option<HoverTarget>,
     last_caret: Option<HoverTarget>,
@@ -46,6 +48,8 @@ impl Default for DocumentationUi {
             auto_update: true,
             font_size: 13.0,
             rendered: true,
+            query: String::new(),
+            match_index: 0,
             hover: None,
             shown_hover: None,
             last_caret: None,
@@ -509,6 +513,66 @@ impl IdeApp {
             ui.label("No documentation selected");
             return;
         };
+        ui.horizontal(|ui| {
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.documentation.query)
+                    .hint_text("Find in documentation"),
+            );
+            if response.changed() {
+                self.documentation.match_index = 0;
+            }
+            if ui.small_button("Previous match").clicked() {
+                self.documentation.match_index = self.documentation.match_index.saturating_sub(1);
+            }
+            if ui.small_button("Next match").clicked() {
+                self.documentation.match_index = self.documentation.match_index.saturating_add(1);
+            }
+        });
+        if !self.documentation.query.trim().is_empty() {
+            let text = format!(
+                "{}\n{}",
+                entry.info.signature,
+                entry.info.docstring.as_deref().unwrap_or_default()
+            );
+            let needle = self.documentation.query.to_lowercase();
+            let matching = text
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| line.to_lowercase().contains(&needle))
+                .collect::<Vec<_>>();
+            self.documentation.match_index = self
+                .documentation
+                .match_index
+                .min(matching.len().saturating_sub(1));
+            ui.label(format!(
+                "{} of {} matching lines",
+                if matching.is_empty() {
+                    0
+                } else {
+                    self.documentation.match_index + 1
+                },
+                matching.len()
+            ));
+            if let Some((line, _)) = matching.get(self.documentation.match_index) {
+                egui::ScrollArea::both()
+                    .id_salt("documentation-search-preview")
+                    .max_height(150.0)
+                    .show(ui, |ui| {
+                        for (index, text) in text
+                            .lines()
+                            .enumerate()
+                            .skip(line.saturating_sub(2))
+                            .take(5)
+                        {
+                            ui.monospace(format!(
+                                "{} {}",
+                                if index == *line { "▶" } else { " " },
+                                text
+                            ));
+                        }
+                    });
+            }
+        }
         for problem in &entry.problems {
             ui.label(egui::RichText::new(problem).color(self.theme.text));
         }

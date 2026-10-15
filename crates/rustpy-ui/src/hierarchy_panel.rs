@@ -63,6 +63,13 @@ pub struct HierarchyPanel {
     pub origin: Option<(PathBuf, TextRange)>,
     pub scope: HierarchyScope,
     pub pinned: bool,
+    query: String,
+    selected: Option<(PathBuf, TextRange)>,
+    follow_source: bool,
+    select_only: bool,
+    preview: bool,
+    group_files: bool,
+    scroll_target: Option<(PathBuf, TextRange)>,
     history: Vec<HistoryEntry>,
     rendered_scope: HierarchyScope,
     accessibility_blocked: bool,
@@ -140,10 +147,7 @@ impl HierarchyPanel {
             ui.label(egui::RichText::new(&self.root_title).strong());
             ui.separator();
             let group: &[HierarchyKind] = match kind {
-                HierarchyKind::Both
-                | HierarchyKind::Both
-                | HierarchyKind::Supertypes
-                | HierarchyKind::Subtypes => &[
+                HierarchyKind::Both | HierarchyKind::Supertypes | HierarchyKind::Subtypes => &[
                     HierarchyKind::Both,
                     HierarchyKind::Subtypes,
                     HierarchyKind::Supertypes,
@@ -204,8 +208,33 @@ impl HierarchyPanel {
             self.rendered_scope = entry.scope;
             self.pinned = entry.pinned;
         }
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Speed search hierarchy"));
+            ui.checkbox(&mut self.follow_source, "Autoscroll from source");
+            let mut follow = !self.select_only;
+            ui.checkbox(&mut follow, "Autoscroll to source");
+            self.select_only = !follow;
+            ui.checkbox(&mut self.preview, "Preview");
+            ui.checkbox(&mut self.group_files, "Group roots by file");
+            if ui.button("Expand all").clicked() {
+                self.collapsed.clear();
+            }
+            if ui.button("Collapse all").clicked() {
+                fn keys(nodes: &[HierarchyNode], out: &mut HashSet<(PathBuf, TextRange)>) {
+                    for node in nodes {
+                        out.insert((node.path.clone(), node.range));
+                        keys(&node.children, out);
+                    }
+                }
+                keys(&self.roots, &mut self.collapsed);
+            }
+        });
         ui.separator();
-        let roots = self.roots.clone();
+        let mut roots = filtered(&self.roots, &self.query);
+        if self.group_files {
+            roots.sort_by(|a, b| a.path.cmp(&b.path).then(a.name.cmp(&b.name)));
+        }
+
         egui::ScrollArea::both()
             .id_salt("hierarchy_tree")
             .auto_shrink([false, false])
@@ -213,11 +242,58 @@ impl HierarchyPanel {
                 if roots.is_empty() {
                     ui.label(egui::RichText::new("Nothing found").color(theme.text_dim));
                 }
+                let mut file = None;
                 for (index, r) in roots.iter().enumerate() {
+                    if self.group_files && file != Some(&r.path) {
+                        file = Some(&r.path);
+                        ui.strong(r.path.display().to_string());
+                    }
                     ui.push_id(index, |ui| self.node_ui(ui, theme, r, 0, kind, &mut events));
                 }
             });
+        self.scroll_target = None;
         events
+    }
+    pub(crate) fn preview_location(&self) -> Option<(PathBuf, TextRange)> {
+        self.preview.then(|| self.selected.clone()).flatten()
+    }
+    pub(crate) fn follow_editor(&mut self, path: &std::path::Path, offset: rustpy_core::TextSize) {
+        if !self.follow_source || self.pinned {
+            return;
+        }
+        fn locate(
+            nodes: &[HierarchyNode],
+            path: &std::path::Path,
+            offset: rustpy_core::TextSize,
+            parents: &mut Vec<(PathBuf, TextRange)>,
+            best: &mut Option<((PathBuf, TextRange), Vec<(PathBuf, TextRange)>)>,
+        ) {
+            for node in nodes {
+                let key = (node.path.clone(), node.range);
+                parents.push(key.clone());
+                if node.path == path
+                    && node.range.start() <= offset
+                    && best
+                        .as_ref()
+                        .is_none_or(|(previous, _)| previous.1.start() < node.range.start())
+                {
+                    *best = Some((key, parents.clone()));
+                }
+                locate(&node.children, path, offset, parents, best);
+                parents.pop();
+            }
+        }
+        let mut best = None;
+        locate(&self.roots, path, offset, &mut Vec::new(), &mut best);
+        if let Some((key, parents)) = best {
+            if self.selected.as_ref() != Some(&key) {
+                for parent in parents {
+                    self.collapsed.remove(&parent);
+                }
+                self.selected = Some(key.clone());
+                self.scroll_target = Some(key);
+            }
+        }
     }
 
     fn node_ui(
@@ -240,6 +316,12 @@ impl HierarchyPanel {
             .id()
             .with(("hierarchy-node", self.tree_epoch, kind.title(), &key));
         let resp = ui.interact(rect, id, Sense::click());
+        if self.scroll_target.as_ref() == Some(&key) {
+            resp.scroll_to_me(Some(egui::Align::Center));
+        }
+        if self.selected.as_ref() == Some(&key) {
+            ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
+        }
         resp.context_menu(|ui| {
             if ui.button("Base hierarchy on this symbol").clicked() {
                 events.push(HierarchyEvent::Rebase(node.path.clone(), node.range));
@@ -281,7 +363,7 @@ impl HierarchyPanel {
             }
         }
 
-        let collapsed = self.collapsed.contains(&key);
+        let collapsed = self.query.trim().is_empty() && self.collapsed.contains(&key);
         if resp.hovered() {
             ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
         }
@@ -362,8 +444,14 @@ impl HierarchyPanel {
                     self.collapsed.insert(key.clone());
                 }
             } else {
-                events.push(HierarchyEvent::Navigate(node.path.clone(), node.range));
+                self.selected = Some(key.clone());
+                if !self.select_only || resp.double_clicked() {
+                    events.push(HierarchyEvent::Navigate(node.path.clone(), node.range));
+                }
             }
+        }
+        if available && resp.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+            events.push(HierarchyEvent::Navigate(node.path.clone(), node.range));
         }
         if available
             && resp.double_clicked()
@@ -375,7 +463,7 @@ impl HierarchyPanel {
         }
         // Capture model state after this frame's activation, not AccessKit's
         // child links (which are populated independently during tree building).
-        let collapsed = self.collapsed.contains(&key);
+        let collapsed = self.query.trim().is_empty() && self.collapsed.contains(&key);
         let expanded = !collapsed && !(lazy && node.children.is_empty());
         // AccessKit's builder holds the Context write lock. Read focus first;
         // Response::has_focus accesses that same Context and cannot run inside.
@@ -395,6 +483,23 @@ impl HierarchyPanel {
             }
         }
     }
+}
+
+fn filtered(nodes: &[HierarchyNode], query: &str) -> Vec<HierarchyNode> {
+    nodes
+        .iter()
+        .filter_map(|node| {
+            let mut found = node.clone();
+            if crate::project_tree::speed_search_matches(
+                &format!("{} {} {}", node.name, node.detail, node.path.display()),
+                query,
+            ) {
+                return Some(found);
+            }
+            found.children = filtered(&node.children, query);
+            (!found.children.is_empty()).then_some(found)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -547,5 +652,37 @@ mod history_tests {
         assert_eq!(entry.kind, HierarchyKind::Both);
         assert_eq!(entry.roots[0].name, "Base");
         assert!(!panel.pinned);
+    }
+}
+
+#[cfg(test)]
+mod workspace_fixtures {
+    use super::*;
+    fn node(name: &str, start: u32, children: Vec<HierarchyNode>) -> HierarchyNode {
+        HierarchyNode {
+            name: name.into(),
+            path: "/p/code.py".into(),
+            range: TextRange::new(start.into(), (start + name.len() as u32).into()),
+            detail: "method".into(),
+            children,
+        }
+    }
+    #[test]
+    fn speed_search_keeps_ancestors_and_source_follow_expands_current_symbol() {
+        let mut panel = HierarchyPanel::default();
+        panel.roots = vec![node("Parent", 0, vec![node("selected_child", 20, vec![])])];
+        let results = filtered(&panel.roots, "selected_child");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].children[0].name, "selected_child");
+        panel.follow_source = true;
+        panel
+            .collapsed
+            .insert((panel.roots[0].path.clone(), panel.roots[0].range));
+        panel.follow_editor(std::path::Path::new("/p/code.py"), 35.into());
+        assert_eq!(panel.selected.as_ref().unwrap().1.start(), 20.into());
+        assert!(panel.collapsed.is_empty());
+        panel.pinned = true;
+        panel.follow_editor(std::path::Path::new("/p/code.py"), 0.into());
+        assert_eq!(panel.selected.as_ref().unwrap().1.start(), 20.into());
     }
 }

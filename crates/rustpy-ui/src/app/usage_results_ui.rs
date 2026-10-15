@@ -36,6 +36,9 @@ pub(super) struct UsageUi {
     dynamic: bool,
     show_excluded: bool,
     preview: bool,
+    follow_to: bool,
+    follow_from: bool,
+    editor: Option<(PathBuf, TextSize)>,
     selected: Option<usize>,
     row_focus: Option<(egui::Context, egui::Id)>,
     pub(super) settings: bool,
@@ -62,6 +65,9 @@ impl Default for UsageUi {
             dynamic: true,
             show_excluded: false,
             preview: true,
+            follow_to: false,
+            follow_from: false,
+            editor: None,
             selected: None,
             row_focus: None,
             settings: false,
@@ -109,7 +115,9 @@ impl UsageUi {
     }
     fn pin(&mut self) {
         self.store_active_pin();
-        if self.pinned.len()>=64{return;}
+        if self.pinned.len() >= 64 {
+            return;
+        }
         self.pinned.push(Saved {
             protected: true,
             session: self.session.clone(),
@@ -220,7 +228,7 @@ impl IdeApp {
             }
             if ui
                 .add_enabled(
-                    !state.session.hits.is_empty() && !state.searching && state.pinned.len()<64,
+                    !state.session.hits.is_empty() && !state.searching && state.pinned.len() < 64,
                     egui::Button::new("Pin search tab"),
                 )
                 .clicked()
@@ -231,6 +239,8 @@ impl IdeApp {
                 ui.ctx().copy_text(state.session.export_tsv());
             }
             ui.checkbox(&mut state.preview, "Preview");
+            ui.checkbox(&mut state.follow_to, "Autoscroll to source");
+            ui.checkbox(&mut state.follow_from, "Autoscroll from source");
         });
         let mut select_pin = None;
         let mut close_pin = None;
@@ -356,9 +366,15 @@ impl IdeApp {
         }
         ui.horizontal_wrapped(|ui| {
             ui.label("Filter:");
-            let speed=crate::tool_tabs::type_to_filter(ui.ctx(),state.row_focus.as_ref().map(|(_,id)|*id),&mut state.filter);
-            let search=ui.text_edit_singleline(&mut state.filter);
-            if speed{search.request_focus();}
+            let speed = crate::tool_tabs::type_to_filter(
+                ui.ctx(),
+                state.row_focus.as_ref().map(|(_, id)| *id),
+                &mut state.filter,
+            );
+            let search = ui.text_edit_singleline(&mut state.filter);
+            if speed {
+                search.request_focus();
+            }
             egui::ComboBox::from_id_salt("usage_group")
                 .selected_text(format!("{:?}", state.group))
                 .show_ui(ui, |ui| {
@@ -398,6 +414,26 @@ impl IdeApp {
             state.session.hits.len(),
             state.session.excluded.len()
         ));
+        let editor = self
+            .active
+            .and_then(|index| self.tabs.get(index))
+            .and_then(|tab| Some((tab.state.path.clone()?, tab.state.primary().head())));
+        let follow_changed = state.follow_from && state.editor != editor;
+        if follow_changed {
+            if let Some((path, offset)) = &editor {
+                state.selected = state
+                    .session
+                    .hits
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, hit)| {
+                        &hit.usage.path == path && hit.usage.range.start() <= *offset
+                    })
+                    .max_by_key(|(_, hit)| hit.usage.range.start())
+                    .map(|(index, _)| index);
+            }
+        }
+        state.editor = editor;
         let mut groups: Vec<_> = state
             .session
             .grouped(
@@ -497,6 +533,12 @@ impl IdeApp {
                                     response.1.request_focus();
                                     state.row_focus = Some((ui.ctx().clone(), response.1.id));
                                     self.focus_editor = false;
+                                    if state.follow_to {
+                                        navigate = Some((path.clone(), range));
+                                    }
+                                }
+                                if follow_changed && state.selected == Some(index) {
+                                    response.1.scroll_to_me(Some(egui::Align::Center));
                                 }
                                 if response.1.double_clicked() {
                                     navigate = Some((path.clone(), range));

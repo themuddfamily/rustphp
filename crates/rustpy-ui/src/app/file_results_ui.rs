@@ -14,6 +14,10 @@ pub(super) struct FileResults {
     selected: usize,
     filter: String,
     show_excluded: bool,
+    follow_to: bool,
+    follow_from: bool,
+    hide_preview: bool,
+    editor: Option<(PathBuf, usize)>,
 }
 impl FileResults {
     fn add(&mut self, search: SavedSearch, new_tab: bool) -> Result<usize, &'static str> {
@@ -117,6 +121,11 @@ impl IdeApp {
             ui.label("Filter:");
             ui.text_edit_singleline(&mut state.filter);
             ui.checkbox(&mut state.show_excluded, "Show excluded");
+            ui.checkbox(&mut state.follow_to, "Autoscroll to source");
+            ui.checkbox(&mut state.follow_from, "Autoscroll from source");
+            let mut preview = !state.hide_preview;
+            ui.checkbox(&mut preview, "Preview");
+            state.hide_preview = !preview;
             if ui.button("Include all").clicked() {
                 tab.search.skipped.clear();
             }
@@ -145,6 +154,31 @@ impl IdeApp {
                     .clicked();
             });
         }
+        let editor = self
+            .active
+            .and_then(|index| self.tabs.get(index))
+            .and_then(|tab| {
+                Some((
+                    tab.state.path.clone()?,
+                    tab.state.doc.line_of(tab.state.primary().head()) as usize,
+                ))
+            });
+        let follow_changed = state.follow_from && state.editor != editor;
+        if follow_changed {
+            if let Some((path, line)) = &editor {
+                if let Some((index, _)) = tab
+                    .search
+                    .matches
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, found)| &found.path == path)
+                    .min_by_key(|(_, found)| found.line.abs_diff(*line))
+                {
+                    state.selected = index;
+                }
+            }
+        }
+        state.editor = editor;
         let filter = state.filter.to_lowercase();
         let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (index, found) in tab.search.matches.iter().enumerate() {
@@ -237,6 +271,12 @@ impl IdeApp {
                                 .inner;
                             if response.clicked() {
                                 state.selected = *index;
+                                if state.follow_to {
+                                    navigate = Some((found.path.clone(), found.line, found.start));
+                                }
+                            }
+                            if follow_changed && state.selected == *index {
+                                response.scroll_to_me(Some(egui::Align::Center));
                             }
                             if response.double_clicked() {
                                 navigate = Some((found.path.clone(), found.line, found.start));
@@ -252,44 +292,48 @@ impl IdeApp {
                     }
                 }
             });
-        if let Some(found) = tab.search.matches.get(state.selected) {
-            ui.separator();
-            ui.label(format!(
-                "Preview: {}:{}",
-                found.path.display(),
-                found.line + 1
-            ));
-            egui::ScrollArea::both()
-                .id_salt("file_result_preview")
-                .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(found.line_text.chars().take(8192).collect::<String>())
+        if !state.hide_preview {
+            if let Some(found) = tab.search.matches.get(state.selected) {
+                ui.separator();
+                ui.label(format!(
+                    "Preview: {}:{}",
+                    found.path.display(),
+                    found.line + 1
+                ));
+                egui::ScrollArea::both()
+                    .id_salt("file_result_preview")
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(
+                                found.line_text.chars().take(8192).collect::<String>(),
+                            )
                             .monospace(),
-                    );
-                    if tab.search.replace {
-                        if let Ok(regex) =
-                            rustpy_search::build_regex(&tab.search.query, &tab.search.options)
-                        {
-                            let replacement = rustpy_search::replacement_text(
-                                &regex,
-                                &found.line_text,
-                                found.start,
-                                &tab.search.replacement,
-                                tab.search.options.regex,
-                            );
-                            ui.label(
-                                egui::RichText::new(format!("Replace with: {replacement}"))
-                                    .monospace(),
-                            );
+                        );
+                        if tab.search.replace {
+                            if let Ok(regex) =
+                                rustpy_search::build_regex(&tab.search.query, &tab.search.options)
+                            {
+                                let replacement = rustpy_search::replacement_text(
+                                    &regex,
+                                    &found.line_text,
+                                    found.start,
+                                    &tab.search.replacement,
+                                    tab.search.options.regex,
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!("Replace with: {replacement}"))
+                                        .monospace(),
+                                );
+                            }
                         }
-                    }
-                });
-            if ui.button("Jump to source").clicked() {
-                navigate = Some((found.path.clone(), found.line, found.start));
+                    });
+                if ui.button("Jump to source").clicked() {
+                    navigate = Some((found.path.clone(), found.line, found.start));
+                }
             }
+            let title = tab.search.title.clone();
+            let replay = rerun.then(|| tab.search.clone());
         }
-        let title = tab.search.title.clone();
-        let replay = rerun.then(|| tab.search.clone());
         let replacement = if replace_all || replace_selected {
             Some(FindInFiles::saved_edits(
                 &tab.search,

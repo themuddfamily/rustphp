@@ -175,12 +175,70 @@ fn bounded_text(text: &str, limit: usize) -> String {
     display
 }
 /// Python tokenization distinguishes literal '# TODO' strings from comments.
+#[cfg(test)]
 pub(crate) fn python_comments(source: &str) -> Vec<TextRange> {
     rustpy_syntax::lexer::tokenize(source)
         .0
         .into_iter()
         .filter(|token| token.kind == rustpy_syntax::SyntaxKind::COMMENT)
         .map(|token| token.range)
+        .collect()
+}
+/// Lexical contexts come from the same token/highlight authority as the editor.
+pub(crate) fn contexts(
+    path: &std::path::Path,
+    source: &str,
+    settings: &TodoSettings,
+) -> Vec<TextRange> {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("txt");
+    if matches!(extension, "py" | "pyi" | "pyx") {
+        return rustpy_syntax::lexer::tokenize(source)
+            .0
+            .into_iter()
+            .filter(|token| {
+                (settings.comments && token.kind == rustpy_syntax::SyntaxKind::COMMENT)
+                    || (settings.strings
+                        && matches!(
+                            token.kind,
+                            rustpy_syntax::SyntaxKind::STRING
+                                | rustpy_syntax::SyntaxKind::FSTRING_MIDDLE
+                                | rustpy_syntax::SyntaxKind::TSTRING_MIDDLE
+                        ))
+            })
+            .map(|token| token.range)
+            .collect();
+    }
+    if matches!(extension, "md" | "txt" | "rst") {
+        return if settings.comments {
+            vec![TextRange::new(
+                TextSize::new(0),
+                TextSize::new(source.len() as u32),
+            )]
+        } else {
+            Vec::new()
+        };
+    }
+    rustpy_highlight::highlight_for(extension, source)
+        .into_iter()
+        .filter(|span| {
+            (settings.comments
+                && matches!(
+                    span.tag,
+                    rustpy_highlight::HighlightTag::Comment
+                        | rustpy_highlight::HighlightTag::TodoComment
+                ))
+                || (settings.strings
+                    && matches!(
+                        span.tag,
+                        rustpy_highlight::HighlightTag::String
+                            | rustpy_highlight::HighlightTag::Docstring
+                            | rustpy_highlight::HighlightTag::FString
+                    ))
+        })
+        .map(|span| span.range)
         .collect()
 }
 #[cfg(test)]
@@ -196,6 +254,7 @@ mod tests {
                 color: [2, 4, 8],
             }],
             multiline: true,
+            ..Default::default()
         };
         let source="x = '# REVIEW false'\n# review ignored\n# REVIEW π😀\n#  continue Ω\n# no continuation\n";
         let items = Patterns::compile(&settings)
@@ -257,6 +316,7 @@ mod tests {
                 })
                 .collect(),
             multiline: true,
+            ..Default::default()
         };
         let source = format!("#{}", "😀".repeat(250_000));
         let items = Patterns::compile(&settings)
@@ -289,6 +349,7 @@ mod tests {
                 },
             ],
             multiline: false,
+            ..Default::default()
         };
         let source = format!("# TODO {}", "z".repeat(6000));
         let items = Patterns::compile(&settings)
@@ -311,5 +372,40 @@ mod tests {
             .unwrap()
             .scan("# TODO", &python_comments("# TODO"))
             .is_empty());
+    }
+}
+
+#[cfg(test)]
+mod context_fixtures {
+    use super::*;
+    #[test]
+    fn strings_comments_and_multiline_share_lexical_authority() {
+        let source="value = '# TODO literal'\n# TODO comment\n#        continued λ\nother = 1 # FIXME end\n";
+        let mut settings = TodoSettings::default();
+        let scan = |settings: &TodoSettings| {
+            Patterns::compile(settings).unwrap().scan(
+                source,
+                &contexts(std::path::Path::new("source.py"), source, settings),
+            )
+        };
+        let comments = scan(&settings);
+        assert_eq!(comments.len(), 2);
+        assert!(comments[0].text.contains("continued λ"));
+        assert!(!comments.iter().any(|item| item.text.contains("literal")));
+        settings.comments = false;
+        settings.strings = true;
+        let strings = scan(&settings);
+        assert_eq!(strings.len(), 1);
+        assert!(strings[0].text.contains("literal"));
+        settings.strings = false;
+        assert!(scan(&settings).is_empty());
+        let js = "const title = 'TODO string'; // FIXME comment\n";
+        settings.comments = true;
+        let rows = Patterns::compile(&settings).unwrap().scan(
+            js,
+            &contexts(std::path::Path::new("source.js"), js, &settings),
+        );
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].text.starts_with("FIXME"));
     }
 }

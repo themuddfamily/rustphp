@@ -289,9 +289,7 @@ impl IdeApp {
         if self.project_index.todos_rx.is_some() || now - self.todo_refreshed <= 15.0 {
             return;
         }
-        let Some(files) = self.files_for_worker() else {
-            return;
-        };
+        let files = self.files_for_worker();
         let (tx, rx) = crossbeam_channel::bounded(1);
         let settings = self.settings.todo.clone();
         let scope = self.project_scope();
@@ -328,7 +326,8 @@ impl IdeApp {
             })
             .collect();
         std::thread::spawn(move || {
-            let mut paths = files();
+            let mut paths = files.map(|files|files()).unwrap_or_default();
+            paths.extend(overrides.keys().cloned());
             if let Some(scope) = &scope {
                 for path in overrides.keys() {
                     if scope.contains(path) && !paths.contains(path) {
@@ -354,7 +353,7 @@ impl IdeApp {
             }
             paths.sort();
             paths.dedup();
-            paths.retain(|path| compiled_scope.matches(path, &scope_context));
+            paths.retain(|path| overrides.contains_key(path) || scope.as_ref().is_some_and(|scope|scope.contains(path)) || compiled_scope.matches(path, &scope_context));
             let items = scan_todos_with_overrides(&paths, &settings, &overrides);
             let _ = tx.send((items, settings, scope, scope_settings));
         });
@@ -479,7 +478,7 @@ fn scan_todos_with_overrides(
                 | "yml"
                 | "sh"
                 | "js"
-                | "ts"
+                | "ts" | "tsx" | "jsx" | "vue" | "svelte" | "scss" | "less" | "json" | "jsonc"
                 | "html"
                 | "css"
         ) {
@@ -520,23 +519,7 @@ fn scan_todos_with_overrides(
             }
             continue;
         }
-        let comments = if matches!(ext, "py" | "pyi") {
-            crate::todo_patterns::python_comments(text)
-        } else {
-            // Existing tool scans prose/text as well as comments; editor always
-            // supplies lexical comment spans, never this prose fallback.
-            let mut offset = 0;
-            text.split_inclusive('\n')
-                .map(|line| {
-                    let range = TextRange::new(
-                        TextSize::new(offset),
-                        TextSize::new(offset + line.len() as u32),
-                    );
-                    offset += line.len() as u32;
-                    range
-                })
-                .collect()
-        };
+        let comments = crate::todo_patterns::contexts(path, text, settings);
         let items: Vec<_> = patterns
             .scan(text, &comments)
             .into_iter()
@@ -978,6 +961,7 @@ mod tests {
                 color: [1, 2, 3],
             }],
             multiline: true,
+            ..Default::default()
         };
         assert_eq!(
             scan_todos_with_settings(std::slice::from_ref(&path), &settings),

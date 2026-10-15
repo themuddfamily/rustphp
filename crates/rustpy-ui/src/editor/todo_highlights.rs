@@ -44,7 +44,15 @@ impl Cache {
     pub fn paint(&mut self, doc: &Document, spans: &[Span]) -> &[Paint] {
         let comments: Vec<_> = spans
             .iter()
-            .filter(|span| matches!(span.tag, HighlightTag::Comment | HighlightTag::TodoComment))
+            .filter(|span| {
+                (self.settings.comments
+                    && matches!(span.tag, HighlightTag::Comment | HighlightTag::TodoComment))
+                    || (self.settings.strings
+                        && matches!(
+                            span.tag,
+                            HighlightTag::String | HighlightTag::Docstring | HighlightTag::FString
+                        ))
+            })
             .map(|span| span.range)
             .collect();
         let key = (doc.identity(), doc.version(), comments);

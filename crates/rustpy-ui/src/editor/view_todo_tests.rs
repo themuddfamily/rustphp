@@ -16,6 +16,7 @@ fn policy() -> TodoSettings {
             color: COLOR,
         }],
         multiline: true,
+        ..Default::default()
     }
 }
 fn painted(output: &egui::FullOutput, needle: &str, color: Color32) -> bool {
@@ -124,6 +125,7 @@ fn actual_empty_policy_neutralizes_legacy_todo_tags_and_cache_rebuilds_only_on_c
     state.set_todo_settings(&TodoSettings {
         patterns: vec![],
         multiline: true,
+        ..Default::default()
     });
     let output = frame(&ctx, &mut state, &mut view, false, 0.04, vec![]).0;
     let comment = rgb(ColorScheme::darcula()

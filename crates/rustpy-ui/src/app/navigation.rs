@@ -980,6 +980,20 @@ impl IdeApp {
         let Some((_, matches)) = &self.nav.pinned else {
             return;
         };
+        ui.horizontal_wrapped(|ui|{
+            ui.add(egui::TextEdit::singleline(&mut self.tool_lists.legacy_find_query).hint_text("Speed search results"));
+            ui.checkbox(&mut self.tool_lists.legacy_find_group,"Group by file");
+            ui.checkbox(&mut self.tool_lists.legacy_find_to,"Autoscroll to source");
+            ui.checkbox(&mut self.tool_lists.legacy_find_from,"Autoscroll from source");
+            ui.checkbox(&mut self.tool_lists.legacy_find_preview,"Preview");
+        });
+        let mut follow_scroll=false;
+        if self.tool_lists.legacy_find_from {
+            if let Some(tab)=self.active.and_then(|index|self.tabs.get(index)) {if let Some(path)=tab.state.path.as_ref(){
+                let line=tab.state.doc.line_of(tab.state.primary().head()) as usize;
+                if let Some(found)=matches.iter().filter(|found|&found.path==path).min_by_key(|found|found.line.abs_diff(line)){let selected=(path.clone(),found.line);follow_scroll=self.tool_lists.legacy_find_selected.as_ref()!=Some(&selected);self.tool_lists.legacy_find_selected=Some(selected);}
+            }}
+        }
         let theme = self.theme.clone();
         let root = self
             .project
@@ -999,7 +1013,8 @@ impl IdeApp {
             .show(ui, |ui| {
                 let mut last: Option<&Path> = None;
                 for m in matches {
-                    if last != Some(m.path.as_path()) {
+                    if !crate::project_tree::speed_search_matches(&format!("{} {}",m.path.display(),m.line_text),&self.tool_lists.legacy_find_query){continue;}
+                    if self.tool_lists.legacy_find_group && last != Some(m.path.as_path()) {
                         ui.label(
                             egui::RichText::new(
                                 m.path
@@ -1050,10 +1065,14 @@ impl IdeApp {
                         ui.add(egui::Label::new(job).sense(Sense::click()))
                     });
                     if resp.inner.clicked() {
-                        open = Some((m.path.clone(), m.line, m.start));
+                        self.tool_lists.legacy_find_selected=Some((m.path.clone(),m.line));
+                        if self.tool_lists.legacy_find_to{open = Some((m.path.clone(), m.line, m.start));}
                     }
+                    if follow_scroll&&self.tool_lists.legacy_find_selected.as_ref()==Some(&(m.path.clone(),m.line)){resp.inner.scroll_to_me(Some(egui::Align::Center));}
+                    if resp.inner.double_clicked(){open=Some((m.path.clone(),m.line,m.start));}
                 }
             });
+        if self.tool_lists.legacy_find_preview{if let Some((path,line))=&self.tool_lists.legacy_find_selected{self.tool_source_preview(ui,path,*line);}}
         if let Some((path, line, column)) = open {
             let ctx = ui.ctx().clone();
             self.handle_nav_event(
