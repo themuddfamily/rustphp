@@ -64,6 +64,7 @@ impl AnalysisInputs {
     pub fn fingerprint(&self) -> u64 {
         // No `..`: a new option must be added here (or knowingly ignored).
         let InspectionOptions {
+            policy,
             max_line_length,
             pep8,
             unused_imports,
@@ -81,6 +82,7 @@ impl AnalysisInputs {
             python_version,
         } = &self.inspections;
         let mut h = DefaultHasher::new();
+        policy.hash(&mut h);
         (
             max_line_length,
             pep8,
@@ -561,6 +563,12 @@ impl IdeApp {
     pub(super) fn analysis_inputs(&self) -> AnalysisInputs {
         let s = &self.settings;
         let inspections = InspectionOptions {
+            policy: rustpy_analysis::inspections::infrastructure::Policy::from_settings(
+                &s.inspections.profiles,
+                self.project.as_ref().map(|project| project.root.as_path()),
+                false,
+            )
+            .ok(),
             max_line_length: s.editor.right_margin,
             pep8: s.inspections.pep8,
             unused_imports: s.inspections.unused_imports,
@@ -600,6 +608,8 @@ impl IdeApp {
         self.background_features().code_analysis
             && self.tabs.get(i).is_some_and(|t| {
                 t.state.language == Language::Python
+                    && t.state.inspection_level
+                        == rustpy_settings::inspection_profiles::HighlightingLevel::All
                     && t.state
                         .path
                         .as_ref()

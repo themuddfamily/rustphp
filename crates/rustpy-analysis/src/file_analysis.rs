@@ -89,8 +89,8 @@ pub fn spelling_problems(
 }
 
 /// Returns stage order: inspections, grammar, spelling, legacy docstrings, regex.
-/// The legacy unconditional docstring supplement intentionally remains separate
-/// from inspection options/suppression. Cancellation never returns partial data.
+/// The legacy docstring supplement remains a separate producer, with shared
+/// final suppression and profile filtering. Cancellation never returns partial data.
 /// Leaf scans currently checkpoint between stages, rather than within a scan.
 pub fn analyze_python(
     analysis: &Analysis,
@@ -211,6 +211,13 @@ fn analyze_with_policy_checkpoint(
         }
     }
     check(Stage::Complete)?;
+    // Supplemental producers share the same comment policy as core inspections.
+    // Suppressions deliberately retain syntax errors.
+    let suppressions = inspections::Suppressions::new(file);
+    problems.retain(|problem| !suppressions.is_suppressed(&problem.diagnostic));
+    if let Some(policy) = &options.inspections.policy {
+        policy.apply(&file.path, &mut problems);
+    }
     Ok(problems)
 }
 

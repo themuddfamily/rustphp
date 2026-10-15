@@ -8,6 +8,8 @@ description = "RustPy IDE: inspections, quick fixes and code intentions"
 
 [dependencies]
 rustpy-core.workspace = true
+rustpy-settings.workspace = true
+serde_json.workspace = true
 rustpy-syntax.workspace = true
 rustpy-semantic.workspace = true
 rustpy-format.workspace = true

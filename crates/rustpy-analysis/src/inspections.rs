@@ -19,6 +19,7 @@ mod type_capability_checks;
 mod type_check;
 
 pub use suppress::Suppressions;
+pub mod infrastructure;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -68,6 +69,7 @@ impl Problem {
 
 #[derive(Clone, Debug)]
 pub struct InspectionOptions {
+    pub policy: Option<infrastructure::Policy>,
     pub max_line_length: usize,
     pub pep8: bool,
     pub unused_imports: bool,
@@ -102,6 +104,7 @@ pub struct InspectionOptions {
 impl Default for InspectionOptions {
     fn default() -> Self {
         Self {
+            policy: None,
             max_line_length: 120,
             pep8: true,
             unused_imports: true,
@@ -342,7 +345,12 @@ pub fn inspect_cancellable(
     }
     if opts.pep8 {
         token.check()?;
-        out.extend(pep8(file, opts.max_line_length));
+        out.extend(pep8(
+            file,
+            opts.policy.as_ref().map_or(opts.max_line_length, |policy| {
+                policy.line_length(opts.max_line_length)
+            }),
+        ));
     }
     if opts.incorrect_docstrings {
         for (range, message) in rustpy_semantic::docstrings::docstring_problems(db, file) {
@@ -363,6 +371,9 @@ pub fn inspect_cancellable(
     out.retain(|p| !suppressions.is_suppressed(&p.diagnostic));
     for p in &mut out {
         p.fixes.extend(suppress::fixes(file, &p.diagnostic));
+    }
+    if let Some(policy) = &opts.policy {
+        policy.apply(&file.path, &mut out);
     }
     out.sort_by_key(|p| p.diagnostic.range.start());
     Ok(out)
