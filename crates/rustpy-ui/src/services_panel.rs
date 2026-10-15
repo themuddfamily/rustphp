@@ -52,6 +52,7 @@ pub enum ServiceId {
     Notebook(u64),
     Console(u64),
     Terminal(u64),
+    Http(u64),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddService {

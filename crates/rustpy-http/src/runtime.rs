@@ -78,12 +78,37 @@ impl Control {
         }
     }
 }
+/// Environment captured by a configuration, never installed in the IDE process.
+#[derive(Clone, Debug)]
+pub struct ProcessEnvironment {
+    pub inherit: bool,
+    pub variables: HashMap<String, String>,
+    pub working_dir: Option<PathBuf>,
+}
+impl Default for ProcessEnvironment {
+    fn default() -> Self {
+        Self {
+            inherit: true,
+            variables: HashMap::new(),
+            working_dir: None,
+        }
+    }
+}
+impl ProcessEnvironment {
+    pub fn apply(&self, command: &mut std::process::Command) {
+        if !self.inherit {
+            command.env_clear();
+        }
+        command.envs(&self.variables);
+    }
+}
 #[derive(Clone)]
 pub struct Options {
     pub project: PathBuf,
     pub base: PathBuf,
     pub variables: HashMap<String, String>,
     pub globals: HashMap<String, String>,
+    pub process_environment: ProcessEnvironment,
     pub timeout: Duration,
     pub node: String,
     pub grpcurl: String,
@@ -96,6 +121,7 @@ impl Options {
             base,
             variables: HashMap::new(),
             globals: HashMap::new(),
+            process_environment: ProcessEnvironment::default(),
             timeout: Duration::from_secs(30),
             node: "node".into(),
             grpcurl: "grpcurl".into(),
@@ -170,7 +196,7 @@ fn script(
     response: Option<&HttpResponse>,
     control: &Control,
 ) -> Result<Vec<crate::scripts::ScriptTest>, String> {
-    let result = crate::scripts::run(
+    let result = crate::scripts::run_with_environment(
         source,
         &options.base,
         &options.variables,
@@ -178,6 +204,7 @@ fn script(
         response,
         control,
         &options.node,
+        &options.process_environment,
     )?;
     options.logs.extend(result.logs);
     options.globals = result.globals;
@@ -310,4 +337,33 @@ fn save(base: &Path, path: &str, bytes: &[u8], overwrite: bool) -> Result<(), St
         .open(&path)
         .map_err(|error| format!("Cannot save response {}: {error}", path.display()))?;
     file.write_all(bytes).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod configuration_environment_tests {
+    use super::*;
+    #[test]
+    fn isolated_helper_environment_is_captured_without_mutating_parent_or_next_launch() {
+        let parent = std::env::var_os("RUSTPY_HTTP_CAPTURED");
+        let mut command = std::process::Command::new("node");
+        command.env("RUSTPY_HTTP_DISCARDED", "old");
+        ProcessEnvironment {
+            inherit: false,
+            variables: [("RUSTPY_HTTP_CAPTURED".into(), "two words".into())].into(),
+            working_dir: None,
+        }
+        .apply(&mut command);
+        let entries: Vec<_> = command
+            .get_envs()
+            .map(|(key, value)| (key.to_owned(), value.map(std::ffi::OsStr::to_owned)))
+            .collect();
+        assert_eq!(
+            entries,
+            vec![("RUSTPY_HTTP_CAPTURED".into(), Some("two words".into()))]
+        );
+        let mut later = std::process::Command::new("node");
+        ProcessEnvironment::default().apply(&mut later);
+        assert_eq!(later.get_envs().count(), 0);
+        assert_eq!(std::env::var_os("RUSTPY_HTTP_CAPTURED"), parent);
+    }
 }

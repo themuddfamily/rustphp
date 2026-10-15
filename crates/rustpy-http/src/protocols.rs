@@ -263,9 +263,16 @@ pub fn grpc(request: &HttpRequest, options: &Options, control: &Control) -> Http
                 })
         );
         let mut command = Command::new(&options.grpcurl);
+        options.process_environment.apply(&mut command);
         command
             .envs(rustpy_net::proxy_env_vars())
-            .current_dir(&options.base)
+            .current_dir(
+                options
+                    .process_environment
+                    .working_dir
+                    .as_deref()
+                    .unwrap_or(&options.base),
+            )
             .args([
                 "-max-time",
                 &request

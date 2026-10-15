@@ -205,7 +205,13 @@ impl IdeApp {
                 .as_ref()
                 .is_some_and(|config| config.name == cfg.name);
         let console = self.py_console.running_configuration(&cfg.name);
-        (pending||run||debug||measured||concurrency||console).then(||format!("'{}' is already running. Enable Allow parallel run in Edit Configurations to start another instance.",cfg.name))
+        let http = self.project.as_ref().is_some_and(|project| {
+            self.http_panel
+                .running()
+                .iter()
+                .any(|request| request.project == project.root && request.configuration == cfg.name)
+        });
+        (pending||run||debug||measured||concurrency||console||http).then(||format!("'{}' is already running. Enable Allow parallel run in Edit Configurations to start another instance.",cfg.name))
     }
     fn prepare_before_steps(
         &self,
@@ -487,12 +493,22 @@ impl IdeApp {
         }
     }
     pub(super) fn before_launch_stop_items(&self) -> Vec<crate::run_anything::StopItem> {
-        self.run_workflows.pending.iter().filter(|job| !job.task.is_cancelled()).map(|job|
-            crate::run_anything::StopItem::BeforeLaunch(job.task.id(), job.cfg.name.clone())
-        ).collect()
+        self.run_workflows
+            .pending
+            .iter()
+            .filter(|job| !job.task.is_cancelled())
+            .map(|job| {
+                crate::run_anything::StopItem::BeforeLaunch(job.task.id(), job.cfg.name.clone())
+            })
+            .collect()
     }
     pub(super) fn stop_before_launch(&mut self, id: u64) {
-        if let Some(job) = self.run_workflows.pending.iter().find(|job| job.task.id() == id) {
+        if let Some(job) = self
+            .run_workflows
+            .pending
+            .iter()
+            .find(|job| job.task.id() == id)
+        {
             job.task.cancel();
         }
     }

@@ -202,6 +202,27 @@ impl HttpPanel {
         name: &str,
         allow_parallel: bool,
     ) -> Result<u64, String> {
+        self.run_configuration_with_environment(
+            path,
+            text,
+            line,
+            root,
+            name,
+            allow_parallel,
+            rustpy_http::runtime::ProcessEnvironment::default(),
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_configuration_with_environment(
+        &mut self,
+        path: &Path,
+        text: &str,
+        line: usize,
+        root: &Path,
+        name: &str,
+        allow_parallel: bool,
+        environment: rustpy_http::runtime::ProcessEnvironment,
+    ) -> Result<u64, String> {
         if !allow_parallel
             && self.executions.iter().any(|execution| {
                 execution.project == root
@@ -223,8 +244,17 @@ impl HttpPanel {
                 line >= start && line <= end
             })
             .ok_or("No HTTP request at the configured line")?;
-        self.launch(request, text, root, Some(path.into()), name, allow_parallel)
+        self.launch(
+            request,
+            text,
+            root,
+            Some(path.into()),
+            name,
+            allow_parallel,
+            environment,
+        )
     }
+    #[allow(clippy::too_many_arguments)]
     fn launch(
         &mut self,
         request: HttpRequest,
@@ -233,6 +263,7 @@ impl HttpPanel {
         path: Option<PathBuf>,
         name: &str,
         allow_parallel: bool,
+        environment: rustpy_http::runtime::ProcessEnvironment,
     ) -> Result<u64, String> {
         if !self.trusted {
             return Err("Trust the project before executing HTTP requests or scripts".into());
@@ -259,6 +290,8 @@ impl HttpPanel {
         self.env_names = rustpy_http::env::project_env_names(root, &base);
         options.variables = rustpy_http::env::load_project_env(root, &base, &self.env_name);
         options.variables.extend(rustpy_http::file_variables(text));
+        options.variables.extend(environment.variables.clone());
+        options.process_environment = environment;
         options.globals = self.globals.get(root).cloned().unwrap_or_default();
         if !self.node_program.trim().is_empty() {
             options.node = self.node_program.clone();
@@ -314,9 +347,15 @@ impl HttpPanel {
             .name
             .clone()
             .unwrap_or_else(|| format!("{} {}", request.method, request.url));
-        if let Err(error) =
-            self.launch(request, text, root, self.requests_path.clone(), &name, true)
-        {
+        if let Err(error) = self.launch(
+            request,
+            text,
+            root,
+            self.requests_path.clone(),
+            &name,
+            true,
+            rustpy_http::runtime::ProcessEnvironment::default(),
+        ) {
             self.notice = error;
         }
     }
@@ -712,5 +751,74 @@ impl HttpPanel {
   ui.separator();ui.label("Auth helper (JSON fields allow {{environment_variables}})");egui::ComboBox::from_id_salt("http-auth").selected_text(&self.auth_kind).show_ui(ui,|ui|{for kind in ["basic","digest","bearer","oauth2","aws"]{if ui.selectable_label(self.auth_kind==kind,kind).clicked(){self.auth_kind=kind.into();self.auth_json=match kind{"basic"|"digest"=>format!(r#"{{"type":"{kind}","username":"{{{{username}}}}","password":"{{{{password}}}}"}}"#),"bearer"=>r#"{"type":"bearer","token":"{{token}}"}"#.into(),"oauth2"=>r#"{"type":"oauth2","grant_type":"client_credentials","token_url":"{{token_url}}","client_id":"{{client_id}}","client_secret":"{{client_secret}}"}"#.into(),_=>r#"{"type":"aws","access_key":"{{access_key}}","secret_key":"{{secret_key}}","region":"us-east-1","service":"execute-api"}"#.into()};}}});ui.add(egui::TextEdit::multiline(&mut self.auth_json).desired_rows(3));if ui.button("Create authenticated request").clicked(){if serde_json::from_str::<serde_json::Value>(&self.auth_json).is_ok(){events.push(HttpEvent::CreateRequest(format!("### Authenticated request\n# @auth {}\nGET {}\n\n",self.auth_json.replace('\n'," "),self.url)));}else{self.notice="Authentication JSON is invalid".into();}}ui.label("OAuth2 grant_type also supports password, authorization_code (+ code/redirect_uri/code_verifier), and refresh_token.");ui.label("JavaScript runtime program");ui.text_edit_singleline(&mut self.node_program);ui.label("gRPC grpcurl program");ui.text_edit_singleline(&mut self.grpcurl_program);
  });
         self.create = open;
+    }
+}
+
+#[cfg(test)]
+mod configuration_tests {
+    use super::*;
+    #[test]
+    fn captured_environment_does_not_leak_and_same_name_other_root_is_independent() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let path = dir.path().join("requests.http");
+        let text = "GET invalid://{{owner}}\n";
+        let mut panel = HttpPanel {
+            trusted: true,
+            ..Default::default()
+        };
+        let context = rustpy_http::runtime::ProcessEnvironment {
+            inherit: false,
+            variables: [("owner".into(), "captured".into())].into(),
+            working_dir: Some(dir.path().into()),
+        };
+        let captured = panel
+            .run_configuration_with_environment(&path, text, 0, dir.path(), "Same", false, context)
+            .unwrap();
+        assert!(panel
+            .run_configuration(&path, text, 0, dir.path(), "Same", false)
+            .is_err());
+        let ordinary = panel
+            .run_configuration(
+                &other.path().join("requests.http"),
+                text,
+                0,
+                other.path(),
+                "Same",
+                false,
+            )
+            .unwrap();
+        assert_ne!(captured, ordinary);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while panel.is_running() && Instant::now() < deadline {
+            panel.poll(dir.path());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !panel.is_running(),
+            "unsupported schemes must retire without network access"
+        );
+        let configured = panel
+            .executions
+            .iter()
+            .find(|run| run.id == captured)
+            .unwrap();
+        let unconfigured = panel
+            .executions
+            .iter()
+            .find(|run| run.id == ordinary)
+            .unwrap();
+        assert_eq!(configured.request.url, "invalid://captured");
+        assert_eq!(unconfigured.request.url, "invalid://{{owner}}");
+        assert!(unconfigured
+            .response
+            .as_ref()
+            .unwrap()
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("unresolved"));
+        assert!(panel.show_execution(captured));
+        assert_eq!(panel.selected, Some(captured));
     }
 }

@@ -134,6 +134,10 @@ impl IdeApp {
                 .unwrap_or_default(),
         ));
         let expand = |text: &str| crate::plugin_host::expand_macros_verbatim(text, &values);
+        if let Some(spec) = &mut launch.type_options {
+            spec.target = expand(&spec.target);
+            spec.environment = expand(&spec.environment);
+        }
         launch.parameters = expand(&launch.parameters);
         launch.interpreter_options = expand(&launch.interpreter_options);
         for value in launch.env.values_mut() {
@@ -181,9 +185,17 @@ impl IdeApp {
     /// Test Runner options for runs without a configuration (Run All Tests,
     /// tests of the current file, behave scenarios): Sources Roots on `PYTHONPATH`.
     pub(super) fn default_test_options(&self) -> TestRunOptions {
-        let mut env=self.pythonpath_for(&RunConfig::default()).map(|pp|vec![("PYTHONPATH".to_string(),pp)]).unwrap_or_default();
-        if self.settings.debugger.workspace.drop_failed_tests{env.push(("RUSTPY_DEBUG_FAILED_TESTS".into(),"1".into()));}
-        TestRunOptions{env,..Default::default()}
+        let mut env = self
+            .pythonpath_for(&RunConfig::default())
+            .map(|pp| vec![("PYTHONPATH".to_string(), pp)])
+            .unwrap_or_default();
+        if self.settings.debugger.workspace.drop_failed_tests {
+            env.push(("RUSTPY_DEBUG_FAILED_TESTS".into(), "1".into()));
+        }
+        TestRunOptions {
+            env,
+            ..Default::default()
+        }
     }
 
     /// Saves `cfg` as the selected configuration and launches it in `mode`
@@ -704,7 +716,10 @@ impl IdeApp {
                 &self.coverage_panel.options(),
             ) {
                 Ok(run) => {
-                    self.begin_measurement(super::run_configuration_sessions::Kind::Coverage, &cfg.name);
+                    self.begin_measurement(
+                        super::run_configuration_sessions::Kind::Coverage,
+                        &cfg.name,
+                    );
                     self.configure_coverage();
                     self.coverage_panel.start(run);
                     if self.settings.coverage.activate_view {
@@ -739,7 +754,10 @@ impl IdeApp {
                 &options,
             ) {
                 Ok(run) => {
-                    self.begin_measurement(super::run_configuration_sessions::Kind::Profile, &cfg.name);
+                    self.begin_measurement(
+                        super::run_configuration_sessions::Kind::Profile,
+                        &cfg.name,
+                    );
                     self.profiler_options();
                     self.profiler_panel.start(run);
                     if self.settings.profiler.activate_view {
@@ -1085,7 +1103,11 @@ impl IdeApp {
             .filter(|s| s.is_running())
             .map(|s| StopItem::Session(s.id, s.name.clone()))
             .collect();
-        for debug in self.debug.iter().chain(self.debug_sessions.iter().map(|(session, _)| session)) {
+        for debug in self
+            .debug
+            .iter()
+            .chain(self.debug_sessions.iter().map(|(session, _)| session))
+        {
             if debug.is_active() {
                 items.push(StopItem::DebugSession(debug.id, debug.name.clone()));
             }
@@ -1093,6 +1115,12 @@ impl IdeApp {
         items.extend(self.py_console.configuration_stop_items());
         items.extend(self.before_launch_stop_items());
         items.extend(self.measured_stop_items());
+        items.extend(
+            self.http_panel
+                .running()
+                .into_iter()
+                .map(|request| StopItem::Http(request.id, request.configuration)),
+        );
         if items.len() > 1 {
             self.run_panel.launcher.open_stop(items);
         } else {
@@ -1108,14 +1136,26 @@ impl IdeApp {
                     self.bottom = Some(BottomTool::Run);
                 }
                 StopItem::DebugSession(id, _) => {
-                    for debug in self.debug.iter_mut().chain(self.debug_sessions.iter_mut().map(|(session, _)| session)) {
-                        if debug.id == id { debug.stop(); break; }
+                    for debug in self
+                        .debug
+                        .iter_mut()
+                        .chain(self.debug_sessions.iter_mut().map(|(session, _)| session))
+                    {
+                        if debug.id == id {
+                            debug.stop();
+                            break;
+                        }
                     }
                 }
                 StopItem::Console(id, _) => {
-                    if self.py_console.select_service(id) { self.py_console.stop(); }
+                    if self.py_console.select_service(id) {
+                        self.py_console.stop();
+                    }
                 }
                 StopItem::BeforeLaunch(id, _) => self.stop_before_launch(id),
+                StopItem::Http(id, _) => {
+                    self.stop_http_request(id);
+                }
                 StopItem::Debug(_) => {
                     if let Some(d) = &mut self.debug {
                         d.stop();

@@ -8903,25 +8903,7 @@ impl IdeApp {
                 }
                 self.http_panel.trusted=!self.safe_mode;
                 let events = self.http_panel.ui(ui, &theme, mono, &root);
-                for ev in events {
-                    match ev {
-                        HttpEvent::Status(m) => self.set_status(m),
-                        HttpEvent::CreateRequest(text)=>self.create_http_request_buffer(&text),
-                        HttpEvent::OpenBrowser(url)=>self.open_url(&url),
-                        HttpEvent::NetworkSettings=>{self.handle_action(Action::Settings,ui.ctx());},
-                        HttpEvent::Navigate(p, line) => {
-                            self.mark_nav_jump();
-                            self.open_file(&p);
-                            if let Some(tab) = self
-                                .opened_editor_index(&p)
-                                .and_then(|i| self.tabs.get_mut(i))
-                            {
-                                tab.view.cancel_session_restore();
-                                tab.state.go_to_line(line, None);
-                            }
-                        }
-                    }
-                }
+                self.handle_http_events(events, ui.ctx());
             }
             BottomTool::Endpoints => {
                 use crate::endpoints_panel::EndpointsEvent;

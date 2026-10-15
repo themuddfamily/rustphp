@@ -36,26 +36,43 @@ impl IdeApp {
                 true
             }
             ConfigurationType::HttpRequest => {
+                let cfg = self.launch_cfg(cfg);
                 let root = self
                     .project
                     .as_ref()
                     .map(|p| p.root.clone())
                     .unwrap_or_default();
-                let base = cfg.working_dir.as_deref().unwrap_or(&root);
-                let path = if Path::new(&spec.target).is_absolute() {
-                    PathBuf::from(&spec.target)
+                let base = cfg
+                    .working_dir
+                    .as_ref()
+                    .map(|path| {
+                        if path.is_absolute() {
+                            path.clone()
+                        } else {
+                            root.join(path)
+                        }
+                    })
+                    .unwrap_or_else(|| root.clone());
+                let target = cfg
+                    .type_options
+                    .as_ref()
+                    .map(|spec| spec.target.clone())
+                    .unwrap_or_default();
+                let path = if Path::new(&target).is_absolute() {
+                    PathBuf::from(&target)
                 } else {
-                    base.join(&spec.target)
+                    base.join(&target)
                 };
                 match std::fs::read_to_string(&path) {
                     Ok(text) => {
-                        self.http_panel.set_file(&path, &text);
-                        if let Some(error) =
-                            self.http_panel.run_at_line(&text, spec.request_line, &root)
-                        {
+                        if let Err(error) = self.run_http_configuration(
+                            &cfg,
+                            &path,
+                            &text,
+                            spec.request_line,
+                            &root,
+                        ) {
                             self.set_status(error);
-                        } else {
-                            self.bottom = Some(BottomTool::HttpClient);
                         }
                     }
                     Err(error) => self.set_status(format!("Cannot open HTTP request: {error}")),

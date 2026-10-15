@@ -584,15 +584,20 @@ impl IdeApp {
 
     /// Stops the work that belongs to the open project (closing it).
     pub(super) fn cancel_project_tasks(&mut self) {
+        if let Some(project) = &self.project {
+            self.http_panel.stop_project(&project.root);
+        }
         self.git_panel.cancel_log_project();
         self.git_panel.cancel_commit_project();
         self.git_panel.cancel_operation_project();
         self.git_panel.branch_workspace.cancel_project();
         self.cancel_run_workflows();
         self.cancel_measurement_project();
-        for(session,_)in &mut self.debug_sessions{session.stop();}
+        for (session, _) in &mut self.debug_sessions {
+            session.stop();
+        }
         self.debug_sessions.clear();
-        self.debug_panel.setup_task=None;
+        self.debug_panel.setup_task = None;
         self.stop_svg_previews();
         self.cancel_directory_comparisons();
         self.cancel_native_skeletons();

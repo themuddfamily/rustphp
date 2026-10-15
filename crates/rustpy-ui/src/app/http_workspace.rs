@@ -1,6 +1,27 @@
 //! Captured HTTP configuration, editor and endpoint consumers.
 use super::*;
 impl IdeApp {
+    pub(super) fn handle_http_events(&mut self, events: Vec<HttpEvent>, ctx: &egui::Context) {
+        for event in events {
+            match event {
+                HttpEvent::Status(message) => self.set_status(message),
+                HttpEvent::CreateRequest(text) => self.create_http_request_buffer(&text),
+                HttpEvent::OpenBrowser(url) => self.open_url(&url),
+                HttpEvent::NetworkSettings => self.handle_action(Action::Settings, ctx),
+                HttpEvent::Navigate(path, line) => {
+                    self.mark_nav_jump();
+                    self.open_file(&path);
+                    if let Some(tab) = self
+                        .opened_editor_index(&path)
+                        .and_then(|index| self.tabs.get_mut(index))
+                    {
+                        tab.view.cancel_session_restore();
+                        tab.state.go_to_line(line, None);
+                    }
+                }
+            }
+        }
+    }
     pub(super) fn poll_http_workspace(&mut self, ctx: &egui::Context) {
         let root = self
             .project
@@ -17,25 +38,59 @@ impl IdeApp {
 
     pub(super) fn run_http_configuration(
         &mut self,
-        configuration: &str,
+        configuration: &RunConfig,
         path: &Path,
         text: &str,
         line: usize,
         root: &Path,
-        allow_parallel: bool,
     ) -> Result<u64, String> {
         if self.safe_mode {
             return Err("Trust the project before running HTTP configurations".into());
         }
         self.http_panel.trusted = true;
+        let (variables, errors) = configuration.load_env(root);
+        if let Some(error) = errors.first() {
+            return Err(error.clone());
+        }
+        let environment = rustpy_http::runtime::ProcessEnvironment {
+            inherit: configuration.workflow.inherit_environment,
+            variables: variables.into_iter().collect(),
+            working_dir: configuration.working_dir.as_ref().map(|path| {
+                if path.is_absolute() {
+                    path.clone()
+                } else {
+                    root.join(path)
+                }
+            }),
+        };
         self.http_panel.set_file(path, text);
-        let id = self.http_panel.run_configuration(
+        if let Some(name) = configuration
+            .type_options
+            .as_ref()
+            .map(|spec| spec.environment.as_str())
+            .filter(|name| !name.is_empty())
+        {
+            if !self
+                .http_panel
+                .env_names
+                .iter()
+                .any(|available| available == name)
+            {
+                return Err(format!(
+                    "HTTP environment '{name}' was not found for {}",
+                    path.display()
+                ));
+            }
+            self.http_panel.env_name = name.into();
+        }
+        let id = self.http_panel.run_configuration_with_environment(
             path,
             text,
             line,
             root,
-            configuration,
-            allow_parallel,
+            &configuration.name,
+            configuration.workflow.allow_parallel,
+            environment,
         )?;
         self.bottom = Some(BottomTool::HttpClient);
         Ok(id)

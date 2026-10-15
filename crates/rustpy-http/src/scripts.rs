@@ -31,6 +31,28 @@ pub fn run(
     control: &Control,
     node: &str,
 ) -> Result<ResultData, String> {
+    run_with_environment(
+        source,
+        base,
+        variables,
+        globals,
+        response,
+        control,
+        node,
+        &crate::runtime::ProcessEnvironment::default(),
+    )
+}
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_environment(
+    source: &str,
+    base: &Path,
+    variables: &HashMap<String, String>,
+    globals: &HashMap<String, String>,
+    response: Option<&crate::HttpResponse>,
+    control: &Control,
+    node: &str,
+    environment: &crate::runtime::ProcessEnvironment,
+) -> Result<ResultData, String> {
     let source = if let Some(path) = source.strip_prefix("> ") {
         let snapshot = rustpy_core::vfs::Vfs::new()
             .read(
@@ -50,9 +72,11 @@ pub fn run(
         return Err("HTTP script exceeds 256 KiB".into());
     }
     let payload = serde_json::json!({"source":source,"variables":variables,"globals":globals,"response":response.map(|response|serde_json::json!({"status":response.status,"body":serde_json::from_str::<serde_json::Value>(&response.body).unwrap_or_else(|_|response.body.clone().into()),"headers":response.headers}))});
-    let mut child = Command::new(node)
+    let mut command = Command::new(node);
+    environment.apply(&mut command);
+    let mut child = command
         .args(["--max-old-space-size=64", "-e", HARNESS])
-        .current_dir(base)
+        .current_dir(environment.working_dir.as_deref().unwrap_or(base))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

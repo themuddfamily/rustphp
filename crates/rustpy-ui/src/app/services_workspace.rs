@@ -98,6 +98,32 @@ impl IdeApp {
             });
         }
         resources.extend(self.measured_service_rows());
+        for execution in &self.http_panel.executions {
+            resources.push(ResourceRow {
+                id: ServiceId::Http(execution.id),
+                name: execution.configuration.clone(),
+                group: "HTTP requests".into(),
+                status: execution
+                    .job
+                    .as_ref()
+                    .map(|job| job.control.phase().to_string())
+                    .unwrap_or_else(|| {
+                        execution
+                            .response
+                            .as_ref()
+                            .map(|response| {
+                                if let Some(error) = &response.error {
+                                    error.clone()
+                                } else {
+                                    format!("HTTP {}", response.status)
+                                }
+                            })
+                            .unwrap_or_else(|| "finished".into())
+                    }),
+                running: execution.job.is_some(),
+                restartable: false,
+            });
+        }
         for terminal in &mut self.terminal_panel.tabs {
             let running = terminal.terminal.is_alive();
             resources.push(ResourceRow {
@@ -302,6 +328,9 @@ impl IdeApp {
     }
     fn stop_service(&mut self, id: ServiceId) {
         match id {
+            ServiceId::Http(id) => {
+                self.stop_http_request(id);
+            }
             ServiceId::Measured(id) => self.stop_measurement(id),
             ServiceId::Process(id) => {
                 if let Some(session) = self
@@ -406,8 +435,13 @@ impl IdeApp {
     }
     fn show_service(&mut self, id: ServiceId) {
         match id {
+            ServiceId::Http(id) => {
+                self.show_http_request(id);
+            }
             ServiceId::Measured(id) => {
-                if let Some(tool) = self.show_measured_service(id) { self.bottom = Some(tool); }
+                if let Some(tool) = self.show_measured_service(id) {
+                    self.bottom = Some(tool);
+                }
             }
             ServiceId::Process(id) => {
                 if self
@@ -488,6 +522,16 @@ impl IdeApp {
             return;
         };
         match selected {
+            ServiceId::Http(id) => {
+                if self.http_panel.show_execution(id) {
+                    self.http_panel.trusted = !self.safe_mode;
+                    let events = self.http_panel.ui(ui, theme, mono, &root);
+                    self.handle_http_events(events, ui.ctx());
+                    self.services_panel.selected = self.http_panel.selected.map(ServiceId::Http);
+                } else {
+                    ui.label("This HTTP request has expired from retained history.");
+                }
+            }
             ServiceId::Process(id) => {
                 if !self
                     .run_panel
@@ -568,8 +612,12 @@ impl IdeApp {
             ServiceId::Measured(id) => {
                 if let Some(tool) = self.show_measured_service(id) {
                     ui.heading(format!("{} run", tool.title()));
-                    if ui.button("Open console / report").clicked() { self.bottom = Some(tool); }
-                    if ui.button("Stop this run").clicked() { self.stop_measurement(id); }
+                    if ui.button("Open console / report").clicked() {
+                        self.bottom = Some(tool);
+                    }
+                    if ui.button("Stop this run").clicked() {
+                        self.stop_measurement(id);
+                    }
                 } else {
                     ui.label("This run has closed.");
                 }
@@ -584,8 +632,12 @@ impl IdeApp {
                         TestPanelEvent::Navigate(path, line) => self.service_open_file(path, line),
                         TestPanelEvent::Status(message) => self.set_status(message),
                         TestPanelEvent::Debug(id) => self.debug_test_node(id),
-                        TestPanelEvent::Measure{profile,target}=>self.measure_test_run(profile,target),
-                        TestPanelEvent::FixtureUsages(path,line)=>self.test_fixture_usages(path,line),
+                        TestPanelEvent::Measure { profile, target } => {
+                            self.measure_test_run(profile, target)
+                        }
+                        TestPanelEvent::FixtureUsages(path, line) => {
+                            self.test_fixture_usages(path, line)
+                        }
                     }
                 }
             }

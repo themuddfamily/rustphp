@@ -425,7 +425,9 @@ impl IdeApp {
             if self.shell_defer_committed_close
                 || !self.git_panel.branch_workspace.pending.is_empty()
                 || self.svg_jobs.is_active()
-                || (self.directory_comparisons_pending() || self.native_skeletons_pending() || self.run_workflows_pending())
+                || (self.directory_comparisons_pending()
+                    || self.native_skeletons_pending()
+                    || self.run_workflows_pending())
             {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint();
@@ -521,8 +523,12 @@ impl IdeApp {
             .filter(|session| session.is_running())
             .map(|session| format!("Run '{}'", session.name))
             .collect();
-        if let Some(job)=self.git_panel.log_job_label(){labels.push(format!("Git Log: {job}"));}
-        if !self.git_panel.branch_workspace.pending.is_empty(){labels.push("Branch workspace operation".into());}
+        if let Some(job) = self.git_panel.log_job_label() {
+            labels.push(format!("Git Log: {job}"));
+        }
+        if !self.git_panel.branch_workspace.pending.is_empty() {
+            labels.push("Branch workspace operation".into());
+        }
         if self.svg_jobs.is_active() {
             labels.push("SVG preview".into());
         }
@@ -532,7 +538,9 @@ impl IdeApp {
         if self.native_skeletons_pending() {
             labels.push("Native stub generation".into());
         }
-        if !self.run_workflow_stamps().is_empty() { labels.push("Before-launch tasks".into()); }
+        if !self.run_workflow_stamps().is_empty() {
+            labels.push("Before-launch tasks".into());
+        }
         if self
             .debug
             .as_ref()
@@ -541,10 +549,27 @@ impl IdeApp {
             labels.push("Debug session".into());
         }
         labels.extend(self.retained_measurement_labels());
-        if self.debug_sessions.iter().any(|(session,_)|session.is_active()) {
+        labels.extend(
+            self.http_panel
+                .running()
+                .into_iter()
+                .map(|request| format!("HTTP '{}'", request.configuration)),
+        );
+        if self
+            .debug_sessions
+            .iter()
+            .any(|(session, _)| session.is_active())
+        {
             labels.push("Additional debug sessions".into());
         }
-        if self.debug_panel.setup_task.is_some()||self.debug_sessions.iter().any(|(_,panel)|panel.setup_task.is_some()){labels.push("Debugger setup".into());}
+        if self.debug_panel.setup_task.is_some()
+            || self
+                .debug_sessions
+                .iter()
+                .any(|(_, panel)| panel.setup_task.is_some())
+        {
+            labels.push("Debugger setup".into());
+        }
         if self.test_panel.is_running() {
             labels.push("Tests".into());
         }
@@ -554,7 +579,9 @@ impl IdeApp {
         if self.profiler_panel.is_running() {
             labels.push("Profiler run".into());
         }
-        if self.concurrency_panel.is_running() { labels.push("Concurrency capture".into()); }
+        if self.concurrency_panel.is_running() {
+            labels.push("Concurrency capture".into());
+        }
         if self.py_console.any_running() {
             labels.push("Python Console".into());
         }
@@ -588,7 +615,13 @@ impl IdeApp {
                 self.run_panel.process_stamps(),
                 self.debug_sessions_quit_state(),
                 self.coverage_panel.run.as_ref().map(|run| run.id),
-                (self.profiler_panel.run.as_ref().map(|run| run.id), self.concurrency_panel.run.as_ref().map(|run| run.lifecycle_stamp())),
+                (
+                    self.profiler_panel.run.as_ref().map(|run| run.id),
+                    self.concurrency_panel
+                        .run
+                        .as_ref()
+                        .map(|run| run.lifecycle_stamp())
+                ),
                 self.terminal_panel
                     .tabs
                     .iter()
@@ -605,7 +638,11 @@ impl IdeApp {
                         setup.quit_guard_state(),
                         task.quit_guard_state()
                     )),
-                (self.test_panel.quit_process_state(), self.retained_measurement_stamp()),
+                (
+                    self.test_panel.quit_process_state(),
+                    self.retained_measurement_stamp(),
+                    self.http_panel.quit_stamp()
+                ),
                 self.py_console.quit_process_state(),
                 self.packages_panel.quit_process_state(),
                 (
@@ -613,7 +650,12 @@ impl IdeApp {
                     (
                         self.directory_comparison_stamps(),
                         self.native_skeleton_stamps(),
-                        (self.interpreter_management_stamps(), self.run_workflow_stamps(),self.git_panel.log_lifecycle_stamp(),self.git_panel.branch_workspace.job_stamp())
+                        (
+                            self.interpreter_management_stamps(),
+                            self.run_workflow_stamps(),
+                            self.git_panel.log_lifecycle_stamp(),
+                            self.git_panel.branch_workspace.job_stamp()
+                        )
                     )
                 ),
                 self.tabs

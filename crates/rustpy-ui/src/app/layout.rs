@@ -384,12 +384,12 @@ impl IdeApp {
 
     /// Navigation uses the same tool-window layout authority without exiting
     /// the user's current presentation/distraction-free mode.
-    pub(super) fn restore_navigation_tool_window_layout(&mut self, layout:&ToolWindowLayout) {
-        let mode=self.layout.view_mode;
-        let stash=self.layout.mode_stash.clone();
+    pub(super) fn restore_navigation_tool_window_layout(&mut self, layout: &ToolWindowLayout) {
+        let mode = self.layout.view_mode;
+        let stash = self.layout.mode_stash.clone();
         self.restore_tool_window_layout(layout);
-        self.layout.view_mode=mode;
-        self.layout.mode_stash=stash;
+        self.layout.view_mode = mode;
+        self.layout.mode_stash = stash;
     }
 
     /// Applies a project's saved layout (when the project opens).
@@ -707,6 +707,12 @@ impl IdeApp {
             out.push("Debug session".into());
         }
         out.extend(self.retained_measurement_labels());
+        out.extend(
+            self.http_panel
+                .running()
+                .into_iter()
+                .map(|request| format!("HTTP '{}'", request.configuration)),
+        );
         if self.test_panel.is_running() {
             out.push("Tests".into());
         }
@@ -716,8 +722,12 @@ impl IdeApp {
         if self.profiler_panel.is_running() {
             out.push("Profiler run".into());
         }
-        if !self.git_panel.branch_workspace.pending.is_empty(){out.push("Branch workspace operation".into());}
-        if self.concurrency_panel.is_running() { out.push("Concurrency capture".into()); }
+        if !self.git_panel.branch_workspace.pending.is_empty() {
+            out.push("Branch workspace operation".into());
+        }
+        if self.concurrency_panel.is_running() {
+            out.push("Concurrency capture".into());
+        }
         if self.py_console.is_running() {
             out.push("Python Console".into());
         }
@@ -909,6 +919,7 @@ impl IdeApp {
     }
 
     pub(super) fn terminate_processes(&mut self) {
+        self.http_panel.stop_all();
         self.git_panel.stop_log_job();
         for s in self
             .run_panel
