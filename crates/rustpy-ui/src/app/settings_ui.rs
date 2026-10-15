@@ -46,6 +46,7 @@ pub(super) enum SettingsPage {
     TrustedLocations,
     SharedIndexes,
     Debugger,
+    PythonConsole,
     Plugins,
     HttpProxy,
     Passwords,
@@ -89,6 +90,7 @@ impl SettingsPage {
             SettingsPage::VersionControl => "Version Control › Git",
             SettingsPage::TrustedLocations => "Build, Execution, Deployment › Trusted Locations",
             SettingsPage::SharedIndexes => "Tools › Shared Indexes",
+            SettingsPage::PythonConsole => "Build, Execution, Deployment › Python Console",
             SettingsPage::Debugger => "Build, Execution, Deployment › Python Debugger",
             SettingsPage::Plugins => "Plugins",
             SettingsPage::HttpProxy => "Appearance & Behavior › System Settings › HTTP Proxy",
@@ -145,6 +147,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
         "Build, Execution, Deployment",
         &[
             ("Python Debugger", SettingsPage::Debugger),
+            ("Python Console", SettingsPage::PythonConsole),
             ("Trusted Locations", SettingsPage::TrustedLocations),
         ],
     ),
@@ -531,6 +534,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
             old.trusted_locations != new.trusted_locations
                 || old.trusted_projects != new.trusted_projects
         }
+        SettingsPage::PythonConsole => old.python_console != new.python_console,
         SettingsPage::Debugger => old.debugger != new.debugger,
         SettingsPage::TextMateBundles => old.textmate_bundles != new.textmate_bundles,
         SettingsPage::Plugins => old.plugin_catalog_url != new.plugin_catalog_url,
@@ -1345,6 +1349,28 @@ impl IdeApp {
                     SettingsPage::VersionControl => self.page_vcs(ui),
                     SettingsPage::TrustedLocations => self.page_trusted_locations(ui),
                     SettingsPage::SharedIndexes => self.page_shared_indexes(ui),
+                    SettingsPage::PythonConsole => {
+                        let s = &mut self.settings.python_console;
+                        ui.checkbox(&mut s.use_ipython, "Use IPython if available");
+                        ui.checkbox(&mut s.interactive, "Interactive mode");
+                        ui.checkbox(&mut s.add_content_roots, "Add content roots to PYTHONPATH");
+                        ui.checkbox(&mut s.add_source_roots, "Add source roots to PYTHONPATH");
+                        ui.checkbox(&mut s.use_existing_console, "Use existing console");
+                        ui.checkbox(&mut s.show_variables, "Show console variables by default");
+                        ui.checkbox(&mut s.command_queue, "Command queue mode");
+                        ui.checkbox(&mut s.execute_by_lines, "Execute selection by lines");
+                        ui.checkbox(&mut s.soft_wrap, "Soft-wrap output");
+                        ui.label("Startup script (applies to new consoles)");
+                        ui.add(egui::TextEdit::multiline(&mut s.startup_script).code_editor().desired_rows(8));
+                        let mut cwd = s.working_directory.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                        ui.label("Working directory (blank uses project root)");
+                        if ui.text_edit_singleline(&mut cwd).changed() { s.working_directory = (!cwd.is_empty()).then(|| PathBuf::from(cwd)); }
+                        ui.label("Environment variables (including PATH)");
+                        let mut remove = None;
+                        for (key, value) in &mut s.environment { ui.horizontal(|ui| { ui.label(key); ui.text_edit_singleline(value); if ui.button("Remove").clicked() { remove = Some(key.clone()); } }); }
+                        if let Some(key) = remove { s.environment.remove(&key); }
+                        if ui.button("Add environment variable").clicked() { s.environment.entry("NEW_VARIABLE".into()).or_default(); }
+                    }
                     SettingsPage::Debugger => self.page_debugger(ui),
                     SettingsPage::Plugins => self.page_plugins(ui),
                     SettingsPage::HttpProxy => self.page_http_proxy(ui),

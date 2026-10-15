@@ -1477,7 +1477,7 @@ impl DebugPanel {
                 }
                 self.history_pos = None;
                 self.completing = false;
-                session.evaluate_repl(&code);
+                rustpy_console::debugger::evaluate_in_console(session, &code);
                 resp.request_focus();
             } else if up && !self.history.is_empty() {
                 let i = self.history_pos.map(|i| i.saturating_sub(1)).unwrap_or(self.history.len() - 1);

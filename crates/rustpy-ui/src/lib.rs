@@ -6,6 +6,7 @@ pub mod ai_panel;
 pub mod app;
 pub mod breakpoints;
 pub mod console_panel;
+mod console_workspace;
 pub mod console_view;
 pub mod coverage_panel;
 pub mod db_panel;
