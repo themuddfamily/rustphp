@@ -97,6 +97,7 @@ impl IdeApp {
             self.db_panel.stop_all_database();
             self.stop_web_languages();
             self.stop_collaboration();
+            self.stop_ai_workers();
             self.cancel_ai_inline();
             self.cancel_data_files_project();
             if let Some(project) = self.project.as_mut() {

@@ -1159,6 +1159,8 @@ impl IdeApp {
             }
         }
         items.extend(self.py_console.configuration_stop_items());
+        let ai = self.ai_worker_ids();
+        if !ai.is_empty() { items.push(StopItem::AiWorkers(ai)); }
         if self.web_languages.is_running() { items.push(StopItem::WebLanguages(self.web_languages.stamps())); }
         if self.collaboration_running() { items.push(StopItem::Collaboration(self.collaboration_stamp())); }
         items.extend(self.settings_sync_pending().into_iter().map(|(id, name, stamp)|StopItem::SettingsSync(id,name,stamp)));
@@ -1199,6 +1201,7 @@ impl IdeApp {
     fn stop_items(&mut self, items: Vec<StopItem>) {
         for item in items {
             match item {
+                StopItem::AiWorkers(ids) => rustpy_ai::cancel_workers(&ids),
                 StopItem::WebLanguages(stamps) => { if stamps==self.web_languages.stamps() { self.stop_web_languages(); } },
                 StopItem::Collaboration(stamp) => { if stamp==self.collaboration_stamp() { self.stop_collaboration(); } },
                 StopItem::SettingsSync(id, _, stamp) => { if self.settings_sync_pending().iter().any(|owner|owner.0==id && owner.2==stamp) { self.stop_settings_sync(id); } },

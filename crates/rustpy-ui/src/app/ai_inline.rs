@@ -13,6 +13,11 @@ pub(super) struct State {
     ready: bool,
 }
 impl IdeApp {
+    pub(super) fn stop_ai_workers(&mut self) {
+        self.cancel_ai_inline();
+        self.ai_panel.stop();
+        rustpy_ai::cancel_workers(&self.ai_worker_ids());
+    }
     pub(super) fn ai_worker_ids(&self) -> Vec<u64> {
         rustpy_ai::worker_ids_for_owner(self.ai_panel.worker_owner())
     }

@@ -762,6 +762,8 @@ impl IdeApp {
         out.extend(self.deploy.pending_transfers().into_iter().map(|(_, label, _)| label));
         out.extend(self.notebook_process_labels());
         out.extend(self.database_process_labels());
+        let ai = self.ai_worker_ids();
+        if !ai.is_empty() { out.push(format!("{} AI request readers",ai.len())); }
         out.extend(self.web_languages.stamps());
         if self.collaboration_running() { out.push("Code With Me session".into()); }
         out.extend(self.settings_sync_pending().into_iter().map(|(_, name, _)|name));
@@ -993,6 +995,7 @@ impl IdeApp {
     }
 
     pub(super) fn terminate_processes(&mut self) {
+        self.stop_ai_workers();
         self.stop_web_languages();
         self.stop_collaboration();
         self.cancel_ai_inline();

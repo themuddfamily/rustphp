@@ -485,6 +485,7 @@ impl IdeApp {
                 || diagnostic_export_pending
                 || self.web_languages.is_running()
                 || self.collaboration_running()
+                || !self.ai_worker_ids().is_empty()
                 || self.settings_sync_busy()
                 || self.data_files.busy()
                 || self.db_panel.database_has_owners()
@@ -496,8 +497,12 @@ impl IdeApp {
                     || self.native_skeletons_pending()
                     || self.run_workflows_pending())
             {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.heading("Closing RustPy…");
+                    ui.label("Waiting for owned processes and background requests to finish");
+                });
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                ctx.request_repaint();
+                ctx.request_repaint_after(std::time::Duration::from_millis(25));
             } else {
                 crate::netsec::shutdown_prompts();
                 self.finish_update_restart();
@@ -690,6 +695,8 @@ impl IdeApp {
         }
         labels.extend(self.notebook_process_labels());
         labels.extend(self.database_process_labels());
+        let ai = self.ai_worker_ids();
+        if !ai.is_empty() { labels.push(format!("{} AI request readers",ai.len())); }
         labels.extend(self.web_languages.stamps());
         if self.collaboration_running() { labels.push("Code With Me session".into()); }
         labels.extend(self.settings_sync_pending().into_iter().map(|(_,name,_)|name));
@@ -757,7 +764,7 @@ impl IdeApp {
                             ),
                             (
                                 self.git_panel.branch_workspace.job_stamp(),
-                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending(),(self.database_process_stamp(),self.ide_capture_owner(),self.diagnostic_export.stamp(),self.diagram_panel.capture_owner(),self.settings_sync_pending(),(self.web_languages.stamps(),self.collaboration_stamp())))
+                                (self.github.stamp(),self.data_files.stamp(),self.network_security_pending(),(self.database_process_stamp(),self.ide_capture_owner(),self.diagnostic_export.stamp(),self.diagram_panel.capture_owner(),self.settings_sync_pending(),(self.web_languages.stamps(),self.collaboration_stamp(),self.ai_worker_ids())))
                             )
                         )
                     )

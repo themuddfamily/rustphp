@@ -54,6 +54,7 @@ pub enum ServiceId {
     SettingsSync(u64, String),
     WebLanguages(Vec<String>),
     Collaboration(String),
+    AiWorkers(Vec<u64>),
     Notebook(u64),
     Console(u64),
     Terminal(u64),

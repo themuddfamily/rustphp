@@ -17,6 +17,8 @@ impl IdeApp {
     }
     fn service_resources(&mut self) -> Vec<ResourceRow> {
         let mut resources = Vec::new();
+        let ai = self.ai_worker_ids();
+        if !ai.is_empty() { resources.push(ResourceRow {id:ServiceId::AiWorkers(ai),name:"AI requests".into(),group:"AI Assistant".into(),status:"running or retiring".into(),running:true,restartable:false}); }
         if self.web_languages.is_running() { resources.push(ResourceRow {id:ServiceId::WebLanguages(self.web_languages.stamps()),name:"Web language servers".into(),group:"Web development".into(),status:"running".into(),running:true,restartable:false}); }
         if self.collaboration_running() { resources.push(ResourceRow {id:ServiceId::Collaboration(self.collaboration_stamp()),name:"Code With Me".into(),group:"Collaboration".into(),status:"connected or stopping".into(),running:true,restartable:false}); }
         for (id, name, stamp) in self.settings_sync_pending() {
@@ -385,6 +387,7 @@ impl IdeApp {
             ServiceId::SettingsSync(id, stamp) => { if self.settings_sync_pending().iter().any(|owner|owner.0==id && owner.2==stamp) { self.stop_settings_sync(id); } },
             ServiceId::WebLanguages(stamps) => { if stamps==self.web_languages.stamps() { self.stop_web_languages(); } },
             ServiceId::Collaboration(stamp) => { if stamp==self.collaboration_stamp() { self.stop_collaboration(); } },
+            ServiceId::AiWorkers(ids) => rustpy_ai::cancel_workers(&ids),
             ServiceId::DatabaseSession(id) => self.db_panel.stop_database(id),
             ServiceId::Notebook(id) => {
                 if let Some(notebook) = self
@@ -437,6 +440,7 @@ impl IdeApp {
             ServiceId::SettingsSync(_, _) => self.set_status("Open Settings Sync to start a new operation"),
             ServiceId::WebLanguages(_) => { self.dialog=Dialog::WebLanguages; },
             ServiceId::Collaboration(_) => { self.collaboration.visible=true; },
+            ServiceId::AiWorkers(_) => self.ai_panel.visible=true,
             ServiceId::DatabaseSession(_) => self.set_status("Open a new database console to reconnect a stopped session"),
             ServiceId::Database(id) => {
                 self.db_panel.set_database_execution_allowed(!self.project_safe_mode());
@@ -517,6 +521,7 @@ impl IdeApp {
             ServiceId::SettingsSync(_, _) => self.open_settings_sync(false),
             ServiceId::WebLanguages(_) => { self.dialog=Dialog::WebLanguages; },
             ServiceId::Collaboration(_) => { self.collaboration.visible=true; },
+            ServiceId::AiWorkers(_) => self.ai_panel.visible=true,
             ServiceId::DatabaseSession(id) => {
                 if self.db_panel.select_database_owner(id) { self.bottom = Some(BottomTool::Database); }
             }
@@ -640,6 +645,11 @@ impl IdeApp {
             ServiceId::Collaboration(stamp) => {
                 if stamp==self.collaboration_stamp() { if ui.button("Open Code With Me").clicked() { self.collaboration.visible=true; } if ui.button("Disconnect").clicked() { self.stop_collaboration(); } }
                 else {ui.label("This collaboration session has retired.");}
+            }
+            ServiceId::AiWorkers(ids) => {
+                ui.label(if rustpy_ai::workers_running(&ids) {"AI request readers are still running or finishing cancellation"} else {"These AI requests have retired"});
+                if ui.button("Open AI Assistant").clicked() { self.ai_panel.visible=true; }
+                if ui.button("Cancel requests").clicked() { rustpy_ai::cancel_workers(&ids); }
             }
             ServiceId::DatabaseSession(id) => {
                 if let Some((_, name, busy, stopping)) = self.db_panel.database_owners().into_iter().find(|owner|owner.0==id) {
