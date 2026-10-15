@@ -65,7 +65,7 @@ impl Fixture {
             "root must explicitly admit real configured-kernel execution"
         );
         assert!(
-            cfg!(target_os = "linux"),
+            identity(std::process::id()).is_some(),
             "this physical identity acceptance requires Linux /proc"
         );
         let python = PathBuf::from(

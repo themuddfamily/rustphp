@@ -2855,7 +2855,8 @@ mod tests {
         let (_, events) = paint(&mut popup, 0.3, Some(egui::Key::Enter));
         assert!(
             matches!(events.as_slice(), [NavEvent::SearchMemory(_), NavEvent::OpenFile { path, .. }] if path == &second),
-            "activation must survive all egui passes: {events:?}"
+            "activation must survive all egui passes; got {} events",
+            events.len()
         );
         assert!(!popup.visible);
         let (update, _) = paint(&mut popup, 0.4, None);
