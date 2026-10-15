@@ -193,6 +193,7 @@ mod search_navigation;
 mod service_profile_accessibility_tests;
 mod session_ui;
 mod settings_ui;
+mod code_style_ui;
 mod shell_lifecycle;
 mod signature_ui;
 #[cfg(test)]
@@ -1186,6 +1187,9 @@ impl IdeApp {
         }
         if !self.workspace_transition(workspace_ui::WorkspaceTransition::Switch(root.clone())) {
             return;
+        }
+        if let Err(error) = self.settings.load_project_code_style(&root) {
+            self.set_status(format!("Cannot load project code style: {error}"));
         }
         self.reset_documentation();
         self.cancel_startup_terminal();

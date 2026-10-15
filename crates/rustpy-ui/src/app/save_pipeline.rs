@@ -62,12 +62,16 @@ impl IdeApp {
         if ec.ide.formatter_enabled == Some(false) {
             return Ok(Vec::new());
         }
-        let settings = self.settings.editor.clone();
+        let mut settings = self.settings.editor.clone();
         let style = self.settings.code_style.clone();
+        style.apply_language(path, &mut settings);
+        if self.code_style_excludes(path).map_err(anyhow::Error::msg)? {
+            return Ok(Vec::new());
+        }
         use rustpy_format::candidate::{format_candidate, Formatter, FormatterLimits};
         let text = candidate.text();
         let token = rustpy_core::CancellationToken::new();
-        let formatted = if self.selected_formatter() == "builtin" {
+        let mut formatted = if self.selected_formatter() == "builtin" {
             let file_options =
                 crate::editor::indent_options::file_edit_options(&settings, &tab.state).0;
             let mut options = rustpy_format::FormatOptions::pep8();
@@ -88,6 +92,7 @@ impl IdeApp {
             options.blank_lines_top_level = style.blank_lines_top_level;
             options.blank_lines_in_class = style.blank_lines_in_class;
             super::indent_status::apply_ide_format_options(&ec, &mut options);
+            rustpy_format::style_policy::apply(&mut options, &style, &ec);
             let primary = carets[0];
             let range = if primary.has_selection() {
                 primary.range()
@@ -103,6 +108,16 @@ impl IdeApp {
                 &token,
             )?
         } else {
+            if style.reformat_scope != "all"
+                || style.keep_line_breaks
+                || style.keep_simple_blocks
+                || style.keep_first_column_comments
+                || style.formatter_markers
+            {
+                anyhow::bail!(
+                    "Selected changed-text/keep/marker policy requires the builtin formatter"
+                );
+            }
             if super::indent_status::imported_formatter_tags(&ec)
                 .is_some_and(|tags| tags.has_start(&text))
             {
@@ -139,6 +154,35 @@ impl IdeApp {
                 text: output,
             }
         };
+        if style.reformat_scope != "all" && !carets[0].has_selection() {
+            let changes = if style.reformat_scope == "vcs" {
+                let git = self
+                    .project
+                    .as_ref()
+                    .and_then(|project| project.git.as_ref())
+                    .ok_or_else(|| anyhow::anyhow!("VCS changed text requires a Git repository"))?;
+                git.line_changes(path, &text)
+            } else {
+                let saved = std::fs::read_to_string(path).map_err(|_| {
+                    anyhow::anyhow!("Changed-lines formatting requires a saved UTF-8 file")
+                })?;
+                rustpy_vcs::line_changes(&rustpy_text::LineEnding::normalize_to_lf(&saved), &text)
+            };
+            let lines = changes
+                .iter()
+                .map(|change| (change.start, change.count))
+                .collect::<Vec<_>>();
+            let restricted =
+                rustpy_format::style_policy::changed_lines(&text, &formatted.text, &lines)?;
+            formatted.edits = if restricted == text {
+                Vec::new()
+            } else {
+                vec![(
+                    TextRange::new(TextSize::new(0), candidate.len()),
+                    restricted,
+                )]
+            };
+        }
         Ok(document_markers::refine_formatter_edits(
             candidate,
             &formatted.edits,

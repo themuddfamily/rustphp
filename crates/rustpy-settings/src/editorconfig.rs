@@ -40,6 +40,11 @@ pub struct IdeCodeStyle {
     pub formatter_on_tag: Option<String>,
     pub blank_lines_top_level: Option<usize>,
     pub blank_lines_in_class: Option<usize>,
+    pub quote_style: Option<String>,
+    pub magic_trailing_comma: Option<bool>,
+    pub keep_line_breaks: Option<bool>,
+    pub keep_simple_blocks: Option<bool>,
+    pub keep_first_column_comments: Option<bool>,
 }
 
 impl IdeCodeStyle {
@@ -56,6 +61,26 @@ impl IdeCodeStyle {
                 .filter(|n| *n <= 100)
         };
         Self {
+            quote_style: python
+                .then(|| {
+                    values
+                        .get("ij_python_quote_style")
+                        .filter(|v| matches!(v.as_str(), "preserve" | "single" | "double"))
+                        .cloned()
+                })
+                .flatten(),
+            magic_trailing_comma: python
+                .then(|| boolean("ij_python_magic_trailing_comma"))
+                .flatten(),
+            keep_line_breaks: python
+                .then(|| boolean("ij_python_keep_line_breaks"))
+                .flatten(),
+            keep_simple_blocks: python
+                .then(|| boolean("ij_python_keep_simple_blocks_in_one_line"))
+                .flatten(),
+            keep_first_column_comments: python
+                .then(|| boolean("ij_python_keep_first_column_comment"))
+                .flatten(),
             wrap_on_typing: boolean("ij_wrap_on_typing"),
             visual_guides: values
                 .get("ij_visual_guides")
@@ -314,6 +339,11 @@ pub fn resolve(file: &Path) -> EditorConfigProps {
         "ij_wrap_on_typing",
         "ij_formatter_enabled",
         "ij_python_blank_lines_around_top_level_classes_functions",
+        "ij_python_quote_style",
+        "ij_python_magic_trailing_comma",
+        "ij_python_keep_line_breaks",
+        "ij_python_keep_simple_blocks_in_one_line",
+        "ij_python_keep_first_column_comment",
         "ij_python_blank_lines_around_method",
         "ij_any_blank_lines_around_method",
     ];

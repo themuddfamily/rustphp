@@ -11,8 +11,11 @@ impl IdeApp {
     pub(super) fn edit_options_for(&self, i: usize) -> EditOptions {
         match self.tabs.get(i) {
             Some(tab) => {
-                let mut opts =
-                    indent_options::file_edit_options(&self.settings.editor, &tab.state).0;
+                let mut settings = self.settings.editor.clone();
+                if let Some(path) = tab.state.path.as_deref() {
+                    self.settings.code_style.apply_language(path, &mut settings);
+                }
+                let mut opts = indent_options::file_edit_options(&settings, &tab.state).0;
                 opts.page_lines = tab.view.page_lines;
                 opts.confirm_refactoring_undo = self.settings.refactoring.confirm_undo
                     || self.needs_grouped_refactoring_undo(&tab.state.doc);
@@ -36,6 +39,10 @@ impl IdeApp {
                 if let Some(path) = &tab.state.path {
                     let ec = self.settings.editor.editorconfig_for(path);
                     apply_ide_format_options(&ec, &mut opts.paste_format_options);
+                    rustpy_format::style_policy::apply(&mut opts.paste_format_options, style, &ec);
+                    if self.code_style_excludes(path).unwrap_or(true) {
+                        opts.paste_reformat = false;
+                    }
                     if ec.ide.formatter_enabled == Some(false) {
                         opts.paste_reformat = false;
                     }
@@ -53,8 +60,11 @@ impl IdeApp {
             return;
         };
         let theme = self.theme.clone();
-        let (opts, source) =
-            indent_options::file_edit_options(&self.settings.editor, &self.tabs[i].state);
+        let mut settings = self.settings.editor.clone();
+        if let Some(path) = self.tabs[i].state.path.as_deref() {
+            self.settings.code_style.apply_language(path, &mut settings);
+        }
+        let (opts, source) = indent_options::file_edit_options(&settings, &self.tabs[i].state);
         let current = indent_options::style_of(&opts);
         let label = match source {
             IndentSource::Settings => current.label(),
