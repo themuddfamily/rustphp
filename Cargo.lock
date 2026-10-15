@@ -5597,6 +5597,7 @@ dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
  "rustpy-highlight",
+ "rustpy-net",
  "rustpy-settings",
  "rustpy-templates",
  "serde",
@@ -5604,6 +5605,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "ureq",
+ "url",
  "wasmi",
 ]
 
