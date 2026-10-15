@@ -111,46 +111,61 @@ fn visible(
     }
     impl OutlineTraversal<'_> {
         fn append(&self, parent: Option<usize>, out: &mut Vec<usize>) {
-            let Self {tree,rows,keep,options,query,collapsed}=self;
-        let mut children: Vec<_> = tree[parent.unwrap_or(rows.len())]
-            .iter()
-            .copied()
-            .filter(|index| keep[*index])
-            .collect();
-        children.sort_by(|a, b| {
-            let (a, b) = (&rows[*a], &rows[*b]);
-            let group = if options.group_by_kind {
-                kind_rank(a.item.kind).cmp(&kind_rank(b.item.kind))
-            } else {
-                std::cmp::Ordering::Equal
-            };
-            let access = if options.sort_visibility {
-                visibility(&a.item.name).cmp(&visibility(&b.item.name))
-            } else {
-                std::cmp::Ordering::Equal
-            };
-            group.then(access).then_with(|| {
-                if options.sort_alphabetically {
-                    a.item.name.to_lowercase().cmp(&b.item.name.to_lowercase())
+            let Self {
+                tree,
+                rows,
+                keep,
+                options,
+                query,
+                collapsed,
+            } = self;
+            let mut children: Vec<_> = tree[parent.unwrap_or(rows.len())]
+                .iter()
+                .copied()
+                .filter(|index| keep[*index])
+                .collect();
+            children.sort_by(|a, b| {
+                let (a, b) = (&rows[*a], &rows[*b]);
+                let group = if options.group_by_kind {
+                    kind_rank(a.item.kind).cmp(&kind_rank(b.item.kind))
                 } else {
                     std::cmp::Ordering::Equal
+                };
+                let access = if options.sort_visibility {
+                    visibility(&a.item.name).cmp(&visibility(&b.item.name))
+                } else {
+                    std::cmp::Ordering::Equal
+                };
+                group.then(access).then_with(|| {
+                    if options.sort_alphabetically {
+                        a.item.name.to_lowercase().cmp(&b.item.name.to_lowercase())
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+            });
+            for index in children {
+                out.push(index);
+                if !query.is_empty() || !collapsed.contains(&rows[index].key()) {
+                    self.append(Some(index), out);
                 }
-            })
-        });
-        for index in children {
-            out.push(index);
-            if !query.is_empty() || !collapsed.contains(&rows[index].key()) {
-                self.append(Some(index), out);
             }
         }
-    }
     }
     let mut tree = vec![Vec::new(); rows.len() + 1];
     for (index, row) in rows.iter().enumerate() {
         tree[row.parent.unwrap_or(rows.len())].push(index);
     }
     let mut out = Vec::new();
-    OutlineTraversal {tree:&tree,rows,keep:&keep,options,query,collapsed}.append(None,&mut out);
+    OutlineTraversal {
+        tree: &tree,
+        rows,
+        keep: &keep,
+        options,
+        query,
+        collapsed,
+    }
+    .append(None, &mut out);
     out
 }
 fn controls(ui: &mut egui::Ui, options: &mut rustpy_settings::StructureSettings) {

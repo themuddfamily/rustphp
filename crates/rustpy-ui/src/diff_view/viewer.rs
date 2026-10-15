@@ -61,7 +61,9 @@ fn layout(
     } else {
         Color32::from_rgba_unmultiplied(170, 40, 40, 85)
     };
-    if let Some(other) = other.filter(|_| changed && matches!(options.highlight, Highlight::Word | Highlight::Character)) {
+    if let Some(other) = other
+        .filter(|_| changed && matches!(options.highlight, Highlight::Word | Highlight::Character))
+    {
         let mut append = |tag: ChangeTag, value: &str| {
             if (right && tag != ChangeTag::Delete) || (!right && tag != ChangeTag::Insert) {
                 segment(

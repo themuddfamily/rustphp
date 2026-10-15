@@ -461,7 +461,8 @@ impl GitPanel {
         ui.menu_button("Move to changelist", |ui| {
             for (index, list) in self.commit_workspace.lists.clone().iter().enumerate() {
                 if ui.button(&list.name).clicked() {
-                    self.commit_workspace.assign(std::slice::from_ref(&entry.path), index);
+                    self.commit_workspace
+                        .assign(std::slice::from_ref(&entry.path), index);
                     ui.close();
                 }
             }
@@ -1460,18 +1461,21 @@ mod tests {
     }
     #[test]
     fn single_owner() {
-        let mut workspace = Workspace { lists: vec![
-            ChangeList {
-                name: "a".into(),
-                task: String::new(),
-                paths: [PathBuf::from("a.py")].into(),
-            },
-            ChangeList {
-                name: "b".into(),
-                task: String::new(),
-                paths: HashSet::new(),
-            },
-        ], ..Default::default() };
+        let mut workspace = Workspace {
+            lists: vec![
+                ChangeList {
+                    name: "a".into(),
+                    task: String::new(),
+                    paths: [PathBuf::from("a.py")].into(),
+                },
+                ChangeList {
+                    name: "b".into(),
+                    task: String::new(),
+                    paths: HashSet::new(),
+                },
+            ],
+            ..Default::default()
+        };
         workspace.assign(&[PathBuf::from("a.py")], 1);
         assert!(workspace.lists[0].paths.is_empty());
         assert!(workspace.lists[1].paths.contains(Path::new("a.py")));

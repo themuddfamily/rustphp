@@ -708,7 +708,10 @@ mod tests {
     }
     #[test]
     fn local_feedback_updates_actual_ranking_and_scope_filters_results() {
-        let mut popup = SearchEverywhere { query: "m".into(), ..Default::default() };
+        let mut popup = SearchEverywhere {
+            query: "m".into(),
+            ..Default::default()
+        };
         let first = NavItem::File {
             path: "/project/main.py".into(),
             score: 800,

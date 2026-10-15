@@ -32,7 +32,6 @@ pub(super) struct Selection {
     pub last_line: usize,
 }
 
-
 impl IdeApp {
     pub(super) fn checkpoint_execution_history(&self, label: &str) {
         let root = self.project.as_ref().map(|project| project.root.as_path());

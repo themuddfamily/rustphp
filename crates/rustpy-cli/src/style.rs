@@ -755,7 +755,11 @@ mod tests {
         assert!(
             matches!(r.decide(&in_proj, ""), Decision::Format(o) if o.max_line_length == 72 && o.quote == QuoteStyle::Double)
         );
-        let mut r = StyleResolver::new(s, Some(StyleFile::Options(Box::new(FormatOptions::pep8()))), false);
+        let mut r = StyleResolver::new(
+            s,
+            Some(StyleFile::Options(Box::new(FormatOptions::pep8()))),
+            false,
+        );
         assert!(
             matches!(r.decide(&loose, ""), Decision::Format(o) if *o == FormatOptions::pep8()),
             "-s applies everywhere"

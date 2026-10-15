@@ -139,7 +139,9 @@ impl Server {
     }
     pub fn override_html(&self, path: &Path, html: String) {
         let mut overrides = self.shared.overrides.write();
-        if self.cancelling() { return; }
+        if self.cancelling() {
+            return;
+        }
         overrides.insert(
             rustpy_core::vfs::normalize_path(path),
             Override::Html(html.into_bytes()),
@@ -148,7 +150,9 @@ impl Server {
     }
     pub fn override_markdown(&self, path: &Path, source: String) {
         let mut overrides = self.shared.overrides.write();
-        if self.cancelling() { return; }
+        if self.cancelling() {
+            return;
+        }
         overrides.insert(
             rustpy_core::vfs::normalize_path(path),
             Override::Markdown(source),

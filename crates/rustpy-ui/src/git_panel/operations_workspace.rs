@@ -912,7 +912,11 @@ impl Workspace {
                     }
                 }
                 if ui.button("git mergetool…").clicked() {
-                    self.request(Request::paths(repo, "mergetool", std::slice::from_ref(&path)));
+                    self.request(Request::paths(
+                        repo,
+                        "mergetool",
+                        std::slice::from_ref(&path),
+                    ));
                 }
             });
         }

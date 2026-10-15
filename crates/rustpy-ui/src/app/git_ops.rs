@@ -169,7 +169,11 @@ impl IdeApp {
                 && self.settings.vcs.preferences.auto_update_rejected_push
                 && !self.vcs_workspace.push_retried
                 && (done.output.contains("non-fast-forward") || done.output.contains("fetch first"))
-                && self.project.as_ref().and_then(|p| p.git.as_ref()).is_some_and(|g| g.root() == done.root)
+                && self
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.git.as_ref())
+                    .is_some_and(|g| g.root() == done.root)
             {
                 let root = done.root.clone();
                 self.vcs_workspace.retry_push = Some((request.clone(), *commits, root));

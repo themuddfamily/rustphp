@@ -322,7 +322,12 @@ fn create_file_checked_with_header(
     format: &rustpy_format::FormatOptions,
 ) -> Result<PathBuf, String> {
     create_prepared_file(
-        FileTemplateRequest {set,dir,template,typed},
+        FileTemplateRequest {
+            set,
+            dir,
+            template,
+            typed,
+        },
         vars,
         header,
         |_| format.clone(),
@@ -350,7 +355,12 @@ fn create_prepared_file(
     format: impl Fn(&Path) -> rustpy_format::FormatOptions,
     encode: impl Fn(&Path, &str) -> Result<Vec<u8>, String>,
 ) -> Result<CreatedFile, String> {
-    let FileTemplateRequest {set,dir,template,typed}=request;
+    let FileTemplateRequest {
+        set,
+        dir,
+        template,
+        typed,
+    } = request;
     let t = if template.is_empty() {
         None
     } else {
@@ -577,7 +587,12 @@ impl IdeApp {
         typed: &str,
     ) -> Result<CreatedFile, String> {
         create_prepared_file(
-            FileTemplateRequest {set:&self.template_set(),dir,template,typed},
+            FileTemplateRequest {
+                set: &self.template_set(),
+                dir,
+                template,
+                typed,
+            },
             |p| self.new_file_vars(p),
             |p, text| self.new_file_copyright(p, text),
             |path| {

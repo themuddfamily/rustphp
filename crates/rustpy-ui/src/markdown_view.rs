@@ -555,8 +555,15 @@ fn acquire_image_permit() -> bool {
     use std::sync::atomic::Ordering;
     let mut count = IMAGE_WORKERS.load(Ordering::Acquire);
     loop {
-        if count >= 2 { return false; }
-        match IMAGE_WORKERS.compare_exchange_weak(count, count + 1, Ordering::AcqRel, Ordering::Acquire) {
+        if count >= 2 {
+            return false;
+        }
+        match IMAGE_WORKERS.compare_exchange_weak(
+            count,
+            count + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
             Ok(_) => return true,
             Err(actual) => count = actual,
         }
@@ -627,8 +634,7 @@ impl Resources {
                     return;
                 }
             }
-            if !acquire_image_permit()
-            {
+            if !acquire_image_permit() {
                 crate::a11y::spinner(ui);
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(100));

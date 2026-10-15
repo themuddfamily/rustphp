@@ -738,7 +738,6 @@ pub fn scanning() -> bool {
     STATE.lock().ok().is_some_and(|st| st.scan.is_some())
 }
 
-
 /// Reader-mode faces retain the installed typeface's ligatures independently of
 /// the ordinary editing font's no-ligature byte variants.
 pub fn reader_family(bold: bool, italic: bool) -> FontFamily {

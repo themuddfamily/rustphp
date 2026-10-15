@@ -639,7 +639,10 @@ mod history_tests {
 
     #[test]
     fn pinned_history_preserves_origin_and_scope_when_a_new_hierarchy_opens() {
-        let mut panel = HierarchyPanel { scope: HierarchyScope::Directory, ..Default::default() };
+        let mut panel = HierarchyPanel {
+            scope: HierarchyScope::Directory,
+            ..Default::default()
+        };
         panel.set(HierarchyKind::Both, "Base".into(), vec![node("Base")]);
         panel.origin = Some((PathBuf::from("base.py"), TextRange::empty(7.into())));
         panel.scope = HierarchyScope::Directory;
@@ -669,7 +672,10 @@ mod workspace_fixtures {
     }
     #[test]
     fn speed_search_keeps_ancestors_and_source_follow_expands_current_symbol() {
-        let mut panel = HierarchyPanel { roots: vec![node("Parent", 0, vec![node("selected_child", 20, vec![])])], ..Default::default() };
+        let mut panel = HierarchyPanel {
+            roots: vec![node("Parent", 0, vec![node("selected_child", 20, vec![])])],
+            ..Default::default()
+        };
         let results = filtered(&panel.roots, "selected_child");
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].children[0].name, "selected_child");

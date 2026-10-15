@@ -193,8 +193,7 @@ impl IdeApp {
         let model = self.project.as_ref().map(|project| project.tree.model());
         let active = self.active.and_then(|index| self.tabs.get(index));
         let active_path = active.and_then(|tab| tab.state.path.as_ref());
-        let active_line =
-            active.map(|tab| tab.state.doc.line_of(tab.state.primary().head()));
+        let active_line = active.map(|tab| tab.state.doc.line_of(tab.state.primary().head()));
         let pattern = self
             .tool_lists
             .pattern

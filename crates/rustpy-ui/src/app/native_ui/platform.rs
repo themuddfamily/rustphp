@@ -1,8 +1,8 @@
 //! System dialog commands, invoked only by a retained background task.
 use rustpy_core::CancellationToken;
-use rustpy_settings::native_ui::Settings;
 #[cfg(any(target_os = "linux", test))]
 use rustpy_settings::native_ui::LinuxProvider;
+use rustpy_settings::native_ui::Settings;
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -170,8 +170,10 @@ pub(super) fn choose(
     directory: &Path,
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))] name: &str,
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))] _name: &str,
-    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))] cancel: &CancellationToken,
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))] _cancel: &CancellationToken,
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    cancel: &CancellationToken,
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    _cancel: &CancellationToken,
 ) -> Result<Option<PathBuf>, String> {
     if directory.to_str().is_none() {
         return Err(

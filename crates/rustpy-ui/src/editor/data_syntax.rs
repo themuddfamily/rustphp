@@ -325,7 +325,6 @@ fn parse(
     result
 }
 
-
 fn inputs_key(inputs: &rustpy_analysis::inspections::framework_tools::Inputs) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
