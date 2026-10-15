@@ -321,6 +321,7 @@ impl DebugPanel {
         }
         self.inline.update(session);
         self.toolbar(ui, theme, session, &mut events);
+        if let Some(path)=crate::debug_protocol_workspace::show(ui,session){events.push(DebugEvent::Navigate(path,1,1));}
         ui.separator();
         match self.tab {
             DebugTab::Debugger => self.debugger_tab(ui, theme, session, &mut events),
@@ -591,9 +592,8 @@ impl DebugPanel {
                 if let Some(i) = select {
                     session.select_frame(i);
                     if let Some(f) = session.frames.get(i) {
-                        if let Some(p) = &f.path {
-                            events.push(DebugEvent::Navigate(p.clone(), f.line, f.column));
-                        }
+                        if let Some(p) = &f.path {events.push(DebugEvent::Navigate(p.clone(), f.line, f.column));}
+                        else {let id=f.id;session.request_frame_source(id);}
                     }
                 }
             });

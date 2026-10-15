@@ -3,6 +3,7 @@
 mod bootstrap;
 pub mod dap;
 pub mod model;
+pub mod protocol;
 mod port;
 pub mod session;
 
