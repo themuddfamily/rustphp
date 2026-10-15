@@ -10,9 +10,7 @@ use rustpy_syntax::ast::{self, AstNode};
 
 /// Standard library top-level module names (from typeshed) for import grouping.
 fn is_stdlib(module: &str) -> bool {
-    let top = module.split('.').next().unwrap_or(module);
-    rustpy_semantic::typeshed::module_available(top, (3, 12))
-        && rustpy_semantic::typeshed::stub_for_module(top).is_some()
+    rustpy_semantic::typeshed::is_stdlib(module.split('.').next().unwrap_or(module))
 }
 
 /// An import and the comments attached to its aliases/statement.
@@ -72,6 +70,13 @@ fn comments(text: &str, start: usize, end: usize) -> Vec<(usize, String)> {
     out
 }
 
+fn isort_skip(comment: &str) -> bool {
+    comment
+        .replace(' ', "")
+        .to_ascii_lowercase()
+        .contains("isort:skip")
+}
+
 fn line_directive(comment: &str) -> bool {
     comment.contains("noqa")
         || comment.contains("type: ignore")
@@ -82,15 +87,27 @@ fn line_directive(comment: &str) -> bool {
 
 type AliasRecord = (String, Vec<String>, Vec<String>);
 
-fn sort_alias_records(records: &mut Vec<AliasRecord>, header: &[String], mut disabled: [bool; 2]) {
+fn sort_alias_records(
+    records: &mut Vec<AliasRecord>,
+    header: &[String],
+    mut disabled: [bool; 2],
+    case_insensitive: bool,
+    allow_sort: bool,
+) {
     for note in header {
         apply_sort_directive(note, &mut disabled);
     }
     let mut pending: Vec<AliasRecord> = Vec::new();
     let mut sorted = Vec::new();
     let flush = |pending: &mut Vec<AliasRecord>, sorted: &mut Vec<AliasRecord>, enabled: bool| {
-        if enabled {
-            pending.sort_by(|a, b| a.0.cmp(&b.0));
+        if enabled && allow_sort {
+            pending.sort_by_key(|record| {
+                if case_insensitive {
+                    record.0.to_lowercase()
+                } else {
+                    record.0.clone()
+                }
+            });
             pending.dedup();
         }
         sorted.append(pending);
@@ -324,7 +341,13 @@ fn render_import(
             names.push(record);
         }
     }
-    sort_alias_records(&mut names, &header, disabled);
+    sort_alias_records(
+        &mut names,
+        &header,
+        disabled,
+        options.case_insensitive,
+        options.sort && !options.preserve_order && !options.remove_unused_only,
+    );
     let mut line = format!("from {module} import (");
     for c in header {
         line.push_str(&format!("  {c}"));
@@ -517,6 +540,24 @@ pub fn optimize_imports_with_style(
         return Vec::new();
     };
     let text: &str = &file.text;
+    if module
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .any(|token| {
+            token.kind() == rustpy_syntax::SyntaxKind::COMMENT
+                && token
+                    .text()
+                    .replace(' ', "")
+                    .to_ascii_lowercase()
+                    .contains("isort:skip_file")
+        })
+    {
+        return Vec::new();
+    }
+    if !file.parse.errors().is_empty() {
+        return Vec::new();
+    }
     // Leading contiguous import statements (skipping the docstring).
     let mut block: Vec<ast::Stmt> = Vec::new();
     for (i, stmt) in module.statements().enumerate() {
@@ -601,6 +642,23 @@ pub fn optimize_imports_with_style(
                 segments.push(segment);
             }
         }
+        if comments(text, stmt_start, end)
+            .iter()
+            .any(|(_, note)| isort_skip(note))
+        {
+            let segment = render_groups(&mut groups, &mut unsorted, sort_enabled, options);
+            if !segment.is_empty() {
+                segments.push(segment);
+            }
+            if !prefix.is_empty() {
+                segments.push(prefix.join("\n"));
+            }
+            segments.push(text[stmt_start..end].to_string());
+            if stmt.text_range().start() == first_start {
+                first_survives = true;
+            }
+            continue;
+        }
         let rendered = render_import(text, stmt, end, &unused, disabled, options);
         let RenderedImport {
             module,
@@ -653,37 +711,43 @@ pub fn optimize_imports_with_style(
                 && !options.remove_unused_only;
             continue;
         }
-        let top = module
-            .trim_start_matches('.')
-            .split('.')
-            .next()
-            .unwrap_or("")
-            .to_string();
-        if !sort_enabled {
-            unsorted.extend(lines);
-            continue;
-        }
-        let group = if module == "__future__" {
-            &mut groups[0]
-        } else if !options.group {
-            &mut groups[1]
-        } else if module.starts_with('.')
-            || project_roots.iter().any(|r| r == &top)
-            || rustpy_semantic::typeshed::stub_for_module(&top).is_none()
-                && file
-                    .path
-                    .parent()
-                    .map(|d| d.join(format!("{top}.py")).exists() || d.join(&top).is_dir())
-                    .unwrap_or(false)
-        {
-            &mut groups[3]
-        } else if is_stdlib(&module) {
-            &mut groups[1]
-        } else {
-            &mut groups[2]
-        };
         for l in lines {
-            group.push((module.clone(), l));
+            // A plain multi-import is split into separate statements. Classify each
+            // resulting module independently rather than using its first sibling.
+            let line_module = import_line(&l)
+                .strip_prefix("import ")
+                .and_then(|body| body.split_whitespace().next())
+                .unwrap_or(&module);
+            let top = line_module
+                .trim_start_matches('.')
+                .split('.')
+                .next()
+                .unwrap_or("")
+                .to_string();
+            if !sort_enabled {
+                unsorted.push(l);
+                continue;
+            }
+            let group = if line_module == "__future__" {
+                &mut groups[0]
+            } else if !options.group {
+                &mut groups[1]
+            } else if line_module.starts_with('.')
+                || project_roots.iter().any(|r| r == &top)
+                || rustpy_semantic::typeshed::stub_for_module(&top).is_none()
+                    && file
+                        .path
+                        .parent()
+                        .map(|d| d.join(format!("{top}.py")).exists() || d.join(&top).is_dir())
+                        .unwrap_or(false)
+            {
+                &mut groups[3]
+            } else if is_stdlib(line_module) {
+                &mut groups[1]
+            } else {
+                &mut groups[2]
+            };
+            group.push((line_module.to_string(), l));
         }
     }
     let segment = render_groups(&mut groups, &mut unsorted, sort_enabled, options);
@@ -691,17 +755,16 @@ pub fn optimize_imports_with_style(
         segments.push(segment);
     }
     let mut new_block = segments.join("\n");
-    let controlled = block.iter().any(|statement| {
-        comments(
-            text,
-            usize::from(statement.text_range().start()),
-            statement_end(text, statement),
-        )
-        .iter()
-        .any(|(_, comment)| scope_directive(comment))
-    }) || comments(text, 0, usize::from(first_start))
-        .iter()
-        .any(|(_, comment)| scope_directive(comment));
+    let control_end = statement_end(text, block.last().unwrap());
+    let controlled = module
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .any(|token| {
+            token.kind() == rustpy_syntax::SyntaxKind::COMMENT
+                && usize::from(token.text_range().start()) <= control_end
+                && (scope_directive(token.text()) || isort_skip(token.text()))
+        });
     if options.join_from && !options.remove_unused_only && !controlled {
         new_block = join_from_lines(&new_block, options);
     }
@@ -748,6 +811,59 @@ mod tests {
     use rustpy_semantic::edit_helpers::apply_edits;
     use rustpy_semantic::{imports::unused_import_candidates, Analysis};
     use std::path::Path;
+
+    #[test]
+    fn explicit_isort_skip_is_an_immutable_barrier_even_with_joining() {
+        let src = "from pkg import Zed, Alpha  # isort: skip\nfrom pkg import Beta\nimport os\nif ready:\n    import optional\n";
+        let db = Analysis::for_project(Path::new("/proj"));
+        let id = db.set_file_text(Path::new("/proj/main.py"), src);
+        let file = db.file(id).unwrap();
+        let mut options = rustpy_settings::python_style::Imports::default();
+        options.join_from = true;
+        let ranges = unused_import_candidates(&file)
+            .iter()
+            .map(|candidate| candidate.range)
+            .collect::<Vec<_>>();
+        let output = apply_edits(src, &optimize_imports_with_style(&file, &ranges, &options));
+        assert!(output.contains("from pkg import Zed, Alpha  # isort: skip"));
+        assert!(output.contains("if ready:\n    import optional\n"));
+        let skipped = "# isort: skip_file\nimport sys\nimport os\n";
+        let id = db.set_file_text(Path::new("/proj/main.py"), skipped);
+        let file = db.file(id).unwrap();
+        assert!(optimize_imports(&file, &[]).is_empty());
+    }
+
+    #[test]
+    fn split_plain_imports_group_each_module_and_join_respects_future() {
+        let src = "from __future__ import annotations\nimport requests, sys, os\nfrom math import sqrt\nfrom math import ceil\nprint(requests, sys, os, sqrt, ceil)\n";
+        let db = Analysis::for_project(Path::new("/proj"));
+        let id = db.set_file_text(Path::new("/proj/main.py"), src);
+        let file = db.file(id).unwrap();
+        let mut options = rustpy_settings::python_style::Imports::default();
+        options.join_from = true;
+        let output = apply_edits(src, &optimize_imports_with_style(&file, &[], &options));
+        assert_eq!(output, "from __future__ import annotations\n\nimport os\nimport sys\nfrom math import ceil, sqrt\n\nimport requests\nprint(requests, sys, os, sqrt, ceil)\n");
+        let id = db.set_file_text(Path::new("/proj/main.py"), &output);
+        assert!(optimize_imports_with_style(&db.file(id).unwrap(), &[], &options).is_empty());
+    }
+
+    #[test]
+    fn join_keeps_annotated_statements_and_comments_elsewhere() {
+        let options = rustpy_settings::python_style::Imports::default();
+        let source = "from math import ceil\nfrom math import sqrt\nimport sys  # preserve this explanation\nfrom pkg import Apple  # noqa: F401\nfrom pkg import Zebra";
+        assert_eq!(join_from_lines(source, &options), "from math import ceil, sqrt\nimport sys  # preserve this explanation\nfrom pkg import Apple  # noqa: F401\nfrom pkg import Zebra");
+    }
+
+    #[test]
+    fn style_preserves_commented_alias_order_when_sorting_disabled() {
+        let src = "from pkg import (\n    Zebra,  # last alphabetically\n    Apple,  # first alphabetically\n)\nprint(Zebra, Apple)\n";
+        let db = Analysis::for_project(Path::new("/proj"));
+        let id = db.set_file_text(Path::new("/proj/main.py"), src);
+        let file = db.file(id).unwrap();
+        let mut options = rustpy_settings::python_style::Imports::default();
+        options.sort = false;
+        assert!(optimize_imports_with_style(&file, &[], &options).is_empty());
+    }
 
     #[test]
     fn optimizer_groups_imports_and_preserves_export_aliases() {
@@ -987,64 +1103,63 @@ fn join_from_lines(source: &str, options: &rustpy_settings::python_style::Import
     if !parse.errors().is_empty() {
         return source.into();
     }
-    let root = parse.syntax_node();
-    if root
-        .descendants_with_tokens()
-        .any(|element| element.kind() == rustpy_syntax::SyntaxKind::COMMENT)
-    {
-        return source.into();
-    }
-    let Some(module) = ast::Module::cast(root) else {
+    let Some(module) = ast::Module::cast(parse.syntax_node()) else {
         return source.into();
     };
-    let mut rows = Vec::<(Option<String>, Vec<String>, String)>::new();
-    let mut previous_end = 0;
+    // Join only adjacent, comment-free statements. A comment elsewhere in the
+    // block must neither disappear nor prevent unrelated modules being joined.
+    let mut groups = Vec::<(String, Vec<String>, usize, usize, usize)>::new();
+    let mut adjacent = false;
     for statement in module.statements() {
         let start = usize::from(statement.text_range().start());
-        let end = usize::from(statement.text_range().end());
-        if source[previous_end..start].contains("\n\n") {
-            rows.push((None, Vec::new(), String::new()));
-        }
-        previous_end = end;
+        let end = statement_end(source, &statement);
         if let ast::Stmt::ImportFrom(import) = &statement {
-            if !import.is_star() {
+            if !import.is_star() && comments(source, start, end).is_empty() {
                 let module = import.module_path();
                 let names = import
                     .aliases()
                     .map(|alias| alias_text(&alias))
                     .collect::<Vec<_>>();
-                if let Some((Some(previous), existing, _)) = rows.last_mut() {
-                    if *previous == module {
-                        existing.extend(names);
-                        continue;
+                if adjacent {
+                    if let Some((previous, existing, _, previous_end, count)) = groups.last_mut() {
+                        let gap = &source[*previous_end..start];
+                        if *previous == module && gap.trim().is_empty() && !gap.contains("\n\n") {
+                            existing.extend(names);
+                            *previous_end = end;
+                            *count += 1;
+                            continue;
+                        }
                     }
                 }
-                rows.push((Some(module), names, String::new()));
+                groups.push((module, names, start, end, 1));
+                adjacent = true;
                 continue;
             }
         }
-        rows.push((None, Vec::new(), source[start..end].trim_end().into()));
+        adjacent = false;
     }
-    rows.into_iter()
-        .map(|(module, mut names, raw)| {
-            if let Some(module) = module {
-                if options.sort && !options.preserve_order {
-                    names.sort_by_key(|name| {
-                        if options.case_insensitive {
-                            name.to_lowercase()
-                        } else {
-                            name.clone()
-                        }
-                    })
+    let mut output = source.to_string();
+    for (module, mut names, start, end, count) in groups.into_iter().rev() {
+        if count < 2 {
+            continue;
+        }
+        if options.sort && !options.preserve_order {
+            names.sort_by_key(|name| {
+                if options.case_insensitive {
+                    name.to_lowercase()
+                } else {
+                    name.clone()
                 }
-                names.dedup();
-                format!("from {module} import {}", names.join(", "))
-            } else {
-                raw
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+            });
+        }
+        let mut seen = std::collections::HashSet::new();
+        names.retain(|name| seen.insert(name.clone()));
+        output.replace_range(
+            start..end,
+            &format!("from {module} import {}", names.join(", ")),
+        );
+    }
+    output
 }
 
 fn preferred_import_lines(

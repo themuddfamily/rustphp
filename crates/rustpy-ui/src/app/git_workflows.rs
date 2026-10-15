@@ -392,6 +392,12 @@ impl IdeApp {
         else {
             return;
         };
+        if self.settings.code_style.optimize_imports_on_commit {
+            if let Err(error) = self.optimize_checked_commit_imports() {
+                self.set_status(format!("Commit cancelled: {error}"));
+                return;
+            }
+        }
         let _operation = match rustpy_vcs::RepositoryOperation::enter(&root, "Committing") {
             Ok(operation) => operation,
             Err(e) => {
