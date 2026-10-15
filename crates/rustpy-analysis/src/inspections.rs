@@ -16,6 +16,7 @@ mod references_names;
 mod security;
 mod smells;
 mod structural_search;
+mod style;
 mod suppress;
 mod type_capability_checks;
 mod type_check;
@@ -73,6 +74,7 @@ impl Problem {
 pub struct InspectionOptions {
     pub policy: Option<infrastructure::Policy>,
     pub max_line_length: usize,
+    pub style: rustpy_settings::style_inspections::StyleInspections,
     /// User-saved structural templates explicitly enabled as inspections.
     pub structural_rules: Arc<Vec<rustpy_search::structural::Template>>,
     pub pep8: bool,
@@ -110,6 +112,7 @@ impl Default for InspectionOptions {
         Self {
             policy: None,
             max_line_length: 120,
+            style: Default::default(),
             structural_rules: Arc::default(),
             pep8: true,
             unused_imports: true,
@@ -333,14 +336,15 @@ pub fn inspect_cancellable(
     }
     if opts.naming {
         token.check()?;
-        naming::run(file, &mut sink);
+        naming::run(&inf, file, &style::settings(opts), &mut sink);
     }
     if opts.missing_docstrings {
-        naming::docstrings(file, &mut sink);
+        naming::docstrings(file, &style::settings(opts), &mut sink);
     }
     if opts.deprecation {
         deprecation::run(db, file, &mut sink);
     }
+    style::run(&inf, file, opts, &mut sink);
     references_names::run(&inf, file, opts, &mut sink);
     out.extend(sink.out);
     token.check()?;
@@ -352,12 +356,7 @@ pub fn inspect_cancellable(
     }
     if opts.pep8 {
         token.check()?;
-        out.extend(pep8(
-            file,
-            opts.policy.as_ref().map_or(opts.max_line_length, |policy| {
-                policy.line_length(opts.max_line_length)
-            }),
-        ));
+        out.extend(style::pep8(file, opts, token));
     }
     if opts.incorrect_docstrings {
         for (range, message) in rustpy_semantic::docstrings::docstring_problems(db, file) {

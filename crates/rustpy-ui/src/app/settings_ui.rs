@@ -2602,6 +2602,18 @@ impl IdeApp {
                 }
             }
         }
+        ui.collapsing("Style, naming, documentation and metrics",|ui|{
+            let style=&mut i.style;
+            egui::ComboBox::from_id_salt("style_backend").selected_text(&style.pep8_backend).show_ui(ui,|ui|{for value in ["auto","builtin","external"]{ui.selectable_value(&mut style.pep8_backend,value.into(),value);}});
+            ui.label("Auto: complete bundled pycodestyle through the trusted project interpreter; Rust checks when no interpreter is available.");
+            let mut ignore=style.pep8_ignore.join(",");ui.horizontal(|ui|{ui.label("Ignored E/W codes or prefixes");if ui.text_edit_singleline(&mut ignore).changed(){style.pep8_ignore=ignore.split(',').map(str::trim).filter(|s|!s.is_empty()).map(String::from).collect();}});
+            let mut ignore=style.naming_ignore.join(",");ui.horizontal(|ui|{ui.label("Ignored naming conventions: names");if ui.text_edit_singleline(&mut ignore).changed(){style.naming_ignore=ignore.split(',').map(str::trim).filter(|s|!s.is_empty()).map(String::from).collect();}});
+            let mut patterns=style.naming_ignore_patterns.join(",");ui.horizontal(|ui|{ui.label("Ignored name patterns (* and ?)");if ui.text_edit_singleline(&mut patterns).changed(){style.naming_ignore_patterns=patterns.split(',').map(str::trim).filter(|s|!s.is_empty()).map(String::from).collect();}});
+            for(value,label)in[(&mut style.ignore_overrides,"Exempt actual inherited overrides"),(&mut style.check_constants,"Module constants must use UPPER_CASE"),(&mut style.doc_modules,"Module docstrings"),(&mut style.doc_classes,"Class docstrings"),(&mut style.doc_functions,"Function docstrings"),(&mut style.doc_methods,"Method docstrings"),(&mut style.doc_private,"Include private elements"),(&mut style.single_quoted_docstrings,"Triple-double-quoted docstrings"),(&mut style.mandatory_encoding,"Mandatory encoding declaration"),(&mut style.missing_shebang,"Require Python shebang"),(&mut style.non_ascii_identifiers,"Report non-ASCII identifiers"),(&mut style.non_ascii_comments,"Report non-ASCII comments"),(&mut style.trailing_comma,"Require multiline trailing commas"),(&mut style.duplicate_code,"Project-wide duplicated fragments")]{ui.checkbox(value,label);}
+            ui.label("Function metric limits (0 disables); duplicate minima remain positive");
+            for(value,label)in[(&mut style.max_arguments,"Arguments"),(&mut style.max_branches,"Branches"),(&mut style.max_returns,"Returns"),(&mut style.max_statements,"Statements"),(&mut style.max_locals,"Locals"),(&mut style.duplicate_min_lines,"Duplicate minimum lines"),(&mut style.duplicate_min_tokens,"Duplicate minimum tokens")]{ui.horizontal(|ui|{ui.label(label);ui.add(egui::DragValue::new(value).range(0..=10000));});}
+            egui::ComboBox::from_id_salt("inspection_quote_style").selected_text(&style.quote_style).show_ui(ui,|ui|{for value in ["code_style","preserve","single","double"]{ui.selectable_value(&mut style.quote_style,value.into(),value);}});
+        });
         ui.heading("Python");
         ui.checkbox(
             &mut i.unresolved_references,

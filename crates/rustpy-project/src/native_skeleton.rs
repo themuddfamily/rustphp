@@ -10,6 +10,17 @@ use std::{
     time::Duration,
 };
 
+/// Run a trusted tool on a background worker with bounded output, cancellation,
+/// and exact-child kill/reap on timeout. The caller never inherits stdin.
+pub fn supervised_tool(
+    command: &mut Command,
+    cancel: &CancellationToken,
+    timeout: Duration,
+    output_limit: u64,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    portable_child::supervised(command, cancel, timeout, output_limit)
+}
+
 const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
 const MAX_STUB: usize = 2 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(15);

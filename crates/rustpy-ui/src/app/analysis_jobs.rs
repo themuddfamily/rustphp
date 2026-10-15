@@ -66,6 +66,7 @@ impl AnalysisInputs {
         let InspectionOptions {
             policy,
             max_line_length,
+            style,
             structural_rules,
             pep8,
             unused_imports,
@@ -84,6 +85,7 @@ impl AnalysisInputs {
         } = &self.inspections;
         let mut h = DefaultHasher::new();
         policy.hash(&mut h);
+        style.hash(&mut h);
         rustpy_search::structural::library_key(structural_rules.as_ref()).hash(&mut h);
         (
             max_line_length,
@@ -572,6 +574,23 @@ impl IdeApp {
             )
             .ok(),
             max_line_length: s.editor.right_margin,
+            style: {
+                let mut style = s.inspections.style.clone();
+                if style.quote_style == "code_style" {
+                    style.quote_style = s.code_style.quote_style.clone()
+                }
+                if self.safe_mode {
+                    style.interpreter = None;
+                    style.pep8_backend = "builtin".into()
+                } else if style.interpreter.is_none() {
+                    style.interpreter = self
+                        .project
+                        .as_ref()
+                        .and_then(|project| project.interpreter.as_ref())
+                        .map(|interpreter| interpreter.path.clone())
+                }
+                style
+            },
             structural_rules: Arc::new(
                 rustpy_search::structural::load_library(
                     &super::structural_ui::structural_library_path(),

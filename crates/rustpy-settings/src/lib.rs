@@ -15,6 +15,7 @@ pub mod network;
 pub mod persist;
 pub mod save_synchronization;
 pub mod scopes;
+pub mod style_inspections;
 pub mod tab_policy;
 pub mod tasks;
 pub mod todo;
@@ -468,6 +469,7 @@ impl Default for EditorSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InspectionSettings {
+    pub style: style_inspections::StyleInspections,
     pub profiles: inspection_profiles::Profiles,
     pub pep8: bool,
     pub unused_imports: bool,
@@ -498,6 +500,7 @@ pub struct InspectionSettings {
 impl Default for InspectionSettings {
     fn default() -> Self {
         Self {
+            style: style_inspections::StyleInspections::default(),
             profiles: inspection_profiles::Profiles::default(),
             pep8: true,
             unused_imports: true,
