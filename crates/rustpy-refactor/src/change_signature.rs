@@ -591,6 +591,16 @@ fn rebuild_call(
     // Bind the written arguments to the original parameters.
     let mut written: Vec<String> = Vec::new();
     let mut bound: Vec<Option<Bound>> = vec![None; orig.len()];
+    // Arguments already written for a parameter created from this call site.
+    let mut supplied_new: Vec<Option<Bound>> = vec![None; model.params.len()];
+    let added_slots: Vec<_> = model
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.origin.is_none() && positional(p.kind))
+        .map(|(i, _)| i)
+        .collect();
+    let mut next_added = 0;
     let mut extra_pos: Vec<Bound> = Vec::new();
     let mut extra_kw: Vec<(usize, String)> = Vec::new();
     let mut unpacks = false;
@@ -612,6 +622,11 @@ fn rebuild_call(
                 match slots.get(next_slot) {
                     Some(o) => bound[*o] = Some(b),
                     None if orig.iter().any(|p| p.kind == ParamKind::VarArgs) => extra_pos.push(b),
+                    None if added_slots.get(next_added).is_some() => {
+                        let index = added_slots[next_added];
+                        next_added += 1;
+                        supplied_new[index] = Some(b);
+                    }
                     None => {
                         return Err(
                             "the call passes more positional arguments than the function takes"
@@ -644,7 +659,28 @@ fn rebuild_call(
                     None if orig.iter().any(|p| p.kind == ParamKind::KwArgs) => {
                         extra_kw.push((at, format!("{name}={v}")))
                     }
-                    None => return Err(format!("the call passes an unknown keyword '{name}'")),
+                    None => {
+                        let index = model
+                            .params
+                            .iter()
+                            .position(|p| {
+                                p.origin.is_none()
+                                    && p.name == name
+                                    && matches!(p.kind, ParamKind::Normal | ParamKind::KeywordOnly)
+                            })
+                            .ok_or_else(|| {
+                                format!("the call passes an unknown keyword '{name}'")
+                            })?;
+                        if supplied_new[index].is_some() {
+                            return Err(format!("'{name}' is passed twice"));
+                        }
+                        supplied_new[index] = Some(Bound {
+                            text: v,
+                            keyword: true,
+                            at: Some(at),
+                            generator: false,
+                        });
+                    }
                 }
             }
             ast::AnyArg::Star(_) | ast::AnyArg::StarStar(_) => {
@@ -679,7 +715,7 @@ fn rebuild_call(
     // The value of every new parameter.
     let new = &model.params;
     let mut values: Vec<Option<Bound>> = Vec::with_capacity(new.len());
-    for p in new {
+    for (index, p) in new.iter().enumerate() {
         let star = matches!(p.kind, ParamKind::VarArgs | ParamKind::KwArgs);
         let v = match p.origin {
             Some(o) => match &bound[o] {
@@ -690,6 +726,7 @@ fn rebuild_call(
                 }
                 None => None,
             },
+            None if supplied_new[index].is_some() => supplied_new[index].clone(),
             None if star => None,
             // A new parameter: existing calls pass the value chosen for them,
             // even when the parameter has a default (which serves new calls).
@@ -1034,5 +1071,37 @@ mod tests {
         m.params.remove(1);
         let (_, summary) = p.apply("u.py", &m).unwrap();
         assert_eq!(summary.skipped.len(), 1);
+    }
+    #[test]
+    fn add_parameter_from_existing_usage_preserves_supplied_keyword_and_old_defaults() {
+        let p = Project::new(&[(
+            "main.py",
+            "def f(value):\n    return value\nf(1, flag=True)\nf(2)\n",
+        )]);
+        let mut model = p.model("main.py", "def f");
+        let mut added = SigParam::added("flag", Some("None"), None);
+        added.kind = ParamKind::KeywordOnly;
+        model.params.push(added);
+        let (files, _) = p.apply("main.py", &model).unwrap();
+        let text = &files[0].1;
+        assert!(text.contains("def f(value, *, flag=None):"));
+        assert!(text.contains("f(1, flag=True)"));
+        assert!(text.contains("f(2)"));
+    }
+    #[test]
+    fn added_positional_parameter_adopts_existing_argument_without_duplicating_it() {
+        let p = Project::new(&[(
+            "main.py",
+            "def f(value):\n    return value\nf(1, 2)\nf(3)\n",
+        )]);
+        let mut model = p.model("main.py", "def f");
+        model
+            .params
+            .push(SigParam::added("extra", Some("None"), None));
+        let (files, _) = p.apply("main.py", &model).unwrap();
+        let text = &files[0].1;
+        assert!(text.contains("def f(value, extra=None):"));
+        assert!(text.contains("f(1, 2)"));
+        assert!(text.contains("f(3)"));
     }
 }
