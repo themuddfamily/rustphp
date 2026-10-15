@@ -1416,20 +1416,7 @@ impl<'a> Inferer<'a> {
                     _ => Type::Unknown,
                 }
             }
-            ast::Expr::Binary(b) => {
-                let lhs = b
-                    .lhs()
-                    .map(|l| self.type_of_expr(file, &l))
-                    .unwrap_or(Type::Unknown);
-                let rhs = b
-                    .rhs()
-                    .map(|r| self.type_of_expr(file, &r))
-                    .unwrap_or(Type::Unknown);
-                let Some(op) = b.op() else {
-                    return Type::Unknown;
-                };
-                self.binary_op(op.kind(), &lhs, &rhs)
-            }
+            ast::Expr::Binary(_) => self.binary_expression(file, expr),
             ast::Expr::BoolOp(b) => {
                 let ts: Vec<Type> = b
                     .operands()
@@ -1481,6 +1468,64 @@ impl<'a> Inferer<'a> {
             ast::Expr::YieldFrom(expression) => self.yield_from_expression_result(file, expression),
             ast::Expr::Star(_) => Type::Unknown,
         }
+    }
+
+    /// Evaluate binary syntax in postorder without consuming one native stack
+    /// frame per operator. Each nested expression retains its ordinary cycle
+    /// guard and final simplification; operands still run left before right.
+    fn binary_expression(&self, file: &Arc<FileInfo>, root: &ast::Expr) -> Type {
+        enum Work {
+            Operand(Option<ast::Expr>),
+            Apply(Option<SyntaxKind>, Option<GuardKey>),
+        }
+        let ast::Expr::Binary(binary) = root else {
+            unreachable!("binary expression entry");
+        };
+        let mut work = vec![
+            Work::Apply(binary.op().map(|op| op.kind()), None),
+            Work::Operand(binary.rhs()),
+            Work::Operand(binary.lhs()),
+        ];
+        let mut values = Vec::new();
+        while let Some(step) = work.pop() {
+            match step {
+                Work::Operand(None) => values.push(Type::Unknown),
+                Work::Operand(Some(expression)) => {
+                    if let ast::Expr::Binary(binary) = &expression {
+                        // Contextual inference owns its isolated session exactly
+                        // as in type_of_expr; do not bypass that authority.
+                        if self.parent_expected_type(file, &expression).is_some() {
+                            values.push(self.type_of_expr(file, &expression));
+                            continue;
+                        }
+                        let key = (file.id, expression.text_range(), GuardKind::Expr);
+                        if !self.enter(key) {
+                            values.push(Type::Unknown);
+                            continue;
+                        }
+                        DBG_EXPRS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        work.push(Work::Apply(binary.op().map(|op| op.kind()), Some(key)));
+                        work.push(Work::Operand(binary.rhs()));
+                        work.push(Work::Operand(binary.lhs()));
+                    } else {
+                        values.push(self.type_of_expr(file, &expression));
+                    }
+                }
+                Work::Apply(op, key) => {
+                    let rhs = values.pop().expect("binary right operand");
+                    let lhs = values.pop().expect("binary left operand");
+                    let mut result = op
+                        .map(|op| self.binary_op(op, &lhs, &rhs))
+                        .unwrap_or(Type::Unknown);
+                    if let Some(key) = key {
+                        self.leave(key);
+                        result = self.simplify_inferred_string_unions(result, &mut 1024, 0);
+                    }
+                    values.push(result);
+                }
+            }
+        }
+        values.pop().expect("binary expression result")
     }
 
     fn element_type(&self, file: &Arc<FileInfo>, e: &ast::Expr) -> Type {
