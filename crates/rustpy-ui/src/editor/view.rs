@@ -373,6 +373,12 @@ pub enum ViewEvent {
     Performed(Action),
     /// A link in rendered documentation was clicked (http, https or mailto).
     OpenUrl(String),
+    DocumentationLink {
+        target: String,
+        offset: TextSize,
+        document: rustpy_text::DocumentId,
+        version: u64,
+    },
 }
 
 /// Whether a documentation link may be opened: web and mail links only (a
@@ -2174,6 +2180,10 @@ pub fn show(
         let press_pointer = if resp.drag_started_by(egui::PointerButton::Primary) { ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()) } else { resp.interact_pointer_pos() };
         // A link in rendered documentation opens in the browser.
         let doc_link_click = if resp.clicked_by(egui::PointerButton::Primary) && !view.sticky_consumed_click && !stripe_consumed_pointer { resp.interact_pointer_pos().and_then(doc_hit).and_then(|(p, rel)| p.doc.link_at(ui.ctx(), rel)).map(str::to_string) } else { None };
+        if let Some(url)=doc_link_click.as_ref().filter(|u|u.starts_with("python:")) {
+            let offset=resp.interact_pointer_pos().and_then(doc_hit).map(|(placement,_)|placement.region.start).unwrap_or(state.primary().head());
+            events.push(ViewEvent::DocumentationLink{target:url.clone(),offset,document:state.doc.identity(),version:state.doc.version()});
+        }
         if let Some(url) = doc_link_click.as_ref().filter(|u| is_openable_doc_link(u)) {
             // Opened by the app (Settings › Tools › Web Browsers, else the system opener).
             events.push(ViewEvent::OpenUrl(url.clone()));
@@ -2598,6 +2608,8 @@ pub fn is_editor_action(action: Action) -> bool {
             | TrimTrailingWhitespace
             | ConvertIndentsToSpaces
             | ConvertIndentsToTabs
+            | NextDocstringSection
+            | PreviousDocstringSection
             | ToggleRenderedDoc
             | ToggleRenderedDocAll
             | ToggleReaderMode
@@ -2702,6 +2714,8 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
         CollapseRegion => state.collapse_region_at_caret(),
         ExpandAll => state.expand_all_folds(),
         CollapseAll => state.collapse_all_folds(),
+        NextDocstringSection => super::doc_render::navigate_section(state, true),
+        PreviousDocstringSection => super::doc_render::navigate_section(state, false),
         ToggleRenderedDoc => {
             super::doc_render::toggle_at_caret(state);
         }

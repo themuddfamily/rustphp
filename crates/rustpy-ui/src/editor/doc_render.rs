@@ -89,6 +89,7 @@ pub struct DocRender {
     /// Laid-out docstrings by [`layout_key`] (each knows the width it was laid
     /// out for), kept for the docstrings drawn last frame.
     layouts: HashMap<u64, Arc<RenderedDoc>>,
+    blocks: HashMap<u64, Arc<Vec<DocBlock>>>,
 }
 
 impl std::fmt::Debug for DocRender {
@@ -808,6 +809,7 @@ pub struct DocItem {
     pub line: usize,
     /// Links as `(character range in the text, url)`.
     pub links: Vec<(Range<usize>, String)>,
+    image: Option<egui::TextureHandle>,
 }
 
 /// A docstring laid out for drawing.
@@ -863,6 +865,15 @@ impl RenderedDoc {
             if !clip.intersects(Rect::from_min_size(pos, it.size).expand(8.0)) {
                 continue;
             }
+            if let Some(image) = &it.image {
+                painter.image(
+                    image.id(),
+                    Rect::from_min_size(pos, it.size),
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                continue;
+            }
             let galley = painter.layout_job(it.job.clone());
             match it.kind {
                 ItemKind::Code => {
@@ -906,15 +917,41 @@ pub fn layout_region(
     used: &mut HashSet<u64>,
     now: bool,
 ) -> (Option<Arc<RenderedDoc>>, bool) {
-    let key = layout_key(region, style);
+    let blocks = if let Some(blocks) = state.doc_render.blocks.get(&region.hash) {
+        blocks.clone()
+    } else {
+        if state.doc_render.blocks.len() >= 32 {
+            state.doc_render.blocks.clear();
+        }
+        let blocks = Arc::new(doc_blocks::render_literal(&region.literal));
+        state.doc_render.blocks.insert(region.hash, blocks.clone());
+        blocks
+    };
+    let mut key = layout_key(region, style);
+    if let Some(source) = state.path.as_deref() {
+        for block in blocks
+            .iter()
+            .filter(|b| matches!(b.kind, BlockKind::Image { .. }))
+            .take(4)
+        {
+            if let BlockKind::Image { target, .. } = &block.kind {
+                key = key.rotate_left(7) ^ crate::documentation_assets::fingerprint(source, target);
+            }
+        }
+    }
     used.insert(key);
     match state.doc_render.layouts.get(&key) {
         Some(doc) if doc.width == width => return (Some(doc.clone()), true),
         cached if !now => return (cached.cloned(), false),
         _ => {}
     }
-    let blocks = doc_blocks::render_literal(&region.literal);
-    let doc = Arc::new(layout(ui, &blocks, width, style));
+    let doc = Arc::new(layout_with_source(
+        ui,
+        &blocks,
+        width,
+        style,
+        state.path.as_deref(),
+    ));
     state.doc_render.layouts.insert(key, doc.clone());
     (Some(doc), true)
 }
@@ -1005,6 +1042,15 @@ fn code_job(text: &str, python: bool, style: &DocStyle, width: f32) -> LayoutJob
 
 /// Lays out docstring blocks `width` pixels wide.
 pub fn layout(ui: &egui::Ui, blocks: &[DocBlock], width: f32, style: &DocStyle) -> RenderedDoc {
+    layout_with_source(ui, blocks, width, style, None)
+}
+pub fn layout_with_source(
+    ui: &egui::Ui,
+    blocks: &[DocBlock],
+    width: f32,
+    style: &DocStyle,
+    source: Option<&Path>,
+) -> RenderedDoc {
     let lh = style.line_height();
     let indent_step = (style.font_size * 1.4).round();
     let base = TextFormat {
@@ -1021,6 +1067,7 @@ pub fn layout(ui: &egui::Ui, blocks: &[DocBlock], width: f32, style: &DocStyle) 
         let size = ui.fonts_mut(|f| f.layout_job(job.clone())).size();
         (job, size)
     };
+    let mut images = 0usize;
     for b in blocks {
         let x = b.depth as f32 * indent_step;
         let w = (width - x).max(40.0);
@@ -1064,6 +1111,7 @@ pub fn layout(ui: &egui::Ui, blocks: &[DocBlock], width: f32, style: &DocStyle) 
                     },
                     line: b.line,
                     links,
+                    image: None,
                 });
                 y += size.y;
             }
@@ -1087,6 +1135,7 @@ pub fn layout(ui: &egui::Ui, blocks: &[DocBlock], width: f32, style: &DocStyle) 
                     kind: ItemKind::Heading,
                     line: b.line,
                     links,
+                    image: None,
                 });
                 y += size.y;
             }
@@ -1114,6 +1163,16 @@ pub fn layout(ui: &egui::Ui, blocks: &[DocBlock], width: f32, style: &DocStyle) 
                     } else {
                         format!(" ({t})")
                     };
+                    if !t.is_empty()
+                        && t.len() <= 1024
+                        && t.split('.').all(|part| {
+                            !part.is_empty()
+                                && part.chars().all(|c| c == '_' || c.is_alphanumeric())
+                        })
+                    {
+                        let start = chars + if name.is_empty() { 0 } else { 2 };
+                        links.push((start..start + t.chars().count(), format!("python:{t}")));
+                    }
                     append_plain(
                         &mut job,
                         &mut chars,
@@ -1142,6 +1201,7 @@ pub fn layout(ui: &egui::Ui, blocks: &[DocBlock], width: f32, style: &DocStyle) 
                     kind: ItemKind::Text,
                     line: b.line,
                     links,
+                    image: None,
                 });
                 y += size.y;
             }
@@ -1165,6 +1225,7 @@ pub fn layout(ui: &egui::Ui, blocks: &[DocBlock], width: f32, style: &DocStyle) 
                     kind: ItemKind::Text,
                     line: b.line,
                     links: Vec::new(),
+                    image: None,
                 });
                 let mut job = LayoutJob::default();
                 job.wrap.max_width = (w - mw).max(40.0);
@@ -1177,8 +1238,51 @@ pub fn layout(ui: &egui::Ui, blocks: &[DocBlock], width: f32, style: &DocStyle) 
                     kind: ItemKind::Text,
                     line: b.line,
                     links,
+                    image: None,
                 });
                 y += size.y;
+            }
+            BlockKind::Image { target, alt } => {
+                images += 1;
+                if let Some(image) = source
+                    .filter(|_| images <= 4)
+                    .and_then(|path| crate::documentation_assets::texture(ui.ctx(), path, target))
+                {
+                    let native = image.size_vec2();
+                    let scale = (w / native.x.max(1.0)).min(1.0);
+                    let size = native * scale;
+                    items.push(DocItem {
+                        pos: Vec2::new(x, y),
+                        job: LayoutJob::default(),
+                        size,
+                        kind: ItemKind::Text,
+                        line: b.line,
+                        links: vec![],
+                        image: Some(image),
+                    });
+                    y += size.y + lh * 0.4;
+                } else {
+                    let mut job = LayoutJob::default();
+                    job.append(&format!("[Image: {alt}] {target}"), 0.0, base.clone());
+                    let size = ui.fonts_mut(|f| f.layout_job(job.clone())).size();
+                    items.push(DocItem {
+                        pos: Vec2::new(x, y),
+                        job,
+                        size,
+                        kind: ItemKind::Text,
+                        line: b.line,
+                        links: if doc_blocks::looks_like_url(target) {
+                            vec![(
+                                0..format!("[Image: {alt}] {target}").chars().count(),
+                                target.clone(),
+                            )]
+                        } else {
+                            vec![]
+                        },
+                        image: None,
+                    });
+                    y += size.y;
+                }
             }
             BlockKind::Code { text, python } => {
                 y += 3.0;
@@ -1190,6 +1294,7 @@ pub fn layout(ui: &egui::Ui, blocks: &[DocBlock], width: f32, style: &DocStyle) 
                     kind: ItemKind::Code,
                     line: b.line,
                     links,
+                    image: None,
                 });
                 y += size.y + 3.0;
             }
@@ -1854,5 +1959,124 @@ mod tests {
             doc.link_at(&ctx, field.pos + Vec2::new(2.0, end.y / 2.0)),
             None
         );
+    }
+}
+
+/// Source-backed section offsets; navigation never modifies the document.
+pub fn sections(state: &mut EditorState) -> Vec<(String, TextSize)> {
+    let mut result = Vec::new();
+    for region in regions(state).iter() {
+        for block in doc_blocks::render_literal(&region.literal) {
+            if let BlockKind::Heading(title) = block.kind {
+                result.push((
+                    title,
+                    source_offset(state, region, region.first_line + block.line),
+                ));
+            }
+        }
+    }
+    result.sort_by_key(|(_, offset)| *offset);
+    result.dedup_by_key(|(_, offset)| *offset);
+    result
+}
+pub fn navigate_section(state: &mut EditorState, forward: bool) {
+    let caret = state.primary().head();
+    let all = sections(state);
+    let target = if forward {
+        all.iter().find(|(_, at)| *at > caret).or(all.first())
+    } else {
+        all.iter().rev().find(|(_, at)| *at < caret).or(all.last())
+    };
+    if let Some((_, at)) = target {
+        state.reveal_offset(*at);
+        state.set_carets(vec![Caret::at(*at)]);
+        state.scroll_to_caret = true;
+    }
+}
+
+#[cfg(test)]
+mod section_navigation_tests {
+    use super::*;
+    #[test]
+    fn sections_use_absolute_unicode_crlf_source_lines_without_editing_readonly_docs() {
+        let src="# π\r\n\r\ndef f():\r\n    \"\"\"Summary.\r\n\r\n    Args:\r\n        value: π\r\n\r\n    Returns:\r\n        str: value\r\n    \"\"\"\r\n    pass\r\n";
+        let mut state = EditorState::from_text(src, Language::Python);
+        state.doc.set_read_only(true);
+        let version = state.doc.version();
+        let found = sections(&mut state);
+        assert_eq!(
+            found
+                .iter()
+                .map(|(title, _)| title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Parameters", "Returns"]
+        );
+        assert_eq!(state.doc.line_of(found[0].1), 5);
+        assert_eq!(state.doc.line_of(found[1].1), 8);
+        navigate_section(&mut state, true);
+        assert_eq!(state.primary().head(), found[0].1);
+        navigate_section(&mut state, true);
+        assert_eq!(state.primary().head(), found[1].1);
+        navigate_section(&mut state, false);
+        assert_eq!(state.primary().head(), found[0].1);
+        assert!(state.doc.is_read_only());
+        assert_eq!(state.doc.version(), version);
+        assert_eq!(state.doc.text().as_str(), src);
+    }
+}
+
+#[cfg(test)]
+mod rendered_resource_paint_tests {
+    use super::*;
+    #[test]
+    fn actual_shared_layout_paints_image_role_code_table_and_admonition_without_editing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.py");
+        let literal="\"\"\"See :class:`Thing`.\n\n.. image:: diagram.png\n   :alt: Diagram\n\n.. warning:: Caution.\n\n```python\nvalue = 1\n```\n\n+---+---+\n| x | y |\n+===+===+\n| 1 | 2 |\n+---+---+\n\"\"\"";
+        std::fs::write(&path, literal).unwrap();
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]))
+            .save(dir.path().join("diagram.png"))
+            .unwrap();
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let scheme = ColorScheme::darcula();
+        let mut result = None;
+        let full = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let blocks = doc_blocks::render_literal(literal);
+                let doc = layout_with_source(
+                    ui,
+                    &blocks,
+                    500.0,
+                    &DocStyle::new(&scheme, 13.0),
+                    Some(&path),
+                );
+                result = Some((
+                    doc.items.iter().filter(|item| item.image.is_some()).count(),
+                    doc.items.iter().any(|item| {
+                        item.links
+                            .iter()
+                            .any(|(_, target)| target == "python:Thing")
+                    }),
+                    doc.items
+                        .iter()
+                        .filter(|item| item.kind == ItemKind::Code)
+                        .count(),
+                    doc.items.iter().any(|item| item.kind == ItemKind::Heading),
+                ));
+                doc.paint(
+                    ui.painter(),
+                    ui.min_rect().min,
+                    &DocStyle::new(&scheme, 13.0),
+                );
+            });
+        });
+        full.drop_without_applying_deltas();
+        let (images, role, codes, heading) = result.unwrap();
+        assert_eq!(images, 1);
+        assert!(role);
+        assert!(codes >= 2);
+        assert!(heading);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), literal);
     }
 }

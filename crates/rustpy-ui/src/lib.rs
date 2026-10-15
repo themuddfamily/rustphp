@@ -14,6 +14,8 @@ pub mod debug_editor;
 pub mod debug_panel;
 pub mod deploy_ui;
 pub mod diagram_panel;
+mod documentation_assets;
+mod documentation_view;
 pub mod diff_view;
 pub mod editor;
 pub mod endpoints_panel;

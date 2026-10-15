@@ -65,6 +65,8 @@ pub enum BlockKind {
     Term(Vec<Span>),
     /// Preformatted text: literal blocks, doctests, examples.
     Code { text: String, python: bool },
+    /// Image resource, resolved only by the owning documentation consumer.
+    Image { target: String, alt: String },
 }
 
 /// One display block of a rendered docstring.
@@ -495,6 +497,22 @@ fn body(lines: &[Line], depth: u8, epy: bool) -> Vec<DocBlock> {
             i = end;
             continue;
         }
+        if let Some(image) = t
+            .strip_prefix("![")
+            .and_then(|rest| rest.split_once("]("))
+            .and_then(|(alt, target)| target.strip_suffix(')').map(|target| (alt, target)))
+        {
+            out.push(block(
+                BlockKind::Image {
+                    target: image.1.trim().into(),
+                    alt: image.0.into(),
+                },
+                depth,
+                src,
+            ));
+            i += 1;
+            continue;
+        }
         if let Some(fence) = fence_of(t) {
             let lang = t[fence.len()..].trim().to_ascii_lowercase();
             let mut j = i + 1;
@@ -806,6 +824,22 @@ fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<
                 depth,
                 head.1,
             ));
+        }
+        "image" | "figure" => {
+            let alt = content
+                .iter()
+                .find_map(|line| line.0.trim().strip_prefix(":alt:").map(str::trim))
+                .unwrap_or(&arg)
+                .to_string();
+            out.push(block(BlockKind::Image { target: arg, alt }, depth, head.1));
+            if name == "figure" {
+                let caption: Vec<_> = content
+                    .iter()
+                    .filter(|line| !line.0.trim().starts_with(':'))
+                    .cloned()
+                    .collect();
+                out.extend(body(&caption, depth + 1, epy));
+            }
         }
         "rubric" => out.push(block(BlockKind::Heading(arg), depth, head.1)),
         "centered" => out.push(block(
@@ -1715,6 +1749,24 @@ fn role_span(role: &str, content: &str) -> Span {
             ),
             SpanStyle::Text,
         ),
+        "class" | "func" | "function" | "meth" | "method" | "mod" | "module" | "attr" | "data"
+        | "obj" | "exc" | "exception" => {
+            let target = REF_TARGET
+                .captures(content)
+                .map(|m| m[2].trim().to_string())
+                .unwrap_or_else(|| content.trim().to_string());
+            let target = target.trim_start_matches(['~', '.']);
+            Span {
+                text: role_display(content),
+                style: SpanStyle::Code,
+                link: (!target.starts_with('!')
+                    && target.len() <= 1024
+                    && target.split('.').all(|part| {
+                        !part.is_empty() && part.chars().all(|c| c == '_' || c.is_alphanumeric())
+                    }))
+                .then(|| format!("python:{target}")),
+            }
+        }
         _ => Span::new(role_display(content), SpanStyle::Code),
     }
 }
@@ -1970,6 +2022,7 @@ mod tests {
                     ),
                     BlockKind::Item { marker, spans } => format!("{pad}I {marker} {}", show(spans)),
                     BlockKind::Term(s) => format!("{pad}T {}", show(s)),
+                    BlockKind::Image { target, alt } => format!("IMG {alt} {target}"),
                     BlockKind::Code { text, python } => format!(
                         "{pad}C{} {}",
                         if *python { "py" } else { "" },
@@ -2137,7 +2190,7 @@ mod tests {
                 "See `the docs <https://example.org>`_ and :class:`Thing <pkg.Thing>`.",
                 false
             )),
-            "See [the docs](https://example.org) and `Thing`."
+            "See [the docs](https://example.org) and [`Thing`](python:pkg.Thing)."
         );
         assert_eq!(
             show(&inline(
@@ -2252,7 +2305,7 @@ mod tests {
 
     #[test]
     fn roles_escapes_and_spacing() {
-        assert_eq!(show(&inline("See :ref:`the guide <guide>`, :pep:`484`, :rfc:`2616#section-1` and :py:meth:`~a.B.c`.", false)), "See the guide, PEP 484, RFC 2616 and `c`.");
+        assert_eq!(show(&inline("See :ref:`the guide <guide>`, :pep:`484`, :rfc:`2616#section-1` and :py:meth:`~a.B.c`.", false)), "See the guide, PEP 484, RFC 2616 and [`c`](python:a.B.c).");
         assert_eq!(
             show(&inline("One.  Two   three ``a  b``.", false)),
             "One. Two three `a  b`."
@@ -2595,5 +2648,38 @@ mod tests {
                 "  P The value, or None when nothing was found."
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod documentation_resource_tests {
+    use super::*;
+    #[test]
+    fn roles_preserve_display_and_exact_semantic_targets_without_external_handlers() {
+        let spans = inline(
+            ":class:`Thing <pkg.Thing>` and :py:meth:`~pkg.Thing.call` and :class:`!Hidden`",
+            false,
+        );
+        let links: Vec<_> = spans
+            .iter()
+            .filter_map(|span| span.link.as_deref())
+            .collect();
+        assert_eq!(links, vec!["python:pkg.Thing", "python:pkg.Thing.call"]);
+        assert!(plain_text(&spans).contains("Thing and call and Hidden"));
+        assert!(inline(":class:`bad <javascript:alert(1)>`", false)
+            .iter()
+            .all(|span| span.link.is_none()));
+    }
+    #[test]
+    fn rst_markdown_images_keep_source_line_alt_and_neighboring_admonition_code() {
+        let blocks=render_text("Summary.\n\n.. image:: images/π.png\n   :alt: Diagram π\n\n.. note:: Read carefully.\n\n```python\nvalue = 1\n```\n\n![Other](other.png)\n");
+        assert!(blocks.iter().any(|block|block.line==2&&matches!(&block.kind,BlockKind::Image{target,alt}if target=="images/π.png"&&alt=="Diagram π")));
+        assert!(blocks.iter().any(|block|matches!(&block.kind,BlockKind::Image{target,alt}if target=="other.png"&&alt=="Other")));
+        assert!(blocks
+            .iter()
+            .any(|block| matches!(&block.kind,BlockKind::Heading(title)if title=="Note")));
+        assert!(blocks.iter().any(
+            |block| matches!(&block.kind,BlockKind::Code{python:true,text}if text=="value = 1")
+        ));
     }
 }
