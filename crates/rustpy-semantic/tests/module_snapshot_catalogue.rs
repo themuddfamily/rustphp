@@ -42,9 +42,17 @@ fn opening_nested_library_source_does_not_replace_bundled_types() {
         vec![site],
         (3, 12),
     ));
-    assert!(db.module("requests").unwrap().path.starts_with("<typeshed>"));
+    assert!(db
+        .module("requests")
+        .unwrap()
+        .path
+        .starts_with("<typeshed>"));
     db.set_file_text(&source, "runtime_value = 2\n");
-    assert!(db.module("requests").unwrap().path.starts_with("<typeshed>"));
+    assert!(db
+        .module("requests")
+        .unwrap()
+        .path
+        .starts_with("<typeshed>"));
     assert_eq!(
         &*db.file_for_path(&source).unwrap().text,
         "runtime_value = 2\n"

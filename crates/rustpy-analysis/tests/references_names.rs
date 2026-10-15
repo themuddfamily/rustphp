@@ -267,15 +267,11 @@ fn loop_and_with_reassignments_preserve_acquired_value_reads() {
 #[test]
 fn overwrite_checks_use_statement_owners_and_preserve_conditional_reads() {
     let imports = run("from os import path as location\nlocation=42\n");
-    assert!(
-        has(&imports, "PyImportShadowed", "location"),
-        "{imports:?}"
+    assert!(has(&imports, "PyImportShadowed", "location"), "{imports:?}");
+    let imports = run(
+        "import os\nos=os.path\nfrom os import path as location\nlocation=location.abspath('.')\n",
     );
-    let imports = run("import os\nos=os.path\nfrom os import path as location\nlocation=location.abspath('.')\n");
-    assert!(
-        code(&imports, "PyImportShadowed").is_empty(),
-        "{imports:?}"
-    );
+    assert!(code(&imports, "PyImportShadowed").is_empty(), "{imports:?}");
     let targets = run("def work():\n with first as a, second as b:\n  a=1\n  b=2\n");
     assert!(has(&targets, "PyLoopOrWithVariableAssignment", "'a'"));
     assert!(has(&targets, "PyLoopOrWithVariableAssignment", "'b'"));

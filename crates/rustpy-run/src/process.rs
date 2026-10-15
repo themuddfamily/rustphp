@@ -1194,9 +1194,12 @@ mod tests {
     #[test]
     fn stop_returns_without_waiting_for_the_background_child_lock() {
         let mut session = RunSession::spawn_command(
-            92, "held waiter", Path::new("/bin/sh"),
+            92,
+            "held waiter",
+            Path::new("/bin/sh"),
             &["-c".into(), "while :; do sleep 1; done".into()],
-            Path::new("/"), &BTreeMap::new(),
+            Path::new("/"),
+            &BTreeMap::new(),
         );
         let child = session.child.as_ref().expect("owned child").clone();
         let guard = child.lock().unwrap();
@@ -1210,15 +1213,25 @@ mod tests {
         // Always release the artificial barrier before assertions, including
         // the failure path, so the real waiter can retire its process tree.
         drop(guard);
-        let mut session = requested.unwrap_or_else(|_| received.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
+        let mut session = requested.unwrap_or_else(|_| {
+            received
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+        });
         stopper.join().unwrap();
         let deadline = Instant::now() + std::time::Duration::from_secs(5);
         while session.is_running() && Instant::now() < deadline {
             session.poll();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(!session.is_running(), "background waiter must complete retirement");
-        assert!(returned_without_lock, "Stop must not acquire the waiter's child mutex");
+        assert!(
+            !session.is_running(),
+            "background waiter must complete retirement"
+        );
+        assert!(
+            returned_without_lock,
+            "Stop must not acquire the waiter's child mutex"
+        );
     }
 
     #[test]

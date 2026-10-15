@@ -1359,7 +1359,11 @@ fn call_hierarchy_follows_callers_and_callees() {
         });
     let incoming = incoming.unwrap();
     for call in &incoming {
-        let source = if call.from.name == "greet" { UTIL } else { MAIN };
+        let source = if call.from.name == "greet" {
+            UTIL
+        } else {
+            MAIN
+        };
         assert!(!call.from_ranges.is_empty());
         for range in &call.from_ranges {
             assert_eq!(range.start.line, range.end.line);
@@ -1396,7 +1400,8 @@ fn call_hierarchy_follows_callers_and_callees() {
 
 #[test]
 fn incoming_calls_distinguish_module_calls_from_method_declarations() {
-    let source = "def target(): pass\ntarget()\nclass Owner:\n    def method(self):\n        target()\n";
+    let source =
+        "def target(): pass\ntarget()\nclass Owner:\n    def method(self):\n        target()\n";
     let mut c = Client::start(&[("calls.py", source)]);
     let uri = c.open("calls.py");
     let items: Option<Vec<CallHierarchyItem>> =

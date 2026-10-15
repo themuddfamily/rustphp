@@ -1081,11 +1081,19 @@ impl Analysis {
     fn project_buffer_has_import_authority(&self, path: &Path, name: &str) -> bool {
         let resolver = self.resolver.for_path(path);
         if resolver.is_excluded(path)
-            || resolver.stub_roots.iter().any(|root| path.starts_with(root))
+            || resolver
+                .stub_roots
+                .iter()
+                .any(|root| path.starts_with(root))
             || matches!(
                 name.split('.').next(),
                 Some(
-                    "builtins" | "typing" | "typing_extensions" | "_typeshed" | "collections" | "abc"
+                    "builtins"
+                        | "typing"
+                        | "typing_extensions"
+                        | "_typeshed"
+                        | "collections"
+                        | "abc"
                 )
             )
         {
@@ -1114,7 +1122,10 @@ impl Analysis {
         }
         let resolver = self.resolver.for_path(path);
         path.extension().is_some_and(|extension| extension == "pyi")
-            || resolver.stub_roots.iter().any(|root| path.starts_with(root))
+            || resolver
+                .stub_roots
+                .iter()
+                .any(|root| path.starts_with(root))
             || self.project_buffer_has_import_authority(path, name)
     }
 
@@ -1146,8 +1157,7 @@ impl Analysis {
             .get(name)
             .and_then(|id| *id)
             .and_then(|id| files.by_id.get(&id));
-        if let Some(current) =
-            current.filter(|file| self.module_cache_admits(name, file, selected))
+        if let Some(current) = current.filter(|file| self.module_cache_admits(name, file, selected))
         {
             return Some(current.clone());
         }
@@ -1976,7 +1986,8 @@ mod tests {
     }
     #[test]
     fn frozen_relative_import_and_unicode_sources_keep_original_authority() {
-        let directory = tempfile::TempDir::with_prefix("rustpy-analysis-relative-snapshot").unwrap();
+        let directory =
+            tempfile::TempDir::with_prefix("rustpy-analysis-relative-snapshot").unwrap();
         let package = directory.path().join("pkg");
         std::fs::create_dir(&package).unwrap();
         let init = package.join("__init__.py");

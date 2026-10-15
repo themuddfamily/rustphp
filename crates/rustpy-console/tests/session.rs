@@ -301,8 +301,13 @@ fn editor_fragments_run_as_a_whole() {
     let id = s.exec_fragment("raise SyntaxError('user-raised syntax error')");
     let (_, error, more, _, err) = wait_result(&mut s, id);
     assert!(!more);
-    assert!(error.unwrap_or_default().contains("user-raised syntax error"));
-    assert!(err.contains("Traceback") && err.contains("<console>"), "{err}");
+    assert!(error
+        .unwrap_or_default()
+        .contains("user-raised syntax error"));
+    assert!(
+        err.contains("Traceback") && err.contains("<console>"),
+        "{err}"
+    );
 
     // Pasted at the prompt: a compound statement followed by more code runs (exec-mode retry).
     let id = s.exec("for i in range(2):\n    pass\nz = 3");

@@ -91,8 +91,14 @@ fn cells_queued_during_startup_wait_for_the_ready_event() {
     assert_eq!(runner.state(), KernelState::Idle);
     assert_eq!(nb.cells[0].execution_count, Some(1));
     assert_eq!(nb.cells[1].execution_count, Some(2));
-    assert_eq!(nb.cells[0].outputs, [Output::execute_result(Some(1), plain("21"))]);
-    assert_eq!(nb.cells[1].outputs, [Output::execute_result(Some(2), plain("42"))]);
+    assert_eq!(
+        nb.cells[0].outputs,
+        [Output::execute_result(Some(1), plain("21"))]
+    );
+    assert_eq!(
+        nb.cells[1].outputs,
+        [Output::execute_result(Some(2), plain("42"))]
+    );
 }
 
 #[test]

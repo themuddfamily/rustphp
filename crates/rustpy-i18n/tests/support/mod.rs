@@ -313,12 +313,8 @@ pub fn fn_strings(toks: &[Tok], type_name: &str, fn_name: &str) -> Vec<String> {
         // The actual UI title now translates self.stable_name(). Follow only
         // explicit same-impl self method calls, never unrelated sibling methods.
         for call in body.windows(4) {
-            if let [
-                Tok::Ident(receiver),
-                Tok::Punct('.'),
-                Tok::Ident(method),
-                Tok::Punct('('),
-            ] = call
+            if let [Tok::Ident(receiver), Tok::Punct('.'), Tok::Ident(method), Tok::Punct('(')] =
+                call
             {
                 if receiver == "self" {
                     pending.push(method.clone());
@@ -376,16 +372,11 @@ fn call_args(toks: &[Tok], open: usize) -> Vec<Range<usize>> {
 fn literal_arg(arg: &[Tok]) -> Option<(String, bool)> {
     match arg {
         [Tok::Str(s)] => Some((s.clone(), false)),
-        [
-            path @ ..,
-            Tok::Ident(f),
-            Tok::Punct('('),
-            Tok::Str(s),
-            Tok::Punct(')'),
-        ] if matches!(f.as_str(), "tr" | "tr_static")
-            && path
-                .iter()
-                .all(|t| matches!(t, Tok::Ident(_) | Tok::Punct(':'))) =>
+        [path @ .., Tok::Ident(f), Tok::Punct('('), Tok::Str(s), Tok::Punct(')')]
+            if matches!(f.as_str(), "tr" | "tr_static")
+                && path
+                    .iter()
+                    .all(|t| matches!(t, Tok::Ident(_) | Tok::Punct(':'))) =>
         {
             Some((s.clone(), true))
         }

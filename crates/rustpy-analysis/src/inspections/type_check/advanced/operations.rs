@@ -358,7 +358,11 @@ fn accepts(inf: &Inferer<'_>, receiver: &Type, name: &str, arg: &Type) -> Option
             return Some(true);
         }
     }
-    if uncertain { None } else { Some(false) }
+    if uncertain {
+        None
+    } else {
+        Some(false)
+    }
 }
 fn subscript_check(
     inf: &Inferer<'_>,

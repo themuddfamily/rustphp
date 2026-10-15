@@ -269,12 +269,15 @@ fn overwritten_values(file: &FileInfo, sink: &mut Sink) {
                 let old_node = statement(old.node_range);
                 let new_node = statement(new.node_range);
                 let target_overwrite = matches!(old.kind, BindingKind::For | BindingKind::With)
-                    && old_node.as_ref().zip(new_node.as_ref()).is_some_and(|(a, b)| {
-                        // A conditional/nested block may keep the acquired
-                        // value; only an immediate suite write guarantees the
-                        // overwrite before the next read.
-                        b.parent().and_then(|body| body.parent()).as_ref() == Some(a)
-                    });
+                    && old_node
+                        .as_ref()
+                        .zip(new_node.as_ref())
+                        .is_some_and(|(a, b)| {
+                            // A conditional/nested block may keep the acquired
+                            // value; only an immediate suite write guarantees the
+                            // overwrite before the next read.
+                            b.parent().and_then(|body| body.parent()).as_ref() == Some(a)
+                        });
                 if !target_overwrite
                     && !old_node
                         .zip(new_node)

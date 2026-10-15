@@ -138,7 +138,8 @@ mod tests {
 
     #[test]
     fn capture_cache_has_bounded_file_count_and_retained_source_weight() {
-        let directory = tempfile::TempDir::with_prefix("rustpy-terminal-authority-cache-limit").unwrap();
+        let directory =
+            tempfile::TempDir::with_prefix("rustpy-terminal-authority-cache-limit").unwrap();
         let db = Analysis::for_project(directory.path());
         let inferer = Inferer::new(&db);
         let mut first = None;
@@ -164,7 +165,8 @@ mod tests {
     }
     #[test]
     fn aggregate_source_byte_budget_evicts_before_the_file_count_limit() {
-        let directory = tempfile::TempDir::with_prefix("rustpy-terminal-authority-byte-limit").unwrap();
+        let directory =
+            tempfile::TempDir::with_prefix("rustpy-terminal-authority-byte-limit").unwrap();
         let db = Analysis::for_project(directory.path());
         let inferer = Inferer::new(&db);
         let source = format!("{}marker=1\nmarker\n", "#padding\n".repeat(250_000));
