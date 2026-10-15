@@ -235,7 +235,12 @@ fn literal_actions(
             )
         } else if let Some(q) = ['"', '\''].into_iter().find(|q| !value.contains(*q)) {
             if !value.contains(['\n', '\r'])
-                && value.chars().rev().take_while(|c| *c == '\\').count() % 2 == 0
+                && value
+                    .chars()
+                    .rev()
+                    .take_while(|c| *c == '\\')
+                    .count()
+                    .is_multiple_of(2)
             {
                 action(
                     out,

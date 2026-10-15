@@ -623,12 +623,12 @@ pub fn dotted_pattern_names(pattern: &SyntaxNode) -> Option<Vec<String>> {
         .filter(|token| !token.kind().is_trivia())
         .take(18)
         .collect();
-    if tokens.is_empty() || tokens.len() > 17 || tokens.len() % 2 == 0 {
+    if tokens.is_empty() || tokens.len() > 17 || tokens.len().is_multiple_of(2) {
         return None;
     }
     let mut names = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
-        if index % 2 == 0 {
+        if index.is_multiple_of(2) {
             if token.kind() != SyntaxKind::IDENT || token.text().len() > 256 {
                 return None;
             }

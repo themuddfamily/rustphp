@@ -262,9 +262,14 @@ pub fn parse(source: &str) -> Document<'_> {
             kind: Kind::Paragraph,
         });
         let paragraph_end = lines[end - 1].text.trim_end();
-        let literal = paragraph_end
-            .strip_suffix("::")
-            .is_some_and(|prefix| prefix.chars().rev().take_while(|&c| c == '\\').count() % 2 == 0);
+        let literal = paragraph_end.strip_suffix("::").is_some_and(|prefix| {
+            prefix
+                .chars()
+                .rev()
+                .take_while(|&c| c == '\\')
+                .count()
+                .is_multiple_of(2)
+        });
         i = end;
         if literal {
             let mut start = i;

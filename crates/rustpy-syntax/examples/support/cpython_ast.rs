@@ -411,12 +411,12 @@ fn pattern_name(n: &SyntaxNode) -> Result<String> {
     )
 }
 fn dotted_value(tokens: &[rustpy_syntax::SyntaxToken]) -> Result<Value> {
-    if tokens.is_empty() || tokens.len() % 2 == 0 {
+    if tokens.is_empty() || tokens.len().is_multiple_of(2) {
         return Err(Unsupported("Malformed dotted pattern value".into()));
     }
     let mut value = Value::Null;
     for (i, token) in tokens.iter().enumerate() {
-        if i % 2 == 1 {
+        if !i.is_multiple_of(2) {
             if token.kind() != SyntaxKind::DOT {
                 return Err(Unsupported("Expected pattern attribute separator".into()));
             }

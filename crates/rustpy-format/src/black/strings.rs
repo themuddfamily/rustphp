@@ -188,7 +188,7 @@ fn ends_with_unescaped_quote(body: &str) -> bool {
     }
     let preceding = &body[..body.len() - 1];
     let backslashes = preceding.len() - preceding.trim_end_matches('\\').len();
-    backslashes % 2 == 0
+    backslashes.is_multiple_of(2)
 }
 
 /// Prefer double quotes unless that adds escapes.
@@ -298,7 +298,7 @@ pub fn normalize_unicode_escape_sequences(text: &str) -> String {
         match body_len {
             Some(len) => {
                 let body: String = c[j..j + len].iter().collect();
-                if run % 2 == 1 {
+                if !run.is_multiple_of(2) {
                     let first = &body[..1];
                     let rest = &body[1..];
                     if first == "N" {

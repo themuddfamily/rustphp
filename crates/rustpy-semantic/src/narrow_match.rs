@@ -714,13 +714,13 @@ impl Inferer<'_> {
             .filter(|token| token.kind() == SyntaxKind::IDENT || token.kind() == SyntaxKind::DOT)
             .take(34)
             .collect();
-        if tokens.is_empty() || tokens.len() > 17 || tokens.len() % 2 == 0 {
+        if tokens.is_empty() || tokens.len() > 17 || tokens.len().is_multiple_of(2) {
             return None;
         }
         for (index, token) in tokens.iter().enumerate() {
             if token.text().len() > 256
                 || token.kind()
-                    != if index % 2 == 0 {
+                    != if index.is_multiple_of(2) {
                         SyntaxKind::IDENT
                     } else {
                         SyntaxKind::DOT
