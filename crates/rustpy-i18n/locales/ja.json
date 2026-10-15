@@ -754,7 +754,7 @@
   "Process CPU: {percent}% (100% = one CPU core)": "プロセス CPU: {percent}% (100% = CPU 1 コア)",
   "Resident memory: {memory}": "常駐メモリー: {memory}",
   "Accessibility": "アクセシビリティ",
-  "Appearance & Behavior › Accessibility": "外観と動作 › アクセシビリティ",
+  "Appearance & Behavior › Accessibility": "外観 & 振る舞い › アクセシビリティ",
   "Native screen readers use AccessKit: AT-SPI on Linux, UI Automation on Windows, and NSAccessibility on macOS.": "ネイティブのスクリーンリーダーは AccessKit を使用します。Linux は AT-SPI、Windows は UI Automation、macOS は NSAccessibility です。",
   "Detect screen reader": "スクリーンリーダーを検出",
   "Always provide accessibility tree": "アクセシビリティツリーを常に提供",

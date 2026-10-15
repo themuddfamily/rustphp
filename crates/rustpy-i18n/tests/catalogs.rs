@@ -18,7 +18,7 @@ mod support;
 use std::collections::{HashMap, HashSet};
 
 use support::{
-    placeholders, read_catalog, tokenize, Entry, Tok, UiStrings, COMPLETE_LOCALES, PARTIAL_LOCALES,
+    COMPLETE_LOCALES, Entry, PARTIAL_LOCALES, Tok, UiStrings, placeholders, read_catalog, tokenize,
 };
 
 fn ui() -> UiStrings {
@@ -364,8 +364,16 @@ fn translations_keep_placeholders_ellipses_and_breadcrumbs() {
 
 #[test]
 fn cjk_locales_are_not_left_in_english() {
-    // Product names and conventions kept in Latin script.
-    const VERBATIM: &[&str] = &["Git", "TODO", "AI Assistant", "OK"];
+    // Product names and conventions remain in Latin script; × is a language-neutral close symbol.
+    const VERBATIM: &[&str] = &[
+        "Git",
+        "TODO",
+        "AI Assistant",
+        "OK",
+        "Mercurial / SVN / Perforce",
+        "SciView",
+        "×",
+    ];
     let is_cjk = |c: char| matches!(c, '\u{3000}'..='\u{30FF}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{AC00}'..='\u{D7AF}' | '\u{1100}'..='\u{11FF}' | '\u{FF00}'..='\u{FFEF}');
     let mut problems = Vec::new();
     for code in ["zh-CN", "ja", "ko"] {
@@ -496,6 +504,21 @@ fn extraction_tokenizes_rust_syntax() {
         strings,
         ["esc \"q\" \\ … A continued", "raw \"quoted\"", "bytes"]
     );
+
+    let tools = r#"
+        impl BottomTool {
+            fn title(self) -> &'static str { tr_static(self.stable_name()) }
+            fn stable_name(self) -> &'static str { match self { Self::Run => "Run", Self::Debug => "Debug" } }
+            fn unrelated(self) -> &'static str { "Not a tool title" }
+        }
+    "#;
+    assert_eq!(
+        support::fn_strings(&tokenize(tools), "BottomTool", "title"),
+        ["Run", "Debug"]
+    );
+    let recursive =
+        r#"impl Loop { fn title(self) { self.other() } fn other(self) { self.title() } }"#;
+    assert!(support::fn_strings(&tokenize(recursive), "Loop", "title").is_empty());
 
     let actions = r#"
         macro_rules! actions { ($( $variant:ident => ($id:literal, $text:literal, [$($chord:literal),*]) ),* $(,)?) => {}; }

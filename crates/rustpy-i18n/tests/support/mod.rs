@@ -265,9 +265,15 @@ pub fn action_texts(toks: &[Tok]) -> Vec<String> {
     toks[start + 3..end]
         .windows(7)
         .filter_map(|w| match w {
-            [Tok::Ident(_), Tok::Punct('='), Tok::Punct('>'), Tok::Punct('('), Tok::Str(_), Tok::Punct(','), Tok::Str(text)] => {
-                Some(text.clone())
-            }
+            [
+                Tok::Ident(_),
+                Tok::Punct('='),
+                Tok::Punct('>'),
+                Tok::Punct('('),
+                Tok::Str(_),
+                Tok::Punct(','),
+                Tok::Str(text),
+            ] => Some(text.clone()),
             _ => None,
         })
         .collect()
@@ -275,19 +281,52 @@ pub fn action_texts(toks: &[Tok]) -> Vec<String> {
 
 /// String literals in the body of `fn fn_name` inside `impl type_name { … }`.
 pub fn fn_strings(toks: &[Tok], type_name: &str, fn_name: &str) -> Vec<String> {
-    let found = (|| {
-        let imp = first_from(toks, 0, toks.len(), |i| {
-            is_ident(toks.get(i), "impl") && is_ident(toks.get(i + 1), type_name)
-        })?;
-        let open = first_from(toks, imp, toks.len(), |i| is_punct(toks.get(i), '{'))?;
-        let close = closing(toks, open);
-        let f = first_from(toks, open, close, |i| {
-            is_ident(toks.get(i), "fn") && is_ident(toks.get(i + 1), fn_name)
-        })?;
-        let body = first_from(toks, f, close, |i| is_punct(toks.get(i), '{'))?;
-        Some(string_literals(&toks[body..closing(toks, body)]))
-    })();
-    found.unwrap_or_default()
+    let Some(imp) = first_from(toks, 0, toks.len(), |i| {
+        is_ident(toks.get(i), "impl") && is_ident(toks.get(i + 1), type_name)
+    }) else {
+        return Vec::new();
+    };
+    let Some(open) = first_from(toks, imp, toks.len(), |i| is_punct(toks.get(i), '{')) else {
+        return Vec::new();
+    };
+    let close = closing(toks, open);
+    let mut pending = vec![fn_name.to_owned()];
+    let mut visited = HashSet::new();
+    let mut strings = Vec::new();
+    while let Some(name) = pending.pop() {
+        if visited.len() >= 64 {
+            break;
+        }
+        if !visited.insert(name.clone()) {
+            continue;
+        }
+        let Some(function) = first_from(toks, open, close, |i| {
+            is_ident(toks.get(i), "fn") && is_ident(toks.get(i + 1), &name)
+        }) else {
+            continue;
+        };
+        let Some(body) = first_from(toks, function, close, |i| is_punct(toks.get(i), '{')) else {
+            continue;
+        };
+        let body = &toks[body..closing(toks, body)];
+        strings.extend(string_literals(body));
+        // The actual UI title now translates self.stable_name(). Follow only
+        // explicit same-impl self method calls, never unrelated sibling methods.
+        for call in body.windows(4) {
+            if let [
+                Tok::Ident(receiver),
+                Tok::Punct('.'),
+                Tok::Ident(method),
+                Tok::Punct('('),
+            ] = call
+            {
+                if receiver == "self" {
+                    pending.push(method.clone());
+                }
+            }
+        }
+    }
+    dedup(strings)
 }
 
 /// String literals in the initializer of `const name: … = …;`.
@@ -337,11 +376,16 @@ fn call_args(toks: &[Tok], open: usize) -> Vec<Range<usize>> {
 fn literal_arg(arg: &[Tok]) -> Option<(String, bool)> {
     match arg {
         [Tok::Str(s)] => Some((s.clone(), false)),
-        [path @ .., Tok::Ident(f), Tok::Punct('('), Tok::Str(s), Tok::Punct(')')]
-            if matches!(f.as_str(), "tr" | "tr_static")
-                && path
-                    .iter()
-                    .all(|t| matches!(t, Tok::Ident(_) | Tok::Punct(':'))) =>
+        [
+            path @ ..,
+            Tok::Ident(f),
+            Tok::Punct('('),
+            Tok::Str(s),
+            Tok::Punct(')'),
+        ] if matches!(f.as_str(), "tr" | "tr_static")
+            && path
+                .iter()
+                .all(|t| matches!(t, Tok::Ident(_) | Tok::Punct(':'))) =>
         {
             Some((s.clone(), true))
         }
@@ -668,7 +712,7 @@ pub fn parse_catalog(text: &str) -> Result<Vec<(String, Entry)>, String> {
                 other => {
                     return Err(format!(
                         "{key:?}: expected a string or plural forms, found {other}"
-                    ))
+                    ));
                 }
             };
             Ok((key, entry))
