@@ -35,7 +35,8 @@ pub enum LineCoverage {
 }
 
 /// Coverage of one source file (line numbers are 1-based and sorted).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FileCoverage {
     pub path: PathBuf,
     pub executed: Vec<usize>,
@@ -48,6 +49,8 @@ pub struct FileCoverage {
     pub covered_branches: usize,
     /// coverage.py's figure: statements and branches together when branches are measured.
     pub percent: f32,
+    pub executed_arcs: Vec<(i64, i64)>,
+    pub missing_arcs: Vec<(i64, i64)>,
 }
 
 impl FileCoverage {
@@ -91,7 +94,8 @@ pub fn percent_of(part: usize, total: usize) -> f32 {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CoverageReport {
     pub files: Vec<FileCoverage>,
     pub total_percent: f32,
@@ -159,6 +163,9 @@ fn arc_sources(v: &serde_json::Value) -> Vec<usize> {
 /// Parses `coverage json` output; relative file names are resolved against `root`.
 pub fn load_json(text: &str, root: &Path) -> anyhow::Result<CoverageReport> {
     let v: serde_json::Value = serde_json::from_str(text)?;
+    if v["rustpy_coverage"].as_u64() == Some(1) {
+        return Ok(serde_json::from_value(v["report"].clone())?);
+    }
     let mut files = Vec::new();
     let count = |entry: &serde_json::Value, key: &str| {
         entry
@@ -199,6 +206,10 @@ pub fn load_json(text: &str, root: &Path) -> anyhow::Result<CoverageReport> {
                 num_branches,
                 covered_branches,
                 percent,
+                executed_arcs: serde_json::from_value(entry["executed_branches"].clone())
+                    .unwrap_or_default(),
+                missing_arcs: serde_json::from_value(entry["missing_branches"].clone())
+                    .unwrap_or_default(),
             });
         }
     }
@@ -448,9 +459,68 @@ fn run_coverage(
     cwd: &Path,
     timeout: Duration,
 ) -> Result<(), String> {
-    let mut child = Command::new(python)
-        .arg("-m")
-        .arg("coverage")
+    run_coverage_with(python, args, cwd, timeout, &CoverageOptions::default())
+}
+
+fn write_bundle(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    if std::fs::metadata(path).is_ok_and(|metadata| metadata.len() == bytes.len() as u64) {
+        return Ok(());
+    }
+    let stage = path.with_extension(format!(
+        "{}-{}.tmp",
+        std::process::id(),
+        IMPORT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::write(&stage, bytes)?;
+    if let Err(error) = std::fs::rename(&stage, path) {
+        let _ = std::fs::remove_file(&stage);
+        if !std::fs::metadata(path).is_ok_and(|metadata| metadata.len() == bytes.len() as u64) {
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+fn coverage_prefix(
+    python: &Path,
+    cwd: &Path,
+    options: &CoverageOptions,
+) -> anyhow::Result<(PathBuf, Vec<String>)> {
+    if let Some(executable) = &options.executable {
+        if !executable.as_os_str().is_empty() {
+            return Ok((executable.clone(), Vec::new()));
+        }
+    }
+    if options.bundled {
+        let directory = cwd.join(".rustpy/coverage/runner");
+        std::fs::create_dir_all(&directory)?;
+        let archive = directory.join("coverage-7.6.1.tar.gz");
+        let tomli = directory.join("tomli-2.0.1.tar.gz");
+        write_bundle(&tomli, include_bytes!("coverage_vendor/tomli-2.0.1.tar.gz"))?;
+        let bytes = include_bytes!("coverage_vendor/coverage-7.6.1.tar.gz");
+        write_bundle(&archive, bytes)?;
+        return Ok((
+            python.into(),
+            vec![
+                "-c".into(),
+                include_str!("coverage_vendor/bootstrap.py").into(),
+                archive.display().to_string(),
+            ],
+        ));
+    }
+    Ok((python.into(), vec!["-m".into(), "coverage".into()]))
+}
+
+fn run_coverage_with(
+    python: &Path,
+    args: &[String],
+    cwd: &Path,
+    timeout: Duration,
+    options: &CoverageOptions,
+) -> Result<(), String> {
+    let (program, prefix) =
+        coverage_prefix(python, cwd, options).map_err(|error| error.to_string())?;
+    let mut child = Command::new(program)
+        .args(prefix)
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -552,11 +622,25 @@ fn config_selects_source(text: &str, run_sections: &[&str], toml: bool) -> bool 
 pub struct CoverageOptions {
     /// Measure branch coverage (`--branch`): partially covered lines.
     pub branch: bool,
+    pub bundled: bool,
+    pub executable: Option<PathBuf>,
+    pub pytest_cov: bool,
+    pub include: Vec<String>,
+    pub omit: Vec<String>,
+    pub collect_tests: bool,
 }
 
 impl Default for CoverageOptions {
     fn default() -> Self {
-        Self { branch: true }
+        Self {
+            branch: true,
+            bundled: true,
+            executable: None,
+            pytest_cov: false,
+            include: Vec::new(),
+            omit: Vec::new(),
+            collect_tests: true,
+        }
     }
 }
 
@@ -567,6 +651,7 @@ enum Outcome {
 
 /// Turns the data file into a report once the program has exited.
 struct Exporter {
+    options: CoverageOptions,
     python: PathBuf,
     cwd: PathBuf,
     data_file: PathBuf,
@@ -642,18 +727,14 @@ pub fn run_with_coverage_opts(
     options: &CoverageOptions,
 ) -> anyhow::Result<CoverageRun> {
     let cmd = PythonCommand::for_config(cfg, interpreter, project_root, "Run with Coverage")?;
-    if !coverage_available(&cmd.python) {
+    if !options.bundled && options.executable.is_none() && !coverage_available(&cmd.python) {
         anyhow::bail!("The 'coverage' package is not installed for {}. Install it with: {} -m pip install coverage", cmd.python.display(), cmd.python.display());
     }
     let data_file =
         std::env::temp_dir().join(format!("rustpy-coverage-{}-{}.dat", std::process::id(), id));
     let _ = std::fs::remove_file(&data_file);
-    let mut inserted: Vec<String> = vec![
-        "-m".into(),
-        "coverage".into(),
-        "run".into(),
-        format!("--data-file={}", data_file.display()),
-    ];
+    let (program, mut inserted) = coverage_prefix(&cmd.python, project_root, options)?;
+    inserted.extend(["run".into(), format!("--data-file={}", data_file.display())]);
     // coverage.py reads its configuration from the working directory only; one in
     // the project root is passed explicitly. Its relative `source` paths would then
     // resolve against the other working directory, so it does not replace
@@ -668,6 +749,20 @@ pub fn run_with_coverage_opts(
     if options.branch {
         inserted.push("--branch".into());
     }
+    if !options.include.is_empty() {
+        inserted.push(format!("--include={}", options.include.join(",")));
+    }
+    let mut omit = options.omit.clone();
+    if !options.collect_tests {
+        omit.extend([
+            "*/tests/*".into(),
+            "*/test_*.py".into(),
+            "*/conftest.py".into(),
+        ]);
+    }
+    if !omit.is_empty() {
+        inserted.push(format!("--omit={}", omit.join(",")));
+    }
     // Restrict measurement to the project when the target lives inside it,
     // unless the configuration says what to measure.
     let in_project = match &cfg.kind {
@@ -676,10 +771,14 @@ pub fn run_with_coverage_opts(
         }
         _ => true,
     };
-    if in_project && !config_selects {
+    if in_project && !config_selects && options.include.is_empty() {
         inserted.push(format!("--source={}", project_root.display()));
     }
-    let mut args = cmd.interpreter_options.clone();
+    let mut args = if program == cmd.python {
+        cmd.interpreter_options.clone()
+    } else {
+        Vec::new()
+    };
     args.extend(inserted.iter().cloned());
     args.extend(cmd.target.iter().cloned());
     let mut env = cmd.env.clone();
@@ -687,14 +786,79 @@ pub fn run_with_coverage_opts(
         "COVERAGE_FILE".into(),
         data_file.to_string_lossy().into_owned(),
     );
-    let command_line = cmd.command_line(&inserted);
-    let process = Streamed::spawn(&cmd.python, &args, &cmd.cwd, &env, cmd.stdin())?;
+    let coverage_arguments = inserted
+        .iter()
+        .position(|argument| argument == "run")
+        .map(|index| inserted[index..].join(" "))
+        .unwrap_or_default();
+    let mut command_line = format!(
+        "{} {} {}",
+        options.executable.as_ref().unwrap_or(&cmd.python).display(),
+        if options.executable.is_some() {
+            coverage_arguments.clone()
+        } else {
+            format!("-m coverage {coverage_arguments}")
+        },
+        cmd.target.join(" ")
+    );
+    if options.pytest_cov && matches!(cfg.kind, RunConfigKind::Pytest { .. }) {
+        // pytest-cov owns tracing in its pytest process; both report export and
+        // subsequent imports use the same pinned coverage implementation.
+        args = cmd.interpreter_options.clone();
+        let options_json = serde_json::json!({"include":options.include,"omit":omit}).to_string();
+        let runner = include_str!("coverage_vendor/pytest_runner.py");
+        if options.bundled {
+            let prepare = include_str!("coverage_vendor/bootstrap.py")
+                .replace("runpy.run_module('coverage', run_name='__main__')", runner);
+            args.extend([
+                "-c".into(),
+                prepare,
+                project_root
+                    .join(".rustpy/coverage/runner/coverage-7.6.1.tar.gz")
+                    .display()
+                    .to_string(),
+                options_json,
+            ]);
+        } else {
+            args.extend([
+                "-c".into(),
+                format!("import sys, runpy\n{runner}"),
+                options_json,
+            ]);
+        }
+        args.extend(cmd.target.iter().skip(2).cloned());
+        args.push(if config_selects || !options.include.is_empty() {
+            "--cov".into()
+        } else {
+            format!("--cov={}", project_root.display())
+        });
+        args.push("--cov-report=".into());
+        if options.branch {
+            args.push("--cov-branch".into());
+        }
+        if let Some(rc) = &rcfile {
+            args.push(format!("--cov-config={}", rc.display()));
+        }
+        command_line = format!(
+            "{} {} --cov --cov-report= {}",
+            cmd.python.display(),
+            cmd.target.join(" "),
+            if options.branch { "--cov-branch" } else { "" }
+        );
+    }
+    let run_program = if options.pytest_cov && matches!(cfg.kind, RunConfigKind::Pytest { .. }) {
+        &cmd.python
+    } else {
+        &program
+    };
+    let process = Streamed::spawn(run_program, &args, &cmd.cwd, &env, cmd.stdin())?;
     let (tx, rx) = unbounded();
     let exporter = Exporter {
+        options: options.clone(),
         python: cmd.python.clone(),
         cwd: cmd.cwd.clone(),
         data_file,
-        rcfile,
+        rcfile: rcfile.or_else(|| find_config(&cmd.cwd).map(|(path, _)| path)),
         keep_as: Some(kept_data_file(project_root, &cfg.name)),
         tx,
     };
@@ -726,7 +890,13 @@ impl Exporter {
         if let Some(rc) = &self.rcfile {
             args.push(format!("--rcfile={}", rc.display()));
         }
-        let result = match run_coverage(&self.python, &args, &self.cwd, Duration::from_secs(60)) {
+        let result = match run_coverage_with(
+            &self.python,
+            &args,
+            &self.cwd,
+            Duration::from_secs(60),
+            &self.options,
+        ) {
             Ok(()) => match std::fs::read_to_string(&json_file) {
                 Ok(text) => load_json(&text, &self.cwd)
                     .map(Outcome::Report)

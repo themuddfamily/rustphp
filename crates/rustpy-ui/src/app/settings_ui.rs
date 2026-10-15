@@ -47,6 +47,7 @@ pub(super) enum SettingsPage {
     SharedIndexes,
     Debugger,
     PythonConsole,
+    Coverage,
     Plugins,
     HttpProxy,
     Passwords,
@@ -91,6 +92,7 @@ impl SettingsPage {
             SettingsPage::TrustedLocations => "Build, Execution, Deployment › Trusted Locations",
             SettingsPage::SharedIndexes => "Tools › Shared Indexes",
             SettingsPage::PythonConsole => "Build, Execution, Deployment › Python Console",
+            SettingsPage::Coverage => "Build, Execution, Deployment › Python Coverage",
             SettingsPage::Debugger => "Build, Execution, Deployment › Python Debugger",
             SettingsPage::Plugins => "Plugins",
             SettingsPage::HttpProxy => "Appearance & Behavior › System Settings › HTTP Proxy",
@@ -148,6 +150,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
         &[
             ("Python Debugger", SettingsPage::Debugger),
             ("Python Console", SettingsPage::PythonConsole),
+            ("Python Coverage", SettingsPage::Coverage),
             ("Trusted Locations", SettingsPage::TrustedLocations),
         ],
     ),
@@ -535,6 +538,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 || old.trusted_projects != new.trusted_projects
         }
         SettingsPage::PythonConsole => old.python_console != new.python_console,
+        SettingsPage::Coverage => old.coverage != new.coverage,
         SettingsPage::Debugger => old.debugger != new.debugger,
         SettingsPage::TextMateBundles => old.textmate_bundles != new.textmate_bundles,
         SettingsPage::Plugins => old.plugin_catalog_url != new.plugin_catalog_url,
@@ -1349,6 +1353,7 @@ impl IdeApp {
                     SettingsPage::VersionControl => self.page_vcs(ui),
                     SettingsPage::TrustedLocations => self.page_trusted_locations(ui),
                     SettingsPage::SharedIndexes => self.page_shared_indexes(ui),
+                    SettingsPage::Coverage => self.coverage_settings_page(ui),
                     SettingsPage::PythonConsole => {
                         let s = &mut self.settings.python_console;
                         ui.checkbox(&mut s.use_ipython, "Use IPython if available");

@@ -409,7 +409,10 @@ fn coverage_partial_lines_kept_data_import_and_html_report() {
         &cfg,
         Some(&interp),
         dir.path(),
-        &CoverageOptions { branch: false },
+        &CoverageOptions {
+            branch: false,
+            ..Default::default()
+        },
     )
     .expect("coverage starts");
     assert!(

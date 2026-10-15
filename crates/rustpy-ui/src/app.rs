@@ -206,6 +206,7 @@ mod search_navigation;
 mod service_profile_accessibility_tests;
 mod session_ui;
 mod settings_ui;
+mod coverage_ui;
 mod services_workspace;
 mod code_style_ui;
 mod python_style_ui;
@@ -9011,6 +9012,7 @@ impl IdeApp {
                 }
             }
             BottomTool::Coverage => {
+                self.configure_coverage();
                 let mono = egui::FontId::new(
                     self.settings.editor.font_size.max(10.0),
                     crate::theme::mono_family(false, false),
@@ -9026,6 +9028,9 @@ impl IdeApp {
                     .and_then(|p| p.interpreter.as_ref())
                     .map(|i| i.path.clone());
                 let events = self.coverage_panel.ui(ui, &theme, mono, &root);
+                self.settings.coverage.branch = self.coverage_panel.branch;
+                self.settings.coverage.hide_complete = self.coverage_panel.settings.hide_complete;
+                self.coverage_project_badges();
                 for ev in events {
                     match ev {
                         CoverageEvent::OpenFile(p) => self.open_file(&p),
@@ -11073,11 +11078,13 @@ impl eframe::App for IdeApp {
                 Err(e) => self.set_status(format!("Cannot view as table: {e}")),
             }
         }
+        self.configure_coverage();
         if self.coverage_panel.poll()
             || self.profiler_panel.poll()
             || self.coverage_panel.is_running()
             || self.profiler_panel.is_running()
         {
+            self.coverage_project_badges();
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
         if self.test_panel.poll() || self.test_panel.is_running() {

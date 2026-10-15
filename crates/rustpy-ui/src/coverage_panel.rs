@@ -12,6 +12,14 @@ use rustpy_run::coverage::{percent_of, CoverageOptions};
 use rustpy_run::{CoverageReport, CoverageRun, LineCoverage};
 
 use crate::theme::UiTheme;
+mod suites;
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct CoverageSuite {
+    pub id: u64,
+    pub name: String,
+    pub active: bool,
+    pub report: CoverageReport,
+}
 
 pub enum CoverageEvent {
     OpenFile(PathBuf),
@@ -29,6 +37,13 @@ pub enum SortBy {
 }
 
 pub struct CoveragePanel {
+    pub settings: rustpy_settings::coverage::CoverageSettings,
+    pub suites: Vec<CoverageSuite>,
+    root: Option<PathBuf>,
+    pub modified_files: HashSet<PathBuf>,
+    only_modified: bool,
+    merge_new: bool,
+    export_path: String,
     pub run: Option<CoverageRun>,
     pub report: Option<CoverageReport>,
     pub log: Vec<(String, bool)>,
@@ -55,6 +70,13 @@ pub struct CoveragePanel {
 impl Default for CoveragePanel {
     fn default() -> Self {
         Self {
+            settings: Default::default(),
+            suites: Vec::new(),
+            root: None,
+            modified_files: HashSet::new(),
+            only_modified: false,
+            merge_new: false,
+            export_path: String::new(),
             run: None,
             report: None,
             log: Vec::new(),
@@ -280,13 +302,19 @@ impl CoveragePanel {
     pub fn options(&self) -> CoverageOptions {
         CoverageOptions {
             branch: self.branch,
+            bundled: self.settings.bundled,
+            executable: (!self.settings.executable.trim().is_empty())
+                .then(|| PathBuf::from(self.settings.executable.trim())),
+            pytest_cov: self.settings.pytest_cov,
+            include: self.settings.include.clone(),
+            omit: self.settings.exclude.clone(),
+            collect_tests: self.settings.collect_test_folders,
         }
     }
 
     pub fn start(&mut self, run: CoverageRun) {
         self.log.clear();
         self.log.push((format!("$ {}", run.command_line), false));
-        self.report = None;
         self.hidden = false;
         self.html_index = None;
         self.show_log = true;
@@ -295,6 +323,10 @@ impl CoveragePanel {
 
     /// Forgets the report (and the gutter marks); the kept data file stays on disk.
     pub fn clear(&mut self) {
+        for suite in &mut self.suites {
+            suite.active = false;
+        }
+        self.persist_suites();
         self.report = None;
         self.html_index = None;
         self.log.clear();
@@ -314,7 +346,7 @@ impl CoveragePanel {
                         ),
                         false,
                     ));
-                    self.report = Some(report);
+                    self.accept_report(from, report);
                     self.hidden = false;
                     self.html_index = None;
                     self.show_log = false;
@@ -354,14 +386,18 @@ impl CoveragePanel {
         let lines = run.poll();
         changed |= !lines.is_empty();
         self.log.extend(lines);
+        let mut completed = None;
         if !run.is_running() {
             // (An error is in `lines` already.)
             if let Some(r) = run.report() {
-                self.report = Some(r.clone());
+                completed = Some((run.name.clone(), r.clone()));
                 self.show_log = false;
             }
             self.run = None;
             changed = true;
+        }
+        if let Some((name, report)) = completed {
+            self.accept_report(name, report);
         }
         changed
     }
@@ -430,7 +466,17 @@ impl CoveragePanel {
 
     fn start_html(&mut self, root: &Path) {
         let Some(report) = &self.report else { return };
-        let Some(data) = report.data_file.clone() else {
+        let Some(data) = report.data_file.clone().filter(|path| path.is_file()) else {
+            let report = report.clone();
+            let out = root.join(".rustpy/coverage/html/active");
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(
+                    rustpy_run::coverage_suites::export_html(&report, &out)
+                        .map_err(|error| error.to_string()),
+                );
+            });
+            self.html_rx = Some(rx);
             return;
         };
         let stem = data
@@ -479,6 +525,7 @@ impl CoveragePanel {
         root: &Path,
     ) -> Vec<CoverageEvent> {
         let mut events = Vec::new();
+        self.suites_ui(ui, root, &mut events);
         ui.horizontal(|ui| {
             if self.is_running() {
                 ui.label(egui::RichText::new("Running with coverage…").color(theme.warning));
@@ -494,7 +541,7 @@ impl CoveragePanel {
                 let text = format!("Coverage: {line_pct:.1}% of statements ({covered}/{total}){branches} in {} file(s)", r.files.len());
                 ui.label(egui::RichText::new(text).strong().color(if line_pct >= 80.0 { theme.success } else { theme.warning }));
             } else {
-                ui.label(egui::RichText::new("Run › Run with Coverage to collect line coverage (requires the `coverage` package).").color(theme.text_dim));
+                ui.label(egui::RichText::new("Run › Run with Coverage to collect line and branch coverage.").color(theme.text_dim));
             }
             ui.separator();
             let has_report = self.report.is_some();
@@ -512,9 +559,9 @@ impl CoveragePanel {
                 };
                 self.import_error = None;
             }
-            let can_html = self.report.as_ref().is_some_and(|r| r.data_file.is_some()) && self.html_rx.is_none();
+            let can_html = self.report.is_some() && self.html_rx.is_none();
             let html_tip = if has_report && !can_html && self.html_rx.is_none() { "Needs coverage data: run with coverage or import a .coverage file" } else { "Write coverage.py's HTML report" };
-            if ui.add_enabled(can_html, egui::Button::new(if self.html_rx.is_some() { "Writing HTML…" } else { "HTML Report" })).on_hover_text(html_tip).clicked() {
+            if ui.add_enabled(can_html, egui::Button::new(if self.html_rx.is_some() { "Writing HTML…" } else { "Generate HTML report" })).on_hover_text(html_tip).clicked() {
                 self.start_html(root);
             }
             if let Some(index) = self.html_index.clone() {
@@ -588,6 +635,19 @@ impl CoveragePanel {
             }
         }
         if let Some(r) = &self.report {
+            let filtered = CoverageReport {
+                files: r
+                    .files
+                    .iter()
+                    .filter(|file| {
+                        (!self.only_modified || self.modified_files.contains(&file.path))
+                            && (!self.settings.hide_complete || file.percent < 100.0)
+                    })
+                    .cloned()
+                    .collect(),
+                ..r.clone()
+            };
+            let r = &filtered;
             let rows = table_rows(r, root, self.sort, self.descending, &self.collapsed);
             let mut toggle_dir: Option<String> = None;
             let mut sort_by: Option<SortBy> = None;
@@ -934,7 +994,13 @@ mod tests {
         );
         assert!(panel.options().branch);
         panel.branch = false;
-        assert_eq!(panel.options(), CoverageOptions { branch: false });
+        assert_eq!(
+            panel.options(),
+            CoverageOptions {
+                branch: false,
+                ..Default::default()
+            }
+        );
     }
 
     /// QA: only the panel's own ■ stopped "Run with Coverage"; Ctrl+F2 and
