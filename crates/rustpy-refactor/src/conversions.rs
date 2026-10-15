@@ -820,11 +820,12 @@ fn invert_boolean(
     offset: TextSize,
     files: &[PathBuf],
 ) -> Result<Vec<FileOp>, String> {
-    let symbol =
-        usages::symbol_at(db, file, offset).ok_or("Select a boolean variable or function")?;
+    // A caret on `def` has no identifier symbol; signature_target below
+    // deliberately accepts the containing declaration header.
+    let symbol = usages::symbol_at(db, file, offset);
     let mut result = BTreeMap::new();
     let inf = Inferer::new(db);
-    if let Symbol::Name { def, .. } = &symbol {
+    if let Some(Symbol::Name { def, .. }) = &symbol {
         if matches!(def.binding().kind, BindingKind::Assignment) {
             let owner = &def.file;
             let b = def.binding();

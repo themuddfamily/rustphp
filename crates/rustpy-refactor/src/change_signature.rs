@@ -476,7 +476,12 @@ fn change_signature_impl(
     validate(model)?;
     let func = find_function(file, model).ok_or("The function changed; reopen Change Signature")?;
     let mut family = vec![(file.clone(), model.clone())];
-    if model.propagate_overrides && func.is_method() {
+    // Explicit subclass constructors define independent public signatures;
+    // update their resolved super calls without rewriting those constructors.
+    if model.propagate_overrides
+        && func.is_method()
+        && !matches!(func.name_text().as_str(), "__init__" | "__new__")
+    {
         let offset = func
             .name()
             .ok_or("Missing method name")?

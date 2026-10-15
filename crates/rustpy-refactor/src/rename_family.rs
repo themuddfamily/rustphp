@@ -378,6 +378,32 @@ pub fn plan(
 ) -> Result<FamilyPlan, String> {
     let symbol = usages::symbol_at(db, file, offset).ok_or("Choose a declaration or reference")?;
     let mut primary = rename::rename_plan(db, file, offset, new_name, paths, options.base)?;
+    // The generic usage query intentionally includes override-family usages.
+    // Declaration-only Rename must narrow that query back to the exact member
+    // lookup target, including inherited clients but excluding real overrides.
+    if options.hierarchy == HierarchyChoice::Declaration {
+        if let Some((owner, range)) = target(db, &symbol) {
+            let method = ancestor_at::<ast::FuncDef>(&owner.parse.syntax_node(), range.start())
+                .filter(|function| {
+                    function.is_method()
+                        && function
+                            .name()
+                            .is_some_and(|name| name.text_range() == range)
+                });
+            if method.is_some() {
+                primary.code.retain(|usage| {
+                    let Some(source) = db.file_for_path(&usage.path) else {
+                        return false;
+                    };
+                    usages::symbol_at(db, &source, usage.range.start())
+                        .and_then(|symbol| target(db, &symbol))
+                        .is_some_and(|(source, selected)| {
+                            source.id == owner.id && selected == range
+                        })
+                });
+            }
+        }
+    }
     let mut extra_edits = BTreeMap::<PathBuf, Vec<Edit>>::new();
     let mut notes = Vec::new();
     let related = hierarchy_targets(db, file, offset, paths, options.hierarchy);
@@ -1058,7 +1084,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(output(&operations, "main.py", source).contains("class Child(Base):\n    def run("));
+        let declaration_only = output(&operations, "main.py", source);
+        assert!(declaration_only.contains("class Child(Base):\n    def run("));
+        assert!(declaration_only.contains("Base().execute()"));
+        assert!(declaration_only.contains("Child().run()"));
+        assert!(declaration_only.contains("Other().run()"));
     }
     #[test]
     fn hierarchy_parameter_names_and_keyword_clients_have_their_own_replacements() {

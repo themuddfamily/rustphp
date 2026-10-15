@@ -3216,15 +3216,26 @@ mod tests {
             })
             .unwrap();
         assert_eq!(created, "from a import helper\nfrom typing import Optional\nimport os\n\n\ndef process(path: Optional[str]):\n    return helper(os.path.basename(path))\n");
-        assert!(move_symbol(
+        // Top-level variables are supported too: their clients must retain
+        // the moved binding through a generated import, not a copied value.
+        let ops = move_symbol(
             &db,
             &f[0],
             at(a, "LIMIT = 3"),
             Path::new("/proj/b.py"),
             Path::new("/proj"),
-            &paths(&files)
+            &paths(&files),
         )
-        .is_err());
+        .unwrap();
+        let mut moved: BTreeMap<PathBuf, String> = files
+            .iter()
+            .map(|(path, text)| (PathBuf::from(path), text.to_string()))
+            .collect();
+        apply_file_ops(&mut moved, &ops);
+        assert!(!moved[Path::new("/proj/a.py")].contains("LIMIT = 3"));
+        assert!(moved[Path::new("/proj/a.py")].contains("from b import LIMIT"));
+        assert!(moved[Path::new("/proj/a.py")].contains("return x * LIMIT"));
+        assert!(moved[Path::new("/proj/b.py")].contains("LIMIT = 3"));
     }
 
     #[test]

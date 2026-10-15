@@ -261,7 +261,28 @@ fn docstring_parameter_entries() {
         .iter()
         .map(|r| &src[usize::from(r.start())..usize::from(r.end())])
         .collect();
-    assert_eq!(found, vec!["name"; 5]);
+    // Unheaded Google/NumPy-looking prose is not a structured parameter field.
+    assert_eq!(found, vec!["name"; 3]);
+    for body in [
+        "Args:\n        name (str): input\n        names: other",
+        "Parameters\n    ----------\n    name : str\n        input\n    names : str\n        other",
+    ] {
+        let source = format!("def f(name):\n    \"\"\"Summary.\n\n    {body}\n    \"\"\"\n");
+        let (db, paths) = setup(&[("structured.py", &source)]);
+        let file = db.file_for_path(&paths[0]).unwrap();
+        let function = file
+            .parse
+            .syntax_node()
+            .descendants()
+            .find(|node| node.kind() == SyntaxKind::FUNC_DEF)
+            .unwrap();
+        let ranges = docstring_param_ranges(&file, function.text_range(), "name");
+        assert_eq!(ranges.len(), 1, "{source}");
+        assert_eq!(
+            &source[usize::from(ranges[0].start())..usize::from(ranges[0].end())],
+            "name"
+        );
+    }
 }
 
 /// Renames the symbol at the first `needle` in `name` and returns the new text of `name`.
@@ -423,8 +444,11 @@ fn rename_checks_refuse_existing_names() {
         );
     }
     assert!(check.check("width").is_ok());
-    // Library methods may be overridden.
-    assert!(check.check("__eq__").is_ok());
+    // Ordinary Rename cannot silently introduce protocol dispatch semantics.
+    assert!(check
+        .check("__eq__")
+        .unwrap_err()
+        .contains("protocol dunder"));
     // Through `module.name`: the module's other names.
     let main = "def helper():\n    return 1\n\n\nclass Box:\n    pass\n";
     let other = "import main\n\nmain.helper()\n";

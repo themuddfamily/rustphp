@@ -1392,7 +1392,7 @@ mod tests {
     }
     #[test]
     fn conditional_returns_and_local_assignments_keep_lazy_branch_effects() {
-        let source="def choose(flag):\n    value = prepare()\n    if flag:\n        return accept(value)\n    return reject(value)\nanswer = choose(True)\n";
+        let source="def prepare():\n    print('prepare')\n    return 1\ndef accept(value):\n    print('accept')\n    return value\ndef reject(value):\n    print('reject')\n    return value\ndef choose(flag):\n    value = prepare()\n    if flag:\n        return accept(value)\n    return reject(value)\nanswer = choose(True)\n";
         let (db, file, files) = setup(source);
         let result = plan(
             &db,
@@ -1406,8 +1406,20 @@ mod tests {
         assert!(text.contains("value := prepare()"));
         assert!(text.contains("if flag else"));
         assert!(!text.contains("def choose"));
-        assert_eq!(text.matches("prepare()").count(), 1);
-        assert!(rustpy_syntax::parse(&text).errors().is_empty());
+        let parsed = rustpy_syntax::parse(&text);
+        // Count invocations, excluding the now-explicit helper declaration.
+        assert_eq!(
+            parsed
+                .syntax_node()
+                .descendants()
+                .filter_map(ast::CallExpr::cast)
+                .filter(|call| call.callee().is_some_and(|callee| {
+                    matches!(callee, ast::Expr::Name(name) if name.name_text() == "prepare")
+                }))
+                .count(),
+            1
+        );
+        assert!(parsed.errors().is_empty());
     }
     #[test]
     fn mutable_defaults_recursion_and_escaping_callables_are_conflicts() {
@@ -1448,7 +1460,7 @@ mod tests {
         assert!(text.contains("value * (2)"));
         assert!(text.contains("scale(4)"));
         assert!(rustpy_syntax::parse(&text).errors().is_empty());
-        let different = source.replace("factor=2)", "factor=3)");
+        let different = source.replace("scale(4, factor=2)", "scale(4, factor=3)");
         let (db, file, files) = setup(&different);
         assert!(plan(
             &db,

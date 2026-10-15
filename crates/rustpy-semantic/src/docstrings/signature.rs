@@ -325,7 +325,7 @@ pub fn synchronize_signature(
         } else if let Some(annotation) = annotation {
             if header.kind == HeaderKind::Type {
                 if let Some(colon) = FIELD_LINE
-                    .captures(&changed)
+                    .captures(changed.trim_end_matches(['\r', '\n']))
                     .and_then(|field| field.get(3))
                     .and_then(|argument| {
                         changed[argument.end()..]
@@ -352,7 +352,7 @@ pub fn synchronize_signature(
                         &changed[colon..]
                     );
                 }
-            } else if let Some(field) = FIELD_LINE.captures(line) {
+            } else if let Some(field) = FIELD_LINE.captures(line.trim_end_matches(['\r', '\n'])) {
                 if let Some(argument) = field
                     .get(3)
                     .filter(|argument| argument.as_str().split_whitespace().count() > 1)
@@ -615,5 +615,32 @@ mod tests {
         .unwrap();
         assert!(edit.1.contains(":rtype: str"));
         assert!(edit.1.contains(":param value: retained prose"));
+    }
+    #[test]
+    fn terminated_field_lines_update_types_without_replacing_descriptions() {
+        for prefix in [":", "@"] {
+            for newline in ["\n", "\r\n"] {
+                let source = format!("def f(value: float) -> str:\n    \"\"\"Summary.\n\n    {prefix}param int value: retained inline description\n    {prefix}type value: int\n    \"\"\"\n    return str(value)\n").replace('\n', newline);
+                let (db, file) = fixture(&source);
+                let (_, replacement) = synchronize_signature(
+                    &db,
+                    &file,
+                    TextSize::new(4),
+                    &["value".into()],
+                    StubOptions::default(),
+                )
+                .unwrap();
+                assert!(
+                    replacement.contains(&format!("{prefix}type value: float")),
+                    "{replacement}"
+                );
+                assert!(
+                    replacement.contains(&format!(
+                        "{prefix}param float value: retained inline description"
+                    )),
+                    "{replacement}"
+                );
+            }
+        }
     }
 }
