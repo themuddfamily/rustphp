@@ -125,9 +125,9 @@ impl Language {
             Some("yml" | "yaml") => Language::Yaml,
             Some("ini" | "cfg" | "flake8" | "editorconfig") => Language::Ini,
             Some("sh" | "bash" | "zsh") => Language::Shell,
-            Some("html" | "htm" | "xml") => Language::Html,
-            Some("css" | "scss") => Language::Css,
-            Some("js" | "ts" | "jsx" | "tsx" | "mjs") => Language::JavaScript,
+            Some("html" | "htm" | "xml" | "vue" | "svelte") => Language::Html,
+            Some("css" | "scss" | "less") => Language::Css,
+            Some("js" | "ts" | "jsx" | "tsx" | "mjs" | "cjs" | "mts" | "cts") => Language::JavaScript,
             Some("http" | "rest") => Language::Http,
             Some("sql") => Language::Sql,
             Some("gitignore") => Language::GitIgnore,
@@ -1092,7 +1092,7 @@ impl EditorState {
                 Language::Html => rustpy_highlight::highlight_for("html", &self.doc.text()),
                 Language::Css => rustpy_highlight::highlight_for("css", &self.doc.text()),
                 Language::JavaScript => {
-                    rustpy_highlight::highlight_for("javascript", &self.doc.text())
+                    rustpy_highlight::highlight_for(if self.path.as_ref().and_then(|path| path.extension()).and_then(|extension| extension.to_str()).is_some_and(|extension| matches!(extension, "jsx" | "tsx")) { "jsx" } else { "javascript" }, &self.doc.text())
                 }
                 Language::Sql => rustpy_highlight::highlight_for("sql", &self.doc.text()),
                 Language::Rst => rustpy_highlight::highlight_for("rst", &self.doc.text()),
@@ -1540,6 +1540,7 @@ impl EditorState {
             } else {
                 self.quick_fixes = self.data_syntax.fixes.clone();
             }
+            if let Some((version,external))=&self.external_diagnostics {if *version==self.doc.version(){diagnostics.extend(external.iter().cloned());}}
             return diagnostics;
         }
         let mut diagnostics = if self.semantic_version == Some(self.doc.version()) {

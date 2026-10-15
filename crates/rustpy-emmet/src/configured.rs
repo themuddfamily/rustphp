@@ -136,7 +136,16 @@ pub fn configured_at(
             return None;
         }
         let parent = crate::extract::enclosing_element(text, range.start);
-        expansion = crate::html::surround_html(base, selected, indent, parent.as_deref())?;
+        expansion = crate::html::surround_html(
+            base,
+            selected,
+            indent,
+            parent.as_deref(),
+            matches!(
+                language,
+                "jsx" | "tsx" | "javascriptreact" | "typescriptreact"
+            ),
+        )?;
         let line_start = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
         let before = &text[line_start..range.start];
         let base_indent = &before[..before.len() - before.trim_start_matches([' ', '\t']).len()];
@@ -199,4 +208,19 @@ pub fn configured_before(
         None,
     )?;
     Some((range, expansion))
+}
+
+#[cfg(test)]
+mod jsx_fixtures {
+    #[test]
+    fn react_expansion_and_surround_use_react_attributes_and_void_tags() {
+        let expansion =
+            crate::html::expand_jsx_in("label.field>input[autofocus]", "  ", None).unwrap();
+        assert!(expansion.text.contains("className=\"field\""));
+        assert!(expansion.text.contains("autoFocus"));
+        assert!(expansion.text.contains(" />"));
+        let wrapped = crate::html::surround_html("div.card", "λ", "  ", None, true).unwrap();
+        assert!(wrapped.text.contains("className=\"card\""));
+        assert!(wrapped.text.contains('λ'));
+    }
 }

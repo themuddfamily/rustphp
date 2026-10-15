@@ -964,6 +964,7 @@ impl Default for UpdateSettings {
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub web_development:web_development::WebDevelopment,
     pub diagnostics: diagnostics::Settings,
     pub tool_window_layouts: tool_windows::Layouts,
     pub scientific: scientific::ScientificSettings,
@@ -2554,3 +2555,5 @@ pub mod shared_indexes;
 #[path = "keymap_workspace_fixtures.rs"]
 mod keymap_workspace_fixtures;
 pub mod data_files;
+
+pub mod web_development;

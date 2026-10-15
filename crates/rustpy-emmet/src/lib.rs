@@ -59,7 +59,7 @@ pub fn is_css_context(language: &str) -> bool {
 pub fn is_html_context(language: &str) -> bool {
     matches!(
         language_key(language).as_str(),
-        "html"
+        "html"|"jsx"|"tsx"|"javascriptreact"|"typescriptreact"|"svelte"
             | "htm"
             | "xhtml"
             | "xml"
@@ -154,7 +154,7 @@ pub fn expand_at(
                     (
                         start,
                         abbr,
-                        expand_html_in(abbr, indent, parent.as_deref())?,
+                        if matches!(language_key(language).as_str(),"jsx"|"tsx"|"javascriptreact"|"typescriptreact"){html::expand_jsx_in(abbr,indent,parent.as_deref())?}else{expand_html_in(abbr, indent, parent.as_deref())?},
                     )
                 }
             },

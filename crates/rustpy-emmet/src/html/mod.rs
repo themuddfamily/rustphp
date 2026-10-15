@@ -26,6 +26,12 @@ pub fn expand_html(abbr: &str, indent: &str) -> Option<Expansion> {
 /// elements, so `.item` becomes `<li class="item"></li>` inside a `<ul>` and
 /// `<span class="item"></span>` inside a `<p>`.
 pub fn expand_html_in(abbr: &str, indent: &str, parent: Option<&str>) -> Option<Expansion> {
+    expand_in(abbr, indent, parent, false)
+}
+pub(crate) fn expand_jsx_in(abbr: &str, indent: &str, parent: Option<&str>) -> Option<Expansion> {
+    expand_in(abbr, indent, parent, true)
+}
+fn expand_in(abbr: &str, indent: &str, parent: Option<&str>, jsx: bool) -> Option<Expansion> {
     let abbr = abbr.trim();
     if abbr.is_empty() || has_marker(abbr) {
         return None;
@@ -36,7 +42,12 @@ pub fn expand_html_in(abbr: &str, indent: &str, parent: Option<&str>) -> Option<
     let mut budget = convert.budget;
     let mut nodes = tree::resolve_snippets(nodes, &mut Vec::new(), &mut budget)?;
     tree::Transform::new().run(&mut nodes, parent.filter(|p| !p.is_empty()))?;
-    let expansion = Expansion::from_marked(&format::render(&nodes, indent));
+    let rendered = if jsx {
+        format::render_syntax(&nodes, indent, true)
+    } else {
+        format::render(&nodes, indent)
+    };
+    let expansion = Expansion::from_marked(&rendered);
     (!expansion.text.trim().is_empty()).then_some(expansion)
 }
 
@@ -47,6 +58,7 @@ pub(crate) fn surround_html(
     selection: &str,
     indent: &str,
     parent: Option<&str>,
+    jsx: bool,
 ) -> Option<Expansion> {
     if selection.len() > 1024 * 1024 || has_marker(selection) {
         return None;
@@ -83,6 +95,6 @@ pub(crate) fn surround_html(
     if !insert(&mut nodes, selection, &mut 0)? {
         return None;
     }
-    let result = Expansion::from_marked(&format::render(&nodes, indent));
+    let result = Expansion::from_marked(&format::render_syntax(&nodes, indent, jsx));
     (result.text.len() <= 1024 * 1024).then_some(result)
 }

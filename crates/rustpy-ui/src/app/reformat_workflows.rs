@@ -555,6 +555,7 @@ impl IdeApp {
         Ok(())
     }
     pub(super) fn request_reformat(&mut self, force_dialog: bool) {
+        if self.web_format(){return;}
         if !force_dialog && !self.settings.code_style.show_reformat_dialog {
             if self
                 .active

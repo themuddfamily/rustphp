@@ -36,6 +36,7 @@ mod accessibility_connected_tests;
 mod analysis_jobs;
 mod background;
 mod basic_completion_ui;
+mod web_languages;
 mod data_files_ui;
 mod data_file_completion;
 mod frameworks_ui;
@@ -591,6 +592,7 @@ enum LeftTool {
 
 enum Dialog {
     Frameworks,
+    WebLanguages,
     OpenWebUrl,
     DataFiles,
     GitHubModal,
@@ -884,6 +886,7 @@ pub struct IdeApp {
     extract_candidates: Vec<TextRange>,
     location_choices: Vec<features::Location>,
     structure_ui: structure_ui::State,
+    web_languages:web_languages::State,
     data_files:data_files_ui::State,
     frameworks:frameworks_ui::State,
     pending_select_in: Option<usize>,
@@ -1166,6 +1169,7 @@ impl IdeApp {
             extract_candidates: Vec::new(),
             location_choices: Vec::new(),
             structure_ui: structure_ui::State::default(),
+            web_languages:Default::default(),
             data_files:Default::default(),
             frameworks:Default::default(),
             pending_select_in: None,
@@ -2813,6 +2817,7 @@ impl IdeApp {
     }
 
     fn go_to_declaration(&mut self, offset: TextSize) {
+        if self.web_navigation(offset){return;}
         let Some(i) = self.active else { return };
         let Some((analysis, file)) = self.analysis_file(i) else {
             return;
@@ -2835,6 +2840,7 @@ impl IdeApp {
     }
 
     fn open_completion(&mut self, explicit: bool) {
+        if self.web_completion(explicit){return;}
         if self.open_deployment_completion(explicit){return;}
         if self.open_data_completion(explicit){return;}
         if self.framework_document_completion(explicit){return;}
@@ -3029,6 +3035,7 @@ impl IdeApp {
     /// Inserts the selected lookup item. `replace` (Tab) also replaces the rest
     /// of the identifier after the caret, as in PyCharm.
     fn accept_completion(&mut self, replace: bool) {
+        if self.accept_web_completion(){return;}
         if self.non_text_source_hidden() {
             self.completion.visible = false;
             self.import_completion = None;
@@ -5142,6 +5149,7 @@ impl IdeApp {
         if disk_changed {
             self.framework_model_saved(&path);
             self.web_preview_saved(&path);
+            self.web_language_saved(&path);
             let deployment_root=self.project.as_ref().map(|project|project.root.clone());
             self.deploy.note_local_save(&path);
             let remote_edit_saved=!self.project_safe_mode() && deployment_root.as_ref().is_some_and(|root|self.deploy.remote_edit_saved(root,&path));
@@ -5619,18 +5627,18 @@ impl IdeApp {
             SmartTypeCompletion => self.open_smart_completion(),
             GenerateNativeStub => self.generate_native_stub(),
             GenerateDocstring => self.generate_docstring(),
-            QuickDocumentation => self.quick_documentation(),
+            QuickDocumentation => {if !self.web_hover(){self.quick_documentation();}},
             ExternalDocumentation => self.external_documentation(),
-            ShowIntentionActions => self.open_intentions(),
+            ShowIntentionActions => {if !self.web_actions(){self.open_intentions();}},
             ParameterInfo => self.update_param_info(true),
-            FindUsages => self.find_usages(),
+            FindUsages => {if !self.web_references(){self.find_usages();}},
             FindUsagesInFile => {
                 self.usage_ui.in_file();
                 self.find_usages();
             }
             FindUsagesSettings => self.open_usage_settings(),
             HighlightUsagesInFile => self.highlight_usages_sticky(),
-            Rename => self.rename_at_caret(),
+            Rename => {if !self.web_rename(){self.rename_at_caret();}},
             OptimizeImports => self.optimize_imports_action(),
             ToggleFindView => self.toggle_bottom(BottomTool::Find),
             SplitVertically => self.split_shared_editor(SplitDir::Horizontal),
@@ -5784,6 +5792,7 @@ impl IdeApp {
                     }
                 }
             }
+            WebDevelopment => self.open_web_languages(),
             DataFileTools => self.open_data_files(),
             CopyJsonPath => self.data_copy_json_path(ctx),
             GitHubPullRequests => self.open_github(),
@@ -7284,6 +7293,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Tools", |ui| {
+                item(ui,&mut pending,Action::WebDevelopment);
                 item(ui,&mut pending,Action::DataFileTools);
                 item(ui, &mut pending, Action::Frameworks);
                 item(ui, &mut pending, Action::AnalyzeStackTrace);
@@ -9401,6 +9411,7 @@ impl IdeApp {
             Dialog::EncodingReload(request) => self.encoding_reload_dialog(ctx, request),
             Dialog::DataFiles => self.data_files_dialog(ctx),
             Dialog::Frameworks => self.frameworks_dialog(ctx),
+            Dialog::WebLanguages => self.web_languages_dialog(ctx),
             Dialog::None => {}
             Dialog::StringPaste(prompt) => self.draw_string_paste(ctx, prompt),
             Dialog::GoToLine(mut text) => {

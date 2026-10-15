@@ -50,9 +50,13 @@ pub(crate) fn is_void(name: &str) -> bool {
 /// Renders `nodes` with `indent` as the indentation unit. The result still
 /// contains field markers.
 pub(crate) fn render(nodes: &[Node], indent: &str) -> String {
+    render_syntax(nodes, indent, false)
+}
+pub(crate) fn render_syntax(nodes: &[Node], indent: &str, jsx: bool) -> String {
     let mut f = Formatter {
         out: String::new(),
         indent,
+        jsx,
     };
     f.walk(nodes, None, 0, 0);
     f.out
@@ -156,6 +160,7 @@ fn split_at_first_field(text: &str) -> Option<(&str, &str)> {
 }
 
 struct Formatter<'a> {
+    jsx: bool,
     out: String,
     indent: &'a str,
 }
@@ -203,7 +208,15 @@ impl Formatter<'_> {
         for attr in &node.attrs {
             self.attr(attr);
         }
-        self.out.push('>');
+        if self.jsx
+            && (node.self_closing || is_void(name))
+            && node.children.is_empty()
+            && node.text.is_none()
+        {
+            self.out.push_str(" />");
+        } else {
+            self.out.push('>');
+        }
         if (node.self_closing || is_void(name)) && node.children.is_empty() && node.text.is_none() {
             return;
         }
@@ -269,7 +282,18 @@ impl Formatter<'_> {
 
     fn attr(&mut self, attr: &Attr) {
         self.out.push(' ');
-        self.out.push_str(&attr.name);
+        self.out.push_str(if self.jsx {
+            match attr.name.as_str() {
+                "class" => "className",
+                "for" => "htmlFor",
+                "tabindex" => "tabIndex",
+                "readonly" => "readOnly",
+                "autofocus" => "autoFocus",
+                name => name,
+            }
+        } else {
+            &attr.name
+        });
         match attr.value.as_deref() {
             Some(v) if !v.is_empty() => {
                 let (quote, value) = match (v.contains('"'), v.contains('\'')) {

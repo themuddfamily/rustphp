@@ -108,3 +108,5 @@ mod scientific_panel;
 
 mod shared_index_download;
 mod data_archive;
+
+mod web_language_protocol;

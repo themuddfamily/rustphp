@@ -13,6 +13,7 @@ use rustpy_highlight::{highlight_python, HighlightTag, TextStyle};
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum SettingsPage {
     Frameworks,
+    WebDevelopment,
     #[default]
     Appearance,
     Notifications,
@@ -87,6 +88,7 @@ impl SettingsPage {
             SettingsPage::FileWatchers => "Tools › File Watchers",
             SettingsPage::Markdown => "Editor › Markdown",
             SettingsPage::StartupTasks => "Tools › Startup Tasks",
+            SettingsPage::WebDevelopment => "Languages & Frameworks › Web Development",
             SettingsPage::WebBrowsers => "Tools › Web Browsers and Preview",
             SettingsPage::ExternalDocumentation => "Tools › Python External Documentation",
             SettingsPage::PythonTools => "Tools › Python Integrated Tools",
@@ -204,6 +206,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("File Watchers", SettingsPage::FileWatchers),
             ("Markdown", SettingsPage::Markdown),
             ("Startup Tasks", SettingsPage::StartupTasks),
+            ("Web Development", SettingsPage::WebDevelopment),
             ("Web Browsers", SettingsPage::WebBrowsers),
             ("AI Assistant", SettingsPage::AiAssistant),
             ("Shared Indexes", SettingsPage::SharedIndexes),
@@ -580,6 +583,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::ExternalTools => old.external_tools != new.external_tools,
         SettingsPage::FileWatchers => old.file_watchers != new.file_watchers,
         SettingsPage::Markdown => old.markdown != new.markdown,
+        SettingsPage::WebDevelopment => old.web_development != new.web_development,
         SettingsPage::WebBrowsers => old.browser != new.browser || old.web_browsers != new.web_browsers,
         SettingsPage::ExternalDocumentation => old.external_doc_urls != new.external_doc_urls,
         SettingsPage::AiAssistant => old.ai != new.ai,
@@ -1370,6 +1374,7 @@ impl IdeApp {
                         });
                         ui.checkbox(&mut ai.refusal_fallback, "Server-side refusal fallback (beta header; retries a declined request on a fallback model)");
                     }
+                    SettingsPage::WebDevelopment => self.web_development_settings(ui),
                     SettingsPage::WebBrowsers => self.web_browsers_settings(ui),
                     SettingsPage::ExternalDocumentation => self.page_external_documentation(ui),
                     SettingsPage::PythonTools => {

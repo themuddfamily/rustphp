@@ -226,6 +226,7 @@ actions! {
     ShowIntentionActions => ("ShowIntentionActions", "Show Context Actions", ["Alt+Enter"]),
     CodeCompletion => ("CodeCompletion", "Basic Completion", ["Ctrl+Space"]),
     ParameterInfo => ("ParameterInfo", "Parameter Info", ["Ctrl+P"]),
+    WebDevelopment => ("Web.Development", "Web Development / Language Services…", []),
     DataFileTools => ("DataFile.Tools", "Data File Tools…", []),
     CopyJsonPath => ("Json.CopyPath", "Copy JSON Path", []),
     QuickDocumentation => ("QuickJavaDoc", "Quick Documentation", ["Ctrl+Q"]),
