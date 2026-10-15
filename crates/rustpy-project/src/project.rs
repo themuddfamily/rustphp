@@ -85,11 +85,26 @@ impl RootKind {
     }
 }
 
+/// Settings inherited by files below one attached content root. Longest root
+/// wins, so a nested module may use a different SDK and Python language level.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectModule {
+    pub content_root: PathBuf,
+    pub sdk: Option<PathBuf>,
+    pub language_level: Option<(u32, u32)>,
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
 /// The project structure. In memory every path is absolute; on disk paths
 /// inside (or next to) the project directory are relative.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectModel {
+    pub sdk: Option<PathBuf>,
+    pub language_level: Option<(u32, u32)>,
+    pub modules: Vec<ProjectModule>,
     /// Content roots besides the project directory (attached folders, other parts of a monorepo).
     pub content_roots: Vec<PathBuf>,
     pub source_roots: Vec<PathBuf>,
@@ -344,6 +359,18 @@ impl ProjectModel {
             return false;
         }
         self.content_roots.push(dir.to_path_buf());
+        // Attaching an existing project preserves its SDK/language identity.
+        // Folder marks remain in this project's one authoritative root model.
+        if let Ok(attached) = Self::try_load(dir) {
+            if attached.sdk.is_some() || attached.language_level.is_some() {
+                self.modules.push(ProjectModule {
+                    content_root: dir.to_path_buf(),
+                    sdk: attached.sdk,
+                    language_level: attached.language_level,
+                    ..Default::default()
+                });
+            }
+        }
         self.content_roots.sort();
         true
     }
@@ -351,6 +378,7 @@ impl ProjectModel {
     /// Detaches a content root together with the marks inside it.
     pub fn remove_content_root(&mut self, dir: &Path) {
         self.content_roots.retain(|d| d != dir);
+        self.modules.retain(|module| !module.content_root.starts_with(dir));
         for k in RootKind::ALL {
             self.dirs_mut(k).retain(|d| !d.starts_with(dir));
         }
@@ -359,12 +387,14 @@ impl ProjectModel {
     /// Directories imports resolve from (and `PYTHONPATH` lists): the project
     /// directory, the extra content roots, then Sources and Test Sources roots.
     pub fn import_roots(&self, project: &Path) -> Vec<PathBuf> {
-        let mut roots = vec![project.to_path_buf()];
-        for r in self
+        let mut roots = Vec::new();
+        let project_root = project.to_path_buf();
+        for r in std::iter::once(&project_root)
+            .chain(self
             .content_roots
             .iter()
             .chain(&self.source_roots)
-            .chain(&self.test_roots)
+            .chain(&self.test_roots))
         {
             if !self.excluded.iter().any(|excluded| r.starts_with(excluded))
                 && !roots.contains(r)
@@ -372,11 +402,36 @@ impl ProjectModel {
                 roots.push(r.clone());
             }
         }
+        for package in &self.namespace_packages {
+            if self.excluded.iter().any(|excluded| package.starts_with(excluded)) { continue; }
+            if let Some(parent) = package.parent() {
+                let parent = parent.to_path_buf();
+                if !roots.contains(&parent) { roots.push(parent); }
+            }
+        }
         roots
+    }
+
+    pub fn module_for(&self, path: &Path) -> Option<&ProjectModule> {
+        self.modules.iter().filter(|module| path.starts_with(&module.content_root))
+            .max_by_key(|module| module.content_root.components().count())
+    }
+
+    pub fn sdk_for(&self, path: &Path) -> Option<&Path> {
+        self.module_for(path).and_then(|module| module.sdk.as_deref()).or(self.sdk.as_deref())
+    }
+
+    pub fn language_level_for(&self, path: &Path) -> Option<(u32, u32)> {
+        self.module_for(path).and_then(|module| module.language_level).or(self.language_level)
     }
 
     /// Absolute paths for a model read from disk.
     fn resolved(mut self, project: &Path) -> ProjectModel {
+        if let Some(sdk) = &mut self.sdk { *sdk = resolve(project, sdk); }
+        for module in &mut self.modules {
+            module.content_root = resolve(project, &module.content_root);
+            if let Some(sdk) = &mut module.sdk { *sdk = resolve(project, sdk); }
+        }
         for list in self.lists_mut() {
             for p in list.iter_mut() {
                 *p = resolve(project, p);
@@ -391,6 +446,11 @@ impl ProjectModel {
     /// share a parent directory with it, else absolute; `/` separators.
     fn relative_to(&self, project: &Path) -> ProjectModel {
         let mut m = self.clone();
+        if let Some(sdk) = &mut m.sdk { *sdk = relativize(project, sdk); }
+        for module in &mut m.modules {
+            module.content_root = relativize(project, &module.content_root);
+            if let Some(sdk) = &mut module.sdk { *sdk = relativize(project, sdk); }
+        }
         for list in m.lists_mut() {
             for p in list.iter_mut() {
                 *p = relativize(project, p);
@@ -504,6 +564,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn attached_projects_keep_independent_sdk_and_language_overrides() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path().join("app");
+        let attached = directory.path().join("service");
+        std::fs::create_dir_all(&project).unwrap();
+        let child = ProjectModel {
+            sdk: Some(directory.path().join("python-service")),
+            language_level: Some((3, 10)),
+            ..Default::default()
+        };
+        child.save(&attached).unwrap();
+        let mut model = ProjectModel {
+            sdk: Some(directory.path().join("python-app")),
+            language_level: Some((3, 13)),
+            ..Default::default()
+        };
+        model.add_content_root(&attached);
+        model.save(&project).unwrap();
+        let loaded = ProjectModel::try_load(&project).unwrap();
+        assert_eq!(loaded.language_level_for(&attached.join("main.py")), Some((3, 10)));
+        assert_eq!(loaded.sdk_for(&attached.join("main.py")), child.sdk.as_deref());
+        assert_eq!(loaded.language_level_for(&project.join("main.py")), Some((3, 13)));
+        assert_eq!(loaded.sdk_for(&project.join("main.py")), model.sdk.as_deref());
+        model.remove_content_root(&attached);
+        assert!(model.modules.is_empty());
+    }
+
+    #[test]
     fn project_display_names_are_local_and_resettable() {
         let directory = tempfile::tempdir().unwrap();
         let fallback = ProjectModel::display_name(directory.path());
@@ -521,8 +609,8 @@ mod tests {
         let path = ProjectModel::path_for(dir.path());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let metadata = serde_json::json!({
-            "modules": [{"name": "web", "sdk": "/opt/python"}],
-            "language_level": "3.13",
+            "modules": [{"content_root": ".", "name": "web", "sdk": "/opt/python", "language_level": null}],
+            "language_level": [3, 13],
             "future": {"enabled": true},
             "source_roots": ["old"]
         });

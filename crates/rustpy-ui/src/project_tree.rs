@@ -185,6 +185,7 @@ pub fn speed_search_matches(name: &str, pattern: &str) -> bool {
 
 pub struct ProjectTree {
     display_name: String,
+    project_configuration: ProjectModel,
     pub options: rustpy_settings::ProjectViewSettings,
     pub selected_paths: HashSet<PathBuf>,
     pub allowed_paths: Option<HashSet<PathBuf>>,
@@ -247,6 +248,7 @@ impl ProjectTree {
     pub fn new(root: PathBuf) -> Self {
         let mut t = Self {
             display_name: rustpy_project::ProjectModel::display_name(&root),
+            project_configuration: ProjectModel::default(),
             options: Default::default(),
             selected_paths: HashSet::new(),
             allowed_paths: None,
@@ -317,6 +319,7 @@ impl ProjectTree {
 
     /// Takes the content roots and folder marks of a project model.
     pub fn set_model(&mut self, m: &ProjectModel) {
+        self.project_configuration = m.clone();
         let set = |v: &[PathBuf]| v.iter().cloned().collect::<HashSet<PathBuf>>();
         self.source_roots = set(&m.source_roots);
         self.test_roots = set(&m.test_roots);
@@ -335,6 +338,9 @@ impl ProjectTree {
             v
         };
         ProjectModel {
+            sdk: self.project_configuration.sdk.clone(),
+            language_level: self.project_configuration.language_level,
+            modules: self.project_configuration.modules.clone(),
             content_roots: self.content_roots.clone(),
             source_roots: list(&self.source_roots),
             test_roots: list(&self.test_roots),

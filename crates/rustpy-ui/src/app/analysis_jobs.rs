@@ -599,6 +599,14 @@ impl AnalysisScheduler {
 }
 
 impl IdeApp {
+    pub(super) fn analysis_inputs_for(&self, path: &Path) -> AnalysisInputs {
+        let mut inputs = self.analysis_inputs();
+        if let Some(project) = &self.project {
+            inputs.inspections.python_version = project.analysis.resolver.for_path(path).python_version;
+        }
+        inputs
+    }
+
     /// Inputs of the active editor's analysis from the settings.
     pub(super) fn analysis_inputs(&self) -> AnalysisInputs {
         self.apply_documentation_policy();
@@ -746,12 +754,11 @@ impl IdeApp {
             code_smells: s.inspections.code_smells,
             naming: s.inspections.naming,
             missing_docstrings: s.inspections.missing_docstrings,
-            python_version: self
-                .project
-                .as_ref()
-                .and_then(|p| p.interpreter.as_ref())
-                .map(|i| i.major_minor())
-                .unwrap_or((3, 12)),
+            python_version: self.project.as_ref().map(|project| {
+                self.active.and_then(|index| self.tabs.get(index)).and_then(|tab| tab.state.path.as_deref())
+                    .map(|path| project.analysis.resolver.for_path(path).python_version)
+                    .unwrap_or(project.analysis.resolver.python_version)
+            }).unwrap_or((3, 12)),
             project_symbols: self.bg.project_symbols.clone(),
             probable_bugs: s.inspections.probable_bugs,
             ..InspectionOptions::default()
@@ -762,7 +769,7 @@ impl IdeApp {
             grammar: s.inspections.grammar
                 && super::grammar_policy::configured(&s.inspections).is_ok(),
             grammar_policy: super::grammar_policy::configured(&s.inspections).ok(),
-            dictionary: s.inspections.spelling.then(spell_dictionary),
+            dictionary: s.inspections.spelling.then(|| spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path()))),
             parameter_hints: s.editor.inlay_parameter_hints,
             type_hints: s.editor.inlay_type_hints,
             index: self.everywhere.index.clone(),
@@ -815,7 +822,7 @@ impl IdeApp {
         let Some(file) = analysis.file_for_path(&path) else {
             return;
         };
-        let inputs = self.analysis_inputs();
+        let inputs = self.analysis_inputs_for(&path);
         match self.bg.analysis.request(analysis, file, v, inputs) {
             Request::Cached(r) => self.apply_analysis(i, v, &r),
             Request::Running => self.tabs[i].state.semantic_version = Some(PENDING),

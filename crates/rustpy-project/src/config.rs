@@ -51,6 +51,8 @@ pub struct RunConfig {
     pub add_source_roots: bool,
     pub run_with_console: bool,
     pub temporary: bool,
+    /// Shared configurations are committed; private ones stay in workspace.json.
+    pub shared: bool,
     /// `.env` files loaded before [`RunConfig::env`] (relative paths are
     /// resolved against the project root); see [`parse_env_file`].
     pub env_files: Vec<PathBuf>,
@@ -75,6 +77,7 @@ impl Default for RunConfig {
             add_source_roots: true,
             run_with_console: false,
             temporary: false,
+            shared: true,
             env_files: Vec::new(),
             redirect_input: None,
         }
@@ -652,14 +655,31 @@ pub struct RunConfigStore {
 
 impl RunConfigStore {
     pub fn path_for(project: &Path) -> PathBuf {
-        project.join(".rustpy").join("runConfigurations.json")
+        project.join(".rustpy").join("runConfigurations/configurations.json")
     }
 
     pub fn load(project: &Path) -> Self {
-        std::fs::read_to_string(Self::path_for(project))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+        let canonical = Self::path_for(project);
+        let path = if canonical.exists() { canonical } else {
+            project.join(".rustpy/runConfigurations.json")
+        };
+        let mut store: Self = std::fs::read_to_string(path)
+            .ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        if let Ok(bytes) = std::fs::read(rustpy_settings::Workspace::path_for(project)) {
+            if let Ok(workspace) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                if let Some(value) = workspace.get("run_configurations") {
+                    if let Ok(private) = serde_json::from_value::<RunConfigStore>(value.clone()) {
+                        for mut configuration in private.configs {
+                            configuration.shared = false;
+                            store.configs.retain(|existing| existing.name != configuration.name);
+                            store.configs.push(configuration);
+                        }
+                        if private.selected.is_some() { store.selected = private.selected; }
+                    }
+                }
+            }
+        }
+        store
     }
 
     pub fn save(&self, project: &Path) -> anyhow::Result<()> {
@@ -671,12 +691,29 @@ impl RunConfigStore {
             configs: self
                 .configs
                 .iter()
-                .filter(|c| !c.temporary)
+                .filter(|c| !c.temporary && c.shared)
                 .cloned()
                 .collect(),
             selected: self.selected.clone(),
         };
-        std::fs::write(&path, serde_json::to_string_pretty(&persistent)?)?;
+        let workspace_path = rustpy_settings::Workspace::path_for(project);
+        let mut workspace = match std::fs::read(&workspace_path) {
+            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+            Err(error) => return Err(error.into()),
+        };
+        let private = RunConfigStore {
+            configs: self.configs.iter().filter(|configuration| !configuration.temporary && !configuration.shared).cloned().collect(),
+            selected: self.selected.clone(),
+        };
+        let object = workspace.as_object_mut().ok_or_else(|| anyhow::anyhow!("workspace.json must be an object"))?;
+        object.insert("run_configurations".into(), serde_json::to_value(private)?);
+        let workspace_stage = workspace_path.with_extension("json.run-configurations.tmp");
+        std::fs::write(&workspace_stage, serde_json::to_vec_pretty(&workspace)?)?;
+        let stage = path.with_extension("json.tmp");
+        std::fs::write(&stage, serde_json::to_string_pretty(&persistent)?)?;
+        std::fs::rename(stage, &path)?;
+        std::fs::rename(workspace_stage, workspace_path)?;
         Ok(())
     }
 
@@ -831,6 +868,44 @@ fn same_file(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_run_configurations_stay_in_workspace_and_keep_other_fields() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = rustpy_settings::Workspace::path_for(directory.path());
+        std::fs::create_dir_all(workspace.parent().unwrap()).unwrap();
+        std::fs::write(&workspace, r#"{"future_state":{"keep":true},"bookmarks":[]}"#).unwrap();
+        let mut private = RunConfig::for_script(Path::new("private.py"));
+        private.temporary = false;
+        private.shared = false;
+        let mut shared = RunConfig::for_script(Path::new("team.py"));
+        shared.temporary = false;
+        let store = RunConfigStore { configs: vec![private.clone(), shared.clone()], selected: Some(private.name.clone()) };
+        store.save(directory.path()).unwrap();
+        let committed = std::fs::read_to_string(RunConfigStore::path_for(directory.path())).unwrap();
+        assert!(committed.contains("team.py"));
+        assert!(!committed.contains("private.py"));
+        let local: serde_json::Value = serde_json::from_slice(&std::fs::read(workspace).unwrap()).unwrap();
+        assert_eq!(local["future_state"]["keep"], true);
+        let restored = RunConfigStore::load(directory.path());
+        assert_eq!(restored.configs.len(), 2);
+        assert!(!restored.configs.iter().find(|config| config.name == private.name).unwrap().shared);
+        assert_eq!(restored.selected, store.selected);
+    }
+
+    #[test]
+    fn legacy_shared_run_configuration_file_is_read_before_canonical_migration() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(directory.path().join(".rustpy")).unwrap();
+        let mut config = RunConfig::for_script(Path::new("legacy.py"));
+        config.temporary = false;
+        let store = RunConfigStore { configs: vec![config], selected: None };
+        std::fs::write(directory.path().join(".rustpy/runConfigurations.json"), serde_json::to_vec(&store).unwrap()).unwrap();
+        let loaded = RunConfigStore::load(directory.path());
+        assert_eq!(loaded, store);
+        loaded.save(directory.path()).unwrap();
+        assert!(RunConfigStore::path_for(directory.path()).is_file());
+    }
 
     #[test]
     fn splits_args_and_persists() {

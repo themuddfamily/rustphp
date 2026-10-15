@@ -651,6 +651,7 @@ impl Analysis {
             }
         };
         let is_stub = path.extension().and_then(|e| e.to_str()) == Some("pyi");
+        let static_env = self.resolver.for_path(&path).static_env();
         let info = Arc::new(FileInfo::with_parse(
             id,
             path,
@@ -659,7 +660,7 @@ impl Analysis {
             parse,
             is_stub,
             true,
-            &self.resolver.static_env(),
+            &static_env,
         ));
         files.evicted.remove(&id);
         files.put(id, info);
@@ -1013,7 +1014,7 @@ impl Analysis {
             text,
             is_stub,
             false,
-            &self.resolver.static_env(),
+            &self.resolver.for_path(path).static_env(),
         );
         info.disk_revision = Some(snapshot.revision);
         info.disk_stamp = Some(stamp.unwrap_or(DiskStamp {
@@ -1199,6 +1200,30 @@ impl Analysis {
         result
     }
 
+    /// Resolve from a module's SDK without allowing another module's cached
+    /// dotted-name provider to substitute a different interpreter package.
+    pub fn module_from(&self, from: &FileInfo, name: &str) -> Option<Arc<FileInfo>> {
+        let resolver = self.resolver.for_path(&from.path);
+        if std::ptr::eq(resolver, &self.resolver) { return self.module(name); }
+        match resolver.resolve(name)? {
+            ModuleSource::File { path, .. } => self.file_for_path(&path),
+            ModuleSource::Namespace(path) => self.insert_virtual(path.join("__init__.py"), Some(name.into()), String::new(), false),
+            ModuleSource::Binary(path) => self.binary_module(&path, Some(name.into())),
+            ModuleSource::Stub(module) => {
+                let original = self.module(&module)?;
+                let (major, minor) = resolver.python_version;
+                let path = PathBuf::from(format!("<typeshed>/python{major}.{minor}/{}/{module}.pyi", resolver.platform));
+                self.insert_virtual_with_env(path, Some(module), original.text.to_string(), true, resolver.static_env())
+            }
+        }
+    }
+
+    pub fn import_module_from(&self, from: &FileInfo, name: &str) -> Option<Arc<FileInfo>> {
+        self.module_from(from, name).filter(|module| {
+            !module.path.starts_with("<typeshed>") || self.resolver.for_path(&from.path).import_available(name)
+        })
+    }
+
     /// Resolves an import target while preserving missing-dependency diagnostics
     /// for bundled third-party type information. Open project buffers remain
     /// valid import targets even before they have been saved to disk.
@@ -1214,6 +1239,18 @@ impl Analysis {
         module_name: Option<String>,
         text: String,
         is_stub: bool,
+    ) -> Option<Arc<FileInfo>> {
+        let environment = self.resolver.for_path(&path).static_env();
+        self.insert_virtual_with_env(path, module_name, text, is_stub, environment)
+    }
+
+    fn insert_virtual_with_env(
+        &self,
+        path: PathBuf,
+        module_name: Option<String>,
+        text: String,
+        is_stub: bool,
+        environment: crate::static_cond::StaticEnv,
     ) -> Option<Arc<FileInfo>> {
         // Copy the id out before `file()` locks again: holding the read
         // guard across it deadlocks once a writer queues in between
@@ -1272,7 +1309,7 @@ impl Analysis {
             text,
             is_stub,
             false,
-            &self.resolver.static_env(),
+            &environment,
         ));
         let mut files = self.files.write();
         // Another thread inserted it meanwhile: keep the first copy (one id per file).
@@ -1292,7 +1329,7 @@ impl Analysis {
         module: &str,
     ) -> Option<Arc<FileInfo>> {
         if level == 0 {
-            return self.module(module);
+            return self.module_from(from_file, module);
         }
         if from_file.path.starts_with("<typeshed>") {
             // Relative imports inside stubs: compute from the module name.
@@ -1313,8 +1350,7 @@ impl Analysis {
             }
             return self.module(&name);
         }
-        let source = self
-            .resolver
+        let source = self.resolver.for_path(&from_file.path)
             .resolve_relative(&from_file.path, level, module);
         if self.frozen && source.is_none() {
             self.missing_dependency.store(true, Ordering::Release);
@@ -1535,6 +1571,31 @@ impl Analysis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_sdk_imports_keep_distinct_providers_and_snapshot_environments() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        for name in ["one", "two", "sdk-one", "sdk-two"] { std::fs::create_dir_all(root.join(name)).unwrap(); }
+        let one = root.join("one/main.py");
+        let two = root.join("two/main.py");
+        let first_library = root.join("sdk-one/library.py");
+        let second_library = root.join("sdk-two/library.py");
+        for (path, text) in [(&one, "import library\n"), (&two, "import library\n"), (&first_library, "first = 1\n"), (&second_library, "second = 2\n")] { std::fs::write(path, text).unwrap(); }
+        let resolver = ModuleResolver::new(vec![root.to_path_buf()], Vec::new(), (3, 12))
+            .with_module(root.join("one"), ModuleResolver::new(vec![root.join("one")], vec![root.join("sdk-one")], (3, 10)))
+            .with_module(root.join("two"), ModuleResolver::new(vec![root.join("two")], vec![root.join("sdk-two")], (3, 13)));
+        let database = Analysis::new(resolver);
+        let first = database.file_for_path(&one).unwrap();
+        let second = database.file_for_path(&two).unwrap();
+        assert_eq!(database.module_relative(&first, 0, "library").unwrap().path, first_library);
+        assert_eq!(database.module_relative(&second, 0, "library").unwrap().path, second_library);
+        let snapshot = database.snapshot(&[one.clone(), two.clone(), first_library.clone(), second_library.clone()], &rustpy_core::CancellationToken::new()).unwrap();
+        assert_eq!(snapshot.analysis().resolver.for_path(&one).python_version, (3, 10));
+        assert_eq!(snapshot.analysis().resolver.for_path(&two).python_version, (3, 13));
+        std::fs::remove_file(&first_library).unwrap();
+        assert_eq!(snapshot.analysis().module_from(&first, "library").unwrap().path, first_library);
+    }
 
     #[test]
     fn frozen_runtime_documentation_and_synthetic_ids_do_not_touch_live_vfs() {

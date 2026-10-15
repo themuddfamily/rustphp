@@ -42,6 +42,7 @@ impl IdeApp {
         let root = self.project.as_ref().map(|project| project.root.clone());
         let state = &mut self.bg.problems.infrastructure;
         let profiles = &mut self.settings.inspections.profiles;
+        let profiles_before = profiles.clone();
         if root.is_none() {
             state.profile_project = false;
         }
@@ -308,6 +309,13 @@ impl IdeApp {
                             );
                         });
                     }
+                }
+            }
+        }
+        if *profiles != profiles_before {
+            if let Some(root) = root.as_deref() {
+                if let Err(error) = profiles.save_project(root) {
+                    message = Some(format!("Cannot save project inspection profiles: {error}"));
                 }
             }
         }
