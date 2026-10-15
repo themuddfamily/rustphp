@@ -2783,6 +2783,7 @@ mod tests {
         ctx.enable_accesskit();
         let theme = UiTheme::dark();
         let keymap = Keymap::default_keymap();
+        let pass_diagnostics = std::cell::RefCell::new(Vec::new());
         let paint = |popup: &mut SearchEverywhere, time, key: Option<egui::Key>| {
             let events = key
                 .map(|key| {
@@ -2816,7 +2817,40 @@ mod tests {
                     )),
                     ..Default::default()
                 },
-                |_| events_out.extend(popup.ui(&ctx, &theme, root.path(), &keymap)),
+                |_| {
+                    let before = format!(
+                        "selected={} query={:?} last_query={:?} visible={} focus={:?}",
+                        popup.selected,
+                        popup.query,
+                        popup.last_query,
+                        popup.visible,
+                        ctx.memory(|memory| memory.focused())
+                    );
+                    let emitted = popup.ui(&ctx, &theme, root.path(), &keymap);
+                    let descriptions: Vec<_> = emitted
+                        .iter()
+                        .map(|event| match event {
+                            NavEvent::SearchMemory(_) => "SearchMemory".to_string(),
+                            NavEvent::OpenFile { path, line, column } => {
+                                format!("OpenFile({path:?}, {line:?}, {column:?})")
+                            }
+                            NavEvent::Status(message) => format!("Status({message:?})"),
+                            NavEvent::RunAction(action) => format!("RunAction({action:?})"),
+                            NavEvent::SearchDestination(_) => "SearchDestination".to_string(),
+                            _ => "other navigation event".to_string(),
+                        })
+                        .collect();
+                    pass_diagnostics.borrow_mut().push(format!(
+                        "time={time} key={key:?} pass={} before=[{before}] after=[selected={} query={:?} last_query={:?} visible={} focus={:?}] events={descriptions:?}",
+                        ctx.current_pass_index(),
+                        popup.selected,
+                        popup.query,
+                        popup.last_query,
+                        popup.visible,
+                        ctx.memory(|memory| memory.focused())
+                    ));
+                    events_out.extend(emitted);
+                },
             );
             let update = output.platform_output.accesskit_update.clone().unwrap();
             output.drop_without_applying_deltas();
@@ -2855,8 +2889,9 @@ mod tests {
         let (_, events) = paint(&mut popup, 0.3, Some(egui::Key::Enter));
         assert!(
             matches!(events.as_slice(), [NavEvent::SearchMemory(_), NavEvent::OpenFile { path, .. }] if path == &second),
-            "activation must survive all egui passes; got {} events",
-            events.len()
+            "activation must survive all egui passes; got {} events\n{}",
+            events.len(),
+            pass_diagnostics.borrow().join("\n")
         );
         assert!(!popup.visible);
         let (update, _) = paint(&mut popup, 0.4, None);
