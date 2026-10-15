@@ -244,7 +244,8 @@ mod tests {
     }
     fn text_fixture(ctx: &Context, source: &str) -> Shape {
         let mut shape = Shape::Noop;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            let ctx = ui.ctx();
             let galley = ctx.fonts_mut(|fonts| {
                 fonts.layout_no_wrap(
                     source.into(),
@@ -358,7 +359,8 @@ mod tests {
     #[test]
     fn editor_mode_does_not_reclassify_an_overlapping_popup() {
         let ctx = Context::default();
-        let output = ctx.run(Default::default(), |ctx| {
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let ctx = ui.ctx();
             begin_frame(ctx, 0, 1);
             let painter = ctx.layer_painter(egui::LayerId::background());
             let galley = ctx.fonts_mut(|fonts| {
