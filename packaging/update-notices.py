@@ -38,6 +38,20 @@ SOURCES = [
      'crates/rustpy-plugins/examples/solarized-theme/LICENSE.solarized'),
     ('Solarized palette provenance notice',
      'crates/rustpy-plugins/examples/solarized-theme/NOTICE.solarized'),
+    ('Embedded dependency resource provenance and font copyright notices',
+     'packaging/NOTICE-dependency-resources.txt'),
+    ('epaint_default_fonts 0.36.2 — SIL Open Font License',
+     'packaging/LICENSE-epaint-OFL.txt'),
+    ('epaint_default_fonts 0.36.2 — Ubuntu Font Licence',
+     'packaging/LICENSE-epaint-Ubuntu.txt'),
+    ('epaint_default_fonts 0.36.2 — Hack and Bitstream Vera notices',
+     'packaging/LICENSE-epaint-Hack.txt'),
+    ('epaint_default_fonts 0.36.2 — emoji-icon-font MIT license',
+     'packaging/LICENSE-epaint-emoji-icon.txt'),
+    ('webpki-roots 1.0.9 — CDLA-Permissive-2.0',
+     'packaging/LICENSE-webpki-roots.txt'),
+    ('borrow-or-share 0.2.4 — MIT No Attribution',
+     'packaging/LICENSE-borrow-or-share.txt'),
 ]
 HEADER = """RustPy — bundled third-party resource notices
 ============================================
