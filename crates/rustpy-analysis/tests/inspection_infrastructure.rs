@@ -1,6 +1,7 @@
 use rustpy_analysis::inspections::{
-    self, InspectionOptions, Problem, QuickFix,
+    self,
     infrastructure::{self, Finding, GroupBy, Policy},
+    InspectionOptions, Problem, QuickFix,
 };
 use rustpy_core::{Diagnostic, Severity, TextRange, TextSize};
 use rustpy_semantic::Analysis;
@@ -238,4 +239,50 @@ fn registered_line_length_option_changes_the_real_style_pass() {
         "PEP8:E225",
         "PEP8:E501"
     ));
+}
+
+#[test]
+fn shared_composition_suppresses_supplements_and_preserves_syntax_errors() {
+    use rustpy_analysis::file_analysis::{
+        self, DictionaryActionPolicy, FileAnalysisOptions, StubSupplementPolicy,
+    };
+    let source = "import re\nre.compile(r'[')\ndef f(a, b):\n    \"\"\"Do.\n\n    :param a: first\n    :param zzz: ghost\n    :return: value\n    \"\"\"\n    print(a, b)\n";
+    let db = Analysis::for_project(Path::new("/supplement-policy"));
+    let path = Path::new("/supplement-policy/main.py");
+    let options = InspectionOptions::default();
+    let compose = |text: &str| {
+        let file = db.file(db.set_file_text(path, text)).unwrap();
+        file_analysis::analyze_python(
+            &db,
+            &file,
+            &FileAnalysisOptions {
+                inspections: &options,
+                grammar: false,
+                dictionary: None,
+                stub_supplements: StubSupplementPolicy::Include,
+                dictionary_actions: DictionaryActionPolicy::ReplacementsOnly,
+            },
+            &rustpy_core::CancellationToken::new(),
+        )
+        .unwrap()
+    };
+    let original = compose(source);
+    for code in ["PyRegex", "PyDocstring"] {
+        assert!(
+            original
+                .iter()
+                .any(|problem| problem.diagnostic.code == code),
+            "{code} producer must execute"
+        );
+    }
+    let suppressed = compose(&format!(
+        "# noinspection file: PyRegex,PyDocstring\n{source}"
+    ));
+    assert!(!suppressed
+        .iter()
+        .any(|problem| matches!(problem.diagnostic.code.as_str(), "PyRegex" | "PyDocstring")));
+    let malformed = compose("# noinspection file: ALL\ndef broken(:\n");
+    assert!(malformed
+        .iter()
+        .any(|problem| problem.diagnostic.code == "syntax"));
 }

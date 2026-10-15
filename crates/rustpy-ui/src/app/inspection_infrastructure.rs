@@ -21,6 +21,23 @@ pub(super) struct InfrastructureUi {
     pub rerun_policy: bool,
 }
 impl IdeApp {
+    /// Returns whether any editor's effective options invalidated its highlights.
+    pub(super) fn sync_inspection_highlighting(&mut self) -> bool {
+        let enabled = self.background_features().semantic_highlighting;
+        let rainbow = self.settings.editor.rainbow_brackets;
+        let mut changed = false;
+        for tab in &mut self.tabs {
+            let semantic = enabled && tab.state.inspection_level == HighlightingLevel::All;
+            if tab.state.semantic_highlighting != semantic || tab.state.rainbow_brackets != rainbow
+            {
+                tab.state.semantic_highlighting = semantic;
+                tab.state.rainbow_brackets = rainbow;
+                tab.state.invalidate_highlight();
+                changed = true;
+            }
+        }
+        changed
+    }
     pub(super) fn inspection_profiles_page(&mut self, ui: &mut egui::Ui) {
         let root = self.project.as_ref().map(|project| project.root.clone());
         let state = &mut self.bg.problems.infrastructure;
@@ -585,6 +602,11 @@ impl IdeApp {
                 continue;
             };
             let mut inputs = self.analysis_inputs();
+            // Explicit batch results already overrode legacy per-inspection disables.
+            // Re-analysis for applying fixes must use the same effective policy.
+            if self.bg.problems.inspection.is_some() {
+                inputs.disabled_inspections.clear();
+            }
             if selected.is_some() {
                 inputs.inspections = InspectionOptions {
                     max_line_length: inputs.inspections.max_line_length,
@@ -750,9 +772,46 @@ mod tests {
         assert_eq!(app.tabs[index].state.doc.text(), source);
     }
     #[test]
+    fn effective_file_levels_do_not_reinvalidate_on_unchanged_frames() {
+        let (mut app, _root, _path) = app();
+        let index = app.active.unwrap();
+        app.settings.semantic_highlighting = true;
+        assert!(app.background_features().semantic_highlighting);
+        for level in [HighlightingLevel::Syntax, HighlightingLevel::None] {
+            app.tabs[index].state.inspection_level = level;
+            app.tabs[index].state.semantic_highlighting = true;
+            assert!(app.sync_inspection_highlighting());
+            assert!(!app.tabs[index].state.semantic_highlighting);
+            assert!(!app.sync_inspection_highlighting());
+            assert!(!app.sync_inspection_highlighting());
+        }
+        app.tabs[index].state.inspection_level = HighlightingLevel::All;
+        assert!(app.sync_inspection_highlighting());
+        assert!(app.tabs[index].state.semantic_highlighting);
+        assert!(!app.sync_inspection_highlighting());
+    }
+    #[test]
     fn actual_project_batch_collects_warning_results_and_retains_scope_for_rerun() {
         let (mut app, root, path) = app();
         std::fs::write(root.path().join("other.py"), "import sys\n").unwrap();
+        app.settings
+            .inspections
+            .disabled_inspections
+            .push("PyUnusedImports".into());
+        let index = app.active.unwrap();
+        app.sync_open_tabs_now();
+        let (db, file) = app.analysis_file(index).unwrap();
+        let ordinary = analysis_jobs::analyze_file(
+            &db,
+            &file,
+            &app.analysis_inputs(),
+            &rustpy_core::CancellationToken::new(),
+        )
+        .unwrap();
+        assert!(!ordinary
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "PyUnusedImports"));
         app.run_selected_inspection_for("PyUnusedImports".into(), Some(root.path().to_path_buf()));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         while app.bg.problems.job.is_some() && std::time::Instant::now() < deadline {

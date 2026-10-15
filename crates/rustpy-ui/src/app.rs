@@ -12205,19 +12205,7 @@ impl eframe::App for IdeApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         self.poll_git_jobs(&ctx);
-        {
-            let on = self.background_features().semantic_highlighting;
-            let rb = self.settings.editor.rainbow_brackets;
-            for t in &mut self.tabs {
-                if t.state.semantic_highlighting != on || t.state.rainbow_brackets != rb {
-                    t.state.semantic_highlighting = on
-                        && t.state.inspection_level
-                            == rustpy_settings::inspection_profiles::HighlightingLevel::All;
-                    t.state.rainbow_brackets = rb;
-                    t.state.invalidate_highlight();
-                }
-            }
-        }
+        self.sync_inspection_highlighting();
         // Startup tasks wait for interpreter discovery, so they run with the project's Python.
         if !self.startup_tasks_done
             && !self.safe_mode
