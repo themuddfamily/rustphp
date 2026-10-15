@@ -55,7 +55,31 @@ fn protected_regions_eol_and_custom_policies_reach_one_fixed_point() {
 #[test]
 fn changed_line_policy_does_not_shift_original_coordinates() {
     let mut options = FormatOptions::black();
-    options.changed_lines = Some(vec![(2, 1)]);
+    options.changed_lines = Some(vec![(1, 1)]);
     let result = stable("first= 1\nsecond= 2\nthird= 3\n", &options);
     assert_eq!(result, "first= 1\nsecond = 2\nthird= 3\n");
+}
+
+#[test]
+fn unselected_growth_and_collapse_leave_later_selection_in_original_coordinates() {
+    let whole = FormatOptions::black();
+    for (source, selected_line, grows) in [
+        ("values= [1,2,3,]\n\nsecond= 2\nthird= 3\n", 2, true),
+        ("values = [\n    1,\n    2\n]\n\nsecond= 2\nthird= 3\n", 5, false),
+    ] {
+        let formatted = format_source(source, &whole).unwrap();
+        // Prove that the earlier unselected expression really changes physical
+        // line counts during whole-document formatting in this fixture.
+        if grows {
+            assert!(formatted.lines().count() > source.lines().count(), "{formatted}");
+        } else {
+            assert!(formatted.lines().count() < source.lines().count(), "{formatted}");
+        }
+        let options = FormatOptions {
+            changed_lines: Some(vec![(selected_line, 1)]),
+            ..whole.clone()
+        };
+        let selected = stable(source, &options);
+        assert_eq!(selected, source.replace("second= 2", "second = 2"));
+    }
 }

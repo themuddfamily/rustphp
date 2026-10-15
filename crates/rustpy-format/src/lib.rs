@@ -133,6 +133,9 @@ pub struct FormatOptions {
     pub blank_lines_top_level: usize,
     pub blank_lines_in_class: usize,
     pub python: rustpy_settings::python_style::PythonStyle,
+    /// Changed source spans as `(zero_based_start_line, line_count)` in the
+    /// original input, before formatting changes any line counts. `None`
+    /// formats all lines; an empty selection formats none.
     pub changed_lines: Option<Vec<(usize, usize)>>,
     pub keep_line_breaks: bool,
     pub keep_simple_blocks: bool,

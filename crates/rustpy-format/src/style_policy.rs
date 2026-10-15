@@ -222,7 +222,8 @@ mod tests {
 }
 
 /// Retain only complete formatting hunks contained in changed source lines.
-/// This never reformats an unchanged neighbor merely to complete a split.
+/// Each span is `(zero_based_start_line, line_count)` in `source`, never in
+/// `formatted`. This never reformats an unchanged neighbor to complete a split.
 pub fn changed_lines(
     source: &str,
     formatted: &str,
