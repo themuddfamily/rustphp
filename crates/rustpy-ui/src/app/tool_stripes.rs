@@ -62,6 +62,34 @@ const BOTTOM: &[(BottomTool, Action)] = &[
 ];
 
 impl IdeApp {
+    fn stripe_caption(&self, name: &str, action: Action) -> String {
+        let caption = if self.settings.chrome.new_ui {
+            match action {
+                Action::ToggleProjectView => "▧", Action::ToggleStructureView => "≡",
+                Action::ToggleBookmarksView => "⚑", Action::ToggleTerminal => ">_",
+                Action::TogglePythonConsole => "Py", Action::ToggleSciView => "∿",
+                Action::ToggleRunView => "▶", Action::ToggleDebugView => "🐞",
+                Action::ToggleTestsView => "✓", Action::TogglePythonPackages => "◈",
+                Action::ToggleServicesView => "▦", Action::ToggleGitView | Action::ToggleBranchesView => "⑂",
+                Action::ToggleOtherVcsView => "V", Action::GitHubPullRequests => "⇄",
+                Action::ToggleFindView => "⌕", Action::ToggleProblemsView => "!",
+                Action::ToggleTodoView => "☑", Action::ToggleEndpointsView => "⇥",
+                Action::ToggleNotificationsView => "♧", Action::ToggleHierarchyView => "♜",
+                Action::ToggleCoverageView => "%", Action::ToggleProfilerView => "◴",
+                Action::ToggleConcurrencyView => "⋈", Action::ToggleWebPreview => "◎",
+                Action::ToggleHttpClientView => "↔", Action::ToggleDatabaseView => "▤",
+                Action::ToggleDiagramView => "◇", Action::ToggleAiAssistant => "✦",
+                Action::LearnIdeFeatures => "?", _ => "•",
+            }.to_string()
+        } else { crate::i18n::tr(name).into_owned() };
+        if self.settings.chrome.tool_window_numbers {
+            let shortcut = self.keymap.shortcut_text(action);
+            if let Some(digit) = shortcut.strip_prefix("Alt+").filter(|value| value.len()==1 && matches!(value.as_bytes()[0], b'1'..=b'9')) {
+                return format!("{digit} {caption}");
+            }
+        }
+        caption
+    }
     pub(super) fn framework_tool_for_action(action: Action) -> Option<layout::ToolRef> {
         LEFT.iter()
             .chain(RIGHT)
@@ -166,7 +194,7 @@ impl IdeApp {
         let tools = self.placed_stripe_tools(0);
         egui::Panel::left("persistent_left_tool_stripe")
             .resizable(false)
-            .exact_size(24.0)
+            .exact_size(if self.settings.chrome.new_ui { 36.0 } else { 24.0 })
             .frame(egui::Frame::new().fill(theme.panel_bg))
             .show(ui, |ui| self.vertical_tool_stripe(ui, &tools, false));
     }
@@ -180,7 +208,7 @@ impl IdeApp {
         let tools = self.placed_stripe_tools(1);
         egui::Panel::right("persistent_right_tool_stripe")
             .resizable(false)
-            .exact_size(24.0)
+            .exact_size(if self.settings.chrome.new_ui { 36.0 } else { 24.0 })
             .frame(egui::Frame::new().fill(theme.panel_bg))
             .show(ui, |ui| self.vertical_tool_stripe(ui, &tools, true));
     }
@@ -203,21 +231,21 @@ impl IdeApp {
                 for &(tool, name, action) in tools {
                     let selected = self.stripe_selected(tool);
                     let galley = ui.painter().layout_no_wrap(
-                        crate::i18n::tr_static(name).to_string(),
+                        self.stripe_caption(name, action),
                         egui::FontId::proportional(self.settings.appearance.ui_font_size),
                         theme.text,
                     );
                     let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), galley.size().x + 16.0),
+                        egui::vec2(ui.available_width(), if self.settings.chrome.new_ui { 32.0 } else { galley.size().x + 16.0 }),
                         egui::Sense::click(),
                     );
                     if let Some(id) = Self::stripe_id(tool) {
                         self.layout.tools.stripes.insert(id, rect);
                     }
                     let response = response.on_hover_text(format!(
-                        "{} {}",
+                        "{} {} ({})",
                         if selected { "Hide" } else { "Show" },
-                        name
+                        name, self.keymap.shortcut_text(action)
                     ));
                     response.widget_info(|| {
                         egui::WidgetInfo::selected(
@@ -263,9 +291,11 @@ impl IdeApp {
                     } else {
                         -std::f32::consts::FRAC_PI_2
                     };
-                    ui.painter().add(
-                        egui::epaint::TextShape::new(pos, galley, theme.text).with_angle(angle),
-                    );
+                    if self.settings.chrome.new_ui {
+                        ui.painter().galley(rect.center()-galley.size()*0.5, galley, theme.text);
+                    } else {
+                        ui.painter().add(egui::epaint::TextShape::new(pos, galley, theme.text).with_angle(angle));
+                    }
                     #[cfg(test)]
                     remember_hit(ui.ctx(), Some(tool), rect);
                     if response.clicked() {
@@ -296,7 +326,7 @@ impl IdeApp {
                         let width = ui
                             .painter()
                             .layout_no_wrap(
-                                crate::i18n::tr_static(name).to_string(),
+                                self.stripe_caption(name, action),
                                 egui::FontId::proportional(self.settings.appearance.ui_font_size),
                                 theme.text,
                             )
@@ -340,12 +370,13 @@ impl IdeApp {
     ) -> bool {
         let selected = self.stripe_selected(tool);
         let response = ui
-            .selectable_label(selected, crate::i18n::tr_static(name))
+            .selectable_label(selected, self.stripe_caption(name, action))
             .on_hover_text(format!(
                 "{} {}",
                 if selected { "Hide" } else { "Show" },
                 name
             ));
+        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, crate::i18n::tr_static(name)));
         #[cfg(test)]
         remember_hit(ui.ctx(), Some(tool), response.rect);
         if let Some(id) = Self::stripe_id(tool) {

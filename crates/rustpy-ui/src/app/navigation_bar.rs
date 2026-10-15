@@ -357,13 +357,15 @@ impl IdeApp {
             state.popup = false;
         }
         let mut regions = Vec::new();
-        if self.settings.appearance.show_navigation_bar {
+        let in_toolbar = self.settings.chrome.navigation_location == rustpy_settings::chrome::NavigationLocation::Toolbar
+            && self.settings.appearance.show_main_toolbar;
+        if self.settings.appearance.show_navigation_bar && !in_toolbar {
             let panel = egui::Panel::top("project_navigation_bar")
                 .resizable(false)
                 .frame(egui::Frame::new().fill(self.theme.panel_bg))
                 .show(ui, |ui| self.navigation_bar_segments(ui, &mut state));
             regions.push(panel.response.rect);
-        } else if state.focused {
+        } else if state.focused && !(self.settings.appearance.show_navigation_bar && in_toolbar) {
             if let Some(window) = egui::Window::new("Navigation Bar")
                 .id(egui::Id::new("temporary_navigation_bar"))
                 .collapsible(false)
@@ -501,6 +503,14 @@ impl IdeApp {
         state.save(&ctx);
     }
 
+    pub(super) fn navigation_toolbar(&mut self, ui: &mut egui::Ui) {
+        if self.settings.chrome.navigation_location != rustpy_settings::chrome::NavigationLocation::Toolbar
+            || !self.settings.appearance.show_navigation_bar || self.project.is_none() || !self.shows_chrome() { return; }
+        let mut state = self.nav_bar_state(ui.ctx());
+        self.navigation_bar_segments(ui, &mut state);
+        state.save(ui.ctx());
+    }
+
     fn navigation_bar_segments(&mut self, ui: &mut egui::Ui, state: &mut BarState) {
         if !matches!(self.dialog, Dialog::None) || self.layout.exit_prompt.is_some() {
             ui.disable();
@@ -552,6 +562,24 @@ impl IdeApp {
                             state.anchor = response.rect.left_bottom();
                             self.focus_editor = false;
                             self.nav_bar_choices(state);
+                        }
+                    }
+                    if self.settings.chrome.navigation_members {
+                        if let Some(index) = self.active.filter(|index| self.tabs[*index].state.language == Language::Python) {
+                            let members = self.tabs[index].state.breadcrumbs();
+                            let mut target = None;
+                            for (name, range) in members {
+                                ui.label("›");
+                                if ui.button(name).on_hover_text("Navigate to containing member").clicked() { target = Some(range); }
+                            }
+                            if let Some(range) = target {
+                                self.mark_nav_jump();
+                                self.active = Some(index);
+                                self.tabs[index].state.reveal_offset(range.start());
+                                self.focus_editor = true;
+                                state.focused = false;
+                                state.popup = false;
+                            }
                         }
                     }
                 });

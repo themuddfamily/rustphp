@@ -77,6 +77,7 @@ mod declaration_navigation_tests;
 mod diagnostics;
 mod diagnostics_workspace;
 mod chrome_ui;
+mod status_chrome;
 mod directory_comparison_ui;
 pub(crate) mod directory_diff;
 mod document_markers;
@@ -7553,77 +7554,6 @@ impl IdeApp {
                             self.dialog = Dialog::RunConfigurations;
                         }
                     });
-        });
-    }
-
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        let theme = self.theme.clone();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
-            if let Some((msg, _)) = &self.status {
-                ui.label(egui::RichText::new(msg).color(theme.text));
-            } else if let Some(p) = &self.project {
-                ui.label(egui::RichText::new(p.root.display().to_string()).color(theme.text_dim));
-            }
-            let task = self.tasks.as_ref().and_then(|s| s.active_task()).filter(|t| t.id != rustpy_settings::tasks::DEFAULT_TASK_ID).map(|t| format!("Task: {} · {}", t.summary, rustpy_settings::tasks::format_duration(t.time_spent)));
-            if let Some(task) = task {
-                if ui.add(egui::Label::new(egui::RichText::new(task).color(theme.accent)).sense(Sense::click())).on_hover_text("Switch Task (Alt+Shift+T)").clicked() {
-                    self.open_switch_task_popup();
-                }
-                self.task_status_controls(ui);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.status_bar_widgets(ui);
-                if !self.git_panel.entries.is_empty() {
-                    if ui.link(format!("Changes to commit: {} / {}", self.git_panel.checked.len(), self.git_panel.entries.len())).clicked() {
-                        self.git_panel.tab = crate::git_panel::GitTab::LocalChanges;
-                        self.bottom = Some(BottomTool::Git);
-                    }
-                }
-                let tab_info = self.active.and_then(|i| self.tabs.get(i)).map(|tab| {
-                    let pos = tab.state.virtual_caret(0).head;
-                    let sel = crate::status_text::selected_codepoints(&tab.state.doc, tab.state.carets.iter().map(|k| k.range()));
-                    let mut pos_text = pos.to_string();
-                    if tab.state.sticky_selection { pos_text.push_str(" · Sticky selection"); }
-                    if sel > 0 {
-                        pos_text.push_str(&format!(" ({sel} chars)"));
-                    }
-                    if tab.state.carets.len() > 1 {
-                        pos_text.push_str(&format!(" [{} carets]", tab.state.carets.len()));
-                    }
-                    (pos_text, tab.state.doc.line_ending(), tab.state.doc.encoding().label(), tab.state.doc.is_read_only(), tab.state.language_label(), tab.state.overwrite_mode)
-                });
-                if let Some((pos_text, _le, _enc_label, read_only, lang_name, overwrite)) = tab_info {
-                    if ui.add(egui::Label::new(egui::RichText::new(pos_text).color(theme.text)).sense(Sense::click())).on_hover_text("Go to Line:Column (Ctrl+G)").clicked() {
-                        self.dialog = Dialog::GoToLine(String::new());
-                    }
-                    self.line_separator_widget(ui);
-                    self.encoding_widget(ui);
-                    self.indent_status_widget(ui);
-                    let lock = ui.add(egui::Label::new(egui::RichText::new(if read_only { "🔒 read-only" } else { "🔓 writable" }).color(if read_only { theme.warning } else { theme.text_dim })).sense(Sense::click())).on_hover_text("Toggle the disk read-only attribute. Making a file writable asks for confirmation; protected viewers remain read-only.");
-                    if lock.clicked() {
-                        if let Some(index) = self.active { self.toggle_file_read_only(index); }
-                    }
-                    ui.label(egui::RichText::new(lang_name).color(theme.text_dim));
-                    if overwrite {
-                        ui.label(egui::RichText::new("OVR").color(theme.warning));
-                    }
-                }
-                if let Some(branch) = self.project.as_ref().filter(|_| self.settings.vcs.preferences.show_status_branch).and_then(|p| p.git_branch.clone()) {
-                    let counts=self.project.as_ref().and_then(|project|project.git.as_ref()).and_then(GitRepo::ahead_behind).map(|(outgoing,incoming)|format!(" ↓{incoming} ↑{outgoing}")).unwrap_or_default();
-                    let resp = ui.add(egui::Label::new(egui::RichText::new(format!("Git: {branch}{counts}")).color(theme.text)).sense(Sense::click())).on_hover_text(format!("Git branch — click for branch operations (Alt+`)\n{counts} incoming/outgoing relative to upstream (last fetched state)"));
-                    if resp.clicked() {
-                        self.dialog = Dialog::Branches;
-                    }
-                }
-                let label = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.label()).unwrap_or_else(|| "No interpreter".to_string());
-                if ui.add(egui::Label::new(egui::RichText::new(label).color(theme.text)).sense(Sense::click())).on_hover_text("Python interpreter — click to change").clicked() {
-                    self.dialog = Dialog::InterpreterPicker;
-                }
-                self.interpreter_configuration_banner(ui);
-                self.index_status_widget(ui);
-                self.status_bar_tasks(ui);
-            });
         });
     }
 

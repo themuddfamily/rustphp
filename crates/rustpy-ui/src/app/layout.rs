@@ -1128,7 +1128,7 @@ impl IdeApp {
         } else {
             "🔔".to_string()
         };
-        if ui
+        if self.settings.chrome.status_visible("notifications") && ui
             .add(egui::Label::new(egui::RichText::new(text).color(color)).sense(Sense::click()))
             .on_hover_text(if unread > 0 {
                 format!("{unread} unread notification(s): click to show them")
@@ -1139,7 +1139,7 @@ impl IdeApp {
         {
             self.toggle_bottom(BottomTool::Notifications);
         }
-        if !self.settings.appearance.show_memory_indicator {
+        if !self.settings.appearance.show_memory_indicator || !self.settings.chrome.status_visible("memory") {
             self.layout.memory = None;
             return;
         }

@@ -181,6 +181,7 @@ impl IdeApp {
                         }
                     });
                 }
+                self.navigation_toolbar(ui);
             })
             .response;
         response.context_menu(|ui| {
@@ -221,6 +222,50 @@ impl IdeApp {
             ui.checkbox(&mut settings.title_file, "File in title");
             ui.checkbox(&mut settings.title_full_path, "Full file path");
             ui.checkbox(&mut settings.title_branch, "Branch in title");
+        });
+        ui.checkbox(
+            &mut settings.tool_window_numbers,
+            "Show tool-window shortcut numbers",
+        );
+        ui.horizontal(|ui| {
+            use rustpy_settings::chrome::NavigationLocation;
+            ui.label("Navigation bar:");
+            let visible = self.settings.appearance.show_navigation_bar;
+            for (label, location) in [
+                ("In editor", NavigationLocation::Editor),
+                ("In main toolbar", NavigationLocation::Toolbar),
+            ] {
+                if ui
+                    .selectable_label(visible && settings.navigation_location == location, label)
+                    .clicked()
+                {
+                    settings.navigation_location = location;
+                    self.settings.appearance.show_navigation_bar = true;
+                }
+            }
+            if ui.selectable_label(!visible, "Hidden").clicked() {
+                self.settings.appearance.show_navigation_bar = false;
+            }
+        });
+        ui.checkbox(
+            &mut settings.navigation_members,
+            "Show members in navigation bar",
+        );
+        ui.collapsing("Status Bar Widgets", |ui| {
+            for &(id, label) in rustpy_settings::chrome::STATUS_WIDGETS {
+                let mut visible = settings.status_visible(id);
+                if ui.checkbox(&mut visible, label).changed() {
+                    if visible {
+                        settings.hidden_status_widgets.remove(id);
+                    } else {
+                        settings.hidden_status_widgets.insert(id.into());
+                    }
+                }
+            }
+            ui.checkbox(
+                &mut self.settings.appearance.show_memory_indicator,
+                "Enable memory sampling",
+            );
         });
         ui.separator();
         ui.heading("Main toolbar");

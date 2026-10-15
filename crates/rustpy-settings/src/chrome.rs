@@ -2,6 +2,40 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NavigationLocation {
+    #[default]
+    Editor,
+    Toolbar,
+}
+
+/// Stable IDs are persisted independently of the localized widget captions.
+pub const STATUS_WIDGETS: &[(&str, &str)] = &[
+    ("status", "Status messages and project path"),
+    ("task", "Current task and time tracking"),
+    ("changes", "Changes to commit"),
+    ("position", "Line, column and selection"),
+    ("line-endings", "Line separators"),
+    ("encoding", "File encoding"),
+    ("indent", "Indentation"),
+    ("read-only", "Read-only lock"),
+    ("language", "File language and overwrite mode"),
+    ("git", "Git branch"),
+    ("interpreter", "Python interpreter"),
+    ("highlighting", "Inspection highlighting level"),
+    ("indexing", "Indexing state"),
+    ("progress", "Background tasks"),
+    ("notifications", "Notifications"),
+    ("memory", "Memory indicator (requires opt-in)"),
+    ("power-save", "Power Save Mode"),
+    ("collaboration", "Code With Me"),
+    ("reader", "Reader Mode"),
+    ("column", "Column Selection Mode"),
+    ("updates", "IDE and plugin updates"),
+    ("zoom", "IDE zoom"),
+    ("intentions", "Context actions"),
+];
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Element {
@@ -38,6 +72,9 @@ pub struct Settings {
     pub title_branch: bool,
     pub toolbar: Vec<Element>,
     pub hidden_status_widgets: BTreeSet<String>,
+    pub navigation_location: NavigationLocation,
+    pub navigation_members: bool,
+    pub tool_window_numbers: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -62,6 +99,9 @@ impl Default for Settings {
                 },
             ],
             hidden_status_widgets: BTreeSet::new(),
+            navigation_location: NavigationLocation::Editor,
+            navigation_members: true,
+            tool_window_numbers: true,
         }
     }
 }
