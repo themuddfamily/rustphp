@@ -72,8 +72,10 @@ pub fn show(ui: &mut egui::Ui, session: &mut DebugSession) -> Option<(std::path:
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
                     if let Some(path) = value["path"].as_str() {
                         if ui.button("Open source").clicked() {
-                            navigate =
-                                Some((path.into(), value["line"].as_u64().unwrap_or(1) as usize));
+                            navigate = Some((
+                                session.local_source_path(path),
+                                value["line"].as_u64().unwrap_or(1) as usize,
+                            ));
                         }
                     }
                 }
@@ -137,9 +139,48 @@ pub fn show(ui: &mut egui::Ui, session: &mut DebugSession) -> Option<(std::path:
             show_table(ui, session);
         }
         if let Some(tasks) = &session.backend.async_tasks {
-            egui::ScrollArea::both().max_height(200.0).show(ui, |ui| {
-                ui.monospace(tasks);
-            });
+            match serde_json::from_str::<Vec<serde_json::Value>>(tasks) {
+                Ok(tasks) => {
+                    for (index, task) in tasks.iter().enumerate() {
+                        ui.push_id(("async_task", index), |ui| {
+                            ui.collapsing(
+                                format!(
+                                    "{} — {}",
+                                    task["name"].as_str().unwrap_or("Task"),
+                                    if task["cancelled"].as_bool().unwrap_or(false) {
+                                        "cancelled"
+                                    } else if task["done"].as_bool().unwrap_or(false) {
+                                        "done"
+                                    } else {
+                                        "awaiting"
+                                    }
+                                ),
+                                |ui| {
+                                    if let Some(frames) = task["await_chain"].as_array() {
+                                        for frame in frames {
+                                            let path = frame["path"].as_str().unwrap_or("");
+                                            let line = frame["line"].as_u64().unwrap_or(1) as usize;
+                                            if ui
+                                                .button(format!(
+                                                    "{} — {path}:{line}",
+                                                    frame["name"].as_str().unwrap_or("frame")
+                                                ))
+                                                .clicked()
+                                            {
+                                                navigate =
+                                                    Some((session.local_source_path(path), line));
+                                            }
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                    }
+                }
+                Err(_) => {
+                    ui.label(tasks);
+                }
+            }
         }
         for (label, expression) in &session.backend.labels {
             ui.label(format!("{label}: {expression}"));
