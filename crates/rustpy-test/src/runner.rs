@@ -488,6 +488,7 @@ pub struct TestRun {
     done_seen: bool,
     failed_seen: bool,
     _reporter_dir: tempfile::TempDir,
+    debug_events: Option<crate::debug_events::DebugEvents>,
 }
 
 fn relative_target(root: &Path, target: &str) -> String {
@@ -714,6 +715,33 @@ impl TestRun {
         if let Some(cwd) = reporter_cwd.as_ref().filter(|d| !d.is_dir()) {
             anyhow::bail!("The working directory {} does not exist", cwd.display());
         }
+        let debug_enabled = options
+            .env
+            .iter()
+            .rev()
+            .find(|(name, _)| name == "RUSTPY_DEBUG_FAILED_TESTS")
+            .is_some_and(|(_, value)| value == "1");
+        let debug_events = if debug_enabled {
+            Some(crate::debug_events::DebugEvents::new()?)
+        } else {
+            None
+        };
+        let args = if debug_enabled {
+            provision_debugger_support(reporter_dir.path())?;
+            let mut wrapped = vec![
+                "-u".to_owned(),
+                reporter_dir
+                    .path()
+                    .join("rustpy_debug_test_bootstrap.py")
+                    .to_string_lossy()
+                    .into_owned(),
+                framework.label().into(),
+            ];
+            wrapped.extend(args.into_iter().skip(1));
+            wrapped
+        } else {
+            args
+        };
         // Interpreter options go before `-u <runner>`.
         let args: Vec<String> = options
             .interpreter_options
@@ -754,6 +782,10 @@ impl TestRun {
             if k != "PYTHONPATH" {
                 envs.insert(k.clone(), v.clone());
             }
+        }
+        if let Some(debug) = &debug_events {
+            envs.insert("RUSTPY_DEBUG_TEST_CALLBACK".into(), debug.address.clone());
+            envs.insert("RUSTPY_DEBUG_TEST_TOKEN".into(), debug.token.clone());
         }
         let command_line = std::iter::once(interpreter.to_string_lossy().into_owned())
             .chain(args.iter().cloned())
@@ -827,6 +859,7 @@ impl TestRun {
             done_seen: false,
             failed_seen: false,
             _reporter_dir: reporter_dir,
+            debug_events,
         })
     }
 
@@ -834,6 +867,14 @@ impl TestRun {
     /// been returned nothing more follows.
     pub fn poll(&mut self) -> Vec<TestEvent> {
         let mut events = std::mem::take(&mut self.pending);
+        if let Some(debug) = &self.debug_events {
+            events.extend(
+                debug
+                    .poll()
+                    .into_iter()
+                    .map(|(host, port)| TestEvent::Debugger { host, port }),
+            );
+        }
         if self.finished {
             return events;
         }
@@ -2807,4 +2848,22 @@ mod inheritance_tests {
         assert!(!isolated.inherit_environment);
         assert_eq!(isolated.env, vec![("ONLY_THIS".into(), "yes".into())]);
     }
+}
+
+/// Sidecar failure callbacks remain available to native runners and their workers.
+pub fn provision_debugger_support(directory: &Path) -> anyhow::Result<()> {
+    std::fs::write(
+        directory.join("rustpy_debug_failures.py"),
+        include_str!("debug_failures.py"),
+    )?;
+    std::fs::write(
+        directory.join("rustpy_debug_test_bootstrap.py"),
+        include_str!("debug_test_bootstrap.py"),
+    )?;
+    std::fs::write(directory.join("rustpy_debug_failure_plugin.py"),"import pytest\nfrom rustpy_debug_failures import debug_failure\n@pytest.hookimpl(tryfirst=True)\ndef pytest_runtest_makereport(item, call):\n    info = call.excinfo\n    if info is not None and call.when == 'call' and not list(item.iter_markers('xfail')) and not isinstance(info.value, (pytest.skip.Exception, pytest.xfail.Exception)):\n        debug_failure((info.type, info.value, info.tb))\n")?;
+    std::fs::write(
+        directory.join("sitecustomize.py"),
+        include_str!("debug_sitecustomize.py"),
+    )?;
+    Ok(())
 }

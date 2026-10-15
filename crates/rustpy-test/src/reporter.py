@@ -44,6 +44,12 @@ def debug_failure(exc_info):
     if os.environ.get('RUSTPY_DEBUG_FAILED_TESTS') != '1' or not exc_info or exc_info[2] is None:
         return
     try:
+        import rustpy_debug_failures
+    except ImportError:
+        pass
+    else:
+        return rustpy_debug_failures.debug_failure(exc_info)
+    try:
         import debugpy
         if not debugpy.is_client_connected():
             address = getattr(debug_failure, 'address', None)

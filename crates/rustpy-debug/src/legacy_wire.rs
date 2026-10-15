@@ -57,7 +57,7 @@ impl Peer {
                 ))
             }
             Ok(count) => {
-                if self.input.len() + count > LIMIT + 8192 {
+                if self.input.len() + count > LIMIT + 8192 + 65536 {
                     return Err(std::io::Error::other(
                         "Legacy debugger input exceeds budget",
                     ));

@@ -4419,6 +4419,7 @@ name = "rustpy-test"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "getrandom 0.3.4",
  "ignore",
  "log",
  "rustpy-gherkin",

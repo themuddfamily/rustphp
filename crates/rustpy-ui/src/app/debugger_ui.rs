@@ -806,7 +806,7 @@ impl IdeApp {
         );
         ui.checkbox(
             &mut workspace.drop_failed_tests,
-            "Drop into debugger on failed pytest / unittest tests",
+            "Drop into debugger on failed tests",
         );
         ui.checkbox(&mut workspace.django, "Django template debugging");
         ui.checkbox(&mut workspace.jinja, "Jinja template debugging");

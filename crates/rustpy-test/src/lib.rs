@@ -52,3 +52,5 @@ pub use trial::{
     TRIAL_REPORTER, TrialIds, TrialParser, file_uses_trial, parse_trial_output, trial_args,
     trial_module_name,
 };
+
+mod debug_events;
