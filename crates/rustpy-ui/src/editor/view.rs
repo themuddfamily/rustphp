@@ -2226,7 +2226,7 @@ pub fn show(
             });
             run(ui, Action::Generate);
             ui.menu_button("AI Actions", |ui| {
-                for a in [Action::AiExplainCode, Action::AiSuggestRefactoring, Action::AiWriteTests, Action::AiGenerateDocstring, Action::AiFixError] {
+                for a in [Action::AiInlineCompletion, Action::AiExplainCode, Action::AiSuggestRefactoring, Action::AiWriteTests, Action::AiGenerateDocstring, Action::AiFixError] {
                     run(ui, a);
                 }
             });

@@ -49,6 +49,14 @@ pub fn model_label(id: &str) -> &str {
         .map_or(id, |m| m.label)
 }
 
+/// Wire protocol; existing configurations keep Anthropic.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Provider {
+    #[default]
+    Anthropic,
+    OpenAiCompatible,
+}
+
 /// AI Assistant settings.
 ///
 /// Deserializes with defaults for missing fields, so it can be embedded in a
@@ -58,6 +66,7 @@ pub fn model_label(id: &str) -> &str {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiConfig {
+    pub provider: Provider,
     /// API key; `None` (or blank) falls back to the `ANTHROPIC_API_KEY` environment variable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
@@ -75,6 +84,7 @@ pub struct AiConfig {
 impl Default for AiConfig {
     fn default() -> Self {
         AiConfig {
+            provider: Provider::Anthropic,
             api_key: None,
             model: DEFAULT_MODEL.to_string(),
             max_tokens: DEFAULT_MAX_TOKENS,
@@ -88,6 +98,7 @@ impl fmt::Debug for AiConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let key = self.api_key.as_ref().map(|_| "<redacted>");
         f.debug_struct("AiConfig")
+            .field("provider", &self.provider)
             .field("api_key", &key)
             .field("model", &self.model)
             .field("max_tokens", &self.max_tokens)
@@ -102,7 +113,21 @@ impl AiConfig {
     /// `ANTHROPIC_API_KEY` environment variable. Surrounding whitespace is removed
     /// (pasted keys often carry a trailing newline).
     pub fn resolved_key(&self) -> Option<String> {
-        resolve_key(self.api_key.as_deref(), |name| std::env::var(name).ok())
+        if self.provider == Provider::Anthropic {
+            resolve_key(self.api_key.as_deref(), |name| std::env::var(name).ok())
+        } else {
+            self.api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    std::env::var("OPENAI_API_KEY")
+                        .ok()
+                        .map(|key| key.trim().to_owned())
+                        .filter(|key| !key.is_empty())
+                })
+        }
     }
 
     /// `true` when [`resolved_key`](Self::resolved_key) finds a key.

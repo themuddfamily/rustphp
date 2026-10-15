@@ -303,6 +303,8 @@ mod external_tool_sessions;
 mod undo_history;
 mod updates_ui;
 mod help_workspace;
+mod collaboration_ui;
+mod ai_inline;
 mod vcs_gutter;
 pub mod window_lifecycle;
 mod workspace_ui;
@@ -954,6 +956,8 @@ pub struct IdeApp {
     endpoints_panel: crate::endpoints_panel::EndpointsPanel,
     deploy: crate::deploy_ui::DeployUi,
     ai_panel: crate::ai_panel::AiPanel,
+    collaboration: collaboration_ui::State,
+    ai_inline: ai_inline::State,
     rt_checked: f64,
     rt_mtime: Option<std::time::SystemTime>,
     rt_analysis: usize,
@@ -1226,6 +1230,8 @@ impl IdeApp {
             clipboard_shortcuts: Default::default(),
             deploy: Default::default(),
             ai_panel: Default::default(),
+            collaboration: Default::default(),
+            ai_inline: Default::default(),
             endpoints_panel: Default::default(),
             background_status: Vec::new(),
             step_defs_cache: None,
@@ -2368,6 +2374,12 @@ impl IdeApp {
             c.base_url = s.base_url.trim().to_string();
         }
         c.refusal_fallback = s.refusal_fallback;
+        if s.provider == "openai-compatible" {
+            c.provider = rustpy_ai::Provider::OpenAiCompatible;
+            c.model = s.openai_model.clone(); c.base_url = s.openai_base_url.clone();
+            c.api_key = (!s.openai_api_key.trim().is_empty()).then(||s.openai_api_key.trim().to_owned());
+            c.max_tokens = s.max_tokens;
+        }
         c
     }
 
@@ -5871,6 +5883,8 @@ impl IdeApp {
                     self.ai_panel.focus();
                 }
             }
+            CodeWithMe => self.collaboration.visible = true,
+            AiInlineCompletion => self.request_ai_inline(),
             AiExplainCode | AiSuggestRefactoring | AiWriteTests | AiGenerateDocstring
             | AiFixError => self.ai_action(action),
             CopyAsRichText | CopyAsPlainText => {
@@ -7294,6 +7308,8 @@ impl IdeApp {
             });
             ui.menu_button("Tools", |ui| {
                 item(ui,&mut pending,Action::WebDevelopment);
+                item(ui, &mut pending, Action::CodeWithMe);
+                item(ui, &mut pending, Action::AiInlineCompletion);
                 item(ui,&mut pending,Action::DataFileTools);
                 item(ui, &mut pending, Action::Frameworks);
                 item(ui, &mut pending, Action::AnalyzeStackTrace);
@@ -11376,6 +11392,9 @@ impl eframe::App for IdeApp {
         self.code_vision_tick(&mut code_vision, &ctx);
         self.code_vision = code_vision;
         self.gutter_actions_tick(&ctx);
+        self.collaboration_tick(&ctx);
+        self.collaboration_ui(&ctx);
+        self.ai_inline_ui(&ctx);
 
         if self.shows_menu_bar() {
             egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));

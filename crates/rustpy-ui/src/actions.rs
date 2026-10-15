@@ -194,6 +194,8 @@ actions! {
     DeploymentSync => ("Deployment.Sync", "Sync with Deployed…", []),
     DeploymentBrowse => ("Deployment.BrowseRemoteHost", "Browse Remote Host", []),
     CopyAsRichText => ("CopyAsRichText", "Copy as Rich Text", []),
+    CodeWithMe => ("CodeWithMe.Session", "Code With Me…", []),
+    AiInlineCompletion => ("AIAssistant.Editor.InlineCompletion", "Request AI Inline Completion", []),
     ToggleAiAssistant => ("AIAssistant.ToolWindow", "AI Assistant", []),
     AiExplainCode => ("AIAssistant.Editor.ExplainCode", "Explain Code", []),
     AiSuggestRefactoring => ("AIAssistant.Editor.SuggestRefactoring", "Suggest Refactoring", []),

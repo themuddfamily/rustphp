@@ -1346,6 +1346,18 @@ impl IdeApp {
                     SettingsPage::AiAssistant => {
                         let theme = self.theme.clone();
                         let ai = &mut self.settings.ai;
+                        ui.horizontal(|ui| {
+                            ui.label("Provider:");
+                            ui.selectable_value(&mut ai.provider,"anthropic".into(),"Anthropic");
+                            ui.selectable_value(&mut ai.provider,"openai-compatible".into(),"OpenAI-compatible Chat Completions");
+                        });
+                        if ai.provider == "openai-compatible" {
+                            ui.label("Configure a model supported by your provider. Source context is sent only when you invoke an AI action. Keys stay in the password safe; OPENAI_API_KEY is the fallback.");
+                            ui.horizontal(|ui| { ui.label("API endpoint base:"); ui.text_edit_singleline(&mut ai.openai_base_url); });
+                            ui.horizontal(|ui| { ui.label("Model ID:"); ui.text_edit_singleline(&mut ai.openai_model); });
+                            ui.horizontal(|ui| { ui.label("API key:"); ui.add(egui::TextEdit::singleline(&mut ai.openai_api_key).password(true)); ui.checkbox(&mut ai.remember_openai_api_key,"Remember"); });
+                            ui.horizontal(|ui| {ui.label("Max completion tokens (0 = provider default):");ui.add(egui::DragValue::new(&mut ai.max_tokens).range(0..=128_000));});
+                        } else {
                         ui.label(egui::RichText::new("Anthropic Messages API. A key entered here is kept in the password safe (Appearance & Behavior › System Settings › Passwords), never in settings.json; without one, the ANTHROPIC_API_KEY environment variable is used.").color(theme.text_dim));
                         ui.horizontal(|ui| {
                             ui.label("API key:");
@@ -1373,6 +1385,7 @@ impl IdeApp {
                             ui.add(egui::TextEdit::singleline(&mut ai.base_url).hint_text(rustpy_ai::DEFAULT_BASE_URL).desired_width(320.0));
                         });
                         ui.checkbox(&mut ai.refusal_fallback, "Server-side refusal fallback (beta header; retries a declined request on a fallback model)");
+                        }
                     }
                     SettingsPage::WebDevelopment => self.web_development_settings(ui),
                     SettingsPage::WebBrowsers => self.web_browsers_settings(ui),

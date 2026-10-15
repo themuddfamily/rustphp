@@ -78,14 +78,14 @@ impl Options {
 #[derive(Debug)]
 #[must_use = "dropping a StreamHandle cancels the request"]
 pub struct StreamHandle {
-    rx: Receiver<AiEvent>,
-    cancel: Arc<AtomicBool>,
-    finished: AtomicBool,
+    pub(crate) rx: Receiver<AiEvent>,
+    pub(crate) cancel: Arc<AtomicBool>,
+    pub(crate) finished: AtomicBool,
 }
 
 impl StreamHandle {
     /// A handle that reports `message` without making a request.
-    fn failed(message: &str) -> Self {
+    pub(crate) fn failed(message: &str) -> Self {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let _ = tx.send(AiEvent::Error(message.to_string()));
         StreamHandle {
@@ -164,6 +164,9 @@ impl Drop for StreamHandle {
 /// Events as they arrive. Problems (no API key, HTTP or network errors, an
 /// `error` event) are reported as an [`AiEvent::Error`] through the handle.
 pub fn start_stream(cfg: &AiConfig, req: ChatRequest) -> StreamHandle {
+    if cfg.provider == crate::Provider::OpenAiCompatible {
+        return crate::compatible::start(cfg, req);
+    }
     start_stream_inner(cfg, cfg.resolved_key(), req, Options::for_config(cfg))
 }
 
@@ -199,6 +202,9 @@ fn start_stream_inner(
 /// is capped at [`COMPLETE_MAX_TOKENS`]. A reply that the model declined
 /// (`stop_reason: "refusal"`) is an error.
 pub fn complete(cfg: &AiConfig, req: ChatRequest) -> anyhow::Result<String> {
+    if cfg.provider == crate::Provider::OpenAiCompatible {
+        return crate::compatible::complete(cfg, &req);
+    }
     complete_inner(cfg, cfg.resolved_key(), &req, Options::for_config(cfg))
 }
 

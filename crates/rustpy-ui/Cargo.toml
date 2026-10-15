@@ -74,6 +74,7 @@ toml.workspace = true
 ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
 parking_lot.workspace = true
 crossbeam-channel.workspace = true
+getrandom.workspace = true
 rustc-hash.workspace = true
 ignore.workspace = true
 notify.workspace = true

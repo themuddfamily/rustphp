@@ -190,7 +190,7 @@ impl AiPanel {
         });
         ui.separator();
         if !has_key {
-            ui.label(egui::RichText::new("No API key. Set ANTHROPIC_API_KEY or add a key in Settings › Tools › AI Assistant.").color(theme.warning));
+            ui.label(egui::RichText::new("No API key for the selected provider. Configure its key in Settings › Tools › AI Assistant or its provider environment variable.").color(theme.warning));
             ui.separator();
         }
         let input_h = 96.0;

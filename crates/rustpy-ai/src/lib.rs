@@ -61,6 +61,7 @@
 
 mod api_error;
 mod client;
+mod compatible;
 mod config;
 mod markdown;
 #[cfg(test)]
@@ -71,7 +72,7 @@ mod types;
 
 pub use client::{complete, start_stream, StreamHandle, ANTHROPIC_VERSION, COMPLETE_MAX_TOKENS};
 pub use config::{
-    model_label, AiConfig, KnownModel, API_KEY_ENV, DEFAULT_BASE_URL, DEFAULT_MAX_TOKENS,
+    model_label, AiConfig, KnownModel, Provider, API_KEY_ENV, DEFAULT_BASE_URL, DEFAULT_MAX_TOKENS,
     DEFAULT_MODEL, KNOWN_MODELS,
 };
 pub use markdown::{extract_code_blocks, strip_code_fence};

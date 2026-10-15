@@ -15,6 +15,7 @@ const WAIT: Duration = Duration::from_secs(20);
 
 fn config(server: &MockServer) -> AiConfig {
     AiConfig {
+        provider: crate::Provider::Anthropic,
         api_key: Some("test-key".into()),
         model: "claude-opus-5-5".into(),
         max_tokens: 1024,
@@ -119,6 +120,7 @@ fn chunked_stream_cut_after_the_stop_reason_still_finishes() {
         let _ = sock.shutdown(std::net::Shutdown::Both);
     });
     let cfg = AiConfig {
+        provider: crate::Provider::Anthropic,
         api_key: Some("k".into()),
         model: "claude-opus-5-5".into(),
         max_tokens: 64,

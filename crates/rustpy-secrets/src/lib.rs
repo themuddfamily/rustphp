@@ -39,6 +39,7 @@ pub use file::{EncryptedFile, Protection};
 pub use rustpy_settings::{PasswordSettings, PasswordStorage};
 
 /// Key of the AI Assistant's Anthropic API key.
+pub const OPENAI_API_KEY: &str = "ai.openai-compatible.api-key";
 pub const AI_API_KEY: &str = "ai-assistant/anthropic-api-key";
 /// Key of the HTTP proxy password.
 pub const PROXY_PASSWORD: &str = "http-proxy/password";

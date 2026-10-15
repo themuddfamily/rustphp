@@ -360,6 +360,7 @@ impl IdeApp {
         if let Some(key) = rustpy_secrets::peek(rustpy_secrets::AI_API_KEY) {
             self.settings.ai.api_key = key;
         }
+        if let Some(key) = rustpy_secrets::peek(rustpy_secrets::OPENAI_API_KEY) { self.settings.ai.openai_api_key = key; }
         if let Some(password) = rustpy_secrets::peek(rustpy_secrets::PROXY_PASSWORD) {
             self.settings.http_proxy.password = password;
         }
@@ -410,6 +411,7 @@ impl IdeApp {
                 legacy_moved,
                 ai_key,
                 proxy_password,
+                openai_key,
             } => {
                 if legacy_moved {
                     // The key now lives in the safe: drop the plain-text copy from settings.json.
@@ -428,6 +430,12 @@ impl IdeApp {
                     Some(Err(e)) => self.set_status(format!(
                         "Cannot read the AI Assistant API key from the password safe: {e}"
                     )),
+                    _ => {}
+                }
+                match openai_key {
+                    Some(Ok(Some(key))) => self.fill_session_secret(|s| &mut s.ai.openai_api_key, &key),
+                    Some(Err(SafeError::Locked)) => locked = true,
+                    Some(Err(e)) => self.set_status(format!("Cannot read compatible API key: {e}")),
                     _ => {}
                 }
                 match proxy_password {
@@ -559,6 +567,7 @@ impl IdeApp {
                 // the Settings dialog's, which Cancel would put back).
                 let field: Option<fn(&mut Settings) -> &mut String> = match key.as_str() {
                     rustpy_secrets::AI_API_KEY => Some(|s| &mut s.ai.api_key),
+                    rustpy_secrets::OPENAI_API_KEY => Some(|s| &mut s.ai.openai_api_key),
                     rustpy_secrets::PROXY_PASSWORD => Some(|s| &mut s.http_proxy.password),
                     _ => None,
                 };
@@ -836,6 +845,7 @@ impl IdeApp {
             self.safe_job(SafeJob::Load {
                 legacy_ai_key: None,
                 ai_key: false,
+                openai_key: false,
                 proxy_password: true,
             });
         }

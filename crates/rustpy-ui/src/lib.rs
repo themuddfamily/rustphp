@@ -6,6 +6,7 @@ pub mod ai_panel;
 pub mod app;
 pub mod breakpoints;
 mod concurrency_panel;
+mod collaboration;
 pub mod console_panel;
 pub mod console_view;
 mod console_workspace;

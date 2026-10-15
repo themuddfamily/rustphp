@@ -216,6 +216,7 @@ pub fn startup_load(settings: &Settings) -> SafeJob {
     SafeJob::Load {
         legacy_ai_key: (!legacy.is_empty()).then(|| legacy.to_string()),
         ai_key: settings.ai.remember_api_key,
+        openai_key: settings.ai.remember_openai_api_key,
         proxy_password: needs_proxy_password(settings),
     }
 }
@@ -270,6 +271,9 @@ pub fn secret_ops(old: &Settings, new: &Settings) -> Vec<SecretOp> {
         (old_key, old.ai.remember_api_key),
         (new_key, new.ai.remember_api_key),
     );
+    push_op(&mut ops, rustpy_secrets::OPENAI_API_KEY,
+        (old.ai.openai_api_key.trim(), old.ai.remember_openai_api_key),
+        (new.ai.openai_api_key.trim(), new.ai.remember_openai_api_key));
     push_op(
         &mut ops,
         PROXY_PASSWORD,
@@ -304,6 +308,7 @@ fn push_op(ops: &mut Vec<SecretOp>, key: &str, old: (&str, bool), new: (&str, bo
 pub fn secret_label(key: &str) -> String {
     match key {
         AI_API_KEY => "AI Assistant API key".into(),
+        rustpy_secrets::OPENAI_API_KEY => "OpenAI-compatible API key".into(),
         PROXY_PASSWORD => "HTTP proxy password".into(),
         _ => match key.strip_prefix("deployment/") {
             Some(target) => format!("Deployment server {target}"),
@@ -319,6 +324,7 @@ pub enum SafeJob {
     Load {
         legacy_ai_key: Option<String>,
         ai_key: bool,
+        openai_key: bool,
         proxy_password: bool,
     },
     Apply(Vec<SecretOp>),
@@ -360,6 +366,7 @@ pub enum SafeOutcome {
     Loaded {
         legacy_moved: bool,
         ai_key: Option<Result<Option<String>, SafeError>>,
+        openai_key: Option<Result<Option<String>, SafeError>>,
         proxy_password: Option<Result<Option<String>, SafeError>>,
     },
     /// Every operation with its result (failed ones can be retried, e.g. after unlocking).
@@ -401,6 +408,7 @@ pub fn run_job(job: SafeJob) -> SafeOutcome {
         SafeJob::Load {
             legacy_ai_key,
             ai_key,
+            openai_key,
             proxy_password,
         } => {
             let mut legacy_moved = false;
@@ -418,6 +426,7 @@ pub fn run_job(job: SafeJob) -> SafeOutcome {
             SafeOutcome::Loaded {
                 legacy_moved,
                 ai_key: ai_key.then(|| rustpy_secrets::get(AI_API_KEY)),
+                openai_key: openai_key.then(|| rustpy_secrets::get(rustpy_secrets::OPENAI_API_KEY)),
                 proxy_password: proxy_password.then(|| rustpy_secrets::get(PROXY_PASSWORD)),
             }
         }
@@ -667,6 +676,7 @@ mod tests {
             legacy_ai_key,
             ai_key,
             proxy_password,
+            ..
         } = startup_load(&s)
         else {
             panic!()
@@ -914,6 +924,7 @@ mod tests {
         worker.send(SafeJob::Load {
             legacy_ai_key: Some("sk-legacy".into()),
             ai_key: true,
+            openai_key: true,
             proxy_password: true,
         });
         assert!(worker.is_busy());
@@ -922,6 +933,7 @@ mod tests {
             SafeOutcome::Loaded {
                 legacy_moved: true,
                 ai_key: Some(Ok(Some("sk-legacy".into()))),
+                openai_key: Some(Ok(None)),
                 proxy_password: Some(Ok(None))
             }
         );

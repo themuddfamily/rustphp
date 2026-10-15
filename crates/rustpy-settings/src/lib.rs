@@ -119,6 +119,13 @@ impl Default for AppearanceSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiSettings {
+    /// `anthropic` (legacy default) or `openai-compatible`.
+    pub provider: String,
+    pub openai_model: String,
+    pub openai_base_url: String,
+    #[serde(skip)]
+    pub openai_api_key: String,
+    pub remember_openai_api_key: bool,
     /// API key for this session (empty = `ANTHROPIC_API_KEY`). Never written to
     /// settings.json: it is kept in the password safe when `remember_api_key` is set.
     #[serde(skip)]
@@ -141,6 +148,9 @@ pub struct AiSettings {
 impl Default for AiSettings {
     fn default() -> Self {
         Self {
+            provider: "anthropic".into(), openai_model: String::new(),
+            openai_base_url: "https://api.openai.com/v1".into(),
+            openai_api_key: String::new(), remember_openai_api_key: true,
             api_key: String::new(),
             legacy_api_key: String::new(),
             remember_api_key: true,
@@ -2281,6 +2291,23 @@ mod tests {
             .unwrap()
             .textmate_bundles
             .is_empty());
+    }
+
+    #[test]
+    fn provider_preferences_roundtrip_without_credentials() {
+        let mut settings = Settings::default();
+        settings.ai.provider = "openai-compatible".into();
+        settings.ai.openai_model = "configured-model".into();
+        settings.ai.openai_api_key = "do-not-serialize".into();
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(!json.contains("do-not-serialize"));
+        let restored: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.ai.openai_model, "configured-model");
+        assert_eq!(restored.ai.provider, "openai-compatible");
+        assert!(restored.ai.openai_api_key.is_empty());
+        let legacy: Settings = serde_json::from_str(r#"{"ai":{"model":"legacy-model"}}"#).unwrap();
+        assert_eq!(legacy.ai.provider,"anthropic");
+        assert_eq!(legacy.ai.model,"legacy-model");
     }
 
     #[test]
