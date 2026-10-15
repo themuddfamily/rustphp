@@ -239,6 +239,7 @@ mod search_navigation;
 mod service_profile_accessibility_tests;
 mod session_ui;
 mod settings_ui;
+mod settings_sync;
 mod keymap_workspace;
 mod coverage_ui;
 mod profiler_ui;
@@ -938,6 +939,7 @@ pub struct IdeApp {
     /// Help › Check for Updates…, the daily update check and What's New.
     updates: updates_ui::UpdatesUi,
     help_workspace: help_workspace::State,
+    settings_sync: settings_sync::State,
     endpoints_panel: crate::endpoints_panel::EndpointsPanel,
     deploy: crate::deploy_ui::DeployUi,
     ai_panel: crate::ai_panel::AiPanel,
@@ -1264,6 +1266,7 @@ impl IdeApp {
             symbol_indexes: Default::default(),
             updates: Default::default(),
             help_workspace: Default::default(),
+            settings_sync: Default::default(),
             docs: Default::default(),
             bg: Default::default(),
             diagnostic_export: Default::default(),
@@ -5887,6 +5890,7 @@ impl IdeApp {
                     self.learn.completed = self.settings.learned_lessons.iter().cloned().collect();
                 }
             }
+            SettingsSync | SettingsRepository => self.open_settings_sync(action == Action::SettingsRepository),
             ExportSettings | ImportSettings | RestoreDefaultSettings => {
                 let home = dirs::home_dir().unwrap_or_default();
                 let mode = match action {
@@ -7061,7 +7065,7 @@ impl IdeApp {
                     ui.close();
                 }
                 ui.menu_button("Manage IDE Settings", |ui| {
-                    for a in [Action::ExportSettings, Action::ImportSettings, Action::RestoreDefaultSettings] {
+                    for a in [Action::SettingsSync, Action::SettingsRepository, Action::ExportSettings, Action::ImportSettings, Action::RestoreDefaultSettings] {
                         item(ui, &mut pending, a);
                     }
                 });
@@ -11192,6 +11196,7 @@ impl eframe::App for IdeApp {
         }
         self.index_tick(&ctx);
         self.updates_tick(&ctx);
+        self.settings_sync_tick(&ctx, true);
         {
             let theme = self.theme.clone();
             let root = self.project.as_ref().map(|p| p.root.clone());

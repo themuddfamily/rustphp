@@ -8,6 +8,7 @@ pub mod branches;
 pub mod help;
 pub mod web_browsers;
 pub mod bundle;
+pub mod settings_sync;
 pub mod code_style_schemes;
 pub mod concurrency;
 pub mod copyright;

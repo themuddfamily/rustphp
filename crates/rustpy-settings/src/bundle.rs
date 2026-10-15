@@ -114,6 +114,25 @@ pub fn import_bundle(config_dir: &Path, bundle: &Path) -> anyhow::Result<Vec<Str
     if doc["format"].as_str() != Some(FORMAT) {
         bail!("{} is not a RustPy settings bundle", bundle.display());
     }
+    if doc["selection_only"].as_bool() == Some(true) {
+        let snapshot = crate::settings_sync::from_bundle(&text)?;
+        let (settings, _, error) = crate::persist::load_from(&config_dir.join("settings.json"));
+        anyhow::ensure!(
+            error.is_none(),
+            "Cannot import into an invalid settings file"
+        );
+        let mut expected = crate::settings_sync::capture(
+            &settings,
+            config_dir,
+            &crate::settings_sync::Selection::default(),
+            Vec::new(),
+            &|| false,
+        )?;
+        expected
+            .entries
+            .retain(|key, _| snapshot.entries.contains_key(key));
+        return crate::settings_sync::apply(config_dir, &snapshot, &expected, &|| false);
+    }
     let files = doc["files"].as_object().context("bundle has no files")?;
     let stamp = crate::tasks::now_secs();
     let backup_root = config_dir.join("backups").join(stamp.to_string());

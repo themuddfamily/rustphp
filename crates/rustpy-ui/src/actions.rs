@@ -203,6 +203,8 @@ actions! {
     CopyAsPlainText => ("CopyAsPlainText", "Copy as Plain Text", []),
     OpenTask => ("tasks.goto", "Open Task…", ["Alt+Shift+N"]),
     ExportSettings => ("ExportSettings", "Export Settings…", []),
+    SettingsSync => ("SettingsSync", "Settings Sync…", []),
+    SettingsRepository => ("SettingsRepository", "Settings Repository…", []),
     ImportSettings => ("ImportSettings", "Import Settings…", []),
     RestoreDefaultSettings => ("RestoreDefaultSettings", "Restore Default Settings…", []),
     SwitchTask => ("tasks.switch", "Switch Task…", ["Alt+Shift+T"]),
