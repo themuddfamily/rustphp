@@ -33,6 +33,8 @@ pub fn apply_edits(text: &str, edits: &[Edit]) -> String {
     rustpy_semantic::edit_helpers::apply_edits(text, edits)
 }
 
+pub mod import_actions;
+
 type IntentionFn = fn(&Arc<FileInfo>, TextSize) -> Option<Intention>;
 
 const ALL: &[IntentionFn] = &[
@@ -67,8 +69,9 @@ const ALL: &[IntentionFn] = &[
 /// All intentions applicable at `offset`.
 pub fn intentions_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Intention> {
     let offset = rustpy_semantic::clamp_offset(file, offset);
-    let _ = db;
-    ALL.iter().filter_map(|f| f(file, offset)).collect()
+    let mut out: Vec<_> = ALL.iter().filter_map(|f| f(file, offset)).collect();
+    out.extend(import_actions::at(db, file, offset));
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1589,6 +1592,9 @@ pub fn move_import_to_top(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inte
             SyntaxKind::IMPORT_STMT | SyntaxKind::IMPORT_FROM_STMT
         )
     })?;
+    if !import_actions::isolated_statement(file, &ast::Stmt::cast(stmt.clone())?) {
+        return None;
+    }
     let insert_at: usize = rustpy_semantic::import_placement::import_insert_offset(file).into();
     let start: usize = stmt.text_range().start().into();
     let at_top = stmt
