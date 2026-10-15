@@ -8858,6 +8858,7 @@ impl IdeApp {
                                 self.navigate_debug_frame(&path, line, column, encoding);
                             }
                         }
+                        DebugEvent::ForceRunToCursor=>self.debugger_force_run_to_cursor(),
                         DebugEvent::InstallDebugger(interpreter)=>{if self.safe_mode {self.set_status("Trust the project before installing debugpy");}else{self.debug_panel.setup_task=Some(rustpy_debug::backend_tasks::BackendTask::install(interpreter));}},
                         DebugEvent::AttachProcess(pid,interpreter)=>self.attach_run_process(pid,interpreter),
                         DebugEvent::Status(m) => self.set_status(m),
@@ -11163,6 +11164,7 @@ impl eframe::App for IdeApp {
         if self.test_panel.poll() || self.test_panel.wants_repaint() {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
+        for(host,port)in std::mem::take(&mut self.test_panel.debugger_endpoints){self.attach_failed_test_debugger(host,port);}
         self.flush_pending_copy(&ctx);
         if let Some(a) = self.pending_action.take() {
             self.handle_action(a, &ctx);

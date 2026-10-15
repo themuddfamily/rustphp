@@ -181,13 +181,9 @@ impl IdeApp {
     /// Test Runner options for runs without a configuration (Run All Tests,
     /// tests of the current file, behave scenarios): Sources Roots on `PYTHONPATH`.
     pub(super) fn default_test_options(&self) -> TestRunOptions {
-        TestRunOptions {
-            env: self
-                .pythonpath_for(&RunConfig::default())
-                .map(|pp| vec![("PYTHONPATH".to_string(), pp)])
-                .unwrap_or_default(),
-            ..Default::default()
-        }
+        let mut env=self.pythonpath_for(&RunConfig::default()).map(|pp|vec![("PYTHONPATH".to_string(),pp)]).unwrap_or_default();
+        if self.settings.debugger.workspace.drop_failed_tests{env.push(("RUSTPY_DEBUG_FAILED_TESTS".into(),"1".into()));}
+        TestRunOptions{env,..Default::default()}
     }
 
     /// Saves `cfg` as the selected configuration and launches it in `mode`
@@ -535,6 +531,10 @@ impl IdeApp {
         let (env, errors) = launch.load_env(&root);
         if let Some(e) = errors.into_iter().next() {
             self.set_status(e);
+        }
+        let mut env = env;
+        if self.settings.debugger.workspace.drop_failed_tests {
+            env.insert("RUSTPY_DEBUG_FAILED_TESTS".into(), "1".into());
         }
         let mut options = TestRunOptions {
             inherit_environment: cfg.workflow.inherit_environment,

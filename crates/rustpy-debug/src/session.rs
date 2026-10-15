@@ -109,6 +109,10 @@ pub struct LaunchSetup {
 
 #[derive(Debug)]
 enum Pending {
+    BackendCommand {
+        kind: String,
+        epoch: u64,
+    },
     Initialize,
     Attach,
     /// The lines sent, in order.
@@ -813,6 +817,7 @@ impl DebugSession {
                 self.state = DebugState::Failed(msg.clone());
                 self.output.push(OutputChunk { kind: OutputKind::Stderr, text: format!("{msg}\n") });
             }
+            Pending::BackendCommand{kind,..}=>{self.backend.force_step=false;self.errors.push(format!("{kind}: {msg}"));},
             Pending::BackendView {expression,kind,..}=>{self.backend.pending_view=false;self.backend.value_view=Some((expression,kind,format!("Error: {msg}")));},
             Pending::VariablesPage {reference,..}=>{self.vars_in_flight.remove(&reference);self.backend.page_more.remove(&reference);self.errors.push(msg);},
             Pending::Variables { reference, epoch } => {
@@ -947,6 +952,22 @@ impl DebugSession {
                 self.completions = None;
                 self.step_in_targets = None;
                 self.selected_frame = 0;
+                if let Some(muted) = self.backend.restore_mute.take() {
+                    self.muted = muted;
+                    self.send_all_breakpoints();
+                }
+                if self.backend.force_step {
+                    self.backend.force_step = false;
+                    let expression="(lambda _db, _b: _db.set_use_libraries_filter(_b.__dict__.pop('_rustpy_force_step_filter', True)))(__import__('_pydevd_bundle.pydevd_constants', fromlist=['get_global_debugger']).get_global_debugger(), __import__('builtins'))";
+                    self.request(
+                        "evaluate",
+                        json!({"expression":expression,"context":"repl"}),
+                        Pending::BackendCommand {
+                            kind: "restore-step-filter".into(),
+                            epoch: self.stop_epoch,
+                        },
+                    );
+                }
                 // Run to Cursor is over at the next suspension, wherever it is.
                 let run_to = self.run_to_cursor.take();
                 if let Some((path, _)) = &run_to {
@@ -1531,6 +1552,12 @@ impl DebugSession {
                 if let DebugState::Stopped { thread_id, .. } = self.state {
                     self.request("threads", json!({}), Pending::Threads);
                     self.request_stack_trace(thread_id);
+                }
+            }
+            Pending::BackendCommand { kind, epoch } => {
+                if epoch == self.stop_epoch && kind == "force-step" {
+                    self.backend.force_step = true;
+                    self.step_into();
                 }
             }
             Pending::BackendView {

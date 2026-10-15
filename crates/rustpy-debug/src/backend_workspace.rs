@@ -25,6 +25,8 @@ pub struct BackendWorkspace {
     pub async_tasks: Option<String>,
     pub system_info: Option<Value>,
     pub pending_view: bool,
+    pub force_step: bool,
+    pub restore_mute: Option<bool>,
 }
 
 impl Default for BackendWorkspace {
@@ -52,6 +54,8 @@ impl Default for BackendWorkspace {
             async_tasks: None,
             system_info: None,
             pending_view: false,
+            force_step: false,
+            restore_mute: None,
         }
     }
 }

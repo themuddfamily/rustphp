@@ -39,6 +39,33 @@ def emit(**event):
     REAL_STDOUT.flush()
 
 
+def debug_failure(exc_info):
+    """Suspend with the retained exception traceback, including unwound frames."""
+    if os.environ.get('RUSTPY_DEBUG_FAILED_TESTS') != '1' or not exc_info or exc_info[2] is None:
+        return
+    try:
+        import debugpy
+        if not debugpy.is_client_connected():
+            address = getattr(debug_failure, 'address', None)
+            if address is None:
+                address = debugpy.listen(('127.0.0.1', 0))
+                debug_failure.address = address
+            emit(event='debugger', host=address[0], port=address[1])
+            debugpy.wait_for_client()
+        import threading
+        from _pydevd_bundle.pydevd_constants import get_global_debugger, CMD_ADD_EXCEPTION_BREAK
+        debugger = get_global_debugger()
+        thread = threading.current_thread()
+        tb = exc_info[2]
+        while tb.tb_next is not None:
+            tb = tb.tb_next
+        debugger.set_suspend(thread, CMD_ADD_EXCEPTION_BREAK)
+        debugger.do_wait_suspend(thread, tb.tb_frame, 'exception', exc_info)
+    except Exception as error:
+        # Installation/adapter incompatibility must preserve the test result.
+        emit(event='output', text='Cannot enter failed-test debugger: ' + str(error), stderr=True)
+
+
 def compared_text(value):
     """A compared value as shown in the IDE's diff viewer: strings verbatim,
     anything else pretty-printed (sorted dict keys), capped in size."""
@@ -247,6 +274,10 @@ class PytestReporter:
     def pytest_runtest_makereport(self, item, call):
         excinfo = getattr(call, "excinfo", None)
         self.last_exc = excinfo.value if excinfo is not None else None
+        if excinfo is not None and getattr(call, 'when', '') == 'call' and not list(item.iter_markers('xfail')):
+            import pytest
+            if not isinstance(excinfo.value, (pytest.skip.Exception, pytest.xfail.Exception)):
+                debug_failure((excinfo.type, excinfo.value, excinfo.tb))
         return None
 
     def pytest_runtest_logfinish(self, nodeid, location):
@@ -544,10 +575,12 @@ class UnittestReporter(unittest.TestResult):
             return "error"
 
     def addError(self, test, err):
+        debug_failure(err)
         super().addError(test, err)
         self._set("error", self._exc_message(err), self._exc_info_to_string(err, test))
 
     def addFailure(self, test, err):
+        debug_failure(err)
         super().addFailure(test, err)
         self._set("failed", self._exc_message(err), self._exc_info_to_string(err, test))
         self._note_comparison(err)
@@ -564,6 +597,7 @@ class UnittestReporter(unittest.TestResult):
              message=self._exc_message(err) if err else "",
              traceback=self._exc_info_to_string(err, test) if err else "", stdout="", stderr="")
         if err is not None:
+            debug_failure(err)
             outcome = "failed" if issubclass(err[0], test.failureException) else "error"
             self._set(outcome, "%s: %s" % (subtest.id(), self._exc_message(err)), self._exc_info_to_string(err, test))
             self._note_comparison(err)

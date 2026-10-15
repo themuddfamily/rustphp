@@ -431,6 +431,10 @@ pub struct TestMetadata {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TestEvent {
     Metadata(TestMetadata),
+    Debugger {
+        host: String,
+        port: u16,
+    },
     /// A test was collected (before it runs). `path` is absolute when known.
     Collected {
         id: String,
@@ -986,6 +990,10 @@ fn parse_reporter_event(json: &str, project_root: &Path) -> Option<TestEvent> {
             .to_string()
     };
     match kind {
+        "debugger" => Some(TestEvent::Debugger {
+            host: v["host"].as_str()?.into(),
+            port: u16::try_from(v["port"].as_u64()?).ok()?,
+        }),
         "collected" => {
             let name = v
                 .get("name")

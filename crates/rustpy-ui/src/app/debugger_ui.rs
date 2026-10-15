@@ -195,6 +195,14 @@ impl IdeApp {
         Some((path, tab.state.doc.line_of(tab.state.primary().head()) + 1))
     }
 
+    pub(super) fn debugger_force_run_to_cursor(&mut self) {
+        if let Some((path, line)) = self.caret_location() {
+            if let Some(session) = &mut self.debug {
+                session.force_run_to_cursor(&path, line);
+            }
+        }
+    }
+
     /// The debugger actions (Run menu, toolbar and shortcuts).
     pub(super) fn debugger_action(&mut self, action: Action) {
         let stopped = self.debug.as_ref().is_some_and(|d| d.is_stopped());
@@ -723,6 +731,10 @@ impl IdeApp {
         ui.checkbox(
             &mut workspace.collect_runtime_types,
             "Collect runtime types for code insight",
+        );
+        ui.checkbox(
+            &mut workspace.drop_failed_tests,
+            "Drop into debugger on failed pytest / unittest tests",
         );
         ui.checkbox(&mut workspace.django, "Django template debugging");
         ui.checkbox(&mut workspace.jinja, "Jinja template debugging");

@@ -1,6 +1,23 @@
 //! Each process retains its session, panel state, transport and stop ownership.
 use super::*;
 impl IdeApp {
+    pub(super) fn attach_failed_test_debugger(&mut self, host: String, port: u16) {
+        if self.safe_mode {
+            return;
+        }
+        let setup = self.debug_launch_setup();
+        match DebugSession::attach_endpoint(&host, port, setup.options, setup.breakpoints) {
+            Ok(mut session) => {
+                session.id = self.next_session_id;
+                self.next_session_id += 1;
+                session.name = "Failed test (postmortem)".into();
+                self.retain_debug_session();
+                self.debug = Some(session);
+                self.bottom = Some(BottomTool::Debug);
+            }
+            Err(error) => self.set_status(format!("Cannot attach failed-test debugger: {error}")),
+        }
+    }
     pub(super) fn retain_debug_session(&mut self) {
         if let Some(session) = self.debug.take() {
             let panel = std::mem::take(&mut self.debug_panel);

@@ -168,8 +168,13 @@ fn decode_python_string(text: &str) -> String {
             Some('\\') => output.push('\\'),
             Some('\'') => output.push('\''),
             Some('"') => output.push('"'),
-            Some('u') => {
-                let value = chars.by_ref().take(4).collect::<String>();
+            Some(kind @ ('u' | 'U' | 'x')) => {
+                let count = match kind {
+                    'U' => 8,
+                    'x' => 2,
+                    _ => 4,
+                };
+                let value = chars.by_ref().take(count).collect::<String>();
                 if let Ok(value) = u32::from_str_radix(&value, 16) {
                     if let Some(value) = char::from_u32(value) {
                         output.push(value);
@@ -246,5 +251,24 @@ impl DebugSession {
         child.exceptions = self.exceptions.clone();
         child.muted = self.muted;
         Ok(child)
+    }
+}
+
+impl DebugSession {
+    /// Temporarily disable debugpy's library filter before the step request.
+    pub fn force_step_into(&mut self) {
+        if !self.is_stopped() || self.is_javascript_adapter() {
+            return;
+        }
+        let expression="(lambda _db, _b: (_b.__dict__.__setitem__('_rustpy_force_step_filter', _db.get_use_libraries_filter()), _db.set_use_libraries_filter(False)))(__import__('_pydevd_bundle.pydevd_constants', fromlist=['get_global_debugger']).get_global_debugger(), __import__('builtins'))";
+        self.request("evaluate",json!({"expression":expression,"context":"repl","frameId":self.current_frame().map(|frame|frame.id)}),Pending::BackendCommand{kind:"force-step".into(),epoch:self.stop_epoch});
+    }
+    pub fn force_run_to_cursor(&mut self, path: &Path, line: usize) {
+        if !self.is_stopped() {
+            return;
+        }
+        self.backend.restore_mute = Some(self.muted);
+        self.set_muted(true);
+        self.run_to_cursor(path, line);
     }
 }

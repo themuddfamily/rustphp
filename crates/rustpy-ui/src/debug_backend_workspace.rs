@@ -10,6 +10,22 @@ pub fn show(ui: &mut egui::Ui, session: &mut DebugSession) -> Option<(std::path:
             {
                 session.inspect_async_tasks();
             }
+            if ui
+                .add_enabled(session.is_stopped(), egui::Button::new("Force Step Into"))
+                .clicked()
+            {
+                session.force_step_into();
+            }
+            if ui.button("Export threads").clicked() {
+                ui.ctx().copy_text(
+                    session
+                        .threads
+                        .iter()
+                        .map(|(id, name)| format!("{id}: {name}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
+            }
             if ui.button("Copy stack").clicked() {
                 ui.ctx().copy_text(session.copy_stack());
             }
@@ -62,9 +78,57 @@ pub fn show(ui: &mut egui::Ui, session: &mut DebugSession) -> Option<(std::path:
                     }
                 }
             }
-            egui::ScrollArea::both().max_height(240.0).show(ui, |ui| {
-                ui.monospace(text);
-            });
+            if kind == "image" {
+                use base64::Engine as _;
+                use std::hash::{Hash, Hasher};
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                text.hash(&mut hash);
+                let hash = hash.finish();
+                let key = egui::Id::new("debug_value_image");
+                let mut cached = ui
+                    .ctx()
+                    .data_mut(|data| data.get_temp::<(u64, egui::TextureHandle)>(key));
+                if cached
+                    .as_ref()
+                    .is_none_or(|(previous, _)| *previous != hash)
+                {
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&text) {
+                        let dimensions = image::ImageReader::new(std::io::Cursor::new(&bytes))
+                            .with_guessed_format()
+                            .ok()
+                            .and_then(|reader| reader.into_dimensions().ok());
+                        if dimensions.is_some_and(|(width, height)| {
+                            u64::from(width) * u64::from(height) <= 16 * 1024 * 1024
+                        }) {
+                            if let Ok(image) = image::load_from_memory(&bytes) {
+                                let rgba = image.to_rgba8();
+                                let image = egui::ColorImage::from_rgba_unmultiplied(
+                                    [rgba.width() as usize, rgba.height() as usize],
+                                    rgba.as_raw(),
+                                );
+                                let texture = ui.ctx().load_texture(
+                                    "debug_value_image",
+                                    image,
+                                    egui::TextureOptions::LINEAR,
+                                );
+                                cached = Some((hash, texture));
+                                if let Some(cached) = cached.clone() {
+                                    ui.ctx().data_mut(|data| data.insert_temp(key, cached));
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some((_, texture)) = cached {
+                    ui.add(egui::Image::new(&texture).max_size(egui::vec2(640.0, 400.0)));
+                } else {
+                    ui.label("Image preview unavailable or exceeds pixel budget");
+                }
+            } else {
+                egui::ScrollArea::both().max_height(240.0).show(ui, |ui| {
+                    ui.monospace(text);
+                });
+            }
         }
         if session.backend.data_view.is_some() {
             if ui.button("Open in SciView").clicked() {

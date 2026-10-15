@@ -31,7 +31,12 @@ def render(value, kind, options):
         return '\n'.join(type(obj).__name__ + ': ' + repr(obj)[:300] for obj in gc.get_referrers(value)[:50])
     if kind == 'image':
         import io, base64
-        stream = io.BytesIO()
+        class PreviewBuffer(io.BytesIO):
+            def write(self, chunk):
+                if self.tell() + len(chunk) > 4 * 1024 * 1024:
+                    raise ValueError('Image exceeds debugger preview budget')
+                return super().write(chunk)
+        stream = PreviewBuffer()
         value.save(stream, format='PNG')
         if stream.tell() > 4 * 1024 * 1024:
             raise ValueError('Image exceeds debugger preview budget')
@@ -59,13 +64,14 @@ def render(value, kind, options):
                     slices.append(int(axis))
             value = value[tuple(slices)]
         width = min(max(int(options.get('columns', 100)), 1), 200)
+        limit = min(limit, max(1, 10000 // width))
         columns, rows, total = [], [], 0
         if hasattr(value, 'iloc'):
             if not hasattr(value, 'columns'):
                 value = value.to_frame()
             total = len(value)
             columns = [str(column) for column in value.columns[:width]]
-            rows = [[str(item)[:4096] for item in row] for row in value.iloc[offset:offset+limit, :width].itertuples(index=False, name=None)]
+            rows = [[str(item)[:128] for item in row] for row in value.iloc[offset:offset+limit, :width].itertuples(index=False, name=None)]
         elif hasattr(value, 'shape'):
             import numpy as np
             array = np.asarray(value)
@@ -77,17 +83,17 @@ def render(value, kind, options):
                 array = array.reshape(array.shape[0], -1)
             total = int(array.shape[0])
             columns = [str(index) for index in range(min(array.shape[1], width))]
-            rows = [[str(item)[:4096] for item in row] for row in array[offset:offset+limit, :width]]
+            rows = [[str(item)[:128] for item in row] for row in array[offset:offset+limit, :width]]
         elif isinstance(value, dict):
             import itertools
             total = len(value)
             columns = ['key', 'value']
-            rows = [[repr(key)[:4096], repr(item)[:4096]] for key, item in itertools.islice(value.items(), offset, offset+limit)]
+            rows = [[repr(key)[:128], repr(item)[:128]] for key, item in itertools.islice(value.items(), offset, offset+limit)]
         else:
             import itertools
             total = len(value) if hasattr(value, '__len__') else None
             columns = ['value']
-            rows = [[repr(item)[:4096]] for item in itertools.islice(iter(value), offset, offset+limit)]
+            rows = [[repr(item)[:128]] for item in itertools.islice(iter(value), offset, offset+limit)]
         result = json.dumps({'type': original_type, 'columns': columns, 'rows': rows, 'total': total, 'offset': offset}, ensure_ascii=False)
         if len(result) > 1048576:
             raise ValueError('Table preview exceeds budget; reduce rows or columns')

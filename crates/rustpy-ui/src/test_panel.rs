@@ -65,6 +65,7 @@ type DiffWindow = (String, String, String, SideBySide);
 
 #[derive(Default)]
 pub struct TestPanel {
+    pub debugger_endpoints: Vec<(String, u16)>,
     run: Option<TestRun>,
     process_epoch: u64,
     accessibility_blocked: bool,
@@ -357,6 +358,7 @@ impl TestPanel {
         }
         for ev in events {
             match ev {
+                TestEvent::Debugger { host, port } => self.debugger_endpoints.push((host, port)),
                 TestEvent::Collected {
                     id,
                     name,

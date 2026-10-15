@@ -24,6 +24,7 @@ pub enum DebugTab {
 }
 
 pub enum DebugEvent {
+    ForceRunToCursor,
     InstallDebugger(PathBuf),
     AttachProcess(u32, Option<PathBuf>),
     Navigate(PathBuf, usize, usize),
@@ -406,6 +407,15 @@ impl DebugPanel {
         self.toolbar(ui, theme, session, &mut events);
         if let Some(path) = crate::debug_protocol_workspace::show(ui, session) {
             events.push(DebugEvent::Navigate(path, 1, 1));
+        }
+        if ui
+            .add_enabled(
+                session.is_stopped(),
+                egui::Button::new("Force Run to Cursor"),
+            )
+            .clicked()
+        {
+            events.push(DebugEvent::ForceRunToCursor);
         }
         if let Some((path, line)) = crate::debug_backend_workspace::show(ui, session) {
             events.push(DebugEvent::Navigate(path, line, 1));
@@ -1347,6 +1357,7 @@ impl DebugPanel {
                     ("JSON", "json"),
                     ("Bytes", "bytes"),
                     ("HTML source", "html"),
+                    ("Image", "image"),
                     ("Array / dataframe / tensor", "table"),
                     ("Referrers", "referrers"),
                     ("Object source", "source"),
