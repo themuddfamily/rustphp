@@ -1,6 +1,6 @@
 use super::workspace::*;
-use rustpy_db::Value;
 use rustpy_db::session::Request;
+use rustpy_db::Value;
 impl DatabaseWorkspace {
     pub(super) fn console_ui(&mut self, ui: &mut egui::Ui) {
         if self.active.is_none() {

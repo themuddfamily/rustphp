@@ -141,7 +141,9 @@ impl DeployUi {
                             std::time::Duration::from_secs(180),
                             |_| None,
                         )
-                        .map(|out| rustpy_deploy::kubernetes::redact(&String::from_utf8_lossy(&out.stdout)))
+                        .map(|out| {
+                            rustpy_deploy::kubernetes::redact(&String::from_utf8_lossy(&out.stdout))
+                        })
                         .unwrap_or_else(|error| format!("Command failed: {error}"));
                         JobResult::KubernetesOutput(id, label, output)
                     });

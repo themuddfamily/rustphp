@@ -567,7 +567,8 @@ impl Client {
         if remote == 0 {
             return Err("Remote port must be nonzero".into());
         }
-        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, local)).map_err(|e| e.to_string())?;
+        let listener =
+            TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, local)).map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let local = listener.local_addr().map_err(|e| e.to_string())?.port();
         let stop = Arc::new(AtomicBool::new(false));

@@ -49,27 +49,27 @@ pub fn launch(profile: &Profile, url: &str) -> Result<Launch, String> {
     let program = PathBuf::from(&profile.program);
     #[cfg(windows)]
     let program = {
-    let mut program = program;
-    if !program.is_absolute() {
-        let relative = match profile.kind {
-            Kind::Chrome => Some("Google/Chrome/Application/chrome.exe"),
-            Kind::Firefox => Some("Mozilla Firefox/firefox.exe"),
-            Kind::Edge => Some("Microsoft/Edge/Application/msedge.exe"),
-            _ => None,
-        };
-        if let Some(relative) = relative {
-            for base in ["LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"] {
-                if let Some(base) = std::env::var_os(base) {
-                    let path = PathBuf::from(base).join(relative);
-                    if path.is_file() {
-                        program = path;
-                        break;
+        let mut program = program;
+        if !program.is_absolute() {
+            let relative = match profile.kind {
+                Kind::Chrome => Some("Google/Chrome/Application/chrome.exe"),
+                Kind::Firefox => Some("Mozilla Firefox/firefox.exe"),
+                Kind::Edge => Some("Microsoft/Edge/Application/msedge.exe"),
+                _ => None,
+            };
+            if let Some(relative) = relative {
+                for base in ["LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"] {
+                    if let Some(base) = std::env::var_os(base) {
+                        let path = PathBuf::from(base).join(relative);
+                        if path.is_file() {
+                            program = path;
+                            break;
+                        }
                     }
                 }
             }
         }
-    }
-    program
+        program
     };
     Ok(Launch::Program { program, args })
 }

@@ -39,7 +39,10 @@ pub fn shape(job: LayoutJob) -> LayoutJob {
     let shaped = text.chars().collect::<Vec<_>>();
     for section in &job.sections {
         let start = job.text[..section.byte_range.start.0].chars().count();
-        let end = start + job.text[section.byte_range.start.0..section.byte_range.end.0].chars().count();
+        let end = start
+            + job.text[section.byte_range.start.0..section.byte_range.end.0]
+                .chars()
+                .count();
         let part = shaped[start..end].iter().collect::<String>();
         output.append(&part, section.leading_space, section.format.clone());
     }

@@ -13,9 +13,9 @@ use rustpy_text::util::char_width;
 use super::session::SessionPosition;
 use super::state::{Caret, EditOptions, EditorState};
 use crate::actions::{Action, Keymap};
-use crate::theme::{rgb, UiTheme};
 #[cfg(test)]
 use crate::theme::mono_family;
+use crate::theme::{rgb, UiTheme};
 
 #[path = "inspection_widget.rs"]
 mod inspection_widget;

@@ -1,5 +1,5 @@
-use super::*;
 use super::settings_ui::SettingsPage;
+use super::*;
 use rustpy_vcs::mapping::{Detection, DetectionLimits, Detector, DirectoryMappings};
 use rustpy_vcs::provider::{Integration, Provider};
 

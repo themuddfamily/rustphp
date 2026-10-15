@@ -1117,8 +1117,11 @@ impl NotebookData {
                     fonts.load_font_data(
                         include_bytes!("../../assets/fonts/rustphpMono-Regular.ttf").to_vec(),
                     );
-                    let result =
-                        crate::editor::svg_preview::rasterize_cancellable(&source, std::sync::Arc::new(fonts), rustpy_core::CancellationToken::new());
+                    let result = crate::editor::svg_preview::rasterize_cancellable(
+                        &source,
+                        std::sync::Arc::new(fonts),
+                        rustpy_core::CancellationToken::new(),
+                    );
                     let _ = tx.send(result);
                     ctx.request_repaint();
                 });
@@ -1196,7 +1199,9 @@ fn notebook_bytes(notebook: &Notebook) -> usize {
                             data.values().map(String::len).sum()
                         }
                         Output::Error { traceback, .. } => traceback.iter().map(String::len).sum(),
-                        Output::Unknown(value) => serde_json::to_vec(value).map(|encoded| encoded.len()).unwrap_or(usize::MAX),
+                        Output::Unknown(value) => serde_json::to_vec(value)
+                            .map(|encoded| encoded.len())
+                            .unwrap_or(usize::MAX),
                     })
                     .sum::<usize>()
         })
