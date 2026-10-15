@@ -166,6 +166,7 @@ mod python_stubs;
 mod quick_documentation_connected_tests;
 mod quick_documentation_ui;
 mod refactor_ui;
+mod safe_delete_ui;
 mod refactoring_infrastructure;
 mod extract_ui;
 mod refactoring_preferences;
@@ -539,9 +540,7 @@ enum Dialog {
     Extract(Box<extract_ui::ExtractState>),
     ChangeSignature(Box<signature_ui::ChangeSignatureState>),
     /// Safe Delete found usages: "Delete Anyway" or cancel.
-    SafeDelete(Box<refactor_ui::SafeDeleteState>),
-    /// Deleting a module other files import (Project view).
-    DeleteModule(Box<refactor_ui::DeleteModuleState>),
+    SafeDelete(Box<safe_delete_ui::SafeDeleteState>),
     BookmarkDescription {
         index: usize,
         text: String,
@@ -568,7 +567,6 @@ enum Dialog {
         path: PathBuf,
         name: String,
     },
-    ConfirmDelete(PathBuf),
     KeymapReference,
     HelpTopics,
     ExternalChange(PathBuf),
@@ -6332,7 +6330,15 @@ impl IdeApp {
                 let r = refactor::inline_variable(&analysis, &file, caret);
                 self.apply_refactoring(r);
             }
-            SafeDelete => self.safe_delete_at_caret(),
+            SafeDelete => {
+                if crate::project_tree::ProjectTree::has_focus(ctx) {
+                    if let Some(path) = self.project.as_ref().and_then(|p| p.tree.selected.clone()) {
+                        self.open_tree_delete(path);
+                    }
+                } else {
+                    self.safe_delete_at_caret();
+                }
+            },
             MoveRefactoring => self.move_refactoring(),
             ChangeSignature => self.open_change_signature(),
             RunAllTests => self.run_tests(self.default_test_targets(), ""),
@@ -9795,7 +9801,6 @@ impl IdeApp {
             Dialog::Extract(state)=>self.draw_extract_dialog(ctx,state),
             Dialog::ChangeSignature(st) => self.draw_change_signature(ctx, st),
             Dialog::SafeDelete(st) => self.draw_safe_delete(ctx, st),
-            Dialog::DeleteModule(st) => self.draw_delete_module(ctx, st),
             Dialog::BookmarkDescription { index, mut text } => {
                 let mut open = true;
                 let mut done = false;
@@ -10179,69 +10184,6 @@ impl IdeApp {
                     self.focus_editor = true;
                 } else if open && !cancel {
                     self.dialog = Dialog::RenamePath { path, name };
-                } else {
-                    self.focus_editor = true;
-                }
-            }
-            Dialog::ConfirmDelete(path) => {
-                let mut open = true;
-                let mut go = false;
-                let mut cancel = false;
-                egui::Window::new("Delete").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label(format!("Delete {}?", path.display()));
-                    let note = if path.is_file() && !crate::history_store::can_snapshot(&path) {
-                        "This file is binary or larger than 2 MB, so Local History cannot keep a copy."
-                    } else {
-                        "A copy of its text files is kept in Local History (Local History › Show History on the parent folder)."
-                    };
-                    ui.label(egui::RichText::new(note).small());
-                    ui.horizontal(|ui| {
-                        if ui.button("Delete").clicked() {
-                            go = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            cancel = true;
-                        }
-                    });
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        cancel = true;
-                    }
-                });
-                if go {
-                    self.snapshot_before_delete(std::slice::from_ref(&path));
-                    let res = git_workflows::file_change(&path, "Deleting file", || {
-                        if path.is_dir() {
-                            std::fs::remove_dir_all(&path)
-                        } else {
-                            std::fs::remove_file(&path)
-                        }
-                    });
-                    match res {
-                        Ok(()) => {
-                            let idxs: Vec<usize> = self
-                                .tabs
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, t)| {
-                                    t.state.path.as_ref().is_some_and(|p| p.starts_with(&path))
-                                })
-                                .map(|(i, _)| i)
-                                .collect();
-                            for i in idxs.into_iter().rev() {
-                                self.close_tab(i);
-                            }
-                            self.invalidate_analysis_paths(std::slice::from_ref(&path));
-                            self.nav.history.rename_file(&path, None);
-                            if let Some(p) = &mut self.project {
-                                p.tree.invalidate_all();
-                            }
-                            self.set_status(format!("Deleted {}", path.display()));
-                        }
-                        Err(e) => self.set_status(format!("Cannot delete: {e}")),
-                    }
-                    self.focus_editor = true;
-                } else if open && !cancel {
-                    self.dialog = Dialog::ConfirmDelete(path);
                 } else {
                     self.focus_editor = true;
                 }
