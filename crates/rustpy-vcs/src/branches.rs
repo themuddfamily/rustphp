@@ -281,57 +281,27 @@ impl GitRepo {
                 Ok(format!("Force checked out '{branch}'"))
             }
             LocalAction::ShelfCheckout(branch) => {
-                if self.status()?.is_empty() {
-                    self.checkout_branch(branch)?;
-                    return Ok(format!("Checked out '{branch}'"));
-                }
-                self.stash_push(Some(&format!("RustPy branch shelf before {branch}")), true)?;
-                let stash = self.stash_list()?.into_iter().next().ok_or_else(|| {
-                    anyhow!("Shelf could not be read; local changes remain in the stash")
-                })?;
-                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-                let stamp = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)?
-                    .as_nanos();
-                let reference = format!(
-                    "refs/rustpy/branch-shelves/{stamp}-{}",
-                    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                );
-                self.repo.reference(
-                    &reference,
-                    Oid::from_str(&stash.id)?,
-                    false,
-                    &stash.message,
-                )?;
+                let shelf = self.branch_shelve()?;
                 if let Err(error) = self.checkout_branch(branch) {
-                    let restored = self
-                        .run_git(&["stash", "apply", "--index", &stash.id])
-                        .is_ok();
-                    if restored {
-                        let _ = self
-                            .repo
-                            .find_reference(&reference)
-                            .and_then(|mut reference| reference.delete());
-                        if self
-                            .stash_list()?
-                            .first()
-                            .is_some_and(|entry| entry.id == stash.id)
-                        {
-                            let _ = self.stash_drop(0);
-                        }
-                    }
-                    return Err(error.context(if restored{"Checkout failed; local changes restored".to_string()}else{format!("Checkout failed; local changes are preserved in {reference} and the stash")}));
+                    let restored = shelf.as_ref().is_none_or(|reference| {
+                        self.branch_unshelve(reference, &rustpy_core::CancellationToken::new())
+                            .is_ok()
+                    });
+                    return Err(error.context(if restored {
+                        "Checkout failed; local changes restored".to_string()
+                    } else {
+                        format!(
+                            "Checkout failed; local changes remain in {}",
+                            shelf.unwrap_or_default()
+                        )
+                    }));
                 }
-                if self
-                    .stash_list()?
-                    .first()
-                    .is_some_and(|entry| entry.id == stash.id)
-                {
-                    self.stash_drop(0)?;
-                }
-                Ok(format!(
-                    "Checked out '{branch}'; changes preserved in branch shelf {reference}"
-                ))
+                Ok(match shelf {
+                    Some(reference) => format!(
+                        "Checked out '{branch}'; changes preserved in branch shelf {reference}"
+                    ),
+                    None => format!("Checked out '{branch}'"),
+                })
             }
             LocalAction::Unshelve(reference) => {
                 if !reference.starts_with("refs/rustpy/branch-shelves/") {
@@ -488,6 +458,47 @@ impl GitRepo {
                 Ok(format!("Deleted tag '{name}'"))
             }
         }
+    }
+    /// Persist a lossless index/worktree/untracked snapshot and clean the tree.
+    /// The returned ref is an immutable, GC-rooted token, never a stash index.
+    pub fn branch_shelve(&self) -> anyhow::Result<Option<String>> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Create branch shelf")?;
+        if self.status()?.is_empty() {
+            return Ok(None);
+        }
+        let mut handle = git2::Repository::open(self.repo.path())?;
+        let id = handle.stash_save2(
+            &self.signature()?,
+            Some("RustPy lossless branch shelf"),
+            Some(git2::StashFlags::INCLUDE_UNTRACKED),
+        )?;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let reference = format!(
+            "refs/rustpy/branch-shelves/{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        self.repo
+            .reference(&reference, id, false, "RustPy lossless shelf")?;
+        if self
+            .stash_list()?
+            .first()
+            .is_some_and(|entry| entry.id == id.to_string())
+        {
+            self.stash_drop(0)?;
+        }
+        Ok(Some(reference))
+    }
+    /// Delete a captured shelf only after a clean --index restoration.
+    pub fn branch_unshelve(
+        &self,
+        reference: &str,
+        token: &rustpy_core::CancellationToken,
+    ) -> anyhow::Result<()> {
+        self.branch_local_action_cancellable(&LocalAction::Unshelve(reference.into()), token)
+            .map(|_| ())
     }
     pub fn deleted_branches(&self) -> Vec<(String, String)> {
         self.repo
