@@ -38,8 +38,16 @@ pub(super) fn space(previous: &Tok, current: &Tok, options: &FormatOptions, defa
         Some(match (token.parent, c == COLON) {
             (SLICE_EXPR, true) => "before_slice_colon",
             (SLICE_EXPR, false) => "after_slice_colon",
-            (ANNOTATION, true) => "before_annotation_colon",
-            (ANNOTATION, false) => "after_annotation_colon",
+            // The parser consumes ':' before opening ANNOTATION, so the
+            // delimiter belongs to the declaration, not its type expression.
+            (
+                ANNOTATION | ANN_ASSIGN_STMT | PARAM | STAR_PARAM | STAR_STAR_PARAM | TYPE_PARAM,
+                true,
+            ) => "before_annotation_colon",
+            (
+                ANNOTATION | ANN_ASSIGN_STMT | PARAM | STAR_PARAM | STAR_STAR_PARAM | TYPE_PARAM,
+                false,
+            ) => "after_annotation_colon",
             (LAMBDA_EXPR, true) => "before_lambda_colon",
             (LAMBDA_EXPR, false) => "after_lambda_colon",
             (DICT_ITEM, true) => "before_dict_colon",
@@ -1096,6 +1104,33 @@ mod tests {
         assert!(output.contains("value=g (x = 2)"));
         assert!(output.contains("value ** 2"));
         assert_eq!(semantic_fingerprint(source), semantic_fingerprint(&output));
+    }
+    #[test]
+    fn annotation_colons_follow_declaration_owners_without_changing_other_colons() {
+        let mut options = FormatOptions::pep8();
+        options
+            .python
+            .spaces
+            .insert("before_annotation_colon".into(), true);
+        options
+            .python
+            .spaces
+            .insert("after_annotation_colon".into(), false);
+        let source = "value: int = 1\ndef f[T: int](x: int, *args: str, **kwargs: bool):\n    return {x: value}\n";
+        let output = format_source(source, &options).unwrap();
+        for annotation in [
+            "value :int",
+            "T :int",
+            "x :int",
+            "args :str",
+            "kwargs :bool",
+        ] {
+            assert!(output.contains(annotation), "{annotation}: {output}");
+        }
+        assert!(output.contains("{x: value}"), "{output}");
+        assert!(output.contains("kwargs :bool):\n"), "{output}");
+        assert_eq!(semantic_fingerprint(source), semantic_fingerprint(&output));
+        assert_eq!(format_source(&output, &options).unwrap(), output);
     }
     #[test]
     fn wrapping_call_and_declaration_options_are_independent_and_idempotent() {
