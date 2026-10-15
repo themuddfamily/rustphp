@@ -24,6 +24,7 @@ pub enum Command {
     SelectRoot(PathBuf),
     ShowCommit(String),
     ShowWindow,
+    CreatePullRequest(String),
 }
 #[derive(Clone, Debug)]
 pub struct Event {
@@ -555,6 +556,7 @@ impl Workspace {
  if ui.button("Checkout and Rebase onto current").clicked(){commands.push(Command::Local(LocalAction::CheckoutRebase(branch.name.clone())));ui.close();}
  if ui.button("Rebase current onto selected").clicked(){commands.push(Command::Rebase(branch.name.clone()));ui.close();}
  if ui.button("Merge into current…").clicked(){self.form=Some(Form::new(FormKind::Merge,branch.name.clone()));ui.close();}}
+ if ui.button("Create Pull Request…").clicked(){commands.push(Command::CreatePullRequest(branch.name.clone()));ui.close();}
  for (label,command) in [("Compare with current",Command::CommitDiff(branch.name.clone())),("Compare branches (two-way commits)",Command::Compare(branch.name.clone())),("Show diff with working tree",Command::WorkingDiff(branch.name.clone())),("Show diff between branches",Command::CommitDiff(branch.name.clone()))]{if ui.button(label).clicked(){commands.push(command);ui.close();}}
  if ui.button(format!("New Branch from '{}'…",branch.name)).clicked(){self.form=Some(Form::new(FormKind::New,branch.name.clone()));ui.close();}
  if branch.is_remote{if ui.button("Track").clicked(){commands.push(Command::Local(LocalAction::TrackRemote(branch.name.clone())));ui.close();}for (label,rebase) in [("Pull into current using merge",false),("Pull into current using rebase",true)]{if ui.button(label).clicked(){commands.push(Command::Pull(branch.name.clone(),rebase));ui.close();}}}

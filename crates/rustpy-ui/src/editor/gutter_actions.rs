@@ -6,6 +6,7 @@ pub enum Kind {
     Super,
     Implementations,
     QuickFix,
+    ReviewComment(u64),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Intent {
@@ -27,6 +28,7 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, id: Id, intent: Intent, color: Color
     let (glyph, label) = match intent.kind {
         Kind::Super => ("↑", "Go to super method"),
         Kind::Implementations => ("↓", "Go to implementations"),
+        Kind::ReviewComment(_) => ("☵", "Open code review comment"),
         Kind::QuickFix => ("💡", "Show context actions"),
     };
     ui.painter().with_clip_rect(rect).text(

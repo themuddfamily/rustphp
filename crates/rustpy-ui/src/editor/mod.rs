@@ -13,6 +13,7 @@ pub mod emacs;
 pub mod file_backups;
 pub mod find;
 pub mod gutter_actions;
+pub mod review_comments;
 pub mod hard_wrap;
 mod join_lines;
 pub mod indent_options;

@@ -5,21 +5,22 @@ pub mod actions;
 pub mod ai_panel;
 pub mod app;
 pub mod breakpoints;
+mod concurrency_panel;
 pub mod console_panel;
-mod console_workspace;
 pub mod console_view;
+mod console_workspace;
 pub mod coverage_panel;
 pub mod db_panel;
+pub mod debug_backend_workspace;
 pub mod debug_console;
 pub mod debug_editor;
 pub mod debug_panel;
 pub mod debug_protocol_workspace;
-pub mod debug_backend_workspace;
 pub mod deploy_ui;
 pub mod diagram_panel;
+pub mod diff_view;
 mod documentation_assets;
 mod documentation_view;
-pub mod diff_view;
 pub mod editor;
 pub mod endpoints_panel;
 pub mod external_tools;
@@ -27,7 +28,7 @@ pub mod fonts;
 pub mod freeze;
 pub mod git_jobs;
 pub mod git_panel;
-pub mod other_vcs_panel;
+mod github_panel;
 pub mod hierarchy_panel;
 pub mod history_store;
 pub mod http_panel;
@@ -42,11 +43,11 @@ pub mod nav_history;
 pub mod netsec;
 pub mod notebook_view;
 pub mod notifications;
+pub mod other_vcs_panel;
 pub mod packages_panel;
 pub mod parsed_field;
 pub mod plugin_host;
 pub mod profiler_panel;
-mod concurrency_panel;
 pub mod progress_ui;
 pub mod project_tree;
 pub mod refactor_preview;
@@ -89,4 +90,6 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
 pub mod stack_trace;
 
 // Early headless process entrypoints used by the desktop launcher.
-pub use rustpy_run::redirect_input::{helper_main as redirected_input_helper_main, register_host as register_run_host};
+pub use rustpy_run::redirect_input::{
+    helper_main as redirected_input_helper_main, register_host as register_run_host,
+};

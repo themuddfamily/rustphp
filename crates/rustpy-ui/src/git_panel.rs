@@ -156,8 +156,15 @@ pub enum GitTab {
 }
 
 pub enum GitEvent {
+    GitHubCommit {
+        root: PathBuf,
+        commit: String,
+    },
     BranchWorkspace(branch_workspace::Event),
-    Invoke{root:PathBuf,action:crate::actions::Action},
+    Invoke {
+        root: PathBuf,
+        action: crate::actions::Action,
+    },
     OpenRepository(PathBuf),
     OperationsSettings(rustpy_settings::vcs_operations::Settings),
     OpenFile(PathBuf),
@@ -451,10 +458,18 @@ impl GitPanel {
             .unwrap_or(path);
         let old = repo.head_text(head_path).unwrap_or_default();
         self.diff_text = unified_diff(&old, current, &path.display().to_string());
-        self.local_diff = Some(SideBySide::new(&old,current).with_edit_target(path.to_path_buf(),current.to_owned()));
+        self.local_diff = Some(
+            SideBySide::new(&old, current).with_edit_target(path.to_path_buf(), current.to_owned()),
+        );
         self.selected_file = Some(path.to_path_buf());
     }
-    pub(crate) fn acknowledge_diff_apply(&self,path:&Path,text:String){if self.selected_file.as_deref()==Some(path){if let Some(diff)=&self.local_diff{diff.acknowledge_apply(text);}}}
+    pub(crate) fn acknowledge_diff_apply(&self, path: &Path, text: String) {
+        if self.selected_file.as_deref() == Some(path) {
+            if let Some(diff) = &self.local_diff {
+                diff.acknowledge_apply(text);
+            }
+        }
+    }
     pub(crate) fn selected_path(&self) -> Option<&Path> {
         self.selected_file.as_deref()
     }
@@ -592,7 +607,9 @@ impl GitPanel {
         // Amending a commit that is already on the upstream branch rewrites
         // published history: pushing it afterwards needs a force push.
         let rewrote_pushed = amend && matches!(repo.ahead_behind(), Some((0, _)));
-        let mut env = rustpy_vcs::GitEnv { vars: self.commit_environment()? };
+        let mut env = rustpy_vcs::GitEnv {
+            vars: self.commit_environment()?,
+        };
         if self.commit_uses_index() {
             env.vars.push(("RUSTPY_COMMIT_INDEX".into(), "1".into()));
         }
@@ -608,7 +625,9 @@ impl GitPanel {
                 } else {
                     format!("Committed {} file(s) as {short}", paths.len())
                 };
-                if self.commit_workspace.clear_message_after_commit {self.message.clear();}
+                if self.commit_workspace.clear_message_after_commit {
+                    self.message.clear();
+                }
                 self.amend = false;
                 self.refresh(repo, now);
                 Ok(Committed {
@@ -684,7 +703,14 @@ impl GitPanel {
                 .color(theme.warning),
             );
         }
-        if ui.button("Operations…").clicked() {self.open_operations(repo.root().to_path_buf(),self.operations_workspace.file.clone(),self.operations_workspace.selection,self.operations_workspace.preferences.clone());}
+        if ui.button("Operations…").clicked() {
+            self.open_operations(
+                repo.root().to_path_buf(),
+                self.operations_workspace.file.clone(),
+                self.operations_workspace.selection,
+                self.operations_workspace.preferences.clone(),
+            );
+        }
         ui.horizontal(|ui| {
             if ui
                 .selectable_label(
@@ -695,14 +721,22 @@ impl GitPanel {
             {
                 self.tab = GitTab::LocalChanges;
             }
-            if ui.selectable_label(self.tab == GitTab::Branches, "Branches").clicked() { self.tab = GitTab::Branches; }
+            if ui
+                .selectable_label(self.tab == GitTab::Branches, "Branches")
+                .clicked()
+            {
+                self.tab = GitTab::Branches;
+            }
             if ui
                 .selectable_label(self.tab == GitTab::Log, "Log")
                 .clicked()
             {
                 self.tab = GitTab::Log;
             }
-            if ui.selectable_label(self.tab == GitTab::Shelf, "Shelf").clicked() {
+            if ui
+                .selectable_label(self.tab == GitTab::Shelf, "Shelf")
+                .clicked()
+            {
                 self.tab = GitTab::Shelf;
             }
             if ui
@@ -763,12 +797,17 @@ impl GitPanel {
                 }
             }
             GitTab::Log => self.log_workspace_ui(ui, theme, repo, &mut events),
-            GitTab::Branches => events.extend(self.branch_workspace.ui(ui, theme, repo, now).into_iter().map(GitEvent::BranchWorkspace)),
+            GitTab::Branches => events.extend(
+                self.branch_workspace
+                    .ui(ui, theme, repo, now)
+                    .into_iter()
+                    .map(GitEvent::BranchWorkspace),
+            ),
             GitTab::Shelf => self.operation_shelf_ui(ui, repo, now, &mut events),
             GitTab::Console => self.git_jobs.console_ui(ui, theme),
         }
         self.confirm_window(ui.ctx(), theme, repo, now, &mut events);
-        self.operations_ui(ui,theme,repo,&mut events);
+        self.operations_ui(ui, theme, repo, &mut events);
         events
     }
 
@@ -994,7 +1033,9 @@ impl GitPanel {
             });
         }
         self.workspace_tools(ui, repo, now, events);
-        if self.commit_workspace.shelf_tab { return; }
+        if self.commit_workspace.shelf_tab {
+            return;
+        }
 
         egui::Panel::right("git_commit_pane")
             .resizable(true)
@@ -1079,7 +1120,11 @@ impl GitPanel {
                 });
                 ui.separator();
                 // Diff preview of the selected file (HEAD on the left, working tree on the right).
-                if let Some(sel) = self.selected_file.clone().filter(|_| self.commit_workspace.preview) {
+                if let Some(sel) = self
+                    .selected_file
+                    .clone()
+                    .filter(|_| self.commit_workspace.preview)
+                {
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new(
@@ -1114,7 +1159,11 @@ impl GitPanel {
                                 });
                         }
                     }
-                    if let Some(diff)=&self.local_diff{if let Some(edit)=diff.take_apply(){events.push(GitEvent::ApplyDiff(edit));}}
+                    if let Some(diff) = &self.local_diff {
+                        if let Some(edit) = diff.take_apply() {
+                            events.push(GitEvent::ApplyDiff(edit));
+                        }
+                    }
                 }
             });
         egui::ScrollArea::vertical()
@@ -1263,39 +1312,93 @@ impl GitPanel {
                 }
                 let mut toggle: Option<PathBuf> = None;
                 let mut grouped = std::collections::BTreeMap::<String, Vec<StatusEntry>>::new();
-                let visible_entries=if self.commit_uses_index(){repo.workspace_layers().unwrap_or_else(|_|self.entries.clone())}else{self.entries.clone()};
+                let visible_entries = if self.commit_uses_index() {
+                    repo.workspace_layers()
+                        .unwrap_or_else(|_| self.entries.clone())
+                } else {
+                    self.entries.clone()
+                };
                 for entry in &visible_entries {
-                    if entry.status == FileStatus::Ignored && !self.commit_workspace.show_ignored { continue; }
-                    if entry.is_unversioned() && !self.commit_workspace.show_unversioned { continue; }
-                    let title = if entry.status == FileStatus::Ignored { "Ignored Files".into() }
-                        else if entry.is_unversioned() { "Unversioned Files".into() }
-                        else if self.commit_uses_index() { if entry.staged { "Staged".into() } else { "Unstaged".into() } }
-                        else { self.commit_workspace.lists.iter().find(|list|list.paths.contains(&entry.path)).map(|list|list.name.clone()).unwrap_or_else(||"Default".into()) };
+                    if entry.status == FileStatus::Ignored && !self.commit_workspace.show_ignored {
+                        continue;
+                    }
+                    if entry.is_unversioned() && !self.commit_workspace.show_unversioned {
+                        continue;
+                    }
+                    let title = if entry.status == FileStatus::Ignored {
+                        "Ignored Files".into()
+                    } else if entry.is_unversioned() {
+                        "Unversioned Files".into()
+                    } else if self.commit_uses_index() {
+                        if entry.staged {
+                            "Staged".into()
+                        } else {
+                            "Unstaged".into()
+                        }
+                    } else {
+                        self.commit_workspace
+                            .lists
+                            .iter()
+                            .find(|list| list.paths.contains(&entry.path))
+                            .map(|list| list.name.clone())
+                            .unwrap_or_else(|| "Default".into())
+                    };
                     let title = if self.commit_workspace.tree {
-                        let relative=entry.path.strip_prefix(&root).unwrap_or(&entry.path);
-                        let group=match self.commit_workspace.grouping {0=>relative.parent().unwrap_or(Path::new("")).display().to_string(),1=>relative.components().next().map(|component|component.as_os_str().to_string_lossy().into_owned()).unwrap_or_default(),_=>root.display().to_string()};
+                        let relative = entry.path.strip_prefix(&root).unwrap_or(&entry.path);
+                        let group = match self.commit_workspace.grouping {
+                            0 => relative
+                                .parent()
+                                .unwrap_or(Path::new(""))
+                                .display()
+                                .to_string(),
+                            1 => relative
+                                .components()
+                                .next()
+                                .map(|component| {
+                                    component.as_os_str().to_string_lossy().into_owned()
+                                })
+                                .unwrap_or_default(),
+                            _ => root.display().to_string(),
+                        };
                         format!("{title} / {group}")
-                    } else {title};
+                    } else {
+                        title
+                    };
                     grouped.entry(title).or_default().push(entry.clone());
                 }
                 let groups: Vec<_> = grouped.into_iter().collect();
                 let mut rollback: Option<PathBuf> = None;
                 let mut delete: Option<PathBuf> = None;
-                let mut select: Option<(PathBuf,bool)> = None;
+                let mut select: Option<(PathBuf, bool)> = None;
                 let mut open: Option<PathBuf> = None;
                 for (title, idxs) in groups {
                     if idxs.is_empty() {
                         continue;
                     }
                     ui.horizontal(|ui| {
-                        let all = idxs
-                            .iter()
-                            .all(|entry| if self.commit_uses_index(){entry.staged}else{self.checked.contains(&entry.path)});
+                        let all = idxs.iter().all(|entry| {
+                            if self.commit_uses_index() {
+                                entry.staged
+                            } else {
+                                self.checked.contains(&entry.path)
+                            }
+                        });
                         let mut v = all;
                         if ui.checkbox(&mut v, "").changed() && self.accessibility_owner {
                             for i in &idxs {
                                 let p = i.path.clone();
-                                if self.commit_uses_index(){let result=if v{repo.workspace_stage(&p)}else{repo.unstage(&p)};if let Err(error)=result{events.push(GitEvent::Status(error.to_string()));}self.last_refresh=-100.0;continue;}
+                                if self.commit_uses_index() {
+                                    let result = if v {
+                                        repo.workspace_stage(&p)
+                                    } else {
+                                        repo.unstage(&p)
+                                    };
+                                    if let Err(error) = result {
+                                        events.push(GitEvent::Status(error.to_string()));
+                                    }
+                                    self.last_refresh = -100.0;
+                                    continue;
+                                }
                                 if v {
                                     self.checked.insert(p);
                                 } else {
@@ -1305,23 +1408,41 @@ impl GitPanel {
                         }
                         ui.label(egui::RichText::new(format!("{title} ({})", idxs.len())).strong());
                     });
-                    if !self.commit_workspace.expanded { continue; }
+                    if !self.commit_workspace.expanded {
+                        continue;
+                    }
                     for e in idxs {
                         let rel = change_label(&e, &root);
                         let color = status_color(e.status, theme).unwrap_or(theme.text);
                         ui.push_id(("git-change", &root, &e.path, e.staged), |ui| {
                             ui.horizontal(|ui| {
                                 ui.add_space(16.0);
-                                let mut c = if self.commit_uses_index(){e.staged}else{self.checked.contains(&e.path)};
+                                let mut c = if self.commit_uses_index() {
+                                    e.staged
+                                } else {
+                                    self.checked.contains(&e.path)
+                                };
                                 if ui.checkbox(&mut c, "").changed() && self.accessibility_owner {
-                                    if self.commit_uses_index(){let result=if c{repo.workspace_stage(&e.path)}else{repo.unstage(&e.path)};if let Err(error)=result{events.push(GitEvent::Status(error.to_string()));}self.last_refresh=-100.0;}else{toggle = Some(e.path.clone());}
+                                    if self.commit_uses_index() {
+                                        let result = if c {
+                                            repo.workspace_stage(&e.path)
+                                        } else {
+                                            repo.unstage(&e.path)
+                                        };
+                                        if let Err(error) = result {
+                                            events.push(GitEvent::Status(error.to_string()));
+                                        }
+                                        self.last_refresh = -100.0;
+                                    } else {
+                                        toggle = Some(e.path.clone());
+                                    }
                                 }
                                 let label = ui.add(
                                     egui::Label::new(egui::RichText::new(&rel).color(color))
                                         .sense(Sense::click()),
                                 );
                                 if label.clicked() && self.accessibility_owner {
-                                    select = Some((e.path.clone(),e.staged));
+                                    select = Some((e.path.clone(), e.staged));
                                 }
                                 if label.double_clicked() && self.accessibility_owner {
                                     open = Some(e.path.clone());
@@ -1342,7 +1463,7 @@ impl GitPanel {
                                         ui.disable();
                                     }
                                     if ui.button("Show Diff").clicked() {
-                                        select = Some((e.path.clone(),e.staged));
+                                        select = Some((e.path.clone(), e.staged));
                                         ui.close();
                                     }
                                     if ui.button("Open in Editor").clicked() {
@@ -1391,8 +1512,12 @@ impl GitPanel {
                         self.checked.insert(p);
                     }
                 }
-                if let Some((p,staged)) = select {
-                    let current = if self.commit_uses_index() && staged {repo.workspace_index_text(&p).unwrap_or_default()} else {std::fs::read_to_string(&p).unwrap_or_default()};
+                if let Some((p, staged)) = select {
+                    let current = if self.commit_uses_index() && staged {
+                        repo.workspace_index_text(&p).unwrap_or_default()
+                    } else {
+                        std::fs::read_to_string(&p).unwrap_or_default()
+                    };
                     // A renamed file is compared with HEAD's copy under its old name.
                     let head_path = self
                         .entries
@@ -1400,13 +1525,21 @@ impl GitPanel {
                         .find(|e| e.path == p)
                         .and_then(|e| e.old_path.clone())
                         .unwrap_or_else(|| p.clone());
-                    let old = if self.commit_uses_index() && !staged {repo.workspace_index_text(&p).unwrap_or_default()}else{repo.head_text(&head_path).unwrap_or_default()};
+                    let old = if self.commit_uses_index() && !staged {
+                        repo.workspace_index_text(&p).unwrap_or_default()
+                    } else {
+                        repo.head_text(&head_path).unwrap_or_default()
+                    };
                     self.diff_text = unified_diff(
                         &old,
                         &current,
                         &p.strip_prefix(&root).unwrap_or(&p).display().to_string(),
                     );
-                    self.local_diff = Some(if self.commit_uses_index(){SideBySide::new(&old,&current)}else{SideBySide::new(&old,&current).with_edit_target(p.clone(),current.clone())});
+                    self.local_diff = Some(if self.commit_uses_index() {
+                        SideBySide::new(&old, &current)
+                    } else {
+                        SideBySide::new(&old, &current).with_edit_target(p.clone(), current.clone())
+                    });
                     self.selected_file = Some(p);
                 }
                 if let Some(p) = open {
@@ -1556,6 +1689,13 @@ impl GitPanel {
                     self.commit_files = files;
                     self.selected_file = None;
                     self.diff_text.clear();
+                }
+                self.github_issue_links(ui, &c.message, repo);
+                if ui.small_button("Open commit on GitHub / GitLab").clicked() {
+                    events.push(GitEvent::GitHubCommit {
+                        root: root.clone(),
+                        commit: c.id.clone(),
+                    });
                 }
                 ui.label(
                     egui::RichText::new(format!(
@@ -2833,5 +2973,43 @@ mod tests {
         panel.message = "local only, reworded".into();
         assert!(!panel.commit_checked(&repo, 5.0).unwrap().rewrote_pushed);
         std::fs::remove_dir_all(&bare).ok();
+    }
+}
+
+impl GitPanel {
+    fn github_issue_links(&self, ui: &mut egui::Ui, text: &str, repo: &GitRepo) {
+        let settings = rustpy_settings::Settings::load();
+        let mut servers: Vec<_> = settings
+            .github
+            .accounts
+            .iter()
+            .filter_map(|account| {
+                rustpy_vcs::github::Server::new(&account.server, account.provider).ok()
+            })
+            .collect();
+        for (origin, provider) in [
+            (
+                "https://github.com",
+                rustpy_settings::github::Provider::GitHub,
+            ),
+            (
+                "https://gitlab.com",
+                rustpy_settings::github::Provider::GitLab,
+            ),
+        ] {
+            if let Ok(server) = rustpy_vcs::github::Server::new(origin, provider) {
+                servers.push(server);
+            }
+        }
+        for (_, remote) in repo.remotes_with_urls().unwrap_or_default() {
+            for server in &servers {
+                if let Some(repository) = server.remote_repository(&remote) {
+                    for url in crate::github_panel::issue_urls(server, &repository, text) {
+                        ui.hyperlink_to("Open issue", url);
+                    }
+                    return;
+                }
+            }
+        }
     }
 }

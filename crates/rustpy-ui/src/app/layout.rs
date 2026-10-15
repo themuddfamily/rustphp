@@ -136,6 +136,7 @@ const BOTTOM_TOOLS: &[BottomTool] = &[
     BottomTool::Git,
     BottomTool::Branches,
     BottomTool::OtherVcs,
+    BottomTool::PullRequests,
     BottomTool::Find,
     BottomTool::Notifications,
     BottomTool::Documentation,
@@ -728,6 +729,9 @@ impl IdeApp {
         if self.concurrency_panel.is_running() {
             out.push("Concurrency capture".into());
         }
+        if self.github.busy() {
+            out.push("Code hosting request".into());
+        }
         if self.py_console.is_running() {
             out.push("Python Console".into());
         }
@@ -946,6 +950,7 @@ impl IdeApp {
         self.concurrency_panel.stop();
         self.stop_retained_measurements();
         self.git_panel.branch_workspace.cancel_jobs();
+        self.github.cancel();
         if self.py_console.is_running() {
             self.py_console.stop();
         }

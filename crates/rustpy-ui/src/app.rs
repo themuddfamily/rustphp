@@ -109,7 +109,6 @@ mod generate_methods_ui;
 mod git_accessibility_tests;
 mod git_ops;
 mod vcs_mapping_ui;
-mod vcs_oauth;
 mod vcs_operations;
 mod other_vcs_ui;
 mod git_workflows;
@@ -185,6 +184,7 @@ mod project_structure;
 mod testing_ui;
 mod concurrency_ui;
 mod branch_workspace;
+mod github_ui;
 mod project_view_features;
 mod push_dialog;
 #[cfg(test)]
@@ -502,6 +502,7 @@ enum BottomTool {
     Profiler,
     Concurrency,
     Branches,
+    PullRequests,
     HttpClient,
     Database,
     Diagram,
@@ -541,6 +542,7 @@ impl BottomTool {
             BottomTool::Profiler => "Profiler",
             BottomTool::Concurrency => "Concurrency Diagram",
             BottomTool::Branches => "Branches",
+            BottomTool::PullRequests => "Pull Requests",
             BottomTool::HttpClient => "HTTP Client",
             BottomTool::Database => "Database",
             BottomTool::Diagram => "Diagram",
@@ -557,6 +559,7 @@ enum LeftTool {
 }
 
 enum Dialog {
+    GitHubModal,
     None,
     GoToLine(String),
     MakeWritable {
@@ -762,6 +765,7 @@ pub struct IdeApp {
     git_panel: GitPanel,
     vcs_workspace: vcs_mapping_ui::VcsWorkspace,
     other_vcs_workspace: other_vcs_ui::OtherVcsWorkspace,
+    github:github_ui::State,
     py_console: crate::console_workspace::ConsoleWorkspace,
     find_in_files: FindInFiles,
     everywhere: SearchEverywhere,
@@ -1042,6 +1046,7 @@ impl IdeApp {
             git_panel: GitPanel::default(),
             vcs_workspace: Default::default(),
             other_vcs_workspace: Default::default(),
+            github:github_ui::State::default(),
             py_console: crate::console_workspace::ConsoleWorkspace::default(),
             find_in_files: FindInFiles::default(),
             everywhere: SearchEverywhere::default(),
@@ -5692,6 +5697,14 @@ impl IdeApp {
                     }
                 }
             }
+            GitHubPullRequests => self.open_github(),
+            GitHubAccounts => self.open_settings_page("github"),
+            GitHubShareProject => self.handle_github_event(crate::github_panel::Event::NewShare),
+            GitHubCreateGist => self.github_gist(None),
+            GitHubCreatePullRequest => self.github_new_pull(None),
+            GitHubCloneRepo => self.open_github_repositories(true),
+            GitHubOpenOnWeb => self.github_open_file(),
+            GitHubOpenIssue => self.github_open_issue(),
             GitBranches => self.dialog = Dialog::Branches,
             CompareWithClipboard => self.compare_with_clipboard(ctx),
             CompareFiles => {
@@ -7215,7 +7228,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Git", |ui| {
-                for a in [Action::Commit, Action::Push, Action::UpdateProject, Action::VcsPopup, Action::GitBranches, Action::ShowDiff, Action::VcsShowNextChangeMarker, Action::VcsShowPrevChangeMarker, Action::ShowFileHistory, Action::Annotate, Action::StashChanges, Action::AddToGitignore, Action::ToggleGitView, Action::GitFetch, Action::ManageRemotes] {
+                for a in [Action::Commit, Action::Push, Action::UpdateProject, Action::VcsPopup, Action::GitBranches, Action::GitHubPullRequests, Action::GitHubAccounts, Action::GitHubShareProject, Action::GitHubCreateGist, Action::GitHubCreatePullRequest, Action::GitHubCloneRepo, Action::GitHubOpenOnWeb, Action::GitHubOpenIssue, Action::ShowDiff, Action::VcsShowNextChangeMarker, Action::VcsShowPrevChangeMarker, Action::ShowFileHistory, Action::Annotate, Action::StashChanges, Action::AddToGitignore, Action::ToggleGitView, Action::GitFetch, Action::ManageRemotes] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -8720,6 +8733,7 @@ impl IdeApp {
                 if self.settings.run_console!=self.run_panel.settings {self.settings.run_console=self.run_panel.settings.clone();let _=self.settings.save();}
                 for event in events {self.handle_run_panel_event(event);}
             }
+            BottomTool::PullRequests => self.github_panel_ui(ui,&theme),
             BottomTool::Branches => self.branch_workspace_docked_ui(ui,&theme),
             BottomTool::OtherVcs => self.other_vcs_tool_window(ui),
             BottomTool::Git => {
@@ -8747,6 +8761,7 @@ impl IdeApp {
                 let mut refresh = false;
                 for ev in events {
                     match ev {
+                        GitEvent::GitHubCommit {root,commit} => self.github_open_commit(root,commit),
                         GitEvent::BranchWorkspace(event) => self.handle_branch_workspace_event(event),
                         GitEvent::Invoke{root,action} => self.invoke_operation_action(root,action,ui.ctx()),
                         GitEvent::OpenRepository(root) => self.request_open_project(&root),
@@ -9555,6 +9570,7 @@ impl IdeApp {
                     self.dialog = Dialog::RunConfigurations;
                 }
             }
+            Dialog::GitHubModal => self.github_dialog(ctx),
             Dialog::Branches => self.branches_dialog(ctx),
             Dialog::UpdateProject(st) => self.update_project_dialog(ctx, st),
             Dialog::Push(st) => self.push_dialog(ctx, st),
@@ -11178,6 +11194,7 @@ impl eframe::App for IdeApp {
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
+        self.poll_github(&ctx);
         self.poll_branch_workspace_jobs(&ctx);
         self.poll_git_jobs(&ctx);
         self.sync_inspection_highlighting();
@@ -11886,6 +11903,7 @@ impl eframe::App for IdeApp {
                 "git" => Some(BottomTool::Git),
                 "branches" => Some(BottomTool::Branches),
                 "other-vcs" | "svn" | "mercurial" | "perforce" => Some(BottomTool::OtherVcs),
+                "pull-requests" => Some(BottomTool::PullRequests),
                 "run" => Some(BottomTool::Run),
                 "terminal" => Some(BottomTool::Terminal),
                 "problems" => Some(BottomTool::Problems),

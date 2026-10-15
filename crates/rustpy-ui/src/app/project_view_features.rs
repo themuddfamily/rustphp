@@ -17,8 +17,6 @@ pub(super) struct ProjectViewUi {
     analysis_job: Option<TaskHandle<(Vec<(PathBuf, TextRange, String)>, u64)>>,
     analysis_title: String,
     project_owner: Option<std::sync::Weak<Analysis>>,
-    gist_dialog: Option<(PathBuf, String, String, bool)>,
-    gist_job: Option<TaskHandle<String>>,
     queued_format: std::collections::VecDeque<(PathBuf, Action)>,
     queued_delete: std::collections::VecDeque<PathBuf>,
     analysis_owner: Option<(std::sync::Weak<Analysis>, u64)>,
@@ -29,16 +27,12 @@ impl ProjectViewUi {
     pub(super) fn modal_active(&self) -> bool {
         self.transfer.is_some()
             || self.delete.is_some()
-            || self.gist_dialog.is_some()
             || self.error.is_some()
     }
 }
 impl Drop for ProjectViewUi {
     fn drop(&mut self) {
         if let Some(job) = &self.analysis_job {
-            job.cancel();
-        }
-        if let Some(job) = &self.gist_job {
             job.cancel();
         }
     }
@@ -699,21 +693,8 @@ impl IdeApp {
             self.set_status(error.to_string());
         }
     }
-    pub(super) fn project_create_gist(&mut self, path: PathBuf, _ctx: &egui::Context) {
-        self.open_file(&path);
-        let Some(index) = self
-            .active
-            .filter(|index| self.tabs[*index].state.path.as_deref() == Some(&path))
-        else {
-            return;
-        };
-        let text = self.tabs[index].state.doc.text().to_string();
-        if text.len() > 1024 * 1024 {
-            self.set_status("Gist input exceeds 1 MiB");
-            return;
-        }
-        self.project_view.gist_dialog = Some((path, text, String::new(), false));
-        self.focus_editor = false;
+    pub(super) fn project_create_gist(&mut self,path:PathBuf,_ctx:&egui::Context){
+        self.github_gist(Some(path));
     }
 
     /// Reuse the authenticated Gist preview for retained console output.
@@ -1033,7 +1014,6 @@ impl IdeApp {
         {
             self.project_view.transfer = None;
             self.project_view.delete = None;
-            self.project_view.gist_dialog = None;
             self.project_view.error = None;
             self.project_view.queued_delete.clear();
             if let Some(project) = &mut self.project {
@@ -1060,10 +1040,6 @@ impl IdeApp {
             self.project_view.transfer = None;
             self.project_view.queued_format.clear();
             self.project_view.queued_delete.clear();
-            if let Some(job) = self.project_view.gist_job.take() {
-                job.cancel();
-            }
-            self.project_view.gist_dialog = None;
             self.project_view.project_owner = None;
         }
         if let Some(result) = self
@@ -1097,109 +1073,6 @@ impl IdeApp {
         }
         if self.project_view.analysis_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        }
-        if let Some(result) = self
-            .project_view
-            .gist_job
-            .as_mut()
-            .and_then(|job| job.try_result())
-        {
-            self.project_view.gist_job = None;
-            match result {
-                Ok(url) => {
-                    self.set_status(format!("Created Gist: {url}"));
-                    ctx.open_url(egui::OpenUrl::new_tab(url));
-                }
-                Err(error) => {
-                    self.project_view.error = Some(format!(
-                        "GitHub CLI: {error}. Configure gh auth login before creating a gist."
-                    ))
-                }
-            }
-        }
-        if self.project_view.gist_job.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        }
-        if let Some((path, text, mut description, mut public)) =
-            self.project_view.gist_dialog.take()
-        {
-            let mut open = true;
-            let mut publish = false;
-            egui::Window::new("Create GitHub Gist")
-                .open(&mut open)
-                .show(ctx, |ui| {
-                    ui.label(format!(
-                        "Publish {} ({} bytes) through your authenticated GitHub CLI",
-                        path.display(),
-                        text.len()
-                    ));
-                    ui.label("Description");
-                    ui.text_edit_singleline(&mut description);
-                    ui.checkbox(&mut public, "Public (otherwise secret link)");
-                    egui::ScrollArea::vertical()
-                        .max_height(160.0)
-                        .show(ui, |ui| {
-                            ui.monospace(text.chars().take(4096).collect::<String>());
-                        });
-                    publish = ui
-                        .add_enabled(!self.safe_mode, egui::Button::new("Publish Gist"))
-                        .clicked();
-                    if self.safe_mode {
-                        ui.label("Trust the project before starting external commands.");
-                    }
-                });
-            if publish {
-                let filename = path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
-                self.project_view.gist_job =
-                    Some(TaskManager::global().task("Creating GitHub Gist").spawn(
-                        move |progress| {
-                            let mut command = std::process::Command::new("gh");
-                            command.args([
-                                "gist",
-                                "create",
-                                "--filename",
-                                &filename,
-                                "--desc",
-                                &description,
-                            ]);
-                            if public {
-                                command.arg("--public");
-                            }
-                            command.arg("-");
-                            let output = rustpy_format::candidate::external_command_output(
-                                &text,
-                                command,
-                                rustpy_format::candidate::FormatterLimits {
-                                    max_input_bytes: 1024 * 1024,
-                                    max_stdout_bytes: 8192,
-                                    max_stderr_bytes: 65536,
-                                    timeout: std::time::Duration::from_secs(30),
-                                },
-                                false,
-                                progress.token(),
-                            )
-                            .map_err(|error| rustpy_core::TaskError::Failed(error.to_string()))?;
-                            let url = String::from_utf8(output).map_err(|error| {
-                                rustpy_core::TaskError::Failed(error.to_string())
-                            })?;
-                            let url = url.trim();
-                            if !url.starts_with("https://gist.github.com/")
-                                || url.chars().any(char::is_whitespace)
-                            {
-                                return Err(rustpy_core::TaskError::Failed(
-                                    "Unexpected Gist URL".into(),
-                                ));
-                            }
-                            Ok(url.to_owned())
-                        },
-                    ));
-            } else if open {
-                self.project_view.gist_dialog = Some((path, text, description, public));
-            }
         }
         if self.bg.external_formatter.is_none() && self.bg.reformat.is_none() && matches!(self.dialog, Dialog::None) {
             if let Some(path) = self.project_view.queued_delete.pop_front() {

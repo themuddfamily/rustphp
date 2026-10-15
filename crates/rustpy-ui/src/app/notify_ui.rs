@@ -251,6 +251,7 @@ impl IdeApp {
         self.settings_ui.page = match page {
             "interpreter" => settings_ui::SettingsPage::Interpreter,
             "project-structure" => settings_ui::SettingsPage::ProjectStructure,
+            "github" => settings_ui::SettingsPage::GitHub,
             "notifications" => settings_ui::SettingsPage::Notifications,
             _ => settings_ui::SettingsPage::Appearance,
         };

@@ -44,6 +44,7 @@ pub(super) enum SettingsPage {
     Terminal,
     VersionControl,
     DiffMerge,
+    GitHub,
     TrustedLocations,
     SharedIndexes,
     Debugger,
@@ -91,6 +92,7 @@ impl SettingsPage {
             SettingsPage::PythonStubs => "Project › Python Stubs",
             SettingsPage::ProjectStructure => "Project › Project Structure",
             SettingsPage::Terminal => "Tools › Terminal",
+            SettingsPage::GitHub => "Version Control › GitHub",
             SettingsPage::VersionControl => "Version Control › Git",
             SettingsPage::DiffMerge => "Version Control › Diff & Merge",
             SettingsPage::TrustedLocations => "Build, Execution, Deployment › Trusted Locations",
@@ -98,7 +100,9 @@ impl SettingsPage {
             SettingsPage::PythonConsole => "Build, Execution, Deployment › Python Console",
             SettingsPage::Coverage => "Build, Execution, Deployment › Python Coverage",
             SettingsPage::Profiler => "Build, Execution, Deployment › Python Profiler",
-            SettingsPage::Concurrency => "Build, Execution, Deployment › Thread Concurrency Visualization",
+            SettingsPage::Concurrency => {
+                "Build, Execution, Deployment › Thread Concurrency Visualization"
+            }
             SettingsPage::Debugger => "Build, Execution, Deployment › Python Debugger",
             SettingsPage::Plugins => "Plugins",
             SettingsPage::HttpProxy => "Appearance & Behavior › System Settings › HTTP Proxy",
@@ -150,12 +154,22 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("Project Structure", SettingsPage::ProjectStructure),
         ],
     ),
-    ("Version Control", &[("Git", SettingsPage::VersionControl),("Diff & Merge",SettingsPage::DiffMerge)]),
+    (
+        "Version Control",
+        &[
+            ("Git", SettingsPage::VersionControl),
+            ("Diff & Merge", SettingsPage::DiffMerge),
+            ("GitHub", SettingsPage::GitHub),
+        ],
+    ),
     (
         "Build, Execution, Deployment",
         &[
             ("Python Debugger", SettingsPage::Debugger),
-            ("Thread Concurrency Visualization", SettingsPage::Concurrency),
+            (
+                "Thread Concurrency Visualization",
+                SettingsPage::Concurrency,
+            ),
             ("Python Console", SettingsPage::PythonConsole),
             ("Python Coverage", SettingsPage::Coverage),
             ("Python Profiler", SettingsPage::Profiler),
@@ -241,7 +255,7 @@ pub(super) struct SettingsUi {
     pub scheme_tag: Option<HighlightTag>,
     pub scheme_save_name: String,
     pub code_style: super::code_style_ui::State,
-    pub python_style_page:String,
+    pub python_style_page: String,
     pub scheme_advanced: super::scheme_editor::State,
     pub ui_theme_file: String,
     pub ui_theme_entries: Option<Vec<(String, Result<rustpy_settings::ui_themes::Theme, String>)>>,
@@ -480,7 +494,8 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 || old.semantic_highlighting != new.semantic_highlighting
         }
         SettingsPage::CodeStyle => {
-            old.save_actions != new.save_actions || old.code_style != new.code_style
+            old.save_actions != new.save_actions
+                || old.code_style != new.code_style
                 || old.code_style_schemes != new.code_style_schemes
                 || old.copyright != new.copyright
                 || old.copyright_profiles != new.copyright_profiles
@@ -540,7 +555,9 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::ExternalDocumentation => old.external_doc_urls != new.external_doc_urls,
         SettingsPage::AiAssistant => old.ai != new.ai,
         SettingsPage::Terminal => old.terminal != new.terminal,
-        SettingsPage::VersionControl => old.vcs != new.vcs || old.local_history != new.local_history,
+        SettingsPage::VersionControl => {
+            old.vcs != new.vcs || old.local_history != new.local_history
+        }
         SettingsPage::DiffMerge => old.diff_merge != new.diff_merge,
         SettingsPage::TrustedLocations => {
             old.trusted_locations != new.trusted_locations
@@ -550,6 +567,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::Coverage => old.coverage != new.coverage,
         SettingsPage::Profiler => old.profiler != new.profiler,
         SettingsPage::Concurrency => old.concurrency != new.concurrency,
+        SettingsPage::GitHub => old.github != new.github,
         SettingsPage::Debugger => old.debugger != new.debugger,
         SettingsPage::TextMateBundles => old.textmate_bundles != new.textmate_bundles,
         SettingsPage::Plugins => old.plugin_catalog_url != new.plugin_catalog_url,
@@ -1390,6 +1408,7 @@ impl IdeApp {
                         if ui.button("Add environment variable").clicked() { s.environment.entry("NEW_VARIABLE".into()).or_default(); }
                     }
                     SettingsPage::Concurrency => self.page_concurrency(ui),
+                    SettingsPage::GitHub => self.github_accounts_page(ui),
                     SettingsPage::Debugger => self.page_debugger(ui),
                     SettingsPage::Plugins => self.page_plugins(ui),
                     SettingsPage::HttpProxy => self.page_http_proxy(ui),
@@ -2584,16 +2603,37 @@ impl IdeApp {
             });
         }
         ui.checkbox(&mut cs.format_on_save, "Reformat code on save");
-        ui.checkbox(&mut cs.format_whole_file_on_save, "Whole-file save formatting (including inactive editors)");
+        ui.checkbox(
+            &mut cs.format_whole_file_on_save,
+            "Whole-file save formatting (including inactive editors)",
+        );
         ui.checkbox(&mut cs.optimize_imports_on_save, "Optimize imports on save");
-        ui.checkbox(&mut cs.optimize_imports_on_commit, "Optimize imports before commit (checked files only)");
-        ui.checkbox(&mut cs.optimize_imports_on_fly, "Optimize imports on the fly (after editing pauses)");
-        ui.checkbox(&mut cs.preview_optimize_imports, "Preview explicit Optimize Imports");
-        ui.checkbox(&mut cs.add_unambiguous_imports_on_fly, "Add unambiguous imports on the fly");
-        ui.checkbox(&mut cs.show_import_popup, "Show import popup for classes and static methods");
+        ui.checkbox(
+            &mut cs.optimize_imports_on_commit,
+            "Optimize imports before commit (checked files only)",
+        );
+        ui.checkbox(
+            &mut cs.optimize_imports_on_fly,
+            "Optimize imports on the fly (after editing pauses)",
+        );
+        ui.checkbox(
+            &mut cs.preview_optimize_imports,
+            "Preview explicit Optimize Imports",
+        );
+        ui.checkbox(
+            &mut cs.add_unambiguous_imports_on_fly,
+            "Add unambiguous imports on the fly",
+        );
+        ui.checkbox(
+            &mut cs.show_import_popup,
+            "Show import popup for classes and static methods",
+        );
         ui.checkbox(&mut cs.rearrange_on_save, "Rearrange code on save");
         ui.checkbox(&mut cs.cleanup_on_save, "Code cleanup on save");
-        ui.checkbox(&mut cs.show_reformat_dialog, "Show Reformat File dialog (Ctrl+Alt+L)");
+        ui.checkbox(
+            &mut cs.show_reformat_dialog,
+            "Show Reformat File dialog (Ctrl+Alt+L)",
+        );
         ui.add_space(8.0);
         self.save_action_settings(ui);
         self.copyright_profiles_panel(ui);
@@ -2770,7 +2810,9 @@ impl IdeApp {
         let interpreters = p.interpreters.clone();
         let current = p.interpreter.as_ref().map(|i| i.path.clone());
         ui.heading("Python Interpreter");
-        if ui.button("Add New Interpreter / Show All…").clicked() { self.open_interpreter_management(); }
+        if ui.button("Add New Interpreter / Show All…").clicked() {
+            self.open_interpreter_management();
+        }
         let mut select: Option<Interpreter> = None;
         egui::Grid::new("interp_grid")
             .num_columns(3)
@@ -2782,13 +2824,21 @@ impl IdeApp {
                     if ui.radio(is_cur, format!("Python {}", i.version)).clicked() && !is_cur {
                         select = Some(i.clone());
                     }
-                    ui.label(egui::RichText::new(&i.kind).color(theme.text_dim)).on_hover_ui(|ui| {
-                        if let Some(Ok(metadata)) = rustpy_project::interpreter::cached_probe(&i.path) {
-                            ui.label(format!("{} / {} bit", metadata.architecture, metadata.bits));
-                            ui.label(metadata.full_version);
-                            for (name, path) in metadata.sysconfig { ui.label(format!("{name}: {}", path.display())); }
-                        }
-                    });
+                    ui.label(egui::RichText::new(&i.kind).color(theme.text_dim))
+                        .on_hover_ui(|ui| {
+                            if let Some(Ok(metadata)) =
+                                rustpy_project::interpreter::cached_probe(&i.path)
+                            {
+                                ui.label(format!(
+                                    "{} / {} bit",
+                                    metadata.architecture, metadata.bits
+                                ));
+                                ui.label(metadata.full_version);
+                                for (name, path) in metadata.sysconfig {
+                                    ui.label(format!("{name}: {}", path.display()));
+                                }
+                            }
+                        });
                     ui.label(
                         egui::RichText::new(i.path.display().to_string())
                             .color(theme.text_dim)
@@ -2818,8 +2868,14 @@ impl IdeApp {
             );
             if ui.button("Add").clicked() {
                 let path = PathBuf::from(self.settings_ui.interpreter_input.trim());
-                match rustpy_project::interpreter_remote::DiscoveryJob::local(path, !self.safe_mode) {
-                    Ok(job) => self.pending_dialog = Some(Dialog::InterpreterProbe { root: root.clone(), job }),
+                match rustpy_project::interpreter_remote::DiscoveryJob::local(path, !self.safe_mode)
+                {
+                    Ok(job) => {
+                        self.pending_dialog = Some(Dialog::InterpreterProbe {
+                            root: root.clone(),
+                            job,
+                        })
+                    }
                     Err(error) => self.settings_ui.message = Some(error),
                 }
             }
@@ -2835,18 +2891,41 @@ impl IdeApp {
                 error: None,
             });
         }
-        for candidate in rustpy_project::interpreter_remote::configured_candidates(&Settings::config_dir().join("interpreters"), &root) {
+        for candidate in rustpy_project::interpreter_remote::configured_candidates(
+            &Settings::config_dir().join("interpreters"),
+            &root,
+        ) {
             ui.horizontal(|ui| {
                 ui.label(candidate.label());
-                if ui.add_enabled(!self.safe_mode, egui::Button::new("Discover configured interpreter")).clicked() {
-                    match rustpy_project::interpreter_remote::DiscoveryJob::remote(candidate.clone(), Settings::config_dir().join("interpreters"), !self.safe_mode) {
-                        Ok(job) => self.pending_dialog = Some(Dialog::InterpreterProbe { root: root.clone(), job }),
+                if ui
+                    .add_enabled(
+                        !self.safe_mode,
+                        egui::Button::new("Discover configured interpreter"),
+                    )
+                    .clicked()
+                {
+                    match rustpy_project::interpreter_remote::DiscoveryJob::remote(
+                        candidate.clone(),
+                        Settings::config_dir().join("interpreters"),
+                        !self.safe_mode,
+                    ) {
+                        Ok(job) => {
+                            self.pending_dialog = Some(Dialog::InterpreterProbe {
+                                root: root.clone(),
+                                job,
+                            })
+                        }
                         Err(error) => self.settings_ui.message = Some(error),
                     }
                 }
             });
         }
-        if let Some(path) = self.project.as_ref().and_then(|p| p.tree.model().sdk).or(self.effective_workspace().interpreter) {
+        if let Some(path) = self
+            .project
+            .as_ref()
+            .and_then(|p| p.tree.model().sdk)
+            .or(self.effective_workspace().interpreter)
+        {
             if !interpreters.iter().any(|i| i.path == path) && !discovering {
                 let label = rustpy_project::interpreter::cached_probe(&path).and_then(Result::err)
                     .map(|invalid| invalid.label()).unwrap_or_else(|| format!("Invalid interpreter: {} (saved SDK is unavailable or could not be probed)", path.display()));

@@ -1188,8 +1188,10 @@ impl IdeApp {
             return;
         }
         let mut start = false;
+        let mut github_picker=false;
         egui::Window::new("Get from Version Control").collapsible(false).resizable(false).default_width(560.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             let running = st.job.is_some();
+            if ui.add_enabled(!running,egui::Button::new("GitHub repositories…")).clicked(){github_picker=true;}
             ui.add_enabled_ui(!running, |ui| {
                 egui::Grid::new("clone_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     ui.label("URL:");
@@ -1227,6 +1229,7 @@ impl IdeApp {
                 cancel = true;
             }
         });
+        if github_picker {self.github.clone_directory=Some(PathBuf::from(&st.dir));self.open_github_repositories(true);return;}
         if start {
             let url = st.url.trim().to_string();
             let parent = PathBuf::from(st.dir.trim());

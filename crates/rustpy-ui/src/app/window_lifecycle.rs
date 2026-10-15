@@ -401,6 +401,7 @@ impl IdeApp {
         self.cancel_project_tasks();
         self.cancel_interpreter_management();
         self.git_panel.branch_workspace.cancel_jobs();
+        self.github.cancel();
         if let Some(setup) = &mut self.pending_venv {
             setup.stop_quit_process();
         }
@@ -418,11 +419,13 @@ impl IdeApp {
         self.search_everywhere_gesture.reset();
         if self.coordinated_quit_committed {
             self.poll_branch_workspace_jobs(ctx);
+            self.poll_github(ctx);
             self.poll_svg_previews(ctx);
             self.poll_directory_comparison(ctx);
             self.poll_native_skeletons(ctx);
             self.poll_run_workflows(ctx);
             if self.shell_defer_committed_close
+                || self.github.busy()
                 || !self.git_panel.branch_workspace.pending.is_empty()
                 || self.svg_jobs.is_active()
                 || (self.directory_comparisons_pending()
@@ -528,6 +531,9 @@ impl IdeApp {
         }
         if !self.git_panel.branch_workspace.pending.is_empty() {
             labels.push("Branch workspace operation".into());
+        }
+        if self.github.busy() {
+            labels.push("Code hosting request".into());
         }
         if self.svg_jobs.is_active() {
             labels.push("SVG preview".into());
@@ -654,7 +660,10 @@ impl IdeApp {
                             self.interpreter_management_stamps(),
                             self.run_workflow_stamps(),
                             self.git_panel.log_lifecycle_stamp(),
-                            self.git_panel.branch_workspace.job_stamp()
+                            (
+                                self.git_panel.branch_workspace.job_stamp(),
+                                self.github.stamp()
+                            )
                         )
                     )
                 ),

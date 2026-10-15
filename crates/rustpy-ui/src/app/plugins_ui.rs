@@ -1241,3 +1241,12 @@ mod tests {
         );
     }
 }
+
+impl super::IdeApp {
+    pub(super) fn github_find_plugin(&mut self, provider: String) {
+        self.settings_ui.plugins.tab = PluginsTab::Marketplace;
+        self.settings_ui.plugins.search = provider;
+        self.settings_ui.page = super::settings_ui::SettingsPage::Plugins;
+        self.dialog = super::Dialog::Settings;
+    }
+}

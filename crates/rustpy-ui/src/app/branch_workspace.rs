@@ -228,6 +228,7 @@ impl IdeApp {
                 ],
             }),
             Command::Remotes => self.open_remotes_dialog(),
+            Command::CreatePullRequest(branch) => self.github_new_pull(Some(branch)),
             Command::ShowWindow => {
                 self.bottom = Some(BottomTool::Branches);
                 self.dialog = Dialog::None;

@@ -72,6 +72,7 @@ pub const KNOWN_GROUPS: &[&str] = &[
     "External Tools",
     "File Watcher",
     "Git",
+    "GitHub",
     "Project Setup",
     "Project Structure",
     "Python Interpreter",

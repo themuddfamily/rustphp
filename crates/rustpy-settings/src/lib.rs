@@ -32,6 +32,7 @@ pub mod sphinx;
 pub mod testing;
 pub mod concurrency;
 pub mod branches;
+pub mod github;
 pub mod style_inspections;
 pub mod tab_policy;
 pub mod tasks;
@@ -1037,6 +1038,7 @@ pub struct Settings {
     pub sphinx: sphinx::SphinxSettings,
     pub testing: testing::TestingSettings,
     pub concurrency: concurrency::ConcurrencySettings,
+    pub github: github::GitHubSettings,
     pub recent_projects: Vec<PathBuf>,
     pub reopen_last_project: bool,
     pub confirm_exit: bool,

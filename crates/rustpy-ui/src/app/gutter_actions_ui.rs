@@ -132,6 +132,7 @@ impl IdeApp {
         self.gutter_actions.request = Some(request);
     }
     pub(super) fn gutter_actions_intent(&mut self, index: usize, intent: Intent) {
+        if let Kind::ReviewComment(id)=intent.kind { self.open_github_review_comment(index,id); return; }
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
@@ -165,6 +166,7 @@ impl IdeApp {
         }
         let tab = &self.tabs[index];
         let locations = match intent.kind {
+            Kind::ReviewComment(_) => return,
             Kind::QuickFix => {
                 if !analysis_jobs::current_quick_fixes(&tab.state)
                     .iter()

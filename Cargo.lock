@@ -4556,11 +4556,14 @@ dependencies = [
  "log",
  "regex",
  "rustpy-core",
+ "rustpy-net",
+ "rustpy-secrets",
  "rustpy-settings",
  "serde",
  "serde_json",
  "similar 3.2.0",
  "tempfile",
+ "ureq",
  "url",
 ]
 

@@ -28,9 +28,6 @@ pub(super) struct VcsWorkspace {
     path_input: String,
     version: Option<std::sync::mpsc::Receiver<String>>,
     last_incoming: f64,
-    oauth: Option<std::sync::mpsc::Receiver<super::vcs_oauth::Event>>,
-    authorization_code: Option<(String, String)>,
-    authenticated: bool,
     last_file: Option<PathBuf>,
 }
 impl IdeApp {
@@ -93,7 +90,9 @@ impl IdeApp {
                         && self.git_panel.message.trim() == pending.message
                         && self.git_panel.amend == pending.amend
                     {
-                        if self.git_panel.commit_workspace.clear_message_after_commit {self.git_panel.message.clear();}
+                        if self.git_panel.commit_workspace.clear_message_after_commit {
+                            self.git_panel.message.clear();
+                        }
                         self.git_panel.amend = false;
                     }
                     self.git_panel.last_refresh = -100.0;
@@ -118,38 +117,16 @@ impl IdeApp {
                         }
                     }
                 }
-                Err(error) => {self.git_panel.commit_workspace.failure=Some(error.clone());self.report_git_status(format!("Commit failed: {error}"));},
+                Err(error) => {
+                    self.git_panel.commit_workspace.failure = Some(error.clone());
+                    self.report_git_status(format!("Commit failed: {error}"));
+                }
             }
         }
         if self.vcs_workspace.commit.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         rustpy_vcs::policy::configure(&self.settings.vcs.preferences);
-        while let Some(event) = self
-            .vcs_workspace
-            .oauth
-            .as_ref()
-            .and_then(|rx| rx.try_recv().ok())
-        {
-            match event {
-                super::vcs_oauth::Event::Code { uri, code } => {
-                    self.vcs_workspace.authorization_code = Some((uri, code))
-                }
-                super::vcs_oauth::Event::Token(token) => {
-                    rustpy_vcs::policy::github_authorization(super::vcs_oauth::authorization(
-                        &token,
-                    ));
-                    self.vcs_workspace.authenticated = true;
-                    self.vcs_workspace.authorization_code = None;
-                    self.vcs_workspace.oauth = None;
-                }
-                super::vcs_oauth::Event::Error(error) => {
-                    self.settings_ui.message = Some(error);
-                    self.vcs_workspace.oauth = None;
-                    self.vcs_workspace.authorization_code = None;
-                }
-            }
-        }
         let root = self
             .project
             .as_ref()
@@ -161,9 +138,6 @@ impl IdeApp {
                 project: root.clone(),
                 mappings: DirectoryMappings::load(&root),
                 commit: previous.commit.take(),
-                oauth: previous.oauth.take(),
-                authorization_code: previous.authorization_code.take(),
-                authenticated: previous.authenticated,
                 version: previous.version.take(),
                 integration_job: previous.integration_job.take(),
                 integration_project: previous.integration_project.clone(),
@@ -217,9 +191,6 @@ impl IdeApp {
                 .id(egui::Id::new("vcs_unregistered_roots"))
                 .resizable(false)
                 .show(ctx, |ui| self.vcs_roots_ui(ui));
-        }
-        if self.vcs_workspace.oauth.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         let candidate = self
             .active
@@ -395,7 +366,14 @@ impl IdeApp {
     pub(super) fn vcs_mapping_settings(&mut self, ui: &mut egui::Ui) {
         ui.separator();
         ui.heading("Directory mappings");
-        if !self.vcs_workspace.mappings.providers.is_empty() && ui.button("Open Mercurial / SVN / Perforce tool window").clicked(){self.dialog=Dialog::None;self.bottom=Some(BottomTool::OtherVcs);}
+        if !self.vcs_workspace.mappings.providers.is_empty()
+            && ui
+                .button("Open Mercurial / SVN / Perforce tool window")
+                .clicked()
+        {
+            self.dialog = Dialog::None;
+            self.bottom = Some(BottomTool::OtherVcs);
+        }
         self.vcs_roots_ui(ui);
         ui.horizontal(|ui| {
             ui.label("VCS provider");
@@ -517,31 +495,11 @@ impl IdeApp {
             ui.label("SSH private key");
             ui.text_edit_singleline(&mut p.ssh_key);
         });
-        ui.horizontal(|ui| {
-            ui.label("GitHub OAuth application client ID");
-            ui.text_edit_singleline(&mut p.github_client_id);
-        });
         if ui
-            .add_enabled(
-                !p.github_client_id.trim().is_empty() && self.vcs_workspace.oauth.is_none(),
-                egui::Button::new("Sign in to GitHub with device code"),
-            )
+            .button("GitHub accounts, tokens and OAuth device sign-in…")
             .clicked()
         {
-            self.vcs_workspace.oauth = Some(super::vcs_oauth::start(
-                p.github_client_id.trim().to_string(),
-            ));
-        }
-        if let Some((uri, code)) = &self.vcs_workspace.authorization_code {
-            ui.hyperlink_to("Open GitHub authorization", uri);
-            ui.label(format!("Enter device code: {code}"));
-        }
-        if self.vcs_workspace.authenticated {
-            ui.label("GitHub HTTPS authenticated for this session");
-            if ui.button("Sign out").clicked() {
-                rustpy_vcs::policy::github_authorization(String::new());
-                self.vcs_workspace.authenticated = false;
-            }
+            self.settings_ui.page = SettingsPage::GitHub;
         }
         ui.separator();
         ui.heading("Commit");

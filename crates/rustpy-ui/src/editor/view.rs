@@ -30,6 +30,7 @@ type ColorCache = (
 
 /// Per-tab view state that is not part of the document model.
 pub struct EditorView {
+    pub review_comments:Vec<super::review_comments::Marker>,
     pub clipboard_payload: Option<super::commands::clipboard_payload::ClipboardPayload>,
     pub id: egui::Id,
     smooth_scrolling: Option<bool>,
@@ -183,6 +184,7 @@ impl EditorView {
             typed: String::new(),
             sticky_consumed_click: false,
             gutter_press_owned: false,
+            review_comments:Vec::new(),
             wrap_cache: None,
             wrap_hints: Vec::new(),
             dnd: None,
@@ -644,7 +646,7 @@ pub fn show(
     } else {
         0.0
     };
-    let actions_w = if cfg.gutter_markers.is_empty() && cfg.gutter_quick_fixes.is_empty() {
+    let actions_w = if !view.review_comments.is_empty() {72.0} else if cfg.gutter_markers.is_empty() && cfg.gutter_quick_fixes.is_empty() {
         0.0
     } else {
         54.0
@@ -1646,7 +1648,9 @@ pub fn show(
             if !rendered_doc {
                 let marker = cfg.gutter_markers.iter().find(|m| m.offset <= state.doc.len() && state.doc.line_of(m.offset) == line);
                 let quick = cfg.gutter_quick_fixes.iter().copied().find(|offset| *offset <= state.doc.len() && state.doc.line_of(*offset) == line);
+                let review=view.review_comments.iter().find(|marker|marker.document==state.doc.identity()&&marker.version==state.doc.version()&&marker.offset<=state.doc.len()&&state.doc.line_of(marker.offset)==line);
                 for (lane, offset, kind) in [
+                    (3,review.map(|marker|marker.offset),super::gutter_actions::Kind::ReviewComment(review.map(|marker|marker.id).unwrap_or_default())),
                     (0, quick, super::gutter_actions::Kind::QuickFix),
                     (1, marker.filter(|m| m.has_super).map(|m| m.offset), super::gutter_actions::Kind::Super),
                     (2, marker.filter(|m| m.has_implementations).map(|m| m.offset), super::gutter_actions::Kind::Implementations),
@@ -1660,6 +1664,7 @@ pub fn show(
                             gutter_pointer = true;
                         }
                         let output = super::gutter_actions::show(ui, rect, view.id.with(("gutter_intent", lane, offset)), super::gutter_actions::Intent { offset, kind }, cfg.theme.text);
+                        if lane == 3 { if let Some(review) = review { ui.interact(rect, view.id.with(("review_hover",review.id)), Sense::hover()).on_hover_text(&review.text); } }
                         gutter_pointer |= output.consumed_pointer;
                         if let Some(intent) = output.intent { events.push(ViewEvent::GutterIntent(intent)); }
                     }
