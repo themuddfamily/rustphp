@@ -419,6 +419,24 @@ pub fn status_color(status: FileStatus, theme: &UiTheme) -> Option<Color32> {
 }
 
 impl GitPanel {
+    /// Select the active editor's actual buffer in Local Changes without writing it.
+    pub(crate) fn select_working_file(&mut self, repo: &GitRepo, path: &Path, current: &str) {
+        self.tab = GitTab::LocalChanges;
+        let head_path = self
+            .entries
+            .iter()
+            .find(|entry| entry.path == path)
+            .and_then(|entry| entry.old_path.as_deref())
+            .unwrap_or(path);
+        let old = repo.head_text(head_path).unwrap_or_default();
+        self.diff_text = unified_diff(&old, current, &path.display().to_string());
+        self.local_diff = Some(SideBySide::new(&old, current));
+        self.selected_file = Some(path.to_path_buf());
+    }
+    pub(crate) fn selected_path(&self) -> Option<&Path> {
+        self.selected_file.as_deref()
+    }
+
     pub(crate) fn grammar_issues(
         &self,
     ) -> Result<Vec<rustpy_grammar::Issue>, rustpy_grammar::policy::PolicyError> {

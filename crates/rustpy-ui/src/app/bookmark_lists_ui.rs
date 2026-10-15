@@ -58,6 +58,19 @@ pub(super) fn list_name(bookmark: &Bookmark) -> &str {
     }
 }
 impl IdeApp {
+    pub(super) fn reveal_bookmark_path(&mut self, path: &Path) {
+        if let Some(index) = self
+            .bookmarks
+            .iter()
+            .position(|bookmark| bookmark.path == path)
+        {
+            self.bookmark_lists.selected = list_name(&self.bookmarks[index]).to_string();
+            self.bookmark_lists.preview = Some(index);
+        } else {
+            self.set_status("This file has no bookmark; add one with F11");
+        }
+    }
+
     pub(super) fn go_to_numbered_bookmark(&mut self, digit: char) {
         self.reconcile_document_markers();
         let target = self
