@@ -35,6 +35,8 @@ const RIGHT: &[(StripeTool, &str, Action)] = &[
 const BOTTOM: &[(BottomTool, Action)] = &[
     (BottomTool::Terminal, Action::ToggleTerminal),
     (BottomTool::PythonConsole, Action::TogglePythonConsole),
+    (BottomTool::SciView, Action::ToggleSciView),
+    (BottomTool::Documentation,Action::ToggleDocumentationView),
     (BottomTool::Run, Action::ToggleRunView),
     (BottomTool::Debug, Action::ToggleDebugView),
     (BottomTool::Tests, Action::ToggleTestsView),

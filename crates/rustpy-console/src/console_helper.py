@@ -106,7 +106,10 @@ NAMESPACE = MAIN_MODULE.__dict__
 NAMESPACE.update({"__doc__": None, "__builtins__": builtins})
 VALUES = Values(NAMESPACE)
 IPYTHON = None
-CAPTURE_PLOTS = False
+CAPTURE_PLOTS = os.environ.get("RUSTPY_SCIENTIFIC_CAPTURE") == "1"
+if CAPTURE_PLOTS:
+    from rustpy_scientific_plots import scientific_install
+    scientific_install(True)
 DEBUG_ENDPOINT = None
 
 
@@ -370,17 +373,11 @@ def do_inspect(req):
 def capture_plots(rid):
     if not CAPTURE_PLOTS:
         return
-    pyplot = sys.modules.get('matplotlib.pyplot')
-    if pyplot is None:
-        return
     try:
-        for number in pyplot.get_fignums():
-            figure = pyplot.figure(number)
-            image = io.BytesIO()
-            figure.savefig(image, format='png', dpi=100)
-            if image.tell() <= 16 * 1024 * 1024:
-                send(dict(id=rid, event='plot', mime='image/png', data_base64=base64.b64encode(image.getvalue()).decode('ascii')))
-            pyplot.close(figure)
+        from rustpy_scientific_plots import scientific_patch_interactive, scientific_capture
+        scientific_patch_interactive()
+        for plot in scientific_capture():
+            send(dict(id=rid, event='plot', **plot))
     except BaseException:
         STDERR.write(format_traceback())
 
@@ -395,8 +392,12 @@ def configure(req):
                 IPYTHON = InteractiveShell(user_ns=NAMESPACE)
             else:
                 IPYTHON = None
+        if 'interactive_plots' in req:
+            os.environ['RUSTPY_SCIENTIFIC_INTERACTIVE'] = '1' if req['interactive_plots'] else '0'
         if 'plots' in req:
             CAPTURE_PLOTS = bool(req['plots'])
+            from rustpy_scientific_plots import scientific_install
+            scientific_install(CAPTURE_PLOTS)
             if CAPTURE_PLOTS:
                 # Select a headless backend before pyplot is imported.
                 os.environ.setdefault('MPLBACKEND', 'Agg')

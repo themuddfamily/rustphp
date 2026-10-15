@@ -23,9 +23,9 @@ mod documentation_assets;
 mod documentation_view;
 pub mod editor;
 pub mod endpoints_panel;
-pub mod external_tools;
-mod external_tool_workspace;
 mod external_tool_settings;
+mod external_tool_workspace;
+pub mod external_tools;
 pub mod fonts;
 pub mod freeze;
 pub mod git_jobs;
@@ -96,3 +96,6 @@ pub use rustpy_run::redirect_input::{
     helper_main as redirected_input_helper_main, register_host as register_run_host,
 };
 mod task_trackers;
+
+mod scientific_export;
+mod scientific_panel;

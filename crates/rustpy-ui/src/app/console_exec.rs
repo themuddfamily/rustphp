@@ -78,10 +78,11 @@ impl IdeApp {
                 Ok(mut session) => {
                     session.id = self.next_session_id;
                     self.next_session_id += 1;
+                    self.retain_debug_session();
                     self.debug = Some(session);
                     self.bottom = Some(BottomTool::Debug);
                 }
-                Err(error) => self.set_status(format!("Console debugger: {error}")),
+                Err(error) => {self.py_console.scientific_debug_code=None;self.set_status(format!("Console debugger: {error}"));},
             }
         }
     }
@@ -127,6 +128,7 @@ impl IdeApp {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone())),
         );
+        self.py_console.configure_scientific_capture(self.settings.scientific.show_plots,self.settings.scientific.capture_interactive);
         self.py_console.configure(&prefs);
         self.py_console.start(&python, &cwd, &env, &project_root);
         self.py_console.is_running()
@@ -310,6 +312,7 @@ impl IdeApp {
             let mut preferences = self.settings.python_console.clone();
             preferences.add_content_roots = cfg.add_content_roots;
             preferences.add_source_roots = cfg.add_source_roots;
+            self.py_console.configure_scientific_capture(self.settings.scientific.show_plots,self.settings.scientific.capture_interactive);
             self.py_console.configure(&preferences);
             let environment = cfg
                 .env

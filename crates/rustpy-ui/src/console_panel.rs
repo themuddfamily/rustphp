@@ -27,11 +27,15 @@ pub struct PythonConsole {
     semantic_key: Option<(String, u64, usize)>,
     semantic_diagnostics: Vec<rustpy_core::Diagnostic>,
     pub plots_requested: bool,
+    scientific_plot_events:Vec<(String,String)>,
+    scientific_capture:bool,
+    scientific_interactive:bool,
     preferences: rustpy_settings::python_console::PythonConsoleSettings,
     pub settings_requested: bool,
     pub print_requested: Option<String>,
     pub navigate_request: Option<(PathBuf, usize)>,
     pub debugger_endpoint: Option<(String, u16)>,
+    pub scientific_debug_code:Option<String>,
     history_popup: bool,
     show_queue: bool,
     scroll_end: bool,
@@ -86,10 +90,14 @@ impl Default for PythonConsole {
             semantic_key: None,
             semantic_diagnostics: Vec::new(),
             plots_requested: false,
+            scientific_plot_events:Vec::new(),
+            scientific_capture:true,
+            scientific_interactive:true,
             settings_requested: false,
             print_requested: None,
             navigate_request: None,
             debugger_endpoint: None,
+            scientific_debug_code:None,
             history_popup: false,
             show_queue: false,
             scroll_end: true,
@@ -271,17 +279,20 @@ impl PythonConsole {
         let _ = std::fs::create_dir_all(&hist_dir);
         self.history = History::load(&hist_dir);
         self.history_dir = Some(hist_dir);
+        let mut scientific_environment=env.to_vec();
+        scientific_environment.push(("RUSTPY_SCIENTIFIC_CAPTURE".into(),(if self.scientific_capture{"1"}else{"0"}).into()));
+        scientific_environment.push(("RUSTPY_SCIENTIFIC_INTERACTIVE".into(),(if self.scientific_interactive{"1"}else{"0"}).into()));
         match ConsoleSession::start_with_launch_options(
             interpreter,
             cwd,
-            env,
+            &scientific_environment,
             &startup,
             inherit_environment,
             interpreter_options,
         ) {
             Ok(mut s) => {
                 s.use_ipython(self.preferences.use_ipython);
-                s.set_plot_capture(true);
+                s.set_scientific_capture(self.scientific_capture,self.scientific_interactive);
                 self.lines.push(Line::System(format!(
                     "Python console: {}",
                     interpreter.display()
@@ -416,7 +427,20 @@ impl PythonConsole {
     }
 
     /// Asks the interpreter for a JSON table of `expr` (DataFrame, ndarray, list of rows/dicts, dict).
+    pub fn scientific_debug(&mut self,code:String)->bool {
+        if !self.pending_source.is_empty()||self.scientific_debug_code.is_some(){return false;}
+        if let Some(session)=&mut self.session {self.scientific_debug_code=Some(code);session.request_debugger();true}else{false}
+    }
+    pub fn configure_scientific_capture(&mut self, enabled:bool, interactive:bool) {
+        if self.scientific_capture != enabled || self.scientific_interactive != interactive { self.scientific_capture=enabled; self.scientific_interactive=interactive; if let Some(session)=&mut self.session {session.set_scientific_capture(enabled,interactive);} }
+    }
+    pub fn take_scientific_plots(&mut self)->Vec<(String,String)> {std::mem::take(&mut self.scientific_plot_events)}
+    pub fn scientific_refresh(&mut self,name:&str,options:serde_json::Value)->bool {
+        if !self.pending_source.is_empty() {return false;}
+        if let Some(session)=&mut self.session {session.request_scientific_data(name,options);true}else{false}
+    }
     pub fn request_table(&mut self, expr: &str) {
+        self.plots_requested=true;
         if let Some(session) = &mut self.session {
             session.request_data(expr, 0, 1000, 0, 100);
         }
@@ -438,6 +462,7 @@ impl PythonConsole {
                     host, port, error, ..
                 } => {
                     if let Some(error) = error {
+                        self.scientific_debug_code=None;
                         self.error = Some(error);
                     } else {
                         self.debugger_endpoint = Some((host, port));
@@ -452,7 +477,10 @@ impl PythonConsole {
                 ConsoleEvent::Plot {
                     mime, data_base64, ..
                 } => {
+                    self.scientific_plot_events.push((mime.clone(),data_base64.clone()));
+                    while self.scientific_plot_events.len()>64 || self.scientific_plot_events.iter().map(|(_,data)|data.len()).sum::<usize>()>32*1024*1024 {self.scientific_plot_events.remove(0);}
                     self.plots.push((mime, data_base64));
+                    while self.plots.len()>8 || self.plots.iter().map(|(_,data)|data.len()).sum::<usize>()>32*1024*1024 {self.plots.remove(0);self.plot_textures.clear();}
                     self.plots_requested = true;
                 }
                 ConsoleEvent::Page {
@@ -469,7 +497,7 @@ impl PythonConsole {
                         self.lines.push(Line::Stderr(error));
                     }
                     if let Some(table) = table {
-                        self.table_json = Some((table.expression.clone(),serde_json::json!({"columns":table.columns,"rows":table.rows,"total":table.total_rows}).to_string()));
+                        self.table_json = Some((table.expression.clone(),serde_json::to_string(&table).unwrap_or_default()));
                     }
                 }
                 ConsoleEvent::Stdout(t) if t.contains("##rustpy-table##") => {
@@ -545,6 +573,8 @@ impl PythonConsole {
                     executable,
                 } => self.ready = Some(format!("Python {version} ({executable})")),
                 ConsoleEvent::Exited(code) => {
+                    self.scientific_debug_code=None;
+                    self.debugger_endpoint=None;
                     self.lines.push(Line::System(format!(
                         "Process finished with exit code {code}"
                     )));
@@ -553,6 +583,8 @@ impl PythonConsole {
                     self.typed.clear();
                 }
                 ConsoleEvent::Failed(e) => {
+                    self.scientific_debug_code=None;
+                    self.debugger_endpoint=None;
                     self.error = Some(e);
                     self.pending_exec = None;
                     self.typed.clear();
@@ -576,6 +608,9 @@ impl PythonConsole {
 
     /// No answers will come (new or dead process).
     fn forget_requests(&mut self) {
+        self.scientific_debug_code=None;
+        self.debugger_endpoint=None;
+        self.scientific_plot_events.clear();
         self.pending_exec = None;
         self.pending_source.clear();
         self.typed.clear();

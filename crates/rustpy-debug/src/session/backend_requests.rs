@@ -5,17 +5,19 @@ impl DebugSession {
         if !self.is_stopped() {
             return;
         }
-        let options = json!({"offset":self.backend.offset,"rows":if self.backend.rows==0{100}else{self.backend.rows},"columns":if self.backend.columns==0{100}else{self.backend.columns},"slice":self.backend.slice});
-        let wire=format!("(lambda _rp, _value: (__import__('builtins').exec({}, _rp), _rp['render'](_value, {}, {}))[1])({{}}, ({}))",serde_json::to_string(VALUES).unwrap(),serde_json::to_string(kind).unwrap(),serde_json::to_string(&options.to_string()).map(|json|format!("__import__('json').loads({json})")).unwrap(),expression);
+        let options = json!({"offset":self.backend.offset,"rows":if self.backend.rows==0{100}else{self.backend.rows},"columns":if self.backend.columns==0{100}else{self.backend.columns},"slice":self.backend.slice,"col_start":self.backend.scientific_column_offset});
+        let wire=format!("(lambda _rp, _value: (__import__('builtins').exec({}, _rp), _rp['render'](_value, {}, {}))[1])({{}}, ({}))",serde_json::to_string(&format!("{}\n{}\n{}", crate::scientific::TABLE_SOURCE,crate::scientific::PLOT_SOURCE,VALUES)).unwrap(),serde_json::to_string(kind).unwrap(),serde_json::to_string(&options.to_string()).map(|json|format!("__import__('json').loads({json})")).unwrap(),expression);
         self.backend.pending_view = true;
-        self.backend.renderer = kind.into();
+        if kind != "plots" && kind != "plots_disabled" {
+            self.backend.renderer = kind.into();
+        }
         self.request("evaluate",json!({"expression":wire,"context":"repl","frameId":self.current_frame().map(|frame|frame.id)}),Pending::BackendView {expression:expression.into(),kind:kind.into(),epoch:self.stop_epoch});
     }
     pub fn inspect_async_tasks(&mut self) {
         if !self.is_stopped() {
             return;
         }
-        let wire=format!("(lambda _rp: (__import__('builtins').exec({}, _rp), _rp['async_snapshot']())[1])({{}})",serde_json::to_string(VALUES).unwrap());
+        let wire=format!("(lambda _rp: (__import__('builtins').exec({}, _rp), _rp['async_snapshot']())[1])({{}})",serde_json::to_string(&format!("{}\n{}\n{}", crate::scientific::TABLE_SOURCE,crate::scientific::PLOT_SOURCE,VALUES)).unwrap());
         self.request("evaluate",json!({"expression":wire,"context":"repl","frameId":self.current_frame().map(|frame|frame.id)}),Pending::BackendView {expression:"asyncio tasks".into(),kind:"async".into(),epoch:self.stop_epoch});
     }
     pub fn mark_object(&mut self, expression: &str, label: &str) {
@@ -90,11 +92,17 @@ impl DebugSession {
             match serde_json::from_str(&decoded) {
                 Ok(table) => {
                     self.backend.data_view = Some(table);
+                    self.backend.scientific_revision =
+                        self.backend.scientific_revision.wrapping_add(1);
                     self.backend.data_expression = expression;
                 }
                 Err(error) => self
                     .errors
                     .push(format!("Cannot decode data view: {error}")),
+            }
+        } else if kind == "plots" || kind == "plots_disabled" {
+            if let Ok(plots) = serde_json::from_str::<Vec<Value>>(&decoded) {
+                self.backend.scientific_plots.extend(plots);
             }
         } else if kind == "async" {
             self.backend.async_tasks = Some(decoded);

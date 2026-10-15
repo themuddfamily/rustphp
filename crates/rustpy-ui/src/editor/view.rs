@@ -30,7 +30,8 @@ type ColorCache = (
 
 /// Per-tab view state that is not part of the document model.
 pub struct EditorView {
-    pub review_comments:Vec<super::review_comments::Marker>,
+    pub review_comments: Vec<super::review_comments::Marker>,
+    pub scientific_cell_separators: bool,
     pub clipboard_payload: Option<super::commands::clipboard_payload::ClipboardPayload>,
     pub id: egui::Id,
     smooth_scrolling: Option<bool>,
@@ -164,6 +165,7 @@ impl EditorView {
     }
     pub fn new(id: egui::Id) -> Self {
         Self {
+            scientific_cell_separators: true,
             id,
             smooth_scrolling: None,
             wheel_gesture: Default::default(),
@@ -184,7 +186,7 @@ impl EditorView {
             typed: String::new(),
             sticky_consumed_click: false,
             gutter_press_owned: false,
-            review_comments:Vec::new(),
+            review_comments: Vec::new(),
             wrap_cache: None,
             wrap_hints: Vec::new(),
             dnd: None,
@@ -347,11 +349,19 @@ pub struct ViewConfig<'a> {
 }
 
 /// Things the editor cannot handle itself and hands to the application.
-#[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub enum BlameIntent {Log,Diff,Previous,Options}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlameIntent {
+    Log,
+    Diff,
+    Previous,
+    Options,
+}
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewEvent {
-    BlameCommit {revision:String,intent:BlameIntent},
+    BlameCommit {
+        revision: String,
+        intent: BlameIntent,
+    },
     GutterIntent(super::gutter_actions::Intent),
     CodeVisionFindUsages(super::code_vision_view::FindUsagesTarget),
     Action(Action),
@@ -360,6 +370,10 @@ pub enum ViewEvent {
     Zoom(f32),
     /// The ▶ gutter icon of a line was clicked (files whose ▶ runs directly).
     GutterRun(usize),
+    ScientificCell {
+        line: usize,
+        action: Action,
+    },
     /// An entry of a ▶ icon's Run / Debug / Coverage / Profile menu was chosen.
     GutterRunWith(usize, crate::run_context::RunMode),
     ContextRun(crate::run_context::EditorRequest),
@@ -646,7 +660,9 @@ pub fn show(
     } else {
         0.0
     };
-    let actions_w = if !view.review_comments.is_empty() {72.0} else if cfg.gutter_markers.is_empty() && cfg.gutter_quick_fixes.is_empty() {
+    let actions_w = if !view.review_comments.is_empty() {
+        72.0
+    } else if cfg.gutter_markers.is_empty() && cfg.gutter_quick_fixes.is_empty() {
         0.0
     } else {
         54.0
@@ -1063,7 +1079,7 @@ pub fn show(
         }
 
         // `#%%` code cells: a separator above each marker line, as PyCharm draws them.
-        if state.language == super::Language::Python {
+        if view.scientific_cell_separators && state.language == super::Language::Python {
             for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
                 if row_sub[row] == 0 && state.doc.line_slice(line).chars().next() == Some('#') && super::console_code::is_cell_marker(&state.doc.line_text(line)) {
                     let y = row_y(row);
@@ -1760,6 +1776,7 @@ pub fn show(
                 } else {
                     // Other languages, and `#%%` cells (run in the Python Console), run directly.
                     r.clone().on_hover_text(if cell { "Run Cell in Python Console" } else { "Run (Ctrl+Shift+F10)" });
+                    if cell { r.context_menu(|ui| {for action in [Action::RunCell,Action::RunCellAndAdvance,Action::RunCellsAbove,Action::DebugCell] {if ui.button(action.text()).clicked(){events.push(ViewEvent::ScientificCell{line,action});ui.close();}}}); }
                     if r.clicked() {
                         events.push(ViewEvent::GutterRun(line));
                     }
@@ -2199,7 +2216,7 @@ pub fn show(
                 run(ui, Action::RunFileInConsole);
             }
             if has_cells {
-                run(ui, Action::RunCell);
+                for action in [Action::RunCell,Action::RunCellAndAdvance,Action::RunCellsAbove,Action::DebugCell]{run(ui,action);}
             }
             ui.separator();
             run(ui, Action::LocalHistory);

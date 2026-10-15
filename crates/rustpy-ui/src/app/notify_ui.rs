@@ -249,6 +249,7 @@ impl IdeApp {
     /// Opens Settings on a page by id ("interpreter", "project-structure", "notifications", "appearance").
     pub(super) fn open_settings_page(&mut self, page: &str) {
         self.settings_ui.page = match page {
+            "scientific" => settings_ui::SettingsPage::Scientific,
             "interpreter" => settings_ui::SettingsPage::Interpreter,
             "project-structure" => settings_ui::SettingsPage::ProjectStructure,
             "github" => settings_ui::SettingsPage::GitHub,

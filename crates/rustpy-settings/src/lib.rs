@@ -953,6 +953,7 @@ impl Default for UpdateSettings {
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub scientific: scientific::ScientificSettings,
     pub vcs_operations: vcs_operations::Settings,
     pub appearance: AppearanceSettings,
     pub editor: EditorSettings,
@@ -2540,3 +2541,5 @@ mod external_formatter_settings_tests {
         );
     }
 }
+
+pub mod scientific;

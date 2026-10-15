@@ -135,55 +135,13 @@ class Values:
                 raise ValueError('Select a variable, attribute or item to assign')
         self.changed()
 
-    def data(self, expression, row_start=0, row_count=100, col_start=0, col_count=20):
-        value = self.resolve(expression)
-        rs = max(0, int(row_start)); cs = max(0, int(col_start))
-        rc = max(1, min(200, int(row_count))); cc = max(1, min(50, int(col_count)))
-        # Rectangles never expand more than 2,000 independently rendered cells.
-        rc = min(rc, max(1, 2000 // cc))
-        pd = sys.modules.get('pandas'); np = sys.modules.get('numpy')
-        if pd is not None and isinstance(value, getattr(pd, 'DataFrame', ())):
-            nr, nc = value.shape
-            columns = [str(item) for item in value.columns[cs:cs+cc]]
-            index = [safe_repr(item, 100) for item in value.index[rs:rs+rc]]
-            rows = [[safe_repr(value.iloc[r, c], 256) for c in range(cs, min(nc, cs+cc))] for r in range(rs, min(nr, rs+rc))]
-            kind = 'DataFrame'
-        elif np is not None and isinstance(value, getattr(np, 'ndarray', ())):
-            if value.ndim > 2:
-                raise ValueError('Slice arrays to one or two dimensions before viewing')
-            nr, nc = (1, 1) if value.ndim == 0 else ((value.shape[0], 1) if value.ndim == 1 else value.shape)
-            columns = [str(c) for c in range(cs, min(nc, cs+cc))]
-            index = [str(r) for r in range(rs, min(nr, rs+rc))]
-            def cell(r, c):
-                return value.item() if value.ndim == 0 else (value[r] if value.ndim == 1 else value[r, c])
-            rows = [[safe_repr(cell(r, c), 256) for c in range(cs, min(nc, cs+cc))] for r in range(rs, min(nr, rs+rc))]
-            kind = 'ndarray'
-        elif isinstance(value, (list, tuple)):
-            nr = len(value); first = value[0] if value else None
-            keys = list(itertools.islice(first, 0, 200)) if isinstance(first, dict) else None
-            nc = len(first) if isinstance(first, (list, tuple)) else (len(keys) if keys is not None else 1)
-            columns = [safe_repr(key, 80) for key in keys[cs:cs+cc]] if keys is not None else [str(c) for c in range(cs, min(nc, cs+cc))]
-            index = [str(r) for r in range(rs, min(nr, rs+rc))]
-            def cell(row, col):
-                if keys is not None:
-                    return row.get(keys[col]) if isinstance(row, dict) else None
-                if isinstance(row, (list, tuple)):
-                    return row[col] if col < len(row) else None
-                return row if col == 0 else None
-            rows = [[safe_repr(cell(value[r], c), 256) for c in range(cs, min(nc, cs+cc))] for r in range(rs, min(nr, rs+rc))]
-            kind = 'sequence'
-        elif isinstance(value, dict):
-            nr, nc = len(value), 2
-            columns = ['key', 'value'][cs:cs+cc]
-            selected = list(itertools.islice(value.items(), rs, rs+rc))
-            index = [str(r) for r in range(rs, rs+len(selected))]
-            rows = [[safe_repr(item, 256) for item in pair[cs:cs+cc]] for pair in selected]
-            kind = 'mapping'
-        else:
-            raise TypeError('Value is not an array, DataFrame or collection')
-        return dict(expression=expression, kind=kind, columns=columns, index=index, rows=rows,
-                    row_start=rs, col_start=cs, total_rows=int(nr), total_cols=int(nc),
-                    truncated=rs > 0 or cs > 0 or rs+len(rows) < nr or cs+len(columns) < nc)
+    def data(self, expression, row_start=0, row_count=100, col_start=0, col_count=20, options=None):
+        from rustpy_scientific_table import scientific_table
+        settings = dict(row_start=row_start, row_count=row_count, col_start=col_start, col_count=col_count)
+        settings.update(options or {})
+        result = scientific_table(self.resolve(expression), settings)
+        result['expression'] = expression
+        return result
 
     def dispatch(self, request):
         op = request.get('op'); name = request.get('name') or ''
@@ -197,7 +155,7 @@ class Values:
             elif op == 'set':
                 self.set_value(name, request.get('value') or '')
             elif op == 'data':
-                response['table'] = self.data(name, request.get('row_start', 0), request.get('row_count', 100), request.get('col_start', 0), request.get('col_count', 20))
+                response['table'] = self.data(name, request.get('row_start', 0), request.get('row_count', 100), request.get('col_start', 0), request.get('col_count', 20), request.get('options'))
             else:
                 raise ValueError('Unknown value protocol operation')
         except BaseException as exc:

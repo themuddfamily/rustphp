@@ -20,3 +20,5 @@ pub use session::{
 
 mod legacy_wire;
 mod legacy_pydevd;
+
+pub mod scientific;

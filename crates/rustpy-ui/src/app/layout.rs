@@ -140,6 +140,7 @@ const BOTTOM_TOOLS: &[BottomTool] = &[
     BottomTool::Find,
     BottomTool::Notifications,
     BottomTool::Documentation,
+    BottomTool::SciView,
 ];
 
 const LEFT_TOOLS: [(LeftTool, &str); 3] = [

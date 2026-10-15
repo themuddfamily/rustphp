@@ -76,6 +76,18 @@ impl ConsoleWorkspace {
             self.tabs[active].1.plots_ui(ui)
         });
     }
+    pub fn scientific_debug_ready(&mut self)->Option<(u64,String,u16,String)> {for(_,console)in &mut self.tabs {if console.scientific_debug_code.is_some() {if let Some((host,port))=console.debugger_endpoint.take(){let code=console.scientific_debug_code.take().unwrap();return Some((console.service_id().unwrap_or_default(),host,port,code));}}}None}
+    pub fn scientific_execute(&mut self,owner:u64,code:&str)->bool {if let Some((_,console))=self.tabs.iter_mut().find(|(_,console)|console.service_id()==Some(owner)&&console.is_running()){console.execute_fragment(code);true}else{false}}
+    pub fn scientific_capture(&mut self,enabled:bool,interactive:bool) {for(_,console)in &mut self.tabs {console.configure_scientific_capture(enabled,interactive);}}
+    pub fn scientific_outputs(&mut self)->(Vec<(String,crate::scientific_panel::Origin,serde_json::Value)>,Vec<crate::scientific_panel::PlotPayload>) {
+        use base64::Engine;
+        let mut tables=Vec::new();let mut plots=Vec::new();
+        for(label,console)in &mut self.tabs {let id=console.service_id().unwrap_or_default();if let Some((name,json))=console.table_json.take(){if let Ok(page)=serde_json::from_str(&json){tables.push((name,crate::scientific_panel::Origin::Console(id),page));}}
+        for(mime,data)in console.take_scientific_plots(){if let Ok(data)=base64::engine::general_purpose::STANDARD.decode(data){plots.push(crate::scientific_panel::PlotPayload{source:format!("{label} · {id}"),title:format!("{label} plot"),mime,data});}}}
+        (tables,plots)
+    }
+    pub fn scientific_refresh(&mut self,owner:u64,name:&str,options:serde_json::Value)->bool {self.tabs.iter_mut().find(|(_,console)|console.service_id()==Some(owner)).is_some_and(|(_,console)|console.scientific_refresh(name,options))}
+    pub fn scientific_owner_running(&self,owner:u64)->bool {self.tabs.iter().any(|(_,console)|console.service_id()==Some(owner)&&console.is_running())}
     pub fn names(&self) -> Vec<String> {
         self.tabs.iter().map(|(name, _)| name.clone()).collect()
     }

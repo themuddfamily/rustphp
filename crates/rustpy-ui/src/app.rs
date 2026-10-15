@@ -51,6 +51,7 @@ mod completion_ui;
 #[cfg(test)]
 mod console_accessibility_tests;
 mod console_exec;
+mod scientific_ui;
 mod configuration_types_ui;
 mod conversion_ui;
 mod copy_reference_paths;
@@ -761,6 +762,7 @@ pub struct IdeApp {
     import_completion: Option<index_ui::ImportCompletionJob>,
     import_workflows: import_workflows::State,
     documentation: quick_documentation_ui::DocumentationUi,
+    scientific: scientific_ui::State,
     emmet_ui: emmet_ui::EmmetUi,
     editor_accessibility: editor_accessibility_ui::EditorAccessibility,
     intentions_accessibility: intentions_accessibility::IntentionsAccessibility,
@@ -1046,6 +1048,7 @@ impl IdeApp {
             import_completion: None,
             import_workflows: Default::default(),
             documentation,
+            scientific:Default::default(),
             emmet_ui: Default::default(),
             editor_accessibility: Default::default(),
             intentions_accessibility: Default::default(),
@@ -6364,6 +6367,10 @@ impl IdeApp {
             RunFileInConsole => self.run_file_in_console(),
             RunCell => self.run_cell_at_caret(false),
             RunCellAndAdvance => self.run_cell_at_caret(true),
+            RunCellsAbove => {if let Some(index)=self.active {let line=self.tabs[index].state.doc.line_of(self.tabs[index].state.primary().head());self.scientific_run_above(index,line);}},
+            DebugCell => {if let Some(index)=self.active {let line=self.tabs[index].state.doc.line_of(self.tabs[index].state.primary().head());self.scientific_debug_cell(index,line);}},
+            ToggleSciView => self.toggle_bottom(BottomTool::SciView),
+            ToggleScientificMode => self.scientific_toggle(),
             Debug => self.debug_action(false),
             DebugContext => self.focused_context_action(ctx, crate::run_context::ContextAction::Launch(crate::run_context::RunMode::Debug)),
             Stop => self.stop_or_pick(),
@@ -7100,6 +7107,7 @@ impl IdeApp {
                 });
             });
             ui.menu_button("View", |ui| {
+                item(ui,&mut pending,Action::ToggleScientificMode);
                 if ui.checkbox(&mut self.settings.editor.documentation_on_hover,"Quick Documentation on hover").changed() {
                     let _ = self.settings.save();
                 }
@@ -7110,7 +7118,7 @@ impl IdeApp {
                     }
                 });
                 ui.menu_button("Tool Windows", |ui| {
-                    for a in [Action::ToggleProjectView, Action::ToggleStructureView, Action::ToggleBookmarksView, Action::ToggleCommitView, Action::ToggleTerminal, Action::TogglePythonConsole, Action::TogglePythonPackages, Action::ToggleRunView, Action::ToggleDebugView, Action::ToggleProblemsView, Action::ToggleTodoView, Action::ToggleGitView, Action::ToggleServicesView, Action::ToggleEndpointsView, Action::ToggleNotificationsView, Action::ToggleAiAssistant] {
+                    for a in [Action::ToggleProjectView, Action::ToggleStructureView, Action::ToggleBookmarksView, Action::ToggleCommitView, Action::ToggleTerminal, Action::TogglePythonConsole, Action::ToggleSciView, Action::ToggleDocumentationView, Action::TogglePythonPackages, Action::ToggleRunView, Action::ToggleDebugView, Action::ToggleProblemsView, Action::ToggleTodoView, Action::ToggleGitView, Action::ToggleServicesView, Action::ToggleEndpointsView, Action::ToggleNotificationsView, Action::ToggleAiAssistant] {
                         item(ui, &mut pending, a);
                     }
                     ui.separator();
@@ -7203,7 +7211,7 @@ impl IdeApp {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
-                for a in [Action::ExecuteInConsole, Action::RunFileInConsole, Action::RunCell, Action::RunCellAndAdvance] {
+                for a in [Action::ExecuteInConsole, Action::RunFileInConsole, Action::RunCell, Action::RunCellAndAdvance, Action::RunCellsAbove, Action::DebugCell] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -7953,6 +7961,7 @@ impl IdeApp {
                 ViewEvent::GutterRun(line) => {
                     self.gutter_run(i, line, crate::run_context::RunMode::Run)
                 }
+                ViewEvent::ScientificCell{line,action} => match action {Action::RunCell=>self.run_cell(i,line,false),Action::RunCellAndAdvance=>self.run_cell(i,line,true),Action::RunCellsAbove=>self.scientific_run_above(i,line),Action::DebugCell=>self.scientific_debug_cell(i,line),_=>{}},
                 ViewEvent::GutterRunWith(line, mode) => self.gutter_run(i, line, mode),
                 ViewEvent::ContextRun(request) => self.editor_context_request(i, request),
                 ViewEvent::GutterContext(line) => {
@@ -9227,7 +9236,7 @@ impl IdeApp {
             BottomTool::Problems => self.problems_view(ui),
             BottomTool::Todo => self.todo_view(ui),
             BottomTool::Notifications => self.notifications_view(ui),
-            BottomTool::SciView => {if let Some(session)=&mut self.debug{crate::debug_backend_workspace::show_table(ui,session);}self.py_console.scientific_ui(ui);},
+            BottomTool::SciView => self.scientific_ui(ui,&theme),
             BottomTool::PythonConsole => {
                 let mono = egui::FontId::new(
                     self.settings.editor.font_size.max(10.0),
@@ -11094,47 +11103,9 @@ impl eframe::App for IdeApp {
         if self.py_console.poll() {
             ctx.request_repaint();
         }
-        if self.py_console.take_plot_request() { self.bottom = Some(BottomTool::SciView); }
-        if let Some((name, json)) = self.py_console.table_json.take() {
-            match serde_json::from_str::<serde_json::Value>(&json) {
-                Ok(v) => {
-                    let columns: Vec<String> = v["columns"]
-                        .as_array()
-                        .map(|a| {
-                            a.iter()
-                                .map(|c| c.as_str().unwrap_or_default().to_string())
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let rows: Vec<Vec<String>> = v["rows"]
-                        .as_array()
-                        .map(|a| {
-                            a.iter()
-                                .map(|r| {
-                                    r.as_array()
-                                        .map(|c| {
-                                            c.iter()
-                                                .map(|x| x.as_str().unwrap_or_default().to_string())
-                                                .collect()
-                                        })
-                                        .unwrap_or_default()
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let total = v["total"].as_u64().unwrap_or(rows.len() as u64) as usize;
-                    self.dialog = Dialog::DataView {
-                        title: name,
-                        columns,
-                        rows,
-                        total,
-                        offset: 0,
-                        filter: String::new(),
-                    };
-                }
-                Err(e) => self.set_status(format!("Cannot view as table: {e}")),
-            }
-        }
+        if self.py_console.take_plot_request(){self.bottom=Some(BottomTool::SciView);}
+        self.poll_scientific(&ctx);
+        self.scientific_floating(&ctx);
         self.configure_coverage();
         let coverage_changed = self.coverage_panel.poll();
         let profiler_changed = self.profiler_panel.poll();

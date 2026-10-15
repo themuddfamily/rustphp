@@ -42,62 +42,14 @@ def render(value, kind, options):
             raise ValueError('Image exceeds debugger preview budget')
         return base64.b64encode(stream.getvalue()).decode('ascii')
     if kind == 'table':
-        original_type = type(value).__module__ + '.' + type(value).__name__
-        if original_type.startswith('torch.'):
-            value = value.detach().cpu().numpy()
-        elif original_type.startswith('tensorflow.'):
-            value = value.numpy()
-        elif original_type.startswith(('jax.', 'jaxlib.')):
-            import numpy as np
-            value = np.asarray(value)
-        selection = options.get('slice', '').strip()
-        if selection:
-            slices = []
-            for axis in selection.split(','):
-                axis = axis.strip()
-                if ':' in axis:
-                    parts = [int(part) if part.strip() else None for part in axis.split(':')]
-                    if len(parts) > 3:
-                        raise ValueError('Slice accepts start:stop:step per axis')
-                    slices.append(slice(*parts))
-                else:
-                    slices.append(int(axis))
-            value = value[tuple(slices)]
-        width = min(max(int(options.get('columns', 100)), 1), 200)
-        limit = min(limit, max(1, 10000 // width))
-        columns, rows, total = [], [], 0
-        if hasattr(value, 'iloc'):
-            if not hasattr(value, 'columns'):
-                value = value.to_frame()
-            total = len(value)
-            columns = [str(column) for column in value.columns[:width]]
-            rows = [[str(item)[:128] for item in row] for row in value.iloc[offset:offset+limit, :width].itertuples(index=False, name=None)]
-        elif hasattr(value, 'shape'):
-            import numpy as np
-            array = np.asarray(value)
-            if array.ndim == 0:
-                array = array.reshape(1, 1)
-            elif array.ndim == 1:
-                array = array.reshape(-1, 1)
-            elif array.ndim > 2:
-                array = array.reshape(array.shape[0], -1)
-            total = int(array.shape[0])
-            columns = [str(index) for index in range(min(array.shape[1], width))]
-            rows = [[str(item)[:128] for item in row] for row in array[offset:offset+limit, :width]]
-        elif isinstance(value, dict):
-            import itertools
-            total = len(value)
-            columns = ['key', 'value']
-            rows = [[repr(key)[:128], repr(item)[:128]] for key, item in itertools.islice(value.items(), offset, offset+limit)]
-        else:
-            import itertools
-            total = len(value) if hasattr(value, '__len__') else None
-            columns = ['value']
-            rows = [[repr(item)[:128]] for item in itertools.islice(iter(value), offset, offset+limit)]
-        result = json.dumps({'type': original_type, 'columns': columns, 'rows': rows, 'total': total, 'offset': offset}, ensure_ascii=False)
-        if len(result) > 1048576:
-            raise ValueError('Table preview exceeds budget; reduce rows or columns')
-        return result
+        return json.dumps(scientific_table(value, options), ensure_ascii=False)
+    if kind == 'plots_disabled':
+        scientific_install(False)
+        return '[]'
+    if kind == 'plots':
+        scientific_install(True)
+        scientific_patch_interactive()
+        return json.dumps(scientific_capture())
     raise ValueError('Unknown debugger renderer: ' + kind)
 
 def async_snapshot():

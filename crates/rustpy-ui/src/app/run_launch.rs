@@ -673,7 +673,8 @@ impl IdeApp {
         let Some(cfg) = self.process_test_cfg(cfg) else {
             return;
         };
-        let launch = self.launch_cfg(&cfg);
+        let mut launch = self.launch_cfg(&cfg);
+        self.prepare_scientific_debug(&mut launch);
         self.report_env_errors(&launch);
         let Some(p) = &self.project else { return };
         let root = p.root.clone();
@@ -827,7 +828,7 @@ impl IdeApp {
             && crate::editor::console_code::is_cell_marker(&self.tabs[i].state.doc.line_text(line))
         {
             // A `#%%` cell runs in the Python Console (console_exec.rs).
-            self.run_cell(i, line, false);
+            if mode==RunMode::Debug {self.scientific_debug_cell(i,line);}else{self.run_cell(i, line, false);}
             return;
         }
         let Some(path) = self.tabs[i].state.path.clone() else {
