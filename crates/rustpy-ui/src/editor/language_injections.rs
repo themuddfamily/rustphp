@@ -292,7 +292,7 @@ pub(crate) fn highlights(source: &str, injection: &Injection) -> Vec<Span> {
 }
 /// Rust UTF8 strings cannot represent Python surrogate escapes. Refuse invalid
 /// or unsupported decoding instead of replacing the host value on edited apply.
-fn valid_decoding(raw: &str, is_raw: bool) -> bool {
+pub(super) fn valid_decoding(raw: &str, is_raw: bool) -> bool {
     if is_raw {
         return raw.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 0;
     }
@@ -330,7 +330,7 @@ fn valid_decoding(raw: &str, is_raw: bool) -> bool {
 }
 
 /// Each decoded UTF8 byte maps to the complete host spelling that produced it.
-fn decoded_map(raw: &str, is_raw: bool) -> (String, Vec<(usize, usize)>) {
+pub(super) fn decoded_map(raw: &str, is_raw: bool) -> (String, Vec<(usize, usize)>) {
     let mut decoded = String::new();
     let mut map = Vec::new();
     let mut start = 0;

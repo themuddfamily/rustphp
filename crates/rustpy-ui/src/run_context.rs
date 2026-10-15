@@ -66,6 +66,9 @@ pub enum GutterTarget {
     },
     /// The first line of a `>>>` doctest block.
     Doctest,
+    SelectedDoctest {
+        qualified: String,
+    },
 }
 
 /// A test with the lines (0-based, inclusive) its definition spans,
@@ -200,14 +203,22 @@ pub fn gutter_targets_in(
     parse: &Parse,
 ) -> Vec<(usize, GutterTarget)> {
     let mut out: Vec<(usize, GutterTarget)> = Vec::new();
-    let mut prev_doctest = false;
+    for test in rustpy_syntax::doctest::discover(text, parse) {
+        if let Some(first) = test.lines.first() {
+            let line = text[..usize::from(first.prompt.start())]
+                .bytes()
+                .filter(|byte| *byte == b'\n')
+                .count();
+            out.push((
+                line,
+                GutterTarget::SelectedDoctest {
+                    qualified: test.qualified,
+                },
+            ));
+        }
+    }
     for (idx, line) in text.lines().enumerate() {
         let t = line.trim_start();
-        let is_doctest = t.starts_with(">>>");
-        if is_doctest && !prev_doctest {
-            out.push((idx, GutterTarget::Doctest));
-        }
-        prev_doctest = is_doctest;
         if t.starts_with("if __name__") && t.contains("__main__") {
             out.push((idx, GutterTarget::Script));
         }
@@ -290,7 +301,10 @@ pub fn doctest_config(path: &Path) -> RunConfig {
         kind: RunConfigKind::PythonModule {
             module: "doctest".into(),
         },
-        parameters: format!("-v \"{}\"", path.display()),
+        parameters: format!(
+            "-v {}",
+            crate::run_anything::quote_args(&[path.to_string_lossy().into_owned()])
+        ),
         working_dir: path.parent().map(Path::to_path_buf),
         temporary: true,
         ..Default::default()
@@ -310,6 +324,15 @@ pub fn config_for_target(root: &Path, path: &Path, target: &GutterTarget) -> Run
         GutterTarget::Script => RunConfig::for_script(path),
         GutterTarget::Test { id, .. } => test_config(id, root),
         GutterTarget::Doctest => doctest_config(path),
+        GutterTarget::SelectedDoctest { qualified } => {
+            let mut cfg = doctest_config(path);
+            cfg.name = format!("doctest {qualified}");
+            cfg.parameters = format!(
+                "-v {}",
+                crate::run_anything::quote_args(&[format!("{}::{qualified}", path.display())])
+            );
+            cfg
+        }
     }
 }
 
@@ -429,6 +452,9 @@ if __name__ == "__main__":
                     match t {
                         GutterTarget::Script => "<script>".to_string(),
                         GutterTarget::Doctest => "<doctest>".to_string(),
+                        GutterTarget::SelectedDoctest { qualified } => {
+                            format!("<doctest:{qualified}>")
+                        }
                         GutterTarget::Test { id, .. } => id.clone(),
                     },
                 )
@@ -492,7 +518,7 @@ if __name__ == "__main__":
         let doc = "def f():\n    \"\"\"\n    >>> f()\n    >>> 1 + 1\n    2\n    \"\"\"\n";
         assert_eq!(
             ids(&gutter_targets(root, &root.join("lib.py"), doc)),
-            vec![(2, "<doctest>".to_string())]
+            vec![(2, "<doctest:f>".to_string())]
         );
     }
 
@@ -624,5 +650,28 @@ if __name__ == "__main__":
         );
         assert_eq!(cfg.parameters, "-v \"/proj/lib.py\"");
         assert_eq!(cfg.working_dir.as_deref(), Some(Path::new("/proj")));
+    }
+}
+
+#[cfg(test)]
+mod doctest_gutter_ownership_tests {
+    use super::*;
+    #[test]
+    fn only_owned_docstrings_offer_one_target_and_selected_parameters_roundtrip() {
+        let root = Path::new("/proj");
+        let path = root.join("a file.py");
+        let source="# >>> comment\ntext = '''>>> not_a_docstring()'''\nclass Examples:\n    def first(self):\n        \"\"\"Doc.\n        >>> 1 + 1\n        2\n        >>> 2 + 2\n        4\n        \"\"\"\n";
+        let targets = gutter_targets(root, &path, source);
+        let selected: Vec<_> = targets
+            .iter()
+            .filter(|(_, target)| matches!(target, GutterTarget::SelectedDoctest { .. }))
+            .collect();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].0, 5);
+        let cfg = config_for_target(root, &path, &selected[0].1);
+        assert_eq!(
+            RunConfig::split_args(&cfg.parameters),
+            vec!["-v", "/proj/a file.py::Examples.first"]
+        );
     }
 }

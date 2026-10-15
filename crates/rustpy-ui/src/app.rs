@@ -88,6 +88,7 @@ mod error_description_connected_tests;
 mod error_description_ui;
 mod editorconfig_ui;
 mod documentation_preferences;
+mod doctest_ui;
 mod extract_ui;
 mod file_comparisons;
 mod file_permissions;
@@ -2664,6 +2665,7 @@ impl IdeApp {
     }
 
     fn open_completion(&mut self, explicit: bool) {
+        if self.open_doctest_completion(explicit){return;}
         if self.open_editorconfig_completion(explicit) { return; }
         if self.open_basic_completion(explicit) {
             return;
@@ -2795,8 +2797,8 @@ impl IdeApp {
         };
         self.background_features().completion_popup
             && !self.inplace_rename_in(i)
-            && features::completion_context(&tab.state.doc.text(), tab.state.primary().head())
-                .allows_auto_popup()
+            && (features::completion_context(&tab.state.doc.text(), tab.state.primary().head()).allows_auto_popup()
+                || doctest_ui::is_doctest_prompt(&tab.state.doc.text(),tab.state.primary().head()))
     }
 
     /// Ctrl+Shift+Space: completion ranked by the expected type at the caret.

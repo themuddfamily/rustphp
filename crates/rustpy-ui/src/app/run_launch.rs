@@ -21,7 +21,7 @@ fn is_test_kind(cfg: &RunConfig) -> bool {
     matches!(
         cfg.kind,
         RunConfigKind::Pytest { .. } | RunConfigKind::Unittest { .. }
-    )
+    ) || matches!(&cfg.kind,RunConfigKind::PythonModule{module}if module=="doctest")
 }
 
 impl IdeApp {
@@ -249,7 +249,7 @@ impl IdeApp {
                 vec![t.trim().to_string()]
             }
         };
-        let (targets, keywords, framework) = match &launch.kind {
+        let (mut targets, keywords, framework) = match &launch.kind {
             RunConfigKind::Pytest { target, keywords } => {
                 let targets = target_list(target);
                 let framework = if cfg.temporary {
@@ -262,6 +262,9 @@ impl IdeApp {
             RunConfigKind::Unittest { target } => {
                 (target_list(target), String::new(), Framework::Unittest)
             }
+            RunConfigKind::PythonModule { module } if module == "doctest" => {
+                (Vec::new(), String::new(), Framework::Doctest)
+            }
             _ => return,
         };
         let mut args = Vec::new();
@@ -270,6 +273,24 @@ impl IdeApp {
             args.push(keywords.trim().to_string());
         }
         args.extend(RunConfig::split_args(&launch.parameters));
+        if framework == Framework::Doctest {
+            let mut options = Vec::new();
+            let mut takes_value = false;
+            for argument in args {
+                if takes_value {
+                    options.push(argument);
+                    takes_value = false;
+                } else if matches!(argument.as_str(), "-o" | "--option") {
+                    options.push(argument);
+                    takes_value = true;
+                } else if argument.starts_with('-') {
+                    options.push(argument);
+                } else {
+                    targets.push(argument);
+                }
+            }
+            args = options;
+        }
         let (env, errors) = launch.load_env(&root);
         if let Some(e) = errors.into_iter().next() {
             self.set_status(e);
