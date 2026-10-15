@@ -66,13 +66,22 @@ pub(super) fn python(
             _ => {}
         }
     }
+    // A terminal explicit continuation is WHITESPACE in the lexer, so the
+    // last significant token can legitimately be the preceding string.
+    // Classify the backslash's own token, not that preceding token.
     let continued = left.ends_with('\\')
-        && last.is_none_or(|token| {
-            !matches!(
-                token.kind,
-                K::STRING | K::COMMENT | K::FSTRING_MIDDLE | K::TSTRING_MIDDLE
-            )
+        && left_tokens.iter().any(|token| {
+            token.kind == K::WHITESPACE
+                && token.range.end() == rustpy_core::TextSize::of(left)
+                && token
+                    .range
+                    .contains(rustpy_core::TextSize::new((left.len() - 1) as u32))
         });
+    if left.ends_with('\\') && !continued {
+        // An unfinished literal owns this backslash; joining may change its
+        // escape or raw-string semantics instead of removing a continuation.
+        return None;
+    }
     if depth == 0
         && !continued
         && (next_indent < previous_indent
@@ -113,7 +122,27 @@ pub(super) fn python(
                 && first.range.start() == rustpy_core::TextSize::new(0)
             {
                 let quote = raw.chars().next()?;
-                if right.starts_with(quote) && !right.starts_with(&quote.to_string().repeat(3)) {
+                let body = &raw[1..raw.len() - 1];
+                let octal_digits = body
+                    .bytes()
+                    .rev()
+                    .take_while(|b| matches!(*b, b'0'..=b'7'))
+                    .count();
+                let escape_slashes = body[..body.len() - octal_digits]
+                    .bytes()
+                    .rev()
+                    .take_while(|b| *b == b'\\')
+                    .count();
+                let extends_octal = (1..3).contains(&octal_digits)
+                    && escape_slashes % 2 == 1
+                    && right
+                        .as_bytes()
+                        .get(1)
+                        .is_some_and(|b| matches!(*b, b'0'..=b'7'));
+                if !extends_octal
+                    && right.starts_with(quote)
+                    && !right.starts_with(&quote.to_string().repeat(3))
+                {
                     left.pop();
                     let join = left.len();
                     return Some((format!("{left}{}", &right[1..]), join));
@@ -165,6 +194,20 @@ mod tests {
             "value = \"alphabeta\""
         );
     }
+    #[test]
+    fn explicit_continuations_do_not_extend_literal_escapes() {
+        for (left, right, expected) in [
+            (r#"value = "\1" \"#, r#""2""#, r#"value = "\1" "2""#),
+            (r#"value = "\\" \"#, r#""n""#, r#"value = "\\n""#),
+            (r#"value = b"a" \"#, r#"b"b""#, r#"value = b"a" b"b""#),
+        ] {
+            let joined = python(left, right, 0, 4).unwrap().0;
+            assert_eq!(joined, expected);
+            assert!(rustpy_syntax::parse(&joined).ok());
+        }
+        assert!(python(r#"value = r"unfinished\"#, "next", 0, 4).is_none());
+    }
+
     #[test]
     fn selected_join_preserves_unsafe_boundaries_and_has_one_undo_step() {
         let source = "a = 1\nb = 2 # comment\nc = 3\n";
