@@ -1163,7 +1163,7 @@ mod query_fixtures {
             .filter_map(ast::CallExpr::cast)
             .find(|call| {
                 call.callee()
-                    .is_some_and(|callee| callee.syntax().text().to_string() == "Book.objects.get")
+                    .is_some_and(|callee| callee.syntax().text() == "Book.objects.get")
             })
             .unwrap();
         assert!(

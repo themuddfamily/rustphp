@@ -215,33 +215,6 @@ fn references(base: &str, source: &str) -> Vec<String> {
     }
     out.into_iter().collect()
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn schema_origins_are_explicit_and_no_arbitrary_uri_is_admitted() {
-        assert_eq!(
-            schema_url(
-                r#"{"$schema":"https://json.schemastore.org/package.json"}"#,
-                std::path::Path::new("p.json")
-            )
-            .as_deref(),
-            Some("https://json.schemastore.org/package.json")
-        );
-        assert!(schema_url(
-            r#"{"$schema":"file:///etc/passwd"}"#,
-            std::path::Path::new("p.json")
-        )
-        .is_none());
-        assert!(schema_url(
-            r#"{"$schema":"https://json.schemastore.org.evil.test/x"}"#,
-            std::path::Path::new("p.json")
-        )
-        .is_none());
-        assert!(!allowed("https://json.schemastore.org/@evil.test"));
-    }
-}
-
 /// Explicit local schema loading shares the bounded catalogue and worker gate.
 pub fn request_resource(resource: &str, trusted: bool) {
     if resource.starts_with("rustpy://") {
@@ -395,4 +368,31 @@ fn local_references(path: &std::path::Path, source: &str) -> Vec<(String, String
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn schema_origins_are_explicit_and_no_arbitrary_uri_is_admitted() {
+        assert_eq!(
+            schema_url(
+                r#"{"$schema":"https://json.schemastore.org/package.json"}"#,
+                std::path::Path::new("p.json")
+            )
+            .as_deref(),
+            Some("https://json.schemastore.org/package.json")
+        );
+        assert!(schema_url(
+            r#"{"$schema":"file:///etc/passwd"}"#,
+            std::path::Path::new("p.json")
+        )
+        .is_none());
+        assert!(schema_url(
+            r#"{"$schema":"https://json.schemastore.org.evil.test/x"}"#,
+            std::path::Path::new("p.json")
+        )
+        .is_none());
+        assert!(!allowed("https://json.schemastore.org/@evil.test"));
+    }
 }
