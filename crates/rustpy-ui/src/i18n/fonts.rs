@@ -1597,12 +1597,16 @@ mod tests {
                 && has("NotoEmoji-Regular", '〽')
                 && has(crate::theme::MONO_REGULAR, '｛')
         );
-        assert!(
-            defs.families
-                .values()
-                .all(|names| names.iter().any(|n| n == "NotoEmoji-Regular")),
-            "egui's emoji font is in every family"
-        );
+        for (family, names) in &defs.families {
+            for symbol in ['㊙', '〽'] {
+                assert!(
+                    names.iter().any(|name| {
+                        drawn_cjk_chars(name, &defs.font_data[name]).contains(symbol)
+                    }),
+                    "{family:?} must draw {symbol} with its own fallback chain"
+                );
+            }
+        }
         let editor = egui::FontId::new(13.0, crate::theme::mono_family(false, false));
         // As in the review: a Python file with an emoji that is a CJK symbol.
         let source = "SECRET = \"㊙\u{FE0F}\"  # 〽";

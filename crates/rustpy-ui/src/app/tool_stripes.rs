@@ -747,7 +747,7 @@ mod tests {
 
     #[test]
     fn every_persisted_bottom_tool_has_a_stripe_action() {
-        assert_eq!(BOTTOM.len(), 19);
+        assert_eq!(BOTTOM.len(), 26);
         for &(tool, _) in BOTTOM {
             assert_eq!(layout::bottom_tool_by_title(tool.title()), Some(tool));
         }

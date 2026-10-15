@@ -785,10 +785,28 @@ impl PythonConsole {
                 budget -= text.len();
             }
         }
-        let mut prefix = String::from("from typing import Any as __rustpy_Any\n");
+        // Runtime-only values have no known static initializer. In particular,
+        // assigning None here would narrow an opaque runtime value to None.
+        // Keep the synthetic imports private even when the user chose a similar
+        // name in the console or in a successful statement.
+        let mut slot = 0usize;
+        let (any, cast) = loop {
+            let any = format!("__rustpy_console_Any_{slot}");
+            let cast = format!("__rustpy_console_cast_{slot}");
+            let occupied = |name: &str| {
+                self.input.contains(name)
+                    || self.successful_code.iter().any(|code| code.contains(name))
+                    || self.vars.iter().any(|variable| variable.name == name)
+            };
+            if !occupied(&any) && !occupied(&cast) {
+                break (any, cast);
+            }
+            slot += 1;
+        };
+        let mut prefix = format!("from typing import Any as {any}, cast as {cast}\n");
         for variable in self.vars.iter().take(1000) {
             if rustpy_semantic::module::is_identifier(&variable.name) {
-                prefix.push_str(&format!("{}: __rustpy_Any = None\n", variable.name));
+                prefix.push_str(&format!("{} = {cast}({any}, None)\n", variable.name));
             }
         }
         for statement in &self.successful_code {
@@ -1568,6 +1586,7 @@ mod tests {
             return;
         }
         let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
         let key = |key| egui::Event::Key {
             key,
             physical_key: None,
@@ -1636,6 +1655,7 @@ mod tests {
     #[test]
     fn a_long_status_leaves_the_toolbar_buttons_alone() {
         let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
         let theme = UiTheme::dark();
         let reason = format!(
             "Cannot start the console: {}",
@@ -1694,6 +1714,7 @@ mod tests {
         console.execute("import os");
         settle(&mut console);
         let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
         console.want_focus = true;
         console_frame(&ctx, &mut console, Vec::new());
         // Polls and draws until `done` holds.
@@ -2102,6 +2123,9 @@ mod scientific_console_tests {
         let mut console = PythonConsole::default();
         console
             .successful_code
+            .push_back("__rustpy_console_Any_0 = 42\n__rustpy_console_cast_0 = 42\n".into());
+        console
+            .successful_code
             .push_back("def prior(value: int) -> int:\n    return value\n".into());
         console.vars.push(VarInfo {
             name: "dynamic_global".into(),
@@ -2132,6 +2156,17 @@ mod scientific_console_tests {
         assert!(analysis
             .cached_file_for_path(&root.join("__rustpy_console_inspection__.py"))
             .is_none());
+        // Successful code supersedes an opaque runtime snapshot; the overlay
+        // must still diagnose attributes of a newly known concrete value.
+        console
+            .successful_code
+            .push_back("dynamic_global = 1\n".into());
+        console.semantic_key = None;
+        console.update_semantic_inspections(&analysis, root, &[]);
+        assert!(console
+            .semantic_diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("unknown_attribute")));
     }
     #[test]
     fn oversized_console_input_is_not_analyzed() {
