@@ -21,9 +21,11 @@ pub(super) struct ProjectIndex {
             ColoredTodoList,
             rustpy_settings::todo::TodoSettings,
             Option<ProjectScope>,
+            rustpy_settings::scopes::ScopeSettings,
         )>,
     >,
     todo_settings: Option<rustpy_settings::todo::TodoSettings>,
+    todo_scope_settings: Option<rustpy_settings::scopes::ScopeSettings>,
     todo_editors: Vec<(PathBuf, rustpy_text::DocumentId, u64)>,
     contents_changed: bool,
     /// A file or folder was created, removed or renamed since the last rebuild.
@@ -231,7 +233,10 @@ impl IdeApp {
         let first = self.project_index.unwatched.is_empty();
         self.project_index.unwatched.push(dir.to_path_buf());
         if first {
-            let body = format!("{} cannot be watched ({error}). Search, navigation and refactorings read the project from disk each time; File › Reload All from Disk refreshes the Project view and open editors.", dir.display());
+            let body = format!(
+                "{} cannot be watched ({error}). Search, navigation and refactorings read the project from disk each time; File › Reload All from Disk refreshes the Project view and open editors.",
+                dir.display()
+            );
             self.notify(
                 crate::notifications::NotificationKind::Warning,
                 "File Watcher",
@@ -273,7 +278,8 @@ impl IdeApp {
                 })
             })
             .collect();
-        if self.project_index.todo_settings.as_ref() != Some(&self.settings.todo)
+        if self.project_index.todo_scope_settings.as_ref() != Some(&self.settings.scopes)
+            || self.project_index.todo_settings.as_ref() != Some(&self.settings.todo)
             || self.project_index.todo_editors != editor_versions
         {
             self.todo_refreshed = -100.0;
@@ -289,6 +295,26 @@ impl IdeApp {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let settings = self.settings.todo.clone();
         let scope = self.project_scope();
+        let scope_settings = self.settings.scopes.clone();
+        let mut scope_context = self.capture_scope_context();
+        let compiled_scope = match scope_settings.compile(&scope_settings.todo) {
+            Ok(scope) => scope,
+            Err(error) => {
+                self.set_status(error);
+                return;
+            }
+        };
+        let library_paths: Vec<PathBuf> = if compiled_scope.includes_non_project() {
+            self.everywhere
+                .index
+                .library
+                .as_ref()
+                .map(|index| index.files().map(|(path, _, _)| path).collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        self.project_index.todo_scope_settings = Some(scope_settings.clone());
         self.project_index.todo_settings = Some(settings.clone());
         self.project_index.todo_editors = editor_versions;
         let overrides: std::collections::HashMap<_, _> = self
@@ -310,8 +336,27 @@ impl IdeApp {
                     }
                 }
             }
+            if scope_context.project_files.is_empty() {
+                let mut project_files = paths.clone();
+                project_files.sort();
+                project_files.dedup();
+                scope_context.project_files = Arc::new(project_files);
+            }
+            if compiled_scope.includes_non_project() {
+                paths.extend(library_paths);
+                paths.extend(overrides.keys().cloned());
+                paths.extend(scope_context.changed_files.iter().cloned());
+                paths.extend(scope_context.recently_viewed.iter().cloned());
+                paths.extend(scope_context.recently_changed.iter().cloned());
+                for root in &scope_context.scratch_roots {
+                    paths.extend(crate::scratches::list(root));
+                }
+            }
+            paths.sort();
+            paths.dedup();
+            paths.retain(|path| compiled_scope.matches(path, &scope_context));
             let items = scan_todos_with_overrides(&paths, &settings, &overrides);
-            let _ = tx.send((items, settings, scope));
+            let _ = tx.send((items, settings, scope, scope_settings));
         });
         self.project_index.todos_rx = Some(rx);
         self.todo_refreshed = now;
@@ -341,7 +386,7 @@ impl IdeApp {
         }
         if let Some(rx) = &self.project_index.todos_rx {
             match rx.try_recv() {
-                Ok((items, settings, scope)) => {
+                Ok((items, settings, scope, scope_settings)) => {
                     let versions: Vec<_> = self
                         .tabs
                         .iter()
@@ -356,6 +401,7 @@ impl IdeApp {
                         })
                         .collect();
                     if settings == self.settings.todo
+                        && scope_settings == self.settings.scopes
                         && scope == self.project_scope()
                         && versions == self.project_index.todo_editors
                     {
@@ -668,10 +714,11 @@ mod tests {
         app.start_fs_watcher(root);
         app.load_project_structure(root);
         app.rebuild_file_index();
-        assert!(app
-            .project_index
-            .files
-            .wait_idle(std::time::Duration::from_secs(20)));
+        assert!(
+            app.project_index
+                .files
+                .wait_idle(std::time::Duration::from_secs(20))
+        );
         app
     }
 
@@ -725,9 +772,10 @@ mod tests {
             vec![shared.clone()],
             "the content root is watched"
         );
-        assert!(app
-            .scoped_project_files()
-            .contains(&shared.join("pkg/needle_shared.py")));
+        assert!(
+            app.scoped_project_files()
+                .contains(&shared.join("pkg/needle_shared.py"))
+        );
         // A file added to the content root while the IDE runs: Go to File and
         // refactorings (rename would otherwise miss this importer) see it.
         let late = shared.join("pkg/late_user.py");
@@ -781,10 +829,11 @@ mod tests {
         );
         // Search Everywhere / Go to File rebuild the list when they open.
         app.refresh_unwatched_file_index();
-        assert!(app
-            .project_index
-            .files
-            .wait_idle(std::time::Duration::from_secs(20)));
+        assert!(
+            app.project_index
+                .files
+                .wait_idle(std::time::Duration::from_secs(20))
+        );
         assert!(indexed(&app, &b));
         // Without a running watcher the list is never trusted either.
         app.project_index.forget_watches();
@@ -839,10 +888,11 @@ mod tests {
             let missed = root.join(format!("missed_{i}.py"));
             std::fs::write(&missed, "x = 1\n").unwrap();
             app.handle_action(action, &ctx);
-            assert!(app
-                .project_index
-                .files
-                .wait_idle(std::time::Duration::from_secs(20)));
+            assert!(
+                app.project_index
+                    .files
+                    .wait_idle(std::time::Duration::from_secs(20))
+            );
             assert!(indexed(&app, &missed), "{action:?}");
         }
     }
@@ -866,11 +916,12 @@ mod tests {
             conflicted,
             "both sides of the conflict are kept"
         );
-        assert!(app
-            .notifications
-            .items()
-            .iter()
-            .any(|n| n.title == "The project structure was not changed"));
+        assert!(
+            app.notifications
+                .items()
+                .iter()
+                .any(|n| n.title == "The project structure was not changed")
+        );
         assert!(
             app.project.as_ref().unwrap().tree.test_roots.is_empty(),
             "nothing changed in memory either"
@@ -942,15 +993,46 @@ mod tests {
         let settings = rustpy_settings::todo::TodoSettings::default();
         let first = scan_todos_with_overrides(&files, &settings, &Default::default());
         assert_eq!(first.len(), 1);
-        assert!(first[0].0 .2.contains("disk"));
+        assert!(first[0].0.2.contains("disk"));
         let overrides =
             std::collections::HashMap::from([(path.clone(), "# TODO editor\n".to_owned())]);
         let edited = scan_todos_with_overrides(&files, &settings, &overrides);
         assert_eq!(edited.len(), 1);
-        assert!(edited[0].0 .2.contains("editor"));
+        assert!(edited[0].0.2.contains("editor"));
         let reverted = scan_todos_with_overrides(&files, &settings, &Default::default());
         assert_eq!(reverted, first);
         std::fs::write(&path, "value = 'TODO not a comment'\n").unwrap();
         assert!(scan_todos_with_overrides(&files, &settings, &Default::default()).is_empty());
+    }
+    #[test]
+    fn todo_scopes_filter_actual_sources_and_keep_unsaved_overrides() {
+        use rustpy_settings::scopes::{ScopeContext, ScopeSelection, ScopeSettings};
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.py");
+        let test = dir.path().join("test_source.py");
+        std::fs::write(&source, "# TODO disk\n").unwrap();
+        std::fs::write(&test, "# TODO excluded\n").unwrap();
+        let paths = vec![source.clone(), test.clone()];
+        let mut catalogue = paths.clone();
+        catalogue.sort();
+        let context = ScopeContext {
+            root: dir.path().to_owned(),
+            project_files: Arc::new(catalogue),
+            ..Default::default()
+        };
+        let selected = ScopeSettings::default()
+            .filter_paths(
+                &ScopeSelection::Custom("file:*.py&&!file:test*".into()),
+                &paths,
+                &context,
+            )
+            .unwrap();
+        let overrides =
+            std::collections::HashMap::from([(source.clone(), "# TODO edited\n".to_owned())]);
+        let items = scan_todos_with_overrides(&selected, &Default::default(), &overrides);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0.0, source);
+        assert!(items[0].0.2.contains("edited"));
+        assert!(!items.iter().any(|item| item.0.0 == test));
     }
 }

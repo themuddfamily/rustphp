@@ -173,6 +173,7 @@ mod scheme_editor;
 mod scratch_todo_connected_tests;
 mod scratches_ui;
 mod search_navigation;
+mod scope_ui;
 mod search_everywhere_gesture;
 #[cfg(test)]
 mod search_everywhere_gesture_ownership_tests;
@@ -877,6 +878,7 @@ pub struct IdeApp {
     next_session_id: u64,
     /// Navigation history, Recent Files / Switcher / Recent Locations popups, Find window results.
     nav: navigation::NavState,
+    scope_ui: scope_ui::ScopeUi,
     project_navigation: project_navigation_ui::ProjectNavigationUi,
     last_edit_time: f64,
     status: Option<(String, f64)>,
@@ -1106,6 +1108,7 @@ impl IdeApp {
             screenshot_requested: false,
             frame_count: 0,
             nav: Default::default(),
+            scope_ui: Default::default(),
             project_navigation: Default::default(),
             symbol_indexes: Default::default(),
             updates: Default::default(),
@@ -8908,6 +8911,11 @@ impl IdeApp {
         let theme = self.theme.clone();
         let now = ui.input(|i| i.time);
         self.request_todo_scan(now);
+        let names=self.scope_names();
+        scope_ui::scope_selector(ui,&mut self.settings.scopes.todo,&names,"todo-shared-scope");
+        let context=self.capture_scope_context();
+        let scope=match self.settings.scopes.compile(&self.settings.scopes.todo) {Ok(scope)=>scope,Err(error)=>{ui.colored_label(egui::Color32::RED,error);return;}};
+        let visible_count=self.todo_items.iter().filter(|(path,_,_)|scope.matches(path,&context)).count();
         let scanning = if self.todo_scan_running() {
             " (scanning…)"
         } else {
@@ -8917,7 +8925,7 @@ impl IdeApp {
             ui.label(
                 egui::RichText::new(format!(
                     "{} TODO item(s) in project{scanning}",
-                    self.todo_items.len()
+                    visible_count
                 ))
                 .color(theme.text_dim),
             );
@@ -8937,7 +8945,7 @@ impl IdeApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let mut last_file: Option<&Path> = None;
-                for (index, (path, line, text)) in self.todo_items.iter().enumerate() {
+                for (index, (path, line, text)) in self.todo_items.iter().enumerate().filter(|(_, (path,_,_))|scope.matches(path,&context)) {
                     if last_file != Some(path.as_path()) {
                         ui.label(
                             egui::RichText::new(

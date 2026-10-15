@@ -15,6 +15,7 @@ pub(super) enum SettingsPage {
     #[default]
     Appearance,
     Notifications,
+    Scopes,
     Keymap,
     EditorGeneral,
     EditorFont,
@@ -56,6 +57,7 @@ impl SettingsPage {
     /// The page header (`Group › Page`) in the UI language.
     fn title(self) -> &'static str {
         tr_static(match self {
+            SettingsPage::Scopes => "Appearance & Behavior › Scopes",
             SettingsPage::Appearance => "Appearance & Behavior › Appearance",
             SettingsPage::Notifications => "Appearance & Behavior › Notifications",
             SettingsPage::Keymap => "Keymap",
@@ -103,6 +105,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
         "Appearance & Behavior",
         &[
             ("Appearance", SettingsPage::Appearance),
+            ("Scopes and File Colors", SettingsPage::Scopes),
             ("System Settings/HTTP Proxy", SettingsPage::HttpProxy),
             ("System Settings/Passwords", SettingsPage::Passwords),
             ("System Settings/Updates", SettingsPage::Updates),
@@ -395,6 +398,7 @@ fn take_recorder_presses(input: &mut egui::InputState) -> Vec<(egui::Key, egui::
 pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) -> bool {
     let (a, b) = (&old.editor, &new.editor);
     match page {
+        SettingsPage::Scopes => old.scopes != new.scopes,
         SettingsPage::Todo => old.todo != new.todo,
         SettingsPage::Appearance => {
             old.appearance != new.appearance
@@ -1126,6 +1130,7 @@ impl IdeApp {
                 match self.settings_ui.page {
                     SettingsPage::Appearance => self.page_appearance(ui, ctx),
                     SettingsPage::Keymap => self.page_keymap(ui),
+                    SettingsPage::Scopes => self.scope_settings_page(ui),
                     SettingsPage::EditorGeneral => self.page_editor_general(ui),
                     SettingsPage::EditorFont => self.page_editor_font(ui, ctx),
                     SettingsPage::ColorScheme => self.page_color_scheme(ui),

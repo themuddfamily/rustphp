@@ -184,6 +184,29 @@ impl IdeApp {
             .iter()
             .filter_map(|tab| Some((tab.state.path.clone()?, tab.state.doc.text())))
             .collect();
+        let mut shared_scope_context = self.capture_scope_context();
+        let captured_project_scope = self.project_scope();
+        let shared_scope = match self
+            .settings
+            .scopes
+            .compile(&self.settings.scopes.inspections)
+        {
+            Ok(scope) => scope,
+            Err(error) => {
+                self.set_status(error);
+                return;
+            }
+        };
+        let library_paths: Vec<PathBuf> = if shared_scope.includes_non_project() {
+            self.everywhere
+                .index
+                .library
+                .as_ref()
+                .map(|index| index.files().map(|(path, _, _)| path).collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let selected_file = file.clone();
         let selected_code = code.clone();
         #[cfg(test)]
@@ -196,11 +219,31 @@ impl IdeApp {
         let handle = TaskManager::global().task(format!("Running {selected_code}")).spawn(move |progress| {
             #[cfg(test)]
             pause_scan(scan_gate)?;
-            let files = match selected_file {
+            let explicit_boundary=selected_file.clone();
+            let mut files:Vec<PathBuf> = match selected_file {
                 Some(file) if file.is_dir()=>rustpy_search::project_files_with_progress(&file,&excluded,progress).into_iter().filter(|p|p.extension().and_then(|extension|extension.to_str()).is_some_and(|extension|matches!(extension,"py"|"pyi"|"md"|"markdown"|"txt"|"rst"))).collect(),
                 Some(file) => vec![file],
                 None => rustpy_search::project_files_with_progress(&root, &excluded, progress).into_iter().filter(|p| p.extension().and_then(|s| s.to_str()).is_some_and(|extension|matches!(extension,"py"|"pyi"|"md"|"markdown"|"txt"|"rst"))).collect(),
             };
+            // Project membership comes from this run's actual ProjectScope enumeration,
+            // even if the asynchronous editor file catalogue was not ready at launch.
+            if shared_scope_context.project_files.is_empty() {
+                if let Some(project_scope)=&captured_project_scope {
+                    let mut project_files:Vec<_>=files.iter().filter(|path|project_scope.contains(path)).cloned().collect();
+                    project_files.sort();project_files.dedup();shared_scope_context.project_files=Arc::new(project_files);
+                }
+            }
+            if shared_scope.includes_non_project() && explicit_boundary.as_ref().is_none_or(|path|path.is_dir()) {
+                files.extend(library_paths);
+                files.extend(shared_scope_context.open_files.iter().cloned());
+                files.extend(shared_scope_context.changed_files.iter().cloned());
+                files.extend(shared_scope_context.recently_viewed.iter().cloned());
+                files.extend(shared_scope_context.recently_changed.iter().cloned());
+                for directory in &shared_scope_context.scratch_roots {files.extend(crate::scratches::list(directory));}
+                if let Some(boundary)=&explicit_boundary {if boundary!=&root {files.retain(|path|path.starts_with(boundary));}}
+            }
+            files.sort();files.dedup();
+            files.retain(|path|shared_scope.matches(path,&shared_scope_context));
             let mut results = Vec::new();
             let mut fix_titles=std::collections::BTreeSet::new();
             for path in &files {
@@ -576,9 +619,11 @@ mod tests {
         );
         let errors = errors_of(src, problems);
         assert!(!errors.is_empty());
-        assert!(errors
-            .iter()
-            .all(|(_, _, d)| d.severity == rustpy_core::Severity::Error));
+        assert!(
+            errors
+                .iter()
+                .all(|(_, _, d)| d.severity == rustpy_core::Severity::Error)
+        );
         assert!(
             errors
                 .iter()
@@ -605,6 +650,41 @@ mod selected_inspection_tests {
         assert!(app.bg.problems.summary.is_some(), "{:?}", app.status);
     }
     #[test]
+    fn selected_inspection_uses_the_shared_named_scope_for_actual_batch_inputs() {
+        use rustpy_settings::scopes::{NamedScope, ScopeSelection};
+        let root = tempfile::tempdir().unwrap();
+        let included = root.path().join("included.py");
+        let excluded = root.path().join("excluded.py");
+        std::fs::write(&included, "import os\n").unwrap();
+        std::fs::write(&excluded, "import sys\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        settings.scopes.named.push(NamedScope {
+            name: "One source".into(),
+            pattern: "file:included.py".into(),
+            color: None,
+        });
+        settings.scopes.inspections = ScopeSelection::Named("One source".into());
+        let mut app = IdeApp::new(settings, Some(root.path().to_owned()));
+        app.run_selected_inspection("PyUnusedImports".into(), true);
+        wait(&mut app);
+        assert_eq!(app.bg.problems.summary.as_ref().unwrap().0, 1);
+        assert!(
+            app.bg
+                .problems
+                .results
+                .iter()
+                .any(|(path, _)| path == &included)
+        );
+        assert!(
+            !app.bg
+                .problems
+                .results
+                .iter()
+                .any(|(path, _)| path == &excluded)
+        );
+    }
+    #[test]
     fn actual_project_run_lists_selected_warnings_and_inspects_open_and_closed_files() {
         let root = tempfile::tempdir().unwrap();
         let open = root.path().join("π.py");
@@ -625,14 +705,15 @@ mod selected_inspection_tests {
         wait(&mut app);
         assert_eq!(app.bg.problems.summary.unwrap().0, 2);
         assert_eq!(app.bg.problems.results.len(), 2);
-        assert!(app
-            .bg
-            .problems
-            .results
-            .iter()
-            .flat_map(|(_, items)| items)
-            .all(|(_, _, d)| d.code == "PyUnusedImports"
-                && d.severity == rustpy_core::Severity::Warning));
+        assert!(
+            app.bg
+                .problems
+                .results
+                .iter()
+                .flat_map(|(_, items)| items)
+                .all(|(_, _, d)| d.code == "PyUnusedImports"
+                    && d.severity == rustpy_core::Severity::Warning)
+        );
         assert_eq!(std::fs::read_to_string(&open).unwrap(), "value = 1\n");
         assert_eq!(
             std::fs::read_to_string(closed).unwrap(),
@@ -688,13 +769,14 @@ mod selected_inspection_tests {
         wait(&mut app);
         assert_eq!(app.bg.problems.summary.unwrap().0, 1);
         assert!(!app.bg.problems.results.is_empty());
-        assert!(app
-            .bg
-            .problems
-            .results
-            .iter()
-            .flat_map(|(_, items)| items)
-            .all(|(_, _, d)| d.code == "PyIncorrectDocstring"));
+        assert!(
+            app.bg
+                .problems
+                .results
+                .iter()
+                .flat_map(|(_, items)| items)
+                .all(|(_, _, d)| d.code == "PyIncorrectDocstring")
+        );
         assert_eq!(app.tabs[0].state.doc.text(), source);
         assert!(!app.tabs[0].state.doc.can_undo());
         assert_eq!(std::fs::read_to_string(path).unwrap(), source);

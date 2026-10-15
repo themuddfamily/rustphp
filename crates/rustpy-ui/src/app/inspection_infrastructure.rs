@@ -344,12 +344,14 @@ impl IdeApp {
                     .map(|profile| profile.name.clone()),
             )
             .collect();
+        let scope_names = self.scope_names();
         let mut run = None;
         let mut close = false;
         egui::Window::new("Inspect Code / Run inspection by name")
             .collapsible(false)
             .resizable(true)
             .show(ctx, |ui| {
+                ui.horizontal(|ui| {ui.label("Named scope:");super::scope_ui::scope_selector(ui,&mut self.settings.scopes.inspections,&scope_names,"inspection-shared-scope");});
                 let state = &mut self.bg.problems.infrastructure;
                 ui.label("Inspection (empty = entire profile)");
                 ui.text_edit_singleline(&mut state.search);
