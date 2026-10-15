@@ -20,7 +20,7 @@ impl PytestConfiguration {
                 continue;
             };
             if file == "pyproject.toml" {
-                let Ok(value) = source.parse::<toml::Value>() else {
+                let Ok(value) = toml::from_str::<toml::Value>(&source) else {
                     continue;
                 };
                 let table = value
@@ -234,7 +234,7 @@ pub fn tox_environment_plans(
             let Ok(source) = std::fs::read_to_string(root.join(filename)) else {
                 continue;
             };
-            let Ok(parsed) = source.parse::<toml::Value>() else {
+            let Ok(parsed) = toml::from_str::<toml::Value>(&source) else {
                 continue;
             };
             let configuration = if filename == "tox.toml" {

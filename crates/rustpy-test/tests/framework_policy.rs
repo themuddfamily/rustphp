@@ -52,6 +52,35 @@ addopts="-ra --strict-markers"
         .contains_key("markers"));
 }
 #[test]
+fn toml_document_detection_rejects_strings_and_parse_errors_and_reads_tox_tables() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("pyproject.toml");
+    for misleading in [
+        "[project]\nname='demo'\ndescription='[tool.pytest.ini_options]'\n",
+        "[tool.pytest.ini_options]\naddopts = [\n",
+    ] {
+        std::fs::write(&path, misleading).unwrap();
+        assert_eq!(configured_framework(root.path(), "auto"), None);
+        assert!(PytestConfiguration::load(root.path()).path.is_none());
+    }
+    std::fs::write(&path, "[tool.tox]\nenv_list=['py311', 'lint']\n").unwrap();
+    let plans = tox_environment_plans(root.path(), &[], &[]);
+    assert_eq!(
+        plans
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["py311", "lint"]
+    );
+    std::fs::remove_file(path).unwrap();
+    std::fs::write(
+        root.path().join("tox.toml"),
+        "env_list=['unit']\n[env.unit]\ndescription='unit checks'\n",
+    )
+    .unwrap();
+    assert_eq!(tox_environment_plans(root.path(), &[], &[])[0].0, "unit");
+}
+#[test]
 fn tox_brace_factors_produce_distinct_tab_plans_and_explicit_selection_wins() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(

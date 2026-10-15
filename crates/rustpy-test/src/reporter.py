@@ -25,6 +25,12 @@ import time
 import traceback
 import unittest
 
+# The launched script and the importable pytest/xdist plugin must share one
+# reporter module. Otherwise unittest wrappers capture __main__.CAPTURED while
+# the plugin reads a newly imported module's unrelated empty dictionary.
+if __name__ == "__main__":
+    sys.modules["rustpy_test_reporter"] = sys.modules[__name__]
+
 PREFIX = "##rustpy-test## "
 REAL_STDOUT = sys.stdout
 # Frames of this module are runner internals: unittest cuts failure tracebacks

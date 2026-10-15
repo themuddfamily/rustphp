@@ -2,10 +2,13 @@
 import json
 import os
 import pytest
-from rustpy_test_reporter import PytestReporter, count_assert_explanations
+from rustpy_test_reporter import PytestReporter, count_assert_explanations, install_equality_capture
 
 
 def pytest_configure(config):
+    # xdist workers import the plugin without executing reporter.main(). Keep
+    # their unittest comparison capture on this same canonical module too.
+    install_equality_capture()
     reporter = PytestReporter(os.environ.get("RUSTPY_TEST_ROOT", str(config.rootpath)))
     reporter.worker = os.environ.get("PYTEST_XDIST_WORKER")
     config.pluginmanager.register(reporter, "rustpy-json-reporter")
