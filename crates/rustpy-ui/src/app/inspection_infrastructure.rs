@@ -315,6 +315,20 @@ impl IdeApp {
             self.set_status(message);
         }
     }
+    pub(super) fn show_inspection_runner_for_path(&mut self, path: &Path) {
+        let root = self
+            .project
+            .as_ref()
+            .map(|project| project.root.clone())
+            .unwrap_or_default();
+        self.bg.problems.infrastructure.project_scope = true;
+        self.bg.problems.infrastructure.scope = path
+            .strip_prefix(&root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned();
+        self.show_inspection_runner();
+    }
     pub(super) fn show_inspection_runner(&mut self) {
         self.bg.problems.infrastructure.dialog = true;
         self.focus_editor = false;

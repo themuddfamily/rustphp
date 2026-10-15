@@ -64,6 +64,17 @@ pub enum TreeAction {
     ChangeScratchLanguage(PathBuf, String),
     /// Esc in the tree: the editor gets the keyboard back.
     FocusEditor,
+    Invoke(PathBuf, Action),
+    InvokeMany(Vec<PathBuf>, Action),
+    Transfer(Vec<PathBuf>, PathBuf, bool),
+    Clipboard(Vec<PathBuf>, bool),
+    Paste(PathBuf),
+    DeleteMany(Vec<PathBuf>),
+    Analyze(PathBuf, &'static str),
+    OpenAssociated(PathBuf),
+    Encoding(PathBuf, &'static str),
+    LineEndings(PathBuf, &'static str),
+    CreateGist(PathBuf),
 }
 
 /// What a key press means in the focused Project view.
@@ -173,6 +184,15 @@ pub fn speed_search_matches(name: &str, pattern: &str) -> bool {
 }
 
 pub struct ProjectTree {
+    pub options: rustpy_settings::ProjectViewSettings,
+    pub selected_paths: HashSet<PathBuf>,
+    pub allowed_paths: Option<HashSet<PathBuf>>,
+    pub scope_colors: HashMap<PathBuf, Color32>,
+    pub problem_counts: HashMap<PathBuf, usize>,
+    pub library_roots: Vec<PathBuf>,
+    pub extended_definitions: Vec<PathBuf>,
+    drag_paths: Vec<PathBuf>,
+    flatten_fallback: HashSet<PathBuf>,
     pub root: PathBuf,
     pub expanded: HashSet<PathBuf>,
     pub source_roots: HashSet<PathBuf>,
@@ -224,6 +244,15 @@ const HIDDEN_DIRS: &[&str] = &[
 impl ProjectTree {
     pub fn new(root: PathBuf) -> Self {
         let mut t = Self {
+            options: Default::default(),
+            selected_paths: HashSet::new(),
+            allowed_paths: None,
+            scope_colors: HashMap::new(),
+            problem_counts: HashMap::new(),
+            library_roots: Vec::new(),
+            extended_definitions: Vec::new(),
+            drag_paths: Vec::new(),
+            flatten_fallback: HashSet::new(),
             root: root.clone(),
             expanded: HashSet::new(),
             source_roots: HashSet::new(),
@@ -333,14 +362,20 @@ impl ProjectTree {
         std::iter::once(&self.root)
             .chain(self.content_roots.iter())
             .chain(self.python_stub_roots.iter())
+            .chain(self.library_roots.iter())
             .filter(|r| path.starts_with(r))
             .max_by_key(|r| r.components().count())
             .cloned()
     }
 
     pub fn reveal(&mut self, path: &Path) {
-        if self.show_python_stubs && self.is_stub_library_path(path) {
+        if self.options.show_libraries && self.is_stub_library_path(path) {
+            self.expanded.insert(PathBuf::from("<external-libraries>"));
             self.expanded.insert(PathBuf::from("<python-stubs>"));
+            if path.starts_with("<typeshed>/@compiled") {
+                self.expanded
+                    .insert(PathBuf::from("<extended-definitions>"));
+            }
         }
         if let Some(top) = self.top_of(path) {
             let mut p = path.parent();
@@ -359,7 +394,45 @@ impl ProjectTree {
         }
     }
 
-    fn children(&mut self, dir: &Path) -> Vec<Entry> {
+    fn raw_children(&mut self, dir: &Path) -> Vec<Entry> {
+        if dir == Path::new("<external-libraries>") {
+            let mut entries: Vec<_> = self
+                .library_roots
+                .iter()
+                .map(|path| Entry {
+                    path: path.clone(),
+                    name: path.display().to_string(),
+                    is_dir: true,
+                })
+                .collect();
+            if let Some(stubs) = self.stub_library_entry() {
+                entries.push(stubs);
+            }
+            if !self.extended_definitions.is_empty() {
+                entries.push(Entry {
+                    path: "<extended-definitions>".into(),
+                    name: "Skeletons and Extended Definitions".into(),
+                    is_dir: true,
+                });
+            }
+            return entries;
+        }
+        if dir == Path::new("<extended-definitions>") {
+            return self
+                .extended_definitions
+                .iter()
+                .map(|path| Entry {
+                    path: path.clone(),
+                    name: path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    is_dir: false,
+                })
+                .collect();
+        }
+
         if let Some(c) = self.cache.get(dir) {
             return c.clone();
         }
@@ -374,12 +447,6 @@ impl ProjectTree {
                         let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false)
                             || (e.file_type().map(|t| t.is_symlink()).unwrap_or(false)
                                 && e.path().is_dir());
-                        if !self.show_hidden
-                            && (HIDDEN_DIRS.contains(&name.as_str())
-                                || (name.starts_with('.') && is_dir && name != ".github"))
-                        {
-                            return None;
-                        }
                         Some(Entry {
                             path: e.path(),
                             name,
@@ -390,6 +457,9 @@ impl ProjectTree {
                 Err(_) => Vec::new(),
             }
         };
+        if self.options.flatten_packages && dir.join("__init__.py").is_file() {
+            entries.retain(|entry| !entry.is_dir || !entry.path.join("__init__.py").is_file());
+        }
         entries.sort_by(|a, b| {
             b.is_dir
                 .cmp(&a.is_dir)
@@ -397,6 +467,203 @@ impl ProjectTree {
         });
         self.cache.insert(dir.to_path_buf(), entries.clone());
         entries
+    }
+
+    pub fn configure(&mut self, options: &rustpy_settings::ProjectViewSettings) {
+        if self.options != *options {
+            self.flatten_fallback.clear();
+        }
+        self.options = options.clone();
+    }
+
+    fn permitted(&self, path: &Path) -> bool {
+        if self.options.view == "Scratches and Consoles"
+            && self
+                .scratches_dir
+                .as_ref()
+                .is_some_and(|root| path.starts_with(root))
+        {
+            return true;
+        }
+        (self.options.show_excluded || !self.excluded.iter().any(|root| path.starts_with(root)))
+            && self.allowed_paths.as_ref().is_none_or(|allowed| {
+                allowed.contains(path)
+                    || self.is_stub_library_path(path)
+                    || self.library_roots.iter().any(|root| path.starts_with(root))
+            })
+    }
+
+    fn nested_parent(&self, name: &str, siblings: &[Entry]) -> Option<PathBuf> {
+        let parent = self.nesting_candidate(name, siblings)?;
+        let mut visited = HashSet::from([PathBuf::from(name)]);
+        let mut current = parent.clone();
+        for _ in 0..64 {
+            let filename = current.file_name()?.to_string_lossy();
+            if !visited.insert(PathBuf::from(filename.as_ref())) {
+                return None;
+            }
+            match self.nesting_candidate(&filename, siblings) {
+                Some(next) => current = next,
+                None => return Some(parent),
+            }
+        }
+        None
+    }
+
+    fn nesting_candidate(&self, name: &str, siblings: &[Entry]) -> Option<PathBuf> {
+        for rule in self.options.nesting_rules.split(';').take(32) {
+            let Some((parent, children)) = rule.split_once('=') else {
+                continue;
+            };
+            for suffix in children.split(',').take(16) {
+                let Some(stem) = name
+                    .strip_suffix(suffix.trim())
+                    .filter(|_| !suffix.trim().is_empty())
+                else {
+                    continue;
+                };
+                let candidate = format!("{stem}{}", parent.trim());
+                if candidate != name {
+                    if let Some(entry) = siblings.iter().find(|entry| {
+                        !entry.is_dir && entry.name == candidate && self.permitted(&entry.path)
+                    }) {
+                        return Some(entry.path.clone());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn package_directory(&self, path: &Path) -> bool {
+        path.join("__init__.py").is_file()
+            || path.join("__init__.pyi").is_file()
+            || self
+                .namespace_packages
+                .iter()
+                .any(|root| path.starts_with(root))
+    }
+
+    fn children(&mut self, dir: &Path) -> Vec<Entry> {
+        if !dir.is_dir() && !self.is_stub_library_path(dir) {
+            let Some(parent) = dir.parent() else {
+                return Vec::new();
+            };
+            let siblings = self.raw_children(parent);
+            return siblings
+                .iter()
+                .filter(|entry| {
+                    self.permitted(&entry.path)
+                        && self.nested_parent(&entry.name, &siblings).as_deref() == Some(dir)
+                })
+                .cloned()
+                .collect();
+        }
+        let flatten = self.options.flatten_packages
+            && !self
+                .flatten_fallback
+                .iter()
+                .any(|root| dir.starts_with(root));
+        let siblings = self.raw_children(dir);
+        let mut entries: Vec<_> = siblings
+            .iter()
+            .filter(|entry| {
+                (self.show_hidden
+                    || !(HIDDEN_DIRS.contains(&entry.name.as_str())
+                        || (entry.is_dir
+                            && entry.name.starts_with('.')
+                            && entry.name != ".github")))
+                    && self.permitted(&entry.path)
+                    && (entry.is_dir || self.nested_parent(&entry.name, &siblings).is_none())
+            })
+            .cloned()
+            .collect();
+        if self.options.compact_packages || flatten {
+            let mut expanded = Vec::new();
+            for mut entry in entries {
+                if entry.is_dir && self.package_directory(&entry.path) {
+                    for _ in 0..32 {
+                        let children = self.raw_children(&entry.path);
+                        let packages: Vec<_> = children
+                            .iter()
+                            .filter(|child| child.is_dir && self.package_directory(&child.path))
+                            .collect();
+                        let other = children.iter().any(|child| {
+                            !matches!(
+                                child.name.as_str(),
+                                "__init__.py" | "__init__.pyi" | "__pycache__"
+                            ) && (!child.is_dir || !self.package_directory(&child.path))
+                        });
+                        if flatten {
+                            let mut pending = vec![(entry.clone(), 0usize)];
+                            let mut flattened = Vec::new();
+                            let mut exhausted = false;
+                            while let Some((package, depth)) = pending.pop() {
+                                if depth > 32 || flattened.len() + pending.len() > 4096 {
+                                    exhausted = true;
+                                    break;
+                                }
+                                for child in
+                                    self.raw_children(&package.path)
+                                        .into_iter()
+                                        .filter(|child| {
+                                            child.is_dir && self.package_directory(&child.path)
+                                        })
+                                {
+                                    let name = format!("{}.{}", package.name, child.name);
+                                    pending.push((Entry { name, ..child }, depth + 1));
+                                }
+                                flattened.push(package);
+                            }
+                            if exhausted {
+                                self.flatten_fallback.insert(entry.path.clone());
+                                expanded.push(entry.clone());
+                            } else {
+                                expanded.extend(flattened);
+                            }
+                            break;
+                        }
+                        if packages.len() != 1 || other {
+                            break;
+                        }
+                        entry.name = format!("{}.{}", entry.name, packages[0].name);
+                        entry.path = packages[0].path.clone();
+                    }
+                }
+                if !expanded
+                    .iter()
+                    .any(|existing: &Entry| existing.path == entry.path)
+                {
+                    expanded.push(entry);
+                }
+            }
+            entries = expanded;
+        }
+        entries.sort_by(|a, b| {
+            (if self.options.folders_first {
+                b.is_dir.cmp(&a.is_dir)
+            } else {
+                std::cmp::Ordering::Equal
+            })
+            .then_with(|| {
+                if self.options.sort_by_type {
+                    a.path.extension().cmp(&b.path.extension())
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        entries
+    }
+
+    pub fn selection(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<_> = self.selected_paths.iter().cloned().collect();
+        if paths.is_empty() {
+            paths.extend(self.selected.iter().cloned());
+        }
+        paths.sort();
+        paths
     }
 
     /// The widget that holds the tree's keyboard focus.
@@ -449,7 +716,10 @@ impl ProjectTree {
     }
 
     fn is_stub_library_path(&self, path: &Path) -> bool {
-        path.starts_with("<typeshed>")
+        path.starts_with("<external-libraries>")
+            || path.starts_with("<extended-definitions>")
+            || self.library_roots.iter().any(|root| path.starts_with(root))
+            || path.starts_with("<typeshed>")
             || path.starts_with("<python-stubs>")
             || self
                 .python_stub_roots
@@ -530,11 +800,41 @@ impl ProjectTree {
         let mut rows = Vec::new();
         let root = self.root_entry();
         self.collect_rows(&root, 0, true, &mut rows);
+        for path in self.content_roots.clone() {
+            if path.starts_with(&root.path) {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            self.collect_rows(
+                &Entry {
+                    path,
+                    name,
+                    is_dir: true,
+                },
+                0,
+                true,
+                &mut rows,
+            );
+        }
         if let Some(scratches) = self.scratches_entry() {
             self.collect_rows(&scratches, 0, true, &mut rows);
         }
-        if let Some(stubs) = self.stub_library_entry() {
-            self.collect_rows(&stubs, 0, true, &mut rows);
+        if self.options.show_libraries
+            && self.options.view == "Project"
+            && (!self.library_roots.is_empty()
+                || self.show_python_stubs
+                || !self.extended_definitions.is_empty())
+        {
+            let external = Entry {
+                path: "<external-libraries>".into(),
+                name: "External Libraries".into(),
+                is_dir: true,
+            };
+            self.collect_rows(&external, 0, true, &mut rows);
         }
         rows
     }
@@ -553,7 +853,7 @@ impl ProjectTree {
             is_root,
             depth,
         });
-        if entry.is_dir && self.expanded.contains(&entry.path) {
+        if self.expanded.contains(&entry.path) {
             for child in self.children(&entry.path) {
                 self.collect_rows(&child, depth + 1, false, rows);
             }
@@ -561,6 +861,8 @@ impl ProjectTree {
     }
 
     fn select_row(&mut self, row: &VisibleRow) {
+        self.selected_paths.clear();
+        self.selected_paths.insert(row.path.clone());
         self.selected = Some(row.path.clone());
         self.scroll_to = Some(row.path.clone());
     }
@@ -623,7 +925,10 @@ impl ProjectTree {
                 | TreeKey::PageDown
                 | TreeKey::Left
                 | TreeKey::Right => self.select_row(&rows[0]),
-                TreeKey::Escape => return Some(TreeAction::FocusEditor),
+                TreeKey::Escape if self.options.focus_editor_on_escape => {
+                    return Some(TreeAction::FocusEditor)
+                }
+                TreeKey::Escape => return None,
                 _ => {}
             }
             return None;
@@ -638,7 +943,7 @@ impl ProjectTree {
             TreeKey::PageUp => self.select_row(&rows[i.saturating_sub(page)]),
             TreeKey::PageDown => self.select_row(&rows[(i + page).min(last)]),
             TreeKey::Left => {
-                if row.is_dir && self.expanded.contains(&row.path) {
+                if self.expanded.contains(&row.path) {
                     self.expanded.remove(&row.path);
                 } else if let Some(parent) =
                     rows[..i].iter().rposition(|r| r.depth + 1 == row.depth)
@@ -647,7 +952,7 @@ impl ProjectTree {
                 }
             }
             TreeKey::Right => {
-                if row.is_dir {
+                if row.is_dir || !self.children(&row.path).is_empty() {
                     if !self.expanded.contains(&row.path) {
                         self.expanded.insert(row.path.clone());
                     } else if let Some(child) = rows.get(i + 1).filter(|c| c.depth == row.depth + 1)
@@ -669,12 +974,20 @@ impl ProjectTree {
             }
             TreeKey::Compare => {}
             TreeKey::Delete if !row.is_root && !self.is_stub_library_path(&row.path) => {
-                return Some(TreeAction::Delete(row.path.clone()));
+                return Some(if self.selection().len() > 1 {
+                    TreeAction::DeleteMany(self.selection())
+                } else {
+                    TreeAction::Delete(row.path.clone())
+                });
             }
             TreeKey::Rename if !row.is_root && !self.is_stub_library_path(&row.path) => {
                 return Some(TreeAction::Rename(row.path.clone()));
             }
-            TreeKey::Escape => return Some(TreeAction::FocusEditor),
+            TreeKey::Escape => {
+                if self.options.focus_editor_on_escape {
+                    return Some(TreeAction::FocusEditor);
+                }
+            }
             TreeKey::Delete | TreeKey::Rename | TreeKey::Backspace => {}
         }
         None
@@ -742,6 +1055,39 @@ impl ProjectTree {
         // (`Response::has_focus` is false then: that must not end a speed search).
         let focused = keyboard && Self::has_focus(ui.ctx());
         if focused {
+            let command = ui.input(|input| input.modifiers.command || input.modifiers.ctrl);
+            if command {
+                for (key, cut) in [(Key::C, false), (Key::X, true)] {
+                    if ui.input_mut(|input| {
+                        let modifiers = input.modifiers;
+                        input.consume_key(modifiers, key)
+                    }) {
+                        action = Some(TreeAction::Clipboard(self.selection(), cut));
+                    }
+                }
+                if ui.input_mut(|input| {
+                    let modifiers = input.modifiers;
+                    input.consume_key(modifiers, Key::V)
+                }) {
+                    let path = self.selected.clone().unwrap_or_else(|| self.root.clone());
+                    action = Some(TreeAction::Paste(if path.is_dir() {
+                        path
+                    } else {
+                        path.parent().unwrap_or(&self.root).into()
+                    }));
+                }
+                if ui.input_mut(|input| {
+                    let modifiers = input.modifiers;
+                    input.consume_key(modifiers, Key::A)
+                }) {
+                    self.selected_paths = self
+                        .visible_rows()
+                        .into_iter()
+                        .filter(|row| !row.is_root)
+                        .map(|row| row.path)
+                        .collect();
+                }
+            }
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
                     Self::focus_id(),
@@ -806,10 +1152,23 @@ impl ProjectTree {
                     self.row(ui, theme, entry, 0, &mut action, true, focused);
                     self.in_scratches = false;
                 }
-                if let Some(entry) = self.stub_library_entry() {
+                if self.options.show_libraries
+                    && self.options.view == "Project"
+                    && (!self.library_roots.is_empty()
+                        || self.show_python_stubs
+                        || !self.extended_definitions.is_empty())
+                {
+                    let entry = Entry {
+                        path: "<external-libraries>".into(),
+                        name: "External Libraries".into(),
+                        is_dir: true,
+                    };
                     self.row(ui, theme, &entry, 0, &mut action, true, focused);
                 }
             });
+        if ui.input(|input| input.pointer.any_released()) {
+            self.drag_paths.clear();
+        }
         self.reveal = None;
         self.scroll_to = None;
         if let Some(pattern) = &self.speed_search {
@@ -842,6 +1201,182 @@ impl ProjectTree {
     }
 
     /// Context menu of the scratches node and of scratch files.
+    fn feature_menu(&self, ui: &mut egui::Ui, entry: &Entry, action: &mut Option<TreeAction>) {
+        let invoke = |ui: &mut egui::Ui,
+                      label: &str,
+                      value: Action,
+                      action: &mut Option<TreeAction>| {
+            if ui.button(label).clicked() {
+                *action = Some(
+                    if self.selection().len() > 1
+                        && matches!(
+                            value,
+                            Action::ReformatCode | Action::OptimizeImports | Action::CodeCleanup
+                        )
+                    {
+                        TreeAction::InvokeMany(self.selection(), value)
+                    } else {
+                        TreeAction::Invoke(entry.path.clone(), value)
+                    },
+                );
+                ui.close();
+            }
+        };
+        let selection = self.selection();
+        ui.horizontal(|ui| {
+            if ui.button("Cut").clicked() {
+                *action = Some(TreeAction::Clipboard(selection.clone(), true));
+                ui.close();
+            }
+            if ui.button("Copy").clicked() {
+                *action = Some(TreeAction::Clipboard(selection.clone(), false));
+                ui.close();
+            }
+            if ui.button("Paste").clicked() {
+                *action = Some(TreeAction::Paste(if entry.is_dir {
+                    entry.path.clone()
+                } else {
+                    entry.path.parent().unwrap_or(&self.root).into()
+                }));
+                ui.close();
+            }
+        });
+        if selection.len() > 1
+            && ui
+                .button(format!("Delete {} selected paths…", selection.len()))
+                .clicked()
+        {
+            *action = Some(TreeAction::DeleteMany(selection));
+            ui.close();
+        }
+        invoke(ui, "Find Usages", Action::FindUsages, action);
+        for (label, replace) in [("Find in Files…", false), ("Replace in Files…", true)] {
+            if ui.button(label).clicked() {
+                *action = Some(TreeAction::FindInDirectory(
+                    if entry.is_dir {
+                        entry.path.clone()
+                    } else {
+                        entry.path.parent().unwrap_or(&self.root).into()
+                    },
+                    replace,
+                ));
+                ui.close();
+            }
+        }
+        if entry.is_dir && ui.button("Compare Directories…").clicked() {
+            *action = Some(TreeAction::CompareFile(entry.path.clone()));
+            ui.close();
+        }
+
+        ui.menu_button("Analyze", |ui| {
+            for (label, value) in [
+                ("Inspect Code…", Action::InspectCode),
+                ("Code Cleanup…", Action::CodeCleanup),
+                ("Run Inspection by Name…", Action::RunInspectionByName),
+            ] {
+                invoke(ui, label, value, action);
+            }
+            for kind in [
+                "Dependencies",
+                "Backward Dependencies",
+                "Cyclic Dependencies",
+                "Module Dependencies",
+                "Data Flow",
+                "Locate Duplicates",
+            ] {
+                if ui.button(kind).clicked() {
+                    *action = Some(TreeAction::Analyze(entry.path.clone(), kind));
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button("Refactor", |ui| {
+            for (label, value) in [
+                ("Rename…", Action::Rename),
+                ("Move…", Action::MoveRefactoring),
+                ("Copy…", Action::CopyFile),
+                ("Safe Delete…", Action::SafeDelete),
+                ("Convert to Package", Action::ConvertToPackage),
+            ] {
+                invoke(ui, label, value, action);
+            }
+        });
+        for (label, value) in [
+            ("Add to Favorites / Bookmarks", Action::ToggleBookmark),
+            ("Reformat Code", Action::ReformatCode),
+            ("Optimize Imports", Action::OptimizeImports),
+            ("Reload from Disk", Action::ReloadFromDisk),
+            ("Show Diagram", Action::ShowUmlDiagram),
+        ] {
+            invoke(ui, label, value, action);
+        }
+        if entry.is_dir
+            || entry
+                .path
+                .extension()
+                .is_some_and(|extension| extension == "py" || extension == "pyw")
+        {
+            invoke(ui, "Run with Coverage", Action::RunWithCoverage, action);
+            invoke(ui, "Profile", Action::ProfileRun, action);
+            invoke(
+                ui,
+                "Create Run Configuration…",
+                Action::EditRunConfigurations,
+                action,
+            );
+        }
+        ui.menu_button("Git", |ui| {
+            for (label, value) in [
+                ("Changes", Action::ToggleGitView),
+                ("Commit…", Action::Commit),
+                ("Update Project…", Action::UpdateProject),
+                ("Annotate", Action::Annotate),
+            ] {
+                invoke(ui, label, value, action);
+            }
+        });
+        ui.menu_button("Open In", |ui| {
+            invoke(ui, "Browser", Action::OpenInBrowser, action);
+            if ui.button("Associated application").clicked() {
+                *action = Some(TreeAction::OpenAssociated(entry.path.clone()));
+                ui.close();
+            }
+        });
+        if !entry.is_dir {
+            ui.menu_button("Convert Line Separators", |ui| {
+                for ending in ["LF", "CRLF", "CR"] {
+                    if ui.button(ending).clicked() {
+                        *action = Some(TreeAction::LineEndings(entry.path.clone(), ending));
+                        ui.close();
+                    }
+                }
+            });
+            ui.menu_button("File Encoding", |ui| {
+                for encoding in ["UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE", "ISO-8859-1"] {
+                    if ui.button(encoding).clicked() {
+                        *action = Some(TreeAction::Encoding(entry.path.clone(), encoding));
+                        ui.close();
+                    }
+                }
+            });
+            if ui.button("Create Gist…").clicked() {
+                *action = Some(TreeAction::CreateGist(entry.path.clone()));
+                ui.close();
+            }
+        }
+        ui.menu_button("Deployment", |ui| {
+            for (label, value) in [
+                ("Configuration…", Action::DeploymentConfiguration),
+                ("Upload", Action::DeploymentUpload),
+                ("Download", Action::DeploymentDownload),
+                ("Sync…", Action::DeploymentSync),
+            ] {
+                invoke(ui, label, value, action);
+            }
+        });
+        ui.separator();
+    }
+
     fn scratch_menu(
         custom_languages: &[(String, String)],
         ui: &mut egui::Ui,
@@ -929,10 +1464,18 @@ impl ProjectTree {
         let resp = ui.interact(
             rect,
             ui.id().with(("project-row", &entry.path)),
-            Sense::CLICK,
+            Sense::click_and_drag(),
         );
-        let selected = self.selected.as_deref() == Some(entry.path.as_path());
-        let expanded = entry.is_dir && self.expanded.contains(&entry.path);
+        let selected = self.selected.as_deref() == Some(entry.path.as_path())
+            || self.selected_paths.contains(&entry.path);
+        let expandable = entry.is_dir || !self.children(&entry.path).is_empty();
+        let expanded = expandable && self.expanded.contains(&entry.path);
+        if !selected {
+            if let Some(color) = self.scope_colors.get(&entry.path) {
+                ui.painter()
+                    .rect_filled(rect, 0.0, color.gamma_multiply(0.3));
+            }
+        }
         if selected {
             // The selection is highlighted like the focused list it is (IntelliJ).
             ui.painter().rect_filled(
@@ -954,7 +1497,7 @@ impl ProjectTree {
         }
         let mut x = rect.left() + indent;
         let cy = rect.center().y;
-        if entry.is_dir {
+        if expandable {
             // Expand/collapse triangle.
             let tri = if expanded {
                 [
@@ -1007,7 +1550,18 @@ impl ProjectTree {
         } else {
             theme.text
         };
-        if !selected && !theme.high_contrast && self.is_stub_library_path(&entry.path) {
+        if !selected
+            && !theme.high_contrast
+            && (self.is_stub_library_path(&entry.path)
+                || self
+                    .library_roots
+                    .iter()
+                    .any(|root| entry.path.starts_with(root))
+                || self
+                    .excluded
+                    .iter()
+                    .any(|root| entry.path.starts_with(root)))
+        {
             color = theme.text_dim;
         }
         if !theme.high_contrast {
@@ -1021,25 +1575,101 @@ impl ProjectTree {
                 }
             }
         }
+        if !selected
+            && !theme.high_contrast
+            && self
+                .excluded
+                .iter()
+                .any(|root| entry.path.starts_with(root))
+        {
+            color = color.gamma_multiply(0.55);
+        }
         ui.painter().text(
             Pos2::new(x, cy),
             egui::Align2::LEFT_CENTER,
-            &entry.name,
+            format!(
+                "{}{}{}",
+                if self.options.visibility_icons && entry.name.starts_with('_') {
+                    "◦ "
+                } else {
+                    ""
+                },
+                entry.name,
+                self.problem_counts
+                    .get(&entry.path)
+                    .filter(|count| **count > 0)
+                    .map(|count| format!("  [{count}]"))
+                    .unwrap_or_default()
+            ),
             egui::FontId::proportional(13.0),
             color,
         );
 
+        if resp.drag_started() && !is_root && !self.is_stub_library_path(&entry.path) {
+            if !self.selected_paths.contains(&entry.path) {
+                self.selected_paths.clear();
+                self.selected_paths.insert(entry.path.clone());
+            }
+            self.drag_paths = self.selection();
+        }
+        if entry.is_dir
+            && resp.hovered()
+            && !self.drag_paths.is_empty()
+            && ui.input(|input| input.pointer.any_released())
+        {
+            let copy = ui.input(|input| input.modifiers.ctrl || input.modifiers.command);
+            *action = Some(TreeAction::Transfer(
+                std::mem::take(&mut self.drag_paths),
+                entry.path.clone(),
+                copy,
+            ));
+        }
         if resp.clicked() {
+            let modifiers = ui.input(|input| input.modifiers);
+            if modifiers.shift {
+                let rows = self.visible_rows();
+                if let (Some(anchor), Some(end)) = (
+                    self.selected
+                        .as_ref()
+                        .and_then(|path| rows.iter().position(|row| &row.path == path)),
+                    rows.iter().position(|row| row.path == entry.path),
+                ) {
+                    for row in &rows[anchor.min(end)..=anchor.max(end)] {
+                        if !row.is_root {
+                            self.selected_paths.insert(row.path.clone());
+                        }
+                    }
+                }
+            } else if modifiers.ctrl || modifiers.command {
+                if !self.selected_paths.remove(&entry.path) {
+                    self.selected_paths.insert(entry.path.clone());
+                }
+            } else {
+                self.selected_paths.clear();
+                self.selected_paths.insert(entry.path.clone());
+            }
             self.selected = Some(entry.path.clone());
             self.speed_search = None;
-            if entry.is_dir {
+            if expandable
+                && (entry.is_dir
+                    || ui.input(|input| {
+                        input
+                            .pointer
+                            .interact_pos()
+                            .is_some_and(|point| point.x < rect.left() + indent + 14.0)
+                    }))
+            {
                 if expanded {
                     self.expanded.remove(&entry.path);
                 } else {
                     self.expanded.insert(entry.path.clone());
                 }
                 *action = Some(TreeAction::SelectDir(entry.path.clone()));
-            } else {
+            } else if self.options.single_click
+                && !modifiers.ctrl
+                && !modifiers.command
+                && !modifiers.shift
+            {
                 *action = Some(TreeAction::OpenFile(entry.path.clone()));
             }
         }
@@ -1059,6 +1689,10 @@ impl ProjectTree {
         // Pointer selection precedes the authority stamp, so a freshly opened
         // menu remains attached to that same selected path on later frames.
         if resp.secondary_clicked() {
+            if !self.selected_paths.contains(&entry.path) {
+                self.selected_paths.clear();
+                self.selected_paths.insert(entry.path.clone());
+            }
             self.selected = Some(entry.path.clone());
         }
         let menu_authority = egui::Id::new((&self.root, &entry.path, &self.selected));
@@ -1075,7 +1709,22 @@ impl ProjectTree {
                 ui.close();
             }
             if self.is_stub_library_path(&entry.path) {
-                ui.label("Python Stubs library");
+                ui.label("External library (read-only tree operations)");
+                if !entry.is_dir
+                    && entry
+                        .path
+                        .extension()
+                        .is_some_and(|extension| extension == "so" || extension == "pyd")
+                    && ui.button("Generate Native Stub…").clicked()
+                {
+                    *action = Some(TreeAction::GenerateNativeStub(entry.path.clone()));
+                    ui.close();
+                }
+                copy_target_menu(ui, entry, action);
+                if ui.button("Show in Explorer").clicked() {
+                    *action = Some(TreeAction::RevealInFiles(entry.path.clone()));
+                    ui.close();
+                }
                 return;
             }
             if !entry.is_dir
@@ -1094,6 +1743,7 @@ impl ProjectTree {
                 Self::scratch_menu(&self.scratch_languages, ui, entry, is_root, action);
                 return;
             }
+            self.feature_menu(ui, entry, action);
             ui.menu_button("New", |ui| {
                 if ui.button("File").clicked() {
                     *action = Some(TreeAction::NewFromTemplate(
@@ -1252,7 +1902,7 @@ impl ProjectTree {
         };
         resp.on_hover_text(hover);
 
-        if entry.is_dir && expanded {
+        if expandable && expanded {
             let children = self.children(&entry.path);
             for child in &children {
                 self.row(ui, theme, child, depth + 1, action, false, focused);
@@ -2013,5 +2663,112 @@ mod tests {
         );
         tree.selected = Some(root.path().to_owned());
         assert_eq!(tree.key(TreeKey::Compare), None);
+    }
+}
+
+#[cfg(test)]
+mod project_view_feature_tests {
+    use super::*;
+
+    #[test]
+    fn filters_keep_ancestors_and_nesting_does_not_hide_the_only_matching_child() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("src");
+        std::fs::create_dir(&directory).unwrap();
+        let parent = directory.join("model.py");
+        let child = directory.join("model.pyi");
+        std::fs::write(&parent, "pass\n").unwrap();
+        std::fs::write(&child, "pass\n").unwrap();
+        let mut tree = ProjectTree::new(root.path().into());
+        tree.scratches_dir = None;
+        tree.expanded.insert(directory.clone());
+        let rows = tree.visible_rows();
+        assert!(rows.iter().any(|row| row.path == parent));
+        assert!(!rows.iter().any(|row| row.path == child));
+        tree.expanded.insert(parent.clone());
+        assert!(tree
+            .visible_rows()
+            .iter()
+            .any(|row| row.path == child && row.depth == 3));
+        tree.allowed_paths = Some(
+            [root.path().into(), directory.clone(), child.clone()]
+                .into_iter()
+                .collect(),
+        );
+        let rows = tree.visible_rows();
+        assert!(rows.iter().any(|row| row.path == child));
+        assert!(!rows.iter().any(|row| row.path == parent));
+        tree.excluded.insert(directory);
+        tree.options.show_excluded = false;
+        assert_eq!(tree.visible_rows().len(), 1);
+    }
+
+    #[test]
+    fn compact_and_flat_packages_preserve_resource_siblings_and_all_package_levels() {
+        let root = tempfile::tempdir().unwrap();
+        for directory in ["a", "a/b", "a/b/c", "a/assets"] {
+            std::fs::create_dir_all(root.path().join(directory)).unwrap();
+        }
+        for file in [
+            "a/__init__.py",
+            "a/b/__init__.py",
+            "a/b/c/__init__.py",
+            "a/b/c/code.py",
+            "a/assets/icon.txt",
+        ] {
+            std::fs::write(root.path().join(file), "").unwrap();
+        }
+        let mut tree = ProjectTree::new(root.path().into());
+        tree.scratches_dir = None;
+        tree.options.compact_packages = true;
+        let rows = tree.visible_rows();
+        assert!(
+            rows.iter().any(|row| row.name == "a"),
+            "resource sibling prevents a.b compaction"
+        );
+        tree.expanded.insert(root.path().join("a"));
+        let rows = tree.visible_rows();
+        assert!(rows.iter().any(|row| row.name == "b.c"));
+        assert!(rows.iter().any(|row| row.name == "assets"));
+        tree.options.flatten_packages = true;
+        let rows = tree.visible_rows();
+        for name in ["a", "a.b", "a.b.c"] {
+            assert!(
+                rows.iter().any(|row| row.name == name && row.depth == 1),
+                "flattened {name}"
+            );
+        }
+        tree.expanded.insert(root.path().join("a/b/c"));
+        assert!(tree.visible_rows().iter().any(|row| row.name == "code.py"));
+    }
+
+    #[test]
+    fn type_sort_multiselect_and_escape_preferences_use_the_tree_model() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("zdir")).unwrap();
+        for name in ["z.py", "a.txt", "b.py"] {
+            std::fs::write(root.path().join(name), "").unwrap();
+        }
+        let mut tree = ProjectTree::new(root.path().into());
+        tree.scratches_dir = None;
+        tree.options.sort_by_type = true;
+        let names: Vec<_> = tree
+            .visible_rows()
+            .into_iter()
+            .skip(1)
+            .map(|row| row.name)
+            .collect();
+        assert_eq!(names, ["zdir", "b.py", "z.py", "a.txt"]);
+        tree.selected = Some(root.path().join("z.py"));
+        tree.selected_paths = [root.path().join("z.py"), root.path().join("b.py")]
+            .into_iter()
+            .collect();
+        assert!(
+            matches!(tree.key(TreeKey::Delete),Some(TreeAction::DeleteMany(paths))if paths.len()==2)
+        );
+        tree.options.focus_editor_on_escape = false;
+        assert_eq!(tree.key(TreeKey::Escape), None);
+        tree.options.focus_editor_on_escape = true;
+        assert_eq!(tree.key(TreeKey::Escape), Some(TreeAction::FocusEditor));
     }
 }

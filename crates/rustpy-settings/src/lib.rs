@@ -234,10 +234,48 @@ pub struct EditorSettings {
     pub autoscroll_from_source: bool,
     pub autoscroll_to_source: bool,
     pub structure: StructureSettings,
+    pub project_view: ProjectViewSettings,
     /// Appearance › Render documentation comments: docstrings show as formatted text.
     pub render_doc_comments: bool,
     /// Editor › Reader Mode.
     pub reader_mode: ReaderModeSettings,
+}
+
+/// Project tool-window presentation; changes never alter project membership/import roots.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectViewSettings {
+    pub view: String,
+    pub flatten_packages: bool,
+    pub compact_packages: bool,
+    pub show_excluded: bool,
+    pub visibility_icons: bool,
+    pub sort_by_type: bool,
+    pub folders_first: bool,
+    pub show_libraries: bool,
+    pub single_click: bool,
+    pub always_select_opened: bool,
+    pub focus_editor_on_escape: bool,
+    /// Semicolon-separated parent suffix=child suffix rules, e.g. .py=.pyi,.pyc.
+    pub nesting_rules: String,
+}
+impl Default for ProjectViewSettings {
+    fn default() -> Self {
+        Self {
+            view: "Project".into(),
+            flatten_packages: false,
+            compact_packages: false,
+            show_excluded: true,
+            visibility_icons: true,
+            sort_by_type: false,
+            folders_first: true,
+            show_libraries: true,
+            single_click: true,
+            always_select_opened: false,
+            focus_editor_on_escape: true,
+            nesting_rules: ".py=.pyi,.pyc;.js=.js.map;.ts=.ts.map".into(),
+        }
+    }
 }
 
 /// Shared structure popup/tool-window preferences.
@@ -403,6 +441,7 @@ impl Default for EditorSettings {
             autoscroll_from_source: false,
             autoscroll_to_source: false,
             structure: StructureSettings::default(),
+            project_view: ProjectViewSettings::default(),
             render_doc_comments: false,
             reader_mode: ReaderModeSettings::default(),
         }
