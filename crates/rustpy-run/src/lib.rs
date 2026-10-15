@@ -9,6 +9,9 @@ pub mod coverage_suites;
 pub mod docs;
 pub use rustpy_project::interpreter;
 pub mod process;
+mod process_tree;
+#[cfg(windows)]
+mod windows_pty;
 pub mod output_encoding;
 pub mod profile;
 pub mod profile_tools;

@@ -13,8 +13,10 @@ use regex::Regex;
 
 use crate::console_buffer::ConsoleBuffer;
 use crate::output_encoding::{Decoder, Encoding};
+use crate::process_tree::ProcessTree;
 use rustpy_project::config::{RunConfig, RunConfigKind};
 use rustpy_project::interpreter::Interpreter;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Bytes of raw output a session keeps; older chunks are dropped. The console
 /// view has its own line-based cycle buffer ([`ConsoleBuffer`]).
@@ -58,6 +60,10 @@ pub struct RunSession {
     raw_limit: usize,
     input_encoding: Encoding,
     pty: Option<PtySession>,
+    tree: Option<Arc<ProcessTree>>,
+    capture_cancel: Arc<AtomicBool>,
+    readers: Arc<AtomicUsize>,
+    pending_exit: Option<SessionStatus>,
     pub finished_at: Option<Instant>,
     /// The configuration the session runs, as launched (macros expanded; set
     /// by [`RunSession::spawn`], `None` for a bare command line). Rerun of an
@@ -76,6 +82,20 @@ struct PtySession {
     writer: Mutex<Box<dyn Write + Send>>,
     master: Box<dyn portable_pty::MasterPty + Send>,
     size: Mutex<(u16, u16)>,
+}
+
+#[cfg(not(windows))]
+struct PtyParts {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+    master: Box<dyn portable_pty::MasterPty + Send>,
+}
+impl Drop for RunSession {
+    fn drop(&mut self) {
+        self.capture_cancel.store(true, Ordering::Release);
+        self.stop();
+    }
 }
 
 impl RunSession {
@@ -287,6 +307,10 @@ impl RunSession {
             )
             .unwrap_or(Encoding::Utf8),
             pty: None,
+            tree: None,
+            capture_cancel: Arc::new(AtomicBool::new(false)),
+            readers: Arc::new(AtomicUsize::new(0)),
+            pending_exit: None,
             finished_at: None,
             config: None,
             child: None,
@@ -304,18 +328,25 @@ impl RunSession {
             .stdin(stdin.unwrap_or_else(Stdio::piped))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x00000200);
-        }
+        ProcessTree::prepare(&mut cmd);
         match cmd.spawn() {
             Ok(mut child) => {
+                let tree = match ProcessTree::new(&mut child) {
+                    Ok(tree) => Arc::new(tree),
+                    Err(error) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        session.status =
+                            SessionStatus::Failed(format!("Cannot own process tree: {error}"));
+                        session.finished_at = Some(Instant::now());
+                        session.push_output(OutputChunk {
+                            kind: OutputKind::Stderr,
+                            text: format!("Cannot own process tree: {error}\n"),
+                        });
+                        return session;
+                    }
+                };
+                session.tree = Some(tree.clone());
                 let stdout = child.stdout.take();
                 let stderr = child.stderr.take();
                 let stdin = child.stdin.take().map(|s| Arc::new(Mutex::new(s)));
@@ -332,6 +363,8 @@ impl RunSession {
                         OutputKind::Stdout,
                         tx.clone(),
                         session.input_encoding,
+                        session.capture_cancel.clone(),
+                        session.readers.clone(),
                     );
                 }
                 if let Some(err) = stderr {
@@ -340,15 +373,23 @@ impl RunSession {
                         OutputKind::Stderr,
                         tx.clone(),
                         session.input_encoding,
+                        session.capture_cancel.clone(),
+                        session.readers.clone(),
                     );
                 }
                 std::thread::spawn(move || {
                     let status = loop {
-                        let r = child.lock().map(|mut c| c.try_wait().ok().flatten());
-                        match r {
-                            Ok(Some(s)) => break s,
+                        let result = child
+                            .lock()
+                            .map_err(|_| "Owned child lock was poisoned".to_string())
+                            .and_then(|mut child| tree.poll(&mut child).map_err(|e| e.to_string()));
+                        match result {
+                            Ok(Some(status)) => break status,
                             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(30)),
-                            Err(_) => return,
+                            Err(error) => {
+                                let _ = status_tx.send(SessionStatus::Failed(error));
+                                return;
+                            }
                         }
                     };
                     let code = status.code().unwrap_or(-1);
@@ -359,8 +400,6 @@ impl RunSession {
                     };
                     #[cfg(not(unix))]
                     let killed = false;
-                    // Give readers a moment to flush.
-                    std::thread::sleep(std::time::Duration::from_millis(50));
                     let _ = status_tx.send(if killed {
                         SessionStatus::Killed
                     } else {
@@ -390,13 +429,27 @@ impl RunSession {
     pub fn output_activity(&self) -> (u64, u64) {
         (self.stdout_revision, self.stderr_revision)
     }
+    pub fn lifecycle_stamp(&self) -> String {
+        format!(
+            "run:{}:{}:readers={}:capture_cancel={}:pending_exit={:?}",
+            self.id,
+            self.tree
+                .as_ref()
+                .map(|tree| tree.stamp())
+                .unwrap_or_else(|| "no-process".into()),
+            self.readers.load(Ordering::Acquire),
+            self.capture_cancel.load(Ordering::Acquire),
+            self.pending_exit
+        )
+    }
     pub fn process_id(&self) -> Option<u32> {
+        let tree = self.tree.as_ref()?;
         self.pty
             .as_ref()
             .and_then(|pty| {
-                pty.child.lock().ok().and_then(|mut child| {
-                    if matches!(child.try_wait(), Ok(None)) {
-                        child.process_id()
+                pty.child.try_lock().ok().and_then(|mut child| {
+                    if matches!(tree.poll_pty(child.as_mut()), Ok(None)) {
+                        Some(tree.pid())
                     } else {
                         None
                     }
@@ -404,9 +457,9 @@ impl RunSession {
             })
             .or_else(|| {
                 self.child.as_ref().and_then(|child| {
-                    child.lock().ok().and_then(|mut child| {
-                        if matches!(child.try_wait(), Ok(None)) {
-                            Some(child.id())
+                    child.try_lock().ok().and_then(|mut child| {
+                        if matches!(tree.poll(&mut child), Ok(None)) {
+                            Some(tree.pid())
                         } else {
                             None
                         }
@@ -457,7 +510,11 @@ impl RunSession {
         if !self.is_running() {
             return;
         }
+        let Some(tree) = &self.tree else {
+            return;
+        };
         if let Some(pty) = &self.pty {
+            tree.mark_interrupt();
             if let Ok(mut writer) = pty.writer.lock() {
                 let _ = writer.write_all(b"\x03");
                 let _ = writer.flush();
@@ -465,20 +522,9 @@ impl RunSession {
             return;
         }
         if let Some(child) = &self.child {
-            if let Ok(mut child) = child.lock() {
-                if matches!(child.try_wait(), Ok(None)) {
-                    #[cfg(unix)]
-                    unsafe {
-                        libc_kill(-(child.id() as i32), 2);
-                    }
-                    #[cfg(windows)]
-                    unsafe {
-                        #[link(name = "kernel32")]
-                        unsafe extern "system" {
-                            fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
-                        }
-                        let _ = GenerateConsoleCtrlEvent(1, child.id());
-                    }
+            if let Ok(mut child) = child.try_lock() {
+                if let Err(error) = tree.interrupt(&mut child) {
+                    log::warn!("Cannot interrupt run {}: {error}", self.id);
                 }
             }
         }
@@ -528,6 +574,10 @@ impl RunSession {
             raw_limit: RAW_OUTPUT_LIMIT,
             input_encoding: encoding,
             pty: None,
+            tree: None,
+            capture_cancel: Arc::new(AtomicBool::new(false)),
+            readers: Arc::new(AtomicUsize::new(0)),
+            pending_exit: None,
             finished_at: None,
             config: None,
             child: None,
@@ -536,49 +586,89 @@ impl RunSession {
             stdin: None,
         };
         let result = (|| -> anyhow::Result<PtySession> {
-            let pair = portable_pty::native_pty_system().openpty(portable_pty::PtySize {
-                rows: 24,
-                cols: 120,
-                pixel_width: 0,
-                pixel_height: 0,
-            })?;
-            let mut command = portable_pty::CommandBuilder::new(program);
-            if !inherit_environment {
-                command.env_clear();
-            }
-            command.args(args);
-            command.cwd(cwd);
-            command.env("TERM", "xterm-256color");
-            command.env("COLORTERM", "truecolor");
-            for (key, value) in env {
-                command.env(key, value);
-            }
-            let mut child = pair.slave.spawn_command(command)?;
-            drop(pair.slave);
-            // If any PTY endpoint setup fails, kill/reap the child before returning.
-            let endpoints = (|| -> anyhow::Result<_> {
-                Ok((pair.master.try_clone_reader()?, pair.master.take_writer()?))
-            })();
-            let (reader, writer) = match endpoints {
-                Ok(endpoints) => endpoints,
+            #[cfg(windows)]
+            let parts = crate::windows_pty::spawn(program, args, cwd, env, inherit_environment)?;
+            #[cfg(not(windows))]
+            let parts = {
+                let pair = portable_pty::native_pty_system().openpty(portable_pty::PtySize {
+                    rows: 24,
+                    cols: 120,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })?;
+                let mut command = portable_pty::CommandBuilder::new(program);
+                if !inherit_environment {
+                    command.env_clear();
+                }
+                command.args(args);
+                command.cwd(cwd);
+                command.env("TERM", "xterm-256color");
+                command.env("COLORTERM", "truecolor");
+                for (key, value) in env {
+                    command.env(key, value);
+                }
+                let mut child = pair.slave.spawn_command(command)?;
+                drop(pair.slave);
+                let endpoints = (|| -> anyhow::Result<_> {
+                    Ok((pair.master.try_clone_reader()?, pair.master.take_writer()?))
+                })();
+                let (reader, writer) = match endpoints {
+                    Ok(parts) => parts,
+                    Err(error) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(error);
+                    }
+                };
+                PtyParts {
+                    child,
+                    reader,
+                    writer,
+                    master: pair.master,
+                }
+            };
+            let mut child = parts.child;
+            let reader = parts.reader;
+            let writer = parts.writer;
+            let master = parts.master;
+            let tree = match ProcessTree::for_pty(child.as_mut()) {
+                Ok(tree) => Arc::new(tree),
                 Err(error) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(error);
+                    return Err(error.into());
                 }
             };
+            session.tree = Some(tree.clone());
             let child = Arc::new(Mutex::new(child));
             let worker = child.clone();
-            spawn_reader_encoding(reader, OutputKind::Stdout, tx.clone(), encoding);
+            spawn_reader_encoding(
+                reader,
+                OutputKind::Stdout,
+                tx.clone(),
+                encoding,
+                session.capture_cancel.clone(),
+                session.readers.clone(),
+            );
             std::thread::spawn(move || {
                 loop {
                     let result = worker
                         .lock()
-                        .ok()
-                        .and_then(|mut child| child.try_wait().ok().flatten());
-                    if let Some(status) = result {
-                        let _ = status_tx.send(SessionStatus::Exited(status.exit_code() as i32));
-                        break;
+                        .map_err(|_| "Owned PTY child lock was poisoned".to_string())
+                        .and_then(|mut child| {
+                            tree.poll_pty(child.as_mut()).map_err(|e| e.to_string())
+                        });
+                    match result {
+                        Ok(Some(status)) => {
+                            let _ =
+                                status_tx.send(SessionStatus::Exited(status.exit_code() as i32));
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            let _ = status_tx.send(SessionStatus::Failed(error));
+                            break;
+                        }
                     }
                     std::thread::sleep(std::time::Duration::from_millis(30));
                 }
@@ -586,7 +676,7 @@ impl RunSession {
             Ok(PtySession {
                 child,
                 writer: Mutex::new(writer),
-                master: pair.master,
+                master,
                 size: Mutex::new((120, 24)),
             })
         })();
@@ -649,29 +739,37 @@ impl RunSession {
     /// Drains new output; returns true if anything changed.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
-        while let Ok(chunk) = self.rx.try_recv() {
-            self.push_output(chunk);
-            changed = true;
+        for _ in 0..128 {
+            match self.rx.try_recv() {
+                Ok(chunk) => {
+                    self.push_output(chunk);
+                    changed = true;
+                }
+                Err(_) => break,
+            }
         }
         if self.status == SessionStatus::Running {
-            if let Ok(status) = self.status_rx.try_recv() {
-                while let Ok(chunk) = self.rx.try_recv() {
-                    self.push_output(chunk);
+            if self.pending_exit.is_none() {
+                if let Ok(status) = self.status_rx.try_recv() {
+                    self.pending_exit = Some(status);
                 }
-                let msg = match &status {
+            }
+            if self.pending_exit.is_some()
+                && self.readers.load(Ordering::Acquire) == 0
+                && self.rx.is_empty()
+            {
+                let status = self.pending_exit.take().unwrap();
+                let message = match &status {
                     SessionStatus::Exited(code) => {
                         format!("\nProcess finished with exit code {code}\n")
                     }
-                    SessionStatus::Killed => {
-                        "\nProcess finished with exit code 137 (interrupted by signal 9:SIGKILL)\n"
-                            .to_string()
-                    }
-                    SessionStatus::Failed(e) => format!("\n{e}\n"),
+                    SessionStatus::Killed => "\nProcess terminated (SIGKILL)\n".into(),
+                    SessionStatus::Failed(error) => format!("\n{error}\n"),
                     SessionStatus::Running => String::new(),
                 };
                 self.push_output(OutputChunk {
                     kind: OutputKind::System,
-                    text: msg,
+                    text: message,
                 });
                 self.status = status;
                 self.finished_at = Some(Instant::now());
@@ -680,41 +778,29 @@ impl RunSession {
         }
         changed
     }
-
     pub fn is_running(&self) -> bool {
         self.status == SessionStatus::Running
     }
 
     /// Terminates the process (SIGTERM-ish via kill).
     pub fn stop(&mut self) {
+        // A forced close must unblock a reader waiting on a full UI channel;
+        // it keeps draining/discarding until the owned pipes reach EOF.
+        self.capture_cancel.store(true, Ordering::Release);
+        let Some(tree) = &self.tree else {
+            return;
+        };
         if let Some(pty) = &self.pty {
             if let Ok(mut child) = pty.child.lock() {
-                if matches!(child.try_wait(), Ok(None)) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
+                tree.force_pty(child.as_mut());
             }
         }
         if let Some(child) = &self.child {
-            if let Ok(mut c) = child.lock() {
-                // The UI status can lag behind process exit. Never signal a reaped PID.
-                if !matches!(c.try_wait(), Ok(None)) {
-                    return;
-                }
-                #[cfg(unix)]
-                {
-                    let pid = c.id() as i32;
-                    unsafe {
-                        libc_kill(-pid, 9);
-                    }
-                }
-                let _ = c.kill();
-                // Release process-owned resources before a rerun starts (e.g. listening sockets).
-                let _ = c.wait();
+            if let Ok(mut child) = child.lock() {
+                tree.force(&mut child);
             }
         }
     }
-
     /// A redirected input file never accepts console input. If opening it
     /// failed, closing the fallback pipe delivers EOF without depending on NUL.
     pub(crate) fn close_redirected_stdin(&mut self, cfg: &RunConfig, project_root: &Path) {
@@ -776,14 +862,6 @@ pub fn config_stdin(cfg: &RunConfig, project_root: &Path) -> Option<Stdio> {
     })
 }
 
-#[cfg(unix)]
-unsafe fn libc_kill(pid: i32, sig: i32) {
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
-    unsafe { kill(pid, sig) };
-}
-
 /// A bare program name (`black`) looked up on `PATH` the way the shell would,
 /// including `PATHEXT` on Windows (`black.cmd`); paths and unknown names are
 /// returned as they are, so the spawn error names what the user typed.
@@ -803,27 +881,54 @@ fn spawn_reader_encoding<R: Read + Send + 'static>(
     kind: OutputKind,
     tx: Sender<OutputChunk>,
     encoding: Encoding,
+    cancel: Arc<AtomicBool>,
+    readers: Arc<AtomicUsize>,
 ) {
+    readers.fetch_add(1, Ordering::AcqRel);
     std::thread::spawn(move || {
-        let mut buffer = [0u8; 8192];
+        struct Finished(Arc<AtomicUsize>);
+        impl Drop for Finished {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        let _finished = Finished(readers);
+        let mut buffer = [0; 8192];
         let mut decoder = Decoder::new(encoding);
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(n) => {
-                    let text = decoder.push(&buffer[..n], false);
-                    if !text.is_empty() && tx.send(OutputChunk { kind, text }).is_err() {
+        let mut capture = true;
+        let send = |text: String, capture: &mut bool| {
+            if text.is_empty() || !*capture {
+                return;
+            }
+            let mut chunk = OutputChunk { kind, text };
+            loop {
+                if cancel.load(Ordering::Acquire) {
+                    *capture = false;
+                    return;
+                }
+                match tx.send_timeout(chunk, std::time::Duration::from_millis(25)) {
+                    Ok(()) => return,
+                    Err(crossbeam_channel::SendTimeoutError::Timeout(pending)) => chunk = pending,
+                    Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => {
+                        *capture = false;
                         return;
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            }
+        };
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => {
+                    if capture {
+                        send(decoder.push(&buffer[..count], false), &mut capture);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }
-        let text = decoder.push(&[], true);
-        if !text.is_empty() {
-            let _ = tx.send(OutputChunk { kind, text });
-        }
+        send(decoder.push(&[], true), &mut capture);
     });
 }
 
@@ -1356,5 +1461,114 @@ mod tests {
             Some("latin-1")
         );
         assert_eq!(env.get("PYTHONPATH").map(String::as_str), Some("/project"));
+    }
+    #[cfg(unix)]
+    fn child_pid(session: &mut RunSession) -> u32 {
+        let deadline = Instant::now() + std::time::Duration::from_secs(3);
+        while Instant::now() < deadline {
+            session.poll();
+            if let Some(pid) = session
+                .output
+                .iter()
+                .filter(|chunk| chunk.kind == OutputKind::Stdout)
+                .flat_map(|chunk| chunk.text.lines())
+                .find_map(|line| line.trim().parse().ok())
+            {
+                return pid;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("child PID was not reported");
+    }
+    #[cfg(target_os = "linux")]
+    fn live_process(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| {
+                stat.rsplit_once(") ")
+                    .map(|(_, tail)| !tail.starts_with('Z'))
+            })
+            .unwrap_or(false)
+    }
+    #[cfg(target_os = "linux")]
+    fn assert_not_live(pid: u32) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        while live_process(pid) && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!live_process(pid), "owned process {pid} survived cleanup");
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dropping_session_kills_descendants_and_reaps_the_group_leader() {
+        let mut session = RunSession::spawn_command(
+            900,
+            "owned group",
+            Path::new("/bin/sh"),
+            &["-c".into(), "sleep 30 & printf '%s\n' $!; wait".into()],
+            Path::new("/"),
+            &BTreeMap::new(),
+        );
+        let child = child_pid(&mut session);
+        let leader = session.process_id().unwrap();
+        let stamp = session.lifecycle_stamp();
+        session
+            .console
+            .push(OutputKind::Stdout, "presentation only");
+        assert_eq!(session.lifecycle_stamp(), stamp);
+        drop(session);
+        assert_not_live(child);
+        assert_not_live(leader);
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parent_exit_cleans_inherited_helpers_before_publishing_exit() {
+        let mut session = RunSession::spawn_command(
+            901,
+            "short parent",
+            Path::new("/bin/sh"),
+            &["-c".into(), "sleep 30 & printf '%s\n' $!; exit 0".into()],
+            Path::new("/"),
+            &BTreeMap::new(),
+        );
+        let child = child_pid(&mut session);
+        let deadline = Instant::now() + std::time::Duration::from_secs(3);
+        while session.is_running() && Instant::now() < deadline {
+            session.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(session.status, SessionStatus::Exited(0));
+        assert_not_live(child);
+        assert!(
+            session
+                .console
+                .text()
+                .contains("Process finished with exit code 0")
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn pty_capture_accepts_input_and_keeps_an_owned_lifecycle() {
+        let mut session = RunSession::spawn_pty_command(
+            902,
+            "interactive",
+            Path::new("/bin/sh"),
+            &[
+                "-c".into(),
+                "read value; printf 'received:%s\n' \"$value\"".into(),
+            ],
+            Path::new("/"),
+            &BTreeMap::new(),
+        );
+        assert!(session.is_pty());
+        assert!(session.lifecycle_stamp().contains("pty=true"));
+        session.write_stdin("hello\n");
+        let deadline = Instant::now() + std::time::Duration::from_secs(3);
+        while session.is_running() && Instant::now() < deadline {
+            session.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(session.console.text().contains("received:hello"));
+        assert!(!session.is_running());
     }
 }

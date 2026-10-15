@@ -4271,6 +4271,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
+ "libc",
  "log",
  "once_cell",
  "portable-pty",
@@ -4281,6 +4282,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "which",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

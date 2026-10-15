@@ -1,14 +1,17 @@
 //! Internal helper: a child process whose stdout/stderr lines are streamed
 //! through channels (shared by the coverage and profiler runners).
 
+use crate::output_encoding::{Decoder, Encoding};
+use crate::process_tree::ProcessTree;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, unbounded};
 
 use crate::process::RunSession;
 use rustpy_project::config::{RunConfig, RunConfigKind};
@@ -42,6 +45,7 @@ pub struct PythonCommand {
     pub env: BTreeMap<String, String>,
     /// The configuration's "Redirect input from" file.
     pub input: Option<PathBuf>,
+    pub inherit_environment: bool,
 }
 
 impl PythonCommand {
@@ -70,6 +74,7 @@ impl PythonCommand {
             cwd,
             env,
             input: cfg.input_file(project_root),
+            inherit_environment: cfg.workflow.inherit_environment,
         })
     }
 
@@ -105,6 +110,10 @@ impl PythonCommand {
 /// A spawned process with line-streamed output.
 pub(crate) struct Streamed {
     child: Arc<Mutex<Child>>,
+    tree: Arc<ProcessTree>,
+    capture_cancel: Arc<AtomicBool>,
+    readers: Arc<AtomicUsize>,
+    pending_exit: Option<Exit>,
     rx: Receiver<(String, bool)>,
     exit_rx: Receiver<Exit>,
     exit: Option<Exit>,
@@ -120,38 +129,81 @@ impl Streamed {
         env: &BTreeMap<String, String>,
         stdin: Stdio,
     ) -> anyhow::Result<Streamed> {
+        Self::spawn_with_environment(python, args, cwd, env, stdin, true)
+    }
+    pub(crate) fn spawn_with_environment(
+        python: &Path,
+        args: &[String],
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+        stdin: Stdio,
+        inherit_environment: bool,
+    ) -> anyhow::Result<Streamed> {
         let mut cmd = Command::new(python);
+        if !inherit_environment {
+            cmd.env_clear();
+        }
         cmd.args(args)
             .current_dir(cwd)
             .envs(env)
             .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
+        ProcessTree::prepare(&mut cmd);
         let mut child = cmd
             .spawn()
             .map_err(|e| anyhow::anyhow!("Cannot run program \"{}\": {e}", python.display()))?;
-        let (tx, rx) = unbounded();
+        let tree = match ProcessTree::new(&mut child) {
+            Ok(tree) => Arc::new(tree),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error.into());
+            }
+        };
+        let capture_cancel = Arc::new(AtomicBool::new(false));
+        let readers = Arc::new(AtomicUsize::new(0));
+        let encoding = Encoding::parse(
+            env.get("PYTHONIOENCODING")
+                .map(|label| label.split(':').next().unwrap_or(label))
+                .unwrap_or("utf-8"),
+        )
+        .unwrap_or(Encoding::Utf8);
+        let (tx, rx) = crossbeam_channel::bounded(256);
         let (exit_tx, exit_rx) = unbounded();
         if let Some(out) = child.stdout.take() {
-            spawn_reader(out, false, tx.clone());
+            spawn_reader(
+                out,
+                false,
+                tx.clone(),
+                encoding,
+                capture_cancel.clone(),
+                readers.clone(),
+            );
         }
         if let Some(err) = child.stderr.take() {
-            spawn_reader(err, true, tx);
+            spawn_reader(
+                err,
+                true,
+                tx,
+                encoding,
+                capture_cancel.clone(),
+                readers.clone(),
+            );
         }
         let child = Arc::new(Mutex::new(child));
         let waiter = child.clone();
+        let owner = tree.clone();
         std::thread::spawn(move || {
             let status = loop {
-                let r = waiter.lock().map(|mut c| c.try_wait().ok().flatten());
+                let r = waiter.lock().map(|mut child| owner.poll(&mut child));
                 match r {
-                    Ok(Some(s)) => break s,
-                    Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-                    Err(_) => return,
+                    Ok(Ok(Some(status))) => break status,
+                    Ok(Ok(None)) => std::thread::sleep(Duration::from_millis(25)),
+                    _ => {
+                        let _ = exit_tx.send(Exit::Killed);
+                        return;
+                    }
                 }
             };
             #[cfg(unix)]
@@ -161,8 +213,6 @@ impl Streamed {
             };
             #[cfg(not(unix))]
             let killed = false;
-            // Let the reader threads flush the last lines first.
-            std::thread::sleep(Duration::from_millis(60));
             let _ = exit_tx.send(if killed {
                 Exit::Killed
             } else {
@@ -171,6 +221,10 @@ impl Streamed {
         });
         Ok(Streamed {
             child,
+            tree,
+            capture_cancel,
+            readers,
+            pending_exit: None,
             rx,
             exit_rx,
             exit: None,
@@ -181,22 +235,39 @@ impl Streamed {
 
     /// New `(line, is_stderr)` pairs (lines keep no trailing newline).
     pub(crate) fn poll_lines(&mut self) -> Vec<(String, bool)> {
-        let mut out = Vec::new();
-        while let Ok(l) = self.rx.try_recv() {
-            out.push(l);
+        let mut output = Vec::new();
+        for _ in 0..128 {
+            match self.rx.try_recv() {
+                Ok(line) => output.push(line),
+                Err(_) => break,
+            }
         }
         if self.exit.is_none() {
-            if let Ok(e) = self.exit_rx.try_recv() {
-                while let Ok(l) = self.rx.try_recv() {
-                    out.push(l);
+            if self.pending_exit.is_none() {
+                if let Ok(exit) = self.exit_rx.try_recv() {
+                    self.pending_exit = Some(exit);
                 }
-                self.exit = Some(e);
+            }
+            if self.pending_exit.is_some()
+                && self.readers.load(Ordering::Acquire) == 0
+                && self.rx.is_empty()
+            {
+                self.exit = self.pending_exit.take();
                 self.finished_at = Some(Instant::now());
             }
         }
-        out
+        output
     }
-
+    pub(crate) fn lifecycle_stamp(&self) -> String {
+        self.tree.stamp()
+    }
+    pub(crate) fn interrupt(&mut self) {
+        if let Ok(mut child) = self.child.lock() {
+            if let Err(error) = self.tree.interrupt(&mut child) {
+                log::warn!("Cannot interrupt measured run: {error}");
+            }
+        }
+    }
     pub(crate) fn exit(&self) -> Option<&Exit> {
         self.exit.as_ref()
     }
@@ -206,17 +277,11 @@ impl Streamed {
     }
 
     pub(crate) fn stop(&mut self) {
-        if let Ok(mut c) = self.child.lock() {
-            #[cfg(unix)]
-            {
-                let pid = c.id() as i32;
-                unsafe { kill_group(-pid, 15) };
-                std::thread::sleep(Duration::from_millis(150));
-            }
-            let _ = c.kill();
+        self.capture_cancel.store(true, Ordering::Release);
+        if let Ok(mut child) = self.child.lock() {
+            self.tree.force(&mut child);
         }
     }
-
     pub(crate) fn elapsed(&self) -> Duration {
         self.finished_at
             .unwrap_or_else(Instant::now)
@@ -224,35 +289,92 @@ impl Streamed {
     }
 }
 
-#[cfg(unix)]
-unsafe fn kill_group(pid: i32, sig: i32) {
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
+impl Drop for Streamed {
+    fn drop(&mut self) {
+        self.capture_cancel.store(true, Ordering::Release);
+        self.stop();
     }
-    unsafe { kill(pid, sig) };
 }
-
-fn spawn_reader<R: std::io::Read + Send + 'static>(
-    reader: R,
+fn spawn_reader<R: Read + Send + 'static>(
+    mut reader: R,
     is_stderr: bool,
     tx: Sender<(String, bool)>,
+    encoding: Encoding,
+    cancel: Arc<AtomicBool>,
+    readers: Arc<AtomicUsize>,
 ) {
+    readers.fetch_add(1, Ordering::AcqRel);
     std::thread::spawn(move || {
-        let mut reader = BufReader::new(reader);
-        let mut buf = Vec::new();
-        loop {
-            buf.clear();
-            match reader.read_until(b'\n', &mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    let mut text = String::from_utf8_lossy(&buf).into_owned();
-                    while text.ends_with('\n') || text.ends_with('\r') {
-                        text.pop();
-                    }
-                    if tx.send((text, is_stderr)).is_err() {
-                        break;
+        struct Finished(Arc<AtomicUsize>);
+        impl Drop for Finished {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        let _finished = Finished(readers);
+        let mut decoder = Decoder::new(encoding);
+        let mut bytes = [0; 8192];
+        let mut pending = String::new();
+        let mut capture = true;
+        let send = |line: String, capture: &mut bool| {
+            if !*capture {
+                return;
+            }
+            let mut item = (line, is_stderr);
+            loop {
+                if cancel.load(Ordering::Acquire) {
+                    *capture = false;
+                    return;
+                }
+                match tx.send_timeout(item, Duration::from_millis(25)) {
+                    Ok(()) => return,
+                    Err(crossbeam_channel::SendTimeoutError::Timeout(line)) => item = line,
+                    Err(_) => {
+                        *capture = false;
+                        return;
                     }
                 }
+            }
+        };
+        loop {
+            let finished = match reader.read(&mut bytes) {
+                Ok(0) => true,
+                Ok(count) => {
+                    if capture {
+                        pending.push_str(&decoder.push(&bytes[..count], false));
+                    }
+                    false
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => true,
+            };
+            if finished {
+                pending.push_str(&decoder.push(&[], true));
+            }
+            while let Some(newline) = pending.find('\n') {
+                let rest = pending.split_off(newline + 1);
+                let mut line = std::mem::replace(&mut pending, rest);
+                while line.ends_with('\r') || line.ends_with('\n') {
+                    line.pop();
+                }
+                send(line, &mut capture);
+            }
+            while pending.len() > 64 * 1024 {
+                let mut end = 64 * 1024;
+                while !pending.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let rest = pending.split_off(end);
+                send(std::mem::replace(&mut pending, rest), &mut capture);
+            }
+            if !capture {
+                pending.clear();
+            }
+            if finished {
+                if !pending.is_empty() {
+                    send(pending, &mut capture);
+                }
+                break;
             }
         }
     });
@@ -265,32 +387,67 @@ pub(crate) fn run_quiet(
     cwd: Option<&Path>,
     timeout: Duration,
 ) -> Option<String> {
-    let mut cmd = Command::new(python);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    if let Some(c) = cwd {
-        cmd.current_dir(c);
-    }
-    let mut child = cmd.spawn().ok()?;
-    let start = Instant::now();
+    let arguments = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    let directory = cwd
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok())?;
+    let mut process = Streamed::spawn(
+        python,
+        &arguments,
+        &directory,
+        &BTreeMap::new(),
+        Stdio::null(),
+    )
+    .ok()?;
+    let started = Instant::now();
+    let mut output = String::new();
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let out = child.wait_with_output().ok()?;
-                return status
-                    .success()
-                    .then(|| String::from_utf8_lossy(&out.stdout).into_owned());
-            }
-            Ok(None) => {
-                if start.elapsed() > timeout {
-                    let _ = child.kill();
+        for (line, stderr) in process.poll_lines() {
+            if !stderr {
+                if output.len() + line.len() + 1 > 1024 * 1024 {
+                    process.stop();
                     return None;
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                output.push_str(&line);
+                output.push('\n');
             }
-            Err(_) => return None,
         }
+        if let Some(exit) = process.exit() {
+            return (exit.code() == Some(0)).then_some(output);
+        }
+        if started.elapsed() > timeout {
+            process.stop();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn streamed_exit_preserves_partial_utf8_and_inherited_child_output() {
+        let mut process = Streamed::spawn_with_environment(
+            Path::new("/bin/sh"),
+            &[
+                "-c".into(),
+                r"printf '\342'; printf '\202\254'; (printf ' helper\n') & wait".into(),
+            ],
+            Path::new("/"),
+            &BTreeMap::new(),
+            Stdio::null(),
+            false,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut lines = Vec::new();
+        while process.is_running() && Instant::now() < deadline {
+            lines.extend(process.poll_lines());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(process.exit().and_then(Exit::code), Some(0));
+        assert_eq!(lines, vec![("€ helper".into(), false)]);
     }
 }
