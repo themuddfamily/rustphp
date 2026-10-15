@@ -524,6 +524,9 @@ impl IdeApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint_after(std::time::Duration::from_millis(25));
             } else {
+                if self.native_project_close(ctx) {
+                    return;
+                }
                 crate::netsec::shutdown_prompts();
                 self.finish_requested_restart();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

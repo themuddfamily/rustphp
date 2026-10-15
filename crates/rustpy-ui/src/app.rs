@@ -11816,6 +11816,9 @@ impl eframe::App for IdeApp {
             }
             self.save_workspace();
             let _ = self.settings_to_persist().save();
+            if self.native_project_close(&ctx) {
+                return;
+            }
             crate::netsec::shutdown_prompts();
             self.finish_requested_restart();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
