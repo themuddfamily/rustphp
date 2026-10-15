@@ -231,13 +231,10 @@ impl IdeApp {
                     continue;
                 }
                 bases.push(class_key(&base));
-                if inf.mro_with_args(&base, &[]).iter().any(|(ancestor, _)| {
-                    ancestor.name.as_str() == "Protocol"
-                        && analysis.file(ancestor.file).is_some_and(|owner| {
-                            owner.path == Path::new("<typeshed>/typing.pyi")
-                                || owner.path == Path::new("<typeshed>/typing_extensions.pyi")
-                        })
-                }) {
+                // Protocol is a special-form alias in maintained typing stubs,
+                // not necessarily an MRO class literally named "Protocol".
+                // Share inference's canonical import/provider classification.
+                if inf.canonical_protocol(&base) {
                     implementations.push((class_key(&c), class_key(&base)));
                 }
                 if analysis
@@ -406,7 +403,7 @@ mod tests {
     fn actual_diagram_producer_resolves_dependency_and_protocol_base_aliases() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("diagram.py");
-        let source="from typing import Protocol as Interface\nclass Contract(Interface):\n    def run(self): ...\nclass Payload: pass\nclass Worker(Contract):\n    def run(self):\n        return Payload()\n";
+        let source="from typing import Protocol as Interface\nclass Contract(Interface):\n    def run(self): ...\nclass Payload: pass\nclass Worker(Contract):\n    def run(self):\n        return Payload()\nclass Protocol: pass\nclass LocalContract(Protocol): pass\nclass LocalWorker(LocalContract): pass\n";
         std::fs::write(&path, source).unwrap();
         let mut settings = Settings::default();
         settings.trust_project(root.path());
@@ -427,6 +424,12 @@ mod tests {
         assert!(panel
             .implementations
             .contains(&(id("Worker"), id("Contract"))));
+        assert!(!panel
+            .implementations
+            .contains(&(id("LocalWorker"), id("LocalContract"))));
+        assert!(!panel
+            .implementations
+            .contains(&(id("LocalContract"), id("Protocol"))));
         assert!(panel.svg_image().contains("Worker"));
     }
 }

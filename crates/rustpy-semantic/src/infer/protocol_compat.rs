@@ -31,7 +31,9 @@ fn protocol_interface_name(name: &str) -> bool {
 }
 
 impl Inferer<'_> {
-    fn canonical_protocol(&self, class: &ClassRef) -> bool {
+    /// Whether a class explicitly declares the canonical typing Protocol base,
+    /// resolving aliases and checking its real bundled provider authority.
+    pub fn canonical_protocol(&self, class: &ClassRef) -> bool {
         let Some(info) = self.class_info(class) else {
             return false;
         };

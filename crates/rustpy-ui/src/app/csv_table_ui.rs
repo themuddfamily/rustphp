@@ -276,11 +276,22 @@ impl IdeApp {
                                         )
                                         .changed();
                                 } else {
-                                    ui.add_sized(
+                                    let cell = &table.rows[row][column];
+                                    // Paint a bounded single-line preview;
+                                    // multiline fields remain literal in the
+                                    // draft, hover, shared Document and Undo.
+                                    let text: String = cell
+                                        .chars()
+                                        .take(240)
+                                        .map(|c| if c == '\n' || c == '\r' { '↵' } else { c })
+                                        .collect();
+                                    let response = ui.add_sized(
                                         [cache.widths[column], 24.0],
-                                        egui::Label::new(&table.rows[row][column]).truncate(),
-                                    )
-                                    .on_hover_text(&table.rows[row][column]);
+                                        egui::Label::new(text).truncate(),
+                                    );
+                                    if cell.len() <= 4096 {
+                                        response.on_hover_text(cell);
+                                    }
                                 }
                             }
                             if ui.small_button("Delete row").clicked() && !readonly {
