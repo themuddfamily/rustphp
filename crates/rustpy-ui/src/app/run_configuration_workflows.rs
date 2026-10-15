@@ -12,7 +12,7 @@ pub(super) struct State {
 }
 #[derive(Debug)]
 pub(super) enum ReplacementLaunch {
-    Configuration(RunConfig, RunMode),
+    Configuration(Box<RunConfig>, RunMode),
     Command(String, crate::run_anything::CommandSpec),
 }
 struct Replacement {
@@ -620,7 +620,7 @@ impl IdeApp {
             }
             match pending.launch {
                 ReplacementLaunch::Configuration(cfg, mode) => {
-                    self.launch_after_workflow(cfg, mode, Some(pending.old))
+                    self.launch_after_workflow(*cfg, mode, Some(pending.old))
                 }
                 ReplacementLaunch::Command(name, spec) => {
                     self.spawn_command_session_replacing(&name, spec, Some(pending.old))

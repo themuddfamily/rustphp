@@ -347,7 +347,10 @@ impl IdeApp {
         }
         if self.defer_run_replacement(
             replaces,
-            super::run_configuration_workflows::ReplacementLaunch::Configuration(cfg.clone(), mode),
+            super::run_configuration_workflows::ReplacementLaunch::Configuration(
+                Box::new(cfg.clone()),
+                mode,
+            ),
         ) {
             return;
         }
@@ -2226,7 +2229,7 @@ mod rerun_tests {
             assert!(app.defer_run_replacement(
                 Some(id),
                 super::super::run_configuration_workflows::ReplacementLaunch::Configuration(
-                    cfg.clone(),
+                    Box::new(cfg.clone()),
                     RunMode::Run
                 )
             ));
