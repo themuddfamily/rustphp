@@ -58,6 +58,17 @@ pub fn alias_import(
     if !matches!(binding.kind, BindingKind::Import(_)) {
         return None;
     }
+    // references_to groups lexical same-name definitions. Without a unique
+    // defining binding it cannot establish ownership across reassignment.
+    if file
+        .scopes
+        .bindings_in(binding.scope, binding.name.as_str())
+        .iter()
+        .filter(|other| file.scopes.binding(**other).is_definition())
+        .any(|other| *other != id)
+    {
+        return None;
+    }
     if file
         .scopes
         .resolve(binding.scope, name)
@@ -1009,5 +1020,29 @@ mod safety_tests {
             "__all__=[]",
             "Update __all__"
         ));
+    }
+    #[test]
+    fn alias_refuses_old_name_rebinding_and_repeated_import_aliases() {
+        for source in [
+            "import os\nprint(os.name)\nos=1\nprint(os)\n",
+            "import pathlib as thing\nimport os as thing\nprint(thing.name)\n",
+        ] {
+            let (_, file) = setup(source);
+            let at = if source.contains(" as thing") {
+                source.find("thing").unwrap()
+            } else {
+                source.find("os").unwrap()
+            };
+            let (_, id) = alias_at(&file, TextSize::new(at as u32)).unwrap();
+            assert!(alias_import(&file, id, "system").is_none());
+        }
+        let source = "import os\nprint(os.name)\n";
+        let (_, file) = setup(source);
+        let (_, id) = alias_at(&file, TextSize::new(8)).unwrap();
+        let intention = alias_import(&file, id, "system").unwrap();
+        assert_eq!(
+            apply_edits(source, &intention.edits),
+            "import os as system\nprint(system.name)\n"
+        );
     }
 }
