@@ -449,6 +449,7 @@ fn read_messages(stream: TcpStream, tx: &Sender<Message>) -> std::io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
     use std::net::TcpListener;
 
     fn free_port() -> u16 {
@@ -573,6 +574,7 @@ mod tests {
 #[cfg(test)]
 mod reverse_peer_tests {
     use super::*;
+    use std::io::Read;
     #[test]
     fn reverse_pydevd_connection_uses_real_dap_framing() {
         let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
