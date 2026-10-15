@@ -327,7 +327,7 @@ impl CellRunner {
     pub fn state(&self) -> KernelState {
         if self.dead {
             KernelState::Dead
-        } else if self.current.is_some() {
+        } else if self.debug_pending.is_some() || self.current.is_some() {
             KernelState::Busy
         } else if !self.ready {
             KernelState::Starting
@@ -347,7 +347,12 @@ impl CellRunner {
         };
         if self.current.as_ref().is_some_and(|run| run.id == id) {
             CellStatus::Running
-        } else if self.queue.iter().any(|q| q.id == id) {
+        } else if self
+            .debug_pending
+            .as_ref()
+            .is_some_and(|(_, queued)| queued.id == id)
+            || self.queue.iter().any(|q| q.id == id)
+        {
             CellStatus::Queued
         } else {
             CellStatus::Idle

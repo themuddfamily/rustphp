@@ -55,6 +55,7 @@ impl NotebookTab {
     }
     pub(crate) fn restart_service(&mut self) {
         let mut data = self.data.lock().expect("notebook authority poisoned");
+        data.debugger_endpoint = None;
         if let Some(kernel) = &mut data.kernel {
             kernel.restart();
         }
@@ -704,6 +705,7 @@ impl NotebookData {
                 .on_hover_text("Restart the kernel (variables are lost)")
                 .clicked()
             {
+                self.debugger_endpoint = None;
                 if let Some(k) = &mut self.kernel {
                     k.restart();
                     events.push(NotebookEvent::Status("Kernel restarted".into()));

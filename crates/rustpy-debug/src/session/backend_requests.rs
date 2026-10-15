@@ -19,6 +19,9 @@ impl DebugSession {
         self.request("evaluate",json!({"expression":wire,"context":"repl","frameId":self.current_frame().map(|frame|frame.id)}),Pending::BackendView {expression:"asyncio tasks".into(),kind:"async".into(),epoch:self.stop_epoch});
     }
     pub fn mark_object(&mut self, expression: &str, label: &str) {
+        if !self.is_stopped() {
+            return;
+        }
         let code=format!("(lambda _b: (_b.__dict__.setdefault('_rustpy_debug_marks', {{}}).__setitem__({}, ({}))))(__import__('builtins'))",serde_json::to_string(label).unwrap(),expression);
         self.evaluate_repl(&code);
         self.backend.labels.insert(label.into(), expression.into());

@@ -117,13 +117,33 @@ impl IdeApp {
                 children.push(parent.attach_subprocess(&body));
             }
         }
-        for (session, _) in &mut self.debug_sessions {
+        let mut newly_stopped = None;
+        for (index, (session, _)) in self.debug_sessions.iter_mut().enumerate() {
+            let was_stopped = session.is_stopped();
             session.poll();
+            if !was_stopped && session.is_stopped() {
+                newly_stopped = Some(index);
+            }
+
             for body in std::mem::take(&mut session.backend.subprocesses) {
                 children.push(session.attach_subprocess(&body));
             }
             if session.is_active() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+        }
+        if let Some(index) = newly_stopped {
+            if self.settings.debugger.workspace.jump_to_source {
+                let (session, panel) = self.debug_sessions.remove(index);
+                self.retain_debug_session();
+                self.debug = Some(session);
+                self.debug_panel = panel;
+                self.debug_was_stopped = false;
+                self.exec_point = None;
+                self.exec_point_column = None;
+                self.bottom = Some(BottomTool::Debug);
+            } else {
+                self.set_status(format!("{} suspended", self.debug_sessions[index].0.name));
             }
         }
         for child in children {

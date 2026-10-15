@@ -65,6 +65,12 @@ impl LineBp {
     /// One-line description for lists (`Condition: x > 1, log`).
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
+        if !self.metadata.description.trim().is_empty() {
+            parts.push(self.metadata.description.trim().to_owned());
+        }
+        if let Some((path, line)) = &self.metadata.depends_on {
+            parts.push(format!("after {}:{line}", path.display()));
+        }
         if !self.condition.trim().is_empty() {
             parts.push(format!("if {}", self.condition.trim()));
         }
