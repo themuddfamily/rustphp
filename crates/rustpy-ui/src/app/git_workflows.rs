@@ -71,6 +71,48 @@ pub(super) fn describe_sync(what: &str, out: &SyncOutcome) -> String {
     }
 }
 
+fn update_information(
+    repo: &GitRepo,
+    before: Option<&str>,
+    filter: &str,
+    out: &SyncOutcome,
+) -> String {
+    let mut message = describe_sync("Update Project", out);
+    if let Some(before) = before {
+        if let Ok(files) = repo.diff_commits(before, "HEAD") {
+            let paths = files
+                .into_iter()
+                .filter(|file| {
+                    filter.trim().is_empty()
+                        || filter
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|p| !p.is_empty())
+                            .any(|prefix| {
+                                file.path
+                                    .strip_prefix(repo.root())
+                                    .unwrap_or(&file.path)
+                                    .starts_with(prefix)
+                            })
+                })
+                .map(|file| {
+                    file.path
+                        .strip_prefix(repo.root())
+                        .unwrap_or(&file.path)
+                        .display()
+                        .to_string()
+                })
+                .collect::<Vec<_>>();
+            message.push_str(&format!(
+                "; {} matching updated path(s): {}",
+                paths.len(),
+                paths.join(", ")
+            ));
+        }
+    }
+    message
+}
+
 /// Status line for a (smart) checkout.
 fn describe_checkout(name: &str, out: &CheckoutOutcome) -> String {
     if !out.stashed {
@@ -383,7 +425,17 @@ impl IdeApp {
     /// commits the checked changes. When a checked file's editor could not be
     /// saved the commit is cancelled rather than committing a version the user
     /// did not choose.
-    pub(super) fn commit_from_git_panel(&mut self, push: bool, now: f64) {
+    pub(super) fn commit_from_git_panel(&mut self, push: bool, _now: f64) {
+        if self.vcs_workspace.commit.is_some() {
+            self.set_status("A commit is already running");
+            return;
+        }
+        if !self.git_panel.can_commit() {
+            self.set_status(
+                "Resolve conflicts, enter a message and select changes before committing",
+            );
+            return;
+        }
         let Some(root) = self
             .project
             .as_ref()
@@ -422,37 +474,54 @@ impl IdeApp {
             ));
             return;
         }
-        let skipped = unsaved.changed_on_disk;
-        let result = {
-            let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) else {
-                return;
-            };
-            let result = self.git_panel.commit_checked(git, now);
-            if push && result.as_ref().is_ok_and(|done| done.rewrote_pushed) {
-                self.git_panel.ask_force_push(git);
+        let message = self.git_panel.message.trim().to_string();
+        let amend = self.git_panel.amend;
+        let mut paths = self.git_panel.checked.iter().cloned().collect::<Vec<_>>();
+        for entry in &self.git_panel.entries {
+            if self.git_panel.checked.contains(&entry.path) {
+                if let Some(old) = &entry.old_path {
+                    paths.push(old.clone());
+                }
             }
-            result
-        };
-        if let Some(p) = &mut self.project {
-            p.git_refreshed = -100.0;
         }
+        paths.sort();
+        paths.dedup();
+        let rewrote = amend
+            && self
+                .project
+                .as_ref()
+                .and_then(|p| p.git.as_ref())
+                .is_some_and(|g| matches!(g.ahead_behind(), Some((0, _))));
         drop(_operation);
-        match result {
-            Ok(done) => {
-                let mut status = done.status;
-                if !skipped.is_empty() {
-                    status.push_str(&format!(
-                        " (not saved: {}, changed on disk)",
-                        file_names(&skipped)
-                    ));
-                }
-                self.set_status(status);
-                if push && !done.rewrote_pushed {
-                    self.push_in_background();
-                }
+        let reservation = match rustpy_vcs::RepositoryReservation::try_acquire(&root, "Committing")
+        {
+            Ok(r) => r,
+            Err(e) => {
+                self.set_status(e.to_string());
+                return;
             }
-            Err(e) => self.set_status(e),
-        }
+        };
+        let (id, env) = self.git_panel.git_jobs.new_job();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.vcs_workspace.commit = Some(super::vcs_mapping_ui::PendingCommit {
+            rx,
+            root: root.clone(),
+            message: message.clone(),
+            amend,
+            push,
+            rewrote,
+            id,
+        });
+        std::thread::spawn(move || {
+            let result = reservation.run(|| {
+                let repo = GitRepo::discover(&root)
+                    .ok_or_else(|| "Repository is no longer available".to_string())?;
+                repo.commit_with_policy(&paths, &message, amend, &env)
+                    .map_err(|e| e.to_string())
+            });
+            let _ = tx.send(result);
+        });
+        self.set_status("Committing…");
     }
 
     /// Force push (`--force-with-lease`) once the user confirmed replacing an
@@ -514,11 +583,49 @@ impl IdeApp {
     }
 
     fn run_update(&mut self, method: UpdateMethod, autostash: bool) {
-        self.spawn_git_job("Updating project…", "Before update", move |repo| match repo
-            .update(method, autostash)
-        {
-            Ok(out) => describe_sync("Update Project", &out),
-            Err(e) => format!("Update Project failed: {}", short_error(&e)),
+        if self.vcs_workspace.mappings.all_roots {
+            let roots = self.vcs_workspace.mappings.operation_roots();
+            let project = self
+                .project
+                .as_ref()
+                .map(|p| p.root.clone())
+                .unwrap_or_default();
+            let filter = self.settings.vcs.preferences.update_path_filter.clone();
+            self.save_for_vcs();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut messages = Vec::new();
+                for root in roots {
+                    let Some(repo) = GitRepo::discover(&root) else {
+                        messages.push(format!("{}: repository unavailable", root.display()));
+                        continue;
+                    };
+                    crate::git_panel::snapshot_working_tree(
+                        &repo,
+                        &project,
+                        "Before update",
+                        false,
+                    );
+                    let before = repo.code_vision_head().ok().flatten();
+                    let message = match repo.update(method, autostash) {
+                        Ok(out) => update_information(&repo, before.as_deref(), &filter, &out),
+                        Err(e) => e.to_string(),
+                    };
+                    messages.push(format!("{}: {message}", root.display()));
+                }
+                let _ = tx.send(messages.join("\n"));
+            });
+            self.git_panel.jobs.push(rx);
+            self.set_status("Updating all mapped roots…");
+            return;
+        }
+        let filter = self.settings.vcs.preferences.update_path_filter.clone();
+        self.spawn_git_job("Updating project…", "Before update", move |repo| {
+            let before = repo.code_vision_head().ok().flatten();
+            match repo.update(method, autostash) {
+                Ok(out) => update_information(repo, before.as_deref(), &filter, &out),
+                Err(e) => format!("Update Project failed: {}", short_error(&e)),
+            }
         });
     }
 
@@ -751,6 +858,54 @@ impl IdeApp {
     /// Runs a Branches popup operation; returns whether the popup stays open
     /// (a prompt is waiting or the input needs fixing).
     fn run_branch_op(&mut self, op: BranchOp) -> bool {
+        if self.settings.vcs.preferences.synchronize_branches {
+            if let BranchOp::Checkout(name) = &op {
+                let roots = self
+                    .vcs_workspace
+                    .mappings
+                    .roots
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if roots.len() > 1 {
+                    let name = name.clone();
+                    let project = self
+                        .project
+                        .as_ref()
+                        .map(|p| p.root.clone())
+                        .unwrap_or_default();
+                    self.save_for_vcs();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let mut messages = Vec::new();
+                        for root in roots {
+                            let Some(repo) = GitRepo::discover(&root) else {
+                                continue;
+                            };
+                            crate::git_panel::snapshot_working_tree(
+                                &repo,
+                                &project,
+                                "Before synchronized checkout",
+                                false,
+                            );
+                            let result = repo.checkout_branch(&name);
+                            messages.push(format!(
+                                "{}: {}",
+                                root.display(),
+                                match result {
+                                    Ok(()) => format!("checked out {name}"),
+                                    Err(e) => e.to_string(),
+                                }
+                            ));
+                        }
+                        let _ = tx.send(messages.join("\n"));
+                    });
+                    self.git_panel.jobs.push(rx);
+                    self.set_status("Checking out branch across mapped roots…");
+                    return false;
+                }
+            }
+        }
         if let BranchOp::Pull { remote_ref, method } = op {
             let autostash = self.settings.vcs.update_autostash;
             let what = format!("Pull '{remote_ref}' ({})", method.setting());

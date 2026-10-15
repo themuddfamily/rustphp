@@ -24,16 +24,43 @@ impl IdeApp {
             ));
             return;
         }
-        let args: Vec<String> = match &op {
+        let mut args: Vec<String> = match &op {
             GitOp::Fetch => vec![
                 "fetch".into(),
                 "--all".into(),
                 "--prune".into(),
                 "--progress".into(),
             ],
-            GitOp::Pull => vec!["pull".into(), "--ff-only".into(), "--progress".into()],
+            GitOp::Pull => {
+                let mut args = vec![
+                    "pull".into(),
+                    if self.settings.vcs.update_method == "rebase" {
+                        "--rebase".into()
+                    } else {
+                        "--no-rebase".into()
+                    },
+                    "--progress".into(),
+                ];
+                if self.settings.vcs.update_autostash {
+                    args.push("--autostash".into());
+                }
+                args
+            }
             GitOp::Push { .. } => return,
         };
+        let depth = self.settings.vcs.preferences.shallow_depth;
+        if depth > 0 && op == GitOp::Fetch {
+            args.push(format!("--depth={depth}"));
+        }
+        if op == GitOp::Fetch && self.vcs_workspace.mappings.all_roots {
+            self.vcs_workspace.fetch_queue = self
+                .vcs_workspace
+                .mappings
+                .operation_roots()
+                .into_iter()
+                .filter(|r| r != &root)
+                .collect();
+        }
         if op == GitOp::Pull {
             // Like Update Project in PyCharm: editors are saved and the working
             // tree is copied to Local History before files change.
@@ -67,6 +94,68 @@ impl IdeApp {
     }
 
     fn git_job_finished(&mut self, done: FinishedJob) {
+        if done.op == GitOp::Fetch {
+            if done.stopped {
+                self.vcs_workspace.fetch_queue.clear();
+            } else if let Some(root) = self.vcs_workspace.fetch_queue.pop_front() {
+                let mut args = vec![
+                    "fetch".into(),
+                    "--all".into(),
+                    "--prune".into(),
+                    "--progress".into(),
+                ];
+                let depth = self.settings.vcs.preferences.shallow_depth;
+                if depth > 0 {
+                    args.push(format!("--depth={depth}"));
+                }
+                if let Err(error) = self.git_panel.git_jobs.start(GitOp::Fetch, &root, args) {
+                    self.set_status(error);
+                }
+            }
+        }
+        if let GitOp::Push { request, commits } = &done.op {
+            if !done.success
+                && !done.stopped
+                && !request.force_with_lease
+                && self.settings.vcs.preferences.auto_update_rejected_push
+                && !self.vcs_workspace.push_retried
+                && (done.output.contains("non-fast-forward") || done.output.contains("fetch first"))
+            {
+                if self
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.git.as_ref())
+                    .is_some_and(|g| g.root() == done.root)
+                {
+                    let root = done.root.clone();
+                    self.vcs_workspace.retry_push = Some((request.clone(), *commits, root));
+                    self.vcs_workspace.push_retried = true;
+                    self.start_git_op(GitOp::Pull);
+                    return;
+                }
+            }
+            if done.success {
+                self.vcs_workspace.push_retried = false;
+            }
+        }
+        if done.op == GitOp::Pull {
+            if let Some((request, commits, root)) = self.vcs_workspace.retry_push.take() {
+                if done.success && !done.stopped {
+                    let args = request.args();
+                    let result = self.git_panel.git_jobs.start(
+                        GitOp::Push { request, commits },
+                        &root,
+                        args,
+                    );
+                    self.reload_changed_files();
+                    self.set_status(match result {
+                        Ok(()) => "Updated; retrying push once…".into(),
+                        Err(e) => e,
+                    });
+                    return;
+                }
+            }
+        }
         // The whole output is in the Git tool window › Console.
         let failure = |what: &str| {
             format!(

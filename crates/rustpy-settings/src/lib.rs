@@ -9,7 +9,6 @@ pub mod code_style_schemes;
 pub mod copyright;
 pub mod local_history;
 pub mod coverage;
-pub mod profiler;
 pub mod documentation;
 pub mod python_console;
 pub mod run_console;
@@ -21,6 +20,7 @@ pub mod navigation_history;
 pub mod navigation_search;
 pub mod network;
 pub mod persist;
+pub mod profiler;
 pub mod python_style;
 pub mod save_synchronization;
 pub mod scopes;
@@ -818,6 +818,7 @@ impl Default for TerminalSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VcsSettings {
+    pub preferences: VcsPreferences,
     /// Path to the git executable; empty = `git` on PATH.
     pub git_executable: String,
     pub confirm_before_push: bool,
@@ -832,11 +833,67 @@ pub struct VcsSettings {
 impl Default for VcsSettings {
     fn default() -> Self {
         Self {
+            preferences: VcsPreferences::default(),
             git_executable: String::new(),
             confirm_before_push: false,
             update_method: "merge".into(),
             update_autostash: true,
             update_dont_ask: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VcsPreferences {
+    pub autocrlf: String,
+    pub credential_helper: bool,
+    pub ssh_executable: String,
+    pub ssh_key: String,
+    pub protected_branches: String,
+    pub warn_detached: bool,
+    pub warn_crlf: bool,
+    pub fix_crlf: bool,
+    pub sign_off: bool,
+    pub sign_commits: bool,
+    pub signing_key: String,
+    pub signing_format: String,
+    pub staging_area: bool,
+    pub non_modal_commit: bool,
+    pub show_status_branch: bool,
+    pub synchronize_branches: bool,
+    pub auto_update_rejected_push: bool,
+    pub check_incoming: bool,
+    pub cherry_pick_commit: bool,
+    pub shallow_depth: u32,
+    pub update_path_filter: String,
+    pub github_client_id: String,
+}
+impl Default for VcsPreferences {
+    fn default() -> Self {
+        Self {
+            autocrlf: "inherit".into(),
+            credential_helper: true,
+            ssh_executable: String::new(),
+            ssh_key: String::new(),
+            protected_branches: "main,master".into(),
+            warn_detached: true,
+            warn_crlf: true,
+            fix_crlf: false,
+            sign_off: false,
+            sign_commits: false,
+            signing_key: String::new(),
+            signing_format: "openpgp".into(),
+            staging_area: false,
+            non_modal_commit: true,
+            show_status_branch: true,
+            synchronize_branches: false,
+            auto_update_rejected_push: false,
+            check_incoming: false,
+            cherry_pick_commit: true,
+            shallow_depth: 0,
+            update_path_filter: String::new(),
+            github_client_id: String::new(),
         }
     }
 }

@@ -107,6 +107,8 @@ mod generate_methods_ui;
 #[cfg(test)]
 mod git_accessibility_tests;
 mod git_ops;
+mod vcs_mapping_ui;
+mod vcs_oauth;
 mod git_workflows;
 mod grammar_policy;
 mod gutter_actions;
@@ -744,6 +746,7 @@ pub struct IdeApp {
     run_panel: RunPanel,
     terminal_panel: TerminalPanel,
     git_panel: GitPanel,
+    vcs_workspace: vcs_mapping_ui::VcsWorkspace,
     py_console: crate::console_workspace::ConsoleWorkspace,
     find_in_files: FindInFiles,
     everywhere: SearchEverywhere,
@@ -1017,6 +1020,7 @@ impl IdeApp {
             run_panel: RunPanel::default(),
             terminal_panel: TerminalPanel::default(),
             git_panel: GitPanel::default(),
+            vcs_workspace: Default::default(),
             py_console: crate::console_workspace::ConsoleWorkspace::default(),
             find_in_files: FindInFiles::default(),
             everywhere: SearchEverywhere::default(),
@@ -1609,6 +1613,11 @@ impl IdeApp {
         let Some(git) = &p.git else { return };
         if now - p.git_refreshed > 2.0 {
             p.tree.vcs_status = git.status_map();
+            for root in &self.vcs_workspace.mappings.roots {
+                if root != git.root() {
+                    if let Some(repo) = GitRepo::discover(root) { p.tree.vcs_status.extend(repo.status_map()); }
+                }
+            }
             p.git_branch = git.current_branch();
             p.git_refreshed = now;
             self.line_changes = None;
@@ -1624,7 +1633,8 @@ impl IdeApp {
                     .map(|(p, v, _)| p != path || *v != version)
                     .unwrap_or(true);
                 if stale {
-                    let changes = git.line_changes(path, &tab.state.doc.text());
+                    let routed = self.vcs_workspace.mappings.root_for(path).filter(|root|root.as_path()!=git.root()).and_then(|root|GitRepo::discover(root));
+                    let changes = routed.as_ref().unwrap_or(git).line_changes(path, &tab.state.doc.text());
                     self.line_changes = Some((path.clone(), version, changes));
                 }
             }
@@ -5667,8 +5677,8 @@ impl IdeApp {
                     .active
                     .and_then(|i| self.tabs.get(i))
                     .and_then(|t| t.state.path.clone());
-                if let (Some(p), Some(root)) = (path, self.project.as_ref().map(|p| p.root.clone()))
-                {
+                if let Some(p) = path {
+                    let root = self.vcs_workspace.mappings.root_for(&p).cloned().or_else(|| self.project.as_ref().and_then(|p|p.git.as_ref()).map(|g|g.root().to_path_buf())).unwrap_or_else(||p.parent().unwrap_or(&p).to_path_buf());
                     let rel = p.strip_prefix(&root).unwrap_or(&p).display().to_string();
                     match rustpy_vcs::add_to_gitignore(&root, &rel) {
                         Ok(()) => self.set_status(format!("Added '{rel}' to .gitignore")),
@@ -7425,7 +7435,7 @@ impl IdeApp {
                         ui.label(egui::RichText::new("OVR").color(theme.warning));
                     }
                 }
-                if let Some(branch) = self.project.as_ref().and_then(|p| p.git_branch.clone()) {
+                if let Some(branch) = self.project.as_ref().filter(|_| self.settings.vcs.preferences.show_status_branch).and_then(|p| p.git_branch.clone()) {
                     let resp = ui.add(egui::Label::new(egui::RichText::new(format!("Git: {branch}")).color(theme.text)).sense(Sense::click())).on_hover_text("Git branch — click for branch operations (Alt+`)");
                     if resp.clicked() {
                         self.dialog = Dialog::Branches;
@@ -8685,6 +8695,7 @@ impl IdeApp {
                 for event in events {self.handle_run_panel_event(event);}
             }
             BottomTool::Git => {
+                self.vcs_roots_ui(ui);
                 let now = ui.input(|i| i.time);
                 let root = self
                     .project
@@ -10909,6 +10920,7 @@ impl eframe::App for IdeApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.poll_vcs_mappings(ui.ctx());
         self.theme.bind_editor_scheme(&self.scheme);
         self.poll_svg_previews(ui.ctx());
         self.poll_directory_comparison(ui.ctx());
@@ -11547,7 +11559,7 @@ impl eframe::App for IdeApp {
                             }
                         }
                         Some(TreeAction::AddToGitignore(path)) => {
-                            if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
+                            if let Some(root) = self.vcs_workspace.mappings.root_for(&path).cloned().or_else(||self.project.as_ref().and_then(|p|p.git.as_ref()).map(|g|g.root().to_path_buf())) {
                                 let rel = path
                                     .strip_prefix(&root)
                                     .unwrap_or(&path)
