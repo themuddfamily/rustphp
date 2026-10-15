@@ -705,7 +705,7 @@ fn security_checks() {
 
 #[test]
 fn naming_and_docstrings() {
-    let src = "def badName(Arg):\n    MyVar = 1\n    Point = namedtuple('Point', 'x y')\n    return MyVar, Point\n\n\nclass my_class:\n    def setUp(self):\n        pass\n\n\nclass Base:\n    pass\n\n\nclass Derived(Base):\n    def setUp(self):\n        pass\n";
+    let src = "from collections import namedtuple\n\ndef badName(Arg):\n    MyVar = 1\n    Point = namedtuple('Point', 'x y')\n    return MyVar, Point\n\n\nclass my_class:\n    def setUp(self):\n        pass\n\n\nclass Base:\n    def setUp(self):\n        pass\n\n\nclass Derived(Base):\n    def setUp(self):\n        pass\n";
     let p = run(src);
     let m = messages(&p, "PyPep8Naming");
     assert!(
@@ -728,12 +728,14 @@ fn naming_and_docstrings() {
         "{}",
         dump(&p)
     );
-    // `setUp` in a base-less class is flagged, in a subclass it may override.
+    // Both base declarations are flagged; Derived.setUp has a real inherited
+    // member and retains that spelling. The imported namedtuple makes Point an
+    // actual type alias, not an unresolved uppercase-valued variable.
     assert_eq!(
         m.iter()
             .filter(|x| *x == "Function name should be lowercase")
             .count(),
-        2,
+        3,
         "{}",
         dump(&p)
     );
@@ -745,6 +747,16 @@ fn naming_and_docstrings() {
         "{}",
         dump(&p)
     );
+    let inherited = src.rfind("setUp").unwrap();
+    assert!(!p
+        .iter()
+        .any(|problem| problem.diagnostic.code == "PyPep8Naming"
+            && usize::from(problem.diagnostic.range.start()) == inherited));
+    let point = src.find("Point =").unwrap();
+    assert!(!p
+        .iter()
+        .any(|problem| problem.diagnostic.code == "PyPep8Naming"
+            && usize::from(problem.diagnostic.range.start()) == point));
     let src2 = "import os\n\n\ndef public():\n    return os\n\n\ndef _private():\n    pass\n\n\nclass Thing:\n    \"\"\"Documented.\"\"\"\n";
     let p2 = run_with(
         src2,

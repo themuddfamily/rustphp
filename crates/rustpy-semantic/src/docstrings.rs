@@ -394,7 +394,12 @@ fn parse_fields(lines: &[String], out: &mut ParsedDocstring) {
                     Target::Ignore => {}
                 }
             }
-            _ => description.push(line.clone()),
+            _ => {
+                // A field continuation ends at unindented prose. Otherwise a
+                // later indented paragraph can corrupt the preceding type.
+                current = None;
+                description.push(line.clone());
+            }
         }
         i += 1;
     }
@@ -2281,5 +2286,24 @@ mod tests {
         )
         .unwrap();
         assert!(stub.contains("self (): "));
+    }
+    #[test]
+    fn field_types_stop_at_unindented_prose_but_keep_real_continuations() {
+        for (format, marker) in [
+            (DocstringFormat::ReStructuredText, ":"),
+            (DocstringFormat::Epytext, "@"),
+        ] {
+            let text = format!("Summary.\n\n{marker}rtype: int\nArg:\n    value: input\n");
+            let parsed = parse_with(&text, format);
+            assert_eq!(parsed.returns.unwrap().0.as_deref(), Some("int"));
+            assert!(parsed.description.contains("Arg:"));
+            assert!(parsed.description.contains("value: input"));
+            let continuation = format!("Summary.\n\n{marker}rtype: dict[\n    str,\n    int]\n");
+            let parsed = parse_with(&continuation, format);
+            assert_eq!(
+                parsed.returns.unwrap().0.as_deref(),
+                Some("dict[ str, int]")
+            );
+        }
     }
 }

@@ -1150,17 +1150,28 @@ fn function_comments(file: &FileInfo, function: &ast::FuncDef, out: &mut Vec<Int
                 _ => "",
             };
             types.push(format!("{prefix}{}", source(file, &annotation)));
-            if let Some(parent) = annotation.syntax().parent() {
-                edits.push((parent.text_range(), String::new()));
-            }
+            let (Some(name), Some(parent)) = (parameter.name(), annotation.syntax().parent())
+            else {
+                return;
+            };
+            // ':' belongs to the parameter; ANNOTATION only owns its type.
+            edits.push((
+                TextRange::new(name.text_range().end(), parent.text_range().end()),
+                String::new(),
+            ));
         }
         let Some(ret) = function.return_annotation() else {
             return;
         };
         let ret_text = source(file, &ret);
-        if let Some(parent) = ret.syntax().parent() {
-            edits.push((parent.text_range(), String::new()));
-        }
+        let Some(parent) = ret.syntax().parent() else {
+            return;
+        };
+        // Likewise, '->' belongs to FUNC_DEF, outside RETURN_ANNOTATION.
+        edits.push((
+            TextRange::new(params.text_range().end(), parent.text_range().end()),
+            String::new(),
+        ));
         edits.push((
             TextRange::empty(colon.text_range().end()),
             format!("  # type: ({}) -> {ret_text}", types.join(", ")),
@@ -2390,6 +2401,30 @@ mod tests {
         let body = "def f(value):\n    # type: (int) -> str\n    return str(value)\n";
         assert!(
             edit(body, "f(", "Convert function type comment to annotations").contains("value: int")
+        );
+    }
+    #[test]
+    fn function_type_comment_removal_keeps_defaults_and_variadic_parameters() {
+        let source =
+            "def f(value: int = 1, *args: str, **kwargs: bool) -> str:\n    return str(value)\n";
+        let converted = edit(source, "f(", "Convert function annotations to type comment");
+        assert!(
+            converted.contains("def f(value = 1, *args, **kwargs):"),
+            "{converted}"
+        );
+        assert!(
+            converted.contains("# type: (int, *str, **bool) -> str"),
+            "{converted}"
+        );
+        let restored = edit(
+            &converted,
+            "f(",
+            "Convert function type comment to annotations",
+        );
+        assert!(restored.contains("value: int = 1"), "{restored}");
+        assert!(
+            restored.contains("*args: str, **kwargs: bool) -> str:"),
+            "{restored}"
         );
     }
     #[test]

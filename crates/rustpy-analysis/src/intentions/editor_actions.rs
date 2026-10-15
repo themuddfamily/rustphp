@@ -418,10 +418,11 @@ pub fn text_requests(text: &str, offset: TextSize) -> Vec<(String, EditorRequest
     let mut out = Vec::new();
     let re = regex::Regex::new(r#"https?://[^\s<>\"']+"#).unwrap();
     for url in re.find_iter(line) {
-        if (url.start()..=url.end()).contains(&local) {
-            let url = url
-                .as_str()
-                .trim_end_matches([')', ']', '}', ',', '.', ';']);
+        let text = url
+            .as_str()
+            .trim_end_matches([')', ']', '}', ',', '.', ';']);
+        if (url.start()..url.start() + text.len()).contains(&local) {
+            let url = text;
             out.push((
                 "Open URL in browser".into(),
                 EditorRequest::OpenUrl(url.into()),
@@ -431,7 +432,7 @@ pub fn text_requests(text: &str, offset: TextSize) -> Vec<(String, EditorRequest
     let re = regex::Regex::new(r"(?i)\bPEP[- ]?(\d{1,4})\b").unwrap();
     for capture in re.captures_iter(line) {
         let matched = capture.get(0).unwrap();
-        if (matched.start()..=matched.end()).contains(&local) {
+        if (matched.start()..matched.end()).contains(&local) {
             let number = capture[1].parse::<u16>().unwrap();
             out.push((
                 format!("Go to PEP {number}"),
@@ -441,7 +442,7 @@ pub fn text_requests(text: &str, offset: TextSize) -> Vec<(String, EditorRequest
     }
     let re = regex::Regex::new(r"#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?\b").unwrap();
     for color in re.find_iter(line) {
-        if (color.start()..=color.end()).contains(&local) {
+        if (color.start()..color.end()).contains(&local) {
             let digits = &color.as_str()[1..];
             let mut rgb = [0; 3];
             for (i, channel) in rgb.iter_mut().enumerate() {
@@ -547,6 +548,11 @@ mod tests {
         ));
         assert!(at("#a0F").iter().any(|(_,r)|matches!(r,EditorRequest::Color{range,rgb}if slice(text,*range)=="#a0F"&&*rgb==[170,0,255])));
         assert!(at(" and ").is_empty());
+        assert!(at(" https").is_empty());
+        assert!(at("\n").is_empty());
+        let punctuation = "https://example.org/path). next";
+        let end = punctuation.find(')').unwrap();
+        assert!(text_requests(punctuation, TextSize::new(end as u32)).is_empty());
     }
     #[test]
     fn oversized_integer_and_bytes_are_never_retyped_as_float_or_text() {
