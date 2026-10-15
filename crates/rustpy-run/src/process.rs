@@ -7,7 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use once_cell::sync::Lazy;
 use regex::Regex;
 
@@ -17,6 +17,17 @@ use crate::process_tree::ProcessTree;
 use rustpy_project::config::{RunConfig, RunConfigKind};
 use rustpy_project::interpreter::Interpreter;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// Standard-input ownership and environment policy for a captured command.
+pub struct CommandInput {
+    pub stdin: Option<Stdio>,
+    pub inherit_environment: bool,
+}
+/// Redirected input remains a file path until the PTY host owns the command.
+pub struct PtyInput<'a> {
+    pub inherit_environment: bool,
+    pub path: Option<&'a Path>,
+}
 
 /// Bytes of raw output a session keeps; older chunks are dropped. The console
 /// view has its own line-based cycle buffer ([`ConsoleBuffer`]).
@@ -219,8 +230,10 @@ impl RunSession {
                 &args,
                 &cwd,
                 &env,
-                cfg.workflow.inherit_environment,
-                cfg.input_file(project_root).as_deref(),
+                PtyInput {
+                    inherit_environment: cfg.workflow.inherit_environment,
+                    path: cfg.input_file(project_root).as_deref(),
+                },
             )
         } else {
             Self::spawn_command_with_environment(
@@ -230,8 +243,10 @@ impl RunSession {
                 &args,
                 &cwd,
                 &env,
-                config_stdin(cfg, project_root),
-                cfg.workflow.inherit_environment,
+                CommandInput {
+                    stdin: config_stdin(cfg, project_root),
+                    inherit_environment: cfg.workflow.inherit_environment,
+                },
             )
         };
         if let Some(kib) = cfg.console_buffer_kib {
@@ -265,7 +280,18 @@ impl RunSession {
         env: &BTreeMap<String, String>,
         stdin: Option<Stdio>,
     ) -> RunSession {
-        Self::spawn_command_with_environment(id, name, program, args, cwd, env, stdin, true)
+        Self::spawn_command_with_environment(
+            id,
+            name,
+            program,
+            args,
+            cwd,
+            env,
+            CommandInput {
+                stdin,
+                inherit_environment: true,
+            },
+        )
     }
     pub fn spawn_command_with_environment(
         id: u64,
@@ -274,9 +300,12 @@ impl RunSession {
         args: &[String],
         cwd: &Path,
         env: &BTreeMap<String, String>,
-        stdin: Option<Stdio>,
-        inherit_environment: bool,
+        input: CommandInput,
     ) -> RunSession {
+        let CommandInput {
+            stdin,
+            inherit_environment,
+        } = input;
         let command_line = std::iter::once(program.to_string_lossy().into_owned())
             .chain(args.iter().cloned())
             .map(|a| {
@@ -480,8 +509,8 @@ impl RunSession {
         if let Some(pty) = &self.pty {
             let size = (cols.max(1), rows.max(1));
             if let Ok(mut previous) = pty.size.lock() {
-                if *previous != size {
-                    if pty
+                if *previous != size
+                    && pty
                         .master
                         .resize(portable_pty::PtySize {
                             rows: size.1,
@@ -490,9 +519,8 @@ impl RunSession {
                             pixel_height: 0,
                         })
                         .is_ok()
-                    {
-                        *previous = size;
-                    }
+                {
+                    *previous = size;
                 }
             }
         }
@@ -558,8 +586,10 @@ impl RunSession {
             args,
             cwd,
             env,
-            inherit_environment,
-            None,
+            PtyInput {
+                inherit_environment,
+                path: None,
+            },
         )
     }
     pub fn spawn_pty_command_with_input(
@@ -569,9 +599,12 @@ impl RunSession {
         args: &[String],
         cwd: &Path,
         env: &BTreeMap<String, String>,
-        inherit_environment: bool,
-        input: Option<&Path>,
+        input: PtyInput<'_>,
     ) -> RunSession {
+        let PtyInput {
+            inherit_environment,
+            path: input,
+        } = input;
         let command_line = std::iter::once(program.display().to_string())
             .chain(args.iter().cloned())
             .collect::<Vec<_>>()
@@ -683,23 +716,28 @@ impl RunSession {
                 session.capture_cancel.clone(),
                 session.readers.clone(),
             );
-            std::thread::spawn(move || loop {
-                let result = worker
-                    .lock()
-                    .map_err(|_| "Owned PTY child lock was poisoned".to_string())
-                    .and_then(|mut child| tree.poll_pty(child.as_mut()).map_err(|e| e.to_string()));
-                match result {
-                    Ok(Some(status)) => {
-                        let _ = status_tx.send(SessionStatus::Exited(status.exit_code() as i32));
-                        break;
+            std::thread::spawn(move || {
+                loop {
+                    let result = worker
+                        .lock()
+                        .map_err(|_| "Owned PTY child lock was poisoned".to_string())
+                        .and_then(|mut child| {
+                            tree.poll_pty(child.as_mut()).map_err(|e| e.to_string())
+                        });
+                    match result {
+                        Ok(Some(status)) => {
+                            let _ =
+                                status_tx.send(SessionStatus::Exited(status.exit_code() as i32));
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            let _ = status_tx.send(SessionStatus::Failed(error));
+                            break;
+                        }
                     }
-                    Ok(None) => {}
-                    Err(error) => {
-                        let _ = status_tx.send(SessionStatus::Failed(error));
-                        break;
-                    }
+                    std::thread::sleep(std::time::Duration::from_millis(30));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(30));
             });
             Ok(PtySession {
                 child,
@@ -1110,10 +1148,11 @@ mod tests {
         assert_eq!(s.status, SessionStatus::Exited(3));
         let text = s.text();
         assert!(text.contains("hello\n"), "{text}");
-        assert!(s
-            .output
-            .iter()
-            .any(|c| c.kind == OutputKind::Stderr && c.text.contains("err")));
+        assert!(
+            s.output
+                .iter()
+                .any(|c| c.kind == OutputKind::Stderr && c.text.contains("err"))
+        );
         assert!(text.contains("exit code 3"));
     }
 
@@ -1208,9 +1247,10 @@ mod tests {
         // A missing file is reported before launching; if it disappears in
         // between, the process reads an empty input instead of waiting forever.
         cfg.redirect_input = Some(PathBuf::from("missing.txt"));
-        assert!(cfg
-            .input_problem(dir.path())
-            .is_some_and(|p| p.contains("missing.txt")));
+        assert!(
+            cfg.input_problem(dir.path())
+                .is_some_and(|p| p.contains("missing.txt"))
+        );
         let mut s = RunSession::spawn(4, &cfg, None, dir.path());
         wait_for_exit(&mut s);
         assert_eq!(s.status, SessionStatus::Exited(0), "{}", s.text());
@@ -1569,10 +1609,12 @@ mod tests {
         }
         assert_eq!(session.status, SessionStatus::Exited(0));
         assert_not_live(child);
-        assert!(session
-            .console
-            .text()
-            .contains("Process finished with exit code 0"));
+        assert!(
+            session
+                .console
+                .text()
+                .contains("Process finished with exit code 0")
+        );
     }
     #[cfg(unix)]
     #[test]

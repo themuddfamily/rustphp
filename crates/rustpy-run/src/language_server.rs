@@ -1,15 +1,15 @@
 //! Outbound stdio LSP transport with bounded frames/queues and owned process tree.
 //! Starting it is an explicit trusted-project admission made by the IDE.
 use crate::process_tree::ProcessTree;
-use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
-use serde_json::{json, Value};
+use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
+use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
     process::{Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::Duration,
@@ -170,7 +170,7 @@ impl Client {
                 let _ = events_tx.try_send(Event::Exited(code));
             });
         }
-        let mut client = Self {
+        let client = Self {
             tx,
             events,
             stopping,

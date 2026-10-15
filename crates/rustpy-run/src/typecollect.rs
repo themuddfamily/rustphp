@@ -71,8 +71,10 @@ pub fn spawn_collecting(
             &args,
             &cwd,
             &env,
-            cfg.workflow.inherit_environment,
-            cfg.input_file(project_root).as_deref(),
+            crate::process::PtyInput {
+                inherit_environment: cfg.workflow.inherit_environment,
+                path: cfg.input_file(project_root).as_deref(),
+            },
         )
     } else {
         RunSession::spawn_command_with_environment(
@@ -82,8 +84,10 @@ pub fn spawn_collecting(
             &args,
             &cwd,
             &env,
-            crate::process::config_stdin(cfg, project_root),
-            cfg.workflow.inherit_environment,
+            crate::process::CommandInput {
+                stdin: crate::process::config_stdin(cfg, project_root),
+                inherit_environment: cfg.workflow.inherit_environment,
+            },
         )
     };
     session.config = Some(cfg.clone());

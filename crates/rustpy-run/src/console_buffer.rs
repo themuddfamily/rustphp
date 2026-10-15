@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use crate::ansi::{apply_sgr, SgrState};
+use crate::ansi::{SgrState, apply_sgr};
 use crate::process::OutputKind;
 
 /// Lines a console keeps before it drops the oldest (cf. PyCharm's
@@ -464,8 +464,7 @@ impl ConsoleBuffer {
             .next()
             .and_then(|n| n.parse::<usize>().ok())
             .unwrap_or(1)
-            .max(1)
-            .min(4096);
+            .clamp(1, 4096);
         match final_byte {
             b'm' => apply_sgr(params, &mut self.streams[s].style),
             b'A' | b'B' => {
@@ -486,14 +485,12 @@ impl ConsoleBuffer {
                     .next()
                     .and_then(|p| p.parse::<usize>().ok())
                     .unwrap_or(1)
-                    .max(1)
-                    .min(4096);
+                    .clamp(1, 4096);
                 let column = parts
                     .next()
                     .and_then(|p| p.parse::<usize>().ok())
                     .unwrap_or(1)
-                    .max(1)
-                    .min(4096);
+                    .clamp(1, 4096);
                 self.move_row(s, self.first + row - 1, column - 1, kind);
             }
             b'J' if matches!(params, "2" | "3") => self.clear(),

@@ -1,5 +1,5 @@
 //! Portable pstat operations, comparisons and bounded aggregate call layouts.
-use crate::profile::{load_json_lines, FunctionStats, ProfileReport, RUNNER_SOURCE};
+use crate::profile::{FunctionStats, ProfileReport, RUNNER_SOURCE, load_json_lines};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 fn helper(root: &Path) -> anyhow::Result<PathBuf> {
@@ -162,14 +162,13 @@ pub fn call_tree(
         report: &ProfileReport,
         index: usize,
         parent: Option<usize>,
-        depth: usize,
-        x: f32,
-        width: f32,
+        position: (usize, f32, f32),
         path: &mut Vec<usize>,
         out: &mut Vec<CallNode>,
-        max_depth: usize,
-        limit: usize,
+        bounds: (usize, usize),
     ) {
+        let (depth, x, width) = position;
+        let (max_depth, limit) = bounds;
         if out.len() >= limit || depth > max_depth || width < 0.00001 {
             return;
         }
@@ -222,13 +221,10 @@ pub fn call_tree(
                 report,
                 child,
                 Some(own),
-                depth + 1,
-                offset,
-                w,
+                (depth + 1, offset, w),
                 path,
                 out,
-                max_depth,
-                limit,
+                bounds,
             );
             offset += w;
         }
@@ -267,13 +263,10 @@ pub fn call_tree(
             report,
             root,
             None,
-            0,
-            x,
-            width,
+            (0, x, width),
             &mut Vec::new(),
             &mut out,
-            max_depth.min(64),
-            limit.min(10000),
+            (max_depth.min(64), limit.min(10000)),
         );
         x += width;
     }
@@ -288,7 +281,9 @@ fn escape(text: &str) -> String {
 pub fn export_svg(report: &ProfileReport, root: Option<usize>, path: &Path) -> anyhow::Result<()> {
     let nodes = call_tree(report, root, 20, 2000);
     let height = (nodes.iter().map(|node| node.depth).max().unwrap_or(0) + 1) * 36;
-    let mut svg=format!("<svg xmlns='http://www.w3.org/2000/svg' width='1200' height='{height}' viewBox='0 0 1200 {height}'>");
+    let mut svg = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='1200' height='{height}' viewBox='0 0 1200 {height}'>"
+    );
     for (node_id, node) in nodes.into_iter().enumerate() {
         let function = &report.functions[node.function];
         let ratio = if report.total_time > 0.0 {
