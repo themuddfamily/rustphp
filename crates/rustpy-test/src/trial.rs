@@ -524,7 +524,7 @@ impl TrialParser {
             let level = indent / 2;
             let trial_id = if indent == 0 {
                 (name.contains(['.', '/', '\\'])).then(|| name.to_string())
-            } else if indent % 2 == 0 && level <= self.tree.len() {
+            } else if indent.is_multiple_of(2) && level <= self.tree.len() {
                 Some(format!("{}.{name}", self.tree[..level].join(".")))
             } else {
                 None
@@ -549,7 +549,7 @@ impl TrialParser {
         let indent = line.len() - line.trim_start().len();
         if !name.is_empty()
             && !name.contains(char::is_whitespace)
-            && indent % 2 == 0
+            && indent.is_multiple_of(2)
             && indent / 2 <= self.tree.len()
         {
             self.tree.truncate(indent / 2);

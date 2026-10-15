@@ -95,7 +95,7 @@ impl Bundled {
             let suffix = &suffix[..suffix.len().min(MAX_WORD_LEN - common)];
             word.truncate(common);
             word.push_str(suffix);
-            if shared.len() % RESTART == 0 {
+            if shared.len().is_multiple_of(RESTART) {
                 restarts.push((word.clone().into_boxed_str(), lines.pos));
             }
             shared.push(common as u8);
@@ -264,11 +264,9 @@ mod tests {
         let b = bundled();
         let words = b.words();
         // Every word of a sample (including block boundaries) is found…
-        for (i, w) in words
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| i % 97 == 0 || i % RESTART == 0 || i % RESTART == RESTART - 1)
-        {
+        for (i, w) in words.iter().enumerate().filter(|(i, _)| {
+            i.is_multiple_of(97) || i.is_multiple_of(RESTART) || i % RESTART == RESTART - 1
+        }) {
             assert!(b.contains(w), "word #{i} {w:?} not found");
         }
         assert!(b.contains(words.first().unwrap()));

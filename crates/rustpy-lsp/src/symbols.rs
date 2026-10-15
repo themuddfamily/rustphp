@@ -169,7 +169,7 @@ impl SymbolIndex {
     ) -> Option<bool> {
         let mut seen: Vec<&PathBuf> = Vec::with_capacity(files.len());
         for (n, path) in files.iter().enumerate() {
-            if n % 64 == 0 && cancelled() {
+            if n.is_multiple_of(64) && cancelled() {
                 return None;
             }
             seen.push(path);

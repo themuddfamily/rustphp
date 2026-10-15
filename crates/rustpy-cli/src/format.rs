@@ -68,7 +68,7 @@ fn decode(bytes: &[u8], charset: Option<Charset>) -> Result<(String, Encoded), S
         rustpy_text::Encoding::decode(bytes).map_err(|e| e.to_string())?;
     }
     let utf16 = |rest: &[u8], little: bool, bom: bool| -> Result<(String, Encoded), String> {
-        if rest.len() % 2 != 0 {
+        if !rest.len().is_multiple_of(2) {
             return Err("not valid UTF-16 (odd length)".into());
         }
         let units: Vec<u16> = rest

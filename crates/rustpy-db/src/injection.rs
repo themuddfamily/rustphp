@@ -380,7 +380,7 @@ pub fn parse_hex(text: &str) -> Result<Vec<u8>> {
         .chars()
         .filter(|c| !c.is_whitespace())
         .collect::<String>();
-    if compact.len() % 2 != 0 || !compact.is_ascii() {
+    if !compact.len().is_multiple_of(2) || !compact.is_ascii() {
         bail!("Binary edits require pairs of hexadecimal digits");
     }
     compact
