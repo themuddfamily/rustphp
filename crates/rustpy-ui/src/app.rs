@@ -149,6 +149,7 @@ mod intentions_accessibility;
 #[cfg(test)]
 mod language_injections_connected_tests;
 mod language_injections_ui;
+mod database_workspace;
 mod layout;
 mod local_history;
 mod markdown_ui;
@@ -1463,6 +1464,7 @@ impl IdeApp {
         let path = normalized.as_path();
         self.record_recent(path);
         if path.extension().is_some_and(|extension|extension.eq_ignore_ascii_case("zip")){self.open_data_archive(path);return;}
+        if path.extension().and_then(|e|e.to_str()).is_some_and(|e|["db","sqlite","sqlite3","duckdb"].contains(&e.to_ascii_lowercase().as_str())){if let Some(project)=&self.project{let root=project.root.clone();self.db_panel.register_database_file(&root,path);self.bottom=Some(BottomTool::Database);return;}}
         let preferred_group = self
             .active
             .and_then(|index| self.tabs.get(index))
@@ -6202,6 +6204,8 @@ impl IdeApp {
             ToggleCoverageView => self.toggle_bottom(BottomTool::Coverage),
             ToggleHttpClientView => self.toggle_bottom(BottomTool::HttpClient),
             ToggleDatabaseView => self.toggle_bottom(BottomTool::Database),
+            RunDatabaseSql => self.run_database_sql(),
+            DatabaseResolutionScope => self.database_resolution_scope(),
             ToggleDiagramView => {
                 self.toggle_bottom(BottomTool::Diagram);
                 if self.bottom == Some(BottomTool::Diagram) {
@@ -7236,7 +7240,7 @@ impl IdeApp {
                     ui.separator();
                     if ui.button("Import Ruff diagnostics").clicked() { self.start_external_formatter("ruff", true); ui.close(); }
                 });
-                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunHttpRequest] {
+                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
@@ -9096,10 +9100,12 @@ impl IdeApp {
                     .as_ref()
                     .map(|p| p.root.clone())
                     .unwrap_or_default();
+                self.db_panel.set_database_execution_allowed(!self.safe_mode);
                 let events = self.db_panel.ui(ui, &theme, mono, &root);
                 for ev in events {
                     match ev {
                         DbEvent::Status(m) => self.set_status(m),
+                        DbEvent::Navigate(path,line)=>{self.open_file(&path);if let Some(index)=self.active{self.tabs[index].state.go_to_line(line,None);}},
                     }
                 }
             }

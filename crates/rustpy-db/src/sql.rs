@@ -176,6 +176,8 @@ pub fn split_statements(sql: &str) -> Vec<(TextRange, String)> {
     let mut out = Vec::new();
     let mut start = 0usize;
     let mut i = 0usize;
+    let mut routine = false;
+    let mut block_depth = 0usize;
     let push = |a: usize, b: usize, out: &mut Vec<(TextRange, String)>| {
         let raw = &sql[a..b];
         let trimmed = raw.trim();
@@ -192,6 +194,43 @@ pub fn split_statements(sql: &str) -> Vec<(TextRange, String)> {
     };
     while i < bytes.len() {
         match bytes[i] {
+            b'$' => {
+                let end = sql[i + 1..].find('$').map(|n| i + n + 2);
+                if let Some(end) = end.filter(|end| {
+                    sql[i + 1..end - 1]
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                }) {
+                    let tag = &sql[i..end];
+                    if let Some(close) = sql[end..].find(tag) {
+                        i = end + close + tag.len();
+                    } else {
+                        i = bytes.len();
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            byte if byte.is_ascii_alphabetic() || byte == b'_' => {
+                let begin = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let word = sql[begin..i].to_ascii_uppercase();
+                let prefix = sql[start..begin].to_ascii_uppercase();
+                if ["TRIGGER", "PROCEDURE", "FUNCTION"].contains(&word.as_str())
+                    && prefix.contains("CREATE")
+                {
+                    routine = true;
+                }
+                if routine {
+                    if ["BEGIN", "CASE"].contains(&word.as_str()) {
+                        block_depth += 1;
+                    } else if word == "END" {
+                        block_depth = block_depth.saturating_sub(1);
+                    }
+                }
+            }
             b'\'' | b'"' | b'`' => {
                 let q = bytes[i];
                 i += 1;
@@ -220,15 +259,24 @@ pub fn split_statements(sql: &str) -> Vec<(TextRange, String)> {
             }
             b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
                 i += 2;
-                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
+                let mut nested = 1;
+                while i + 1 < bytes.len() && nested > 0 {
+                    if bytes[i..].starts_with(b"/*") {
+                        nested += 1;
+                        i += 2;
+                    } else if bytes[i..].starts_with(b"*/") {
+                        nested -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
                 }
-                i += 2;
             }
-            b';' => {
-                push(start, i, &mut out);
+            b';' if block_depth == 0 => {
+                push(start, if routine { i + 1 } else { i }, &mut out);
                 i += 1;
                 start = i;
+                routine = false;
             }
             _ => i += 1,
         }

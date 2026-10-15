@@ -7,13 +7,22 @@ use egui::Sense;
 use rustpy_db::{Connection, DataSource, QueryResult, TableInfo, Value};
 
 use crate::theme::UiTheme;
+mod catalog;
+mod console;
+mod grid;
+mod plan;
+mod properties;
+mod workspace;
 
 pub enum DbEvent {
     Status(String),
+    Navigate(PathBuf, usize),
 }
 
 #[derive(Default)]
 pub struct DbPanel {
+    workspace: workspace::DatabaseWorkspace,
+    execution_allowed: bool,
     pub sources: Vec<DataSource>,
     connections: HashMap<String, Connection>,
     connection_sources: HashMap<String, String>,
@@ -35,57 +44,77 @@ const PAGE: usize = 100;
 
 impl DbPanel {
     pub(crate) fn service_rows(&self) -> Vec<(String, DataSource, bool)> {
-        self.sources
+        self.workspace
+            .model
+            .sources
             .iter()
             .map(|source| {
+                let ds = DataSource {
+                    name: source.name.clone(),
+                    kind: rustpy_db::DataSourceKind::External {
+                        configuration: source.clone(),
+                    },
+                };
                 (
                     serde_json::to_string(source).unwrap_or_default(),
-                    source.clone(),
-                    self.connection_sources.get(&source.name)
-                        == Some(&serde_json::to_string(source).unwrap_or_default()),
+                    ds,
+                    self.workspace
+                        .owners
+                        .iter()
+                        .any(|c| c.owner.source == *source && c.owner.alive() && !c.owner.stopping),
                 )
             })
             .collect()
     }
     pub(crate) fn select_service(&mut self, id: &str) -> bool {
-        let Some((_, source, _)) = self
-            .service_rows()
-            .into_iter()
-            .find(|(key, _, _)| key == id)
+        let Some(source) = self
+            .workspace
+            .model
+            .sources
+            .iter()
+            .find(|s| serde_json::to_string(s).ok().as_deref() == Some(id))
+            .cloned()
         else {
             return false;
         };
-        if self.selected_source.as_deref() != Some(source.name.as_str()) {
-            self.selected_table = None;
-            self.grid = None;
-            self.console_result = None;
-        }
-        self.selected_source = Some(source.name);
+        self.workspace.selected = Some(source.id);
+        self.selected_source = Some(source.name.clone());
         self.show_console = true;
+        self.workspace.active = None;
+        if let Some(c) = self
+            .workspace
+            .owners
+            .iter()
+            .find(|c| c.owner.source == source && c.owner.alive())
+        {
+            self.workspace.active = Some(c.owner.id);
+        }
         true
     }
     pub(crate) fn connect_service(&mut self, id: &str) -> Result<(), String> {
         if !self.select_service(id) {
-            return Err("Database service no longer exists".into());
+            return Err("Database source no longer exists".into());
         }
-        self.connect(&self.selected_source.clone().unwrap())
+        let source = self
+            .workspace
+            .model
+            .sources
+            .iter()
+            .find(|s| serde_json::to_string(s).ok().as_deref() == Some(id))
+            .cloned()
+            .unwrap();
+        self.workspace.connect(source)
     }
     pub(crate) fn disconnect_service(&mut self, id: &str) {
-        if let Some((_, source, _)) = self
-            .service_rows()
-            .into_iter()
-            .find(|(key, _, _)| key == id)
-        {
-            self.connections.remove(&source.name);
-            self.connection_sources.remove(&source.name);
-            self.tables.remove(&source.name);
-            if self.selected_source.as_deref() == Some(source.name.as_str()) {
-                self.grid = None;
-                self.console_result = None;
+        for console in &mut self.workspace.owners {
+            if serde_json::to_string(&console.owner.source).ok().as_deref() == Some(id) {
+                console.owner.stop();
             }
         }
     }
     pub fn load(&mut self, project: &Path) {
+        self.workspace.load(project);
+        self.workspace.admitted = self.execution_allowed;
         if self.loaded_for.as_deref() == Some(project) {
             return;
         }
@@ -135,6 +164,15 @@ impl DbPanel {
     }
 
     pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        _theme: &UiTheme,
+        _mono: egui::FontId,
+        project: &Path,
+    ) -> Vec<DbEvent> {
+        self.workspace_ui(ui, project)
+    }
+    fn legacy_ui(
         &mut self,
         ui: &mut egui::Ui,
         theme: &UiTheme,
@@ -465,28 +503,40 @@ impl DbPanel {
 mod services_tests {
     use super::*;
     #[test]
-    fn replacing_same_named_source_never_reuses_or_stops_another_database_connection() {
-        let root = tempfile::tempdir().unwrap();
+    fn edited_source_service_identity_cannot_select_previous_configuration() {
         let mut panel = DbPanel::default();
-        panel.sources.push(DataSource::sqlite(
-            "same name",
-            root.path().join("one.sqlite"),
-        ));
+        panel
+            .workspace
+            .model
+            .sources
+            .push(rustpy_db::workspace::Source {
+                id: 1,
+                name: "same name".into(),
+                file: "one.sqlite".into(),
+                ..Default::default()
+            });
         let first = panel.service_rows()[0].0.clone();
-        panel.connect_service(&first).unwrap();
-        assert!(panel.service_rows()[0].2);
-        panel.sources[0] = DataSource::sqlite("same name", root.path().join("two.sqlite"));
+        panel.workspace.model.sources[0].file = "two.sqlite".into();
         let second = panel.service_rows()[0].0.clone();
         assert_ne!(first, second);
-        assert!(!panel.service_rows()[0].2);
         assert!(!panel.select_service(&first));
-        panel.connect_service(&second).unwrap();
-        panel.disconnect_service(&first);
-        assert!(panel.service_rows()[0].2);
-        panel.selected_table = Some("keep selected table".into());
         assert!(panel.select_service(&second));
-        assert_eq!(panel.selected_table.as_deref(), Some("keep selected table"));
-        panel.disconnect_service(&second);
         assert!(!panel.service_rows()[0].2);
+    }
+    #[test]
+    fn safe_mode_refuses_console_admission_before_any_driver_or_file_access() {
+        let mut panel = DbPanel::default();
+        panel
+            .workspace
+            .model
+            .sources
+            .push(rustpy_db::workspace::Source {
+                id: 1,
+                file: "must-not-create.sqlite".into(),
+                ..Default::default()
+            });
+        let id = panel.service_rows()[0].0.clone();
+        assert!(panel.connect_service(&id).unwrap_err().contains("Trust"));
+        assert!(panel.database_owners().is_empty());
     }
 }

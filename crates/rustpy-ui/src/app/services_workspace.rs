@@ -610,6 +610,7 @@ impl IdeApp {
                 for event in self.db_panel.ui(ui, theme, mono, &root) {
                     match event {
                         DbEvent::Status(message) => self.set_status(message),
+                        DbEvent::Navigate(path,line)=>{self.open_file(&path);if let Some(index)=self.active{self.tabs[index].state.go_to_line(line,None);}},
                     }
                 }
                 if let Some((id, _, _)) =

@@ -3,7 +3,13 @@
 //! introspection, queries with row limits, table paging/editing, CSV export
 //! and SQL helpers (statement splitting, completions, keywords).
 
+pub mod catalog;
+pub mod extractor;
+pub mod injection;
+pub mod schema;
+pub mod session;
 pub mod sql;
+pub mod workspace;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -22,6 +28,7 @@ pub use sql::{keywords, split_statements, sql_completions};
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum DataSourceKind {
     Sqlite { path: PathBuf },
+    External { configuration: workspace::Source },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +48,9 @@ impl DataSource {
     /// Short description for lists, e.g. `SQLite · app.db`.
     pub fn label(&self) -> String {
         match &self.kind {
+            DataSourceKind::External { configuration } => {
+                format!("{:?} · {}", configuration.dialect, configuration.host)
+            }
             DataSourceKind::Sqlite { path } => format!(
                 "SQLite · {}",
                 path.file_name()
@@ -84,6 +94,8 @@ pub enum Value {
     Real(f64),
     Text(String),
     Blob(usize),
+    /// Retained binary cells in the asynchronous workspace; legacy queries keep Blob length.
+    Binary(Vec<u8>),
 }
 
 impl Value {
@@ -101,6 +113,7 @@ impl Value {
             }
             Value::Text(t) => t.clone(),
             Value::Blob(n) => format!("<blob {n} B>"),
+            Value::Binary(bytes) => bytes.iter().map(|b| format!("{b:02x}")).collect(),
         }
     }
 
@@ -157,6 +170,7 @@ impl Value {
             Value::Int(i) => rusqlite::types::Value::Integer(*i),
             Value::Real(r) => rusqlite::types::Value::Real(*r),
             Value::Text(t) => rusqlite::types::Value::Text(t.clone()),
+            Value::Binary(bytes) => rusqlite::types::Value::Blob(bytes.clone()),
             Value::Blob(_) => bail!("blob values cannot be written from the grid"),
         })
     }
@@ -277,6 +291,9 @@ pub struct Connection {
 impl Connection {
     pub fn open(ds: &DataSource) -> anyhow::Result<Connection> {
         let conn = match &ds.kind {
+            DataSourceKind::External { .. } => {
+                bail!("External drivers require a retained database console session")
+            }
             DataSourceKind::Sqlite { path } => {
                 if path.as_os_str() == ":memory:" {
                     rusqlite::Connection::open_in_memory()?
@@ -560,6 +577,7 @@ impl Connection {
     pub fn path(&self) -> &Path {
         match &self.source.kind {
             DataSourceKind::Sqlite { path } => path,
+            DataSourceKind::External { .. } => Path::new(""),
         }
     }
 }
@@ -716,3 +734,6 @@ mod tests {
         assert_eq!(conn.path(), dir.path().join("app.db"));
     }
 }
+
+#[cfg(test)]
+mod workspace_tests;

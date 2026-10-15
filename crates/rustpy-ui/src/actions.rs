@@ -393,6 +393,8 @@ actions! {
     ToggleStructureView => ("ActivateStructureToolWindow", "Structure", ["Alt+Num7"]),
     ToggleHttpClientView => ("ActivateHTTPClientToolWindow", "HTTP Client", []),
     ToggleDatabaseView => ("ActivateDatabaseToolWindow", "Database", []),
+    RunDatabaseSql => ("Database.RunSqlFromEditor", "Run SQL from Selection / Python String", []),
+    DatabaseResolutionScope => ("Database.ResolutionScope", "SQL Dialect and Resolution Scope…", []),
     RunHttpRequest => ("HttpClient.RunRequest", "Run HTTP Request at Caret", ["Ctrl+Alt+R"]),
     ToggleServicesView => ("ActivateServicesToolWindow", "Services", ["Alt+Num8"]),
     ToggleBranchesView => ("ActivateBranchesToolWindow", "Branches", []),

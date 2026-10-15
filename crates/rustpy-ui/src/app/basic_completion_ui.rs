@@ -547,6 +547,7 @@ impl IdeApp {
         self.completion_ui.due = None;
     }
     pub(super) fn open_basic_completion(&mut self, explicit: bool) -> bool {
+        if self.open_database_completion(explicit) { return true; }
         if self.open_document_completion(explicit) {
             return true;
         }

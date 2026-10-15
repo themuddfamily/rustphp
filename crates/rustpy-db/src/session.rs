@@ -1,0 +1,1097 @@
+//! Retained, bounded session owner: one connection and transaction per console.
+use crate::{workspace::*, QueryResult, Value};
+use anyhow::{bail, Context, Result};
+use odbc_api::{Cursor, ResultSetMetadata};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
+        Arc,
+    },
+    thread::JoinHandle,
+    time::Instant,
+};
+
+#[derive(Clone, Debug)]
+pub enum Request {
+    Query { sql: String, limit: usize },
+    Catalog,
+    ObjectDetails(Object),
+    Explain(String),
+    Search(String),
+    Submit(Vec<Change>),
+    Commit,
+    Rollback,
+    AutoCommit(bool),
+    ReadOnly(bool),
+    Isolation(String),
+    Stop,
+}
+pub enum Reply {
+    Connected,
+    State { auto_commit: bool, read_only: bool },
+    Results(Vec<(String, QueryResult)>),
+    Catalog(Vec<Object>),
+    Done(String),
+    Error(String),
+    Retired,
+}
+pub struct Session {
+    pub id: u64,
+    pub source: Source,
+    pub name: String,
+    tx: SyncSender<Request>,
+    rx: Receiver<Reply>,
+    cancel: Arc<AtomicBool>,
+    interrupt: Arc<std::sync::Mutex<Option<rusqlite::InterruptHandle>>>,
+    join: Option<JoinHandle<()>>,
+    pub busy: bool,
+    pub stopping: bool,
+}
+impl Session {
+    pub fn start(
+        id: u64,
+        source: Source,
+        name: String,
+        secret: String,
+        settings: Settings,
+    ) -> Result<Self> {
+        let (tx, requests) = mpsc::sync_channel(8);
+        let (replies, rx) = mpsc::sync_channel(16);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stopped = cancel.clone();
+        let captured = source.clone();
+        let interrupt = Arc::new(std::sync::Mutex::new(None));
+        let worker_interrupt = interrupt.clone();
+        let join = std::thread::Builder::new()
+            .name(format!("database-{id}"))
+            .spawn(move || {
+                let outcome = (|| -> Result<()> {
+                    let _tunnel = TunnelProcess::open(captured.ssh.as_ref())?;
+                    let mut settings = settings;
+                    let mut session_read_only = captured.read_only;
+                    let mut backend = Backend::open(&captured, &secret, &settings)?;
+                    if let Backend::Sqlite(c) = &backend {
+                        if let Ok(mut slot) = worker_interrupt.lock() {
+                            *slot = Some(c.conn.get_interrupt_handle());
+                        }
+                    }
+                    let _ = replies.send(Reply::Connected);
+                    while let Ok(request) = requests.recv() {
+                        if stopped.load(Ordering::Acquire) || matches!(request, Request::Stop) {
+                            break;
+                        }
+                        let read_only_request = if let Request::ReadOnly(enabled) = &request {
+                            Some(*enabled)
+                        } else {
+                            None
+                        };
+                        let reply = backend
+                            .handle(request, &captured, &mut settings, &stopped)
+                            .unwrap_or_else(|e| Reply::Error(redact(&format!("{e:#}"), &secret)));
+                        if let Backend::Sqlite(c) = &backend {
+                            settings.auto_commit = c.conn.is_autocommit();
+                        }
+                        if !matches!(&reply, Reply::Error(_)) {
+                            if let Some(value) = read_only_request {
+                                session_read_only = value;
+                            }
+                        }
+                        if replies.send(reply).is_err() {
+                            break;
+                        }
+                        let read_only = match &backend {
+                            Backend::Sqlite(c) => c
+                                .conn
+                                .pragma_query_value(None, "query_only", |row| row.get::<_, bool>(0))
+                                .unwrap_or(captured.read_only),
+                            _ => session_read_only,
+                        };
+                        if replies
+                            .send(Reply::State {
+                                auto_commit: settings.auto_commit,
+                                read_only,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    backend.rollback()?;
+                    Ok(())
+                })();
+                if let Err(e) = outcome {
+                    let _ = replies.send(Reply::Error(redact(&format!("{e:#}"), &secret)));
+                }
+                let _ = replies.send(Reply::Retired);
+            })?;
+        Ok(Self {
+            id,
+            source,
+            name,
+            tx,
+            rx,
+            cancel,
+            interrupt,
+            join: Some(join),
+            busy: true,
+            stopping: false,
+        })
+    }
+    pub fn send(&mut self, request: Request) -> Result<()> {
+        if self.stopping {
+            bail!("Session is stopping");
+        }
+        if self.busy {
+            bail!("Wait for this console's current request");
+        }
+        self.tx
+            .try_send(request)
+            .context("Database request queue unavailable")?;
+        self.busy = true;
+        Ok(())
+    }
+    pub fn poll(&mut self) -> Vec<Reply> {
+        let mut out = vec![];
+        loop {
+            match self.rx.try_recv() {
+                Ok(reply) => {
+                    self.busy = false;
+                    out.push(reply)
+                }
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+            }
+        }
+        if self.join.as_ref().is_some_and(|j| j.is_finished()) {
+            if let Some(j) = self.join.take() {
+                let _ = j.join();
+            }
+        }
+        out
+    }
+    /// Cancellation is cooperative between fetches/statements. Driver timeouts bound SQL calls
+    /// where supported; ownership remains visible until the driver actually returns.
+    pub fn stop(&mut self) {
+        self.stopping = true;
+        if let Ok(slot) = self.interrupt.lock() {
+            if let Some(interrupt) = slot.as_ref() {
+                interrupt.interrupt();
+            }
+        }
+        self.cancel.store(true, Ordering::Release);
+        let _ = self.tx.try_send(Request::Stop);
+    }
+    pub fn alive(&self) -> bool {
+        self.join.is_some()
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+fn redact(s: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        s.into()
+    } else {
+        s.replace(&secret.replace('}', "}}"), "<credential>")
+            .replace(secret, "<credential>")
+    }
+}
+enum Backend {
+    Sqlite(crate::Connection),
+    Odbc(odbc_api::Connection<'static>),
+    Ddl(Vec<Object>),
+}
+impl Backend {
+    fn open(source: &Source, secret: &str, settings: &Settings) -> Result<Self> {
+        if source.ddl_only {
+            return Ok(Self::Ddl(crate::schema::parse_ddl(
+                &std::fs::read_to_string(&source.file)?,
+            )));
+        }
+        if source.dialect == Dialect::Sqlite {
+            if !settings.allow_local {
+                bail!("Local data sources are disabled");
+            }
+            let ds = crate::DataSource::sqlite(&source.name, &source.file);
+            let c = if source.read_only {
+                crate::Connection {
+                    conn: rusqlite::Connection::open_with_flags(
+                        &source.file,
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                    )?,
+                    source: ds,
+                }
+            } else {
+                crate::Connection::open(&ds)?
+            };
+            c.conn.busy_timeout(std::time::Duration::from_secs(
+                settings.timeout_seconds.clamp(1, 300) as u64,
+            ))?;
+            if source.read_only {
+                c.execute_script("PRAGMA query_only=ON")?;
+            }
+            if !settings.auto_commit {
+                c.execute_script("BEGIN")?;
+            }
+            Ok(Self::Sqlite(c))
+        } else {
+            let env = odbc_api::environment()?;
+            let read_only_sql = if source.read_only {
+                Some(read_only_statement(source.dialect, true)?)
+            } else {
+                None
+            };
+            let connection_string = source.connection_string(secret)?;
+            let start = Instant::now();
+            let conn = loop {
+                match env.connect_with_connection_string(
+                    &connection_string,
+                    odbc_api::ConnectionOptions {
+                        login_timeout_sec: Some(if source.ssh.is_some() {
+                            3
+                        } else {
+                            settings.timeout_seconds.clamp(1, 300) as u32
+                        }),
+                        ..Default::default()
+                    },
+                ) {
+                    Ok(connection) => break connection,
+                    Err(_)
+                        if source.ssh.is_some()
+                            && start.elapsed() < std::time::Duration::from_secs(15) =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(100))
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            };
+            if let Some(sql) = read_only_sql {
+                let _ = conn.execute(sql, (), Some(settings.timeout_seconds.clamp(1, 300)))?;
+            }
+            conn.set_autocommit(settings.auto_commit)?;
+            Ok(Self::Odbc(conn))
+        }
+    }
+    fn query(
+        &mut self,
+        sql: &str,
+        limit: usize,
+        timeout: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<QueryResult>> {
+        match self{
+        Self::Sqlite(c)=>{if cancel.load(Ordering::Acquire){bail!("Canceled");}let start=Instant::now();let deadline=std::time::Duration::from_secs(timeout.clamp(1,300) as u64);c.conn.progress_handler(10000,Some(move||start.elapsed()>deadline));let mut stmt=c.conn.prepare(sql)?;let columns=stmt.column_names().into_iter().map(str::to_string).collect::<Vec<_>>();if columns.is_empty(){let affected=stmt.execute([])?;return Ok(vec![QueryResult{affected:Some(affected),elapsed:start.elapsed(),..Default::default()}]);}let count=columns.len();let mut result=QueryResult{columns,..Default::default()};let mut rows=stmt.query([])?;let mut bytes=0;while let Some(row)=rows.next()?{if cancel.load(Ordering::Acquire){bail!("Canceled");}if result.rows.len()>=limit.min(100000){result.truncated=true;break;}let mut values=vec![];for i in 0..count{let value=match row.get_ref(i)?{rusqlite::types::ValueRef::Blob(b)=>Value::Binary(b.to_vec()),other=>Value::from_ref(other)};bytes+=value.display().len();if bytes>32*1024*1024{bail!("Result exceeds 32 MiB");}values.push(value);}result.rows.push(values);}result.elapsed=start.elapsed();Ok(vec![result])},
+        Self::Ddl(_)=>bail!("An offline DDL source supports catalog, completion, diagrams and comparison; it cannot execute SQL"),
+        Self::Odbc(c)=>{let query_started=Instant::now();let mut statement=c.preallocate()?;statement.set_query_timeout_sec(timeout.clamp(1,300))?;let mut results=vec![];let mut bytes=0;let mut cursor=statement.execute(sql,())?;if cursor.is_none(){drop(cursor);return Ok(vec![QueryResult{affected:statement.row_count()?,elapsed:query_started.elapsed(),..Default::default()}]);}while let Some(mut current)=cursor{let start=Instant::now();let columns=current.column_names()?.collect::<std::result::Result<Vec<_>,_>>()?;let count=columns.len();let binary=(1..=count).map(|i|current.col_data_type(i as u16).map(|t|format!("{t:?}").to_ascii_uppercase().contains("BINARY"))).collect::<std::result::Result<Vec<_>,_>>()?;if count>4096{bail!("Result has too many columns");}let mut result=QueryResult{columns,..Default::default()};while let Some(mut row)=current.next_row()?{if cancel.load(Ordering::Acquire){bail!("Canceled; transaction state should be checked before reuse");}if result.rows.len()>=limit.min(100_000){result.truncated=true;break;}let mut values=vec![];for index in 0..count{let value=read_cell(&mut row,(index+1) as u16,binary[index],cancel)?;bytes+=value.display().len();if bytes>32*1024*1024{bail!("Result exceeds 32 MiB; narrow the query");}values.push(value);}result.rows.push(values);}result.elapsed=query_started.elapsed().max(start.elapsed());results.push(result);cursor=current.more_results()?;if results.len()>=32{break;}}if results.is_empty(){results.push(QueryResult::default());}Ok(results)}
+    }
+    }
+    fn rollback(&mut self) -> Result<()> {
+        match self {
+            Self::Sqlite(c) => {
+                if !c.conn.is_autocommit() {
+                    c.execute_script("ROLLBACK")?;
+                }
+            }
+            Self::Odbc(c) => c.rollback()?,
+            _ => {}
+        }
+        Ok(())
+    }
+    fn handle(
+        &mut self,
+        request: Request,
+        source: &Source,
+        settings: &mut Settings,
+        cancel: &AtomicBool,
+    ) -> Result<Reply> {
+        if let Self::Sqlite(c) = self {
+            let start = Instant::now();
+            let timeout =
+                std::time::Duration::from_secs(settings.timeout_seconds.clamp(1, 300) as u64);
+            c.conn
+                .progress_handler(10000, Some(move || start.elapsed() > timeout));
+        }
+        Ok(match request {
+            Request::Query { sql, limit } => {
+                let mut results = vec![];
+                for (_, text) in crate::split_statements(&sql) {
+                    for result in self.query(&text, limit, settings.timeout_seconds, cancel)? {
+                        results.push((text.clone(), result));
+                    }
+                }
+                Reply::Results(results)
+            }
+            Request::Catalog => Reply::Catalog(self.catalog(source, settings, cancel)?),
+            Request::ObjectDetails(object) => {
+                let mut results = vec![];
+                for (label, sql) in crate::catalog::object_details(source.dialect, &object) {
+                    match self.query(
+                        &sql,
+                        settings.result_limit,
+                        settings.timeout_seconds,
+                        cancel,
+                    ) {
+                        Ok(sets) => {
+                            results.extend(sets.into_iter().map(|result| (label.clone(), result)))
+                        }
+                        Err(e) => results.push((
+                            label,
+                            QueryResult {
+                                columns: vec!["Capability / server diagnostic".into()],
+                                rows: vec![vec![Value::Text(e.to_string())]],
+                                ..Default::default()
+                            },
+                        )),
+                    }
+                }
+                Reply::Results(results)
+            }
+            Request::Search(needle) => {
+                if needle.trim().is_empty() {
+                    bail!("Enter search text");
+                }
+                let objects = self.catalog(source, settings, cancel)?;
+                let mut results = vec![];
+                for object in objects
+                    .into_iter()
+                    .filter(|o| o.kind.eq_ignore_ascii_case("TABLE"))
+                    .take(100)
+                {
+                    let cast = match source.dialect {
+                        Dialect::Oracle => "VARCHAR2(4000)",
+                        Dialect::SqlServer => "NVARCHAR(MAX)",
+                        Dialect::BigQuery => "STRING",
+                        _ => "VARCHAR(4096)",
+                    };
+                    let pattern =
+                        dialect_literal(&Value::Text(format!("%{needle}%")), source.dialect)?;
+                    let filter = object
+                        .columns
+                        .iter()
+                        .filter(|c| {
+                            let ty = c.data_type.to_uppercase();
+                            ty.contains("CHAR") || ty.contains("TEXT") || ty.contains("JSON")
+                        })
+                        .map(|c| {
+                            format!(
+                                "CAST({} AS {cast}) LIKE {pattern}",
+                                source.dialect.quote(&c.name)
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" OR ");
+                    if filter.is_empty() {
+                        continue;
+                    }
+                    for result in self.query(
+                        &source.dialect.page(
+                            &object.qualified(),
+                            &filter,
+                            "",
+                            0,
+                            settings.page_size.min(100),
+                        ),
+                        settings.page_size.min(100),
+                        settings.timeout_seconds,
+                        cancel,
+                    )? {
+                        if !result.rows.is_empty() {
+                            results.push((format!("Search {}", object.qualified()), result));
+                        }
+                    }
+                    if results.len() >= 32 {
+                        break;
+                    }
+                }
+                Reply::Results(results)
+            }
+            Request::Explain(sql) => {
+                let limit = settings.result_limit;
+                let timeout = settings.timeout_seconds;
+                let results = if source.dialect == Dialect::SqlServer {
+                    self.query("SET SHOWPLAN_XML ON", 1, timeout, cancel)?;
+                    let result = self.query(&sql, limit, timeout, cancel);
+                    let reset =
+                        self.query("SET SHOWPLAN_XML OFF", 1, timeout, &AtomicBool::new(false));
+                    reset?;
+                    result?
+                } else if source.dialect == Dialect::Oracle {
+                    self.query(&format!("EXPLAIN PLAN FOR {sql}"), 1, timeout, cancel)?;
+                    self.query(
+                        "SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY())",
+                        limit,
+                        timeout,
+                        cancel,
+                    )?
+                } else {
+                    self.query(&source.dialect.explain(&sql), limit, timeout, cancel)?
+                };
+                Reply::Results(results.into_iter().map(|r| (sql.clone(), r)).collect())
+            }
+            Request::Commit => {
+                match self {
+                    Self::Sqlite(c) => {
+                        if !c.conn.is_autocommit() {
+                            c.execute_script("COMMIT")?;
+                        }
+                        if !settings.auto_commit {
+                            c.execute_script("BEGIN")?;
+                        }
+                    }
+                    Self::Odbc(c) => c.commit()?,
+                    _ => bail!("Offline source"),
+                };
+                Reply::Done("Transaction committed".into())
+            }
+            Request::Rollback => {
+                self.rollback()?;
+                if !settings.auto_commit {
+                    if let Self::Sqlite(c) = self {
+                        c.execute_script("BEGIN")?;
+                    }
+                }
+                Reply::Done("Transaction rolled back".into())
+            }
+            Request::AutoCommit(enabled) => {
+                match self {
+                    Self::Sqlite(c) => {
+                        if enabled && !c.conn.is_autocommit() {
+                            bail!("Commit or roll back before enabling auto-commit");
+                        }
+                        if !enabled && c.conn.is_autocommit() {
+                            c.execute_script("BEGIN")?;
+                        }
+                    }
+                    Self::Odbc(c) => {
+                        if enabled {
+                            bail!("Reconnect to change ODBC manual mode to auto-commit without an implicit commit");
+                        }
+                        c.set_autocommit(false)?
+                    }
+                    _ => {}
+                }
+                settings.auto_commit = enabled;
+                Reply::Done(format!("Auto-commit {enabled}"))
+            }
+            Request::ReadOnly(enabled) => {
+                if source.read_only && !enabled {
+                    bail!("Change the data-source read-only policy and reconnect before enabling writes");
+                }
+                match self {
+                    Self::Sqlite(c) => c.execute_script(if enabled {
+                        "PRAGMA query_only=ON"
+                    } else {
+                        "PRAGMA query_only=OFF"
+                    })?,
+                    Self::Odbc(c) => {
+                        if !settings.auto_commit {
+                            bail!("Reconnect in auto-commit mode to change the session read-only policy without discarding a transaction");
+                        }
+                        let _ = c.execute(
+                            read_only_statement(source.dialect, enabled)?,
+                            (),
+                            Some(settings.timeout_seconds.clamp(1, 300)),
+                        )?;
+                    }
+                    Self::Ddl(_) => bail!("Offline source"),
+                };
+                Reply::Done("Read-only mode changed".into())
+            }
+            Request::Isolation(level) => {
+                if ![
+                    "READ UNCOMMITTED",
+                    "READ COMMITTED",
+                    "REPEATABLE READ",
+                    "SERIALIZABLE",
+                ]
+                .contains(&level.as_str())
+                {
+                    bail!("Unknown isolation level");
+                }
+                let sql = if source.dialect == Dialect::Sqlite {
+                    format!(
+                        "PRAGMA read_uncommitted={}",
+                        usize::from(level == "READ UNCOMMITTED")
+                    )
+                } else {
+                    format!("SET TRANSACTION ISOLATION LEVEL {level}")
+                };
+                self.query(&sql, 1, settings.timeout_seconds, cancel)?;
+                Reply::Done("Isolation level changed".into())
+            }
+            Request::Submit(changes) => {
+                if source.read_only {
+                    bail!("Read-only source");
+                }
+                if changes.is_empty() {
+                    bail!("No changes to submit");
+                }
+                if changes
+                    .iter()
+                    .any(|c| matches!(c, Change::SqliteRebuild { .. }))
+                {
+                    if changes.len() != 1 {
+                        bail!("Submit a SQLite rebuild separately from other queued changes");
+                    }
+                    let Change::SqliteRebuild { old, design } = &changes[0] else {
+                        unreachable!()
+                    };
+                    let Self::Sqlite(c) = self else {
+                        bail!("Rebuild belongs to SQLite");
+                    };
+                    if !c.conn.is_autocommit() || !settings.auto_commit {
+                        bail!("Commit or roll back and reconnect in auto-commit mode before rebuilding a table");
+                    }
+                    let current = c.ddl(&old.name)?;
+                    if current != old.ddl {
+                        bail!("The table schema changed; refresh before rebuilding");
+                    }
+                    let foreign_keys = c
+                        .conn
+                        .pragma_query_value(None, "foreign_keys", |r| r.get::<_, bool>(0))?;
+                    let start = Instant::now();
+                    let timeout = std::time::Duration::from_secs(
+                        settings.timeout_seconds.clamp(1, 300) as u64,
+                    );
+                    c.conn
+                        .progress_handler(10000, Some(move || start.elapsed() > timeout));
+                    c.execute_script("PRAGMA foreign_keys=OFF")?;
+                    if let Err(error) = c.execute_script("BEGIN IMMEDIATE") {
+                        c.execute_script(if foreign_keys {
+                            "PRAGMA foreign_keys=ON"
+                        } else {
+                            "PRAGMA foreign_keys=OFF"
+                        })?;
+                        return Err(error);
+                    }
+                    let result = (|| -> Result<()> {
+                        if cancel.load(Ordering::Acquire) {
+                            bail!("Canceled");
+                        }
+                        c.execute_script(&crate::schema::sqlite_rebuild_preview(old, design)?)?;
+                        let violations = c.query("PRAGMA foreign_key_check", 1)?;
+                        if !violations.rows.is_empty() {
+                            bail!("Rebuild would violate foreign keys; the transaction was rolled back");
+                        }
+                        c.execute_script("COMMIT")?;
+                        Ok(())
+                    })();
+                    if result.is_err() {
+                        let _ = c.execute_script("ROLLBACK");
+                    }
+                    c.execute_script(if foreign_keys {
+                        "PRAGMA foreign_keys=ON"
+                    } else {
+                        "PRAGMA foreign_keys=OFF"
+                    })?;
+                    result?;
+                    return Ok(Reply::Done("Changes submitted and committed; SQLite table rebuilt with related indexes/triggers and foreign-key validation".into()));
+                }
+                let sqlite_auto = matches!(self,Self::Sqlite(c) if c.conn.is_autocommit());
+                if sqlite_auto {
+                    self.query("BEGIN", 1, settings.timeout_seconds, cancel)?;
+                }
+                if let Self::Odbc(c) = self {
+                    c.set_autocommit(false)?;
+                }
+                let result = (|| -> Result<()> {
+                    for change in changes {
+                        for (_, statement) in crate::split_statements(&change.sql(source.dialect)?)
+                        {
+                            self.query(&statement, 1, settings.timeout_seconds, cancel)?;
+                        }
+                    }
+                    Ok(())
+                })();
+                if let Err(e) = result {
+                    self.rollback()?;
+                    return Err(e);
+                }
+                if settings.auto_commit {
+                    match self {
+                        Self::Sqlite(c) => {
+                            if sqlite_auto {
+                                c.execute_script("COMMIT")?;
+                            }
+                        }
+                        Self::Odbc(c) => {
+                            c.commit()?;
+                            c.set_autocommit(true)?;
+                        }
+                        _ => {}
+                    }
+                }
+                Reply::Done(
+                    if settings.auto_commit {
+                        "Changes submitted and committed"
+                    } else {
+                        "Changes submitted; transaction remains pending"
+                    }
+                    .into(),
+                )
+            }
+            Request::Stop => Reply::Retired,
+        })
+    }
+    fn catalog(
+        &mut self,
+        source: &Source,
+        settings: &Settings,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Object>> {
+        match self {
+            Self::Ddl(objects) => Ok(objects.clone()),
+            Self::Sqlite(c) => {
+                let mut out = vec![];
+                for table in c.tables()? {
+                    let ddl = c.ddl(&table.name)?;
+                    let related_ddl=c.query(&format!("SELECT sql FROM sqlite_master WHERE tbl_name={} AND type IN ('index','trigger') AND sql IS NOT NULL",literal(&Value::Text(table.name.clone()))?),10000)?.rows.into_iter().filter_map(|row|row.first().map(Value::display)).collect();
+                    let keys = c
+                        .query(
+                            &format!(
+                                "PRAGMA foreign_key_list({})",
+                                crate::quote_ident(&table.name)
+                            ),
+                            10_000,
+                        )?
+                        .rows
+                        .into_iter()
+                        .filter_map(|r| {
+                            Some(ForeignKey {
+                                column: r.get(3)?.display(),
+                                target: r.get(2)?.display(),
+                                target_column: r.get(4)?.display(),
+                            })
+                        })
+                        .collect();
+                    out.push(Object {
+                        related_ddl,
+                        catalog: String::new(),
+                        schema: String::new(),
+                        name: table.name,
+                        kind: format!("{:?}", table.kind),
+                        columns: table
+                            .columns
+                            .into_iter()
+                            .map(|c| Column {
+                                name: c.name,
+                                data_type: c.data_type,
+                                nullable: c.nullable,
+                                primary: c.primary_key,
+                                default: c.default,
+                            })
+                            .collect(),
+                        keys,
+                        ddl,
+                    });
+                }
+                Ok(out)
+            }
+            Self::Odbc(c) => {
+                let mut objects = vec![];
+                for row in c.tables("%", "%", "%", "")? {
+                    if cancel.load(Ordering::Acquire) {
+                        bail!("Canceled");
+                    }
+                    let row = row?;
+                    let catalog = row.catalog.as_str()?.unwrap_or("").to_string();
+                    let schema = row.schema.as_str()?.unwrap_or("").to_string();
+                    if !source.schemas.is_empty() && !source.schemas.contains(&schema) {
+                        continue;
+                    }
+                    let name = row.table.as_str()?.unwrap_or("").to_string();
+                    let kind = row.table_type.as_str()?.unwrap_or("").to_string();
+                    objects.push(Object {
+                        related_ddl: vec![],
+                        catalog,
+                        schema,
+                        name,
+                        kind,
+                        columns: vec![],
+                        keys: vec![],
+                        ddl: String::new(),
+                    });
+                    if objects.len()
+                        >= if source.introspection_depth == 0 {
+                            10_000
+                        } else {
+                            source.introspection_depth.min(10_000)
+                        }
+                    {
+                        break;
+                    }
+                }
+                for object in &mut objects {
+                    if settings.timeout_seconds == 0 {
+                        break;
+                    }
+                    let mut statement = c.preallocate()?;
+                    let columns = read_catalog(statement.columns_cursor(
+                        &object.catalog,
+                        &object.schema,
+                        &object.name,
+                        "%",
+                    )?)?;
+                    for row in columns {
+                        object.columns.push(Column {
+                            name: row.get(3).cloned().unwrap_or_default(),
+                            data_type: row.get(5).cloned().unwrap_or_default(),
+                            nullable: row.get(10).is_none_or(|v| v != "0"),
+                            primary: false,
+                            default: row.get(12).filter(|s| !s.is_empty()).cloned(),
+                        });
+                    }
+                    let mut warnings = vec![];
+                    let primary = (|| -> Result<Vec<Vec<String>>> {
+                        read_catalog(statement.primary_keys_cursor(
+                            Some(&object.catalog),
+                            Some(&object.schema),
+                            &object.name,
+                        )?)
+                    })();
+                    let primary = match primary {
+                        Ok(rows) => rows,
+                        Err(e) => {
+                            warnings.push(format!("Primary key metadata unavailable: {e}"));
+                            vec![]
+                        }
+                    };
+                    for row in primary {
+                        if let Some(col) = object
+                            .columns
+                            .iter_mut()
+                            .find(|c| Some(&c.name) == row.get(3))
+                        {
+                            col.primary = true;
+                        }
+                    }
+                    let foreign = (|| -> Result<Vec<Vec<String>>> {
+                        read_catalog(statement.foreign_keys_cursor(
+                            "",
+                            "",
+                            "",
+                            &object.catalog,
+                            &object.schema,
+                            &object.name,
+                        )?)
+                    })();
+                    let foreign = match foreign {
+                        Ok(rows) => rows,
+                        Err(e) => {
+                            warnings.push(format!("Foreign key metadata unavailable: {e}"));
+                            vec![]
+                        }
+                    };
+                    for row in foreign {
+                        if let (Some(column), Some(target), Some(target_column)) =
+                            (row.get(7), row.get(2), row.get(3))
+                        {
+                            object.keys.push(ForeignKey {
+                                column: column.clone(),
+                                target: [row.get(0), row.get(1), row.get(2)]
+                                    .into_iter()
+                                    .flatten()
+                                    .filter(|s| !s.is_empty())
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join("."),
+                                target_column: target_column.clone(),
+                            });
+                            let _ = target;
+                        }
+                    }
+                    let design = crate::schema::TableDesign {
+                        name: object.qualified(),
+                        columns: object.columns.clone(),
+                        primary: object
+                            .columns
+                            .iter()
+                            .filter(|c| c.primary)
+                            .map(|c| c.name.clone())
+                            .collect(),
+                        foreign_keys: object.keys.clone(),
+                        ..Default::default()
+                    };
+                    object.ddl = design.create_sql(source.dialect).unwrap_or_default();
+                    for warning in warnings {
+                        object.ddl.push_str(&format!("\n-- {warning}"));
+                    }
+                }
+                for (kind, sql) in crate::catalog::extras(source.dialect) {
+                    if cancel.load(Ordering::Acquire) {
+                        bail!("Canceled");
+                    }
+                    match (|| -> Result<Vec<Vec<String>>> {
+                        let Some(cursor) =
+                            c.execute(sql, (), Some(settings.timeout_seconds.clamp(1, 300)))?
+                        else {
+                            return Ok(vec![]);
+                        };
+                        read_catalog(cursor)
+                    })() {
+                        Ok(rows) => {
+                            for row in rows {
+                                if row.len() < 3 {
+                                    continue;
+                                }
+                                let schema = row[1].clone();
+                                if !source.schemas.is_empty()
+                                    && !schema.is_empty()
+                                    && !source.schemas.contains(&schema)
+                                {
+                                    continue;
+                                }
+                                objects.push(Object{related_ddl:vec![],catalog:row[0].clone(),schema,name:row[2].clone(),kind:kind.into(),columns:vec![],keys:vec![],ddl:format!("-- {kind} {}; use the provider's catalog/DDL routines for the complete definition",row[2])});
+                            }
+                        }
+                        Err(e) => objects.push(Object {
+                            related_ddl: vec![],
+                            catalog: String::new(),
+                            schema: String::new(),
+                            name: format!("{kind} introspection unavailable"),
+                            kind: "CAPABILITY".into(),
+                            columns: vec![],
+                            keys: vec![],
+                            ddl: format!("-- Driver/server reported: {e}"),
+                        }),
+                    }
+                }
+                Ok(objects)
+            }
+        }
+    }
+}
+struct TunnelProcess(Option<std::process::Child>);
+impl TunnelProcess {
+    fn open(tunnel: Option<&Tunnel>) -> Result<Self> {
+        let Some(t) = tunnel else {
+            return Ok(Self(None));
+        };
+        if t.destination.starts_with('-')
+            || t.destination.is_empty()
+            || t.local_port == 0
+            || t.remote_port == 0
+        {
+            bail!("Invalid SSH tunnel endpoint");
+        }
+        let mut command = std::process::Command::new("ssh");
+        command
+            .args([
+                "-N",
+                "-T",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "ExitOnForwardFailure=yes",
+                "-o",
+                "ConnectTimeout=15",
+                "-L",
+            ])
+            .arg(format!(
+                "127.0.0.1:{}:{}:{}",
+                t.local_port, t.remote_host, t.remote_port
+            ));
+        if !t.identity.as_os_str().is_empty() {
+            command.arg("-i").arg(&t.identity);
+        }
+        if !t.known_hosts.as_os_str().is_empty() {
+            command
+                .arg("-o")
+                .arg(format!("UserKnownHostsFile={}", t.known_hosts.display()));
+        }
+        command
+            .arg(&t.destination)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let child = command.spawn().context("Starting admitted SSH tunnel")?;
+        Ok(Self(Some(child)))
+    }
+}
+impl Drop for TunnelProcess {
+    fn drop(&mut self) {
+        if let Some(child) = self.0.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn read_catalog(mut cursor: impl Cursor) -> Result<Vec<Vec<String>>> {
+    let count = cursor.num_result_cols()?;
+    let mut rows = vec![];
+    while let Some(mut row) = cursor.next_row()? {
+        let mut values = vec![];
+        for i in 1..=count {
+            let value = read_cell(&mut row, i as u16, false, &AtomicBool::new(false))?;
+            values.push(if value.is_null() {
+                String::new()
+            } else {
+                value.display()
+            });
+        }
+        rows.push(values);
+        if rows.len() >= 10_000 {
+            break;
+        }
+    }
+    Ok(rows)
+}
+/// Explicit local driver-manager enumeration, dispatched by the UI on a worker.
+pub fn installed_drivers() -> Result<Vec<String>> {
+    Ok(odbc_api::environment()?
+        .drivers()?
+        .into_iter()
+        .map(|d| d.description)
+        .collect())
+}
+
+fn read_cell(
+    row: &mut odbc_api::CursorRow<'_>,
+    column: u16,
+    binary: bool,
+    cancel: &AtomicBool,
+) -> Result<Value> {
+    let mut bytes = Vec::new();
+    let mut is_null = false;
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            bail!("Canceled");
+        }
+        let complete = if binary {
+            let mut buffer = odbc_api::parameter::VarBinaryArray::<8192>::NULL;
+            row.get_data(column, &mut buffer)?;
+            match buffer.as_bytes() {
+                Some(chunk) => bytes.extend_from_slice(chunk),
+                None => is_null = true,
+            };
+            buffer.is_complete()
+        } else {
+            let mut buffer = odbc_api::parameter::VarCharArray::<8192>::NULL;
+            row.get_data(column, &mut buffer)?;
+            match buffer.as_bytes() {
+                Some(chunk) => bytes.extend_from_slice(chunk),
+                None => is_null = true,
+            };
+            buffer.is_complete()
+        };
+        if bytes.len() > 1024 * 1024 {
+            bail!("Cell exceeds 1 MiB; select a smaller substring or use a database-side export");
+        }
+        if complete || is_null {
+            break;
+        }
+    }
+    Ok(if is_null {
+        Value::Null
+    } else if binary {
+        Value::Binary(bytes)
+    } else {
+        Value::Text(
+            String::from_utf8(bytes)
+                .context("Driver text must be UTF-8; configure its client encoding")?,
+        )
+    })
+}
+
+#[cfg(test)]
+mod workspace_session_tests {
+    use super::*;
+    #[test]
+    fn sqlite_manual_submit_remains_rollbackable_and_binary_is_retained() {
+        let source = Source {
+            file: ":memory:".into(),
+            ..Default::default()
+        };
+        let mut settings = Settings {
+            auto_commit: false,
+            ..Default::default()
+        };
+        let mut backend = Backend::open(&source, "", &settings).unwrap();
+        let cancel = AtomicBool::new(false);
+        backend
+            .handle(
+                Request::Query {
+                    sql: "CREATE TABLE sample(id INTEGER PRIMARY KEY, payload BLOB); COMMIT; BEGIN"
+                        .into(),
+                    limit: 10,
+                },
+                &source,
+                &mut settings,
+                &cancel,
+            )
+            .unwrap();
+        backend
+            .handle(
+                Request::Submit(vec![Change::Insert {
+                    table: "sample".into(),
+                    values: vec![
+                        ("id".into(), Value::Int(1)),
+                        ("payload".into(), Value::Binary(vec![0, 255])),
+                    ],
+                }]),
+                &source,
+                &mut settings,
+                &cancel,
+            )
+            .unwrap();
+        let Reply::Results(results) = backend
+            .handle(
+                Request::Query {
+                    sql: "SELECT payload FROM sample".into(),
+                    limit: 10,
+                },
+                &source,
+                &mut settings,
+                &cancel,
+            )
+            .unwrap()
+        else {
+            panic!("results")
+        };
+        assert_eq!(results[0].1.rows[0][0], Value::Binary(vec![0, 255]));
+        backend
+            .handle(Request::Rollback, &source, &mut settings, &cancel)
+            .unwrap();
+        let Reply::Results(results) = backend
+            .handle(
+                Request::Query {
+                    sql: "SELECT * FROM sample".into(),
+                    limit: 10,
+                },
+                &source,
+                &mut settings,
+                &cancel,
+            )
+            .unwrap()
+        else {
+            panic!("results")
+        };
+        assert!(results[0].1.rows.is_empty());
+    }
+    #[test]
+    fn offline_source_never_executes_queries() {
+        let mut backend = Backend::Ddl(crate::schema::parse_ddl(
+            "CREATE TABLE example(id INTEGER PRIMARY KEY, label TEXT);",
+        ));
+        let source = Source {
+            ddl_only: true,
+            ..Default::default()
+        };
+        let mut settings = Settings::default();
+        assert!(
+            matches!(backend.handle(Request::Catalog,&source,&mut settings,&AtomicBool::new(false)).unwrap(),Reply::Catalog(objects)if objects.len()==1)
+        );
+        assert!(backend
+            .query("SELECT 1", 10, 1, &AtomicBool::new(false))
+            .is_err());
+    }
+}
+
+fn read_only_statement(d: Dialect, enabled: bool) -> Result<&'static str> {
+    Ok(match(d,enabled){(Dialect::Postgres|Dialect::Redshift,true)=>"SET default_transaction_read_only=on",(Dialect::Postgres|Dialect::Redshift,false)=>"SET default_transaction_read_only=off",(Dialect::Mysql,true)=>"SET SESSION TRANSACTION READ ONLY",(Dialect::Mysql,false)=>"SET SESSION TRANSACTION READ WRITE",(Dialect::ClickHouse,true)=>"SET readonly=1",(Dialect::ClickHouse,false)=>"SET readonly=0",_=>bail!("This driver/provider does not expose a session read-only switch; use a restricted database account or its documented connection option")})
+}
