@@ -24,7 +24,6 @@ pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
     let root = file.parse.syntax_node();
     redeclarations(file, &root, sink);
     shadowing_builtins(db, file, sink);
-    dunder_all_names(file, sink);
     future_imports(file, sink);
     for node in root.descendants() {
         match node.kind() {
@@ -190,48 +189,6 @@ fn shadowing_builtins(db: &Analysis, file: &Arc<FileInfo>, sink: &mut Sink) {
             format!("Shadows built-in name '{}'", b.name),
             Vec::new(),
         );
-    }
-}
-
-/// Names listed in `__all__` that the module does not define.
-fn dunder_all_names(file: &Arc<FileInfo>, sink: &mut Sink) {
-    let root = file.parse.syntax_node();
-    let Some(module) = ast::Module::cast(root) else {
-        return;
-    };
-    let scope = file.scopes.scope(file.scopes.module_scope());
-    if !scope.star_imports.is_empty() {
-        return;
-    }
-    for stmt in module.statements() {
-        let ast::Stmt::Assign(a) = stmt else { continue };
-        if !a
-            .targets()
-            .iter()
-            .any(|t| matches!(t, ast::Expr::Name(n) if n.name_text() == "__all__"))
-        {
-            continue;
-        }
-        let Some(v) = a.value() else { continue };
-        if !matches!(v, ast::Expr::List(_) | ast::Expr::Tuple(_)) {
-            continue;
-        }
-        for s in v.syntax().descendants().filter_map(ast::StringExpr::cast) {
-            let name = s.value();
-            let defined = scope.bindings.get(name.as_str()).is_some_and(|ids| {
-                ids.iter()
-                    .any(|id| file.scopes.binding(*id).is_definition())
-            });
-            if !defined {
-                sink.push(
-                    s.text_range(),
-                    Severity::Warning,
-                    "PyUnresolvedReferences",
-                    format!("Unresolved reference '{name}' in __all__"),
-                    Vec::new(),
-                );
-            }
-        }
     }
 }
 

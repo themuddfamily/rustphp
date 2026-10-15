@@ -12,6 +12,7 @@ mod deprecation;
 #[cfg(test)]
 mod install_tests;
 mod naming;
+mod references_names;
 mod security;
 mod smells;
 mod structural_search;
@@ -340,6 +341,7 @@ pub fn inspect_cancellable(
     if opts.deprecation {
         deprecation::run(db, file, &mut sink);
     }
+    references_names::run(&inf, file, opts, &mut sink);
     out.extend(sink.out);
     token.check()?;
     if opts.unused_imports && !file.is_package_init() {
