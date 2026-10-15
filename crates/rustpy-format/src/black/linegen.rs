@@ -315,11 +315,12 @@ impl Fmt {
             && self.tree.ty(self.current_line.leaves[0]) == LPAR
             && self.tree.value(self.current_line.leaves[0]).is_empty();
         let prefix = self.tree.n(leaf).prefix.clone();
-        if !prefix.is_empty()
-            && prefix.split('\n').any(|l| {
-                let l = py_strip(l);
-                l.starts_with('#') && !contains_fmt_directive(l)
-            })
+        // Prefix comments are outside the preserved off/on block. This
+        // includes a preceding fmt:on: leaving it in the prefix lets the
+        // empty-line tracker clear it as whitespace and silently loses it.
+        if prefix
+            .split('\n')
+            .any(|line| py_strip(line).starts_with('#'))
         {
             for comment in generate_comments(&mut self.tree, leaf) {
                 self.line(0);

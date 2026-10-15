@@ -1594,3 +1594,15 @@ fn black_standalone_directives_do_not_claim_following_statement_comments() {
         "def f():\n    # noqa\n    x = 1  # trailing\n",
     );
 }
+
+#[test]
+fn black_comment_only_fmt_block_preserves_preceding_on_directive() {
+    check(
+        "# fmt: on\n# fmt: off\n #raw comment\n# fmt: on\nx=1\n",
+        "# fmt: on\n# fmt: off\n #raw comment\n# fmt: on\nx = 1\n",
+    );
+    check(
+        "def f():\n    # fmt: on\n    # fmt: off\n        #raw comment\n    # fmt: on\n    pass\n",
+        "def f():\n    # fmt: on\n    # fmt: off\n        #raw comment\n    # fmt: on\n    pass\n",
+    );
+}
