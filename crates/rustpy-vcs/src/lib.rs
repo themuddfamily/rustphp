@@ -12,6 +12,7 @@ pub mod code_vision;
 mod graph;
 mod job;
 pub mod local_history;
+pub mod log_workspace;
 mod merge_text;
 mod operation;
 mod ops;
