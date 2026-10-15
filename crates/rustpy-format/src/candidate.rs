@@ -608,67 +608,6 @@ mod platform {
     }
 }
 
-#[cfg(all(test, unix))]
-mod ownership_tests {
-    use super::*;
-    #[test]
-    fn exited_leader_remains_unreaped_until_owned_group_cleanup() {
-        let mut command = Command::new("python3");
-        command
-            .args(["-c", "raise SystemExit(7)"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        platform::prepare(&mut command);
-        let mut child = command.spawn().unwrap();
-        let owner = platform::Owner::new(&mut child).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let status = loop {
-            if let Some(status) = platform::poll_status(&mut child).unwrap() {
-                break status;
-            }
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(POLL);
-        };
-        assert_eq!(status.code(), Some(7));
-        assert_eq!(
-            platform::poll_status(&mut child).unwrap().unwrap().code(),
-            Some(7)
-        );
-        #[cfg(target_os = "linux")]
-        {
-            let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
-            assert!(
-                stat.split_once(") ").unwrap().1.starts_with('Z'),
-                "leader must remain reserved until cleanup: {stat}"
-            );
-        }
-        owner.terminate();
-        rustpy_core::process::terminate_owned(&mut child, Duration::ZERO);
-        assert_eq!(child.wait().unwrap().code(), Some(7));
-    }
-}
-
-#[cfg(test)]
-mod lease_tests {
-    use super::*;
-    #[test]
-    fn detached_worker_retains_capacity_until_it_releases_ownership() {
-        static LIMITER: InvocationLimiter = InvocationLimiter(AtomicUsize::new(0));
-        let first = LIMITER.acquire().unwrap();
-        let worker = first.clone();
-        let remaining: Vec<_> = (0..3).map(|_| LIMITER.acquire().unwrap()).collect();
-        drop(first);
-        assert!(matches!(LIMITER.acquire(), Err(CandidateError::Busy)));
-        drop(worker);
-        let replacement = LIMITER.acquire().unwrap();
-        assert!(matches!(LIMITER.acquire(), Err(CandidateError::Busy)));
-        drop(remaining);
-        drop(replacement);
-        assert!(LIMITER.acquire().is_ok());
-    }
-}
-
 /// Fixed stdin protocol: no formatter is allowed to edit the on-disk source.
 pub fn formatter_arguments(
     tool: &str,
@@ -742,4 +681,65 @@ pub fn parse_arguments(text: &str) -> Result<Vec<String>, CandidateError> {
         return Err(CandidateError::Configuration("too many arguments".into()));
     }
     Ok(result)
+}
+
+#[cfg(all(test, unix))]
+mod ownership_tests {
+    use super::*;
+    #[test]
+    fn exited_leader_remains_unreaped_until_owned_group_cleanup() {
+        let mut command = Command::new("python3");
+        command
+            .args(["-c", "raise SystemExit(7)"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        platform::prepare(&mut command);
+        let mut child = command.spawn().unwrap();
+        let owner = platform::Owner::new(&mut child).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let status = loop {
+            if let Some(status) = platform::poll_status(&mut child).unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(POLL);
+        };
+        assert_eq!(status.code(), Some(7));
+        assert_eq!(
+            platform::poll_status(&mut child).unwrap().unwrap().code(),
+            Some(7)
+        );
+        #[cfg(target_os = "linux")]
+        {
+            let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+            assert!(
+                stat.split_once(") ").unwrap().1.starts_with('Z'),
+                "leader must remain reserved until cleanup: {stat}"
+            );
+        }
+        owner.terminate();
+        rustpy_core::process::terminate_owned(&mut child, Duration::ZERO);
+        assert_eq!(child.wait().unwrap().code(), Some(7));
+    }
+}
+
+#[cfg(test)]
+mod lease_tests {
+    use super::*;
+    #[test]
+    fn detached_worker_retains_capacity_until_it_releases_ownership() {
+        static LIMITER: InvocationLimiter = InvocationLimiter(AtomicUsize::new(0));
+        let first = LIMITER.acquire().unwrap();
+        let worker = first.clone();
+        let remaining: Vec<_> = (0..3).map(|_| LIMITER.acquire().unwrap()).collect();
+        drop(first);
+        assert!(matches!(LIMITER.acquire(), Err(CandidateError::Busy)));
+        drop(worker);
+        let replacement = LIMITER.acquire().unwrap();
+        assert!(matches!(LIMITER.acquire(), Err(CandidateError::Busy)));
+        drop(remaining);
+        drop(replacement);
+        assert!(LIMITER.acquire().is_ok());
+    }
 }

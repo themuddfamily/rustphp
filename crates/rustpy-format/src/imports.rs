@@ -805,6 +805,150 @@ pub fn optimize_imports_with_style(
     edits
 }
 
+fn join_from_lines(source: &str, options: &rustpy_settings::python_style::Imports) -> String {
+    let parse = rustpy_syntax::parse(source);
+    if !parse.errors().is_empty() {
+        return source.into();
+    }
+    let Some(module) = ast::Module::cast(parse.syntax_node()) else {
+        return source.into();
+    };
+    // Join only adjacent, comment-free statements. A comment elsewhere in the
+    // block must neither disappear nor prevent unrelated modules being joined.
+    let mut groups = Vec::<(String, Vec<String>, usize, usize, usize)>::new();
+    let mut adjacent = false;
+    for statement in module.statements() {
+        let start = usize::from(statement.text_range().start());
+        let end = statement_end(source, &statement);
+        if let ast::Stmt::ImportFrom(import) = &statement {
+            if !import.is_star() && comments(source, start, end).is_empty() {
+                let module = import.module_path();
+                let names = import
+                    .aliases()
+                    .map(|alias| alias_text(&alias))
+                    .collect::<Vec<_>>();
+                if adjacent {
+                    if let Some((previous, existing, _, previous_end, count)) = groups.last_mut() {
+                        let gap = &source[*previous_end..start];
+                        if *previous == module && gap.trim().is_empty() && !gap.contains("\n\n") {
+                            existing.extend(names);
+                            *previous_end = end;
+                            *count += 1;
+                            continue;
+                        }
+                    }
+                }
+                groups.push((module, names, start, end, 1));
+                adjacent = true;
+                continue;
+            }
+        }
+        adjacent = false;
+    }
+    let mut output = source.to_string();
+    for (module, mut names, start, end, count) in groups.into_iter().rev() {
+        if count < 2 {
+            continue;
+        }
+        if options.sort && !options.preserve_order {
+            names.sort_by_key(|name| {
+                if options.case_insensitive {
+                    name.to_lowercase()
+                } else {
+                    name.clone()
+                }
+            });
+        }
+        let mut seen = std::collections::HashSet::new();
+        names.retain(|name| seen.insert(name.clone()));
+        output.replace_range(
+            start..end,
+            &format!("from {module} import {}", names.join(", ")),
+        );
+    }
+    output
+}
+
+fn preferred_import_lines(
+    source: &str,
+    file: &FileInfo,
+    options: &rustpy_settings::python_style::Imports,
+) -> String {
+    let package = file
+        .module_name
+        .as_deref()
+        .and_then(|module| module.rsplit_once('.').map(|(package, _)| package));
+    source
+        .lines()
+        .map(|line| {
+            if line.contains('#') {
+                return line.to_string();
+            }
+            let mut line = line.to_string();
+            if options.force_from {
+                if let Some(body) = line.strip_prefix("import ") {
+                    if let Some((module, alias)) = body.split_once(" as ") {
+                        if let Some((parent, name)) = module.rsplit_once('.') {
+                            line = format!("from {parent} import {name} as {alias}")
+                        }
+                    }
+                }
+            }
+            if let Some((module, names)) = line
+                .strip_prefix("from ")
+                .and_then(|line| line.split_once(" import "))
+            {
+                if let Some(package) = package {
+                    if options.prefer_relative || options.relative_style == "relative" {
+                        if module == package {
+                            line = format!("from . import {names}")
+                        } else if let Some(rest) = module.strip_prefix(&format!("{package}.")) {
+                            line = format!("from .{rest} import {names}")
+                        }
+                    } else if options.relative_style == "absolute" && module.starts_with('.') {
+                        let level = module.chars().take_while(|c| *c == '.').count();
+                        let parts = package.split('.').collect::<Vec<_>>();
+                        if level <= parts.len() {
+                            let prefix = parts[..parts.len() - level + 1].join(".");
+                            let suffix = module.trim_start_matches('.');
+                            line = format!(
+                                "from {prefix}{} import {names}",
+                                if suffix.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(".{suffix}")
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            if options.parentheses {
+                if let Some((module, names)) = line
+                    .strip_prefix("from ")
+                    .and_then(|line| line.split_once(" import "))
+                {
+                    if !names.contains('*') && !names.contains('(') {
+                        let indent = if options.align {
+                            " ".repeat(module.len() + 14)
+                        } else {
+                            "    ".into()
+                        };
+                        let names = names.split(',').map(str::trim).collect::<Vec<_>>();
+                        return format!(
+                            "from {module} import (\n{indent}{}{}\n)",
+                            names.join(&format!(",\n{indent}")),
+                            if options.trailing_comma { "," } else { "" }
+                        );
+                    }
+                }
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -818,8 +962,10 @@ mod tests {
         let db = Analysis::for_project(Path::new("/proj"));
         let id = db.set_file_text(Path::new("/proj/main.py"), src);
         let file = db.file(id).unwrap();
-        let mut options = rustpy_settings::python_style::Imports::default();
-        options.join_from = true;
+        let options = rustpy_settings::python_style::Imports {
+            join_from: true,
+            ..Default::default()
+        };
         let ranges = unused_import_candidates(&file)
             .iter()
             .map(|candidate| candidate.range)
@@ -839,8 +985,10 @@ mod tests {
         let db = Analysis::for_project(Path::new("/proj"));
         let id = db.set_file_text(Path::new("/proj/main.py"), src);
         let file = db.file(id).unwrap();
-        let mut options = rustpy_settings::python_style::Imports::default();
-        options.join_from = true;
+        let options = rustpy_settings::python_style::Imports {
+            join_from: true,
+            ..Default::default()
+        };
         let output = apply_edits(src, &optimize_imports_with_style(&file, &[], &options));
         assert_eq!(output, "from __future__ import annotations\n\nimport os\nimport sys\nfrom math import ceil, sqrt\n\nimport requests\nprint(requests, sys, os, sqrt, ceil)\n");
         let id = db.set_file_text(Path::new("/proj/main.py"), &output);
@@ -860,8 +1008,10 @@ mod tests {
         let db = Analysis::for_project(Path::new("/proj"));
         let id = db.set_file_text(Path::new("/proj/main.py"), src);
         let file = db.file(id).unwrap();
-        let mut options = rustpy_settings::python_style::Imports::default();
-        options.sort = false;
+        let options = rustpy_settings::python_style::Imports {
+            sort: false,
+            ..Default::default()
+        };
         assert!(optimize_imports_with_style(&file, &[], &options).is_empty());
     }
 
@@ -1096,148 +1246,4 @@ mod tests {
             "\"\"\"μ\"\"\"\nfrom decimal import Decimal as δ\nδ('1')\n"
         );
     }
-}
-
-fn join_from_lines(source: &str, options: &rustpy_settings::python_style::Imports) -> String {
-    let parse = rustpy_syntax::parse(source);
-    if !parse.errors().is_empty() {
-        return source.into();
-    }
-    let Some(module) = ast::Module::cast(parse.syntax_node()) else {
-        return source.into();
-    };
-    // Join only adjacent, comment-free statements. A comment elsewhere in the
-    // block must neither disappear nor prevent unrelated modules being joined.
-    let mut groups = Vec::<(String, Vec<String>, usize, usize, usize)>::new();
-    let mut adjacent = false;
-    for statement in module.statements() {
-        let start = usize::from(statement.text_range().start());
-        let end = statement_end(source, &statement);
-        if let ast::Stmt::ImportFrom(import) = &statement {
-            if !import.is_star() && comments(source, start, end).is_empty() {
-                let module = import.module_path();
-                let names = import
-                    .aliases()
-                    .map(|alias| alias_text(&alias))
-                    .collect::<Vec<_>>();
-                if adjacent {
-                    if let Some((previous, existing, _, previous_end, count)) = groups.last_mut() {
-                        let gap = &source[*previous_end..start];
-                        if *previous == module && gap.trim().is_empty() && !gap.contains("\n\n") {
-                            existing.extend(names);
-                            *previous_end = end;
-                            *count += 1;
-                            continue;
-                        }
-                    }
-                }
-                groups.push((module, names, start, end, 1));
-                adjacent = true;
-                continue;
-            }
-        }
-        adjacent = false;
-    }
-    let mut output = source.to_string();
-    for (module, mut names, start, end, count) in groups.into_iter().rev() {
-        if count < 2 {
-            continue;
-        }
-        if options.sort && !options.preserve_order {
-            names.sort_by_key(|name| {
-                if options.case_insensitive {
-                    name.to_lowercase()
-                } else {
-                    name.clone()
-                }
-            });
-        }
-        let mut seen = std::collections::HashSet::new();
-        names.retain(|name| seen.insert(name.clone()));
-        output.replace_range(
-            start..end,
-            &format!("from {module} import {}", names.join(", ")),
-        );
-    }
-    output
-}
-
-fn preferred_import_lines(
-    source: &str,
-    file: &FileInfo,
-    options: &rustpy_settings::python_style::Imports,
-) -> String {
-    let package = file
-        .module_name
-        .as_deref()
-        .and_then(|module| module.rsplit_once('.').map(|(package, _)| package));
-    source
-        .lines()
-        .map(|line| {
-            if line.contains('#') {
-                return line.to_string();
-            }
-            let mut line = line.to_string();
-            if options.force_from {
-                if let Some(body) = line.strip_prefix("import ") {
-                    if let Some((module, alias)) = body.split_once(" as ") {
-                        if let Some((parent, name)) = module.rsplit_once('.') {
-                            line = format!("from {parent} import {name} as {alias}")
-                        }
-                    }
-                }
-            }
-            if let Some((module, names)) = line
-                .strip_prefix("from ")
-                .and_then(|line| line.split_once(" import "))
-            {
-                if let Some(package) = package {
-                    if options.prefer_relative || options.relative_style == "relative" {
-                        if module == package {
-                            line = format!("from . import {names}")
-                        } else if let Some(rest) = module.strip_prefix(&format!("{package}.")) {
-                            line = format!("from .{rest} import {names}")
-                        }
-                    } else if options.relative_style == "absolute" && module.starts_with('.') {
-                        let level = module.chars().take_while(|c| *c == '.').count();
-                        let parts = package.split('.').collect::<Vec<_>>();
-                        if level <= parts.len() {
-                            let prefix = parts[..parts.len() - level + 1].join(".");
-                            let suffix = module.trim_start_matches('.');
-                            line = format!(
-                                "from {prefix}{} import {names}",
-                                if suffix.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!(".{suffix}")
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-            if options.parentheses {
-                if let Some((module, names)) = line
-                    .strip_prefix("from ")
-                    .and_then(|line| line.split_once(" import "))
-                {
-                    if !names.contains('*') && !names.contains('(') {
-                        let indent = if options.align {
-                            " ".repeat(module.len() + 14)
-                        } else {
-                            "    ".into()
-                        };
-                        let names = names.split(',').map(str::trim).collect::<Vec<_>>();
-                        return format!(
-                            "from {module} import (\n{indent}{}{}\n)",
-                            names.join(&format!(",\n{indent}")),
-                            if options.trailing_comma { "," } else { "" }
-                        );
-                    }
-                }
-            }
-            line
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
