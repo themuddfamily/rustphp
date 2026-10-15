@@ -11,6 +11,11 @@ pub(in crate::app) struct DirectoryDiff {
     report: Option<Report>,
     selected: Option<usize>,
     failed: Option<String>,
+    filter: usize,
+    unsaved: std::collections::HashSet<PathBuf>,
+    copy: Option<super::synchronize::CopyPlan>,
+    copy_error: Option<String>,
+    owner: CancellationToken,
 }
 impl DirectoryDiff {
     pub(in crate::app) fn with_domain(
@@ -27,7 +32,33 @@ impl DirectoryDiff {
             report: None,
             selected: None,
             failed: None,
+            filter: 0,
+            unsaved: Default::default(),
+            copy: None,
+            copy_error: None,
+            owner: owner.clone(),
         }
+    }
+    pub(in crate::app) fn set_unsaved(&mut self, paths: std::collections::HashSet<PathBuf>) {
+        self.unsaved = paths;
+    }
+    pub(in crate::app) fn file_pairs(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.report
+            .as_ref()
+            .map(|report| {
+                report
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.paired_files)
+                    .map(|entry| {
+                        (
+                            report.left.join(&entry.relative),
+                            report.right.join(&entry.relative),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
     pub(in crate::app) fn pending(&self) -> bool {
         self.job.as_ref().is_some_and(DirectoryJob::pending)
@@ -79,10 +110,43 @@ impl DirectoryDiff {
             ui.colored_label(ui.visuals().warn_fg_color,"Incomplete comparison: errors, cancellation or limits occurred. Missing entries are not evidence of equality.");
         }
         ui.label("Left-only entries are removed; right-only entries are added. Symlinks are not followed.");
+        egui::ComboBox::from_id_salt("directory-diff-filter")
+            .selected_text(
+                ["All", "Equal", "Different", "New left", "New right"][self.filter.min(4)],
+            )
+            .show_ui(ui, |ui| {
+                for (index, label) in ["All", "Equal", "Different", "New left", "New right"]
+                    .iter()
+                    .enumerate()
+                {
+                    if ui
+                        .selectable_value(&mut self.filter, index, *label)
+                        .changed()
+                    {
+                        self.selected = None;
+                    }
+                }
+            });
         egui::ScrollArea::vertical()
             .max_height(400.0)
             .show(ui, |ui| {
                 for (index, entry) in report.entries.iter().enumerate() {
+                    let show = match self.filter {
+                        1 => matches!(
+                            entry.difference,
+                            Difference::SameFile | Difference::SameDirectory
+                        ),
+                        2 => !matches!(
+                            entry.difference,
+                            Difference::SameFile | Difference::SameDirectory
+                        ),
+                        3 => matches!(entry.difference, Difference::Removed),
+                        4 => matches!(entry.difference, Difference::Added),
+                        _ => true,
+                    };
+                    if !show {
+                        continue;
+                    }
                     let status = match &entry.difference {
                         Difference::SameFile => "Same file".into(),
                         Difference::SameDirectory => "Directory".into(),
@@ -110,6 +174,96 @@ impl DirectoryDiff {
                 && matches!(entry.difference, Difference::SameFile | Difference::Changed)
         });
         if ui.add_enabled(allowed,egui::Button::new("Compare current files")).on_hover_text("Capture the current files, including unsaved editor buffers, using the existing file comparison.").clicked(){let entry=entry.unwrap();return Some((report.left.join(&entry.relative),report.right.join(&entry.relative)));}
+        if let Some(entry) = entry.filter(|entry| {
+            matches!(
+                entry.difference,
+                Difference::SameFile
+                    | Difference::Changed
+                    | Difference::Added
+                    | Difference::Removed
+            )
+        }) {
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        report.left.join(&entry.relative).is_file()
+                            && !self.unsaved.contains(&report.left.join(&entry.relative))
+                            && !self.unsaved.contains(&report.right.join(&entry.relative)),
+                        egui::Button::new("Copy left → right…"),
+                    )
+                    .clicked()
+                {
+                    match super::synchronize::CopyPlan::capture(
+                        &report.left,
+                        &report.right,
+                        &entry.relative,
+                    ) {
+                        Ok(plan) => self.copy = Some(plan),
+                        Err(error) => self.copy_error = Some(error),
+                    }
+                }
+                if ui
+                    .add_enabled(
+                        report.right.join(&entry.relative).is_file()
+                            && !self.unsaved.contains(&report.left.join(&entry.relative))
+                            && !self.unsaved.contains(&report.right.join(&entry.relative)),
+                        egui::Button::new("Copy right → left…"),
+                    )
+                    .clicked()
+                {
+                    match super::synchronize::CopyPlan::capture(
+                        &report.right,
+                        &report.left,
+                        &entry.relative,
+                    ) {
+                        Ok(plan) => self.copy = Some(plan),
+                        Err(error) => self.copy_error = Some(error),
+                    }
+                }
+            });
+        }
+        let mut copied = false;
+        if let Some(plan) = &self.copy {
+            ui.group(|ui| {
+                ui.label(format!(
+                    "Copy {} to {}? Existing destination content will be replaced.",
+                    plan.source.display(),
+                    plan.destination.display()
+                ));
+                if ui
+                    .add_enabled(
+                        !self.unsaved.contains(&plan.source)
+                            && !self.unsaved.contains(&plan.destination),
+                        egui::Button::new("Confirm synchronization"),
+                    )
+                    .on_disabled_hover_text(
+                        "Save affected editor buffers before synchronizing files",
+                    )
+                    .clicked()
+                {
+                    match plan.apply() {
+                        Ok(()) => copied = true,
+                        Err(error) => self.copy_error = Some(error),
+                    }
+                }
+            });
+            if ui.button("Cancel synchronization").clicked() {
+                self.copy = None;
+            }
+        }
+        if let Some(error) = &self.copy_error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        if copied {
+            self.copy = None;
+            self.report = None;
+            self.job = Some(DirectoryJob::spawn(
+                TaskManager::global(),
+                &self.owner,
+                self.left.clone(),
+                self.right.clone(),
+            ));
+        }
         None
     }
 }

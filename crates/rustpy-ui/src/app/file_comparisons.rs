@@ -11,6 +11,7 @@ pub(super) struct ComparisonSource {
     pub title: String,
     pub text: String,
     pub path: Option<PathBuf>,
+    pub asset: bool,
 }
 
 fn bounded_text(text: String) -> Result<String, String> {
@@ -53,6 +54,7 @@ impl IdeApp {
                 } else {
                     tab.state.doc.text()
                 })?,
+                asset: tab.image.is_some() || tab.notebook.is_some(),
                 path: tab.state.path.clone(),
             });
         }
@@ -78,6 +80,7 @@ impl IdeApp {
         Ok(ComparisonSource {
             title: path.display().to_string(),
             text: bounded_text(text)?,
+            asset: false,
             path: Some(path.to_owned()),
         })
     }
@@ -87,17 +90,89 @@ impl IdeApp {
         source: &ComparisonSource,
         other: &Path,
     ) -> Result<(), String> {
-        let other = self.capture_comparison(Some(other), false)?;
+        if self.settings.diff_merge.external_files {
+            if source.asset {
+                if let Some(path) = &source.path {
+                    return self.external_diff_paths(path, other, false);
+                }
+            }
+            let right = self.capture_comparison(Some(other), false)?;
+            return self.external_text_diff(&right.text, &source.text);
+        }
+        if source.asset {
+            return self.open_asset_diff(
+                source
+                    .path
+                    .clone()
+                    .ok_or("Asset comparison requires a file path")?,
+                other.into(),
+            );
+        }
+        let other = match self.capture_comparison(Some(other), false) {
+            Ok(other) => other,
+            Err(error) => {
+                if other.is_file()
+                    && (super::diff_assets::asset_path(other)
+                        || error.to_ascii_lowercase().contains("binary"))
+                {
+                    if let Some(path) = &source.path {
+                        return self.open_asset_diff(path.clone(), other.into());
+                    }
+                }
+                return Err(error);
+            }
+        };
+        if other.asset {
+            if let (Some(left), Some(right)) = (&source.path, &other.path) {
+                return self.open_asset_diff(left.clone(), right.clone());
+            }
+        }
         self.publish_comparison("Compare Files", source, other.title, other.text);
         Ok(())
     }
 
+    pub(super) fn compare_captured_editor(
+        &mut self,
+        source: &ComparisonSource,
+        other: ComparisonSource,
+    ) -> Result<(), String> {
+        if source.asset || other.asset {
+            if let (Some(left), Some(right)) = (&source.path, &other.path) {
+                return self.open_asset_diff(left.clone(), right.clone());
+            }
+            return Err("Image/notebook comparisons require file-backed operands".into());
+        }
+        if self.settings.diff_merge.external_files {
+            return self.external_text_diff(&other.text, &source.text);
+        }
+        if other.text.len() > MAX_COMPARE_BYTES {
+            return Err("Comparison text exceeds 1 MiB".into());
+        }
+        self.publish_comparison("Compare Editors", source, other.title, other.text);
+        Ok(())
+    }
     pub(super) fn open_comparison_picker(&mut self, path: Option<&Path>) {
         if let Some(path) = path.filter(|path| path.is_dir()) {
             self.open_directory_comparison_picker(path);
             return;
         }
-        match self.capture_comparison(path, false) {
+        let captured = self.capture_comparison(path, false).or_else(|error| {
+            if let Some(path) = path.filter(|path| {
+                path.is_file()
+                    && (super::diff_assets::asset_path(path)
+                        || error.to_ascii_lowercase().contains("binary"))
+            }) {
+                Ok(ComparisonSource {
+                    title: path.display().to_string(),
+                    text: String::new(),
+                    path: Some(path.into()),
+                    asset: true,
+                })
+            } else {
+                Err(error)
+            }
+        });
+        match captured {
             Ok(source) => {
                 let start = source
                     .path
@@ -141,9 +216,15 @@ impl IdeApp {
         read: impl FnOnce() -> Result<String, String>,
     ) -> Result<(), String> {
         let source = self.capture_comparison(None, true)?;
+        if source.asset {
+            return Err("Compare with Clipboard requires a text editor".into());
+        }
         // An empty clipboard is a real operand. Unavailable clipboard is an error,
         // never an unrelated older IDE copy.
         let clipboard = bounded_text(read()?)?;
+        if self.settings.diff_merge.external_files {
+            return self.external_text_diff(&clipboard, &source.text);
+        }
         self.publish_comparison(
             "Compare with Clipboard",
             &source,
@@ -160,12 +241,19 @@ impl IdeApp {
         left_title: String,
         left: String,
     ) {
-        self.dialog = Dialog::Diff(Box::new(DiffDialog {
+        let mut diff = SideBySide::new(&left, &source.text);
+        if source.title != "Selection" {
+            if let Some(path) = &source.path {
+                diff = diff.with_edit_target(path.clone(), source.text.clone());
+            }
+        }
+        let state = Box::new(DiffDialog {
             title: title.into(),
             left_title,
             right_title: source.title.clone(),
-            diff: SideBySide::new(&left, &source.text),
-        }));
+            diff,
+        });
+        self.publish_diff_workspace(state);
     }
 }
 

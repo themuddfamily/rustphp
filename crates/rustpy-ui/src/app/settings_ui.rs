@@ -43,6 +43,7 @@ pub(super) enum SettingsPage {
     ProjectStructure,
     Terminal,
     VersionControl,
+    DiffMerge,
     TrustedLocations,
     SharedIndexes,
     Debugger,
@@ -91,6 +92,7 @@ impl SettingsPage {
             SettingsPage::ProjectStructure => "Project › Project Structure",
             SettingsPage::Terminal => "Tools › Terminal",
             SettingsPage::VersionControl => "Version Control › Git",
+            SettingsPage::DiffMerge => "Version Control › Diff & Merge",
             SettingsPage::TrustedLocations => "Build, Execution, Deployment › Trusted Locations",
             SettingsPage::SharedIndexes => "Tools › Shared Indexes",
             SettingsPage::PythonConsole => "Build, Execution, Deployment › Python Console",
@@ -148,7 +150,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("Project Structure", SettingsPage::ProjectStructure),
         ],
     ),
-    ("Version Control", &[("Git", SettingsPage::VersionControl)]),
+    ("Version Control", &[("Git", SettingsPage::VersionControl),("Diff & Merge",SettingsPage::DiffMerge)]),
     (
         "Build, Execution, Deployment",
         &[
@@ -539,6 +541,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::AiAssistant => old.ai != new.ai,
         SettingsPage::Terminal => old.terminal != new.terminal,
         SettingsPage::VersionControl => old.vcs != new.vcs || old.local_history != new.local_history,
+        SettingsPage::DiffMerge => old.diff_merge != new.diff_merge,
         SettingsPage::TrustedLocations => {
             old.trusted_locations != new.trusted_locations
                 || old.trusted_projects != new.trusted_projects
@@ -1359,6 +1362,7 @@ impl IdeApp {
                     SettingsPage::Notifications => self.page_notifications(ui),
                     SettingsPage::Terminal => self.page_terminal(ui),
                     SettingsPage::VersionControl => {self.page_vcs(ui);self.local_history_settings(ui);},
+                    SettingsPage::DiffMerge => self.diff_merge_settings_page(ui),
                     SettingsPage::TrustedLocations => self.page_trusted_locations(ui),
                     SettingsPage::SharedIndexes => self.page_shared_indexes(ui),
                     SettingsPage::Coverage => self.coverage_settings_page(ui),

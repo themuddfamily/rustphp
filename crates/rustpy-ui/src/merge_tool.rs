@@ -315,6 +315,7 @@ impl SmokeShot {
 
 fn editor_font() -> (UiTheme, FontId) {
     let settings = rustpy_settings::Settings::load();
+    crate::diff_view::configure(&settings.diff_merge);
     let theme = UiTheme::for_name(&settings.appearance.theme);
     let mono = FontId::new(
         settings.editor.font_size.max(10.0),
@@ -552,6 +553,8 @@ fn result_layout(text: &str, mono: &FontId, theme: &UiTheme) -> LayoutJob {
 }
 
 struct MergeApp {
+    visual:crate::diff_view::merge::MergeViewer,
+    advanced:bool,
     theme: UiTheme,
     mono: FontId,
     output: PathBuf,
@@ -613,6 +616,8 @@ impl eframe::App for MergeApp {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !self.confirm_apply {
             self.cancel(&ctx);
         }
+        ui.horizontal(|ui|{ui.checkbox(&mut self.advanced,"Three-way visual merge");});
+        if self.advanced {let mut apply=false;egui::CentralPanel::default().show(ui,|ui|{ui.label(&self.header);apply=self.visual.ui(ui,&theme);});self.result=self.visual.result.clone();if apply{self.apply(&ctx);}return;}
         egui::Panel::top("merge_header").show(ui, |ui| {
             ui.add_space(4.0);
             ui.label(
@@ -843,7 +848,9 @@ pub fn run_merge(args: MergeArgs) -> anyhow::Result<i32> {
         None => format!("Left: {}   Right: {}", names.0, names.1),
     };
     let exit = Arc::new(AtomicI32::new(1));
+    let visual=crate::diff_view::merge::MergeViewer::new(base.as_deref().unwrap_or(""),&left,&right,rustpy_settings::Settings::load().diff_merge);
     let app = MergeApp {
+        visual,advanced:true,
         theme: theme.clone(),
         mono,
         output: args.output.clone(),

@@ -156,6 +156,7 @@ pub enum GitTab {
 pub enum GitEvent {
     BranchWorkspace(branch_workspace::Event),
     OpenFile(PathBuf),
+    ApplyDiff(crate::diff_view::ApplyEdit),
     CommitWorkspace(commit_workspace::Event),
     /// Open the conflict resolver for a path.
     ResolveConflict(PathBuf),
@@ -443,9 +444,10 @@ impl GitPanel {
             .unwrap_or(path);
         let old = repo.head_text(head_path).unwrap_or_default();
         self.diff_text = unified_diff(&old, current, &path.display().to_string());
-        self.local_diff = Some(SideBySide::new(&old, current));
+        self.local_diff = Some(SideBySide::new(&old,current).with_edit_target(path.to_path_buf(),current.to_owned()));
         self.selected_file = Some(path.to_path_buf());
     }
+    pub(crate) fn acknowledge_diff_apply(&self,path:&Path,text:String){if self.selected_file.as_deref()==Some(path){if let Some(diff)=&self.local_diff{diff.acknowledge_apply(text);}}}
     pub(crate) fn selected_path(&self) -> Option<&Path> {
         self.selected_file.as_deref()
     }
@@ -1099,6 +1101,7 @@ impl GitPanel {
                                 });
                         }
                     }
+                    if let Some(diff)=&self.local_diff{if let Some(edit)=diff.take_apply(){events.push(GitEvent::ApplyDiff(edit));}}
                 }
             });
         egui::ScrollArea::vertical()
@@ -1390,7 +1393,7 @@ impl GitPanel {
                         &current,
                         &p.strip_prefix(&root).unwrap_or(&p).display().to_string(),
                     );
-                    self.local_diff = Some(SideBySide::new(&old, &current));
+                    self.local_diff = Some(if self.commit_uses_index(){SideBySide::new(&old,&current)}else{SideBySide::new(&old,&current).with_edit_target(p.clone(),current.clone())});
                     self.selected_file = Some(p);
                 }
                 if let Some(p) = open {

@@ -118,6 +118,8 @@ mod gutter_actions_ui;
 mod test_frameworks;
 mod stack_trace_ui;
 mod commit_workspace;
+mod diff_workspace;
+mod diff_assets;
 mod hidden_source_actions;
 mod hierarchy_ui;
 mod image_grid;
@@ -980,6 +982,7 @@ pub struct IdeApp {
     code_vision: inlay_code_vision_ui::Runtime,
     gutter_actions: gutter_actions_ui::Runtime,
     stack_trace_state: stack_trace_ui::State,
+    diff_workspace: diff_workspace::Workspace,
 }
 
 impl IdeApp {
@@ -1204,6 +1207,7 @@ impl IdeApp {
             code_vision: Default::default(),
             gutter_actions: Default::default(),
             stack_trace_state: Default::default(),
+            diff_workspace: Default::default(),
         };
         if resolve_startup {
             match open {
@@ -5124,7 +5128,7 @@ impl IdeApp {
     /// popup that owns the keyboard is open (typing must not reach the
     /// document behind it).
     fn editor_controls_available(&self) -> bool {
-        !self.git_panel.log_modal_active() && !self.git_panel.commit_modal_active() && !self.stack_trace_state.active() && !self.interpreter_management_active() && !self.run_panel.modal_active() && !self.run_console_state.modal_active() && !self.local_history_runtime.modal_active() && self.editor_accessibility.owner.is_none()
+        !self.diff_controls_owned() && !self.git_panel.log_modal_active() && !self.git_panel.commit_modal_active() && !self.stack_trace_state.active() && !self.interpreter_management_active() && !self.run_panel.modal_active() && !self.run_console_state.modal_active() && !self.local_history_runtime.modal_active() && self.editor_accessibility.owner.is_none()
             && !self.project_view.modal_active()
             && !self.intention_menu.dialog_active()
             && !self.bg.problems.infrastructure.dialog
@@ -6595,6 +6599,7 @@ impl IdeApp {
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
         self.sync_shared_editors();
         if self.stack_trace_keys(ui.ctx()) {return;}
+        if self.diff_controls_owned(){return;}
         if matches!(self.dialog,Dialog::None)&&!self.ide_shortcuts_blocked()&&self.debug.as_ref().is_some_and(|session|session.is_stopped())&&ui.input_mut(|input|input.consume_key(egui::Modifiers::CTRL|egui::Modifiers::ALT,egui::Key::F9)){self.debugger_force_run_to_cursor();return;}
         if self.generate_methods_keys(ui.ctx()) {
             return;
@@ -7616,6 +7621,7 @@ impl IdeApp {
                 .rect_filled(rect, 0.0, rgb(self.scheme.editor.background));
             return;
         };
+        if self.diff_editor_tab(ui,i){return;}
         if self.focus_editor
             || ui.input(|input| {
                 input.events.iter().any(|event| {
@@ -7728,7 +7734,7 @@ impl IdeApp {
                 .line_changes
                 .as_ref()
                 .filter(|(p, _, _)| tab_path.as_deref() == Some(p.as_path()))
-                .map(|(_, _, c)| c.clone())
+                .map(|(_, _, c)| diff_workspace::filter_line_changes(c,&self.tabs[i].state.doc,&self.settings.diff_merge))
                 .unwrap_or_default();
             let search_highlights = self.sticky_highlights_for(i);
             self.bind_context_run_owner(ui.ctx(), i);
@@ -7857,7 +7863,7 @@ impl IdeApp {
                 .line_changes
                 .as_ref()
                 .filter(|(p, _, _)| tab.state.path.as_deref() == Some(p.as_path()))
-                .map(|(_, _, c)| c.clone())
+                .map(|(_, _, c)| diff_workspace::filter_line_changes(c,&tab.state.doc,&self.settings.diff_merge))
                 .unwrap_or_default();
             let bp_lines = bp_lines.clone();
             let cfg = ViewConfig {
@@ -8753,6 +8759,7 @@ impl IdeApp {
                     match ev {
                         GitEvent::BranchWorkspace(event) => self.handle_branch_workspace_event(event),
                         GitEvent::OpenFile(p) => self.open_file(&p),
+                        GitEvent::ApplyDiff(edit) => {let path=edit.path.clone();let text=edit.replacement.clone();if self.apply_diff_request(edit){self.git_panel.acknowledge_diff_apply(&path,text);}},
                         GitEvent::CommitWorkspace(event) => self.commit_workspace_event(event),
                         GitEvent::ShowCommit(id) => {
                             self.git_panel.tab = crate::git_panel::GitTab::Log;
@@ -10738,35 +10745,7 @@ impl IdeApp {
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
                     .show(ctx, |ui| {
-                        ui.horizontal(|ui| {
-                            if ui.button("Accept Yours (left)").clicked() {
-                                resolve = Some(ours.clone());
-                            }
-                            if ui.button("Accept Theirs (right)").clicked() {
-                                resolve = Some(theirs.clone());
-                            }
-                            if ui.button("Accept Base").clicked() {
-                                resolve = Some(base.clone());
-                            }
-                            if ui.button("Keep file with markers and edit").clicked() {
-                                resolve = Some(std::fs::read_to_string(&path).unwrap_or_default());
-                            }
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} changed line(s) between yours and theirs",
-                                    diff.changes
-                                ))
-                                .color(theme.text_dim),
-                            );
-                        });
-                        ui.separator();
-                        diff.ui(
-                            ui,
-                            &theme,
-                            mono.clone(),
-                            "Yours (HEAD)",
-                            "Theirs (incoming)",
-                        );
+                        resolve=self.visual_merge_workspace(ui,&path,&base,&ours,&theirs);
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             esc = true;
                         }
@@ -10889,7 +10868,7 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
-            Dialog::Diff(st) => self.diff_dialog(ctx, st),
+            Dialog::Diff(st) => self.rich_diff_dialog(ctx, st),
             Dialog::DirectoryComparison => self.draw_directory_comparison(ctx),
             Dialog::DirectoryComparePick(state) => {
                 self.draw_directory_comparison_picker(ctx, state)
@@ -10899,6 +10878,7 @@ impl IdeApp {
                 let theme = self.theme.clone();
                 let mut open = true;
                 let mut chosen: Option<PathBuf> = None;
+                let mut chosen_tab=None;
                 let mut cancel = false;
                 egui::Window::new("Compare File with…")
                     .collapsible(false)
@@ -10907,6 +10887,7 @@ impl IdeApp {
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
                     .show(ctx, |ui| {
+                        ui.menu_button("Compare with open editor",|ui|{for tab in &self.tabs{if ui.button(tab.state.title()).clicked(){chosen_tab=Some(file_comparisons::ComparisonSource{title:tab.state.title(),text:tab.state.doc.text(),path:tab.state.path.clone(),asset:tab.image.is_some()||tab.notebook.is_some()});ui.close();}}});
                         if let Some(p) = b.ui(ui, &theme, true, 360.0) {
                             chosen = Some(p);
                         }
@@ -10922,7 +10903,8 @@ impl IdeApp {
                             cancel = true;
                         }
                     });
-                if let Some(p) = chosen {
+                if let Some(other)=chosen_tab{if let Err(error)=self.compare_captured_editor(&state.1,other){self.set_status(error);self.dialog=Dialog::CompareFilePick(state);}}
+                else if let Some(p) = chosen {
                     self.confirm_comparison_picker(state, &p);
                 } else if open && !cancel {
                     self.dialog = Dialog::CompareFilePick(state);
@@ -10967,6 +10949,9 @@ impl eframe::App for IdeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_vcs_mappings(ui.ctx());
         self.theme.bind_editor_scheme(&self.scheme);
+        crate::diff_view::configure(&self.settings.diff_merge);
+        self.retire_diff_workspace();
+        self.poll_diff_workspace_jobs(ui.ctx());
         self.poll_svg_previews(ui.ctx());
         self.poll_directory_comparison(ui.ctx());
         self.prune_file_permissions();
@@ -11709,6 +11694,7 @@ impl eframe::App for IdeApp {
         self.live_template_choices_ui(&ctx);
         self.generate_methods_popup(&ctx);
         self.stack_trace_analysis_ui(&ctx);
+        self.diff_asset_windows(&ctx);
         self.poll_directory_comparison(&ctx);
         self.poll_native_skeletons(&ctx);
         self.dialogs(&ctx);

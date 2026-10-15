@@ -101,7 +101,7 @@ impl IdeApp {
             return;
         };
         let text = self.tabs[i].state.doc.text();
-        let diff = SideBySide::new(&head.replace("\r\n", "\n"), &text);
+        let diff = SideBySide::new(&head.replace("\r\n", "\n"), &text).with_edit_target(path.clone(),text.clone());
         let title = self.tabs[i].state.title();
         self.dialog = Dialog::Diff(Box::new(DiffDialog {
             title: format!("Show Diff: {title}"),

@@ -12,6 +12,7 @@ pub mod coverage;
 pub mod documentation;
 pub mod python_console;
 pub mod run_console;
+pub mod diff_merge;
 pub mod python_testing;
 pub mod debugger_workspace;
 pub mod editorconfig;
@@ -972,6 +973,7 @@ pub struct Settings {
     pub save_synchronization: save_synchronization::SaveSynchronizationSettings,
     pub vcs: VcsSettings,
     pub local_history: local_history::LocalHistorySettings,
+    pub diff_merge: diff_merge::DiffMergeSettings,
     /// Appearance & Behavior › System Settings › Updates.
     pub updates: UpdateSettings,
     /// Recorded editor macros: `(name, steps)` where a step is `action:<id>` or `text:<text>`.

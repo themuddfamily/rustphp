@@ -2,6 +2,7 @@
 mod inventory;
 mod job;
 mod view;
+mod synchronize;
 pub(super) use job::DirectoryJob;
 pub(super) use view::DirectoryDiff;
 #[cfg(test)]
