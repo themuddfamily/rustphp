@@ -14,6 +14,7 @@ mod install_tests;
 mod naming;
 mod security;
 mod smells;
+mod structural_search;
 mod suppress;
 mod type_capability_checks;
 mod type_check;
@@ -71,6 +72,8 @@ impl Problem {
 pub struct InspectionOptions {
     pub policy: Option<infrastructure::Policy>,
     pub max_line_length: usize,
+    /// User-saved structural templates explicitly enabled as inspections.
+    pub structural_rules: Arc<Vec<rustpy_search::structural::Template>>,
     pub pep8: bool,
     pub unused_imports: bool,
     pub unused_variables: bool,
@@ -106,6 +109,7 @@ impl Default for InspectionOptions {
         Self {
             policy: None,
             max_line_length: 120,
+            structural_rules: Arc::default(),
             pep8: true,
             unused_imports: true,
             unused_variables: true,
@@ -300,6 +304,7 @@ pub fn inspect_cancellable(
         });
     }
     if file.is_stub {
+        structural_search::run(db, file, &opts.structural_rules, token, &mut out)?;
         return Ok(out);
     }
     let mut sink = Sink::new();
@@ -365,6 +370,8 @@ pub fn inspect_cancellable(
             });
         }
     }
+    token.check()?;
+    structural_search::run(db, file, &opts.structural_rules, token, &mut out)?;
     let _ = text;
     // `# noinspection`, `# noqa` and `# type: ignore` comments.
     let suppressions = Suppressions::new(file);
