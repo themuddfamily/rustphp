@@ -17,12 +17,12 @@ STAGES = {
     "unit": ["cargo", "test", "--locked", "--workspace", "--no-fail-fast", "--", "--test-threads=2"],
     "docs": ["cargo", "test", "--locked", "--workspace", "--doc", "--", "--test-threads=2"],
     "build": ["cargo", "build", "--locked", "-p", "rustpy", "--bin", "rustpy"],
-    "qa": ["cargo", "test", "--manifest-path", "qa/Cargo.toml", "--", "--test-threads=2"],
+    "qa": ["cargo", "test", "--locked", "--manifest-path", "qa/Cargo.toml", "--", "--test-threads=2"],
     "oracle-valid": ["cargo", "test", "--locked", "-p", "rustpy-syntax", "--test", "corpus", "corpus_stdlib_parses_without_errors", "--", "--ignored", "--test-threads=1"],
     "oracle-mutation": ["cargo", "test", "--locked", "-p", "rustpy-syntax", "--test", "corpus", "corpus_mutated_sources_never_panic", "--", "--ignored", "--test-threads=1"],
-    "corpus": ["cargo", "test", "--manifest-path", "qa/Cargo.toml", "--test", "parser_sources", "--", "--ignored", "--test-threads=1"],
+    "corpus": ["cargo", "test", "--locked", "--manifest-path", "qa/Cargo.toml", "--test", "parser_sources", "--", "--ignored", "--test-threads=1"],
     "deny": ["cargo", "deny", "--frozen", "--config", "qa/deny.toml", "check"],
-    "bench": ["cargo", "bench", "--manifest-path", "qa/Cargo.toml", "--bench", "editor_pipeline"],
+    "bench": ["cargo", "bench", "--locked", "--manifest-path", "qa/Cargo.toml", "--bench", "editor_pipeline"],
     "fuzz": ["cargo", "+nightly", "fuzz", "run", "--fuzz-dir", "qa/fuzz", "python", "--", "-max_total_time=60", "-max_len=65536", "-rss_limit_mb=2048", "-jobs=1", "-workers=1"],
 }
 

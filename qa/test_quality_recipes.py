@@ -37,6 +37,23 @@ class QualityRecipes(unittest.TestCase):
         for command in recipe.STAGES.values():
             self.assertNotIn('install', command)
             self.assertNotIn('publish', command)
+            # Dependency-resolving Cargo gates must honor their reviewed lock;
+            # offline mode alone still permits rewriting a local lockfile.
+            if command[:2] in (['cargo', 'test'], ['cargo', 'build'],
+                               ['cargo', 'clippy'], ['cargo', 'bench']):
+                cargo_arguments = command[:command.index('--')] if '--' in command else command
+                self.assertIn('--locked', cargo_arguments)
+        # Standalone QA gates must keep their own manifest and intended scope:
+        # the normal QA suite excludes the explicitly requested ignored corpus.
+        for stage in ('qa', 'corpus', 'bench'):
+            command = recipe.STAGES[stage]
+            self.assertEqual(command[command.index('--manifest-path') + 1], 'qa/Cargo.toml')
+        self.assertNotIn('--ignored', recipe.STAGES['qa'])
+        self.assertIn('--test-threads=2', recipe.STAGES['qa'])
+        self.assertIn('--ignored', recipe.STAGES['corpus'])
+        self.assertIn('--test-threads=1', recipe.STAGES['corpus'])
+        self.assertEqual(recipe.STAGES['corpus'][recipe.STAGES['corpus'].index('--test') + 1], 'parser_sources')
+        self.assertEqual(recipe.STAGES['bench'][recipe.STAGES['bench'].index('--bench') + 1], 'editor_pipeline')
 
     def test_keymap_generation_retains_unbound_and_alternative_bindings(self):
         generator = load('keymap_reference', ROOT / 'scripts/update-keymap-reference.py')
