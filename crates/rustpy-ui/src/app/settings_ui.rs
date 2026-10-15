@@ -1904,11 +1904,7 @@ impl IdeApp {
         ui.checkbox(&mut a.show_memory_indicator, "Show memory indicator")
             .on_hover_text("Memory used by RustPy, in the status bar");
         ui.checkbox(&mut a.show_navigation_bar, "Show navigation bar");
-        ui.add_enabled(
-            false,
-            egui::Checkbox::new(&mut a.compact_mode, "Compact mode"),
-        )
-        .on_disabled_hover_text("Not supported yet");
+        ui.checkbox(&mut a.compact_mode, "Compact mode");
         ui.add_space(8.0);
         ui.heading(tr_static("System Settings"));
         ui.checkbox(

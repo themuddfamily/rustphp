@@ -609,7 +609,7 @@ impl IdeApp {
 
     /// The menu bar is hidden in Presentation mode; toolbars, status bar and tool-window bars in both modes.
     pub(super) fn shows_menu_bar(&self) -> bool {
-        self.layout.view_mode != ViewMode::Presentation
+        self.settings.chrome.show_main_menu && self.layout.view_mode != ViewMode::Presentation
     }
 
     pub(super) fn shows_chrome(&self) -> bool {

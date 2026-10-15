@@ -19,6 +19,20 @@ fn icon(action: Action) -> &'static str {
 
 impl IdeApp {
     pub(super) fn chrome_frame_start(&mut self, ctx: &egui::Context) {
+        let compact = self.settings.appearance.compact_mode;
+        let font_size = self.settings.appearance.ui_font_size.clamp(10.0, 24.0);
+        ctx.style_mut(|style| {
+            // Derive from the standard metrics each pass so repeated toggles,
+            // different project viewports and font changes cannot compound.
+            let base = egui::style::Spacing::default();
+            let factor = if compact { 0.75 } else { 1.0 };
+            style.spacing.item_spacing = base.item_spacing * factor;
+            style.spacing.button_padding = base.button_padding * factor;
+            style.spacing.indent = base.indent * factor;
+            style.spacing.interact_size = base.interact_size;
+            style.spacing.interact_size.y = (base.interact_size.y * factor)
+                .max(font_size + 2.0 * style.spacing.button_padding.y);
+        });
         let scale = self.settings.chrome.effective_scale();
         if (ctx.zoom_factor() - scale).abs() > 0.001 {
             ctx.set_zoom_factor(scale);
@@ -204,6 +218,7 @@ impl IdeApp {
             ui.selectable_value(&mut settings.new_ui, false, "Classic UI");
         });
         ui.checkbox(&mut settings.native_header, "Use native window header");
+        ui.checkbox(&mut settings.show_main_menu, "Show main menu");
         ui.add_enabled_ui(!settings.native_header, |ui| {
             ui.checkbox(
                 &mut settings.separate_main_menu,

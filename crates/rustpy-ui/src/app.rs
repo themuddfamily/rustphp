@@ -7277,6 +7277,10 @@ impl IdeApp {
                     item(ui, &mut pending, Action::JumpToLastToolWindow);
                 });
                 ui.menu_button("Appearance", |ui| {
+                    ui.checkbox(&mut self.settings.appearance.compact_mode, "Compact Mode");
+                    ui.checkbox(&mut self.settings.appearance.show_main_toolbar, "Main Toolbar");
+                    ui.checkbox(&mut self.settings.chrome.show_main_menu, "Main Menu");
+                    ui.checkbox(&mut self.settings.editor.show_sticky_lines, "Sticky Lines");
                     ui.checkbox(&mut self.settings.appearance.show_tool_window_bars, "Tool Window Bars");
                     ui.checkbox(&mut self.settings.appearance.show_status_bar, "Status Bar");
                     ui.checkbox(&mut self.settings.appearance.show_memory_indicator, crate::i18n::tr_static("Memory Indicator"));
