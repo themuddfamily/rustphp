@@ -32,6 +32,16 @@ const LABELS: &[&str] = &[
     "Go to implementations",
 ];
 impl IdeApp {
+    pub(super) fn queue_tool_controls_focus(&mut self, tool: BottomTool) {
+        self.editor_accessibility.pending_tool_focus = Some((
+            tool,
+            self.project.as_ref().map(|p| p.root.clone()),
+            self.active
+                .and_then(|i| self.tabs.get(i))
+                .map(|t| t.state.doc.identity()),
+        ));
+        self.focus_editor = false;
+    }
     pub(super) fn request_tool_controls_focus(&mut self, ctx: &egui::Context) {
         if !self.editor_keyboard()
             || !self.line_actions_owner_available(ctx)
@@ -40,14 +50,7 @@ impl IdeApp {
             return;
         }
         if let Some(tool) = self.bottom {
-            self.editor_accessibility.pending_tool_focus = Some((
-                tool,
-                self.project.as_ref().map(|p| p.root.clone()),
-                self.active
-                    .and_then(|i| self.tabs.get(i))
-                    .map(|t| t.state.doc.identity()),
-            ));
-            self.focus_editor = false;
+            self.queue_tool_controls_focus(tool);
         } else {
             self.set_status("Open a tool window before focusing its controls");
         }

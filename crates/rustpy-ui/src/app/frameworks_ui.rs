@@ -239,7 +239,7 @@ impl IdeApp {
         if let Some((path, line)) = jump {
             self.open_file(&path);
             if let Some(index) = self.active {
-                self.tabs[index].state.go_to_line(line + 1, 1);
+                self.tabs[index].state.go_to_line(line + 1, Some(1));
             }
             self.dialog = Dialog::None;
         }
@@ -675,7 +675,7 @@ impl IdeApp {
         let Some(index) = self.active else {
             return false;
         };
-        let Some(path) = self.tabs[index].state.path.clone() else {
+        let Some(_path) = self.tabs[index].state.path.clone() else {
             return false;
         };
         if self.tabs[index].state.language != Language::Template {

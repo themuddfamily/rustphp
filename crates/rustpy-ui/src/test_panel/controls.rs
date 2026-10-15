@@ -76,7 +76,7 @@ impl TestPanel {
     pub fn wants_repaint(&self) -> bool {
         self.is_running() || self.auto_pending.is_some() || self.detecting.is_some()
     }
-    fn failed_targets(&self) -> Vec<String> {
+    pub(super) fn failed_targets(&self) -> Vec<String> {
         let mut failed: Vec<_> = self
             .results
             .values()
@@ -102,12 +102,12 @@ impl TestPanel {
         failed.dedup();
         failed
     }
-    fn expand_ancestors(&mut self, id: &str) {
+    pub(super) fn expand_ancestors(&mut self, id: &str) {
         self.collapsed.retain(|parent| {
             !id.starts_with(&format!("{parent}::")) && !id.starts_with(&format!("{parent}["))
         });
     }
-    fn first_failure_id(&self) -> Option<String> {
+    pub(super) fn first_failure_id(&self) -> Option<String> {
         fn walk(nodes: &[Node], results: &HashMap<String, TestResult>) -> Option<String> {
             for node in nodes {
                 if results
@@ -138,7 +138,7 @@ impl TestPanel {
             || node.id.to_lowercase().contains(&self.filter.to_lowercase())
             || node.children.iter().any(|child| self.node_matches(child))
     }
-    fn node_visible(&self, node: &Node) -> bool {
+    pub(super) fn node_visible(&self, node: &Node) -> bool {
         if !self.node_matches(node) {
             return false;
         }
@@ -159,7 +159,7 @@ impl TestPanel {
                 .sum()
         }
     }
-    fn sort_nodes(&self, nodes: &mut [Node]) {
+    pub(super) fn sort_nodes(&self, nodes: &mut [Node]) {
         match self.view.sort.as_str() {
             "alphabetical" => nodes.sort_by(|a, b| {
                 a.name
@@ -181,7 +181,7 @@ impl TestPanel {
     pub fn set_project_history(&mut self, root: &Path) {
         self.load_history_for(root);
     }
-    fn load_history_for(&mut self, root: &Path) {
+    pub(super) fn load_history_for(&mut self, root: &Path) {
         if self.history_root.as_deref() != Some(root) {
             self.history = reports::load_history(root);
             self.history.truncate(20);
@@ -232,7 +232,7 @@ impl TestPanel {
         self.repeat_until_failure = false;
         self.auto_pending = None;
     }
-    fn finish_completed_run(&mut self) {
+    pub(super) fn finish_completed_run(&mut self) {
         if self.is_running() || self.archived || (self.summary.is_none() && self.error.is_none()) {
             return;
         }
@@ -269,7 +269,7 @@ impl TestPanel {
             self.repeat_until_failure = false;
         }
     }
-    fn controls_ui(
+    pub(super) fn controls_ui(
         &mut self,
         ui: &mut egui::Ui,
         theme: &UiTheme,
@@ -578,7 +578,7 @@ impl TestPanel {
             self.transfer = Some(transfer);
         }
     }
-    fn statistics_ui(
+    pub(super) fn statistics_ui(
         &mut self,
         ui: &mut egui::Ui,
         theme: &UiTheme,

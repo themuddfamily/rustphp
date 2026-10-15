@@ -351,7 +351,7 @@ impl IdeApp {
     /// question about it is open. The file watcher's queue is not consulted: it
     /// also lists the editor's own saves, while the recorded modification time
     /// tells them apart.
-    fn tab_changed_on_disk(&self, i: usize) -> bool {
+    pub(super) fn tab_changed_on_disk(&self, i: usize) -> bool {
         let Some(path) = self.tabs[i].state.path.as_deref() else {
             return false;
         };

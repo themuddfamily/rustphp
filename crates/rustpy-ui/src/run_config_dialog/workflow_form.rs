@@ -32,7 +32,7 @@ pub(super) fn configuration_list(ui: &mut egui::Ui, theme: &UiTheme, store: &mut
         .show(ui, |ui| {
             for (folder, mut items) in groups {
                 items.sort_by_key(|cfg| !cfg.workflow.pinned);
-                let mut render = |ui: &mut egui::Ui| {
+                let render = |ui: &mut egui::Ui| {
                     for cfg in items {
                         let text = format!(
                             "{}{}  ({})",
@@ -129,7 +129,9 @@ pub(super) fn templates_window(
     if changed {
         match templates.save(input.root) {
             Ok(()) => events.push(RunCfgEvent::Changed),
-            Err(error) => ctx.data_mut(|data| data.insert_temp(id.with("error"), error)),
+            Err(error) => {
+                ctx.data_mut(|data| data.insert_temp(id.with("error"), error));
+            }
         }
     }
     ctx.data_mut(|data| data.insert_temp(id, open));

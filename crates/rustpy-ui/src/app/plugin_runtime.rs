@@ -500,6 +500,11 @@ impl IdeApp {
             }
         }
     }
+    pub(super) fn remove_script_results(&mut self) {
+        if self.plugin_runtime.entries.remove("ide-script").is_some() {
+            self.publish_plugin_diagnostics();
+        }
+    }
     pub(super) fn publish_plugin_diagnostics(&mut self) {
         for tab in &mut self.tabs {
             let diagnostics = self

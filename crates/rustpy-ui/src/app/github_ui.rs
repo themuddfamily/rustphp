@@ -342,6 +342,7 @@ impl IdeApp {
             return;
         }
         let mut composer = Composer::new(ComposeKind::Gist);
+        composer.paths.push(path.clone());
         composer.open_browser = true;
         composer.files.insert(
             path.file_name()
@@ -1044,7 +1045,7 @@ fn github_templates(root: &Path) -> Vec<(String, String)> {
 }
 
 impl IdeApp {
-    fn bind_github_composer(&mut self) {
+    pub(super) fn bind_github_composer(&mut self) {
         let Some(form) = &mut self.github.panel.composer else {
             return;
         };

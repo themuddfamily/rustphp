@@ -174,7 +174,6 @@ mod move_ui;
 mod native_project_windows;
 mod native_skeleton_ui;
 mod native_ui;
-mod project_windows;
 mod navigation;
 mod navigation_bar;
 mod navigation_history;
@@ -207,6 +206,7 @@ mod project_problems;
 mod project_setup;
 mod project_structure;
 mod project_view_features;
+mod project_windows;
 mod push_dialog;
 #[cfg(test)]
 mod python_console_accessibility_tests;
@@ -11664,11 +11664,6 @@ impl IdeApp {
                 base,
                 diff,
             } => {
-                let theme = self.theme.clone();
-                let mono = egui::FontId::new(
-                    self.settings.editor.font_size.max(10.0),
-                    crate::theme::mono_family(false, false),
-                );
                 let mut open = true;
                 let mut resolve: Option<String> = None;
                 let mut esc = false;
@@ -12107,8 +12102,8 @@ impl eframe::App for IdeApp {
             self.coverage_project_badges();
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
-        self.poll_retained_measurements(ctx);
-        self.poll_testing_ui(ctx);
+        self.poll_retained_measurements(&ctx);
+        self.poll_testing_ui(&ctx);
         if self.test_panel.poll() || self.test_panel.wants_repaint() {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
@@ -12290,11 +12285,11 @@ impl eframe::App for IdeApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         if let Some(target) = self.pending_select_in.take() {
-            self.select_in(target, ctx);
+            self.select_in(target, &ctx);
         }
         self.observe_navigation();
-        self.observe_local_history(ctx);
-        self.project_view_dialog(ctx);
+        self.observe_local_history(&ctx);
+        self.project_view_dialog(&ctx);
         self.autoscroll_from_source();
         self.refresh_git(now);
         self.run_panel.settings = self.settings.run_console.clone();

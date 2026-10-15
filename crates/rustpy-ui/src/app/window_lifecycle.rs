@@ -556,7 +556,7 @@ impl IdeApp {
                     || self.native_skeletons_pending()
                     || self.run_workflows_pending())
             {
-                egui::CentralPanel::default().show(ctx, |ui| {
+                egui::Modal::new(egui::Id::new("coordinated-quit-retiring")).show(ctx, |ui| {
                     ui.heading("Closing RustPy…");
                     ui.label("Waiting for owned processes and background requests to finish");
                 });

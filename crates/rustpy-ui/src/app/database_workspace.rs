@@ -13,7 +13,7 @@ impl IdeApp {
         let Some(index) = self.active else {
             return;
         };
-        let tab = &self.tabs[index];
+        let tab = &mut self.tabs[index];
         let path = tab.state.path.clone();
         let sql = if let Some(injection) = tab.state.current_injection() {
             if injection.language != crate::editor::language_injections::Language::Sql {
@@ -77,7 +77,7 @@ impl IdeApp {
         let Some(index) = self.active else {
             return false;
         };
-        let tab = &self.tabs[index];
+        let tab = &mut self.tabs[index];
         let text = tab.state.doc.text();
         let end = usize::from(tab.state.primary().head());
         let start_limit = if tab.state.language == Language::Sql {
@@ -110,7 +110,7 @@ impl IdeApp {
         let items = words
             .into_iter()
             .map(|word| CompletionItem {
-                label: word.clone(),
+                label: word.clone().into(),
                 insert: word,
                 detail: "Database resolution scope".into(),
                 kind: CompletionKind::Variable,
