@@ -23,6 +23,7 @@ smol_str.workspace = true
 rustc-hash.workspace = true
 once_cell.workspace = true
 rayon = "1"
+regex.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true

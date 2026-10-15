@@ -3,6 +3,7 @@ use super::*;
 use rustpy_text::DocumentId;
 use std::collections::{HashMap, HashSet};
 mod definition_requests;
+mod editor_requests;
 mod import_dialog;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -31,6 +32,7 @@ enum Action {
     DisableIntention(String),
     Import(rustpy_analysis::intentions::import_actions::ImportRequest),
     Definition(rustpy_analysis::intentions::definition_actions::RequestAction),
+    Editor(editor_requests::Request),
 }
 #[derive(Clone)]
 struct Owner {
@@ -47,13 +49,14 @@ pub(super) struct IntentionMenu {
     actions: HashMap<usize, Action>,
     run: Option<(Owner, String)>,
     import: Option<import_dialog::ImportDialog>,
+    editor: Option<editor_requests::EditorState>,
 }
 impl IntentionMenu {
     pub fn group(&self, index: usize) -> Option<Group> {
         self.groups.get(index).copied()
     }
     pub fn dialog_active(&self) -> bool {
-        self.run.is_some() || self.import.is_some()
+        self.run.is_some() || self.import.is_some() || self.editor.is_some()
     }
 }
 impl IdeApp {
@@ -151,6 +154,41 @@ impl IdeApp {
                 }
             }
         }
+        for (title, request) in self.editor_context_requests() {
+            if !self.settings.disabled_intentions.contains(&title)
+                && !rows.iter().any(|(fix, _, _)| fix.title == title)
+            {
+                rows.push((
+                    QuickFix {
+                        title,
+                        edits: Vec::new(),
+                    },
+                    Group::Intentions,
+                    Some(Action::Editor(request)),
+                ));
+            }
+        }
+        // The existing suppression producer supplies the exact inspection ID and
+        // scope. Expose its statement directive under the editor-level wording.
+        if !self
+            .settings
+            .disabled_intentions
+            .iter()
+            .any(|title| title == "Add # noinspection")
+        {
+            if let Some((fix, _, _)) = rows.iter().find(|(fix, _, _)| {
+                fix.title.starts_with("Suppress ") && fix.title.ends_with("for statement")
+            }) {
+                rows.push((
+                    QuickFix {
+                        title: "Add # noinspection".into(),
+                        edits: fix.edits.clone(),
+                    },
+                    Group::Suppressions,
+                    None,
+                ));
+            }
+        }
         for title in quick_titles {
             if let Some(distribution) = inspections::install_package_target(title) {
                 let title = format!("Install package '{distribution}' (interpreter/version…)");
@@ -243,6 +281,7 @@ impl IdeApp {
         match action {
             Action::Import(request) => self.begin_import_request(request),
             Action::Definition(request) => self.apply_definition_request(request),
+            Action::Editor(request) => self.begin_editor_request(request),
             Action::DisableInspection(code) => {
                 if !self
                     .settings
@@ -302,6 +341,7 @@ impl IdeApp {
     }
     pub(super) fn intention_run_dialog(&mut self, ctx: &egui::Context) {
         self.import_request_dialog(ctx);
+        self.editor_request_dialog(ctx);
         let Some((owner, code)) = self.intention_menu.run.take() else {
             return;
         };
