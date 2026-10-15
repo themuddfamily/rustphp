@@ -109,6 +109,7 @@ mod git_ops;
 mod git_workflows;
 mod grammar_policy;
 mod gutter_actions;
+mod gutter_context;
 mod gutter_actions_ui;
 mod hidden_source_actions;
 mod hierarchy_ui;
@@ -3545,6 +3546,7 @@ impl IdeApp {
                         self.svg_preview_view(ui, i);
                         return;
                     }
+                    self.bind_context_run_owner(ui.ctx(), i);
                     let (gutter_markers, gutter_quick_fixes) = self.gutter_view_inputs(i);
                     let keyboard =
                         self.editor_keyboard_for(i) && !self.detached_tab_drag.is_dragging();
@@ -6278,13 +6280,17 @@ impl IdeApp {
             NextBookmark | PreviousBookmark => self.cycle_bookmark(action == NextBookmark),
             Generate => self.open_generate(),
             Run => self.run_action(false),
-            RunContext => self.run_action(true),
+            CoverageContext => self.focused_context_action(ctx, crate::run_context::ContextAction::Launch(crate::run_context::RunMode::Coverage)),
+            ProfileContext => self.focused_context_action(ctx, crate::run_context::ContextAction::Launch(crate::run_context::RunMode::Profile)),
+            ModifyContextConfiguration => self.focused_context_action(ctx, crate::run_context::ContextAction::Modify),
+            CreateContextConfiguration => self.focused_context_action(ctx, crate::run_context::ContextAction::Create),
+            RunContext => self.focused_context_action(ctx, crate::run_context::ContextAction::Launch(crate::run_context::RunMode::Run)),
             ExecuteInConsole => self.execute_selection_in_console(),
             RunFileInConsole => self.run_file_in_console(),
             RunCell => self.run_cell_at_caret(false),
             RunCellAndAdvance => self.run_cell_at_caret(true),
             Debug => self.debug_action(false),
-            DebugContext => self.debug_action(true),
+            DebugContext => self.focused_context_action(ctx, crate::run_context::ContextAction::Launch(crate::run_context::RunMode::Debug)),
             Stop => self.stop_or_pick(),
             Rerun => self.rerun_action(),
             RunAnything => self.open_run_anything(),
@@ -7656,6 +7662,7 @@ impl IdeApp {
                 .map(|(_, _, c)| c.clone())
                 .unwrap_or_default();
             let search_highlights = self.sticky_highlights_for(i);
+            self.bind_context_run_owner(ui.ctx(), i);
             let (gutter_markers, gutter_quick_fixes) = self.gutter_view_inputs(i);
             let focused_now;
             let clipboard_events;
@@ -7761,6 +7768,7 @@ impl IdeApp {
             .as_ref()
             .filter(|(p, _)| tab_path.as_deref() == Some(p.as_path()))
             .map(|(_, l)| l.saturating_sub(1));
+        self.bind_context_run_owner(ui.ctx(), i);
         let (gutter_markers, gutter_quick_fixes) = self.gutter_view_inputs(i);
         let events;
         let sticky_highlights = self.sticky_highlights_for(i);
@@ -7854,6 +7862,7 @@ impl IdeApp {
                     self.gutter_run(i, line, crate::run_context::RunMode::Run)
                 }
                 ViewEvent::GutterRunWith(line, mode) => self.gutter_run(i, line, mode),
+                ViewEvent::ContextRun(request) => self.editor_context_request(i, request),
                 ViewEvent::GutterContext(line) => {
                     self.open_breakpoint_popup(i, line, ctx.input(|inp| inp.pointer.hover_pos()))
                 }
@@ -7876,6 +7885,7 @@ impl IdeApp {
         }
         match event {
             ViewEvent::GutterIntent(intent) => self.gutter_actions_intent(i, *intent),
+            ViewEvent::ContextRun(request) => self.editor_context_request(i, request.clone()),
             ViewEvent::OpenProblems => {
                 self.active = Some(i);
                 self.group_active[self.tabs[i].group as usize] = Some(self.tabs[i].view.id);
@@ -11518,6 +11528,8 @@ impl eframe::App for IdeApp {
                     let keyboard = self.editor_controls_available();
                     if let Some(p) = &mut self.project {
                         p.tree.scratch_languages = self.settings_ui.textmate.scratch_languages();
+                        let owner = crate::run_context::ProjectOwner {root:p.root.clone(),session:self.file_session};
+                        ui.data_mut(|data| data.insert_temp(crate::run_context::tree_owner_key(), owner));
                         action = p.tree.ui(ui, &theme, &self.keymap, keyboard);
                     }
                     self.autoscroll_to_source(ui.ctx());
@@ -11615,6 +11627,7 @@ impl eframe::App for IdeApp {
                                 path,
                             ));
                         }
+                        Some(TreeAction::ContextRun(request)) => self.project_context_request(request),
                         Some(TreeAction::Run(path)) => {
                             self.launch_path(&path, crate::run_context::RunMode::Run)
                         }

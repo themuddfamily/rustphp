@@ -357,6 +357,7 @@ pub enum ViewEvent {
     GutterRun(usize),
     /// An entry of a ▶ icon's Run / Debug / Coverage / Profile menu was chosen.
     GutterRunWith(usize, crate::run_context::RunMode),
+    ContextRun(crate::run_context::EditorRequest),
     /// The gutter of a line was clicked (toggle breakpoint).
     GutterClick(usize),
     /// The VCS change marker of a line was clicked (show the change popup).
@@ -1711,29 +1712,35 @@ pub fn show(
                 }
                 let cell = state.language == super::Language::Python && super::console_code::is_cell_marker(&state.doc.line_text(line));
                 if state.language == super::Language::Python && !cell {
-                    // Python: a Run / Debug / Coverage / Profile menu below the icon.
-                    // The editor is rendered before navigation popups consume their keys.
-                    // A retained focused gutter response must not turn their Enter into a click.
+                    let owner = ui.data(|data| data.get_temp::<crate::run_context::ProjectOwner>(crate::run_context::owner_key(view.id))).unwrap_or_default();
+                    let authority = egui::Id::new((&owner, state.doc.identity(), state.doc.version(), &state.path, line));
+                    let popup_id = egui::Popup::default_response_id(&r).with(authority);
+                    let retained = view.id.with(("run-popup-authority", line));
+                    if let Some(previous) = ui.data(|data| data.get_temp::<egui::Id>(retained)) {
+                        if previous != popup_id { egui::Popup::close_id(ui.ctx(), previous); }
+                    }
+                    ui.data_mut(|data| data.insert_temp(retained, popup_id));
                     let menu = if cfg.keyboard {
-                        egui::Popup::menu(&r).show(|ui| {
+                        egui::Popup::menu(&r).id(popup_id).show(|ui| {
                             let mut chosen = None;
-                            for mode in crate::run_context::RunMode::ALL {
-                                if ui.button(format!("{}  {}", mode.icon(), mode.label())).clicked() {
-                                    chosen = Some(mode);
-                                }
+                            for action in crate::run_context::ContextAction::ALL {
+                                if ui.button(action.label()).clicked() { chosen = Some(action); ui.close(); }
                             }
                             chosen
                         })
-                    } else {
-                        egui::Popup::close_id(ui.ctx(), egui::Popup::default_response_id(&r));
-                        None
-                    };
-                    if let Some(mode) = menu.and_then(|m| m.inner) {
-                        events.push(ViewEvent::GutterRunWith(line, mode));
+                    } else { egui::Popup::close_id(ui.ctx(), popup_id); None };
+                    if let Some(action) = menu.and_then(|menu| menu.inner) {
+                        if let Some(path) = state.path.clone() {
+                            let text = state.doc.text();
+                            if let Some(target) = crate::run_context::target_at(&owner.root, &path, &text, line) {
+                                events.push(ViewEvent::ContextRun(crate::run_context::EditorRequest {
+                                    configuration: crate::run_context::config_for_target(&owner.root, &path, &target),
+                                    owner, document: state.doc.identity(), version: state.doc.version(), path, action,
+                                }));
+                            }
+                        }
                     }
-                    if !egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r)) {
-                        r.clone().on_hover_text("Run, debug, run with coverage or profile");
-                    }
+                    if !egui::Popup::is_id_open(ui.ctx(), popup_id) { r.clone().on_hover_text("Run, debug, coverage, profile or configure this target"); }
                 } else {
                     // Other languages, and `#%%` cells (run in the Python Console), run directly.
                     r.clone().on_hover_text(if cell { "Run Cell in Python Console" } else { "Run (Ctrl+Shift+F10)" });
@@ -2101,15 +2108,34 @@ pub fn show(
                 let caret = state.virtual_caret(index);
                 (caret.anchor.line, caret.anchor.column, caret.head.line, caret.head.column)
             }).collect();
-            let menu_authority = egui::Id::new((state.doc.identity(), state.doc.version(),
+            let run_owner = ui.data(|data| data.get_temp::<crate::run_context::ProjectOwner>(crate::run_context::owner_key(view.id))).unwrap_or_default();
+            let menu_authority = egui::Id::new((&run_owner, state.doc.identity(), state.doc.version(),
                 &state.path, state.language, state.column_mode, menu_carets));
             crate::a11y::bound_keyboard_context_menu(&resp, cfg.keyboard, menu_authority).show(|ui| {
             let has_cells = is_python && state.doc.rope().lines().any(|l| l.chars().next() == Some('#') && super::console_code::is_cell_marker(&l.to_string()));
             // Translates the submenu titles (action texts translate themselves).
             let ui = &mut crate::i18n::LocalizedUi::new(ui);
+            let source_configuration = state.path.as_ref().filter(|path| is_python && !path.starts_with("<typeshed>") && path.extension().is_some_and(|extension| extension == "py" || extension == "pyw"))
+                .map(|path| crate::run_context::context_config(&run_owner.root, path, &state.doc.text(), state.doc.line_of(state.primary().head())));
             let mut run = |ui: &mut egui::Ui, a: Action| {
-                if ui.add(egui::Button::new(a.text()).shortcut_text(cfg.keymap.shortcut_text(a))).clicked() {
-                    if is_editor_action(a) && handle_editor_action(a, state, &view_opts) {
+                let context_action = match a {
+                    Action::RunContext => Some(crate::run_context::ContextAction::Launch(crate::run_context::RunMode::Run)),
+                    Action::DebugContext => Some(crate::run_context::ContextAction::Launch(crate::run_context::RunMode::Debug)),
+                    Action::CoverageContext => Some(crate::run_context::ContextAction::Launch(crate::run_context::RunMode::Coverage)),
+                    Action::ProfileContext => Some(crate::run_context::ContextAction::Launch(crate::run_context::RunMode::Profile)),
+                    Action::ModifyContextConfiguration => Some(crate::run_context::ContextAction::Modify),
+                    Action::CreateContextConfiguration => Some(crate::run_context::ContextAction::Create),
+                    _ => None,
+                };
+                let configuration = context_action.and(source_configuration.clone());
+                let label = match (&configuration, context_action) {
+                    (Some(configuration), Some(crate::run_context::ContextAction::Launch(mode))) => format!("{} '{}'", mode.label(), configuration.name),
+                    _ => a.text().to_string(),
+                };
+                if ui.add(egui::Button::new(label).shortcut_text(cfg.keymap.shortcut_text(a))).clicked() {
+                    if let (Some(configuration), Some(action), Some(path)) = (configuration, context_action, state.path.clone()) {
+                        events.push(ViewEvent::ContextRun(crate::run_context::EditorRequest { owner:run_owner.clone(), document:state.doc.identity(), version:state.doc.version(), path, configuration, action }));
+                    } else if is_editor_action(a) && handle_editor_action(a, state, &view_opts) {
                         events.push(ViewEvent::Performed(a));
                     } else {
                         events.push(ViewEvent::Action(a));
@@ -2149,6 +2175,9 @@ pub fn show(
             ui.separator();
             run(ui, Action::RunContext);
             run(ui, Action::DebugContext);
+            if is_python {
+                for action in [Action::CoverageContext, Action::ProfileContext, Action::ModifyContextConfiguration, Action::CreateContextConfiguration] { run(ui, action); }
+            }
             if is_python {
                 run(ui, Action::ExecuteInConsole);
                 run(ui, Action::RunFileInConsole);

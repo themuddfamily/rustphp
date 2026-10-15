@@ -568,10 +568,11 @@ impl IdeApp {
             return;
         }
         let text = self.tabs[i].state.doc.text();
-        let cfg = match run_context::target_at(&root, &path, &text, line) {
-            Some(target) => run_context::config_for_target(&root, &path, &target),
-            None => RunConfig::for_script(&path),
+        let Some(target) = run_context::target_at(&root, &path, &text, line) else {
+            self.set_status("Run target changed; reopen the gutter menu");
+            return;
         };
+        let cfg = run_context::config_for_target(&root, &path, &target);
         self.launch_context(cfg, mode);
     }
 
@@ -580,7 +581,7 @@ impl IdeApp {
     pub(super) fn context_cfg(&self, caret: bool) -> Option<RunConfig> {
         let tab = self.active.and_then(|i| self.tabs.get(i))?;
         let path = tab.state.path.clone().filter(|p| {
-            !p.starts_with("<typeshed>") && p.extension().and_then(|e| e.to_str()) == Some("py")
+            !p.starts_with("<typeshed>") && p.extension().and_then(|e| e.to_str()).is_some_and(|extension| matches!(extension, "py" | "pyw"))
         })?;
         let (root, text) = (self.project_root(), tab.state.doc.text());
         Some(if caret {

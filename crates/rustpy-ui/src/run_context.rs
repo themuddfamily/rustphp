@@ -11,9 +11,9 @@
 use std::path::{Path, PathBuf};
 
 use rustpy_project::{RunConfig, RunConfigKind};
-use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::Parse;
-use rustpy_test::{discover_parsed_in, is_test_file, TestItem, TestKind};
+use rustpy_syntax::ast::{self, AstNode};
+use rustpy_test::{TestItem, TestKind, discover_parsed_in, is_test_file};
 
 /// How a configuration is launched.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -217,10 +217,36 @@ pub fn gutter_targets_in(
             ));
         }
     }
-    for (idx, line) in text.lines().enumerate() {
-        let t = line.trim_start();
-        if t.starts_with("if __name__") && t.contains("__main__") {
-            out.push((idx, GutterTarget::Script));
+    let starts = line_starts(text);
+    for guard in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::IfStmt::cast)
+    {
+        let Some(condition) = guard.condition() else {
+            continue;
+        };
+        let compact: String = condition
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|node| node.into_token())
+            .filter(|token| {
+                !token.kind().is_trivia() && token.kind() != rustpy_syntax::SyntaxKind::NEWLINE
+            })
+            .map(|token| token.text().to_string())
+            .collect();
+        let compact = compact.trim_start_matches('(').trim_end_matches(')');
+        if matches!(
+            compact,
+            "__name__==\"__main__\""
+                | "__name__=='__main__'"
+                | "\"__main__\"==__name__"
+                | "'__main__'==__name__"
+        ) {
+            out.push((
+                line_of(&starts, guard.syntax().text_range().start().into()),
+                GutterTarget::Script,
+            ));
         }
     }
     for t in located_tests_in(root, path, text, parse) {
@@ -350,7 +376,26 @@ pub fn file_config(root: &Path, path: &Path, text: &str) -> RunConfig {
 /// "Run/Debug context configuration" for the caret line: the innermost test
 /// around the caret, else the file's tests (test files), else the script.
 pub fn context_config(root: &Path, path: &Path, text: &str, caret_line0: usize) -> RunConfig {
-    match test_containing(root, path, text, caret_line0) {
+    let starts = line_starts(text);
+    let parse = rustpy_syntax::parse(text);
+    for doctest in rustpy_syntax::doctest::discover(text, &parse) {
+        if line_of(&starts, doctest.literal.start().into()) <= caret_line0
+            && caret_line0 <= line_of(&starts, doctest.literal.end().into())
+        {
+            return config_for_target(
+                root,
+                path,
+                &GutterTarget::SelectedDoctest {
+                    qualified: doctest.qualified,
+                },
+            );
+        }
+    }
+    match located_tests_in(root, path, text, &parse)
+        .into_iter()
+        .filter(|test| test.first_line <= caret_line0 && caret_line0 <= test.last_line)
+        .min_by_key(|test| test.last_line - test.first_line)
+    {
         Some(t) => test_config(&t.id, root),
         None => file_config(root, path, text),
     }
@@ -660,7 +705,7 @@ mod doctest_gutter_ownership_tests {
     fn only_owned_docstrings_offer_one_target_and_selected_parameters_roundtrip() {
         let root = Path::new("/proj");
         let path = root.join("a file.py");
-        let source="# >>> comment\ntext = '''>>> not_a_docstring()'''\nclass Examples:\n    def first(self):\n        \"\"\"Doc.\n        >>> 1 + 1\n        2\n        >>> 2 + 2\n        4\n        \"\"\"\n";
+        let source = "# >>> comment\ntext = '''>>> not_a_docstring()'''\nclass Examples:\n    def first(self):\n        \"\"\"Doc.\n        >>> 1 + 1\n        2\n        >>> 2 + 2\n        4\n        \"\"\"\n";
         let targets = gutter_targets(root, &path, source);
         let selected: Vec<_> = targets
             .iter()
@@ -673,5 +718,233 @@ mod doctest_gutter_ownership_tests {
             RunConfig::split_args(&cfg.parameters),
             vec!["-v", "/proj/a file.py::Examples.first"]
         );
+    }
+}
+
+/// One menu action, shared by gutter, editor and Project view.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ContextAction {
+    Launch(RunMode),
+    Modify,
+    Create,
+}
+impl ContextAction {
+    pub const ALL: [Self; 6] = [
+        Self::Launch(RunMode::Run),
+        Self::Launch(RunMode::Debug),
+        Self::Launch(RunMode::Coverage),
+        Self::Launch(RunMode::Profile),
+        Self::Modify,
+        Self::Create,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Launch(mode) => mode.label(),
+            Self::Modify => "Modify Run Configuration…",
+            Self::Create => "Create Run Configuration…",
+        }
+    }
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ProjectOwner {
+    pub root: PathBuf,
+    pub session: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorRequest {
+    pub owner: ProjectOwner,
+    pub document: rustpy_text::DocumentId,
+    pub version: u64,
+    pub path: PathBuf,
+    pub configuration: RunConfig,
+    pub action: ContextAction,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PathStamp {
+    pub modified: Option<std::time::SystemTime>,
+    pub len: u64,
+    pub directory: bool,
+}
+impl PathStamp {
+    pub fn read(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some(Self {
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+            directory: metadata.is_dir(),
+        })
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathRequest {
+    pub owner: ProjectOwner,
+    pub path: PathBuf,
+    pub stamp: PathStamp,
+    pub configuration: RunConfig,
+    pub action: ContextAction,
+}
+/// Preparing a context edit respects a matching saved configuration's settings.
+/// Create always makes a permanent, uniquely named configuration; Modify selects
+/// the existing target when possible without replacing unrelated names.
+pub fn configuration_for_edit(
+    store: &rustpy_project::RunConfigStore,
+    candidate: RunConfig,
+    root: &Path,
+    create: bool,
+) -> RunConfig {
+    if create {
+        let mut configuration = candidate;
+        configuration.name = store.unique_name(&configuration.name);
+        configuration.temporary = false;
+        configuration
+    } else {
+        store.resolve_temporary(candidate, true, root)
+    }
+}
+pub fn owner_key(view: egui::Id) -> egui::Id {
+    view.with("context-run-owner")
+}
+pub fn tree_owner_key() -> egui::Id {
+    egui::Id::new("project-tree-context-run-owner")
+}
+
+impl EditorRequest {
+    pub fn is_current(
+        &self,
+        owner: &ProjectOwner,
+        document: rustpy_text::DocumentId,
+        version: u64,
+        path: Option<&Path>,
+    ) -> bool {
+        &self.owner == owner
+            && self.document == document
+            && self.version == version
+            && path == Some(self.path.as_path())
+    }
+}
+impl PathRequest {
+    pub fn is_current(&self, owner: &ProjectOwner) -> bool {
+        &self.owner == owner && PathStamp::read(&self.path).as_ref() == Some(&self.stamp)
+    }
+}
+#[cfg(test)]
+mod context_action_tests {
+    use super::*;
+    #[test]
+    fn modify_reuses_selected_settings_and_create_persists_distinct_permanent_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let path = root.join("test_a.py");
+        let candidate = test_config("test_a.py::test_one", root);
+        let mut existing = candidate.clone();
+        existing.name = "Configured single test".into();
+        existing.temporary = false;
+        existing.parameters = "--maxfail 1 -x".into();
+        existing.env.insert("APP_MODE".into(), "fixture".into());
+        let mut store = rustpy_project::RunConfigStore::default();
+        store.upsert(existing.clone());
+        assert_eq!(
+            configuration_for_edit(&store, candidate.clone(), root, false),
+            existing
+        );
+        let mut collision = RunConfig::for_script(&path);
+        collision.name = candidate.name.clone();
+        collision.temporary = false;
+        store.upsert(collision.clone());
+        let created = configuration_for_edit(&store, candidate, root, true);
+        assert!(!created.temporary);
+        assert_ne!(created.name, collision.name);
+        store.upsert(created.clone());
+        store.save(root).unwrap();
+        let loaded = rustpy_project::RunConfigStore::load(root);
+        assert_eq!(loaded.selected_config(), Some(&created));
+        assert!(loaded.configs.contains(&existing));
+        assert!(loaded.configs.contains(&collision));
+    }
+    #[test]
+    fn captured_editor_target_rejects_changed_project_document_path_and_version() {
+        let document = rustpy_text::Document::new("def test_one(): pass\n");
+        let replacement = rustpy_text::Document::new("def test_one(): pass\n");
+        let owner = ProjectOwner {
+            root: "/project".into(),
+            session: 3,
+        };
+        let path = owner.root.join("test_a.py");
+        let request = EditorRequest {
+            owner: owner.clone(),
+            document: document.identity(),
+            version: document.version(),
+            path: path.clone(),
+            configuration: test_config("test_a.py::test_one", &owner.root),
+            action: ContextAction::Launch(RunMode::Coverage),
+        };
+        assert!(request.is_current(&owner, document.identity(), document.version(), Some(&path)));
+        assert!(!request.is_current(
+            &ProjectOwner {
+                session: 4,
+                ..owner.clone()
+            },
+            document.identity(),
+            document.version(),
+            Some(&path)
+        ));
+        assert!(!request.is_current(
+            &owner,
+            replacement.identity(),
+            document.version(),
+            Some(&path)
+        ));
+        assert!(!request.is_current(
+            &owner,
+            document.identity(),
+            document.version() + 1,
+            Some(&path)
+        ));
+        assert!(!request.is_current(
+            &owner,
+            document.identity(),
+            document.version(),
+            Some(Path::new("/project/other.py"))
+        ));
+    }
+    #[test]
+    fn project_request_rejects_missing_or_changed_file_and_new_owner() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("a.py");
+        std::fs::write(&path, "print(1)\n").unwrap();
+        let owner = ProjectOwner {
+            root: directory.path().into(),
+            session: 9,
+        };
+        let request = PathRequest {
+            owner: owner.clone(),
+            path: path.clone(),
+            stamp: PathStamp::read(&path).unwrap(),
+            configuration: config_for_path(&owner.root, &path),
+            action: ContextAction::Create,
+        };
+        assert!(request.is_current(&owner));
+        assert!(!request.is_current(&ProjectOwner {
+            session: 10,
+            ..owner.clone()
+        }));
+        std::fs::write(&path, "print('changed contents')\n").unwrap();
+        assert!(!request.is_current(&owner));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!request.is_current(&owner));
+    }
+    #[test]
+    fn caret_inside_owned_doctest_targets_that_symbol_and_false_main_strings_do_not_mark() {
+        let root = Path::new("/project");
+        let path = root.join("sample.py");
+        let source =
+            "def example():\n    \"\"\"Example.\n    >>> 2 + 2\n    4\n    \"\"\"\n    return 4\n";
+        assert_eq!(
+            RunConfig::split_args(&context_config(root, &path, source, 3).parameters),
+            vec!["-v", "/project/sample.py::example"]
+        );
+        let source = "text = '''\nif __name__ == '__main__':\n    not_python()\n'''\n\nif __name__ == '__main__':\n    print(1)\n";
+        let targets = gutter_targets(root, &path, source);
+        assert_eq!(targets, vec![(5, GutterTarget::Script)]);
     }
 }

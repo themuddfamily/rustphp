@@ -580,12 +580,11 @@ impl IdeApp {
             );
             return;
         }
-        if action == Action::EditRunConfigurations {
-            let config = crate::run_context::config_for_path(&self.project_root_for_view(), &path);
-            if let Some(project) = &mut self.project {
-                project.run_configs.upsert(config);
-                let _ = project.run_configs.save(&project.root);
-            }
+        if matches!(action, Action::EditRunConfigurations | Action::ModifyContextConfiguration | Action::CreateContextConfiguration) {
+            let configuration = crate::run_context::config_for_path(&self.project_root_for_view(), &path);
+            let context_action = if action == Action::ModifyContextConfiguration { crate::run_context::ContextAction::Modify } else { crate::run_context::ContextAction::Create };
+            self.dispatch_context_configuration(configuration, context_action);
+            return;
         }
         if path.is_dir() {
             if action == Action::ReloadFromDisk {
