@@ -190,17 +190,19 @@ impl std::ops::DerefMut for OwnedChild {
     }
 }
 impl OwnedChild {
-    fn stop(&mut self) {
+    fn stop(&mut self) -> io::Result<()> {
         self.stop.store(true, Ordering::Release);
         if let Some(owner) = self.owner.take() {
-            owner.terminate();
+            let retired = owner.terminate();
             rustpy_core::process::terminate_owned(&mut self.child, Duration::ZERO);
+            retired?;
         }
+        Ok(())
     }
 }
 impl Drop for OwnedChild {
     fn drop(&mut self) {
-        self.stop();
+        let _ = self.stop();
     }
 }
 
@@ -323,8 +325,10 @@ fn run_command(
         match std::thread::Builder::new().spawn(task) {
             Ok(worker) => workers.push(worker),
             Err(error) => {
-                child.stop();
-                platform::finish_workers(workers)?;
+                let retired = child.stop();
+                let drained = platform::finish_workers(workers);
+                retired?;
+                drained?;
                 return Err(error.into());
             }
         }
@@ -367,8 +371,10 @@ fn run_command(
         }
         std::thread::sleep(POLL);
     })();
-    child.stop();
-    platform::finish_workers(workers)?;
+    let retired = child.stop();
+    let drained = platform::finish_workers(workers);
+    retired?;
+    drained?;
     result
 }
 
@@ -462,11 +468,63 @@ mod platform {
         pub fn new(child: &mut std::process::Child) -> io::Result<Self> {
             Ok(Self(child.id()))
         }
-        pub fn terminate(&self) {
+        pub fn terminate(&self) -> io::Result<()> {
             // The group was created exclusively for this invocation, before exec.
-            unsafe {
-                libc::kill(-(self.0 as i32), libc::SIGKILL);
+            let result = unsafe { libc::kill(-(self.0 as i32), libc::SIGKILL) };
+            if result < 0 {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::ESRCH) {
+                    return Err(error);
+                }
             }
+            // Signal delivery is not process retirement. Keep the waitable
+            // leader (and therefore the group identity) reserved until every
+            // Linux member has actually stopped executing. Pipe workers alone
+            // cannot prove this: cancellation lets them leave before EOF, and a
+            // descendant can close its inherited pipes while still running.
+            #[cfg(target_os = "linux")]
+            while group_is_running(self.0)? {
+                std::thread::sleep(POLL);
+            }
+            Ok(())
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fn group_is_running(group: u32) -> io::Result<bool> {
+        for entry in std::fs::read_dir("/proc")? {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().parse::<u32>().is_err() {
+                continue;
+            }
+            let stat = match std::fs::read(entry.path().join("stat")) {
+                Ok(stat) => stat,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            if stat_group_is_running(&String::from_utf8_lossy(&stat), group)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    #[cfg(target_os = "linux")]
+    fn stat_group_is_running(stat: &str, group: u32) -> io::Result<bool> {
+        // comm may itself contain spaces and ')'; fields after its final ')'
+        // begin with state, ppid and pgrp. Zombies need reaping by their actual
+        // parent/init, but cannot execute or retain an inherited pipe.
+        let fields = stat.rsplit_once(") ").map(|(_, fields)| fields);
+        let mut fields = fields.unwrap_or_default().split_whitespace();
+        let state = fields.next();
+        let _parent = fields.next();
+        let parsed_group = fields.next().and_then(|field| field.parse::<u32>().ok());
+        match (state, parsed_group) {
+            (Some(state), Some(parsed_group)) => {
+                Ok(parsed_group == group && !matches!(state, "Z" | "X" | "x"))
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid process stat",
+            )),
         }
     }
     pub fn finish_workers(workers: Vec<std::thread::JoinHandle<()>>) -> io::Result<()> {
@@ -573,10 +631,11 @@ mod platform {
                 ))
             }
         }
-        pub fn terminate(&self) {
-            unsafe {
-                TerminateJobObject(self.0 .0, 1);
+        pub fn terminate(&self) -> io::Result<()> {
+            if unsafe { TerminateJobObject(self.0 .0, 1) } == 0 {
+                return Err(io::Error::last_os_error());
             }
+            Ok(())
         }
     }
     pub fn finish_workers(workers: Vec<std::thread::JoinHandle<()>>) -> io::Result<()> {

@@ -233,6 +233,33 @@ mod process {
             Err(CandidateError::TimedOut)
         ));
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn successful_leader_retires_descendant_even_after_its_pipes_close() {
+        let env = HashMap::new();
+        let f = Fixture::new(
+            "fixture",
+            "import subprocess,sys\np=subprocess.Popen([sys.executable,'-c','import os,time;os.close(0);os.close(1);os.close(2);time.sleep(60)'])\nwith open('descendant.pid','w') as out: out.write(str(p.pid))\nsys.stdin.buffer.read()\nprint('x = 1')\n",
+        );
+        let result = format_candidate(
+            "x=1\n",
+            Formatter::External(f.config("fixture", &env)),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(result.text, "x = 1\n");
+        let pid: u32 = std::fs::read_to_string(f.0.join("descendant.pid"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            assert!(
+                stat.is_empty() || stat.rsplit_once(") ").unwrap().1.starts_with('Z'),
+                "descendant is still running after its leader succeeded: {stat}"
+            );
+        }
+    }
     #[test]
     fn input_limit_refuses_before_launch() {
         let env = HashMap::new();
