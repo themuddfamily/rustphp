@@ -338,6 +338,10 @@ impl IdeApp {
                 return;
             }
         }
+        if matches!(kind,ExtractKind::Field|ExtractKind::Parameter) {
+            self.open_extract_dialog(if kind==ExtractKind::Field {super::extract_ui::ExtractRequest::Field}else{super::extract_ui::ExtractRequest::Parameter},range);
+            return;
+        }
         let all = replace_all.unwrap_or(false);
         let r = match kind {
             ExtractKind::Variable => refactor::extract_variable(&analysis, &file, range, all),

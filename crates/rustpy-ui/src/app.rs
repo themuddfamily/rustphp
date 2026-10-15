@@ -164,6 +164,7 @@ mod python_stubs;
 mod quick_documentation_connected_tests;
 mod quick_documentation_ui;
 mod refactor_ui;
+mod extract_ui;
 mod refactoring_preferences;
 mod related_navigation;
 mod remotes_dialog;
@@ -530,11 +531,7 @@ enum Dialog {
         line: usize,
         text: String,
     },
-    ExtractMethod {
-        range: TextRange,
-        name: String,
-        error: Option<String>,
-    },
+    Extract(Box<extract_ui::ExtractState>),
     ChangeSignature(Box<signature_ui::ChangeSignatureState>),
     /// Safe Delete found usages: "Delete Anyway" or cancel.
     SafeDelete(Box<refactor_ui::SafeDeleteState>),
@@ -6201,7 +6198,7 @@ impl IdeApp {
             RefactorThis => self.open_refactor_this(),
             PullMembersUp => self.open_member_refactoring(MemberRefactoring::PullUp),
             PushMembersDown => self.open_member_refactoring(MemberRefactoring::PushDown),
-            ExtractSuperclass => self.open_member_refactoring(MemberRefactoring::ExtractSuperclass),
+            ExtractSuperclass => { if let Some(tab)=self.active.and_then(|index|self.tabs.get(index)) {let range=TextRange::empty(tab.state.primary().head());self.open_extract_dialog(extract_ui::ExtractRequest::Superclass,range);} },
             MakeAbstract => {
                 let Some(i) = self.active else { return };
                 self.sync_analysis_now();
@@ -6332,17 +6329,9 @@ impl IdeApp {
             ExtractField => self.start_extract(ExtractKind::Field),
             ExtractParameter => self.start_extract(ExtractKind::Parameter),
             ExtractMethod => {
-                if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
-                    let k = tab.state.primary();
-                    if k.has_selection() {
-                        self.dialog = Dialog::ExtractMethod {
-                            range: k.range(),
-                            name: "extracted".into(),
-                            error: None,
-                        };
-                    } else {
-                        self.set_status("Select the statements to extract into a method");
-                    }
+                if let Some(tab)=self.active.and_then(|index|self.tabs.get(index)) {
+                    let caret=tab.state.primary();
+                    if caret.has_selection(){self.open_extract_dialog(extract_ui::ExtractRequest::Callable,caret.range());}else{self.set_status("Select the statements to extract");}
                 }
             }
             Inline => {
@@ -9794,78 +9783,7 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
-            Dialog::ExtractMethod {
-                range,
-                mut name,
-                error,
-            } => {
-                let mut open = true;
-                let mut go = false;
-                let mut esc = false;
-                let theme = self.theme.clone();
-                egui::Window::new("Extract Method")
-                    .collapsible(false)
-                    .resizable(false)
-                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                    .open(&mut open)
-                    .show(ctx, |ui| {
-                        ui.label("Name:");
-                        let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
-                        r.request_focus();
-                        if let Some(e) = &error {
-                            ui.colored_label(theme.error, e);
-                        }
-                        if (r.lost_focus() || r.has_focus())
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        {
-                            go = true;
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.button("Refactor").clicked() {
-                                go = true;
-                            }
-                            if ui.button("Cancel").clicked() {
-                                esc = true;
-                            }
-                        });
-                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            esc = true;
-                        }
-                    });
-                if esc {
-                    open = false;
-                }
-                if go && open {
-                    let Some(i) = self.active else { return };
-                    match self.analysis_file(i) {
-                        Some((analysis, file)) => {
-                            match refactor::extract_method(&analysis, &file, range, name.trim()) {
-                                Ok(r) => {
-                                    self.apply_refactoring(Ok(r));
-                                    open = false;
-                                }
-                                Err(e) => {
-                                    self.dialog = Dialog::ExtractMethod {
-                                        range,
-                                        name,
-                                        error: Some(e),
-                                    }
-                                }
-                            }
-                        }
-                        None => open = false,
-                    }
-                    if !open {
-                        self.focus_editor = true;
-                    }
-                    return;
-                }
-                if open {
-                    self.dialog = Dialog::ExtractMethod { range, name, error };
-                } else {
-                    self.focus_editor = true;
-                }
-            }
+            Dialog::Extract(state)=>self.draw_extract_dialog(ctx,state),
             Dialog::ChangeSignature(st) => self.draw_change_signature(ctx, st),
             Dialog::SafeDelete(st) => self.draw_safe_delete(ctx, st),
             Dialog::DeleteModule(st) => self.draw_delete_module(ctx, st),

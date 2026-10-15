@@ -285,18 +285,23 @@ type Mark = (usize, usize);
 
 /// Collects edits and remembers where introduced names land in the result.
 #[derive(Default)]
-struct Edits {
+pub(crate) struct Edits {
     items: Vec<(TextRange, String, Vec<Mark>)>,
 }
 
 impl Edits {
-    fn add(&mut self, range: TextRange, text: impl Into<String>) {
+    pub(crate) fn add(&mut self, range: TextRange, text: impl Into<String>) {
         self.items.push((range, text.into(), Vec::new()));
     }
-    fn add_marked(&mut self, range: TextRange, text: impl Into<String>, marks: Vec<Mark>) {
+    pub(crate) fn add_marked(
+        &mut self,
+        range: TextRange,
+        text: impl Into<String>,
+        marks: Vec<Mark>,
+    ) {
         self.items.push((range, text.into(), marks));
     }
-    fn finish(self) -> (Vec<Edit>, Vec<TextRange>) {
+    pub(crate) fn finish(self) -> (Vec<Edit>, Vec<TextRange>) {
         let mut items = self.items;
         items.sort_by_key(|(r, ..)| (r.start(), r.end()));
         let mut delta: i64 = 0;
@@ -1089,7 +1094,7 @@ pub fn inline_variable(
 // ---------------------------------------------------------------------------
 
 /// Whole statements (children of one block) covered by `range`.
-fn selected_statements(
+pub(crate) fn selected_statements(
     file: &FileInfo,
     range: TextRange,
 ) -> Result<(Vec<ast::Stmt>, SyntaxNode), String> {
@@ -1150,7 +1155,11 @@ fn selected_statements(
     Ok((stmts, block))
 }
 
-fn has_descendant(node: &SyntaxNode, kinds: &[SyntaxKind], stop_at: &[SyntaxKind]) -> bool {
+pub(crate) fn has_descendant(
+    node: &SyntaxNode,
+    kinds: &[SyntaxKind],
+    stop_at: &[SyntaxKind],
+) -> bool {
     fn walk(n: &SyntaxNode, kinds: &[SyntaxKind], stop_at: &[SyntaxKind]) -> bool {
         for c in n.children() {
             if kinds.contains(&c.kind()) {
@@ -1176,252 +1185,13 @@ pub fn extract_method(
     range: TextRange,
     name: &str,
 ) -> Result<Refactoring, String> {
-    let _ = db;
-    if !is_identifier(name) {
-        return Err(format!("'{name}' is not a valid function name"));
-    }
-    let text: &str = &file.text;
-    let (stmts, block) = selected_statements(file, range)?;
-    let first_range = stmts[0].text_range();
-    let last_range = stmts.last().unwrap().text_range();
-    let sel = TextRange::new(first_range.start(), last_range.end());
-    let sel_lines = rng(
-        line_start(text, first_range.start().into()),
-        usize::from(stmt_lines(text, last_range).end()),
-    );
-    let func = block.ancestors().find_map(ast::FuncDef::cast);
-    let scope_id = file
-        .scopes
-        .scope_at(first_range.start() + ts(1).min(first_range.len()));
-    let scope_kind = file.scopes.scope(scope_id).kind;
-    if scope_kind == ScopeKind::Class {
-        return Err("Cannot extract statements from a class body".into());
-    }
-    if block.kind() == SyntaxKind::BLOCK
-        && block
-            .parent()
-            .is_some_and(|p| p.kind() == SyntaxKind::CLASS_DEF)
-    {
-        return Err("Cannot extract statements from a class body".into());
-    }
-    let nested_scopes = [
-        SyntaxKind::FUNC_DEF,
-        SyntaxKind::LAMBDA_EXPR,
-        SyntaxKind::CLASS_DEF,
-    ];
-    for st in &stmts {
-        let n = st.syntax();
-        if has_descendant(n, &[SyntaxKind::RETURN_STMT], &nested_scopes) {
-            return Err("The selection contains a 'return' statement".into());
-        }
-        if has_descendant(
-            n,
-            &[SyntaxKind::YIELD_EXPR, SyntaxKind::YIELD_FROM_EXPR],
-            &nested_scopes,
-        ) {
-            return Err("The selection contains 'yield'".into());
-        }
-        if has_descendant(
-            n,
-            &[SyntaxKind::BREAK_STMT, SyntaxKind::CONTINUE_STMT],
-            &[
-                SyntaxKind::FUNC_DEF,
-                SyntaxKind::LAMBDA_EXPR,
-                SyntaxKind::CLASS_DEF,
-                SyntaxKind::FOR_STMT,
-                SyntaxKind::WHILE_STMT,
-            ],
-        ) {
-            return Err("The selection contains 'break' or 'continue' outside a loop".into());
-        }
-        if has_descendant(
-            n,
-            &[SyntaxKind::GLOBAL_STMT, SyntaxKind::NONLOCAL_STMT],
-            &nested_scopes,
-        ) {
-            return Err("The selection contains 'global' or 'nonlocal' declarations".into());
-        }
-    }
-    let contains_await = stmts
-        .iter()
-        .any(|st| has_descendant(st.syntax(), &[SyntaxKind::AWAIT_EXPR], &nested_scopes));
-    // Method context.
-    let is_method = func.as_ref().is_some_and(|f| f.is_method());
-    let first_param = func
-        .as_ref()
-        .and_then(|f| f.params())
-        .and_then(|p| p.plain_params().next())
-        .map(|p| p.name_text());
-    let self_name = if is_method {
-        first_param.filter(|p| p == "self" || p == "cls")
-    } else {
-        None
-    };
-    let scope = file.scopes.scope(scope_id);
-    // Earliest event per local name inside the selection: (offset, is_read).
-    let mut events: BTreeMap<String, (usize, bool)> = BTreeMap::new();
-    let mut assigned: HashSet<String> = HashSet::new();
-    for r in &file.scopes.references {
-        if !sel.contains_range(r.range) {
-            continue;
-        }
-        let Some(bid) = r.resolved else { continue };
-        if file.scopes.binding(bid).scope != scope_id {
-            continue;
-        }
-        let off: usize = r.range.start().into();
-        let e = events
-            .entry(r.name.to_string())
-            .or_insert((off, !r.is_write));
-        if off < e.0 {
-            *e = (off, !r.is_write);
-        }
-        if r.is_write {
-            assigned.insert(r.name.to_string());
-        }
-    }
-    for b in &file.scopes.bindings {
-        if b.scope != scope_id || !sel.contains_range(b.range) || !b.is_definition() {
-            continue;
-        }
-        let off: usize = b.range.start().into();
-        let e = events.entry(b.name.to_string()).or_insert((off, false));
-        if off < e.0 {
-            *e = (off, false);
-        }
-        assigned.insert(b.name.to_string());
-    }
-    let mut params: Vec<(usize, String)> = events
-        .iter()
-        .filter(|(n, (_, read))| {
-            *read
-                && Some(n.as_str()) != self_name.as_deref()
-                && !scope.globals.iter().any(|g| g == n.as_str())
-        })
-        .map(|(n, (off, _))| (*off, n.clone()))
-        .collect();
-    params.sort();
-    let params: Vec<String> = params.into_iter().map(|(_, n)| n).collect();
-    // Outputs: assigned in the selection and read afterwards in this scope.
-    let mut outputs: Vec<(usize, String)> = Vec::new();
-    for n in &assigned {
-        if Some(n.as_str()) == self_name.as_deref() {
-            continue;
-        }
-        let ids = file.scopes.bindings_in(scope_id, n);
-        let read_after = file.scopes.references.iter().any(|r| {
-            r.range.start() >= sel.end()
-                && !r.is_write
-                && r.resolved.is_some_and(|id| ids.contains(&id))
-        });
-        if read_after {
-            let first_bind = file
-                .scopes
-                .bindings
-                .iter()
-                .filter(|b| {
-                    b.name.as_str() == n && b.scope == scope_id && sel.contains_range(b.range)
-                })
-                .map(|b| usize::from(b.range.start()))
-                .min()
-                .unwrap_or(0);
-            outputs.push((first_bind, n.clone()));
-        }
-    }
-    outputs.sort();
-    let outputs: Vec<String> = outputs.into_iter().map(|(_, n)| n).collect();
-    // Texts.
-    let def_indent = match &func {
-        Some(f) => indent_at(text, f.text_range().start().into()),
-        None => indent_at(text, first_range.start().into()),
-    };
-    let body_indent = format!("{def_indent}    ");
-    let base_indent = indent_at(text, first_range.start().into());
-    let is_async = contains_await && func.as_ref().is_some_and(|f| f.is_async());
-    let async_kw = if is_async { "async " } else { "" };
-    let await_kw = if is_async { "await " } else { "" };
-    let static_method = is_method && self_name.is_none();
-    let mut sig_params: Vec<String> = Vec::new();
-    if let Some(s) = &self_name {
-        sig_params.push(s.clone());
-    }
-    sig_params.extend(params.iter().cloned());
-    let mut new_fn = String::new();
-    if static_method {
-        new_fn.push_str(&format!("{def_indent}@staticmethod\n"));
-    }
-    let def_line_off = new_fn.len() + def_indent.len() + async_kw.len() + 4;
-    new_fn.push_str(&format!(
-        "{def_indent}{async_kw}def {name}({}):\n",
-        sig_params.join(", ")
-    ));
-    new_fn.push_str(&reindent(
-        slice(text, sel_lines),
-        &base_indent,
-        &body_indent,
-    ));
-    if !new_fn.ends_with('\n') {
-        new_fn.push('\n');
-    }
-    if !outputs.is_empty() {
-        new_fn.push_str(&format!("{body_indent}return {}\n", outputs.join(", ")));
-    }
-    let (ins_at, prefix, suffix) = match &func {
-        Some(f) => {
-            let at = after_last_line(text, f.text_range().end().into());
-            let nl = if at == text.len() && !text.ends_with('\n') {
-                "\n"
-            } else {
-                ""
-            };
-            (
-                at,
-                format!("{nl}{}", if is_method { "\n" } else { "\n\n" }),
-                String::new(),
-            )
-        }
-        None => (
-            usize::from(sel_lines.start()),
-            String::new(),
-            "\n\n".to_string(),
-        ),
-    };
-    let insert_text = format!("{prefix}{new_fn}{suffix}");
-    let class_name = func
-        .as_ref()
-        .and_then(|f| f.syntax().parent())
-        .and_then(|b| b.parent())
-        .and_then(ast::ClassDef::cast)
-        .map(|c| c.name_text());
-    let call_prefix = match (&self_name, static_method, class_name) {
-        (Some(s), _, _) => format!("{s}."),
-        (None, true, Some(c)) => format!("{c}."),
-        _ => String::new(),
-    };
-    let targets = if outputs.is_empty() {
-        String::new()
-    } else {
-        format!("{} = ", outputs.join(", "))
-    };
-    let call = format!(
-        "{base_indent}{targets}{await_kw}{call_prefix}{name}({})\n",
-        params.join(", ")
-    );
-    let call_name_off = base_indent.len() + targets.len() + await_kw.len() + call_prefix.len();
-    let mut ed = Edits::default();
-    ed.add_marked(sel_lines, call, vec![(call_name_off, name.len())]);
-    ed.add_marked(
-        rng(ins_at, ins_at),
-        insert_text,
-        vec![(prefix.len() + def_line_off, name.len())],
-    );
-    let (edits, rename_ranges) = ed.finish();
-    Ok(Refactoring {
-        title: format!("Extract method '{name}'"),
-        edits,
-        rename_ranges,
-        name: name.to_string(),
-    })
+    crate::extraction::extract_callable(
+        db,
+        file,
+        range,
+        name,
+        &crate::extraction::CallableOptions::default(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1523,6 +1293,16 @@ pub fn introduce_field(
     file: &Arc<FileInfo>,
     range: TextRange,
 ) -> Result<Refactoring, String> {
+    introduce_field_at(db, file, range, false)
+}
+
+/// `current_method` prevents moving evaluation into __init__.
+pub fn introduce_field_at(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    range: TextRange,
+    current_method: bool,
+) -> Result<Refactoring, String> {
     let _ = db;
     let text: &str = &file.text;
     let expr = expr_at(file, range).ok_or("Select an expression")?;
@@ -1565,7 +1345,9 @@ pub fn introduce_field(
     let expr_text = slice(text, expr.text_range()).trim().to_string();
     let (insert_at, insert_text, mark) = match init {
         Some(init)
-            if locals.is_empty() && init.syntax().text_range() != func.syntax().text_range() =>
+            if !current_method
+                && locals.is_empty()
+                && init.syntax().text_range() != func.syntax().text_range() =>
         {
             let body = init.body().ok_or("__init__ has no body")?;
             let last = body.statements().last().ok_or("__init__ has no body")?;
@@ -2439,7 +2221,7 @@ pub fn move_to_top_level(file: &Arc<FileInfo>, offset: TextSize) -> Result<Refac
         .filter(|n| n.parent().is_some_and(|p| p.kind() == SyntaxKind::MODULE))
         .last()
         .ok_or("Cannot find the top-level statement")?;
-    use rustpy_syntax::printer::{attached_range, Rewrite, TriviaAttachment};
+    use rustpy_syntax::printer::{Rewrite, TriviaAttachment, attached_range};
     let root = func
         .syntax()
         .ancestors()
