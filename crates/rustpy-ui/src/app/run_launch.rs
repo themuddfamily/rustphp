@@ -1085,9 +1085,13 @@ impl IdeApp {
             .filter(|s| s.is_running())
             .map(|s| StopItem::Session(s.id, s.name.clone()))
             .collect();
-        if let Some(d) = self.debug.as_ref().filter(|d| d.is_active()) {
-            items.push(StopItem::Debug(d.name.clone()));
+        for debug in self.debug.iter().chain(self.debug_sessions.iter().map(|(session, _)| session)) {
+            if debug.is_active() {
+                items.push(StopItem::DebugSession(debug.id, debug.name.clone()));
+            }
         }
+        items.extend(self.py_console.configuration_stop_items());
+        items.extend(self.before_launch_stop_items());
         items.extend(self.measured_stop_items());
         if items.len() > 1 {
             self.run_panel.launcher.open_stop(items);
@@ -1103,6 +1107,15 @@ impl IdeApp {
                     self.run_panel.request_stop(id);
                     self.bottom = Some(BottomTool::Run);
                 }
+                StopItem::DebugSession(id, _) => {
+                    for debug in self.debug.iter_mut().chain(self.debug_sessions.iter_mut().map(|(session, _)| session)) {
+                        if debug.id == id { debug.stop(); break; }
+                    }
+                }
+                StopItem::Console(id, _) => {
+                    if self.py_console.select_service(id) { self.py_console.stop(); }
+                }
+                StopItem::BeforeLaunch(id, _) => self.stop_before_launch(id),
                 StopItem::Debug(_) => {
                     if let Some(d) = &mut self.debug {
                         d.stop();

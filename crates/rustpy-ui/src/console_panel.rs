@@ -311,6 +311,9 @@ impl PythonConsole {
     pub(crate) fn mark_run_configuration(&mut self, name: &str) {
         self.configuration_name = Some(name.into());
     }
+    pub(crate) fn pending_configuration_name(&self) -> Option<&str> {
+        self.pending_exec.and(self.configuration_name.as_deref())
+    }
     pub(crate) fn running_configuration(&self, name: &str) -> bool {
         self.configuration_name.as_deref() == Some(name) && self.pending_exec.is_some()
     }

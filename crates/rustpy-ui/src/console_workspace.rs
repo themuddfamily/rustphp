@@ -98,6 +98,11 @@ impl ConsoleWorkspace {
             self.tabs[0].1 = PythonConsole::default();
         }
     }
+    pub(crate) fn configuration_stop_items(&self) -> Vec<crate::run_anything::StopItem> {
+        self.tabs.iter().filter_map(|(_, console)| Some(crate::run_anything::StopItem::Console(
+            console.service_id()?, console.pending_configuration_name()?.into()
+        ))).collect()
+    }
     pub(crate) fn running_configuration(&self, name: &str) -> bool {
         self.tabs.iter().any(|(_, console)| console.running_configuration(name))
     }

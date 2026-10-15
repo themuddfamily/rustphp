@@ -27,6 +27,9 @@ pub enum StopItem {
     Measured(u64, String),
     /// The debug session (its name).
     Debug(String),
+    DebugSession(u64, String),
+    Console(u64, String),
+    BeforeLaunch(u64, String),
     Tests,
     Coverage,
     Profiler,
@@ -37,7 +40,9 @@ impl StopItem {
     pub fn label(&self) -> String {
         match self {
             StopItem::Session(_, name) | StopItem::Measured(_, name) => name.clone(),
-            StopItem::Debug(name) => format!("{name} (debug)"),
+            StopItem::Debug(name) | StopItem::DebugSession(_, name) => format!("{name} (debug)"),
+            StopItem::Console(_, name) => format!("{name} (Python console)"),
+            StopItem::BeforeLaunch(_, name) => format!("{name} (before launch)"),
             StopItem::Tests => "Tests".into(),
             StopItem::Coverage => "Run with Coverage".into(),
             StopItem::Profiler => "Profiler".into(),

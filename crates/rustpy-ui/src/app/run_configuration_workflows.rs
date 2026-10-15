@@ -486,6 +486,16 @@ impl IdeApp {
             }
         }
     }
+    pub(super) fn before_launch_stop_items(&self) -> Vec<crate::run_anything::StopItem> {
+        self.run_workflows.pending.iter().filter(|job| !job.task.is_cancelled()).map(|job|
+            crate::run_anything::StopItem::BeforeLaunch(job.task.id(), job.cfg.name.clone())
+        ).collect()
+    }
+    pub(super) fn stop_before_launch(&mut self, id: u64) {
+        if let Some(job) = self.run_workflows.pending.iter().find(|job| job.task.id() == id) {
+            job.task.cancel();
+        }
+    }
     pub(super) fn run_workflow_stamps(&self) -> Vec<String> {
         self.run_workflows
             .pending
