@@ -684,6 +684,13 @@ impl RunConfigStore {
 
     pub fn save(&self, project: &Path) -> anyhow::Result<()> {
         let path = Self::path_for(project);
+        let existing = if path.exists() { path.clone() } else { project.join(".rustpy/runConfigurations.json") };
+        match std::fs::read(&existing) {
+            Ok(bytes) => { serde_json::from_slice::<RunConfigStore>(&bytes)?; },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(error) => return Err(error.into()),
+        }
+        crate::ProjectModel::ensure_gitignore(project)?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
