@@ -317,6 +317,12 @@ fn member_decl(
     }
 }
 
+/// The physical declaration selected by ordinary member lookup. Refactoring
+/// string references must use this identity rather than a matching member type.
+pub fn member_declaration(db: &Analysis, owner: &Type, name: &str) -> Option<(Arc<FileInfo>, TextRange)> {
+    member_decl(db, &Inferer::new(db), owner, name)
+}
+
 /// `(line, column, line text)` of `range`'s start.
 pub fn line_info(file: &FileInfo, range: TextRange) -> (usize, usize, String) {
     let text = &file.text;

@@ -104,6 +104,35 @@ fn retired(file: &FileInfo, root: &str) -> bool {
     }
     false
 }
+/// Canonical source-backed imported call identity for static framework tools.
+pub fn canonical_import(db: &Analysis, file: &FileInfo, expression: &ast::Expr) -> Option<(String, String)> {
+    let (module, name, root) = imported(file, expression.syntax().text_range().start(), expression)?;
+    if !trusted(db, &module) || retired(file, &root) { return None; }
+    // Refactoring must not rewrite a call after any explicit member-store
+    // route replaced the imported framework API, including loop/with targets.
+    let mut remaining = 16384usize;
+    for node in file.parse.syntax_node().descendants() {
+        remaining = remaining.checked_sub(1)?;
+        let targets: Vec<ast::Expr> = match node.kind() {
+            SyntaxKind::FOR_STMT => ast::ForStmt::cast(node.clone())?.target().into_iter().collect(),
+            SyntaxKind::WITH_ITEM => ast::WithItem::cast(node.clone())?.target().into_iter().collect(),
+            SyntaxKind::COMP_FOR => ast::CompFor::cast(node.clone())?.target().into_iter().collect(),
+            _ => continue,
+        };
+        for target in targets {
+            for descendant in target.syntax().descendants() {
+                remaining = remaining.checked_sub(1)?;
+                if let Some(attribute) = ast::AttributeExpr::cast(descendant) {
+                    let mut owner = attribute.object()?.unparen();
+                    while let ast::Expr::Attribute(attribute) = owner { owner = attribute.object()?.unparen(); }
+                    if matches!(owner, ast::Expr::Name(ref name) if name.name_text() == root) { return None; }
+                }
+            }
+        }
+    }
+    Some((module, name))
+}
+
 fn dictionary(
     file: &FileInfo,
     at: rustpy_core::TextSize,
