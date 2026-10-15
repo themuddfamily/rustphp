@@ -761,6 +761,7 @@ pub struct IdeApp {
     search_everywhere_gesture: search_everywhere_gesture::SearchEverywhereGesture,
     /// Alt+Enter popup: fixes for the caret position.
     injection_ui: language_injections_ui::InjectionUi,
+    injected_debug_sources: Vec<language_injections_ui::DebugSource>,
     intention_menu: intention_actions::IntentionMenu,
     intentions: Option<(Vec<QuickFix>, usize)>,
     /// Editor (view id), document version and caret the open intentions were computed for.
@@ -1038,6 +1039,7 @@ impl IdeApp {
             everywhere: SearchEverywhere::default(),
             search_everywhere_gesture: Default::default(),
             injection_ui: Default::default(),
+            injected_debug_sources: Vec::new(),
             intention_menu: Default::default(),
             intentions: None,
             intentions_at: None,

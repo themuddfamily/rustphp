@@ -16,6 +16,11 @@ impl IdeApp {
         line: usize,
         column: usize,
     ) -> bool {
+        let mapped = self.injected_debug_location(path, line);
+        let (path, line, column) = mapped
+            .as_ref()
+            .map(|(path, line)| (path.as_path(), *line, 1))
+            .unwrap_or((path, line, column));
         self.exec_point
             .as_ref()
             .is_none_or(|(current_path, current_line)| {
@@ -32,6 +37,11 @@ impl IdeApp {
         column: usize,
         encoding: rustpy_debug::ColumnEncoding,
     ) {
+        let mapped = self.injected_debug_location(path, line);
+        let (path, line, column) = mapped
+            .as_ref()
+            .map(|(path, line)| (path.as_path(), *line, 1))
+            .unwrap_or((path, line, column));
         self.exec_point = Some((path.to_path_buf(), line));
         self.exec_point_column = Some(column);
         if !path.is_file() {
@@ -57,6 +67,7 @@ impl IdeApp {
 
     /// Sends the breakpoints of `path` and the global breakpoint settings to the session.
     pub(super) fn sync_breakpoints(&mut self, path: &Path) {
+        self.sync_injected_debug_breakpoints(path);
         if let Some(d) = self.debug.as_mut().filter(|d| d.is_active()) {
             self.breakpoints.sync(path, d);
         }

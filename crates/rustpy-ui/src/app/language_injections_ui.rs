@@ -91,6 +91,7 @@ impl IdeApp {
             }
         };
         let language = match fragment.injection().language {
+            InjectedLanguage::Python => Language::Python,
             InjectedLanguage::Sql => Language::Sql,
             InjectedLanguage::Html => Language::Html,
             InjectedLanguage::Json => Language::Json,
@@ -241,7 +242,8 @@ impl IdeApp {
             match event {
                 ViewEvent::Action(Action::ReformatCode | Action::ReformatFile) => {
                     match super::reformat_workflows::format_fragment_editor(editor) {
-                        Ok(lines) => self.set_status(format!("{lines} lines reformatted in injected fragment")),
+                        Ok(lines) => self
+                            .set_status(format!("{lines} lines reformatted in injected fragment")),
                         Err(error) => self.set_status(error),
                     }
                 }
@@ -286,6 +288,7 @@ impl IdeApp {
         let mut chosen = None;
         let mut apply = None;
         let mut preview_fragment = false;
+        let mut debug_fragment = false;
         let mut cancelled = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         match current {
             InjectionUi::Closed => return,
@@ -300,6 +303,7 @@ impl IdeApp {
                     .resizable(false)
                     .show(ctx, |ui| {
                         for language in [
+                            InjectedLanguage::Python,
                             InjectedLanguage::Regex,
                             InjectedLanguage::Sql,
                             InjectedLanguage::Html,
@@ -351,8 +355,24 @@ impl IdeApp {
                     .set_read_only(self.tabs[i].state.doc.is_read_only());
                 egui::Window::new(format!("Edit injected fragment — {}",fragment.injection().language.name())).default_size(Vec2::new(720.0,480.0)).show(ctx,|ui|{
                     ui.label("Apply changes the original string as one undo step; Cancel leaves it unchanged.");
-                    let opts=crate::editor::EditOptions::default();let cfg=crate::editor::view::ViewConfig {scheme:&self.scheme,theme:&self.theme,settings:&self.settings.editor,opts:&opts,keymap:&self.keymap,font_size:self.settings.editor.font_size,search_highlights:&[],request_focus:!view.focused,run_lines:&[],line_changes:&[],breakpoints:&[],exec_line:None,inline_values:&[],bookmarks:&[],gutter_markers:&[],gutter_quick_fixes:&[],code_vision:None,annotations:None,coverage:&[],keyboard:true};
+                    let fragment_breakpoints: Vec<_> = (0..fragment.text.lines().count()).filter_map(|line| {
+                        let host = fragment.host_line(&self.tabs[i].state, line)?;
+                        self.breakpoints.get(owner.path.as_deref()?, host + 1).map(|_| (line, crate::editor::view::BpGlyph::Enabled))
+                    }).collect();
+                    let opts=crate::editor::EditOptions::default();let cfg=crate::editor::view::ViewConfig {scheme:&self.scheme,theme:&self.theme,settings:&self.settings.editor,opts:&opts,keymap:&self.keymap,font_size:self.settings.editor.font_size,search_highlights:&[],request_focus:!view.focused,run_lines:&[],line_changes:&[],breakpoints:&fragment_breakpoints,exec_line:None,inline_values:&[],bookmarks:&[],gutter_markers:&[],gutter_quick_fixes:&[],code_vision:None,annotations:None,coverage:&[],keyboard:true};
                     let events = ui.allocate_ui(Vec2::new(ui.available_width(),320.0),|ui|crate::editor::view::show(ui,&mut editor,&mut view,&cfg)).inner;
+                    if fragment.injection().language == InjectedLanguage::Python && editor.doc.text() == fragment.text {
+                        for event in &events {
+                            let line = match event {
+                                ViewEvent::GutterClick(line) => Some(*line),
+                                ViewEvent::Action(Action::ToggleLineBreakpoint) => Some(editor.doc.text()[..usize::from(editor.primary().head())].bytes().filter(|byte| *byte == b'\n').count()),
+                                _ => None,
+                            };
+                            if let Some(host_line) = line.and_then(|line| fragment.host_line(&self.tabs[i].state, line)) {
+                                if let Some(path) = owner.path.as_deref() { self.toggle_breakpoint(path, host_line); }
+                            }
+                        }
+                    }
                     self.injected_fragment_events(ctx, &mut editor, &events);
                     ui.horizontal(|ui| {
                         if ui.add_enabled(!editor.doc.is_read_only(), egui::Button::new("Reformat Fragment")).clicked() {
@@ -364,12 +384,21 @@ impl IdeApp {
                         if ui.add_enabled(!editor.doc.is_read_only(), egui::Button::new("Apply")).clicked() {
                             apply = Some(editor.doc.text());
                         }
+                        if fragment.injection().language == InjectedLanguage::Python && ui.button("Debug Python Fragment").clicked() { debug_fragment=true; }
                         if ui.button("Preview refactoring").clicked() {preview_fragment=true;}
                         if ui.button("Cancel").clicked() {
                             cancelled = true;
                         }
                     });
                 });
+                if debug_fragment {
+                    if editor.doc.text() != fragment.text {
+                        self.set_status("Apply fragment edits before debugging its source map");
+                    } else {
+                        self.debug_python_fragment(&owner, &fragment);
+                        cancelled = true;
+                    }
+                }
                 if preview_fragment {
                     fragment.text = editor.doc.text();
                     match fragment.refactoring_edit(&self.tabs[i].state) {
@@ -432,6 +461,177 @@ impl IdeApp {
             self.injection_ui = state;
         } else {
             self.focus_editor = true;
+        }
+    }
+}
+
+/// Immutable debugger source and its original document/range ownership.
+pub(super) struct DebugSource {
+    root: PathBuf,
+    path: PathBuf,
+    owner: Owner,
+    fragment: Fragment,
+}
+impl IdeApp {
+    fn debug_python_fragment(&mut self, owner: &Owner, fragment: &Fragment) {
+        if self.safe_mode || self.injection_owner_index(owner).is_none() {
+            self.set_status("Trust the project and reopen the current fragment before debugging");
+            return;
+        }
+        let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
+            return;
+        };
+        let Some(host) = owner.path.as_ref() else {
+            self.set_status("Save the host file before debugging an injected fragment");
+            return;
+        };
+        if self.injected_debug_sources.len() >= 128 {
+            self.set_status(
+                "Injected debugger snapshot limit reached; reopen the project to clear snapshots",
+            );
+            return;
+        }
+        let result = (|| -> std::io::Result<PathBuf> {
+            use std::io::Write;
+            let metadata = root.join(".rustpy");
+            match std::fs::create_dir(&metadata) {
+                Ok(()) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(error) => return Err(error),
+            }
+            if !metadata.canonicalize()?.starts_with(root.canonicalize()?) {
+                return Err(std::io::Error::other(
+                    "Debugger metadata directory escapes the project",
+                ));
+            }
+            let directory = metadata.join("debug-fragments");
+            match std::fs::create_dir(&directory) {
+                Ok(()) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(error) => return Err(error),
+            }
+            if !directory.canonicalize()?.starts_with(root.canonicalize()?) {
+                return Err(std::io::Error::other(
+                    "Debugger snapshot directory escapes the project",
+                ));
+            }
+            for suffix in 0..1024 {
+                let path = directory.join(format!("fragment-{}-{suffix}.py", self.next_session_id));
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                {
+                    Ok(mut file) => {
+                        file.write_all(fragment.text.as_bytes())?;
+                        return Ok(path);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(std::io::Error::other(
+                "No unused injected debugger snapshot name",
+            ))
+        })();
+        let path = match result {
+            Ok(path) => path,
+            Err(error) => {
+                self.set_status(format!("Cannot prepare injected debugger source: {error}"));
+                return;
+            }
+        };
+        let Some(index) = self.injection_owner_index(owner) else {
+            return;
+        };
+        for line0 in 0..fragment.text.lines().count() {
+            if let Some(host_line) = fragment.host_line(&self.tabs[index].state, line0) {
+                if let Some(bp) = self.breakpoints.get(host, host_line + 1).cloned() {
+                    self.breakpoints.set(&path, line0 + 1, bp);
+                }
+            }
+        }
+        self.injected_debug_sources.push(DebugSource {
+            root: root.clone(),
+            path: path.clone(),
+            owner: owner.clone(),
+            fragment: fragment.clone(),
+        });
+        let cfg = RunConfig {
+            name: format!(
+                "Injected Python in {}",
+                host.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            kind: RunConfigKind::Python { script: path },
+            working_dir: host.parent().map(Path::to_path_buf),
+            temporary: true,
+            ..Default::default()
+        };
+        self.launch_config(cfg, crate::run_context::RunMode::Debug);
+        self.injection_ui = InjectionUi::Closed;
+    }
+    pub(super) fn injected_debug_location(
+        &self,
+        path: &Path,
+        line: usize,
+    ) -> Option<(PathBuf, usize)> {
+        let root = &self.project.as_ref()?.root;
+        let source = self
+            .injected_debug_sources
+            .iter()
+            .find(|source| source.root == *root && source.path == path)?;
+        let tab = self.tabs.iter().find(|tab| {
+            tab.state.doc.identity() == source.owner.document
+                && tab.state.path == source.owner.path
+                && tab.state.doc.version() == source.owner.version
+        })?;
+        Some((
+            source.owner.path.clone()?,
+            source
+                .fragment
+                .host_line(&tab.state, line.checked_sub(1)?)?
+                + 1,
+        ))
+    }
+}
+
+impl IdeApp {
+    pub(super) fn sync_injected_debug_breakpoints(&mut self, host: &Path) {
+        let Some(root) = self.project.as_ref().map(|project| &project.root) else {
+            return;
+        };
+        let updates: Vec<_> = self
+            .injected_debug_sources
+            .iter()
+            .filter(|source| source.root == *root && source.owner.path.as_deref() == Some(host))
+            .filter_map(|source| {
+                let tab = self.tabs.iter().find(|tab| {
+                    tab.state.doc.identity() == source.owner.document
+                        && tab.state.path == source.owner.path
+                        && tab.state.doc.version() == source.owner.version
+                })?;
+                let points: Vec<_> = (0..source.fragment.text.lines().count())
+                    .filter_map(|line| {
+                        let host_line = source.fragment.host_line(&tab.state, line)?;
+                        Some((line + 1, self.breakpoints.get(host, host_line + 1)?.clone()))
+                    })
+                    .collect();
+                Some((source.path.clone(), points))
+            })
+            .collect();
+        for (path, points) in updates {
+            for line in self.breakpoints.lines(&path) {
+                self.breakpoints.remove(&path, line);
+            }
+            for (line, bp) in points {
+                self.breakpoints.set(&path, line, bp);
+            }
+            if let Some(session) = &mut self.debug {
+                self.breakpoints.sync(&path, session);
+            }
+            for (session, _) in &mut self.debug_sessions {
+                self.breakpoints.sync(&path, session);
+            }
         }
     }
 }

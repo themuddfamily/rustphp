@@ -12,6 +12,7 @@ const MAX_SOURCE: usize = 1024 * 1024;
 const MAX_FRAGMENT: usize = 128 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Language {
+    Python,
     Regex,
     Sql,
     Html,
@@ -23,6 +24,7 @@ pub(crate) enum Language {
 impl Language {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Python => "python",
             Self::Regex => "regex",
             Self::Sql => "sql",
             Self::Html => "html",
@@ -34,6 +36,7 @@ impl Language {
     }
     pub fn parse(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
+            "python" | "py" => Some(Self::Python),
             "regex" | "regexp" => Some(Self::Regex),
             "sql" => Some(Self::Sql),
             "html" | "xml" => Some(Self::Html),
@@ -437,6 +440,36 @@ impl Fragment {
             original,
         })
     }
+    /// A decoded line maps through escapes to its captured host byte range.
+    pub fn host_line(&self, state: &EditorState, line0: usize) -> Option<usize> {
+        if self.path != state.path
+            || self.document != state.doc.identity()
+            || self.version != state.doc.version()
+        {
+            return None;
+        }
+        let source = state.doc.text();
+        let raw = source.get(
+            usize::from(self.injection.content.start())..usize::from(self.injection.content.end()),
+        )?;
+        let prefix = self
+            .original
+            .bytes()
+            .take_while(u8::is_ascii_alphabetic)
+            .count();
+        let is_raw = self.original[..prefix]
+            .bytes()
+            .any(|b| matches!(b, b'r' | b'R'));
+        let (decoded, map) = decoded_map(raw, is_raw);
+        let offset = if line0 == 0 {
+            0
+        } else {
+            decoded.match_indices('\n').nth(line0 - 1)?.0 + 1
+        };
+        let host = usize::from(self.injection.content.start())
+            + map.get(offset).map(|range| range.0).unwrap_or(raw.len());
+        Some(source[..host].bytes().filter(|byte| *byte == b'\n').count())
+    }
     /// Apply one host edit. Stale identity/version and read-only refusal never modify source.
     pub fn apply(&self, state: &mut EditorState) -> Result<bool, String> {
         let Some(edit) = self.refactoring_edit(state)? else {
@@ -523,6 +556,26 @@ mod tests {
     fn state(text: &str) -> EditorState {
         EditorState::from_text(text, super::super::Language::Python)
     }
+    #[test]
+    fn injected_python_line_map_owns_escaped_source_and_version() {
+        let mut editor = state("code = \"a = 1\\nb = a + 1\\nprint(b)\"\n");
+        let parse = rustpy_syntax::parse(&editor.doc.text());
+        let injection = target(
+            &editor.doc.text(),
+            &parse,
+            TextSize::new(10),
+            Language::Python,
+        )
+        .unwrap();
+        let fragment = Fragment::open(&editor, injection).unwrap();
+        assert_eq!(fragment.text, "a = 1\nb = a + 1\nprint(b)");
+        assert_eq!(fragment.host_line(&editor, 0), Some(0));
+        assert_eq!(fragment.host_line(&editor, 2), Some(0));
+        editor.path = Some("renamed.py".into());
+        assert_eq!(fragment.host_line(&editor, 1), None);
+        assert_eq!(Language::parse("Python"), Some(Language::Python));
+    }
+
     #[test]
     fn comments_all_languages_sql_regex_and_literal_authority() {
         for name in ["sql", "html", "json", "yaml", "markdown", "regex"] {
