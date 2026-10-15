@@ -111,6 +111,18 @@ impl IdeApp {
         tool: &str,
         diagnostics: bool,
     ) -> anyhow::Result<Command> {
+        self.external_formatter_command_for_path(
+            self.tabs[index].state.path.as_deref(),
+            tool,
+            diagnostics,
+        )
+    }
+    pub(super) fn external_formatter_command_for_path(
+        &self,
+        path: Option<&Path>,
+        tool: &str,
+        diagnostics: bool,
+    ) -> anyhow::Result<Command> {
         if self.safe_mode {
             anyhow::bail!("trust the project before running an external formatter");
         }
@@ -131,7 +143,6 @@ impl IdeApp {
         if executable.is_none() {
             command.args(["-m", tool]);
         }
-        let path = self.tabs[index].state.path.as_deref();
         if diagnostics {
             command.args([
                 "check",
@@ -229,7 +240,8 @@ impl IdeApp {
                 self.set_status("File excluded by Code Style do-not-format scopes");
                 return;
             }
-            if style.reformat_scope != "all"
+            if style.python != rustpy_settings::python_style::PythonStyle::default()
+                || style.reformat_scope != "all"
                 || style.formatter_markers
                 || style.keep_line_breaks
                 || style.keep_simple_blocks
@@ -255,6 +267,7 @@ impl IdeApp {
                 return;
             }
         }
+        drop(self.bg.reformat.take());
         if let Some(old) = self.bg.external_formatter.take() {
             old.handle.cancel();
         }
@@ -389,6 +402,8 @@ impl IdeApp {
             Ok(text) => {
                 let text = rustpy_text::LineEnding::normalize_to_lf(&text).into_owned();
                 let state = &mut self.tabs[index].state;
+                let lines =
+                    crate::editor::save_actions::changed_lines(&state.doc.text(), &text).len();
                 let edits = document_markers::refine_formatter_edits(
                     &state.doc,
                     &[(TextRange::new(TextSize::new(0), state.doc.len()), text)],
@@ -397,7 +412,7 @@ impl IdeApp {
                     edits.into_iter().map(|e| (e.range, e.text)).collect(),
                     "External formatter",
                 );
-                self.set_status("External formatter applied");
+                self.set_status(format!("{lines} lines reformatted by external formatter"));
             }
             Err(error) => self.set_status(format!("External formatter: {error}")),
         }

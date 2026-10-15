@@ -536,6 +536,12 @@ pub struct CodeStyleSettings {
     pub formatter: String,
     pub format_on_save: bool,
     pub optimize_imports_on_save: bool,
+    /// Whole-file save formatting; false retains the legacy active-selection policy.
+    pub format_whole_file_on_save: bool,
+    pub rearrange_on_save: bool,
+    pub cleanup_on_save: bool,
+    pub show_reformat_dialog: bool,
+    pub reformat_file_masks: String,
     /// Extra arguments for the external formatter.
     pub formatter_args: String,
     /// Per-tool stdin runner configuration; empty executable uses the project Python -m.
@@ -564,6 +570,11 @@ impl Default for CodeStyleSettings {
             formatter: "builtin".into(),
             format_on_save: false,
             optimize_imports_on_save: false,
+            format_whole_file_on_save: false,
+            rearrange_on_save: false,
+            cleanup_on_save: false,
+            show_reformat_dialog: false,
+            reformat_file_masks: "*.py;*.pyi;*.pyw;*.md;*.markdown".into(),
             formatter_args: String::new(),
             external_formatters: ["black", "ruff", "isort", "autopep8", "yapf"]
                 .into_iter()
