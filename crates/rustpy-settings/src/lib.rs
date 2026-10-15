@@ -888,6 +888,8 @@ pub struct Settings {
     pub terminal: TerminalSettings,
     pub python_console: python_console::PythonConsoleSettings,
     pub python_testing: python_testing::PythonTestingSettings,
+    /// Opt-in clipboard stack analysis when the application regains focus.
+    pub detect_clipboard_stack_traces: bool,
     pub save_synchronization: save_synchronization::SaveSynchronizationSettings,
     pub vcs: VcsSettings,
     /// Appearance & Behavior › System Settings › Updates.

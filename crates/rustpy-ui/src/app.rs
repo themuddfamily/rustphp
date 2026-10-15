@@ -110,6 +110,8 @@ mod git_workflows;
 mod grammar_policy;
 mod gutter_actions;
 mod gutter_actions_ui;
+mod test_frameworks;
+mod stack_trace_ui;
 mod hidden_source_actions;
 mod hierarchy_ui;
 mod image_grid;
@@ -947,6 +949,7 @@ pub struct IdeApp {
     project_index: project_index::ProjectIndex,
     code_vision: inlay_code_vision_ui::Runtime,
     gutter_actions: gutter_actions_ui::Runtime,
+    stack_trace_state: stack_trace_ui::State,
 }
 
 impl IdeApp {
@@ -1161,6 +1164,7 @@ impl IdeApp {
             project_index: Default::default(),
             code_vision: Default::default(),
             gutter_actions: Default::default(),
+            stack_trace_state: Default::default(),
         };
         if resolve_startup {
             match open {
@@ -5067,7 +5071,7 @@ impl IdeApp {
     /// popup that owns the keyboard is open (typing must not reach the
     /// document behind it).
     fn editor_controls_available(&self) -> bool {
-        !self.interpreter_management_active() && self.editor_accessibility.owner.is_none()
+        !self.stack_trace_state.active() && !self.interpreter_management_active() && self.editor_accessibility.owner.is_none()
             && !self.project_view.modal_active()
             && !self.intention_menu.dialog_active()
             && !self.bg.problems.infrastructure.dialog
@@ -6280,6 +6284,7 @@ impl IdeApp {
             ToggleBookmarksView => self.toggle_left_tool(LeftTool::Bookmarks),
             NextBookmark | PreviousBookmark => self.cycle_bookmark(action == NextBookmark),
             Generate => self.open_generate(),
+            AnalyzeStackTrace => self.open_stack_trace_analysis(None,None,false),
             Run => self.run_action(false),
             RunContext => self.run_action(true),
             ExecuteInConsole => self.execute_selection_in_console(),
@@ -6528,6 +6533,7 @@ impl IdeApp {
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
         self.sync_shared_editors();
+        if self.stack_trace_keys(ui.ctx()) {return;}
         if self.generate_methods_keys(ui.ctx()) {
             return;
         }
@@ -7118,6 +7124,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Tools", |ui| {
+                item(ui, &mut pending, Action::AnalyzeStackTrace);
                 ui.menu_button("Python formatters", |ui| {
                     for (label, tool) in [("Black", "black"), ("Ruff", "ruff"), ("isort", "isort"), ("autopep8", "autopep8"), ("yapf", "yapf")] {
                         if ui.button(label).clicked() { self.start_external_formatter(tool, false); ui.close(); }
@@ -8641,6 +8648,7 @@ impl IdeApp {
         ui.separator();
         match current {
             BottomTool::Run => {
+                self.console_stack_trace_link(ui);
                 let mono = egui::FontId::new(
                     self.settings.editor.font_size.max(10.0),
                     crate::theme::mono_family(false, false),
@@ -11028,6 +11036,7 @@ impl eframe::App for IdeApp {
             }
         }
         self.permissions_window_focused = focused;
+        self.detect_clipboard_stack_trace(ui.ctx());
         if self.coordinated_quit_committed || self.coordinated_quit_active() {
             self.run_panel.launcher.reset_ctrl_gesture();
             self.emacs_editing.interrupt();
@@ -11735,6 +11744,7 @@ impl eframe::App for IdeApp {
         self.draw_choice_popup(&ctx);
         self.live_template_choices_ui(&ctx);
         self.generate_methods_popup(&ctx);
+        self.stack_trace_analysis_ui(&ctx);
         self.poll_directory_comparison(&ctx);
         self.poll_native_skeletons(&ctx);
         self.dialogs(&ctx);
