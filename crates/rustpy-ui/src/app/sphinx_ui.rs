@@ -293,7 +293,8 @@ mod tests {
             Language::Rst,
         ));
         let index = app.active.unwrap();
-        app.markdown_mode = MarkdownMode::PreviewOnly;
+        // The first workspace frame initializes its mode from preferences.
+        app.settings.markdown.layout = rustpy_settings::markdown::Layout::Preview;
         let context = egui::Context::default();
         let output = context.run_ui(
             egui::RawInput {

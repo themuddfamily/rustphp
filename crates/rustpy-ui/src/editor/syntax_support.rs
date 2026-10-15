@@ -835,6 +835,8 @@ mod tests {
         assert_eq!(
             names,
             vec![
+                ("a".into(), StructureKind::Import, 0),
+                ("b".into(), StructureKind::Import, 0),
                 ("C".into(), StructureKind::Class, 0),
                 ("m".into(), StructureKind::Method, 1),
                 ("x".into(), StructureKind::Variable, 0),

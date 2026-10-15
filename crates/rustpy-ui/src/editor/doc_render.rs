@@ -2003,6 +2003,10 @@ mod section_navigation_tests {
         let mut state = EditorState::from_text(src, Language::Python);
         state.doc.set_read_only(true);
         let version = state.doc.version();
+        let text = state.doc.text();
+        let bytes = state.doc.to_bytes().unwrap();
+        assert_eq!(state.doc.line_ending(), rustpy_text::LineEnding::CrLf);
+        assert_eq!(bytes, src.as_bytes());
         let found = sections(&mut state);
         assert_eq!(
             found
@@ -2013,6 +2017,10 @@ mod section_navigation_tests {
         );
         assert_eq!(state.doc.line_of(found[0].1), 5);
         assert_eq!(state.doc.line_of(found[1].1), 8);
+        // Navigation uses absolute UTF-8 offsets in the normalized source,
+        // including the Unicode prefix and indentation before each heading.
+        assert_eq!(usize::from(found[0].1), text.find("Args:").unwrap());
+        assert_eq!(usize::from(found[1].1), text.find("Returns:").unwrap());
         navigate_section(&mut state, true);
         assert_eq!(state.primary().head(), found[0].1);
         navigate_section(&mut state, true);
@@ -2021,7 +2029,9 @@ mod section_navigation_tests {
         assert_eq!(state.primary().head(), found[0].1);
         assert!(state.doc.is_read_only());
         assert_eq!(state.doc.version(), version);
-        assert_eq!(state.doc.text().as_str(), src);
+        assert_eq!(state.doc.text(), text);
+        assert_eq!(state.doc.line_ending(), rustpy_text::LineEnding::CrLf);
+        assert_eq!(state.doc.to_bytes().unwrap(), bytes);
     }
 }
 

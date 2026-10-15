@@ -257,9 +257,20 @@ mod tests {
     }
     #[test]
     fn related_test_subject_and_template_view_routes_use_physical_counterparts() {
-        let (directory, mut app, path) = fixture("def subject(): return 1\n");
+        // Populate the complete project before its background file snapshot starts.
+        // Creating templates later would require delivery of watcher events first.
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("subject.py");
         let test = directory.path().join("test_subject.py");
+        let template = directory.path().join("templates/page.html");
+        std::fs::write(&path, "def subject(): return 1\n").unwrap();
         std::fs::write(&test, "def test_subject(): pass\n").unwrap();
+        std::fs::create_dir_all(template.parent().unwrap()).unwrap();
+        std::fs::write(&template, "{{ value }}\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(directory.path());
+        let mut app = IdeApp::new(settings, Some(directory.path().to_path_buf()));
+        app.open_file(&path);
         app.go_to_related_symbol();
         assert_eq!(
             app.tabs[app.active.unwrap()].state.path.as_deref(),
@@ -270,9 +281,6 @@ mod tests {
             app.tabs[app.active.unwrap()].state.path.as_deref(),
             Some(path.as_path())
         );
-        let template = directory.path().join("templates/page.html");
-        std::fs::create_dir_all(template.parent().unwrap()).unwrap();
-        std::fs::write(&template, "{{ value }}\n").unwrap();
         let source="from django.shortcuts import render\ndef page(request):\n    return render(request,'page.html',{'value':1})\n";
         app.tabs[app.active.unwrap()]
             .state
