@@ -903,12 +903,16 @@ impl Keymap {
     /// `Settings::custom_shortcuts`: `(action id, shortcuts)` for every action
     /// whose shortcuts differ; an empty list unbinds the action.
     pub fn overrides_from(&self, base: &Keymap) -> Vec<(String, Vec<String>)> {
-        Action::ALL
+        let mut overrides: Vec<_> = Action::ALL
             .iter()
             .copied()
             .filter(|a| !self.same_shortcuts(base, *a))
             .map(|a| (a.id().to_string(), self.shortcut_definitions(a)))
-            .collect()
+            .collect();
+        // JSON object persistence imports action IDs in lexical order. Keep
+        // exported overrides in that same order, including displaced owners.
+        overrides.sort_by(|left, right| left.0.cmp(&right.0));
+        overrides
     }
 
     /// Applies stored overrides (see [`Keymap::overrides_from`]) on top of this keymap.
