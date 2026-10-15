@@ -57,7 +57,7 @@ The [quality plan](docs/quality.md) separates authored checks from deferred veri
 
 ## Build and run
 
-Requirements: Rust 1.85 or newer, a C toolchain (for libgit2 and SQLite), and Python 3 for
+Requirements: Rust 1.95 or newer, a C toolchain (for libgit2 and SQLite), and Python 3 for
 running and analysing code. On Debian/Ubuntu:
 
 ```bash
