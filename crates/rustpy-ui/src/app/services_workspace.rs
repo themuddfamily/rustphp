@@ -1211,13 +1211,6 @@ mod tests {
         fixture
     }
     fn frame(f: &mut Fixture, failed_snapshot: bool, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
-        let mut rows = f.app.service_processes();
-        if failed_snapshot {
-            // Model the legitimate late-error presentation emitted by a daemon
-            // owner, retaining physical ownership captured from a real process.
-            // No fake daemon or forged RunSession ownership is installed.
-            rows[0].status = rustpy_run::SessionStatus::Failed("retirement unresolved π".into());
-        }
         let theme = f.app.theme.clone();
         let time = f.ctx.input(|input| input.time) + 0.1;
         let output = f.ctx.run_ui(egui::RawInput {
@@ -1225,6 +1218,13 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 800.0))),
             ..Default::default()
         }, |ui| {
+            let mut rows = f.app.service_processes();
+            if failed_snapshot {
+                // Model the legitimate late-error presentation emitted by a
+                // daemon owner, keeping real captured physical ownership. No
+                // fake daemon or forged RunSession ownership is installed.
+                rows[0].status = rustpy_run::SessionStatus::Failed("retirement unresolved π".into());
+            }
             let events = f.app.services_panel.ui(ui, &theme, services_panel::ServicesInput {
                 configs: &[], processes: rows, resources: Vec::new(),
             });
