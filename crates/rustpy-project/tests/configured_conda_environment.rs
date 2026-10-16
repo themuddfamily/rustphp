@@ -166,7 +166,9 @@ fn configured_conda_creates_probes_reuses_registers_and_consumes_environment_yam
         let other = private.join("other project λ");
         std::fs::create_dir(&root).unwrap();
         std::fs::create_dir(&other).unwrap();
-        let location = root.join("SDK π");
+        // Conda validates the prefix leaf as an environment name (no spaces);
+        // retain spaces and Unicode in the project parent to exercise argv paths.
+        let location = root.join("SDKπ");
         let request = Request {
             root: root.clone(),
             manager: Manager::Conda,
@@ -224,7 +226,7 @@ fn configured_conda_creates_probes_reuses_registers_and_consumes_environment_yam
         std::fs::write(root.join("environment.yml"), format!(
             "dependencies:\n  - python={version}\n  - six=1.17.0\nvariables:\n  RUSTPY_CONDA_YAML_MARKER: 'π'\n"
         )).unwrap();
-        let yaml_location = root.join("YAML SDK λ");
+        let yaml_location = root.join("YAMLSDKλ");
         let mut yaml = OwnedTask::start(Request {
             install: true,
             location: yaml_location.clone(),
