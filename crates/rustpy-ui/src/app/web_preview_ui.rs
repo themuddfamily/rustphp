@@ -400,7 +400,9 @@ impl IdeApp {
         let project_safe_mode = self.project_safe_mode();
         self.web_preview.context = Some(ctx.clone());
         self.web_preview.rect = None;
-        self.web_preview.host.hide();
+        // Keep the native child mapped while GTK dispatches its frame-clock /
+        // paint events. Current-frame layout decides hiding in finish_frame;
+        // an unconditional hide here would make every GTK pump run unmapped.
         if self
             .web_preview
             .parent
@@ -469,6 +471,9 @@ impl IdeApp {
         }
     }
     pub(super) fn web_preview_frame(&mut self, _frame: &eframe::Frame, ctx: &egui::Context) {
+        self.web_preview_finish_frame(ctx);
+    }
+    fn web_preview_finish_frame(&mut self, ctx: &egui::Context) {
         let project_safe_mode = self.project_safe_mode();
         let visible = !project_safe_mode
             && matches!(self.dialog, Dialog::None)
@@ -479,6 +484,7 @@ impl IdeApp {
         if visible {
             if let Some((viewport, rect)) = self.web_preview.rect {
                 let Some(window) = eframe::native_window::get(ctx, viewport) else {
+                    self.web_preview.host.hide();
                     ctx.request_repaint_after(std::time::Duration::from_millis(30));
                     return;
                 };
@@ -512,7 +518,13 @@ impl IdeApp {
                     self.web_preview.message = error;
                 }
                 ctx.request_repaint_after(std::time::Duration::from_millis(30));
+            } else {
+                self.web_preview.host.hide();
             }
+        } else {
+            // Native children render above egui: dialogs, menus, safe mode and
+            // quit must still suppress them before the current frame paints.
+            self.web_preview.host.hide();
         }
         if self.web_preview_pending() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -811,6 +823,56 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn frame_setup_keeps_native_child_mapped_but_current_layout_still_suppresses_it() {
+        let ctx = egui::Context::default();
+        let mut app = IdeApp::new_welcome(Settings::default());
+        app.safe_mode = false;
+        // Trace actual Host hide requests without constructing a platform
+        // webview in this headless fixture. Native paint remains a GUI oracle.
+        for _ in 0..4 {
+            let before = app.web_preview.host.hide_requests();
+            app.web_preview_begin_frame(&ctx);
+            assert_eq!(
+                app.web_preview.host.hide_requests(),
+                before,
+                "GTK must dispatch before any current-frame suppression"
+            );
+        }
+        app.dialog = Dialog::About;
+        app.web_preview.rect = Some((
+            egui::ViewportId::ROOT,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400., 200.)),
+        ));
+        app.web_preview_finish_frame(&ctx);
+        assert_eq!(
+            app.web_preview.host.hide_requests(),
+            1,
+            "modal must cover the native child"
+        );
+        app.dialog = Dialog::None;
+        app.web_preview.rect = None;
+        app.web_preview_finish_frame(&ctx);
+        assert_eq!(
+            app.web_preview.host.hide_requests(),
+            2,
+            "closed/hidden tool must hide the child"
+        );
+        app.web_preview.rect = Some((egui::ViewportId::ROOT, egui::Rect::EVERYTHING));
+        app.web_preview_finish_frame(&ctx);
+        assert_eq!(
+            app.web_preview.host.hide_requests(),
+            3,
+            "missing native viewport cannot leave an old child mapped"
+        );
+        app.safe_mode = true;
+        app.web_preview_finish_frame(&ctx);
+        assert_eq!(
+            app.web_preview.host.hide_requests(),
+            4,
+            "safe mode still suppresses native content"
+        );
+    }
     #[test]
     fn captured_stop_preserves_a_replacement_preview_and_cancels_queued_browser_launches() {
         let mut app = IdeApp::new_welcome(Settings::default());

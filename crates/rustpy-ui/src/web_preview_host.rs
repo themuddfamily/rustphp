@@ -24,6 +24,10 @@ pub struct Host {
     #[cfg(feature = "native-web-preview")]
     view: Option<wry::WebView>,
     current_url: Option<String>,
+    #[cfg(feature = "native-web-preview")]
+    visible: std::cell::Cell<bool>,
+    #[cfg(test)]
+    hide_requests: std::cell::Cell<usize>,
 }
 impl Host {
     pub fn available() -> bool {
@@ -39,10 +43,19 @@ impl Host {
         *self = Self::default();
     }
     pub fn hide(&self) {
+        #[cfg(test)]
+        self.hide_requests.set(self.hide_requests.get() + 1);
         #[cfg(feature = "native-web-preview")]
-        if let Some(view) = &self.view {
-            let _ = view.set_visible(false);
+        if self.visible.get()
+            && let Some(view) = &self.view
+            && view.set_visible(false).is_ok()
+        {
+            self.visible.set(false);
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn hide_requests(&self) -> usize {
+        self.hide_requests.get()
     }
     pub fn pump(&self) {
         #[cfg(all(feature = "native-web-preview", target_os = "linux"))]
@@ -139,7 +152,12 @@ impl Host {
             view.set_bounds(bounds(rect, scale))
                 .map_err(|e| e.to_string())?;
             view.zoom(zoom.clamp(0.25, 4.)).map_err(|e| e.to_string())?;
-            view.set_visible(true).map_err(|e| e.to_string())?;
+            // Wry's GTK backend maps/unmaps real widgets here. Preserve a
+            // stable mapped child across egui repaints while GTK dispatches.
+            if !self.visible.get() {
+                view.set_visible(true).map_err(|e| e.to_string())?;
+                self.visible.set(true);
+            }
         }
         let _ = (rect, scale, zoom);
         Ok(())
