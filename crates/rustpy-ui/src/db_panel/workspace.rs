@@ -1,9 +1,9 @@
 //! Database workspace consumer. Native handles never leave the retained worker.
 use super::{DbEvent, DbPanel};
 use rustpy_db::{
-    QueryResult,
     session::{Reply, Request, Session},
     workspace::*,
+    QueryResult,
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -470,6 +470,9 @@ impl DbPanel {
     }
     pub(crate) fn poll_database(&mut self) {
         self.workspace.poll();
+        // A closed panel can drop its session before its worker has joined.
+        // Keep those retained workers moving even while Database is hidden.
+        let _ = rustpy_db::native::poll_retiring();
     }
     pub(crate) fn database_owners(&self) -> Vec<(u64, String, bool, bool)> {
         self.workspace
@@ -554,7 +557,9 @@ impl DbPanel {
             + self.workspace.native.pending_changes()
     }
     pub(crate) fn database_has_owners(&self) -> bool {
-        !self.database_owners().is_empty() || self.workspace.extractor_process.is_some()
+        !self.database_owners().is_empty()
+            || self.workspace.extractor_process.is_some()
+            || !rustpy_db::native::poll_retiring().is_empty()
     }
     pub(crate) fn database_project_changed(&mut self, root: &Path) {
         self.workspace.load(root);

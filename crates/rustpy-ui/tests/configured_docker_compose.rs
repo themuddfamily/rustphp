@@ -347,13 +347,11 @@ time.sleep(300)"
     let mut missing = candidate;
     missing.python = "/rustpy-absent-python".into();
     let failed = DiscoveryJob::remote(missing, adapters, true).unwrap();
-    assert!(
-        failed
-            .receiver
-            .recv_timeout(Duration::from_secs(30))
-            .unwrap()
-            .is_err()
-    );
+    assert!(failed
+        .receiver
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap()
+        .is_err());
     // Keep the user's named SDK project alive: isolated cleanup must not touch it.
     // Explicit isolated ownership uses fresh projects, leaving the user's named
     // project semantics intact. The guard below does not know these project IDs.

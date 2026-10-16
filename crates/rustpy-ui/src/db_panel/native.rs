@@ -278,8 +278,17 @@ impl NativeWorkspace {
     pub(super) fn stamps(&self) -> Vec<String> {
         self.owners
             .iter()
-            .filter(|c| c.owner.alive())
-            .map(|c| c.owner.lifecycle_stamp())
+            .filter(|c| c.owner.alive() || c.dirty || c.unconfirmed_write.get())
+            .map(|c| {
+                format!(
+                    "{}:next={}:dirty={}:unconfirmed={}:operation={:?}",
+                    c.owner.lifecycle_stamp(),
+                    c.next_request,
+                    c.dirty,
+                    c.unconfirmed_write.get(),
+                    c.unconfirmed_write.operation(),
+                )
+            })
             .collect()
     }
     pub(super) fn pending_changes(&self) -> usize {
@@ -1555,11 +1564,10 @@ mod configured_tests {
                 node.value()
                     .is_some_and(|text| text.starts_with("Redis / MongoDB connection."))
             }));
-            assert!(
-                !f.nodes
-                    .values()
-                    .any(|node| node.label() == Some("List installed drivers"))
-            );
+            assert!(!f
+                .nodes
+                .values()
+                .any(|node| node.label() == Some("List installed drivers")));
             assert!(f.panel.workspace.drivers.is_none());
             f.activate("Save properties");
             let saved = rustpy_db::workspace::Workspace::load(f.root.path());

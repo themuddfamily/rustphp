@@ -388,12 +388,11 @@ pub(super) mod ui_fixture {
         f.replace("SSH config file (optional)", "relative/config");
         f.activate("Save properties");
         assert!(f.panel.workspace.properties);
-        assert!(
-            f.panel
-                .workspace
-                .last_error
-                .contains("existing absolute SSH config file")
-        );
+        assert!(f
+            .panel
+            .workspace
+            .last_error
+            .contains("existing absolute SSH config file"));
         assert_eq!(std::fs::read(&path).unwrap(), original);
         let missing = f.root.path().join("missing-config");
         f.replace("SSH config file (optional)", missing.to_str().unwrap());

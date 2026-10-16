@@ -148,15 +148,31 @@ impl IdeApp {
                 )
             })
             .collect();
-        let changes = self.db_panel.database_pending_changes();
+        let native_changes = self.db_panel.database_native_pending_changes();
+        let changes = self
+            .db_panel
+            .database_pending_changes()
+            .saturating_sub(native_changes);
         if changes > 0 {
             labels.push(format!(
                 "Database: {changes} pending change batches will be discarded"
             ));
         }
+        if native_changes > 0 {
+            labels.push(format!(
+                "Database: {native_changes} key/document edit sessions have local edits or unconfirmed writes; submitted writes may already be stored"
+            ));
+        }
+        labels.extend(
+            rustpy_db::native::poll_retiring()
+                .into_iter()
+                .map(|_| "Database connection is still stopping".to_owned()),
+        );
         labels
     }
-    pub(super) fn database_process_stamp(&self) -> (Vec<u64>, usize) {
+    pub(super) fn database_process_stamp(&self) -> (Vec<u64>, usize, Vec<String>) {
+        let mut native = self.db_panel.database_native_stamps();
+        native.extend(rustpy_db::native::poll_retiring());
         (
             self.db_panel
                 .database_owners()
@@ -164,6 +180,7 @@ impl IdeApp {
                 .map(|owner| owner.0)
                 .collect(),
             self.db_panel.database_pending_changes(),
+            native,
         )
     }
 }

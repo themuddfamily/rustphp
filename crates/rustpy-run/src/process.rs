@@ -17,8 +17,8 @@ use crate::process_tree::ProcessTree;
 use rustpy_project::config::{RunConfig, RunConfigKind};
 use rustpy_project::interpreter::Interpreter;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-mod docker_lifecycle;
 mod compose_lifecycle;
+mod docker_lifecycle;
 
 /// Standard-input ownership and environment policy for a captured command.
 pub struct CommandInput {
@@ -228,7 +228,10 @@ impl RunSession {
         project_root: &Path,
     ) -> RunSession {
         let (program, mut args, cwd, env) = Self::command_for(cfg, interpreter, project_root);
-        if cfg.type_options.as_ref().is_some_and(|spec| spec.kind == rustpy_project::configuration_types::ConfigurationType::DockerCompose && spec.compose_owned_project) {
+        if cfg.type_options.as_ref().is_some_and(|spec| {
+            spec.kind == rustpy_project::configuration_types::ConfigurationType::DockerCompose
+                && spec.compose_owned_project
+        }) {
             return compose_lifecycle::spawn(id, cfg, &program, &args, &cwd, &env);
         }
         let prepared = match docker_lifecycle::prepare(cfg, &program, &mut args, &cwd, &env) {

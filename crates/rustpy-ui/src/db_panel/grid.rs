@@ -1,5 +1,5 @@
 use super::{catalog::write_new, workspace::*};
-use rustpy_db::{Value, workspace::*};
+use rustpy_db::{workspace::*, Value};
 use std::path::Path;
 impl DatabaseWorkspace {
     pub(super) fn grid_ui(&mut self, ui: &mut egui::Ui) {
