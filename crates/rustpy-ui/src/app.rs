@@ -7716,7 +7716,7 @@ impl IdeApp {
                 item(ui, &mut pending, Action::MakeWritable);
                 item(ui, &mut pending, Action::InvalidateCaches);
                 let mut power_save = self.settings.power_save_mode;
-                if ui.checkbox(&mut power_save, Action::TogglePowerSaveMode.text()).on_hover_text("No background code analysis, completion popups while typing or semantic highlighting").clicked() {
+                if ui.checkbox(&mut power_save, Action::TogglePowerSaveMode.text()).on_hover_text(crate::i18n::tr_static("No background code analysis, completion popups while typing or semantic highlighting")).clicked() {
                     pending.push(Action::TogglePowerSaveMode);
                     ui.close();
                 }
@@ -7903,8 +7903,8 @@ impl IdeApp {
             });
             ui.menu_button("Run", |ui| {
                 if crate::custom_menus::render(ui,"main.run",|ui,a|item(ui,&mut pending,a)){return;}
-                if ui.add_enabled(!self.project_safe_mode(), egui::Button::new("Attach to Local Python Process…")).clicked(){self.debug_panel.discover_python_processes(self.project.as_ref().and_then(|project|project.interpreter.as_ref()).map(|interpreter|interpreter.path.as_path()));self.bottom=Some(BottomTool::Debug);ui.close();}
-                if ui.add_enabled(self.debug.as_ref().is_some_and(|session|session.is_stopped()),egui::Button::new("Force Run to Cursor").shortcut_text("Ctrl+Alt+F9")).clicked(){self.debugger_force_run_to_cursor();ui.close();}
+                if ui.add_enabled(!self.project_safe_mode(), egui::Button::new(crate::i18n::tr_static("Attach to Local Python Process…"))).clicked(){self.debug_panel.discover_python_processes(self.project.as_ref().and_then(|project|project.interpreter.as_ref()).map(|interpreter|interpreter.path.as_path()));self.bottom=Some(BottomTool::Debug);ui.close();}
+                if ui.add_enabled(self.debug.as_ref().is_some_and(|session|session.is_stopped()),egui::Button::new(crate::i18n::tr_static("Force Run to Cursor")).shortcut_text("Ctrl+Alt+F9")).clicked(){self.debugger_force_run_to_cursor();ui.close();}
 
                 for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::ChooseRunConfiguration, Action::ChooseDebugConfiguration, Action::Rerun, Action::RunAnything, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests, Action::RunDoctests, Action::RunWithCoverage, Action::ProfileRun, Action::RunWithConcurrencyDiagram, Action::RestartDebug, Action::ToggleTemporaryLineBreakpoint, Action::MuteBreakpoints, Action::SmartStepInto, Action::RunToCursor, Action::JumpToCursor, Action::ShowExecutionPoint, Action::QuickEvaluateExpression] {
                     item(ui, &mut pending, a);
