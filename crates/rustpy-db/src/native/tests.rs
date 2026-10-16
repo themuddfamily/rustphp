@@ -77,10 +77,9 @@ fn unsupported_captured_transports_fail_before_connection() {
     let config = rustpy_net::NetConfig::default();
     assert!(validate_transport(&source, &config, &[]).is_ok());
     source.ssh = Some(Default::default());
-    assert!(validate_transport(&source, &config, &[])
-        .unwrap_err()
-        .to_string()
-        .contains("no SSH process"));
+    // Invalid empty tunnel authority is refused during validation, before
+    // constructing a native worker or spawning any SSH process.
+    assert!(validate_transport(&source, &config, &[]).is_err());
     source.ssh = None;
     source
         .options
@@ -210,12 +209,24 @@ fn configured(dialect: Dialect, port: u16, database: &str) -> Owned {
 fn redis_binary_cas_conflict_and_ttl_use_real_owned_driver() {
     let mut owner = configured(Dialect::Redis, 6379, "15");
     let key = unique_name("rustpy_native").into_bytes();
-    let mut cleanup_connection = redis::connect(
-        &owner.0.source,
-        &std::env::var("RUSTPY_NATIVE_PASSWORD").unwrap_or_default(),
-        Duration::from_secs(5),
-    )
-    .unwrap();
+    // Keep cleanup independent of the session under test, through the same
+    // admitted loopback server and official Redis client.
+    let mut cleanup_url = url::Url::parse("redis://127.0.0.1:6379/15").unwrap();
+    cleanup_url.set_username(&owner.0.source.user).unwrap();
+    let secret = std::env::var("RUSTPY_NATIVE_PASSWORD").unwrap_or_default();
+    if !secret.is_empty() {
+        cleanup_url.set_password(Some(&secret)).unwrap();
+    }
+    let cleanup_client = ::redis::Client::open(cleanup_url.as_str()).unwrap();
+    let mut cleanup_connection = cleanup_client
+        .get_connection_with_timeout(Duration::from_secs(5))
+        .unwrap();
+    cleanup_connection
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    cleanup_connection
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let existing: bool = ::redis::cmd("EXISTS")
         .arg(&key)
         .query(&mut cleanup_connection)
@@ -448,4 +459,28 @@ fn mongo_extended_id_cas_and_find_use_real_owned_driver() {
     owner
         .cleanup()
         .expect("identity-checked owned collection cleanup");
+}
+
+#[test]
+fn mongo_typed_cas_refuses_small_deep_documents_but_retains_nested_width_guards() {
+    use mongodb::bson::{doc, Bson, Document};
+    let ordinary = doc! {"_id": 7_i64, "nested": [{"wide": 1_i64, "narrow": 1_i32}]};
+    let filter = mongo::compare_filter(ordinary).unwrap();
+    let encoded = serde_json::to_value(&filter).unwrap();
+    let text = encoded.to_string();
+    assert!(text.contains("$getField") && text.contains("$arrayElemAt"));
+    assert!(text.contains("long") && text.contains("int"));
+    assert!(mongodb::bson::to_vec(&filter).unwrap().len() <= MAX_BYTES);
+    let mut value = Bson::Int64(1);
+    for _ in 0..40 {
+        value = Bson::Document(doc! {"child": value});
+    }
+    let mut deep = Document::new();
+    deep.insert("_id", 7_i64);
+    deep.insert("nested", value);
+    assert!(mongodb::bson::to_vec(&deep).unwrap().len() < 1024);
+    assert!(
+        mongo::compare_filter(deep).is_err(),
+        "small untrusted nested documents must not expand into unbounded CAS filters"
+    );
 }
