@@ -678,6 +678,35 @@ fn configured_owned_postgres_ssl_and_ssh_tunnel_catalog_schema_and_session_polic
             .collect::<Vec<_>>(),
         ["13", "6"]
     );
+    // A new same-prefix sibling makes omission unsafe even though the selected
+    // two-input signature itself still has a default. Retain its full call.
+    query(&mut direct.0, "CREATE FUNCTION rustpy_tls_acceptance.add_values(a integer) RETURNS integer LANGUAGE sql AS 'SELECT a+100'");
+    let Reply::Catalog(overloaded) = request(&mut direct.0, Request::Catalog) else {
+        panic!("refreshed actual overload family required")
+    };
+    let selected = overloaded
+        .iter()
+        .find(|o| {
+            o.name == "add_values" && o.routine.as_ref().is_some_and(|r| r.parameters.len() == 2)
+        })
+        .unwrap();
+    assert!(rustpy_db::routine::invocation(
+        Dialect::Postgres,
+        &selected.schema,
+        &selected.name,
+        selected.routine.as_ref().unwrap(),
+        true
+    )
+    .is_err());
+    let full = generated_routine(
+        &mut direct.0,
+        &overloaded,
+        "add_values",
+        2,
+        false,
+        &[("arg_1", "5"), ("arg_2", "8")],
+    );
+    assert_eq!(full.rows[0][0].display(), "13");
     let old = before.iter().find(|o| o.name == "items").unwrap();
     let mut design = rustpy_db::schema::TableDesign {
         name: old.qualified(),

@@ -31,6 +31,10 @@ pub struct Routine {
     pub kind: RoutineKind,
     pub specific_name: String,
     pub parameters: Vec<RoutineParameter>,
+    /// Input arities proven unambiguous against a complete captured overload
+    /// family. None (including legacy JSON) never authorizes default omission.
+    #[serde(default)]
+    pub allowed_default_input_counts: Option<Vec<usize>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invocation {
@@ -131,6 +135,10 @@ pub fn invocation_with_prefix(
         args.push(value);
         parameters.push(marker);
     }
+    if omitted {
+        ensure!(routine.allowed_default_input_counts.as_ref().is_some_and(|counts| counts.contains(&parameters.len())),
+            "Default omission is ambiguous or its complete overload family is unavailable; supply all input arguments");
+    }
     let arguments = args.join(", ");
     let sql = match (routine.kind, dialect) {
         (RoutineKind::Function, Dialect::Oracle) => {
@@ -171,7 +179,7 @@ SELECT current_database(), n.nspname, p.proname, p.prokind::text, p.oid::text,
  AND (SELECT count(*) FROM unnest(COALESCE(p.proallargtypes,p.proargtypes::oid[])) WITH ORDINALITY x(oid,ord)
  WHERE x.ord<=a.ordinality AND COALESCE(p.proargmodes[x.ord],'i') IN ('i','b','v')) > p.pronargs-p.pronargdefaults
  THEN 'true' ELSE 'false' END,
- COALESCE(array_length(p.proallargtypes,1),p.pronargs)::text
+ COALESCE(array_length(p.proallargtypes,1),p.pronargs)::text, count(*) OVER()::text
 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
 LEFT JOIN LATERAL unnest(COALESCE(p.proallargtypes,p.proargtypes::oid[])) WITH ORDINALITY a(type_oid,ordinality) ON true
 LEFT JOIN pg_catalog.pg_type t ON t.oid=a.type_oid
@@ -187,8 +195,13 @@ pub(crate) fn postgres_objects(
     use crate::workspace::Object;
     let mut objects: std::collections::BTreeMap<String, Object> = std::collections::BTreeMap::new();
     let mut expected = std::collections::BTreeMap::new();
+    let total = rows.len();
     for row in rows {
-        ensure!(row.len() >= 13, "Incomplete PostgreSQL routine metadata");
+        ensure!(row.len() >= 14, "Incomplete PostgreSQL routine metadata");
+        ensure!(
+            row[13].parse::<usize>()? == total,
+            "Incomplete PostgreSQL overload family (catalog row limit reached)"
+        );
         if !schemas.is_empty() && !schemas.contains(&row[1]) {
             continue;
         }
@@ -206,6 +219,7 @@ pub(crate) fn postgres_objects(
                 kind,
                 specific_name: row[4].clone(),
                 parameters: Vec::new(),
+                allowed_default_input_counts: None,
             }),
             related_ddl: Vec::new(),
             catalog: row[0].clone(),
@@ -248,7 +262,68 @@ pub(crate) fn postgres_objects(
             "Incomplete PostgreSQL routine signature (catalog row limit reached)"
         );
     }
+    authorize_default_omissions(&mut objects);
     Ok(objects.into_values().collect())
+}
+
+fn authorize_default_omissions(
+    objects: &mut std::collections::BTreeMap<String, crate::workspace::Object>,
+) {
+    let mut authorizations = Vec::new();
+    for (identity, object) in objects.iter() {
+        let selected = object.routine.as_ref().unwrap();
+        let inputs = selected
+            .parameters
+            .iter()
+            .filter(|p| p.mode != ParameterMode::Out)
+            .collect::<Vec<_>>();
+        let mut allowed = Vec::new();
+        for count in 0..inputs.len() {
+            if !inputs[count..].iter().all(|p| p.has_default) {
+                continue;
+            }
+            let ambiguous = objects.iter().any(|(other_id, other)| {
+                if other_id == identity
+                    || other.schema != object.schema
+                    || other.name != object.name
+                {
+                    return false;
+                }
+                let sibling = other.routine.as_ref().unwrap();
+                if sibling.kind != selected.kind {
+                    return false;
+                }
+                let args = sibling
+                    .parameters
+                    .iter()
+                    .filter(|p| p.mode != ParameterMode::Out)
+                    .collect::<Vec<_>>();
+                // A variadic sibling can also consume zero or many inputs.
+                if args.iter().any(|p| p.variadic) {
+                    return true;
+                }
+                args.len() >= count
+                    && args[count..].iter().all(|p| p.has_default)
+                    && args[..count]
+                        .iter()
+                        .zip(&inputs[..count])
+                        .all(|(a, b)| a.type_schema == b.type_schema && a.type_name == b.type_name)
+            });
+            if !ambiguous {
+                allowed.push(count);
+            }
+        }
+        authorizations.push((identity.clone(), allowed));
+    }
+    for (identity, allowed) in authorizations {
+        objects
+            .get_mut(&identity)
+            .unwrap()
+            .routine
+            .as_mut()
+            .unwrap()
+            .allowed_default_input_counts = Some(allowed);
+    }
 }
 
 #[cfg(test)]
@@ -267,10 +342,12 @@ mod tests {
         }
     }
     fn routine(kind: RoutineKind, parameters: Vec<RoutineParameter>) -> Routine {
+        let allowed_default_input_counts = Some((0..parameters.len()).collect());
         Routine {
             kind,
             parameters,
             specific_name: "123".into(),
+            allowed_default_input_counts,
         }
     }
     #[test]
@@ -366,9 +443,10 @@ mod tests {
                 "int4",
                 "false",
                 "1",
+                "2",
             ],
             vec![
-                "db", "s", "f", "f", "11", "0", "", "i", "", "", "", "false", "0",
+                "db", "s", "f", "f", "11", "0", "", "i", "", "", "", "false", "0", "2",
             ],
         ];
         let objects = postgres_objects(
@@ -401,6 +479,7 @@ mod tests {
             "int4",
             "false",
             "2",
+            "1",
         ];
         assert!(postgres_objects(vec![row.into_iter().map(str::to_owned).collect()], &[]).is_err());
         let f = routine(
@@ -416,5 +495,82 @@ mod tests {
         let bound = crate::injection::bind_user_parameters(&call.sql, "@", &values).unwrap();
         assert!(bound.contains("\"name:arg_1\"(CAST('not an integer'"));
         assert!(invocation_with_prefix(Dialect::Postgres, "s", "f", &f, false, "';").is_err());
+    }
+    #[test]
+    fn same_prefix_overload_blocks_default_omission_without_losing_full_signature() {
+        let rows = [
+            [
+                "db",
+                "s",
+                "f",
+                "f",
+                "10",
+                "1",
+                "a",
+                "i",
+                "integer",
+                "pg_catalog",
+                "int4",
+                "false",
+                "2",
+                "3",
+            ],
+            [
+                "db",
+                "s",
+                "f",
+                "f",
+                "10",
+                "2",
+                "b",
+                "i",
+                "integer",
+                "pg_catalog",
+                "int4",
+                "true",
+                "2",
+                "3",
+            ],
+            [
+                "db",
+                "s",
+                "f",
+                "f",
+                "11",
+                "1",
+                "a",
+                "i",
+                "integer",
+                "pg_catalog",
+                "int4",
+                "false",
+                "1",
+                "3",
+            ],
+        ];
+        let objects = postgres_objects(
+            rows.into_iter()
+                .map(|r| r.into_iter().map(str::to_owned).collect())
+                .collect(),
+            &[],
+        )
+        .unwrap();
+        let selected = objects
+            .iter()
+            .find(|o| o.routine.as_ref().unwrap().specific_name == "10")
+            .unwrap()
+            .routine
+            .as_ref()
+            .unwrap();
+        assert!(invocation(Dialect::Postgres, "s", "f", selected, true).is_err());
+        assert_eq!(
+            invocation(Dialect::Postgres, "s", "f", selected, false)
+                .unwrap()
+                .parameters,
+            ["arg_1", "arg_2"]
+        );
+        let mut unknown = selected.clone();
+        unknown.allowed_default_input_counts = None;
+        assert!(invocation(Dialect::Postgres, "s", "f", &unknown, true).is_err());
     }
 }
