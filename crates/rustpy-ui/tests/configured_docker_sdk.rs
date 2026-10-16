@@ -108,7 +108,7 @@ fn assert_runtime(value: &serde_json::Value, cpus: &[u32]) {
 const RUNTIME: &str = "import os,json,pathlib\np=pathlib.Path('/sys/fs/cgroup/cpu.max')\nquota=list(map(int,p.read_text().split())) if p.exists() else [int(pathlib.Path('/sys/fs/cgroup/cpu/cpu.cfs_quota_us').read_text()),int(pathlib.Path('/sys/fs/cgroup/cpu/cpu.cfs_period_us').read_text())]\nprint(json.dumps({'cpus':sorted(os.sched_getaffinity(0)),'nice':os.getpriority(os.PRIO_PROCESS,0),'threads':len(list(pathlib.Path('/proc/self/task').iterdir())),'omp':os.environ['OMP_NUM_THREADS'],'blas':os.environ['OPENBLAS_NUM_THREADS'],'cwd':os.getcwd(),'quota':quota,'mounted':pathlib.Path('input π.txt').read_text()}))";
 
 #[test]
-#[ignore = "requires explicit RUSTPY_DOCKER_ADMITTED=1, absolute CLI, already-local real Python IMAGE/PYTHON/NICE and central two-core actor"]
+#[ignore = "requires explicit RUSTPY_DOCKER_ADMITTED=1, absolute CLI, admitted daemon-visible MOUNT_ROOT, already-local real Python IMAGE/PYTHON/NICE and central two-core actor"]
 fn configured_real_docker_lifecycle_and_both_sdk_consumers_enforce_daemon_side_limits() {
     assert_eq!(required("RUSTPY_DOCKER_ADMITTED"), "1");
     let cli = required("RUSTPY_DOCKER_CLI");
@@ -116,6 +116,10 @@ fn configured_real_docker_lifecycle_and_both_sdk_consumers_enforce_daemon_side_l
     let image = required("RUSTPY_DOCKER_IMAGE");
     let python = required("RUSTPY_DOCKER_PYTHON");
     let nice = required("RUSTPY_DOCKER_NICE");
+    let mount_root = PathBuf::from(required("RUSTPY_DOCKER_MOUNT_ROOT"));
+    assert!(mount_root.is_absolute() && mount_root.is_dir(),
+        "admit an existing host directory that the selected daemon sees at the same path");
+    let mount_root = mount_root.canonicalize().unwrap();
     assert!(python.starts_with('/') && nice.starts_with('/'));
     let cpus = inherited_cpus();
     // This check fails if the admitted image is absent. Nothing pulls it.
@@ -142,7 +146,9 @@ fn configured_real_docker_lifecycle_and_both_sdk_consumers_enforce_daemon_side_l
     };
     let root = tempfile::Builder::new()
         .prefix("docker mount π ")
-        .tempdir()
+        // A sandboxed daemon can have a different /tmp namespace. Its bind
+        // source must come from explicitly admitted daemon-visible storage.
+        .tempdir_in(mount_root)
         .unwrap();
     std::fs::write(root.path().join("input π.txt"), "owned input π\n").unwrap();
     let mut resources = DockerResources {
