@@ -3,279 +3,6 @@ use super::*;
 use rustpy_settings::save_actions::WebTool;
 use std::process::Command;
 
-#[cfg(test)]
-mod configured_provider_tests {
-    use super::*;
-    use std::time::{Duration, Instant};
-
-    fn required(name: &str) -> PathBuf {
-        let path =
-            PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("required {name}")));
-        assert!(
-            path.is_absolute() && path.is_file(),
-            "{name} requires an actual absolute provider path"
-        );
-        path
-    }
-    fn arg(path: &Path) -> String {
-        rustpy_deploy::exec::sh_quote(&path.to_string_lossy())
-    }
-    fn literal(path: &Path) -> String {
-        serde_json::to_string(&path.to_string_lossy()).unwrap()
-    }
-    fn logging(log: &Path, provider: &str) -> String {
-        format!("const stat=fs.readFileSync('/proc/self/stat','utf8');const start=stat.slice(stat.lastIndexOf(')')+1).trim().split(/\\s+/)[19];fs.appendFileSync({},JSON.stringify({{provider:{},pid:process.pid,start,cwd:process.cwd()}})+'\\n');", literal(log), serde_json::to_string(provider).unwrap())
-    }
-    fn receipts(log: &Path) -> Vec<serde_json::Value> {
-        std::fs::read_to_string(log)
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
-    }
-    fn assert_retired(log: &Path, project: &Path) {
-        for receipt in receipts(log) {
-            assert_eq!(receipt["cwd"], project.to_string_lossy().as_ref());
-            let pid = receipt["pid"].as_u64().unwrap();
-            let captured = receipt["start"].as_str().unwrap();
-            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-                let now = stat
-                    .rsplit_once(')')
-                    .unwrap()
-                    .1
-                    .split_whitespace()
-                    .nth(19)
-                    .unwrap();
-                assert_ne!(
-                    now, captured,
-                    "actual Node provider must physically retire, not merely publish output"
-                );
-            }
-        }
-    }
-    fn options(node: &Path, cli: &Path, config: &Path, eslint: bool) -> WebTool {
-        WebTool {
-            enabled: true,
-            executable: node.to_string_lossy().into_owned(),
-            arguments: format!(
-                "{} --config {}{}",
-                arg(cli),
-                arg(config),
-                if eslint { " --no-config-lookup" } else { "" }
-            ),
-            masks: "*.js".into(),
-        }
-    }
-
-    #[test]
-    #[ignore = "requires explicit RUSTPY_WEB_SAVE_ADMITTED=1, NODE/PRETTIER_CLI/ESLINT_CLI paths and private TEST_ROOT; Prettier 3 and ESLint 9, Linux"]
-    fn configured_prettier_eslint_and_watcher_publish_real_checked_save_candidates() {
-        assert!(
-            cfg!(target_os = "linux"),
-            "configured provider identity acceptance requires Linux /proc, never silently skips"
-        );
-        assert_eq!(
-            std::env::var("RUSTPY_WEB_SAVE_ADMITTED").as_deref(),
-            Ok("1")
-        );
-        let node = required("RUSTPY_TEST_NODE");
-        let prettier = required("RUSTPY_TEST_PRETTIER_CLI");
-        let eslint = required("RUSTPY_TEST_ESLINT_CLI");
-        let admitted = PathBuf::from(
-            std::env::var_os("RUSTPY_WEB_SAVE_TEST_ROOT")
-                .expect("private existing test root required"),
-        );
-        assert!(admitted.is_absolute() && admitted.is_dir());
-        let root = tempfile::tempdir_in(admitted).unwrap();
-        let root = root.path();
-        let log = root.join("actual-provider-receipts.jsonl");
-        let prettier_config = root.join("prettier.config.cjs");
-        std::fs::write(
-            &prettier_config,
-            format!(
-                "const fs=require('node:fs');{}module.exports={{singleQuote:true,semi:false}};",
-                logging(&log, "prettier")
-            ),
-        )
-        .unwrap();
-        let eslint_config = root.join("eslint.config.mjs");
-        std::fs::write(&eslint_config, format!("import fs from 'node:fs';{}export default [{{files:['**/*.js'],languageOptions:{{ecmaVersion:2022,sourceType:'module'}},rules:{{quotes:['error','double'],semi:['error','always'],'no-var':'error','prefer-const':'error'}}}}];", logging(&log,"eslint"))).unwrap();
-        let source = "var value={x:'hello'};console.log(value)\n";
-        let expected = "const value = { x: \"hello\" };\nconsole.log(value);\n";
-        let path = root.join("actual source.js");
-        std::fs::write(&path, source).unwrap();
-        let mut settings = Settings::default();
-        settings.trust_project(root);
-        settings.save_actions.prettier = options(&node, &prettier, &prettier_config, false);
-        settings.save_actions.eslint = options(&node, &eslint, &eslint_config, true);
-        settings.save_actions.run_file_watchers = false;
-        settings.save_actions.upload = false;
-        let mut app = IdeApp::new(settings, Some(root.into()));
-        app.open_file(&path);
-        let tab = app.active.unwrap();
-        assert!(app.save_tab(tab), "{:?}", app.status);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
-        assert_eq!(app.tabs[tab].state.doc.text(), expected);
-        assert!(!app.tabs[tab].state.doc.is_modified());
-        let initial = receipts(&log);
-        assert_eq!(
-            initial
-                .iter()
-                .map(|r| r["provider"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["prettier", "eslint"],
-            "both installed providers actually run in save order"
-        );
-        assert_retired(&log, root);
-        assert!(app.tabs[tab].state.doc.undo().is_some());
-        assert_eq!(
-            app.tabs[tab].state.doc.text(),
-            source,
-            "combined candidate publication is one undoable save edit"
-        );
-
-        // Dirty read-only source and safe mode must refuse before either real
-        // provider config executes. The config receipt is an invocation witness.
-        app.safe_mode = true;
-        let version = app.tabs[tab].state.doc.version();
-        assert!(!app.save_tab(tab));
-        assert_eq!(receipts(&log).len(), initial.len());
-        assert_eq!(app.tabs[tab].state.doc.version(), version);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
-        app.safe_mode = false;
-        app.dialog = Dialog::None;
-        let original_permissions = std::fs::metadata(&path).unwrap().permissions();
-        let mut readonly = original_permissions.clone();
-        readonly.set_readonly(true);
-        std::fs::set_permissions(&path, readonly).unwrap();
-        assert!(!app.save_tab(tab));
-        assert_eq!(receipts(&log).len(), initial.len());
-        assert_eq!(app.tabs[tab].state.doc.version(), version);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
-        std::fs::set_permissions(&path, original_permissions).unwrap();
-        app.dialog = Dialog::None;
-
-        // A genuine Prettier config provides a bounded coordination barrier,
-        // not a formatter shim. Another writer changes disk after the App has
-        // captured its baseline but before the real candidate is returned.
-        let stale_path = root.join("stale source.js");
-        std::fs::write(&stale_path, source).unwrap();
-        app.open_file(&stale_path);
-        let stale_tab = app.active.unwrap();
-        let marker = root.join("provider-entered");
-        let release = root.join("provider-release");
-        let barrier_config = root.join("barrier.prettier.cjs");
-        std::fs::write(&barrier_config, format!("const fs=require('node:fs');{}fs.writeFileSync({},'entered');const until=Date.now()+10000;while(!fs.existsSync({})){{if(Date.now()>until)throw new Error('fixture barrier timed out');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);}}module.exports={{singleQuote:true,semi:false}};",logging(&log,"prettier-stale"),literal(&marker),literal(&release))).unwrap();
-        app.settings.save_actions.prettier = options(&node, &prettier, &barrier_config, false);
-        app.settings.save_actions.eslint.enabled = false;
-        let stale_version = app.tabs[stale_tab].state.doc.version();
-        let external = "// an independent writer changed this file\n";
-        std::thread::scope(|scope| {
-            let writer = scope.spawn(|| -> Result<(), String> {
-                let deadline = Instant::now() + Duration::from_secs(8);
-                while !marker.exists() {
-                    if Instant::now() >= deadline {
-                        return Err("actual Prettier never loaded admitted config".into());
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                let written = std::fs::write(&stale_path, external).map_err(|e| e.to_string());
-                let released = std::fs::write(&release, "release").map_err(|e| e.to_string());
-                written.and(released)
-            });
-            let saved = app.save_tab(stale_tab);
-            writer.join().unwrap().unwrap();
-            assert!(
-                !saved,
-                "stale disk baseline must reject real formatted candidate"
-            );
-        });
-        assert_eq!(app.tabs[stale_tab].state.doc.version(), stale_version);
-        assert_eq!(app.tabs[stale_tab].state.doc.text(), source);
-        assert_eq!(std::fs::read_to_string(&stale_path).unwrap(), external);
-        assert_retired(&log, root);
-
-        // Actual successful save queues an installed Prettier watcher. Its
-        // physical RunSession completes before reconciliation publishes disk.
-        app.settings.save_actions.prettier.enabled = false;
-        app.settings.save_actions.run_file_watchers = true;
-        app.settings
-            .file_watchers
-            .push(rustpy_settings::FileWatcher {
-                name: "Actual installed Prettier".into(),
-                enabled: true,
-                pattern: "watch*.js".into(),
-                program: node.to_string_lossy().into_owned(),
-                arguments: format!(
-                    "{} --config {} --write $FilePath$",
-                    arg(&prettier),
-                    arg(&prettier_config)
-                ),
-                output_paths: "$FilePath$".into(),
-                debounce_ms: 0,
-                ..Default::default()
-            });
-        let watched = root.join("watch actual.js");
-        std::fs::write(&watched, "// disk baseline\n").unwrap();
-        app.open_file(&watched);
-        let watched_tab = app.active.unwrap();
-        app.tabs[watched_tab]
-            .state
-            .doc
-            .set_text("const watch={π:'hello'}\n", &[], &[])
-            .unwrap();
-        app.dialog = Dialog::None;
-        assert!(app.save_tab(watched_tab));
-        assert!(
-            !app.file_watcher_pending_labels().is_empty(),
-            "actual changed save queues watcher"
-        );
-        let ctx = egui::Context::default();
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            app.run_panel.poll();
-            app.file_watchers_tick(&ctx);
-            app.reconcile_external_changes();
-            let sessions = app
-                .run_panel
-                .sessions
-                .iter()
-                .filter(|s| s.name == "File watcher: Actual installed Prettier")
-                .collect::<Vec<_>>();
-            if let Some(session) = sessions.first() {
-                if !session.is_running()
-                    && app.tabs[watched_tab].state.doc.text() == "const watch = { π: 'hello' }\n"
-                {
-                    assert_eq!(sessions.len(), 1);
-                    assert_eq!(session.status, rustpy_run::SessionStatus::Exited(0));
-                    break;
-                }
-            }
-            if Instant::now() >= deadline {
-                app.stop_file_watchers();
-                panic!(
-                    "actual installed watcher did not finish/reconcile: {:?}",
-                    app.status
-                );
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(
-            std::fs::read_to_string(&watched).unwrap(),
-            "const watch = { π: 'hello' }\n"
-        );
-        assert!(!app.tabs[watched_tab].state.doc.is_modified());
-        assert_eq!(
-            receipts(&log)
-                .iter()
-                .map(|r| r["provider"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["prettier", "eslint", "prettier-stale", "prettier"]
-        );
-        assert_retired(&log, root);
-    }
-}
-
 fn tool_command(
     name: &str,
     options: &WebTool,
@@ -598,5 +325,276 @@ mod tests {
         assert!(tool_command("prettier", &options, path, Path::new(".")).is_err());
         options.arguments = "--fix".into();
         assert!(tool_command("eslint", &options, path, Path::new(".")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod configured_provider_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn required(name: &str) -> PathBuf {
+        let path =
+            PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("required {name}")));
+        assert!(
+            path.is_absolute() && path.is_file(),
+            "{name} requires an actual absolute provider path"
+        );
+        path
+    }
+    fn arg(path: &Path) -> String {
+        rustpy_deploy::exec::sh_quote(&path.to_string_lossy())
+    }
+    fn literal(path: &Path) -> String {
+        serde_json::to_string(&path.to_string_lossy()).unwrap()
+    }
+    fn logging(log: &Path, provider: &str) -> String {
+        format!("const stat=fs.readFileSync('/proc/self/stat','utf8');const start=stat.slice(stat.lastIndexOf(')')+1).trim().split(/\\s+/)[19];fs.appendFileSync({},JSON.stringify({{provider:{},pid:process.pid,start,cwd:process.cwd()}})+'\\n');", literal(log), serde_json::to_string(provider).unwrap())
+    }
+    fn receipts(log: &Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+    fn assert_retired(log: &Path, project: &Path) {
+        for receipt in receipts(log) {
+            assert_eq!(receipt["cwd"], project.to_string_lossy().as_ref());
+            let pid = receipt["pid"].as_u64().unwrap();
+            let captured = receipt["start"].as_str().unwrap();
+            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                let now = stat
+                    .rsplit_once(')')
+                    .unwrap()
+                    .1
+                    .split_whitespace()
+                    .nth(19)
+                    .unwrap();
+                assert_ne!(
+                    now, captured,
+                    "actual Node provider must physically retire, not merely publish output"
+                );
+            }
+        }
+    }
+    fn options(node: &Path, cli: &Path, config: &Path, eslint: bool) -> WebTool {
+        WebTool {
+            enabled: true,
+            executable: node.to_string_lossy().into_owned(),
+            arguments: format!(
+                "{} --config {}{}",
+                arg(cli),
+                arg(config),
+                if eslint { " --no-config-lookup" } else { "" }
+            ),
+            masks: "*.js".into(),
+        }
+    }
+
+    #[test]
+    #[ignore = "requires explicit RUSTPY_WEB_SAVE_ADMITTED=1, NODE/PRETTIER_CLI/ESLINT_CLI paths and private TEST_ROOT; Prettier 3 and ESLint 9, Linux"]
+    fn configured_prettier_eslint_and_watcher_publish_real_checked_save_candidates() {
+        std::fs::read_to_string("/proc/self/stat")
+            .expect("configured provider identity acceptance requires live Linux /proc; never silently skips");
+        assert_eq!(
+            std::env::var("RUSTPY_WEB_SAVE_ADMITTED").as_deref(),
+            Ok("1")
+        );
+        let node = required("RUSTPY_TEST_NODE");
+        let prettier = required("RUSTPY_TEST_PRETTIER_CLI");
+        let eslint = required("RUSTPY_TEST_ESLINT_CLI");
+        let admitted = PathBuf::from(
+            std::env::var_os("RUSTPY_WEB_SAVE_TEST_ROOT")
+                .expect("private existing test root required"),
+        );
+        assert!(admitted.is_absolute() && admitted.is_dir());
+        let root = tempfile::tempdir_in(admitted).unwrap();
+        let root = root.path();
+        let log = root.join("actual-provider-receipts.jsonl");
+        let prettier_config = root.join("prettier.config.cjs");
+        std::fs::write(
+            &prettier_config,
+            format!(
+                "const fs=require('node:fs');{}module.exports={{singleQuote:true,semi:false}};",
+                logging(&log, "prettier")
+            ),
+        )
+        .unwrap();
+        let eslint_config = root.join("eslint.config.mjs");
+        std::fs::write(&eslint_config, format!("import fs from 'node:fs';{}export default [{{files:['**/*.js'],languageOptions:{{ecmaVersion:2022,sourceType:'module'}},rules:{{quotes:['error','double'],semi:['error','always'],'no-var':'error','prefer-const':'error'}}}}];", logging(&log,"eslint"))).unwrap();
+        let source = "var value={x:'hello'};console.log(value)\n";
+        let expected = "const value = { x: \"hello\" };\nconsole.log(value);\n";
+        let path = root.join("actual source.js");
+        std::fs::write(&path, source).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root);
+        settings.save_actions.prettier = options(&node, &prettier, &prettier_config, false);
+        settings.save_actions.eslint = options(&node, &eslint, &eslint_config, true);
+        settings.save_actions.run_file_watchers = false;
+        settings.save_actions.upload = false;
+        let mut app = IdeApp::new(settings, Some(root.into()));
+        app.open_file(&path);
+        let tab = app.active.unwrap();
+        assert!(app.save_tab(tab), "{:?}", app.status);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        assert_eq!(app.tabs[tab].state.doc.text(), expected);
+        assert!(!app.tabs[tab].state.doc.is_modified());
+        let initial = receipts(&log);
+        assert_eq!(
+            initial
+                .iter()
+                .map(|r| r["provider"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["prettier", "eslint"],
+            "both installed providers actually run in save order"
+        );
+        assert_retired(&log, root);
+        assert!(app.tabs[tab].state.doc.undo().is_some());
+        assert_eq!(
+            app.tabs[tab].state.doc.text(),
+            source,
+            "combined candidate publication is one undoable save edit"
+        );
+
+        // Dirty read-only source and safe mode must refuse before either real
+        // provider config executes. The config receipt is an invocation witness.
+        app.safe_mode = true;
+        let version = app.tabs[tab].state.doc.version();
+        assert!(!app.save_tab(tab));
+        assert_eq!(receipts(&log).len(), initial.len());
+        assert_eq!(app.tabs[tab].state.doc.version(), version);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        app.safe_mode = false;
+        app.dialog = Dialog::None;
+        let original_permissions = std::fs::metadata(&path).unwrap().permissions();
+        let mut readonly = original_permissions.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&path, readonly).unwrap();
+        assert!(!app.save_tab(tab));
+        assert_eq!(receipts(&log).len(), initial.len());
+        assert_eq!(app.tabs[tab].state.doc.version(), version);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        std::fs::set_permissions(&path, original_permissions).unwrap();
+        app.dialog = Dialog::None;
+
+        // A genuine Prettier config provides a bounded coordination barrier,
+        // not a formatter shim. Another writer changes disk after the App has
+        // captured its baseline but before the real candidate is returned.
+        let stale_path = root.join("stale source.js");
+        std::fs::write(&stale_path, source).unwrap();
+        app.open_file(&stale_path);
+        let stale_tab = app.active.unwrap();
+        let marker = root.join("provider-entered");
+        let release = root.join("provider-release");
+        let barrier_config = root.join("barrier.prettier.cjs");
+        std::fs::write(&barrier_config, format!("const fs=require('node:fs');{}fs.writeFileSync({},'entered');const until=Date.now()+10000;while(!fs.existsSync({})){{if(Date.now()>until)throw new Error('fixture barrier timed out');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);}}module.exports={{singleQuote:true,semi:false}};",logging(&log,"prettier-stale"),literal(&marker),literal(&release))).unwrap();
+        app.settings.save_actions.prettier = options(&node, &prettier, &barrier_config, false);
+        app.settings.save_actions.eslint.enabled = false;
+        let stale_version = app.tabs[stale_tab].state.doc.version();
+        let external = "// an independent writer changed this file\n";
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| -> Result<(), String> {
+                let deadline = Instant::now() + Duration::from_secs(8);
+                while !marker.exists() {
+                    if Instant::now() >= deadline {
+                        return Err("actual Prettier never loaded admitted config".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let written = std::fs::write(&stale_path, external).map_err(|e| e.to_string());
+                let released = std::fs::write(&release, "release").map_err(|e| e.to_string());
+                written.and(released)
+            });
+            let saved = app.save_tab(stale_tab);
+            writer.join().unwrap().unwrap();
+            assert!(
+                !saved,
+                "stale disk baseline must reject real formatted candidate"
+            );
+        });
+        assert_eq!(app.tabs[stale_tab].state.doc.version(), stale_version);
+        assert_eq!(app.tabs[stale_tab].state.doc.text(), source);
+        assert_eq!(std::fs::read_to_string(&stale_path).unwrap(), external);
+        assert_retired(&log, root);
+
+        // Actual successful save queues an installed Prettier watcher. Its
+        // physical RunSession completes before reconciliation publishes disk.
+        app.settings.save_actions.prettier.enabled = false;
+        app.settings.save_actions.run_file_watchers = true;
+        app.settings
+            .file_watchers
+            .push(rustpy_settings::FileWatcher {
+                name: "Actual installed Prettier".into(),
+                enabled: true,
+                pattern: "watch*.js".into(),
+                program: node.to_string_lossy().into_owned(),
+                arguments: format!(
+                    "{} --config {} --write $FilePath$",
+                    arg(&prettier),
+                    arg(&prettier_config)
+                ),
+                output_paths: "$FilePath$".into(),
+                debounce_ms: 0,
+                ..Default::default()
+            });
+        let watched = root.join("watch actual.js");
+        std::fs::write(&watched, "// disk baseline\n").unwrap();
+        app.open_file(&watched);
+        let watched_tab = app.active.unwrap();
+        app.tabs[watched_tab]
+            .state
+            .doc
+            .set_text("const watch={π:'hello'}\n", &[], &[])
+            .unwrap();
+        app.dialog = Dialog::None;
+        assert!(app.save_tab(watched_tab));
+        assert!(
+            !app.file_watcher_pending_labels().is_empty(),
+            "actual changed save queues watcher"
+        );
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            app.run_panel.poll();
+            app.file_watchers_tick(&ctx);
+            app.reconcile_external_changes();
+            let sessions = app
+                .run_panel
+                .sessions
+                .iter()
+                .filter(|s| s.name == "File watcher: Actual installed Prettier")
+                .collect::<Vec<_>>();
+            if let Some(session) = sessions.first() {
+                if !session.is_running()
+                    && app.tabs[watched_tab].state.doc.text() == "const watch = { π: 'hello' }\n"
+                {
+                    assert_eq!(sessions.len(), 1);
+                    assert_eq!(session.status, rustpy_run::SessionStatus::Exited(0));
+                    break;
+                }
+            }
+            if Instant::now() >= deadline {
+                app.stop_file_watchers();
+                panic!(
+                    "actual installed watcher did not finish/reconcile: {:?}",
+                    app.status
+                );
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&watched).unwrap(),
+            "const watch = { π: 'hello' }\n"
+        );
+        assert!(!app.tabs[watched_tab].state.doc.is_modified());
+        assert_eq!(
+            receipts(&log)
+                .iter()
+                .map(|r| r["provider"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["prettier", "eslint", "prettier-stale", "prettier"]
+        );
+        assert_retired(&log, root);
     }
 }
