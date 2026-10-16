@@ -10242,16 +10242,19 @@ impl IdeApp {
                         let stopped = self.debug.as_ref().is_some_and(|d| d.is_stopped());
                         ui.horizontal(|ui| {
                             if ui
-                                .add_enabled(stopped, egui::Button::new(crate::i18n::tr_static("Evaluate")))
+                                .add_enabled(
+                                    stopped,
+                                    egui::Button::new(crate::i18n::tr_static("Evaluate")),
+                                )
                                 .clicked()
                             {
                                 evaluate = true;
                             }
                             if !stopped {
                                 ui.label(
-                                    egui::RichText::new(
-                                        crate::i18n::tr_static("Program must be suspended at a breakpoint"),
-                                    )
+                                    egui::RichText::new(crate::i18n::tr_static(
+                                        "Program must be suspended at a breakpoint",
+                                    ))
                                     .color(theme.text_dim),
                                 );
                             }
@@ -10294,51 +10297,56 @@ impl IdeApp {
                     self.settings.editor.font_size.max(10.0),
                     crate::theme::mono_family(false, false),
                 );
-                egui::Window::new(crate::i18n::tr_fmt("Quick Definition — {title}", &[("title", &title)]))
-                    .collapsible(false)
-                    .resizable(true)
-                    .default_width(640.0)
-                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                    .open(&mut open)
-                    .show(ctx, |ui| {
-                        egui::ScrollArea::both().max_height(360.0).show(ui, |ui| {
-                            egui::Frame::new()
-                                .fill(rgb(self.scheme.editor.background))
-                                .inner_margin(egui::Margin::same(6))
-                                .show(ui, |ui| {
-                                    for (i, l) in text.lines().enumerate() {
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                egui::RichText::new(format!("{:>4}", line + i))
-                                                    .font(mono.clone())
-                                                    .color(theme.text_dim),
-                                            );
-                                            ui.label(
-                                                egui::RichText::new(l)
-                                                    .font(mono.clone())
-                                                    .color(rgb(self.scheme.editor.foreground)),
-                                            );
-                                        });
-                                    }
-                                });
-                        });
-                        ui.horizontal(|ui| {
-                            if ui.button(crate::i18n::tr_static("Edit Source (F4)")).clicked()
-                                || ui.input(|i| i.key_pressed(egui::Key::F4))
-                            {
-                                go = true;
-                            }
-                            ui.label(
-                                egui::RichText::new(path.display().to_string())
-                                    .color(theme.text_dim)
-                                    .small(),
-                            );
-                        });
-                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            go = false;
-                            esc = true;
-                        }
+                egui::Window::new(crate::i18n::tr_fmt(
+                    "Quick Definition — {title}",
+                    &[("title", &title)],
+                ))
+                .collapsible(false)
+                .resizable(true)
+                .default_width(640.0)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::both().max_height(360.0).show(ui, |ui| {
+                        egui::Frame::new()
+                            .fill(rgb(self.scheme.editor.background))
+                            .inner_margin(egui::Margin::same(6))
+                            .show(ui, |ui| {
+                                for (i, l) in text.lines().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!("{:>4}", line + i))
+                                                .font(mono.clone())
+                                                .color(theme.text_dim),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(l)
+                                                .font(mono.clone())
+                                                .color(rgb(self.scheme.editor.foreground)),
+                                        );
+                                    });
+                                }
+                            });
                     });
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(crate::i18n::tr_static("Edit Source (F4)"))
+                            .clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::F4))
+                        {
+                            go = true;
+                        }
+                        ui.label(
+                            egui::RichText::new(path.display().to_string())
+                                .color(theme.text_dim)
+                                .small(),
+                        );
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        go = false;
+                        esc = true;
+                    }
+                });
                 if esc {
                     open = false;
                 }
@@ -10382,7 +10390,9 @@ impl IdeApp {
                 .open(&mut open)
                 .show(ctx, |ui| {
                     if is_new {
-                        ui.label(crate::i18n::tr_static("Type a digit or letter for the mnemonic bookmark:"));
+                        ui.label(crate::i18n::tr_static(
+                            "Type a digit or letter for the mnemonic bookmark:",
+                        ));
                     } else {
                         ui.label(crate::i18n::tr_static("Description:"));
                     }
@@ -10489,7 +10499,10 @@ impl IdeApp {
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .show(ctx, |ui| {
-                        ui.label(crate::i18n::tr_fmt("Save changes to {title}?", &[("title", &title)]));
+                        ui.label(crate::i18n::tr_fmt(
+                            "Save changes to {title}?",
+                            &[("title", &title)],
+                        ));
                         ui.horizontal(|ui| {
                             if ui.button(crate::i18n::tr_static("Save")).clicked() {
                                 decision = Some(layout::CloseAnswer::Save);
@@ -10529,9 +10542,12 @@ impl IdeApp {
                     .open(&mut open)
                     .show(ctx, |ui| {
                         ui.label(
-                            egui::RichText::new(crate::i18n::tr_fmt("in {path}", &[("path", &dir.display())]))
-                                .color(theme.text_dim)
-                                .small(),
+                            egui::RichText::new(crate::i18n::tr_fmt(
+                                "in {path}",
+                                &[("path", &dir.display())],
+                            ))
+                            .color(theme.text_dim)
+                            .small(),
                         );
                         let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
                         if r.gained_focus() {
@@ -10638,7 +10654,16 @@ impl IdeApp {
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
                     .show(ctx, |ui| {
-                        ui.label(crate::i18n::tr_fmt("Rename {file}", &[("file", &path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())]));
+                        ui.label(crate::i18n::tr_fmt(
+                            "Rename {file}",
+                            &[(
+                                "file",
+                                &path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default(),
+                            )],
+                        ));
                         let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
                         r.request_focus();
                         if (r.lost_focus() || r.has_focus())
@@ -10719,15 +10744,23 @@ impl IdeApp {
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
                     .show(ctx, |ui| {
-                        ui.label(crate::i18n::tr_fmt("{path} changed or was removed on disk. Choose which version to keep.", &[("path", &path.display())]));
+                        ui.label(crate::i18n::tr_fmt(
+                            "{path} changed or was removed on disk. Choose which version to keep.",
+                            &[("path", &path.display())],
+                        ));
                         ui.horizontal(|ui| {
                             if ui
-                                .button(crate::i18n::tr_static("Reload from disk (lose editor changes)"))
+                                .button(crate::i18n::tr_static(
+                                    "Reload from disk (lose editor changes)",
+                                ))
                                 .clicked()
                             {
                                 reload = true;
                             }
-                            if ui.button(crate::i18n::tr_static("Keep editor version")).clicked() {
+                            if ui
+                                .button(crate::i18n::tr_static("Keep editor version"))
+                                .clicked()
+                            {
                                 keep = true;
                             }
                         });
@@ -10805,7 +10838,13 @@ impl IdeApp {
                         if let Some(e) = errors.first() {
                             ui.colored_label(
                                 theme.error,
-                                crate::i18n::tr_fmt("{message} (at {offset})", &[("message", &e.message), ("offset", &usize::from(e.range.start()))]),
+                                crate::i18n::tr_fmt(
+                                    "{message} (at {offset})",
+                                    &[
+                                        ("message", &e.message),
+                                        ("offset", &usize::from(e.range.start())),
+                                    ],
+                                ),
                             );
                         }
                         ui.horizontal(|ui| {
@@ -10828,7 +10867,10 @@ impl IdeApp {
                         );
                         ui.separator();
                         if rx.is_some() {
-                            ui.label(egui::RichText::new(crate::i18n::tr_static("Running…")).color(theme.text_dim));
+                            ui.label(
+                                egui::RichText::new(crate::i18n::tr_static("Running…"))
+                                    .color(theme.text_dim),
+                            );
                         }
                         if let Some(e) = &error {
                             ui.colored_label(theme.error, e);
@@ -10836,9 +10878,12 @@ impl IdeApp {
                         if let Some(m) = &result {
                             if m.matched {
                                 ui.label(
-                                    egui::RichText::new(crate::i18n::tr_fmt("Matches: {count}", &[("count", &m.spans.len())]))
-                                        .color(theme.success)
-                                        .strong(),
+                                    egui::RichText::new(crate::i18n::tr_fmt(
+                                        "Matches: {count}",
+                                        &[("count", &m.spans.len())],
+                                    ))
+                                    .color(theme.success)
+                                    .strong(),
                                 );
                                 let mut job = egui::text::LayoutJob::default();
                                 let mut pos = 0usize;
@@ -10955,7 +11000,10 @@ impl IdeApp {
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
                     .show(ctx, |ui| {
-                        ui.label(crate::i18n::tr_fmt("Rename {path} and update imports across the project", &[("path", &path.display())]));
+                        ui.label(crate::i18n::tr_fmt(
+                            "Rename {path} and update imports across the project",
+                            &[("path", &path.display())],
+                        ));
                         let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(300.0));
                         r.request_focus();
                         if (r.lost_focus() || r.has_focus())
@@ -11381,7 +11429,9 @@ impl IdeApp {
                                 .collapsible(false)
                                 .show(ctx, |ui| {
                                     crate::a11y::spinner(ui);
-                                    ui.label(crate::i18n::tr_static("Listing registered distributions…"));
+                                    ui.label(crate::i18n::tr_static(
+                                        "Listing registered distributions…",
+                                    ));
                                     cancel = ui.button(crate::i18n::tr_static("Cancel")).clicked();
                                 });
                             if !cancel {
@@ -11509,7 +11559,9 @@ impl IdeApp {
                             crate::markdown_view::render_markdown(ui, &theme, HELP_TEXT, 14.0);
                         });
                         if ui
-                            .button(crate::i18n::tr_static("Welcome / Accessibility guides and bundled HTML…"))
+                            .button(crate::i18n::tr_static(
+                                "Welcome / Accessibility guides and bundled HTML…",
+                            ))
                             .clicked()
                         {
                             self.help_action(Action::WelcomeGuide, ctx);
@@ -11576,7 +11628,9 @@ impl IdeApp {
                         if ui.button(crate::i18n::tr_static("Copy Info")).clicked() {
                             ctx.copy_text(info);
                         }
-                        ui.label(crate::i18n::tr_static("Built with egui. Fonts: rustphp Mono (OFL)."));
+                        ui.label(crate::i18n::tr_static(
+                            "Built with egui. Fonts: rustphp Mono (OFL).",
+                        ));
                     });
                 if open {
                     self.dialog = Dialog::About;
@@ -11602,7 +11656,16 @@ impl IdeApp {
                 let mut open = true;
                 let mut resolve: Option<String> = None;
                 let mut esc = false;
-                let title = crate::i18n::tr_fmt("Resolve Conflict — {file}", &[("file", &path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())]);
+                let title = crate::i18n::tr_fmt(
+                    "Resolve Conflict — {file}",
+                    &[(
+                        "file",
+                        &path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    )],
+                );
                 egui::Window::new(title)
                     .collapsible(false)
                     .resizable(true)
@@ -11661,65 +11724,70 @@ impl IdeApp {
                     .as_ref()
                     .map(|p| p.root.clone())
                     .unwrap_or_default();
-                egui::Window::new(crate::i18n::tr_fmt("Compare with Branch '{branch}'", &[("branch", &branch)]))
-                    .collapsible(false)
-                    .resizable(true)
-                    .default_size([1000.0, 600.0])
-                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                    .open(&mut open)
-                    .show(ctx, |ui| {
-                        egui::Panel::left("cmp_branch_files")
-                            .resizable(true)
-                            .default_size(320.0)
-                            .show(ui, |ui| {
-                                egui::ScrollArea::vertical()
-                                    .id_salt("cmp_branch_list")
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        if diffs.is_empty() {
-                                            ui.label(
-                                                egui::RichText::new(crate::i18n::tr_static("No differences"))
-                                                    .color(theme.text_dim),
-                                            );
+                egui::Window::new(crate::i18n::tr_fmt(
+                    "Compare with Branch '{branch}'",
+                    &[("branch", &branch)],
+                ))
+                .collapsible(false)
+                .resizable(true)
+                .default_size([1000.0, 600.0])
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    egui::Panel::left("cmp_branch_files")
+                        .resizable(true)
+                        .default_size(320.0)
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("cmp_branch_list")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    if diffs.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new(crate::i18n::tr_static(
+                                                "No differences",
+                                            ))
+                                            .color(theme.text_dim),
+                                        );
+                                    }
+                                    for (i, d) in diffs.iter().enumerate() {
+                                        let rel = d
+                                            .path
+                                            .strip_prefix(&root)
+                                            .unwrap_or(&d.path)
+                                            .display()
+                                            .to_string();
+                                        let color =
+                                            crate::git_panel::status_color(d.status, &theme)
+                                                .unwrap_or(theme.text);
+                                        if ui
+                                            .selectable_label(
+                                                i == selected,
+                                                egui::RichText::new(format!(
+                                                    "{rel}  +{} −{}",
+                                                    d.additions, d.deletions
+                                                ))
+                                                .color(color),
+                                            )
+                                            .clicked()
+                                        {
+                                            selected = i;
                                         }
-                                        for (i, d) in diffs.iter().enumerate() {
-                                            let rel = d
-                                                .path
-                                                .strip_prefix(&root)
-                                                .unwrap_or(&d.path)
-                                                .display()
-                                                .to_string();
-                                            let color =
-                                                crate::git_panel::status_color(d.status, &theme)
-                                                    .unwrap_or(theme.text);
-                                            if ui
-                                                .selectable_label(
-                                                    i == selected,
-                                                    egui::RichText::new(format!(
-                                                        "{rel}  +{} −{}",
-                                                        d.additions, d.deletions
-                                                    ))
-                                                    .color(color),
-                                                )
-                                                .clicked()
-                                            {
-                                                selected = i;
-                                            }
-                                        }
-                                    });
-                            });
-                        egui::ScrollArea::both()
-                            .id_salt("cmp_branch_patch")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                if let Some(d) = diffs.get(selected) {
-                                    crate::git_panel::diff_text_ui(ui, &theme, &d.patch);
-                                }
-                            });
-                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            esc = true;
-                        }
-                    });
+                                    }
+                                });
+                        });
+                    egui::ScrollArea::both()
+                        .id_salt("cmp_branch_patch")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if let Some(d) = diffs.get(selected) {
+                                crate::git_panel::diff_text_ui(ui, &theme, &d.patch);
+                            }
+                        });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        esc = true;
+                    }
+                });
                 if open && !esc {
                     self.dialog = Dialog::CompareBranch {
                         branch,

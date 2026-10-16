@@ -18,7 +18,7 @@ mod support;
 use std::collections::{HashMap, HashSet};
 
 use support::{
-    COMPLETE_LOCALES, Entry, PARTIAL_LOCALES, Tok, UiStrings, placeholders, read_catalog, tokenize,
+    placeholders, read_catalog, tokenize, Entry, Tok, UiStrings, COMPLETE_LOCALES, PARTIAL_LOCALES,
 };
 
 fn ui() -> UiStrings {
