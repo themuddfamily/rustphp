@@ -937,7 +937,8 @@ impl IdeApp {
                 self.markdown_workspace.artifacts.push(artifact);
                 continue;
             }
-            let current = self.builtin_plugin_enabled("markdown")
+            let current = !self.project_safe_mode()
+                && self.builtin_plugin_enabled("markdown")
                 && self
                     .project
                     .as_ref()
@@ -1093,3 +1094,6 @@ mod tests {
         assert!(app.run_panel.sessions.is_empty());
     }
 }
+
+#[cfg(test)]
+mod configured_export_tests;
