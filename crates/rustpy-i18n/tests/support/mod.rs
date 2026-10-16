@@ -313,8 +313,12 @@ pub fn fn_strings(toks: &[Tok], type_name: &str, fn_name: &str) -> Vec<String> {
         // The actual UI title now translates self.stable_name(). Follow only
         // explicit same-impl self method calls, never unrelated sibling methods.
         for call in body.windows(4) {
-            if let [Tok::Ident(receiver), Tok::Punct('.'), Tok::Ident(method), Tok::Punct('(')] =
-                call
+            if let [
+                Tok::Ident(receiver),
+                Tok::Punct('.'),
+                Tok::Ident(method),
+                Tok::Punct('('),
+            ] = call
             {
                 if receiver == "self" {
                     pending.push(method.clone());
@@ -372,15 +376,37 @@ fn call_args(toks: &[Tok], open: usize) -> Vec<Range<usize>> {
 fn literal_arg(arg: &[Tok]) -> Option<(String, bool)> {
     match arg {
         [Tok::Str(s)] => Some((s.clone(), false)),
-        [path @ .., Tok::Ident(f), Tok::Punct('('), Tok::Str(s), Tok::Punct(')')]
-            if matches!(f.as_str(), "tr" | "tr_static")
-                && path
-                    .iter()
-                    .all(|t| matches!(t, Tok::Ident(_) | Tok::Punct(':'))) =>
+        [
+            path @ ..,
+            Tok::Ident(f),
+            Tok::Punct('('),
+            Tok::Str(s),
+            Tok::Punct(')'),
+        ] if matches!(f.as_str(), "tr" | "tr_static")
+            && path
+                .iter()
+                .all(|t| matches!(t, Tok::Ident(_) | Tok::Punct(':'))) =>
         {
             Some((s.clone(), true))
         }
-        _ => None,
+        _ => {
+            // Formatted messages keep their source key literal and opaque data
+            // arguments separate. Their placeholders are checked by catalogs.rs.
+            let function = arg.iter().position(|token| {
+                is_ident(Some(token), "tr_fmt") || is_ident(Some(token), "tr_n")
+            })?;
+            if !arg[..function]
+                .iter()
+                .all(|token| matches!(token, Tok::Ident(_) | Tok::Punct(':')))
+                || !is_punct(arg.get(function + 1), '(')
+            {
+                return None;
+            }
+            match arg.get(function + 2) {
+                Some(Tok::Str(source)) => Some((source.clone(), true)),
+                _ => None,
+            }
+        }
     }
 }
 
@@ -476,7 +502,9 @@ pub fn menu_strings(toks: &[Tok]) -> MenuStrings {
             "new" if type_before(toks, i) == Some("Button") => {
                 (literal_arg_of(toks, i + 1, 0), &mut out.labels)
             }
-            "label" if method => (literal_arg_of(toks, i + 1, 0), &mut out.labels),
+            "label" | "button" | "small_button" if method => {
+                (literal_arg_of(toks, i + 1, 0), &mut out.labels)
+            }
             "on_hover_text" | "on_disabled_hover_text" if method => {
                 (literal_arg_of(toks, i + 1, 0), &mut out.hover_texts)
             }
@@ -493,6 +521,74 @@ pub fn menu_strings(toks: &[Tok]) -> MenuStrings {
     let (outer, inner): (Vec<_>, Vec<_>) = menus.into_iter().partition(|(d, _)| Some(*d) == top);
     out.menus = outer.into_iter().map(|(_, l)| l).collect();
     out.submenus = inner.into_iter().map(|(_, l)| l).collect();
+    out
+}
+
+/// Source literals which are deliberately data/code or language-neutral symbols
+/// in the central dialog renderer. Never exempt a human sentence or field name.
+const VERBATIM_DIALOG_LITERALS: &[&str] = &[
+    "IGNORECASE|MULTILINE|VERBOSE", // Python regex flag expression.
+    "python3",                      // Executable example, not the "Python:" field label.
+    "RustPy",                       // Product name.
+    "#",
+    "◀",
+    "▶", // Table index and paging symbols.
+];
+
+/// Ordinary literal labels in `IdeApp::dialogs`, including rich text and text
+/// entry hints. Paths, user data and provider diagnostics remain opaque values;
+/// translated format strings are extracted without treating their arguments as
+/// catalog keys. This deliberately does not scan arbitrary code string literals.
+pub fn dialog_strings(toks: &[Tok]) -> MenuStrings {
+    let Some(function) = first_from(toks, 0, toks.len(), |i| {
+        is_ident(toks.get(i), "fn") && is_ident(toks.get(i + 1), "dialogs")
+    }) else {
+        return MenuStrings::default();
+    };
+    let Some(open) = first_from(toks, function, toks.len(), |i| is_punct(toks.get(i), '{')) else {
+        return MenuStrings::default();
+    };
+    let mut out = MenuStrings::default();
+    for i in open..closing(toks, open) {
+        let Some(Tok::Ident(name)) = toks.get(i) else {
+            continue;
+        };
+        let argument = if is_method_call(toks, i) {
+            match name.as_str() {
+                "label"
+                | "button"
+                | "small_button"
+                | "heading"
+                | "hint_text"
+                | "menu_button"
+                | "on_hover_text"
+                | "on_disabled_hover_text" => Some(0),
+                "checkbox" | "selectable_label" | "colored_label" => Some(1),
+                _ => None,
+            }
+        } else if name == "new" {
+            match type_before(toks, i) {
+                Some("Window" | "RichText" | "Button") => Some(0),
+                Some("Checkbox") => Some(1),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let Some((label, translated)) = argument.and_then(|n| literal_arg_of(toks, i + 1, n))
+        else {
+            continue;
+        };
+        if VERBATIM_DIALOG_LITERALS.contains(&label.as_str()) {
+            continue;
+        }
+        if !translated {
+            out.untranslated.push(label.clone());
+        }
+        out.labels.push(label);
+    }
+    out.labels = dedup(out.labels);
+    out.untranslated = dedup(out.untranslated);
     out
 }
 
@@ -573,6 +669,12 @@ pub struct UiStrings {
     /// Every `src/**/*.rs`: literals passed to `tr`, `tr_static`, `tr_fmt`
     /// and `tr_n`.
     pub tr_calls: Vec<String>,
+    /// Ordinary central dialog labels/hints, including rich text.
+    pub dialogs: Vec<String>,
+    /// Dynamic Tip-of-the-Day catalog keys.
+    pub tips: Vec<String>,
+    /// Ordinary dialog literals rendered without a translation call.
+    pub untranslated_dialogs: Vec<String>,
     /// Menu bar literals shown without translation (see
     /// [`MenuStrings::untranslated`]); not part of [`UiStrings::groups`].
     pub untranslated: Vec<String>,
@@ -598,6 +700,7 @@ impl UiStrings {
             tr.extend(tr_calls(&tokenize(&read(&file)?)));
         }
         let menu = menu_strings(&app);
+        let dialogs = dialog_strings(&app);
         Ok(UiStrings {
             actions: action_texts(&actions),
             menus: menu.menus,
@@ -610,6 +713,9 @@ impl UiStrings {
             settings_pages: fn_strings(&settings, "SettingsPage", "title"),
             settings_tree: const_strings(&settings, "TREE"),
             tr_calls: dedup(tr),
+            dialogs: dialogs.labels,
+            tips: const_strings(&app, "TIPS"),
+            untranslated_dialogs: dialogs.untranslated,
             untranslated: menu.untranslated,
         })
     }
@@ -627,6 +733,11 @@ impl UiStrings {
             ("settings pages (SettingsPage::title)", &self.settings_pages),
             ("settings tree (settings_ui.rs TREE)", &self.settings_tree),
             ("tr() calls (src/**/*.rs)", &self.tr_calls),
+            (
+                "central dialog labels/hints (app.rs dialogs)",
+                &self.dialogs,
+            ),
+            ("Tip of the Day (app.rs TIPS)", &self.tips),
         ]
     }
 

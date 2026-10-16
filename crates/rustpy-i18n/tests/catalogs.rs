@@ -18,7 +18,7 @@ mod support;
 use std::collections::{HashMap, HashSet};
 
 use support::{
-    placeholders, read_catalog, tokenize, Entry, Tok, UiStrings, COMPLETE_LOCALES, PARTIAL_LOCALES,
+    COMPLETE_LOCALES, Entry, PARTIAL_LOCALES, Tok, UiStrings, placeholders, read_catalog, tokenize,
 };
 
 fn ui() -> UiStrings {
@@ -173,6 +173,13 @@ fn coverage_gaps_are_reported_not_fatal() {
             "menu bar literals shown without tr()",
             ui.untranslated.iter().map(|s| format!("  {s:?}")).collect(),
         ),
+        (
+            "dialog literals shown without tr()",
+            ui.untranslated_dialogs
+                .iter()
+                .map(|s| format!("  {s:?}"))
+                .collect(),
+        ),
     ] {
         if !problems.is_empty() {
             println!("{title}:\n{}", report(&problems));
@@ -222,6 +229,108 @@ fn menu_bar_literals_are_translated() {
         ui.untranslated.is_empty(),
         "wrap these menu bar literals in crate::i18n::tr_static(…): {:?}",
         ui.untranslated
+    );
+}
+
+#[test]
+fn ordinary_central_dialog_literals_are_translated() {
+    let ui = ui();
+    assert!(
+        ui.untranslated_dialogs.is_empty(),
+        "ordinary dialog labels must use translation calls: {:?}",
+        ui.untranslated_dialogs
+    );
+    for label in [
+        "Make Writable",
+        "Preview in Safe Mode",
+        "Expression",
+        "Filter rows",
+        "Change the file's disk attribute and allow editing?",
+    ] {
+        assert!(
+            ui.dialogs.iter().any(|key| key == label),
+            "actual dialog consumer missing: {label}"
+        );
+        for code in COMPLETE_LOCALES {
+            assert!(
+                is_translated(catalog_map(code).get(label)),
+                "{code} lacks actual dialog key {label}"
+            );
+        }
+    }
+    assert_eq!(
+        ui.tips.len(),
+        10,
+        "all dynamic Tip-of-the-Day source keys are extracted"
+    );
+}
+
+#[test]
+fn localized_dialog_formats_preserve_opaque_unicode_names_and_paths() {
+    let value = "项目/quote' {untouched}/π.py";
+    for code in COMPLETE_LOCALES {
+        for source in ["Save changes to {title}?", "Quick Definition — {title}"] {
+            let translated = rustpy_i18n::tr_in(code, source);
+            assert_ne!(translated.as_ref(), source, "{code}: dialog fallback");
+            let rendered = rustpy_i18n::fill(&translated, &[("title", &value)]);
+            assert!(rendered.contains(value), "opaque user text changed: {code}");
+            assert!(!rendered.contains("{title}"));
+        }
+        let template =
+            rustpy_i18n::tr_in(code, "Rename {path} and update imports across the project");
+        let rendered = rustpy_i18n::fill(&template, &[("path", &value)]);
+        assert!(rendered.contains(value));
+        assert!(!rendered.contains("{path}"));
+    }
+}
+
+#[test]
+fn direct_menu_buttons_and_dialog_widgets_cannot_silently_escape_extraction() {
+    let source = r##"
+        fn menu_bar(&mut self, ui: &mut Ui) {
+            ui.button("Untranslated action");
+            ui.small_button(tr_static("Translated action"));
+        }
+        fn other() { ui.label("Not a dialog"); }
+        fn dialogs(&mut self, ctx: &Context) {
+            Window::new(tr_static("Title")).show(ctx, |ui| {
+                ui.label("Untranslated body");
+                ui.button(tr_static("Translated button"));
+                ui.label(RichText::new("Untranslated rich text").strong());
+                TextEdit::singleline(&mut text).hint_text("Untranslated hint");
+                ui.label(crate::i18n::tr_fmt("Save {path}?", &[("path", &path)]));
+                ui.label(path.display().to_string());
+                ui.label(provider_diagnostic);
+                ui.heading("RustPy");
+                TextEdit::singleline(&mut regex).hint_text("IGNORECASE|MULTILINE|VERBOSE");
+                TextEdit::singleline(&mut executable).hint_text("python3");
+                ui.label("#"); Button::new("◀"); Button::new("▶");
+            });
+        }
+    "##;
+    let tokens = tokenize(source);
+    let menu = support::menu_strings(&tokens);
+    assert_eq!(menu.labels, ["Untranslated action", "Translated action"]);
+    assert_eq!(menu.untranslated, ["Untranslated action"]);
+    let dialogs = support::dialog_strings(&tokens);
+    assert_eq!(
+        dialogs.labels,
+        [
+            "Title",
+            "Untranslated body",
+            "Translated button",
+            "Untranslated rich text",
+            "Untranslated hint",
+            "Save {path}?"
+        ]
+    );
+    assert_eq!(
+        dialogs.untranslated,
+        [
+            "Untranslated body",
+            "Untranslated rich text",
+            "Untranslated hint"
+        ]
     );
 }
 
