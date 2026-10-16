@@ -315,7 +315,16 @@ impl WorkspaceStore {
             fields.push("run_configurations");
         }
         if let Some(value) = &patch.interpreter {
-            let value = value.as_ref().map(|p| self.key(p));
+            // The selected executable path is SDK authority: two virtualenvs
+            // can symlink to the same base Python but load different prefixes
+            // and packages. File identity normalization would erase that choice.
+            let value = value.as_ref().map(|path| {
+                if path.is_absolute() {
+                    path.clone()
+                } else {
+                    self.project.join(path)
+                }
+            });
             merge(&base.interpreter, &ws.interpreter, &value, "interpreter")?;
             ws.interpreter = value;
             fields.push("interpreter");
@@ -1176,5 +1185,83 @@ mod tests {
             Err(WorkspaceError::Conflict(_))
         ));
         assert_eq!(std::fs::read(path).unwrap(), b"{\"external\":true}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interpreter_symlinks_preserve_distinct_sdk_authority_and_stale_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let base_python = root.join("base-python");
+        std::fs::write(&base_python, b"owned executable identity fixture").unwrap();
+        for sdk in ["first-venv", "second-venv"] {
+            let bin = root.join(sdk).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::os::unix::fs::symlink(&base_python, bin.join("python")).unwrap();
+        }
+        let first = root.join("first-venv/bin/python");
+        let second = root.join("second-venv/bin/python");
+        assert_eq!(
+            first.canonicalize().unwrap(),
+            second.canonicalize().unwrap()
+        );
+        let store = WorkspaceStore::new(&root);
+        let initial = store.load().unwrap();
+        let selected = store
+            .commit(
+                &initial,
+                &WorkspacePatch {
+                    interpreter: Some(Some(PathBuf::from("first-venv/bin/python"))),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(selected.workspace().interpreter.as_ref(), Some(&first));
+        assert_eq!(
+            store.load().unwrap().workspace().interpreter.as_ref(),
+            Some(&first)
+        );
+
+        let switched = store
+            .commit(
+                &selected,
+                &WorkspacePatch {
+                    interpreter: Some(Some(second.clone())),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(switched.workspace().interpreter.as_ref(), Some(&second));
+        // An unrelated shared-field publication keeps the exact selected SDK.
+        let retained = store
+            .commit(
+                &selected,
+                &WorkspacePatch {
+                    startup_tasks: [("owned startup".into(), true)].into(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(retained.workspace().interpreter.as_ref(), Some(&second));
+        assert_eq!(
+            store.load().unwrap().workspace().interpreter.as_ref(),
+            Some(&second)
+        );
+        let bytes = std::fs::read(Workspace::path_for(&root)).unwrap();
+        assert!(matches!(
+            store.commit(
+                &selected,
+                &WorkspacePatch {
+                    interpreter: Some(Some(first)),
+                    ..Default::default()
+                },
+                None,
+            ),
+            Err(WorkspaceError::Conflict(_))
+        ));
+        assert_eq!(std::fs::read(Workspace::path_for(&root)).unwrap(), bytes);
     }
 }
