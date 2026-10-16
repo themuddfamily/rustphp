@@ -1,0 +1,255 @@
+use super::*;
+use mongodb::{
+    bson::{doc, Bson, Document},
+    sync::Client,
+};
+pub(super) struct Connection {
+    client: Option<Client>,
+    database: String,
+    timeout: Duration,
+    snapshots: std::collections::BTreeMap<(String, String), Document>,
+}
+pub(super) fn connect(source: &Source, secret: &str, timeout: Duration) -> Result<Connection> {
+    ensure!(!source.database.is_empty(), "Choose a MongoDB database");
+    ensure!(
+        !source.options.contains_key("tlsClientCert")
+            && !source.options.contains_key("tlsClientKey"),
+        "Redis-specific TLS options cannot configure MongoDB"
+    );
+    let mut url = url::Url::parse("mongodb://localhost/")?;
+    url.set_host(Some(&source.host))
+        .map_err(|_| anyhow::anyhow!("Invalid MongoDB host"))?;
+    url.set_port(Some(source.port))
+        .map_err(|_| anyhow::anyhow!("Invalid MongoDB port"))?;
+    url.set_username(&source.user)
+        .map_err(|_| anyhow::anyhow!("Invalid MongoDB user"))?;
+    if !secret.is_empty() {
+        url.set_password(Some(secret))
+            .map_err(|_| anyhow::anyhow!("Invalid MongoDB credential"))?;
+    }
+    url.set_path(&source.database);
+    let millis = timeout.as_millis().to_string();
+    {
+        let mut query = url.query_pairs_mut();
+        query
+            .append_pair("directConnection", "true")
+            .append_pair("retryWrites", "false")
+            .append_pair("retryReads", "false")
+            .append_pair("connectTimeoutMS", &millis)
+            .append_pair("serverSelectionTimeoutMS", &millis)
+            .append_pair("socketTimeoutMS", &millis)
+            .append_pair("maxPoolSize", "1");
+        for (key, value) in &source.options {
+            query.append_pair(key, value);
+        }
+    }
+    let client = Client::with_uri_str(url.as_str())?;
+    // A failed initial ping must shut down this actual driver's monitor/pool too.
+    if let Err(error) = client
+        .database(&source.database)
+        .run_command(doc! {"ping":1})
+        .run()
+    {
+        client.shutdown().run();
+        return Err(error.into());
+    }
+    Ok(Connection {
+        client: Some(client),
+        database: source.database.clone(),
+        timeout,
+        snapshots: Default::default(),
+    })
+}
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let Some(client) = self.client.take() {
+            client.shutdown().run();
+        }
+    }
+}
+pub(super) fn document(value: Value) -> Result<Document> {
+    ensure!(
+        serde_json::to_vec(&value)?.len() <= MAX_BYTES,
+        "Mongo document exceeds 1 MiB"
+    );
+    match Bson::try_from(value)? {
+        Bson::Document(document) => Ok(document),
+        _ => bail!("Enter a BSON Extended JSON document"),
+    }
+}
+fn collection_name(name: &str) -> Result<()> {
+    ensure!(
+        !name.is_empty() && !name.contains('\0') && !name.starts_with("system."),
+        "Choose a non-system Mongo collection"
+    );
+    Ok(())
+}
+pub(super) fn compare_filter(expected: Document) -> Result<Document> {
+    let id = expected
+        .get("_id")
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("Captured Mongo document requires _id"))?;
+    Ok(doc! {"_id":{"$eq":id},"$expr":{"$eq":["$$ROOT",{"$literal":expected}]}})
+}
+pub(super) fn request(c: &mut Connection, request: NativeRequest) -> Result<NativeEvent> {
+    let db = c
+        .client
+        .as_ref()
+        .expect("live Mongo client")
+        .database(&c.database);
+    let event = match request {
+        NativeRequest::MongoCollections => {
+            let names = db.list_collection_names().run()?;
+            ensure!(
+                names.len() <= MAX_ROWS,
+                "More than1000 collections; narrow this database"
+            );
+            NativeEvent::MongoCollections(names)
+        }
+        NativeRequest::MongoFind {
+            collection,
+            filter,
+            sort,
+            skip,
+            limit,
+        } => {
+            collection_name(&collection)?;
+            let coll = db.collection::<Document>(&collection);
+            let limit = limit.clamp(1, MAX_ROWS);
+            let mut cursor = coll
+                .find(document(filter)?)
+                .sort(document(sort)?)
+                .skip(skip)
+                .limit((limit + 1) as i64)
+                .batch_size(limit as u32)
+                .max_time(c.timeout)
+                .run()?;
+            let mut documents = Vec::new();
+            let mut snapshots = std::collections::BTreeMap::new();
+            let mut bytes = 0;
+            let mut has_more = false;
+            for result in &mut cursor {
+                let document = result?;
+                if documents.len() == limit {
+                    has_more = true;
+                    break;
+                }
+                let json = Bson::Document(document.clone()).into_canonical_extjson();
+                snapshots.insert(
+                    (collection.clone(), serde_json::to_string(&json)?),
+                    document,
+                );
+                bytes += serde_json::to_vec(&json)?.len();
+                ensure!(
+                    bytes <= MAX_BYTES,
+                    "Mongo page exceeds 1 MiB; lower page size"
+                );
+                documents.push(json);
+            }
+            drop(cursor);
+            c.snapshots = snapshots;
+            NativeEvent::MongoDocuments {
+                documents,
+                has_more,
+            }
+        }
+        NativeRequest::MongoInsert {
+            collection,
+            document: json,
+        } => {
+            collection_name(&collection)?;
+            db.collection::<Document>(&collection)
+                .insert_one(document(json)?)
+                .run()?;
+            NativeEvent::Mutation { affected: 1 }
+        }
+        NativeRequest::MongoReplace {
+            collection,
+            expected,
+            replacement,
+        } => {
+            collection_name(&collection)?;
+            // JSON objects need not retain BSON field order. Use the actual
+            // captured BSON for whole-document equality, never a reconstructed
+            // document whose sorted keys could make every CAS spuriously fail.
+            let Some(expected) = c
+                .snapshots
+                .get(&(collection.clone(), serde_json::to_string(&expected)?))
+                .cloned()
+            else {
+                return Ok(NativeEvent::Conflict);
+            };
+            let replacement = document(replacement)?;
+            ensure!(
+                expected.get("_id").is_some() && expected.get("_id") == replacement.get("_id"),
+                "Replacement must retain the exact BSON _id"
+            );
+            let result = db
+                .collection::<Document>(&collection)
+                .replace_one(compare_filter(expected)?, replacement)
+                .run()?;
+            if result.matched_count == 0 {
+                NativeEvent::Conflict
+            } else {
+                NativeEvent::Mutation {
+                    affected: result.matched_count,
+                }
+            }
+        }
+        NativeRequest::MongoDelete {
+            collection,
+            expected,
+        } => {
+            collection_name(&collection)?;
+            let Some(expected) = c
+                .snapshots
+                .get(&(collection.clone(), serde_json::to_string(&expected)?))
+                .cloned()
+            else {
+                return Ok(NativeEvent::Conflict);
+            };
+            let result = db
+                .collection::<Document>(&collection)
+                .delete_one(compare_filter(expected)?)
+                .run()?;
+            if result.deleted_count == 0 {
+                NativeEvent::Conflict
+            } else {
+                NativeEvent::Mutation {
+                    affected: result.deleted_count,
+                }
+            }
+        }
+        _ => bail!("This request requires a Redis session"),
+    };
+    bounded(event)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn canonical_extended_json_preserves_non_string_ids_and_numeric_width() {
+        let json = serde_json::json!({"_id":{"$oid":"507f1f77bcf86cd799439011"},"n":{"$numberLong":"9007199254740993"},"binary":{"$binary":{"base64":"AP8=","subType":"00"}}});
+        let parsed = document(json.clone()).unwrap();
+        assert!(matches!(parsed.get("_id"), Some(Bson::ObjectId(_))));
+        assert_eq!(Bson::Document(parsed).into_canonical_extjson(), json);
+    }
+    #[test]
+    fn compare_filter_quotes_expected_document_operators() {
+        let original = doc! {"_id":42_i64,"nested":{"$gt":5}};
+        let filter = compare_filter(original.clone()).unwrap();
+        assert_eq!(
+            filter.get_document("_id").unwrap().get_i64("$eq").unwrap(),
+            42
+        );
+        assert_eq!(
+            filter
+                .get_document("$expr")
+                .unwrap()
+                .get_array("$eq")
+                .unwrap()[1],
+            Bson::Document(doc! {"$literal":original})
+        );
+        assert!(compare_filter(doc! {"no_id":1}).is_err());
+    }
+}
