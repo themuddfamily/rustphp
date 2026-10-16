@@ -16,7 +16,7 @@ use std::{
 pub enum Request {
     Query { sql: String, limit: usize },
     Catalog,
-    ObjectDetails(Object),
+    ObjectDetails(Box<Object>),
     Explain(String),
     Search(String),
     Submit(Vec<Change>),

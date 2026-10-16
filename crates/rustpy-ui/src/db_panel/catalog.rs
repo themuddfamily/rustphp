@@ -51,7 +51,7 @@ impl DatabaseWorkspace {
                                         .clicked()
                                     {
                                         self.table = None;
-                                        self.send(Request::ObjectDetails(object.clone()));
+                                        self.send(Request::ObjectDetails(Box::new(object.clone())));
                                     }
                                     if ui.button("Modify table").clicked() {
                                         self.design = serde_json::to_string_pretty(
