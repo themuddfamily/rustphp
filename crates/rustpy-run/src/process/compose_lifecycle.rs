@@ -581,6 +581,98 @@ impl Plan {
         }
         Ok(Some(trigger.unwrap_or(0)))
     }
+    fn follow_logs(&self, output: &Sender<OutputChunk>, stop: &AtomicBool) -> SessionStatus {
+        let states = match self.states() {
+            Ok(states) if !states.is_empty() => states,
+            Ok(_) => return SessionStatus::Failed("Compose created no owned containers".into()),
+            Err(error) => return SessionStatus::Failed(error),
+        };
+        let mut children = Vec::new();
+        let mut failure = None;
+        for (id, _, _) in states {
+            if let Err(error) = self.verify_daemon() {
+                failure = Some(SessionStatus::Failed(error));
+                break;
+            }
+            // Unlike `compose logs --follow`, the Engine container log stream
+            // reaches EOF after this exact container exits, including its final
+            // historical frames. Each container is followed once: no replay or
+            // prefix/offset guessing can duplicate or omit published output.
+            children.push(RunSession::spawn_command_with_environment(
+                0,
+                "Compose owned container logs",
+                &self.program,
+                &[
+                    "--host".into(),
+                    self.host.clone(),
+                    "container".into(),
+                    "logs".into(),
+                    "--follow".into(),
+                    id,
+                ],
+                &self.cwd,
+                &self.environment,
+                CommandInput {
+                    stdin: None,
+                    inherit_environment: false,
+                },
+            ));
+        }
+        let mut observation = Instant::now();
+        while children.iter().any(RunSession::owns_process) {
+            for child in &mut children {
+                child.poll();
+                for chunk in child.output.drain(..) {
+                    let _ = output.send(chunk);
+                }
+                child.clear_output();
+                if failure.is_none()
+                    && !child.owns_process()
+                    && child.status != SessionStatus::Exited(0)
+                {
+                    failure = Some(child.status.clone());
+                }
+                if stop.load(Ordering::Acquire) || failure.is_some() {
+                    child.stop();
+                }
+            }
+            if !stop.load(Ordering::Acquire)
+                && failure.is_none()
+                && observation.elapsed() >= Duration::from_millis(100)
+            {
+                observation = Instant::now();
+                // Applies --abort-on-* policy to the captured services. Normal
+                // exit does not kill the readers: their EOF fences final logs.
+                if let Err(error) = self.service_exit() {
+                    failure = Some(SessionStatus::Failed(error));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for child in &mut children {
+            child.poll();
+            for chunk in child.output.drain(..) {
+                let _ = output.send(chunk);
+            }
+            child.clear_output();
+            if failure.is_none() && child.status != SessionStatus::Exited(0) {
+                failure = Some(child.status.clone());
+            }
+        }
+        if stop.load(Ordering::Acquire) {
+            return SessionStatus::Killed;
+        }
+        if let Some(failure) = failure {
+            return failure;
+        }
+        match self.service_exit() {
+            Ok(Some(code)) => SessionStatus::Exited(code),
+            Ok(None) => SessionStatus::Failed(
+                "Container logs ended while Compose service remains running".into(),
+            ),
+            Err(error) => SessionStatus::Failed(error),
+        }
+    }
     fn stage(
         &self,
         args: &[String],
@@ -615,9 +707,6 @@ impl Plan {
                 inherit_environment: false,
             },
         );
-        let following = args.first().is_some_and(|arg| arg == "logs");
-        let mut observation = Instant::now();
-        let mut completed = None;
         while child.owns_process() {
             child.poll();
             for chunk in child.output.drain(..) {
@@ -626,23 +715,6 @@ impl Plan {
             child.clear_output();
             if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
                 child.stop();
-            } else if following && observation.elapsed() >= Duration::from_millis(100) {
-                observation = Instant::now();
-                match self.service_exit() {
-                    Ok(Some(code)) => {
-                        completed = Some(SessionStatus::Exited(code));
-                        // Compose's read-only log follower can remain attached
-                        // after every service has exited. Its EOF is not a
-                        // service completion fence. Retire the follower and
-                        // drain its pipes, then run the owned-resource cleanup.
-                        child.stop();
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        completed = Some(SessionStatus::Failed(error));
-                        child.stop();
-                    }
-                }
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -651,22 +723,7 @@ impl Plan {
             let _ = output.send(chunk);
         }
         child.clear_output();
-        if following
-            && completed.is_none()
-            && !stop.is_some_and(|stop| stop.load(Ordering::Acquire))
-        {
-            completed = Some(match self.service_exit() {
-                Ok(Some(code)) => SessionStatus::Exited(code),
-                Ok(None) => SessionStatus::Failed(
-                    "Compose log stream ended while service remains running".into(),
-                ),
-                Err(error) => SessionStatus::Failed(error),
-            });
-        }
-        (
-            completed.unwrap_or_else(|| child.status.clone()),
-            child.launched,
-        )
+        (child.status.clone(), child.launched)
     }
 }
 pub(super) fn spawn(
@@ -783,8 +840,7 @@ pub(super) fn spawn(
                             let (started, launched) = plan.stage(&start,&output,None);
                             creation_fenced = creation_is_fenced(&started,launched);
                             if started==SessionStatus::Exited(0) && !stop.load(Ordering::Acquire) {
-                                let mut logs=vec!["logs".into(),"--follow".into(),"--no-color".into()];logs.extend(plan.services.clone());
-                                final_status=plan.stage(&logs,&output,Some(&stop)).0;
+                                final_status=plan.follow_logs(&output,&stop);
                             } else if started!=SessionStatus::Exited(0) { final_status=started; }
                         } else if created != SessionStatus::Exited(0) {
                             final_status = created;

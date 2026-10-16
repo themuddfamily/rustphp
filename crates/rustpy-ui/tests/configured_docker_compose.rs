@@ -3,8 +3,8 @@
 use rustpy_project::{
     configuration_types::{ConfigurationSpec, ConfigurationType},
     interpreter_remote::{
-        install_wrapper, DiscoveryJob, DockerResources, DockerTransport, RemoteCandidate,
-        RemoteKind,
+        DiscoveryJob, DockerResources, DockerTransport, RemoteCandidate, RemoteKind,
+        install_wrapper,
     },
 };
 use rustpy_run::{RunConfig, RunSession, SessionStatus};
@@ -82,6 +82,13 @@ fn assert_probe(output: &str, cpus: &[u32]) {
     assert!(value["threads"].as_u64().unwrap() <= 2);
     assert_eq!(value["omp"], "2");
     assert_eq!(value["literal"], "${RUSTPY_SHOULD_STAY_LITERAL}");
+    let tail = "RUSTPY_COMPOSE_TAIL=".to_owned() + &"π".repeat(24 * 1024);
+    assert_eq!(
+        output.matches(&tail).count(),
+        1,
+        "complete final tail exactly once"
+    );
+    assert_eq!(output.matches("RUSTPY_COMPOSE_FINAL_MARKER").count(), 1);
     let quota = value["quota"].as_array().unwrap();
     assert_eq!(quota[0].as_i64().unwrap(), 2 * quota[1].as_i64().unwrap());
 }
@@ -89,6 +96,8 @@ const PROBE: &str = r#"import os,json,pathlib
 p=pathlib.Path('/sys/fs/cgroup/cpu.max')
 q=list(map(int,p.read_text().split())) if p.exists() else [int(pathlib.Path('/sys/fs/cgroup/cpu/cpu.cfs_quota_us').read_text()),int(pathlib.Path('/sys/fs/cgroup/cpu/cpu.cfs_period_us').read_text())]
 print('RUSTPY_COMPOSE='+json.dumps(dict(cpus=sorted(os.sched_getaffinity(0)),quota=q,nice=os.getpriority(os.PRIO_PROCESS,0),threads=len(list(pathlib.Path('/proc/self/task').iterdir())),omp=os.environ['OMP_NUM_THREADS'],literal=os.environ['RUSTPY_LITERAL'],payload=pathlib.Path('/work/input.txt').read_text())),flush=True)
+print('RUSTPY_COMPOSE_TAIL='+'π'*(24*1024),flush=True)
+print('RUSTPY_COMPOSE_FINAL_MARKER',flush=True)
 "#;
 #[test]
 #[ignore = "requires genuine private Docker CLI/Compose plugin, local pinned image and central capped actor"]
@@ -347,11 +356,13 @@ time.sleep(300)"
     let mut missing = candidate;
     missing.python = "/rustpy-absent-python".into();
     let failed = DiscoveryJob::remote(missing, adapters, true).unwrap();
-    assert!(failed
-        .receiver
-        .recv_timeout(Duration::from_secs(30))
-        .unwrap()
-        .is_err());
+    assert!(
+        failed
+            .receiver
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap()
+            .is_err()
+    );
     // Keep the user's named SDK project alive: isolated cleanup must not touch it.
     // Explicit isolated ownership uses fresh projects, leaving the user's named
     // project semantics intact. The guard below does not know these project IDs.
