@@ -333,7 +333,29 @@ rustpy-poetry-payload = { path = "rustpy_poetry_payload-1.0-py3-none-any.whl" }
         .env("POETRY_INSTALLER_PARALLEL", "false")
         .env("POETRY_INSTALLER_MAX_WORKERS", "2")
         .env_remove("VIRTUAL_ENV").env_remove("CONDA_PREFIX").env_remove("CONDA_DEFAULT_ENV");
-    let (stdout, stderr) = supervised_tool(&mut child, &CancellationToken::new(), Duration::from_secs(600), 4 * 1024 * 1024)
-        .expect("isolated actual Poetry acceptance failed");
-    eprintln!("{}{}", String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr));
+    // Nested supervised manager processes own separate process groups. Never
+    // hard-kill this controller at an outer deadline while its OwnedTask is
+    // draining those owners. Retain the controller and its directory until it
+    // exits; the centrally admitted outer runner owns emergency interruption.
+    struct OwnedController {
+        child: std::process::Child,
+        reaped: bool,
+    }
+    impl Drop for OwnedController {
+        fn drop(&mut self) {
+            while !self.reaped {
+                match self.child.wait() {
+                    Ok(_) => self.reaped = true,
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        }
+    }
+    let mut controller = OwnedController {
+        child: child.spawn().expect("start isolated actual Poetry acceptance"),
+        reaped: false,
+    };
+    let status = controller.child.wait().expect("reap actual Poetry controller");
+    controller.reaped = true;
+    assert!(status.success(), "isolated actual Poetry acceptance failed: {status}");
 }
