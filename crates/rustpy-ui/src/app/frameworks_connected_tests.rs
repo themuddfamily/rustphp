@@ -260,9 +260,12 @@ fn configured_rst_diagnostics(
             // earlier could conceal a failure to start work from the editor.
             let inputs = &state.framework_inputs;
             let provider = rustpy_project::document_tools::inspect(
-                &state.doc.text(), state.path.as_deref().unwrap(),
-                inputs.interpreter.as_deref(), inputs.sql_dialect.as_deref(),
-                inputs.check_unused_ignore_patterns, inputs.trusted,
+                &state.doc.text(),
+                state.path.as_deref().unwrap(),
+                inputs.interpreter.as_deref(),
+                inputs.sql_dialect.as_deref(),
+                inputs.check_unused_ignore_patterns,
+                inputs.trusted,
                 inputs.project_revision,
             );
             let manager = rustpy_core::TaskManager::global();

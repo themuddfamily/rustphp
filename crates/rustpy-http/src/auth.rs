@@ -178,7 +178,10 @@ fn digest_fields(challenge: &str) -> Result<std::collections::HashMap<String, St
             break;
         }
         let mut name = String::new();
-        while chars.peek().is_some_and(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(*c)) {
+        while chars
+            .peek()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(*c))
+        {
             name.push(chars.next().unwrap());
         }
         while chars.peek().is_some_and(|c| c.is_ascii_whitespace()) {
@@ -210,7 +213,8 @@ fn digest_fields(challenge: &str) -> Result<std::collections::HashMap<String, St
             }
             value = value.trim().to_string();
         }
-        if value.contains(['\r', '\n']) || fields.insert(name.to_ascii_lowercase(), value).is_some() {
+        if value.contains(['\r', '\n']) || fields.insert(name.to_ascii_lowercase(), value).is_some()
+        {
             return Err(malformed());
         }
         match chars.next() {
@@ -278,8 +282,11 @@ fn digest(
     })?;
     let mut authorization = format!(
         "Digest username={}, realm={}, nonce={}, uri={}, response={}, algorithm={algorithm}",
-        digest_quoted(user), digest_quoted(realm), digest_quoted(nonce),
-        digest_quoted(&uri), digest_quoted(&digest),
+        digest_quoted(user),
+        digest_quoted(realm),
+        digest_quoted(nonce),
+        digest_quoted(&uri),
+        digest_quoted(&digest),
     );
     if qop {
         authorization.push_str(&format!(", qop=auth, nc=00000001, cnonce=\"{cnonce}\""));
