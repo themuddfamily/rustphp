@@ -327,9 +327,14 @@ def do_complete(req):
     rid = req.get("id")
     code = req.get("code") or ""
     cursor = req.get("cursor")
-    if cursor is None or cursor > len(code):
+    if cursor is None:
         cursor = len(code)
-    cursor = max(0, cursor)
+    else:
+        # ConsoleSession::complete uses UTF-8 byte offsets. Clamp to the
+        # captured source and round an interior code-point offset down, then
+        # supply Python/IPython with their required character position.
+        encoded = code.encode("utf-8")
+        cursor = len(encoded[:max(0, min(cursor, len(encoded)))].decode("utf-8", errors="ignore"))
     text = completion_target(code, cursor)
     prefix = text.rpartition(".")[2]
     items = []
