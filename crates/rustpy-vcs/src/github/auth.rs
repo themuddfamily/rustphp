@@ -60,6 +60,8 @@ pub fn authorize(
             ("scope", "repo gist read:org workflow notifications"),
         ],
     )?;
+    cancel.check().map_err(|error| error.to_string())?;
+    let received = Instant::now();
     let device = value["device_code"]
         .as_str()
         .ok_or("Device flow is unavailable for this OAuth application")?;
@@ -73,6 +75,7 @@ pub fn authorize(
     }
     let expires = value["expires_in"].as_u64().unwrap_or(900).min(1800);
     let mut interval = value["interval"].as_u64().unwrap_or(5).clamp(1, 60);
+    let deadline = received + Duration::from_secs(expires);
     show(DeviceCode {
         uri: uri.into(),
         code: value["user_code"]
@@ -81,11 +84,19 @@ pub fn authorize(
             .into(),
         expires_in: expires,
     });
-    let deadline = Instant::now() + Duration::from_secs(expires);
     while Instant::now() < deadline {
-        for _ in 0..interval {
+        let next_poll = (Instant::now() + Duration::from_secs(interval)).min(deadline);
+        while Instant::now() < next_poll {
             cancel.check().map_err(|error| error.to_string())?;
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(
+                next_poll
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(50)),
+            );
+        }
+        cancel.check().map_err(|error| error.to_string())?;
+        if Instant::now() >= deadline {
+            break;
         }
         let value = post(
             &format!("{}/login/oauth/access_token", server.web),
@@ -95,6 +106,10 @@ pub fn authorize(
                 ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ],
         )?;
+        cancel.check().map_err(|error| error.to_string())?;
+        if Instant::now() >= deadline {
+            break;
+        }
         if let Some(token) = value["access_token"].as_str() {
             return Ok(token.into());
         }
@@ -108,3 +123,7 @@ pub fn authorize(
     }
     Err("Device code expired; start sign-in again".into())
 }
+
+#[cfg(test)]
+#[path = "auth_tests.rs"]
+mod tests;
