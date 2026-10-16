@@ -1673,6 +1673,30 @@ mod clone_tests {
         job
     }
 
+    // Retain the real job before any readiness/retirement assertion can unwind.
+    struct OwnedClone(Option<rustpy_vcs::GitJob>);
+    impl std::ops::Deref for OwnedClone {
+        type Target = rustpy_vcs::GitJob;
+        fn deref(&self) -> &Self::Target {
+            self.0.as_ref().unwrap()
+        }
+    }
+    impl std::ops::DerefMut for OwnedClone {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            self.0.as_mut().unwrap()
+        }
+    }
+    impl Drop for OwnedClone {
+        fn drop(&mut self) {
+            if let Some(job) = &mut self.0 {
+                if job.is_running() && !job.was_stopped() {
+                    job.stop();
+                }
+                while !job.wait(Duration::from_secs(1)) {}
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     fn transport_identity(dir: &std::path::Path) -> (u32, String) {
         let pid: u32 = std::fs::read_to_string(dir.join("ssh-ready.pid"))
@@ -1736,7 +1760,7 @@ mod clone_tests {
         assert_eq!(clone_prior(&target), ClonePrior::Missing);
         // Cancel follows the dialog's completed-job path: Git may clean up
         // itself, and the IDE removes any partial clone left after cancellation.
-        let mut job = start_clone(dir.path(), &target);
+        let mut job = OwnedClone(Some(start_clone(dir.path(), &target)));
         #[cfg(target_os = "linux")]
         let transport = transport_identity(dir.path());
         job.stop();
@@ -1753,10 +1777,11 @@ mod clone_tests {
             "cancelled clone was cleaned up by the IDE"
         );
         // Closing the dialog while cloning: the same, in the background.
-        let job = start_clone(dir.path(), &target);
+        let mut job = OwnedClone(Some(start_clone(dir.path(), &target)));
         #[cfg(target_os = "linux")]
         let transport = transport_identity(dir.path());
-        let cleanup_id = finish_abandoned_clone(job, target.clone(), ClonePrior::Missing);
+        let cleanup_id =
+            finish_abandoned_clone(job.0.take().unwrap(), target.clone(), ClonePrior::Missing);
         retain_files.0.push(cleanup_id);
         let start = Instant::now();
         while target.exists() && start.elapsed() < Duration::from_secs(20) {
