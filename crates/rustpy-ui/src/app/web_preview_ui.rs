@@ -21,6 +21,7 @@ pub(super) struct Workspace {
     host: Host,
     requested: Option<String>,
     rect: Option<(egui::ViewportId, egui::Rect)>,
+    frame_popup_open: bool,
     parent: Option<egui::ViewportId>,
     owner: Option<PathBuf>,
     file: Option<PathBuf>,
@@ -46,6 +47,7 @@ impl Default for Workspace {
             host: Host::default(),
             requested: None,
             rect: None,
+            frame_popup_open: false,
             parent: None,
             owner: None,
             file: None,
@@ -336,6 +338,9 @@ impl IdeApp {
         });
     }
     pub(super) fn web_preview_tool(&mut self, ui: &mut egui::Ui) {
+        // Popup memory belongs to this content viewport. Finalization runs in
+        // the root viewport, which cannot observe a detached tool's popup.
+        self.web_preview.frame_popup_open = egui::Popup::is_any_open(ui.ctx());
         ui.horizontal_wrapped(|ui| {
             if ui.button("Back").clicked() {
                 let _ = self.web_preview.host.back();
@@ -400,6 +405,7 @@ impl IdeApp {
         let project_safe_mode = self.project_safe_mode();
         self.web_preview.context = Some(ctx.clone());
         self.web_preview.rect = None;
+        self.web_preview.frame_popup_open = false;
         // Ordinary frames must pump GTK while the child remains mapped.
         // Known modal/quit owners suppress it now: the quit guard returns
         // before finish_frame, and native children otherwise cover that guard.
@@ -483,15 +489,18 @@ impl IdeApp {
     pub(super) fn web_preview_frame(&mut self, _frame: &eframe::Frame, ctx: &egui::Context) {
         self.web_preview_finish_frame(ctx);
     }
-    fn web_preview_finish_frame(&mut self, ctx: &egui::Context) {
-        let project_safe_mode = self.project_safe_mode();
-        let visible = !project_safe_mode
+    fn web_preview_frame_visible(&self, ctx: &egui::Context) -> bool {
+        !self.project_safe_mode()
+            && !self.web_preview.frame_popup_open
             && matches!(self.dialog, Dialog::None)
             && self.choice.is_none()
             && !egui::Popup::is_any_open(ctx)
             && !self.coordinated_quit_active()
             && !self.coordinated_quit_committed
-            && !self.exit_requested;
+            && !self.exit_requested
+    }
+    fn web_preview_finish_frame(&mut self, ctx: &egui::Context) {
+        let visible = self.web_preview_frame_visible(ctx);
         if visible {
             if let Some((viewport, rect)) = self.web_preview.rect {
                 let Some(window) = eframe::native_window::get(ctx, viewport) else {
@@ -834,6 +843,56 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn detached_content_popup_suppresses_native_child_during_root_finalization() {
+        let mut app = IdeApp::new_welcome(Settings::default());
+        app.safe_mode = false;
+        let ctx = egui::Context::default();
+        let child = egui::ViewportId::from_hash_of("detached-native-preview");
+        let popup = egui::Id::new("preview-child-menu");
+        let input = |viewport| egui::RawInput {
+            viewport_id: viewport,
+            viewports: [
+                (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                (child, egui::ViewportInfo { parent: Some(egui::ViewportId::ROOT), ..Default::default() }),
+            ].into(),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000., 720.))),
+            ..Default::default()
+        };
+        ctx.run_ui(input(egui::ViewportId::ROOT), |ui| {
+            app.web_preview_begin_frame(ui.ctx());
+        }).drop_without_applying_deltas();
+        // Model the actual immediate child-content callback between root setup
+        // and finalization. Use egui's real viewport-local popup memory, without
+        // constructing a native browser or pretending these are pixel checks.
+        ctx.run_ui(input(child), |ui| {
+            assert_eq!(ui.ctx().viewport_id(), child);
+            egui::Popup::open_id(ui.ctx(), popup);
+            assert!(egui::Popup::is_any_open(ui.ctx()));
+            app.web_preview_tool(ui);
+        }).drop_without_applying_deltas();
+        ctx.run_ui(input(egui::ViewportId::ROOT), |ui| {
+            assert!(!egui::Popup::is_any_open(ui.ctx()), "root cannot see the detached popup");
+            assert!(!app.web_preview_frame_visible(ui.ctx()), "captured content popup must suppress the real native child");
+            let before = app.web_preview.host.hide_requests();
+            app.web_preview_finish_frame(ui.ctx());
+            assert_eq!(app.web_preview.host.hide_requests(), before + 1);
+            assert!(app.web_preview.frame_popup_open, "root finalization must not discard the child observation");
+        }).drop_without_applying_deltas();
+        ctx.run_ui(input(egui::ViewportId::ROOT), |ui| {
+            app.web_preview_begin_frame(ui.ctx());
+            assert!(!app.web_preview.frame_popup_open, "new root frame resets the prior observation");
+        }).drop_without_applying_deltas();
+        ctx.run_ui(input(child), |ui| {
+            egui::Popup::close_id(ui.ctx(), popup);
+            app.web_preview_tool(ui);
+        }).drop_without_applying_deltas();
+        ctx.run_ui(input(egui::ViewportId::ROOT), |ui| {
+            assert!(app.web_preview_frame_visible(ui.ctx()), "closed child popup must not suppress subsequent frames");
+            app.dialog = Dialog::About;
+            assert!(!app.web_preview_frame_visible(ui.ctx()), "root dialog suppression remains authoritative");
+        }).drop_without_applying_deltas();
+    }
     #[test]
     fn frame_setup_keeps_native_child_mapped_but_current_layout_still_suppresses_it() {
         let ctx = egui::Context::default();
