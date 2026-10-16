@@ -124,8 +124,18 @@ fn result(fixture: &mut Fixture, previous: usize) -> (rustpy_run::SessionStatus,
     assert_eq!(
         fixture.app.run_panel.sessions.len(),
         previous + 1,
-        "actual tool must launch; status={:?}",
-        fixture.app.status
+        "actual tool must launch; status={:?}; message={:?}; owner={:?}; current={:?}; selected_tab={}; data_dialog={}",
+        fixture.app.status,
+        fixture.app.data_files.message,
+        fixture.app.data_files.owner,
+        fixture.app.active.map(|index| (
+            fixture.app.tabs[index].view.id,
+            fixture.app.tabs[index].state.doc.identity(),
+            fixture.app.tabs[index].state.doc.version(),
+            fixture.app.tabs[index].state.doc.is_read_only(),
+        )),
+        fixture.app.data_files.tab,
+        matches!(fixture.app.dialog, Dialog::DataFiles)
     );
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
@@ -152,7 +162,7 @@ fn result(fixture: &mut Fixture, previous: usize) -> (rustpy_run::SessionStatus,
 #[test]
 #[ignore = "requires RUSTPY_SHELLCHECK absolute installed executable; actual App command"]
 fn configured_shellcheck_reports_unsaved_source_and_clean_readonly_control() {
-    let _serial = CONFIGURED_PROVIDERS.lock().unwrap();
+    let _serial = CONFIGURED_PROVIDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let executable = configured("RUSTPY_SHELLCHECK");
     let clean = "#!/bin/sh\nvalue='hello π'\nprintf '%s\\n' \"$value\"\n";
     let dirty = "#!/bin/sh\nvalue='hello π'\nprintf '%s\\n' $value\n";
@@ -192,7 +202,7 @@ fn configured_shellcheck_reports_unsaved_source_and_clean_readonly_control() {
 #[test]
 #[ignore = "requires RUSTPY_SHFMT absolute installed executable; actual App formatting/publication"]
 fn configured_shfmt_formats_unsaved_source_and_refuses_stale_and_readonly_writes() {
-    let _serial = CONFIGURED_PROVIDERS.lock().unwrap();
+    let _serial = CONFIGURED_PROVIDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let executable = configured("RUSTPY_SHFMT");
     let initial = "#!/bin/sh\necho original\n";
     let dirty = "#!/bin/sh\nif true;then\necho 'π'\nfi\n";
@@ -267,7 +277,7 @@ fn configured_shfmt_formats_unsaved_source_and_refuses_stale_and_readonly_writes
 #[test]
 #[ignore = "requires RUSTPY_XMLLINT absolute installed executable; actual App DTD validator"]
 fn configured_xmllint_reports_real_dtd_error_then_accepts_clean_unsaved_document() {
-    let _serial = CONFIGURED_PROVIDERS.lock().unwrap();
+    let _serial = CONFIGURED_PROVIDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let executable = configured("RUSTPY_XMLLINT");
     let clean = "<!DOCTYPE root [<!ELEMENT root (value)><!ELEMENT value (#PCDATA)>]>\n<root><value>π</value></root>\n";
     let dirty = "<!DOCTYPE root [<!ELEMENT root (value)><!ELEMENT value (#PCDATA)>]>\n<root><wrong>π</wrong></root>\n";
