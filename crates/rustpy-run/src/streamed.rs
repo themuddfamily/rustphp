@@ -107,6 +107,14 @@ impl PythonCommand {
     }
 }
 
+/// A bounded reader chunk. A physical stdout/stderr line can span several
+/// chunks; protocol consumers must not invent newlines at chunk boundaries.
+pub(crate) struct OutputChunk {
+    pub text: String,
+    pub is_stderr: bool,
+    pub line_end: bool,
+}
+
 /// A spawned process with line-streamed output.
 pub(crate) struct Streamed {
     child: Arc<Mutex<Child>>,
@@ -114,7 +122,7 @@ pub(crate) struct Streamed {
     capture_cancel: Arc<AtomicBool>,
     readers: Arc<AtomicUsize>,
     pending_exit: Option<Exit>,
-    rx: Receiver<(String, bool)>,
+    rx: Receiver<OutputChunk>,
     exit_rx: Receiver<Exit>,
     exit: Option<Exit>,
     pub started: Instant,
@@ -233,8 +241,17 @@ impl Streamed {
         })
     }
 
-    /// New `(line, is_stderr)` pairs (lines keep no trailing newline).
+    /// Console-compatible chunks (long physical lines keep their existing
+    /// 64 KiB splitting behavior, without trailing newlines).
     pub(crate) fn poll_lines(&mut self) -> Vec<(String, bool)> {
+        self.poll_chunks()
+            .into_iter()
+            .map(|chunk| (chunk.text, chunk.is_stderr))
+            .collect()
+    }
+
+    /// New chunks including their physical line boundary for protocol readers.
+    pub(crate) fn poll_chunks(&mut self) -> Vec<OutputChunk> {
         let mut output = Vec::new();
         for _ in 0..128 {
             match self.rx.try_recv() {
@@ -298,7 +315,7 @@ impl Drop for Streamed {
 fn spawn_reader<R: Read + Send + 'static>(
     mut reader: R,
     is_stderr: bool,
-    tx: Sender<(String, bool)>,
+    tx: Sender<OutputChunk>,
     encoding: Encoding,
     cancel: Arc<AtomicBool>,
     readers: Arc<AtomicUsize>,
@@ -316,11 +333,15 @@ fn spawn_reader<R: Read + Send + 'static>(
         let mut bytes = [0; 8192];
         let mut pending = String::new();
         let mut capture = true;
-        let send = |line: String, capture: &mut bool| {
+        let send = |line: String, line_end: bool, capture: &mut bool| {
             if !*capture {
                 return;
             }
-            let mut item = (line, is_stderr);
+            let mut item = OutputChunk {
+                text: line,
+                is_stderr,
+                line_end,
+            };
             loop {
                 if cancel.load(Ordering::Acquire) {
                     *capture = false;
@@ -357,7 +378,7 @@ fn spawn_reader<R: Read + Send + 'static>(
                 while line.ends_with('\r') || line.ends_with('\n') {
                     line.pop();
                 }
-                send(line, &mut capture);
+                send(line, true, &mut capture);
             }
             while pending.len() > 64 * 1024 {
                 let mut end = 64 * 1024;
@@ -365,14 +386,14 @@ fn spawn_reader<R: Read + Send + 'static>(
                     end -= 1;
                 }
                 let rest = pending.split_off(end);
-                send(std::mem::replace(&mut pending, rest), &mut capture);
+                send(std::mem::replace(&mut pending, rest), false, &mut capture);
             }
             if !capture {
                 pending.clear();
             }
             if finished {
                 if !pending.is_empty() {
-                    send(pending, &mut capture);
+                    send(pending, true, &mut capture);
                 }
                 break;
             }
@@ -402,14 +423,16 @@ pub(crate) fn run_quiet(
     let started = Instant::now();
     let mut output = String::new();
     loop {
-        for (line, stderr) in process.poll_lines() {
-            if !stderr {
-                if output.len() + line.len() + 1 > 1024 * 1024 {
+        for chunk in process.poll_chunks() {
+            if !chunk.is_stderr {
+                if output.len() + chunk.text.len() + usize::from(chunk.line_end) > 1024 * 1024 {
                     process.stop();
                     return None;
                 }
-                output.push_str(&line);
-                output.push('\n');
+                output.push_str(&chunk.text);
+                if chunk.line_end {
+                    output.push('\n');
+                }
             }
         }
         if let Some(exit) = process.exit() {

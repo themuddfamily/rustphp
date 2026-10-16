@@ -276,6 +276,7 @@ pub struct ProfileRun {
     process: Streamed,
     runner_file: PathBuf,
     profile_lines: String,
+    collecting_profile_line: bool,
     report: Option<ProfileReport>,
     error: Option<String>,
     exit_code: Option<i32>,
@@ -372,6 +373,7 @@ pub fn run_with_profiler_opts(
         process,
         runner_file,
         profile_lines: String::new(),
+        collecting_profile_line: false,
         report: None,
         error: None,
         exit_code: None,
@@ -383,12 +385,18 @@ impl ProfileRun {
     /// New program output lines as `(text, is_stderr)`; profile lines are consumed.
     pub fn poll(&mut self) -> Vec<(String, bool)> {
         let mut out = Vec::new();
-        for (line, is_stderr) in self.process.poll_lines() {
-            if !is_stderr && line.starts_with(PROFILE_PREFIX.trim_end()) {
-                self.profile_lines.push_str(&line);
-                self.profile_lines.push('\n');
+        for chunk in self.process.poll_chunks() {
+            if !chunk.is_stderr
+                && (self.collecting_profile_line
+                    || chunk.text.starts_with(PROFILE_PREFIX.trim_end()))
+            {
+                self.profile_lines.push_str(&chunk.text);
+                if chunk.line_end {
+                    self.profile_lines.push('\n');
+                }
+                self.collecting_profile_line = !chunk.line_end;
             } else {
-                out.push((line, is_stderr));
+                out.push((chunk.text, chunk.is_stderr));
             }
         }
         if !self.finished {
@@ -460,5 +468,142 @@ impl ProfileRun {
 impl Drop for ProfileRun {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.runner_file);
+    }
+}
+
+#[cfg(test)]
+mod protocol_framing_tests {
+    use super::*;
+    use std::io::Write;
+    use std::process::Stdio;
+    use std::time::Instant;
+
+    #[test]
+    fn profile_protocol_child_fixture() {
+        if std::env::var("RUSTPY_PROFILE_FRAMING_CHILD").as_deref() != Ok("1") {
+            return;
+        }
+        let callers: Vec<_> = (0..1024)
+            .map(|index| {
+                serde_json::json!({
+                    "file": format!("/profile/callerπ{index}.py"),
+                    "line": index + 1,
+                    "name": format!("callerπ{index}"),
+                    "ncalls": 1, "primitive_calls": 1, "tottime": 0.0001, "cumtime": 0.0001,
+                })
+            })
+            .collect();
+        let frame = format!(
+            "{PROFILE_PREFIX}{}",
+            serde_json::json!({
+                "file": "/profile/hot.py", "line": 11, "name": "hotπ",
+                "ncalls": 1024, "primitive_calls": 1024,
+                "tottime": 0.2, "cumtime": 0.3, "callers": callers,
+            })
+        );
+        assert!(frame.len() > 128 * 1024);
+        // Separate the test harness prefix from program stdout, then physically
+        // split one protocol line around stderr while retaining its newline.
+        println!("\nPROFILE_PROGRAM_BEFORE");
+        let mut split = 80 * 1024;
+        while !frame.is_char_boundary(split) {
+            split -= 1;
+        }
+        let mut stdout = std::io::stdout().lock();
+        stdout.write_all(frame[..split].as_bytes()).unwrap();
+        stdout.flush().unwrap();
+        eprintln!("PROFILE_PROGRAM_STDERR_BETWEEN_CHUNKS");
+        std::thread::sleep(Duration::from_millis(30));
+        stdout.write_all(frame[split..].as_bytes()).unwrap();
+        writeln!(stdout).unwrap();
+        writeln!(
+            stdout,
+            "{PROFILE_PREFIX}{}",
+            serde_json::json!({
+                "event": "summary", "engine": "cprofile", "exit_code": 0,
+                "total_time": 0.2, "total_calls": 1024,
+            })
+        )
+        .unwrap();
+        writeln!(stdout, "{{\"ordinary_stdout\":true}}").unwrap();
+        writeln!(stdout, "PROFILE_PROGRAM_AFTER").unwrap();
+        stdout.flush().unwrap();
+    }
+
+    #[test]
+    fn long_caller_frame_keeps_physical_lines_and_stderr_without_console_tails() {
+        let root = tempfile::tempdir().unwrap();
+        let process = Streamed::spawn_with_environment(
+            &std::env::current_exe().unwrap(),
+            &[
+                "--exact".into(),
+                "profile::protocol_framing_tests::profile_protocol_child_fixture".into(),
+                "--nocapture".into(),
+                "--test-threads=1".into(),
+            ],
+            root.path(),
+            &std::collections::BTreeMap::from([(
+                "RUSTPY_PROFILE_FRAMING_CHILD".into(),
+                "1".into(),
+            )]),
+            Stdio::null(),
+            true,
+        )
+        .unwrap();
+        let mut run = ProfileRun {
+            id: 73900,
+            name: "long protocol frame".into(),
+            command_line: "current test executable".into(),
+            process,
+            runner_file: root.path().join("unused-runner.py"),
+            pstat_file: root.path().join("unused.pstat"),
+            profile_lines: String::new(),
+            collecting_profile_line: false,
+            report: None,
+            error: None,
+            exit_code: None,
+            finished: false,
+        };
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut output = Vec::new();
+        while run.is_running() && Instant::now() < deadline {
+            output.extend(run.poll());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if run.is_running() {
+            run.stop();
+            panic!("framing fixture did not retire: {output:?}");
+        }
+        output.extend(run.poll());
+        assert_eq!(run.exit_code(), Some(0), "{output:?}");
+        assert!(run.error().is_none(), "{:?}: {output:?}", run.error());
+        let report = run.report().expect("complete long-frame report");
+        assert_eq!(report.exit_code, Some(0));
+        assert_eq!(report.engine, "cprofile");
+        assert_eq!(report.functions.len(), 1);
+        let hot = &report.functions[0];
+        assert_eq!(hot.name, "hotπ");
+        assert_eq!(hot.ncalls, 1024);
+        assert_eq!(hot.callers.len(), 1024);
+        assert_eq!(hot.callers[0].name, "callerπ0");
+        assert_eq!(hot.callers[1023].name, "callerπ1023");
+        for (text, stderr) in [
+            ("PROFILE_PROGRAM_BEFORE", false),
+            ("PROFILE_PROGRAM_STDERR_BETWEEN_CHUNKS", true),
+            ("{\"ordinary_stdout\":true}", false),
+            ("PROFILE_PROGRAM_AFTER", false),
+        ] {
+            assert!(
+                output.iter().any(|line| line == &(text.into(), stderr)),
+                "missing forwarded program output {text}: {output:?}"
+            );
+        }
+        assert!(
+            !output
+                .iter()
+                .any(|(line, _)| line.contains("callerπ")
+                    || line.contains(PROFILE_PREFIX.trim_end())),
+            "no protocol chunk or continuation may leak to the console: {output:?}"
+        );
     }
 }
