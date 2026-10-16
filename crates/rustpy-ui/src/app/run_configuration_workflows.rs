@@ -67,7 +67,7 @@ impl IdeApp {
             return false;
         };
         session.poll();
-        if !session.is_running() {
+        if !session.owns_process() {
             return false;
         }
         let Some(project) = &self.project else {
@@ -316,7 +316,7 @@ impl IdeApp {
             .any(|pending| pending.cfg.name == cfg.name);
         let run = self.run_panel.sessions.iter().any(|session| {
             Some(session.id) != replaces
-                && session.is_running()
+                && session.owns_process()
                 && session
                     .config
                     .as_ref()
@@ -612,7 +612,7 @@ impl IdeApp {
                 .find(|s| s.id == pending.old)
             {
                 old.poll();
-                if old.is_running() {
+                if old.owns_process() {
                     self.run_workflows.replacements.push(pending);
                     ctx.request_repaint_after(std::time::Duration::from_millis(20));
                     continue;

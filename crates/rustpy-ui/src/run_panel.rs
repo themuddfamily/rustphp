@@ -160,7 +160,7 @@ impl RunPanel {
         if !self.settings.open_new_tab && !matches!(s.status, SessionStatus::Failed(_)) {
             if let Some(i) = self.sessions.iter().position(|x| {
                 x.name == s.name
-                    && !x.is_running()
+                    && !x.owns_process()
                     && !self.tabs.get(&x.id).is_some_and(|tab| tab.pinned)
             }) {
                 self.sessions.remove(i);
@@ -207,7 +207,7 @@ impl RunPanel {
         if let Some(s) = self
             .sessions
             .iter_mut()
-            .find(|s| s.id == id && s.is_running())
+            .find(|s| s.id == id && s.owns_process())
         {
             s.stop();
             if self.can_replace(id) {
@@ -259,7 +259,7 @@ impl RunPanel {
             .sessions
             .iter()
             .filter(|session| {
-                !session.is_running()
+                !session.owns_process()
                     && (self
                         .tabs
                         .get(&session.id)
@@ -288,12 +288,13 @@ impl RunPanel {
     }
     pub fn can_replace(&self, id: u64) -> bool {
         !self.settings.open_new_tab && !self.tabs.get(&id).is_some_and(|tab| tab.pinned)
+            && !self.sessions.iter().any(|session| session.id == id && session.has_pending_daemon_retirement())
     }
     pub fn authorize_rerun(&mut self, id: u64) -> bool {
         if self.approved_rerun.take() == Some(id) {
             return true;
         }
-        if self.settings.confirm_rerun && self.sessions.iter().any(|s| s.id == id && s.is_running())
+        if self.settings.confirm_rerun && self.sessions.iter().any(|s| s.id == id && s.owns_process())
         {
             self.confirm = Some(Confirmation::Rerun(id));
             false
@@ -305,10 +306,12 @@ impl RunPanel {
         if let Some(session) = self
             .sessions
             .iter_mut()
-            .find(|s| s.id == id && s.is_running())
+            .find(|s| s.id == id && s.owns_process())
         {
             let tab = self.tabs.entry(id).or_default();
-            if tab.interrupted {
+            if session.has_pending_daemon_retirement() {
+                session.stop();
+            } else if tab.interrupted {
                 self.confirm = Some(Confirmation::Terminate(id));
             } else {
                 session.interrupt();
@@ -317,7 +320,7 @@ impl RunPanel {
         }
     }
     pub fn request_close(&mut self, id: u64) {
-        if self.sessions.iter().any(|s| s.id == id && s.is_running()) {
+        if self.sessions.iter().any(|s| s.id == id && s.owns_process()) {
             self.tabs.entry(id).or_default().close_after_stop = true;
             self.request_stop(id);
         } else {
@@ -372,12 +375,12 @@ impl RunPanel {
     pub fn process_stamps(&self) -> Vec<String> {
         self.sessions
             .iter()
-            .filter(|session| session.is_running())
+            .filter(|session| session.owns_process())
             .map(|session| session.lifecycle_stamp())
             .collect()
     }
     pub fn has_running(&self) -> bool {
-        self.sessions.iter().any(|s| s.is_running())
+        self.sessions.iter().any(|s| s.owns_process())
     }
 
     pub fn ui(
@@ -442,7 +445,7 @@ impl RunPanel {
                                 .iter()
                                 .filter(|other| {
                                     other.id != session.id
-                                        && !other.is_running()
+                                        && !other.owns_process()
                                         && !self.tabs.get(&other.id).is_some_and(|tab| tab.pinned)
                                 })
                                 .map(|other| RunPanelEvent::Close(other.id)),
@@ -581,7 +584,10 @@ impl RunPanel {
         };
         let mut tab = self.tabs.remove(&id).unwrap_or_default();
         let session = &mut self.sessions[index];
-        let running = session.is_running();
+        let running = session.owns_process();
+        if session.has_pending_daemon_retirement() && !session.is_running() {
+            ui.colored_label(theme.error, "Docker cleanup unresolved. This tab remains owned until daemon and local process retirement are confirmed.");
+        }
         ui.horizontal_wrapped(|ui| {
             if ui.button("↻ Rerun").clicked() {
                 events.push(RunPanelEvent::Rerun(id));
@@ -625,7 +631,7 @@ impl RunPanel {
             }
             if ui
                 .add_enabled(
-                    running && session.process_id().is_some(),
+                    session.is_running() && session.process_id().is_some(),
                     egui::Button::new("Attach debugger"),
                 )
                 .clicked()

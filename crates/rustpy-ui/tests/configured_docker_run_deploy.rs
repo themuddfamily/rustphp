@@ -473,3 +473,41 @@ fn configured_typed_docker_quick_completion_and_immediate_stop_retire_daemon_own
         assert!(fixture.names().trim().is_empty(), "immediate Stop must reconcile the actual daemon before terminal publication");
     }
 }
+
+#[test]
+#[ignore = "explicit real Docker admission; RunPanel must retain failed-status daemon ownership"]
+fn configured_failed_docker_console_cannot_close_or_replace_before_physical_retirement() {
+    let fixture = Fixture::new();
+    let configuration = fixture.configuration(&format!("{PROBE}\nimport time;time.sleep(60)"));
+    let mut run = RunSession::spawn(908, &configuration, None, fixture.root.path());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !run.text().contains("RUSTPY_ACTUAL_DOCKER=") {
+        run.poll();
+        assert!(run.is_running() && Instant::now() < deadline, "actual Docker owner never became ready: {}", run.text());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!fixture.names().trim().is_empty());
+    // Exercise the presentation/physical-ownership distinction with an actual
+    // daemon owner. The transport-failure classification is tested separately;
+    // changing the displayed status must never detach this real container.
+    run.status = SessionStatus::Failed("unresolved retirement presentation".into());
+    assert!(!run.is_running());
+    assert!(run.owns_process());
+    let mut panel = rustpy_ui::run_panel::RunPanel::default();
+    panel.settings.open_new_tab = false;
+    panel.add_session(run);
+    assert!(panel.has_running());
+    assert_eq!(panel.process_stamps().len(), 1);
+    assert!(!panel.can_replace(908));
+    panel.request_close(908);
+    assert_eq!(panel.sessions.len(), 1, "close must wait for physical ownership");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while panel.has_running() {
+        panel.poll();
+        assert!(Instant::now() < deadline, "Docker ownership did not retire: {:?}", panel.process_stamps());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panel.poll();
+    assert!(fixture.names().trim().is_empty());
+    assert!(panel.sessions.is_empty(), "deferred close completes only after physical retirement");
+}

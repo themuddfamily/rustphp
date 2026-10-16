@@ -381,7 +381,7 @@ impl IdeApp {
                 .run_panel
                 .sessions
                 .iter_mut()
-                .find(|s| s.id == id && s.is_running())
+                .find(|s| s.id == id && s.owns_process())
             {
                 old.stop();
             }
@@ -1155,7 +1155,7 @@ impl IdeApp {
                 .run_panel
                 .sessions
                 .iter_mut()
-                .find(|s| s.id == old && s.is_running())
+                .find(|s| s.id == old && s.owns_process())
             {
                 session.stop();
             }
@@ -1182,7 +1182,7 @@ impl IdeApp {
             .run_panel
             .sessions
             .iter()
-            .filter(|s| s.is_running())
+            .filter(|s| s.owns_process())
             .map(|s| StopItem::Session(s.id, s.name.clone()))
             .collect();
         for debug in self

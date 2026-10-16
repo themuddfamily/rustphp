@@ -676,7 +676,7 @@ impl IdeApp {
             .run_panel
             .sessions
             .iter()
-            .filter(|session| session.is_running())
+            .filter(|session| session.owns_process())
             .map(|session| format!("Run '{}'", session.name))
             .collect();
         labels.extend(

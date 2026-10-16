@@ -923,6 +923,21 @@ impl RunSession {
         self.status == SessionStatus::Running
     }
 
+    /// Physical ownership can outlive a displayed failure. In particular a
+    /// Docker transport failure must retain its console and shutdown barrier
+    /// until daemon reconciliation and local process retirement both finish.
+    pub fn owns_process(&self) -> bool {
+        self.is_running() || self.has_pending_daemon_retirement()
+    }
+
+    pub fn has_pending_daemon_retirement(&self) -> bool {
+        self.docker_owner.as_ref().is_some_and(|owner| {
+            !owner.retired()
+                || !self.local_retired.load(Ordering::Acquire)
+                || self.readers.load(Ordering::Acquire) != 0
+        })
+    }
+
     /// Requests forced process-tree termination without waiting on the UI thread.
     pub fn stop(&mut self) {
         // A forced close must unblock a reader waiting on a full UI channel;

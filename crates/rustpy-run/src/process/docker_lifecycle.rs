@@ -207,6 +207,26 @@ impl Prepared {
 mod tests {
     use super::*;
     #[test]
+    fn a_failed_status_does_not_release_unresolved_daemon_or_local_ownership() {
+        let mut session = RunSession::failed_preparation(1, "Docker", "unresolved transport".into());
+        let retired = Arc::new(AtomicBool::new(false));
+        session.docker_owner = Some(Owner {
+            stop: Arc::new(AtomicBool::new(false)), retired: retired.clone(),
+            detail: Arc::new(Mutex::new("unresolved".into())), unresolved: Arc::new(AtomicBool::new(true)),
+        });
+        assert!(!session.is_running());
+        assert!(session.owns_process());
+        session.local_retired.store(false, Ordering::Release);
+        retired.store(true, Ordering::Release);
+        assert!(session.owns_process(), "local CLI retirement is an independent barrier");
+        session.local_retired.store(true, Ordering::Release);
+        session.readers.store(1, Ordering::Release);
+        assert!(session.owns_process(), "owned pipe drain must also finish");
+        session.readers.store(0, Ordering::Release);
+        assert!(!session.owns_process());
+        assert!(!session.is_running());
+    }
+    #[test]
     fn only_definite_pre_create_refusals_can_finish_without_a_container_identity() {
         assert!(definite_refusal(&SessionStatus::Exited(125), "docker: Error response from daemon: No such image: private:missing\n"));
         assert!(definite_refusal(&SessionStatus::Exited(125), "unknown flag: --invalid\nSee 'docker run --help'."));
