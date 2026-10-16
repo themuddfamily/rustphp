@@ -540,7 +540,6 @@ impl Drop for SshPipe {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     #[test]
     fn source_private_invalid_roots_are_rejected_by_shared_verifier_builder() {
         let config = rustpy_net::NetConfig::default();
