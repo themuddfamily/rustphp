@@ -34,6 +34,70 @@ pub(super) struct OtherVcsWorkspace {
     export: Option<(String, String)>,
 }
 impl IdeApp {
+    pub(super) fn enable_tfs_integration(
+        &mut self,
+        integration: rustpy_vcs::provider::Integration,
+    ) {
+        if self.project_safe_mode() || !self.builtin_plugin_enabled("tfs") {
+            self.set_status("Enable the TFS bundled adapter in Plugins and trust this project before creating a workspace");
+            return;
+        }
+        if self.other_vcs_workspace.running.is_some() || !self.other_vcs_workspace.queue.is_empty()
+        {
+            self.set_status("Wait for the current provider operation before enabling TFVC");
+            return;
+        }
+        if let Err(error) = integration.commands() {
+            self.set_status(error.to_string());
+            return;
+        }
+        if !integration.root.is_dir() {
+            self.set_status("Select an existing TFVC workspace directory");
+            return;
+        }
+        self.other_vcs_workspace.project = self
+            .project
+            .as_ref()
+            .map(|project| project.root.clone())
+            .unwrap_or_default();
+        let settings = rustpy_settings::other_vcs::RootSettings {
+            root: integration.root.clone(),
+            endpoint: integration.endpoint,
+            client: integration.workspace,
+            username: integration.user,
+            ..Default::default()
+        };
+        self.settings.other_vcs.put(settings.clone());
+        self.vcs_workspace
+            .mappings
+            .register_provider(settings.root.clone(), Provider::Tfs);
+        let _ = self
+            .vcs_workspace
+            .mappings
+            .save(&self.vcs_workspace.project);
+        let _ = self.settings.save();
+        for operation in [
+            Operation::Initialize,
+            Operation::MapWorkspace,
+            Operation::Update,
+        ] {
+            self.enqueue_provider_request(Request {
+                root: settings.root.clone(),
+                provider: Provider::Tfs,
+                operation,
+                args: Arguments {
+                    source: integration.depot.clone(),
+                    ..Default::default()
+                },
+                settings: settings.clone(),
+                credentials: Credentials::default(),
+            });
+        }
+        self.other_vcs_workspace
+            .panel
+            .select(settings.root.clone(), Provider::Tfs, settings);
+        self.bottom = Some(BottomTool::OtherVcs);
+    }
     pub(super) fn other_vcs_process_labels(&self) -> Vec<String> {
         let mut labels: Vec<_> = other_vcs::runner::poll_retiring()
             .into_iter()
@@ -146,12 +210,14 @@ impl IdeApp {
                 Provider::Mercurial => Operation::Push,
                 Provider::Subversion => Operation::Commit,
                 Provider::Perforce => Operation::Submit,
+                Provider::Tfs => Operation::Commit,
                 Provider::Git => unreachable!(),
             },
             Action::GitFetch => match provider {
                 Provider::Mercurial => Operation::Pull,
                 Provider::Subversion => Operation::Update,
                 Provider::Perforce => Operation::Sync,
+                Provider::Tfs => Operation::Update,
                 Provider::Git => unreachable!(),
             },
             Action::UpdateProject => {
@@ -181,6 +247,10 @@ impl IdeApp {
             }
             _ => return false,
         };
+        if !Operation::available(provider).contains(&operation) {
+            self.set_status("This action is unavailable for the selected provider; use its tool window operations");
+            return true;
+        }
         self.other_vcs_workspace.panel.operation = Some(operation);
         if matches!(
             action,
@@ -193,6 +263,19 @@ impl IdeApp {
         true
     }
     pub(super) fn poll_other_vcs(&mut self, ctx: &egui::Context) {
+        if !self.builtin_plugin_enabled("tfs") || self.project_safe_mode() {
+            if let Some(running) = &self.other_vcs_workspace.running {
+                if running.request.provider == Provider::Tfs {
+                    running.job.stop();
+                }
+            }
+            self.other_vcs_workspace
+                .queue
+                .retain(|request| request.provider != Provider::Tfs);
+            self.other_vcs_workspace
+                .file_changes
+                .retain(|request| request.provider != Provider::Tfs);
+        }
         if !other_vcs::runner::poll_retiring().is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(25));
         }
@@ -280,6 +363,17 @@ impl IdeApp {
                 ),
             };
             let success = done.success;
+            if done.provider == Provider::Tfs
+                && !success
+                && matches!(
+                    done.operation,
+                    Operation::Initialize | Operation::MapWorkspace
+                )
+            {
+                self.other_vcs_workspace
+                    .queue
+                    .retain(|request| request.root != done.root);
+            }
             if done.operation == Operation::RevisionGraph
                 && !success
                 && self.other_vcs_workspace.panel.queued_time_lapse
@@ -456,6 +550,10 @@ impl IdeApp {
         }
     }
     fn enqueue_provider_request(&mut self, request: Request) {
+        if request.provider == Provider::Tfs && !self.builtin_plugin_enabled("tfs") {
+            self.set_status("The TFS / TFVC optional plugin is disabled");
+            return;
+        }
         if self.project_safe_mode() {
             self.notify_safe_mode("Version control commands");
             return;
@@ -486,6 +584,9 @@ impl IdeApp {
         self.other_vcs_workspace.queue.push_back(request);
     }
     fn start_provider_request(&mut self, request: Request) {
+        if request.provider == Provider::Tfs && !self.builtin_plugin_enabled("tfs") {
+            return;
+        }
         if self.project_safe_mode() {
             return;
         }
@@ -520,6 +621,7 @@ impl IdeApp {
             Provider::Mercurial => &preferences.hg_executable,
             Provider::Subversion => &preferences.svn_executable,
             Provider::Perforce => &preferences.p4_executable,
+            Provider::Tfs => &preferences.tf_executable,
             Provider::Git => return,
         };
         let plan = match other_vcs::plan(
@@ -644,5 +746,48 @@ impl IdeApp {
         } else if open {
             self.other_vcs_workspace.export = Some((path, text));
         }
+    }
+}
+
+#[cfg(test)]
+mod tfs_tests {
+    use super::*;
+    #[test]
+    fn disabled_tfvc_plugin_refuses_queue_and_enable_before_any_worker() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(directory.path());
+        settings.plugins.disabled_builtins.insert("tfs".into());
+        let mut app = IdeApp::new(settings, None);
+        app.vcs_workspace
+            .mappings
+            .register_provider(directory.path().into(), Provider::Tfs);
+        let settings = rustpy_settings::other_vcs::RootSettings {
+            root: directory.path().into(),
+            endpoint: "https://dev.azure.com/owned".into(),
+            client: "owned".into(),
+            ..Default::default()
+        };
+        app.enqueue_provider_request(Request {
+            root: settings.root.clone(),
+            provider: Provider::Tfs,
+            operation: Operation::Status,
+            args: Arguments::default(),
+            credentials: Credentials::default(),
+            settings,
+        });
+        assert!(app.other_vcs_workspace.queue.is_empty());
+        assert!(app.other_vcs_workspace.running.is_none());
+        app.enable_tfs_integration(rustpy_vcs::provider::Integration {
+            provider: Provider::Tfs,
+            root: directory.path().into(),
+            endpoint: "https://dev.azure.com/owned".into(),
+            workspace: "owned".into(),
+            depot: "$/Project/Main".into(),
+            executable: "/never-executed/tf.exe".into(),
+            ..Default::default()
+        });
+        assert!(app.other_vcs_workspace.queue.is_empty());
+        assert!(app.other_vcs_workspace.running.is_none());
     }
 }

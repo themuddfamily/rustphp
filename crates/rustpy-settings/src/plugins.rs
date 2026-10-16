@@ -6,6 +6,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ("markdown", "Markdown / reStructuredText"),
     ("terminal", "Terminal"),
     ("git", "Git"),
+    ("tfs", "TFS / TFVC adapter (requires configured tf.exe)"),
     ("github", "GitHub / GitLab"),
     ("docker", "Docker"),
     ("database", "Database"),

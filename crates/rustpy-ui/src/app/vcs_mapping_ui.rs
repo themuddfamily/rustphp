@@ -400,7 +400,12 @@ impl IdeApp {
                     self.vcs_workspace.project.join(path)
                 };
                 let provider = self.vcs_workspace.integration.provider;
-                if provider != Provider::Git && provider.detect(&path) {
+                if provider != Provider::Git
+                    && (provider.detect(&path)
+                        || (provider == Provider::Tfs
+                            && path.is_dir()
+                            && self.builtin_plugin_enabled("tfs")))
+                {
                     self.vcs_workspace
                         .mappings
                         .register_provider(path, provider);
@@ -581,6 +586,11 @@ impl IdeApp {
         ui.collapsing("Enable Version Control Integration…",|ui| {
             ui.label("Uses the directory above, or the project directory when it is empty. Existing files are preserved.");
             let plan=&mut self.vcs_workspace.integration;
+            if plan.provider==Provider::Tfs {
+                plan.create_local=false;
+                ui.label("Optional TFVC adapter: configure Visual Studio tf.exe and sign in with the vendor client first. No passwords are passed in command arguments.");
+                for (label,value) in [("HTTPS collection URL",&mut plan.endpoint),("Workspace name",&mut plan.workspace),("Server folder ($/Project/Main)",&mut plan.depot)] {ui.horizontal(|ui|{ui.label(label);ui.text_edit_singleline(value);});}
+            }
             if matches!(plan.provider,Provider::Subversion|Provider::Perforce) {
                 ui.checkbox(&mut plan.create_local,"Create a local repository / personal server");
                 if plan.provider==Provider::Subversion && plan.create_local {
@@ -594,12 +604,13 @@ impl IdeApp {
                 }
             }
             let preferences=&mut self.settings.vcs.preferences;
-            let executable=match plan.provider {Provider::Git=>&mut self.settings.vcs.git_executable,Provider::Mercurial=>&mut preferences.hg_executable,Provider::Subversion=>&mut preferences.svn_executable,Provider::Perforce=>&mut preferences.p4_executable};
-            ui.horizontal(|ui|{ui.label("Provider executable (empty = PATH)");ui.text_edit_singleline(executable);});
+            let executable=match plan.provider {Provider::Git=>&mut self.settings.vcs.git_executable,Provider::Mercurial=>&mut preferences.hg_executable,Provider::Subversion=>&mut preferences.svn_executable,Provider::Perforce=>&mut preferences.p4_executable,Provider::Tfs=>&mut preferences.tf_executable};
+            ui.horizontal(|ui|{ui.label(if plan.provider==Provider::Tfs{"Absolute Visual Studio tf.exe path (required)"}else{"Provider executable (empty = PATH)"});ui.text_edit_singleline(executable);});
             if ui.add_enabled(self.vcs_workspace.integration_job.is_none(),egui::Button::new(format!("Enable {} integration",plan.provider.label()))).clicked() {
                 let mut request=plan.clone();request.executable=executable.clone();
                 request.root=if self.vcs_workspace.path_input.trim().is_empty(){self.vcs_workspace.project.clone()}else{PathBuf::from(self.vcs_workspace.path_input.trim())};
                 if !request.root.is_absolute(){request.root=self.vcs_workspace.project.join(request.root);}
+                if request.provider==Provider::Tfs { self.enable_tfs_integration(request); return; }
                 let (tx,rx)=std::sync::mpsc::channel();self.vcs_workspace.integration_job=Some(rx);self.vcs_workspace.integration_project=self.vcs_workspace.project.clone();
                 std::thread::spawn(move || {let result=request.enable().map(|message|(request.root.clone(),request.provider,message)).map_err(|e|e.to_string());let _=tx.send(result);});
             }

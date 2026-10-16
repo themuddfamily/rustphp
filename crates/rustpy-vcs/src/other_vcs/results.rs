@@ -115,6 +115,9 @@ pub fn decode(
         ..Default::default()
     };
     match format {
+        Format::TfsStatus | Format::TfsHistory | Format::TfsWorkspaces => {
+            return super::tfs::decode(root, format, text);
+        }
         Format::HgStatus => {
             for (index, record) in text.split('\0').filter(|s| !s.is_empty()).enumerate() {
                 if let Some(source) = record.strip_prefix("  ") {

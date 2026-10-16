@@ -209,9 +209,9 @@ impl OtherVcsPanel {
         ui.collapsing("Connection and provider preferences",|ui| {
             ui.horizontal(|ui|{ui.label(if provider==Provider::Perforce{"Server"}else{"Remote / repository URL"});ui.text_edit_singleline(&mut self.settings.endpoint);});
             ui.horizontal(|ui|{ui.label("Username");ui.text_edit_singleline(&mut self.settings.username);});
-            if provider==Provider::Perforce {ui.horizontal(|ui|{ui.label("Workspace");ui.text_edit_singleline(&mut self.settings.client);});}
-            ui.horizontal(|ui|{ui.label("Password / HTTPS token (session only)");ui.add(egui::TextEdit::singleline(&mut self.password).password(true));});
-            ui.checkbox(&mut self.remember,"Keep the password in memory while this root remains selected");
+            if matches!(provider,Provider::Perforce|Provider::Tfs) {ui.horizontal(|ui|{ui.label("Workspace");ui.text_edit_singleline(&mut self.settings.client);});}
+            if provider==Provider::Tfs {self.password.clear();self.remember=false;ui.label("Uses the installed Visual Studio tf.exe credential manager. Sign in there before running /noprompt commands; no password is placed in argv.");}
+            else {ui.horizontal(|ui|{ui.label("Password / HTTPS token (session only)");ui.add(egui::TextEdit::singleline(&mut self.password).password(true));});ui.checkbox(&mut self.remember,"Keep the password in memory while this root remains selected");}
             if provider==Provider::Subversion {ui.checkbox(&mut self.settings.allow_auth_cache,"Allow SVN to use its credential cache");ui.horizontal(|ui|{ui.label("Trusted CA certificate file (optional)");ui.text_edit_singleline(&mut self.settings.svn_ca_file);});}
             if provider==Provider::Mercurial {ui.checkbox(&mut self.settings.hg_update_after_pull,"Update working copy after pull");ui.label("SSH keys and passphrases use the IDE ask-pass dialog; HTTPS passwords require an explicit HTTPS remote above.");}
             ui.horizontal(|ui|{ui.label("History page size");ui.add(egui::DragValue::new(&mut self.settings.history_limit).range(1..=10000));ui.label("Timeout (seconds)");ui.add(egui::DragValue::new(&mut self.settings.timeout_seconds).range(10..=3600));});
@@ -408,7 +408,8 @@ impl OtherVcsPanel {
                 | JobDetails
                 | FixJob
                 | UnfixJob
-        ) || (matches!(op, Shelve | Unshelve) && provider == Provider::Mercurial)
+        ) || (matches!(op, Shelve | Unshelve)
+            && matches!(provider, Provider::Mercurial | Provider::Tfs))
             || (op == AssignChangelist && provider == Provider::Subversion)
         {
             field(
@@ -429,6 +430,7 @@ impl OtherVcsPanel {
                 Checkout | Branches | CopyTag | Merge | Integrate | Relocate
             ))
             || (provider == Provider::Perforce && matches!(op, Unshelve | Integrate))
+            || (provider == Provider::Tfs && matches!(op, Initialize | MapWorkspace))
         {
             field(
                 ui,

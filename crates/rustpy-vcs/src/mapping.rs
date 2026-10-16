@@ -189,6 +189,7 @@ pub fn detect(project: &Path, limits: DetectionLimits, cancel: &AtomicBool) -> D
             crate::provider::Provider::Mercurial,
             crate::provider::Provider::Subversion,
             crate::provider::Provider::Perforce,
+            crate::provider::Provider::Tfs,
         ] {
             if provider.detect(ancestor) && seen.insert((ancestor.to_path_buf(), provider)) {
                 result.roots.push(Root {
@@ -227,6 +228,7 @@ pub fn detect(project: &Path, limits: DetectionLimits, cancel: &AtomicBool) -> D
             crate::provider::Provider::Mercurial,
             crate::provider::Provider::Subversion,
             crate::provider::Provider::Perforce,
+            crate::provider::Provider::Tfs,
         ] {
             if provider.detect(&dir) && seen.insert((dir.clone(), provider)) {
                 result.roots.push(Root {
@@ -286,6 +288,7 @@ pub fn detect(project: &Path, limits: DetectionLimits, cancel: &AtomicBool) -> D
                             | ".hg"
                             | ".svn"
                             | ".p4root"
+                            | "$tf"
                             | ".venv"
                             | "venv"
                             | "node_modules"

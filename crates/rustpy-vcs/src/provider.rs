@@ -16,15 +16,23 @@ pub enum Provider {
     Mercurial,
     Subversion,
     Perforce,
+    Tfs,
 }
 impl Provider {
-    pub const ALL: [Self; 4] = [Self::Git, Self::Mercurial, Self::Subversion, Self::Perforce];
+    pub const ALL: [Self; 5] = [
+        Self::Git,
+        Self::Mercurial,
+        Self::Subversion,
+        Self::Perforce,
+        Self::Tfs,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Self::Git => "Git",
             Self::Mercurial => "Mercurial",
             Self::Subversion => "Subversion",
             Self::Perforce => "Perforce",
+            Self::Tfs => "TFS / TFVC (optional plugin)",
         }
     }
     pub fn marker(self) -> &'static str {
@@ -33,12 +41,14 @@ impl Provider {
             Self::Mercurial => ".hg",
             Self::Subversion => ".svn",
             Self::Perforce => ".p4config",
+            Self::Tfs => "$tf",
         }
     }
     pub fn detect(self, path: &Path) -> bool {
         match self {
             Self::Git => path.join(".git").exists(),
             Self::Mercurial => path.join(".hg").is_dir(),
+            Self::Tfs => path.join("$tf").is_dir(),
             Self::Subversion => {
                 path.join(".svn/wc.db").is_file() || path.join(".svn/entries").is_file()
             }
@@ -155,6 +165,7 @@ impl Integration {
             stdin,
         };
         match self.provider {
+            Provider::Tfs => crate::other_vcs::tfs::integration(self),
             Provider::Git => Ok(Vec::new()), // libgit2 initializes this provider without a child process.
             Provider::Mercurial => Ok(vec![command(exe("hg"), vec!["init".into()], None)]),
             Provider::Subversion => {

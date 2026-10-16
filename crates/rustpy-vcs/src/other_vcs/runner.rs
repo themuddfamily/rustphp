@@ -362,6 +362,7 @@ fn run(
     tx: &SyncSender<Event>,
     started: Instant,
 ) -> anyhow::Result<Completed> {
+    anyhow::ensure!(plan.provider != Provider::Tfs || credentials.password.is_empty(), "TFVC uses the vendor's existing authenticated credential cache; passwords in command arguments/stdin are unsupported");
     let mut command = Command::new(&plan.executable);
     command
         .current_dir(&plan.root)
@@ -405,6 +406,7 @@ fn run(
                 command.env("P4PASSWD", &credentials.password);
             }
             Provider::Git => unreachable!(),
+            Provider::Tfs => unreachable!(),
         }
     }
     command.args(arguments).stdin(if input.is_some() {

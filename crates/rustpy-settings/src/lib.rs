@@ -911,6 +911,8 @@ pub struct VcsPreferences {
     pub hg_executable: String,
     pub svn_executable: String,
     pub p4_executable: String,
+    /// Optional TFVC adapter; explicit machine-local Visual Studio tf.exe path.
+    pub tf_executable: String,
     pub ssh_key: String,
     pub protected_branches: String,
     pub warn_detached: bool,
@@ -941,6 +943,7 @@ impl Default for VcsPreferences {
             hg_executable: String::new(),
             svn_executable: String::new(),
             p4_executable: String::new(),
+            tf_executable: String::new(),
             ssh_key: String::new(),
             protected_branches: "main,master".into(),
             warn_detached: true,

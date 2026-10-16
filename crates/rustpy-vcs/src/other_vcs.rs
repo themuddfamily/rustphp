@@ -7,9 +7,12 @@ use std::{
 };
 pub mod results;
 pub mod runner;
+pub mod tfs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
+    Initialize,
+    MapWorkspace,
     Status,
     Commit,
     Log,
@@ -72,6 +75,22 @@ impl Operation {
         use Operation::*;
         match provider {
             Provider::Git => &[],
+            Provider::Tfs => &[
+                Status,
+                Commit,
+                Log,
+                Update,
+                Add,
+                Remove,
+                OpenForEdit,
+                Revert,
+                Diff,
+                Shelve,
+                Unshelve,
+                Info,
+                Initialize,
+                MapWorkspace,
+            ],
             Provider::Mercurial => &[
                 Status,
                 Commit,
@@ -165,6 +184,8 @@ impl Operation {
     pub fn label(self) -> &'static str {
         use Operation::*;
         match self {
+            Initialize => "Create TFVC workspace",
+            MapWorkspace => "Map TFVC workspace",
             Status => "Local Changes",
             Commit => "Commit",
             Log => "History",
@@ -293,6 +314,9 @@ pub struct Credentials {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
+    TfsStatus,
+    TfsHistory,
+    TfsWorkspaces,
     Text,
     HgStatus,
     HgJson,
@@ -395,6 +419,9 @@ pub fn plan(
     settings: &RootSettings,
     executable: &str,
 ) -> anyhow::Result<CommandPlan> {
+    if provider == Provider::Tfs {
+        return tfs::plan(root, operation, args, settings, executable);
+    }
     use Operation::*;
     anyhow::ensure!(
         provider != Provider::Git && Operation::available(provider).contains(&operation),
@@ -459,6 +486,7 @@ pub fn plan(
                 Provider::Mercurial => "hg",
                 Provider::Subversion => "svn",
                 Provider::Perforce => "p4",
+                Provider::Tfs => unreachable!(),
                 Provider::Git => unreachable!(),
             }
             .into()
@@ -993,6 +1021,7 @@ pub fn plan(
             out.args.extend(command);
         }
         Provider::Git => unreachable!(),
+        Provider::Tfs => unreachable!(),
     }
     Ok(out)
 }
