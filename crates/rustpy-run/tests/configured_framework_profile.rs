@@ -359,10 +359,15 @@ urlpatterns = [path('owned-profile/', actual_profile_view)]
     assert!(
         matches!(&cfg.kind, RunConfigKind::Python { script } if script == Path::new("manage.py"))
     );
-    assert!(
-        cfg.parameters.starts_with("runserver "),
-        "{}",
-        cfg.parameters
+    assert_eq!(
+        RunConfig::split_args(&cfg.parameters),
+        vec![
+            "runserver".to_string(),
+            address.to_string(),
+            "--noreload".to_string(),
+            "--nothreading".to_string(),
+        ],
+        "public DjangoServer lowering must preserve the exact server argv"
     );
     drop(reservation);
     let mut run = run_with_profiler_opts(
