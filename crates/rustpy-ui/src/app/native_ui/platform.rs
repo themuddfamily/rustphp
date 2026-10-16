@@ -98,7 +98,7 @@ fn linux_plan_with_program(
         json: false,
     }
 }
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn checked_provider(path: &Path) -> Result<String, String> {
     let text = path
         .to_str()
