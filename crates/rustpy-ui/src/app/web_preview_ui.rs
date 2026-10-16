@@ -915,7 +915,8 @@ mod tests {
                 ordinary_frame_finished = true;
                 app.web_preview_finish_frame(ui.ctx());
             },
-        );
+        )
+        .drop_without_applying_deltas();
         assert!(guard_rendered && !ordinary_frame_finished);
         assert_eq!(
             app.web_preview.host.hide_requests(),
