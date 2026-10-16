@@ -705,8 +705,8 @@ print('Actual Python transcript π')
             .items
             .iter()
             .any(|item| item.label.as_str() == "actual_python_value"));
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            app.plugin_runtime_windows(ctx)
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.plugin_runtime_windows(ui.ctx())
         });
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("Actual Python window body"))));
         output.drop_without_applying_deltas();

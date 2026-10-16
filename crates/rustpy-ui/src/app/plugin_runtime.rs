@@ -1027,8 +1027,8 @@ mod configured_execution_tests {
             app.plugin_runtime.entries[ID].response.tool_windows[0].text,
             "Guest-produced window body"
         );
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            app.plugin_runtime_windows(ctx)
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.plugin_runtime_windows(ui.ctx())
         });
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("Guest-produced window body"))));
         output.drop_without_applying_deltas();

@@ -124,17 +124,15 @@ fn result(fixture: &mut Fixture, previous: usize) -> (rustpy_run::SessionStatus,
     assert_eq!(
         fixture.app.run_panel.sessions.len(),
         previous + 1,
-        "actual tool must launch; status={:?}; message={:?}; owner={:?}; current={:?}; selected_tab={}; data_dialog={}",
+        "actual tool must launch; status={:?}; {}; current={:?}; data_dialog={}",
         fixture.app.status,
-        fixture.app.data_files.message,
-        fixture.app.data_files.owner,
+        fixture.app.data_files.acceptance_details(),
         fixture.app.active.map(|index| (
             fixture.app.tabs[index].view.id,
             fixture.app.tabs[index].state.doc.identity(),
             fixture.app.tabs[index].state.doc.version(),
             fixture.app.tabs[index].state.doc.is_read_only(),
         )),
-        fixture.app.data_files.tab,
         matches!(fixture.app.dialog, Dialog::DataFiles)
     );
     let deadline = Instant::now() + Duration::from_secs(20);

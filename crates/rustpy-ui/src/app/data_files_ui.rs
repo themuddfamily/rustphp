@@ -22,6 +22,13 @@ pub(super) struct State {
     retired: bool,
 }
 impl State {
+    #[cfg(test)]
+    pub(super) fn acceptance_details(&self) -> String {
+        format!(
+            "message={:?}; owner={:?}; selected_tab={}",
+            self.message, self.owner, self.tab
+        )
+    }
     pub fn cancel(&self) {
         if let Some(job) = &self.archive_job {
             job.cancel();
