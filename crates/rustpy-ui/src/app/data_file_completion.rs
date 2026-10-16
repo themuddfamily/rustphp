@@ -23,6 +23,161 @@ fn entries(source: &str) -> Vec<String> {
         .filter(|key| !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
         .collect()
 }
+/// Only a tag or attribute NAME can own automatic native HTML suggestions.
+/// Values, prose, comments, declarations and raw-text elements never do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HtmlNameContext {
+    Tag(usize),
+    Attribute(usize),
+}
+impl HtmlNameContext {
+    pub(super) fn start(self) -> usize {
+        match self {
+            Self::Tag(start) | Self::Attribute(start) => start,
+        }
+    }
+}
+fn html_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':')
+}
+pub(super) fn html_name_context(source: &str, caret: usize) -> Option<HtmlNameContext> {
+    let before = source.get(..caret)?;
+    let bytes = before.as_bytes();
+    let mut index = 0;
+    let mut raw: Option<&[u8]> = None;
+    while index < bytes.len() {
+        if let Some(name) = raw {
+            // Script/style and RCDATA contents are not HTML tag-name contexts.
+            let closing = bytes[index..]
+                .windows(name.len() + 2)
+                .position(|part| part.starts_with(b"</") && part[2..].eq_ignore_ascii_case(name))
+                .map(|at| index + at)?;
+            let after = closing + name.len() + 2;
+            if bytes
+                .get(after)
+                .is_some_and(|byte| !byte.is_ascii_whitespace() && *byte != b'>')
+            {
+                index = after;
+                continue;
+            }
+            index = closing;
+            raw = None;
+        }
+        if bytes[index] != b'<' {
+            index += 1;
+            continue;
+        }
+        if bytes[index..].starts_with(b"<!--") {
+            index += 4;
+            index += bytes[index..].windows(3).position(|part| part == b"-->")? + 3;
+            continue;
+        }
+        if matches!(bytes.get(index + 1), Some(b'!' | b'?')) {
+            index += 2;
+            let mut quote = None;
+            loop {
+                let byte = *bytes.get(index)?;
+                index += 1;
+                if quote == Some(byte) {
+                    quote = None;
+                } else if quote.is_none() {
+                    if matches!(byte, b'\'' | b'"') {
+                        quote = Some(byte);
+                    } else if byte == b'>' {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        index += 1;
+        let closing = bytes.get(index) == Some(&b'/');
+        if closing {
+            index += 1;
+        }
+        let tag_start = index;
+        while bytes.get(index).is_some_and(|byte| html_name_byte(*byte)) {
+            index += 1;
+        }
+        if index == bytes.len() {
+            return Some(HtmlNameContext::Tag(tag_start));
+        }
+        if index == tag_start {
+            continue;
+        }
+        let name = &bytes[tag_start..index];
+        loop {
+            while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+                index += 1;
+            }
+            if index == bytes.len() {
+                return (!closing).then_some(HtmlNameContext::Attribute(index));
+            }
+            if bytes[index] == b'>' || bytes[index..].starts_with(b"/>") {
+                let self_closed = bytes[index] == b'/';
+                index += if self_closed { 2 } else { 1 };
+                if !closing
+                    && !self_closed
+                    && [
+                        b"script".as_slice(),
+                        b"style",
+                        b"textarea",
+                        b"title",
+                        b"xmp",
+                        b"iframe",
+                        b"noembed",
+                        b"noframes",
+                    ]
+                    .iter()
+                    .any(|tag| name.eq_ignore_ascii_case(tag))
+                {
+                    raw = Some(name);
+                }
+                break;
+            }
+            if closing {
+                return None;
+            }
+            let start = index;
+            while bytes.get(index).is_some_and(|byte| html_name_byte(*byte)) {
+                index += 1;
+            }
+            if index == bytes.len() {
+                return Some(HtmlNameContext::Attribute(start));
+            }
+            if index == start {
+                return None;
+            }
+            while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+                index += 1;
+            }
+            if bytes.get(index) != Some(&b'=') {
+                continue;
+            }
+            index += 1;
+            while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+                index += 1;
+            }
+            let first = *bytes.get(index)?;
+            if matches!(first, b'\'' | b'"') {
+                index += 1;
+                index += bytes[index..].iter().position(|byte| *byte == first)? + 1;
+            } else {
+                while bytes
+                    .get(index)
+                    .is_some_and(|byte| !byte.is_ascii_whitespace() && *byte != b'>')
+                {
+                    index += 1;
+                }
+            }
+            if index == bytes.len() {
+                return None;
+            }
+        }
+    }
+    None
+}
+
 impl IdeApp {
     pub(super) fn open_data_completion(&mut self, explicit: bool) -> bool {
         let project_safe_mode = self.project_safe_mode();
@@ -45,6 +200,19 @@ impl IdeApp {
         if matches!(language, Language::Toml | Language::Ini) && line.trim_start().starts_with('[')
         {
             start = end - line.len() + line.len() - line.trim_start().len();
+        }
+        let html_context = (language == Language::Html)
+            .then(|| html_name_context(&source, end))
+            .flatten();
+        if language == Language::Html {
+            if let Some(context) = html_context {
+                start = context.start();
+            }
+            // Manual invocation may browse HTML vocabulary anywhere, but an
+            // automatic popup must have an actual nonempty name token.
+            if !explicit && (html_context.is_none() || start == end) {
+                return false;
+            }
         }
         let prefix = &source[start..end];
         let mut found = Vec::new();
@@ -457,11 +625,33 @@ impl IdeApp {
                         ]
                     }
                 }
-                Language::Html => &[
-                    "html", "head", "body", "title", "meta", "link", "script", "style", "div",
-                    "span", "section", "main", "a", "img", "form", "input", "button", "class",
-                    "id", "href", "src", "alt", "type",
-                ],
+                Language::Html => match html_context {
+                    Some(HtmlNameContext::Tag(_)) => &[
+                        "html", "head", "body", "title", "meta", "link", "script", "style", "div",
+                        "span", "section", "main", "a", "img", "form", "input", "button",
+                    ],
+                    Some(HtmlNameContext::Attribute(_)) => &[
+                        "class",
+                        "id",
+                        "href",
+                        "src",
+                        "alt",
+                        "type",
+                        "rel",
+                        "charset",
+                        "name",
+                        "value",
+                        "data-phase",
+                        "disabled",
+                        "checked",
+                        "title",
+                    ],
+                    None => &[
+                        "html", "head", "body", "title", "meta", "link", "script", "style", "div",
+                        "span", "section", "main", "a", "img", "form", "input", "button", "class",
+                        "id", "href", "src", "alt", "type",
+                    ],
+                },
                 Language::GitIgnore => &[
                     "__pycache__/",
                     "*.py[cod]",

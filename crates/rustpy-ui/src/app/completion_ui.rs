@@ -616,11 +616,38 @@ impl IdeApp {
         let Some(commit) = commit else {
             return;
         };
+        let mut html_attribute = false;
+        if let Some(tab) = self
+            .active
+            .and_then(|index| self.tabs.get(index))
+            .filter(|tab| tab.state.language == Language::Html)
+        {
+            let source = tab.state.doc.text();
+            let caret = usize::from(tab.state.primary().head());
+            let Some(context) = super::data_file_completion::html_name_context(&source, caret)
+            else {
+                return;
+            };
+            if context.start() == caret
+                || context.start() != usize::from(self.completion.prefix_start)
+            {
+                return;
+            }
+            html_attribute = matches!(
+                context,
+                super::data_file_completion::HtmlNameContext::Attribute(_)
+            );
+            if commit != " " && !(commit == "=" && html_attribute) {
+                return;
+            }
+        }
         let callable = matches!(
             item.kind,
             CompletionKind::Function | CompletionKind::Method | CompletionKind::Class
         );
-        if commit == "(" && !callable || commit == "=" && !features::is_keyword_argument(item) {
+        if commit == "(" && !callable
+            || commit == "=" && !html_attribute && !features::is_keyword_argument(item)
+        {
             return;
         }
         let swallow = commit == "("

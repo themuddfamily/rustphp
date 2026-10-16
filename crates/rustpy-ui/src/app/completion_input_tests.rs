@@ -26,6 +26,12 @@ fn document(name: &str, source: &str) -> (tempfile::TempDir, IdeApp, egui::Conte
     // Leave completion enabled, including context-character insertion and
     // native document suggestions. No external language tool is admitted here.
     settings.completion.auto_popup_delay_ms = 0;
+    // Match the genuine native HTML-save case's independent pairing policy;
+    // all completion/pop-up/context-character preferences remain enabled.
+    settings.editor.auto_close_brackets = false;
+    settings.editor.auto_close_quotes = false;
+    settings.editor.auto_close_triple_quotes = false;
+    settings.editor.surround_selection_on_typing = false;
     settings.web_development.enabled = false; // native fallback, no installed provider admission
     settings.trust_project(root.path());
     let mut app = IdeApp::new(settings, Some(root.path().into()));
@@ -134,4 +140,124 @@ fn single_python_context_character_still_commits_but_earlier_text_does_not() {
         frame(&mut app, &ctx, 0.04, events);
         assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), expected);
     }
+}
+
+const NATIVE_HTML_SAVE_PAYLOAD: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>actual embedded &#960; saved</title><link rel="stylesheet" href="assets/style%20%CF%80.css"></head><body data-phase="saved"><div id="panel"><p>Waiting for actual JavaScript</p></div><script src="assets/app%20%CE%BB.js"></script></body></html>"#;
+
+#[test]
+fn native_html_save_payload_survives_automatic_completion_and_real_frame_batching() {
+    assert_eq!(
+        NATIVE_HTML_SAVE_PAYLOAD.len(),
+        298,
+        "retain the exact failed native input"
+    );
+    for batch in [1, 3] {
+        let (_root, mut app, ctx) = document("index.html", "");
+        let chars = NATIVE_HTML_SAVE_PAYLOAD.chars().collect::<Vec<_>>();
+        let mut time = 0.04;
+        for chunk in chars.chunks(batch) {
+            let events = chunk
+                .iter()
+                .map(|character| egui::Event::Text(character.to_string()))
+                .collect();
+            frame(&mut app, &ctx, time, events);
+            time += 0.04;
+            // Let the actual auto-popup timer run between native-like batches.
+            frame(&mut app, &ctx, time, vec![]);
+            time += 0.04;
+        }
+        let index = app.active.unwrap();
+        assert_eq!(
+            app.tabs[index].state.doc.text(),
+            NATIVE_HTML_SAVE_PAYLOAD,
+            "batch {batch}: no completion may inject HTML words into prose/values/empty tokens"
+        );
+        assert!(
+            !app.completion.visible,
+            "closing </html> must not leave a context-free keyword lookup"
+        );
+        assert!(app.save_tab(index));
+        assert_eq!(
+            std::fs::read_to_string(app.tabs[index].state.path.as_ref().unwrap()).unwrap(),
+            format!("{NATIVE_HTML_SAVE_PAYLOAD}\n"),
+            "actual Save must publish the typed bytes plus its configured final newline"
+        );
+    }
+}
+
+#[test]
+fn html_prose_values_comments_declarations_and_raw_text_do_not_context_commit() {
+    for source in [
+        "<p>for",
+        "<title>for",
+        "<a href=\"for",
+        "<a href='for",
+        "<a href=for",
+        "<!-- for",
+        "<!doctype for",
+        "<script>for",
+        "<style>for",
+        "</html>",
+        "<div ",
+    ] {
+        let (_root, mut app, ctx) = document("index.html", source);
+        app.open_completion(false);
+        assert!(
+            !app.completion.visible,
+            "no automatic HTML name context: {source}"
+        );
+        app.open_completion(true);
+        // Explicit invocation may browse vocabulary, but merely typing a space
+        // is not manual selection and must never commit it in these contexts.
+        frame(&mut app, &ctx, 0.04, vec![egui::Event::Text(" ".into())]);
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.doc.text(),
+            format!("{source} ")
+        );
+    }
+}
+
+#[test]
+fn html_tag_attribute_and_explicit_selection_completion_remain_available() {
+    for (source, item, commit, expected) in [
+        ("<scr", "script", " ", "<script "),
+        ("<div cla", "class", "=", "<div class="),
+    ] {
+        let (_root, mut app, ctx) = document("index.html", source);
+        app.open_completion(false);
+        assert!(app.completion.visible);
+        app.completion.selected = app
+            .completion
+            .items
+            .iter()
+            .position(|candidate| candidate.label == item)
+            .unwrap();
+        frame(&mut app, &ctx, 0.04, vec![egui::Event::Text(commit.into())]);
+        assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), expected);
+    }
+    let (_root, mut app, ctx) = document("index.html", "<p>for");
+    app.open_completion(true);
+    app.completion.selected = app
+        .completion
+        .items
+        .iter()
+        .position(|candidate| candidate.label == "form")
+        .expect("manual HTML vocabulary remains available");
+    frame(
+        &mut app,
+        &ctx,
+        0.04,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(
+        app.tabs[app.active.unwrap()].state.doc.text(),
+        "<p>form",
+        "explicit selected Enter is distinct from ordinary punctuation"
+    );
 }
