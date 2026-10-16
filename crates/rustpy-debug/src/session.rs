@@ -750,6 +750,22 @@ impl DebugSession {
             changed = true;
         }
         changed |= self.poll_javascript_children();
+        if !self.is_active()
+            && !self
+                .pending
+                .values()
+                .any(|pending| matches!(pending, Pending::Disconnect))
+        {
+            if let Some(client) = &mut self.client {
+                client.close();
+            }
+        }
+        let inactive = !self.is_active();
+        if let Some(client) = &mut self.client {
+            if !client.poll_retirement() && inactive {
+                changed = true;
+            }
+        }
         changed
     }
 
@@ -2258,21 +2274,33 @@ impl DebugSession {
         self.request("pause", json!({ "threadId": t }), Pending::Control);
     }
 
-    /// Disconnect acknowledgements are polled before a replacement claims the endpoint.
-    pub fn disconnect_completed(&self) -> bool {
-        (self
+    /// Stable captured transport identities, including terminal sessions whose
+    /// reader/writer workers have not yet been joined.
+    pub fn transport_cleanup_ids(&self) -> Vec<u64> {
+        let mut ids = self
             .client
             .as_ref()
-            .is_none_or(|client| !client.is_connected())
-            || !self
-                .pending
-                .values()
-                .any(|pending| matches!(pending, Pending::Disconnect)))
+            .filter(|client| !client.is_retired())
+            .map(DapClient::lifecycle_id)
+            .into_iter()
+            .collect::<Vec<_>>();
+        ids.extend(self.javascript_children.transport_cleanup_ids());
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// Disconnect acknowledgements are polled before a replacement claims the endpoint.
+    pub fn disconnect_completed(&self) -> bool {
+        self.client.as_ref().is_none_or(DapClient::is_retired)
             && self.javascript_children.disconnect_completed()
     }
 
     /// Terminates the debuggee.
     pub fn stop(&mut self) {
+        if self.javascript_children.is_stopping() {
+            return;
+        }
         self.stop_javascript_children();
         if self.client.as_ref().is_some_and(|c| !c.is_connected()) {
             // The adapter is not up yet: nothing to tell it, and stop connecting.

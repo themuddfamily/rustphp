@@ -2182,11 +2182,27 @@ impl IdeApp {
     }
 
     /// Polls the debug session and moves the editor to the execution point.
+    fn debug_transport_pending(&self) -> Vec<(u64, String)> {
+        let mut pending = self.debug.iter().chain(self.debug_sessions.iter().map(|(session, _)| session))
+            .flat_map(DebugSession::transport_cleanup_ids)
+            .map(|id| (id, format!("Debugger transport {id} cleanup"))).collect::<Vec<_>>();
+        pending.extend(rustpy_debug::dap::poll_retiring_transports());
+        pending.sort_by_key(|(id, _)| *id);
+        pending.dedup_by_key(|(id, _)| *id);
+        pending
+    }
+    fn poll_debug_transport_retirement(&mut self, ctx: &egui::Context) -> bool {
+        for session in self.debug.iter_mut().chain(self.debug_sessions.iter_mut().map(|(session, _)| session)) { session.poll(); }
+        let pending = !self.debug_transport_pending().is_empty();
+        if pending { ctx.request_repaint_after(std::time::Duration::from_millis(25)); }
+        pending
+    }
+
     fn poll_debug(&mut self, ctx: &egui::Context) {
         self.debug_tick();
         let Some(d) = &mut self.debug else { return };
         let changed = d.poll();
-        if d.is_active() {
+        if d.is_active() || !d.transport_cleanup_ids().is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         if !changed {
@@ -12303,6 +12319,9 @@ impl eframe::App for IdeApp {
             self.run_panel.active = Some(id);
             self.bottom = Some(BottomTool::Run);
         }
+        if !rustpy_debug::dap::poll_retiring_transports().is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(25));
+        }
         self.poll_terminal_workspace(&ctx);
         if !rustpy_terminal::poll_retiring_terminals().is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(25));
@@ -12789,6 +12808,7 @@ impl eframe::App for IdeApp {
                 || appearance_pending
                 || self.docker_services_pending().is_some()
                 || self.dialog_workspace_pending().is_some()
+                || self.poll_debug_transport_retirement(&ctx)
                 || !project_dialogs::abandoned_clone_cleanup_pending().is_empty()
                 || !self.remote_development_pending().is_empty()
                 || self.collaboration_running()

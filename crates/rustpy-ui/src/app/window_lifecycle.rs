@@ -558,6 +558,7 @@ impl IdeApp {
                 || appearance_pending
                 || self.docker_services_pending().is_some()
                 || self.dialog_workspace_pending().is_some()
+                || self.poll_debug_transport_retirement(ctx)
                 || !project_dialogs::abandoned_clone_cleanup_pending().is_empty()
                 || !self.remote_development_pending().is_empty()
                 || self.collaboration_running()
@@ -684,6 +685,11 @@ impl IdeApp {
             rustpy_terminal::poll_retiring_terminals()
                 .into_iter()
                 .map(|stamp| format!("Terminal cleanup: {stamp}")),
+        );
+        labels.extend(
+            self.debug_transport_pending()
+                .into_iter()
+                .map(|(_, name)| name),
         );
         if let Some(job) = self.git_panel.log_job_label() {
             labels.push(format!("Git Log: {job}"));
@@ -923,7 +929,7 @@ impl IdeApp {
                                             self.docker_services_pending(),
                                             (
                                                 self.dialog_restart_stamp(),
-                                                project_dialogs::abandoned_clone_cleanup_pending()
+                                                (project_dialogs::abandoned_clone_cleanup_pending(), self.debug_transport_pending())
                                             )
                                         )
                                     )
