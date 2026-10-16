@@ -713,7 +713,12 @@ fn configured_ssh_gateway_checked_files_analysis_forward_and_remote_retirement()
     client.get().stop();
     until(|| client.get().finished(), "SSH client physical retirement");
     until(
-        || openssh_support::retired(remote),
+        || {
+            for session in &sessions.0 {
+                session.reap_if_adopted();
+            }
+            openssh_support::retired(remote)
+        },
         "actual remote RustPy retirement",
     );
     assert_eq!(fs::read_to_string(root.join(path)).unwrap(), current);
