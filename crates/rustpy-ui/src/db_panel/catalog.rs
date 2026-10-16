@@ -32,7 +32,7 @@ impl DatabaseWorkspace {
                                 object.kind,
                                 object.columns.len()
                             ))
-                            .id_salt(object.qualified())
+                            .id_salt((object.qualified(), object.routine.as_ref().map(|r| &r.specific_name)))
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
                                     if ui.button("Open editor / Data").clicked() {
@@ -71,27 +71,31 @@ impl DatabaseWorkspace {
                                         .unwrap_or_default();
                                         self.design_open = true;
                                     }
-                                    if ui.button("Run routine…").clicked() {
-                                        let dialect = self.current_dialect();
-                                        let sql = if dialect == Dialect::SqlServer {
-                                            format!(
-                                                "EXEC {}",
-                                                dialect.qualified(&object.qualified())
-                                            )
+                                    if object.kind == "ROUTINE" {
+                                        if let Some(signature) = &object.routine {
+                                            ui.label(format!("{:?}", signature.kind));
+                                            for parameter in &signature.parameters {
+                                                ui.label(format!("{} · {:?} {}: {}{}", parameter.ordinal,
+                                                    parameter.mode, parameter.name, parameter.data_type,
+                                                    if parameter.has_default { " (default available)" } else { "" }));
+                                            }
+                                            for omit_defaults in [false, true] {
+                                                if omit_defaults && !signature.parameters.iter().any(|p| p.has_default) { continue; }
+                                                let label = if omit_defaults { "Run routine with defaults…" } else { "Run routine…" };
+                                                if ui.button(label).clicked() {
+                                                    match rustpy_db::routine::invocation_with_prefix(self.current_dialect(), &object.schema, &object.name, signature, omit_defaults, &self.model.settings.parameter_prefix) {
+                                                        Ok(invocation) => {
+                                                            if let Some(c) = self.owners.iter_mut().find(|c| Some(c.owner.id) == self.active) { c.sql = invocation.sql; }
+                                                            self.parameters.clear();
+                                                            for name in invocation.parameters { self.parameters.insert(name, String::new()); }
+                                                        }
+                                                        Err(error) => self.last_error = error.to_string(),
+                                                    }
+                                                }
+                                            }
                                         } else {
-                                            format!(
-                                                "CALL {}(:parameter)",
-                                                dialect.qualified(&object.qualified())
-                                            )
-                                        };
-                                        if let Some(c) = self
-                                            .owners
-                                            .iter_mut()
-                                            .find(|c| Some(c.owner.id) == self.active)
-                                        {
-                                            c.sql = sql;
+                                            ui.label("Routine signature is unavailable from this provider; enter its invocation in the query console.");
                                         }
-                                        self.parameters.insert("parameter".into(), String::new());
                                     }
                                 });
                                 for column in &object.columns {

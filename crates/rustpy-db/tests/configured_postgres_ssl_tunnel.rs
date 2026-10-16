@@ -404,6 +404,40 @@ fn done(reply: Reply) {
     }
 }
 
+fn generated_routine(
+    session: &mut Session,
+    objects: &[rustpy_db::workspace::Object],
+    name: &str,
+    arity: usize,
+    omit_defaults: bool,
+    values: &[(&str, &str)],
+) -> rustpy_db::QueryResult {
+    let object = objects
+        .iter()
+        .find(|object| {
+            object.name == name
+                && object
+                    .routine
+                    .as_ref()
+                    .is_some_and(|r| r.parameters.len() == arity)
+        })
+        .expect("actual introspected routine signature");
+    let call = rustpy_db::routine::invocation(
+        Dialect::Postgres,
+        &object.schema,
+        &object.name,
+        object.routine.as_ref().unwrap(),
+        omit_defaults,
+    )
+    .unwrap();
+    let values = values
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    let sql = rustpy_db::injection::bind_user_parameters(&call.sql, ":", &values).unwrap();
+    query(session, &sql)
+}
+
 #[test]
 #[ignore = "requires explicit RUSTPY_PG_TLS_ADMITTED=1, private provider root, admitted existing PG UID/GID and real PostgreSQL/OpenSSL/OpenSSH/ODBC paths; Linux, root, run alone"]
 fn configured_owned_postgres_ssl_and_ssh_tunnel_catalog_schema_and_session_policy() {
@@ -573,13 +607,77 @@ fn configured_owned_postgres_ssl_and_ssh_tunnel_catalog_schema_and_session_polic
         "CREATE TABLE rustpy_tls_acceptance.items(id integer PRIMARY KEY)",
     );
     query(&mut direct.0,"CREATE FUNCTION rustpy_tls_acceptance.answer() RETURNS integer LANGUAGE sql AS 'SELECT 42'");
-    assert_eq!(
-        scalar(&mut direct.0, "SELECT rustpy_tls_acceptance.answer()"),
-        "42"
-    );
+    query(&mut direct.0, "CREATE FUNCTION rustpy_tls_acceptance.add_values(a integer, b integer DEFAULT 7) RETURNS integer LANGUAGE sql AS 'SELECT a+b'");
+    query(&mut direct.0, "CREATE FUNCTION rustpy_tls_acceptance.add_values(a text) RETURNS text LANGUAGE sql AS 'SELECT a'");
+    query(&mut direct.0, "CREATE PROCEDURE rustpy_tls_acceptance.adjust(IN increment integer, INOUT total integer, OUT doubled integer) LANGUAGE plpgsql AS $$ BEGIN total := total+increment; doubled := increment*2; END $$");
     let Reply::Catalog(before) = request(&mut direct.0, Request::Catalog) else {
         panic!("actual pre-alter catalog required")
     };
+    let answer = generated_routine(&mut direct.0, &before, "answer", 0, false, &[]);
+    assert_eq!(answer.rows[0][0].display(), "42");
+    let explicit = generated_routine(
+        &mut direct.0,
+        &before,
+        "add_values",
+        2,
+        false,
+        &[("arg_1", "5"), ("arg_2", "8")],
+    );
+    assert_eq!(explicit.rows[0][0].display(), "13");
+    let defaults = generated_routine(
+        &mut direct.0,
+        &before,
+        "add_values",
+        2,
+        true,
+        &[("arg_1", "5")],
+    );
+    assert_eq!(defaults.rows[0][0].display(), "12");
+    let text = generated_routine(
+        &mut direct.0,
+        &before,
+        "add_values",
+        1,
+        false,
+        &[("arg_1", "'quotes '''' and ; stay data'")],
+    );
+    assert_eq!(text.rows[0][0].display(), "quotes '' and ; stay data");
+    let procedure = before
+        .iter()
+        .find(|o| o.name == "adjust")
+        .unwrap()
+        .routine
+        .as_ref()
+        .unwrap();
+    assert_eq!(procedure.kind, rustpy_db::routine::RoutineKind::Procedure);
+    assert_eq!(
+        procedure
+            .parameters
+            .iter()
+            .map(|p| p.mode)
+            .collect::<Vec<_>>(),
+        [
+            rustpy_db::routine::ParameterMode::In,
+            rustpy_db::routine::ParameterMode::InOut,
+            rustpy_db::routine::ParameterMode::Out
+        ]
+    );
+    let adjusted = generated_routine(
+        &mut direct.0,
+        &before,
+        "adjust",
+        3,
+        false,
+        &[("arg_1", "3"), ("arg_2", "10")],
+    );
+    assert_eq!(adjusted.rows.len(), 1);
+    assert_eq!(
+        adjusted.rows[0]
+            .iter()
+            .map(|v| v.display())
+            .collect::<Vec<_>>(),
+        ["13", "6"]
+    );
     let old = before.iter().find(|o| o.name == "items").unwrap();
     let mut design = rustpy_db::schema::TableDesign {
         name: old.qualified(),

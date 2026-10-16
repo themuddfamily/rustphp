@@ -1,0 +1,420 @@
+//! Introspected routine signatures and quoted, parameterized invocation SQL.
+use crate::workspace::Dialect;
+use anyhow::{bail, ensure, Result};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RoutineKind {
+    Function,
+    Procedure,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ParameterMode {
+    In,
+    Out,
+    InOut,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutineParameter {
+    pub name: String,
+    pub data_type: String,
+    pub mode: ParameterMode,
+    pub ordinal: usize,
+    pub has_default: bool,
+    pub variadic: bool,
+    /// PostgreSQL's actual type identity, quoted separately from display text.
+    pub type_schema: String,
+    pub type_name: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Routine {
+    pub kind: RoutineKind,
+    pub specific_name: String,
+    pub parameters: Vec<RoutineParameter>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Invocation {
+    pub sql: String,
+    /// Safe generated marker names; values are entered through the console's
+    /// existing literal-only parameter substitution, never concatenated here.
+    pub parameters: Vec<String>,
+}
+pub fn invocation(
+    dialect: Dialect,
+    schema: &str,
+    name: &str,
+    routine: &Routine,
+    omit_defaulted: bool,
+) -> Result<Invocation> {
+    invocation_with_prefix(dialect, schema, name, routine, omit_defaulted, ":")
+}
+pub fn invocation_with_prefix(
+    dialect: Dialect,
+    schema: &str,
+    name: &str,
+    routine: &Routine,
+    omit_defaulted: bool,
+    prefix: &str,
+) -> Result<Invocation> {
+    ensure!(
+        !prefix.is_empty() && prefix.len() <= 8 && prefix.chars().all(|c| ":@$?%".contains(c)),
+        "Choose a SQL parameter marker prefix such as :, @, $, ? or %"
+    );
+    ensure!(
+        !name.is_empty() && !name.contains('\0') && !schema.contains('\0'),
+        "Invalid routine identity"
+    );
+    let target = if schema.is_empty() {
+        dialect.quote(name)
+    } else {
+        format!("{}.{}", dialect.quote(schema), dialect.quote(name))
+    };
+    let mut ordered = routine.parameters.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|p| p.ordinal);
+    ensure!(
+        ordered.windows(2).all(|w| w[0].ordinal != w[1].ordinal),
+        "Duplicate routine argument ordinal"
+    );
+    let mut args = Vec::new();
+    let mut parameters = Vec::new();
+    let mut omitted = false;
+    for arg in ordered {
+        if arg.mode == ParameterMode::Out {
+            if routine.kind == RoutineKind::Procedure {
+                ensure!(
+                    matches!(dialect, Dialect::Postgres | Dialect::Redshift),
+                    "This provider requires an output-variable execution binding"
+                );
+                ensure!(
+                    !omitted,
+                    "Cannot omit a positional default before an output argument"
+                );
+                args.push("NULL".into());
+            }
+            continue;
+        }
+        if omit_defaulted && arg.has_default {
+            omitted = true;
+            continue;
+        }
+        ensure!(!omitted, "Only trailing defaulted inputs may be omitted");
+        ensure!(
+            arg.mode != ParameterMode::InOut
+                || matches!(dialect, Dialect::Postgres | Dialect::Redshift),
+            "This provider requires an output-variable execution binding for INOUT parameters"
+        );
+        let marker = format!("arg_{}", arg.ordinal);
+        let mut value = format!("{prefix}{marker}");
+        if matches!(dialect, Dialect::Postgres | Dialect::Redshift) && !arg.type_name.is_empty() {
+            ensure!(
+                !arg.type_name.contains('\0') && !arg.type_schema.contains('\0'),
+                "Invalid routine type identity"
+            );
+            let ty = if arg.type_schema.is_empty() {
+                dialect.quote(&arg.type_name)
+            } else {
+                format!(
+                    "{}.{}",
+                    dialect.quote(&arg.type_schema),
+                    dialect.quote(&arg.type_name)
+                )
+            };
+            value = format!("CAST({value} AS {ty})");
+        }
+        if arg.variadic {
+            ensure!(
+                matches!(dialect, Dialect::Postgres | Dialect::Redshift),
+                "Unsupported provider variadic invocation"
+            );
+            value = format!("VARIADIC {value}");
+        }
+        args.push(value);
+        parameters.push(marker);
+    }
+    let arguments = args.join(", ");
+    let sql = match (routine.kind, dialect) {
+        (RoutineKind::Function, Dialect::Oracle) => {
+            format!("SELECT {target}({arguments}) FROM dual")
+        }
+        (RoutineKind::Function, Dialect::Postgres | Dialect::Redshift) => {
+            format!("SELECT * FROM {target}({arguments})")
+        }
+        (RoutineKind::Function, _) => format!("SELECT {target}({arguments})"),
+        (RoutineKind::Procedure, Dialect::SqlServer) => format!(
+            "EXEC {target}{}{}",
+            if args.is_empty() { "" } else { " " },
+            arguments
+        ),
+        (RoutineKind::Procedure, Dialect::Oracle) => format!("BEGIN {target}({arguments}); END;"),
+        (
+            RoutineKind::Procedure,
+            Dialect::Sqlite
+            | Dialect::Mongo
+            | Dialect::Redis
+            | Dialect::Cassandra
+            | Dialect::DuckDb,
+        ) => bail!("This dialect has no SQL procedure invocation"),
+        (RoutineKind::Procedure, _) => format!("CALL {target}({arguments})"),
+    };
+    Ok(Invocation { sql, parameters })
+}
+
+/// Real PostgreSQL function/procedure identities, including overload signatures,
+/// IN/OUT/INOUT/variadic arguments and the trailing-input default boundary.
+pub(crate) const POSTGRES_SIGNATURES: &str = r#"
+SELECT current_database(), n.nspname, p.proname, p.prokind::text, p.oid::text,
+ COALESCE(a.ordinality,0)::text, COALESCE(p.proargnames[a.ordinality],''),
+ COALESCE(p.proargmodes[a.ordinality],'i')::text,
+ COALESCE(pg_catalog.format_type(a.type_oid,NULL),''),
+ COALESCE(tn.nspname,''), COALESCE(t.typname,''),
+ CASE WHEN a.ordinality IS NOT NULL AND COALESCE(p.proargmodes[a.ordinality],'i') IN ('i','b','v')
+ AND (SELECT count(*) FROM unnest(COALESCE(p.proallargtypes,p.proargtypes::oid[])) WITH ORDINALITY x(oid,ord)
+ WHERE x.ord<=a.ordinality AND COALESCE(p.proargmodes[x.ord],'i') IN ('i','b','v')) > p.pronargs-p.pronargdefaults
+ THEN 'true' ELSE 'false' END,
+ COALESCE(array_length(p.proallargtypes,1),p.pronargs)::text
+FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+LEFT JOIN LATERAL unnest(COALESCE(p.proallargtypes,p.proargtypes::oid[])) WITH ORDINALITY a(type_oid,ordinality) ON true
+LEFT JOIN pg_catalog.pg_type t ON t.oid=a.type_oid
+LEFT JOIN pg_catalog.pg_namespace tn ON tn.oid=t.typnamespace
+WHERE p.prokind IN ('f','p') AND n.nspname NOT IN ('pg_catalog','information_schema')
+ORDER BY p.oid,a.ordinality
+"#;
+
+pub(crate) fn postgres_objects(
+    rows: Vec<Vec<String>>,
+    schemas: &[String],
+) -> Result<Vec<crate::workspace::Object>> {
+    use crate::workspace::Object;
+    let mut objects: std::collections::BTreeMap<String, Object> = std::collections::BTreeMap::new();
+    let mut expected = std::collections::BTreeMap::new();
+    for row in rows {
+        ensure!(row.len() >= 13, "Incomplete PostgreSQL routine metadata");
+        if !schemas.is_empty() && !schemas.contains(&row[1]) {
+            continue;
+        }
+        let kind = match row[3].as_str() {
+            "f" => RoutineKind::Function,
+            "p" => RoutineKind::Procedure,
+            _ => bail!("Unknown PostgreSQL routine kind"),
+        };
+        let arity: usize = row[12].parse()?;
+        if let Some(prior) = expected.insert(row[4].clone(), arity) {
+            ensure!(prior == arity, "Inconsistent PostgreSQL routine signature");
+        }
+        let object = objects.entry(row[4].clone()).or_insert_with(|| Object {
+            routine: Some(Routine {
+                kind,
+                specific_name: row[4].clone(),
+                parameters: Vec::new(),
+            }),
+            related_ddl: Vec::new(),
+            catalog: row[0].clone(),
+            schema: row[1].clone(),
+            name: row[2].clone(),
+            kind: "ROUTINE".into(),
+            columns: Vec::new(),
+            keys: Vec::new(),
+            ddl: "-- Use object details for the provider routine definition".into(),
+        });
+        let ordinal: usize = row[5].parse()?;
+        if ordinal == 0 {
+            continue;
+        }
+        let mode = match row[7].as_str() {
+            "i" | "v" => ParameterMode::In,
+            "o" | "t" => ParameterMode::Out,
+            "b" => ParameterMode::InOut,
+            _ => bail!("Unknown PostgreSQL routine parameter mode"),
+        };
+        object
+            .routine
+            .as_mut()
+            .unwrap()
+            .parameters
+            .push(RoutineParameter {
+                name: row[6].clone(),
+                data_type: row[8].clone(),
+                mode,
+                ordinal,
+                has_default: row[11] == "true",
+                variadic: row[7] == "v",
+                type_schema: row[9].clone(),
+                type_name: row[10].clone(),
+            });
+    }
+    for (identity, object) in &objects {
+        ensure!(
+            object.routine.as_ref().unwrap().parameters.len() == expected[identity],
+            "Incomplete PostgreSQL routine signature (catalog row limit reached)"
+        );
+    }
+    Ok(objects.into_values().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn arg(ordinal: usize, mode: ParameterMode, has_default: bool) -> RoutineParameter {
+        RoutineParameter {
+            name: format!("arg{ordinal}"),
+            data_type: "integer".into(),
+            mode,
+            ordinal,
+            has_default,
+            variadic: false,
+            type_schema: "pg_catalog".into(),
+            type_name: "int4".into(),
+        }
+    }
+    fn routine(kind: RoutineKind, parameters: Vec<RoutineParameter>) -> Routine {
+        Routine {
+            kind,
+            parameters,
+            specific_name: "123".into(),
+        }
+    }
+    #[test]
+    fn function_procedure_modes_defaults_and_quoted_identity_generate_distinct_calls() {
+        let f = routine(
+            RoutineKind::Function,
+            vec![
+                arg(3, ParameterMode::Out, false),
+                arg(2, ParameterMode::In, true),
+                arg(1, ParameterMode::In, false),
+            ],
+        );
+        let call = invocation(Dialect::Postgres, "odd.schema", "f\"name", &f, true).unwrap();
+        assert_eq!(
+            call.sql,
+            "SELECT * FROM \"odd.schema\".\"f\"\"name\"(CAST(:arg_1 AS \"pg_catalog\".\"int4\"))"
+        );
+        assert_eq!(call.parameters, ["arg_1"]);
+        let all = invocation(Dialect::Postgres, "public", "f", &f, false).unwrap();
+        assert_eq!(all.parameters, ["arg_1", "arg_2"]);
+        let p = routine(
+            RoutineKind::Procedure,
+            vec![
+                arg(1, ParameterMode::In, false),
+                arg(2, ParameterMode::Out, false),
+                arg(3, ParameterMode::InOut, false),
+            ],
+        );
+        let call = invocation(Dialect::Postgres, "s", "p", &p, false).unwrap();
+        assert_eq!(call.sql,"CALL \"s\".\"p\"(CAST(:arg_1 AS \"pg_catalog\".\"int4\"), NULL, CAST(:arg_3 AS \"pg_catalog\".\"int4\"))");
+        assert_eq!(call.parameters, ["arg_1", "arg_3"]);
+        assert!(invocation(Dialect::Mysql, "s", "p", &p, false).is_err());
+        let bad = routine(
+            RoutineKind::Function,
+            vec![
+                arg(1, ParameterMode::In, true),
+                arg(2, ParameterMode::In, false),
+            ],
+        );
+        assert!(invocation(Dialect::Postgres, "s", "f", &bad, true).is_err());
+    }
+    #[test]
+    fn provider_function_and_procedure_syntax_handles_zero_and_multiple_inputs() {
+        let f = routine(RoutineKind::Function, Vec::new());
+        assert_eq!(
+            invocation(Dialect::Oracle, "s", "f", &f, false)
+                .unwrap()
+                .sql,
+            "SELECT \"s\".\"f\"() FROM dual"
+        );
+        let p = routine(RoutineKind::Procedure, Vec::new());
+        assert_eq!(
+            invocation(Dialect::SqlServer, "dbo", "p", &p, false)
+                .unwrap()
+                .sql,
+            "EXEC [dbo].[p]"
+        );
+        let p = routine(
+            RoutineKind::Procedure,
+            vec![
+                arg(1, ParameterMode::In, false),
+                arg(2, ParameterMode::In, false),
+            ],
+        );
+        assert_eq!(
+            invocation(Dialect::SqlServer, "dbo", "p", &p, false)
+                .unwrap()
+                .sql,
+            "EXEC [dbo].[p] :arg_1, :arg_2"
+        );
+        assert_eq!(
+            invocation(Dialect::Mysql, "s", "p", &p, false).unwrap().sql,
+            "CALL `s`.`p`(:arg_1, :arg_2)"
+        );
+    }
+    #[test]
+    fn legacy_objects_and_typed_overloads_keep_metadata_and_serialization_authority() {
+        let legacy = serde_json::json!({"catalog":"","schema":"s","name":"f","kind":"ROUTINE","columns":[],"keys":[],"ddl":""});
+        let object: crate::workspace::Object = serde_json::from_value(legacy).unwrap();
+        assert!(object.routine.is_none());
+        let rows = vec![
+            vec![
+                "db",
+                "s",
+                "f",
+                "f",
+                "10",
+                "1",
+                "n",
+                "i",
+                "integer",
+                "pg_catalog",
+                "int4",
+                "false",
+                "1",
+            ],
+            vec![
+                "db", "s", "f", "f", "11", "0", "", "i", "", "", "", "false", "0",
+            ],
+        ];
+        let objects = postgres_objects(
+            rows.into_iter()
+                .map(|r| r.into_iter().map(str::to_owned).collect())
+                .collect(),
+            &["s".into()],
+        )
+        .unwrap();
+        assert_eq!(objects.len(), 2);
+        assert_eq!(objects[0].routine.as_ref().unwrap().parameters.len(), 1);
+        assert!(objects[1].routine.as_ref().unwrap().parameters.is_empty());
+        let roundtrip: crate::workspace::Object =
+            serde_json::from_slice(&serde_json::to_vec(&objects[0]).unwrap()).unwrap();
+        assert_eq!(roundtrip.routine, objects[0].routine);
+    }
+    #[test]
+    fn partial_metadata_cannot_publish_an_incomplete_invocation() {
+        let row = [
+            "db",
+            "s",
+            "f",
+            "f",
+            "10",
+            "1",
+            "a",
+            "i",
+            "integer",
+            "pg_catalog",
+            "int4",
+            "false",
+            "2",
+        ];
+        assert!(postgres_objects(vec![row.into_iter().map(str::to_owned).collect()], &[]).is_err());
+        let f = routine(
+            RoutineKind::Function,
+            vec![arg(1, ParameterMode::In, false)],
+        );
+        let call =
+            invocation_with_prefix(Dialect::Postgres, "s", "name:arg_1", &f, false, "@").unwrap();
+        assert!(call.sql.contains("\"name:arg_1\"(CAST(@arg_1"));
+        let values = [("arg_1".to_owned(), "'not an integer'".to_owned())]
+            .into_iter()
+            .collect();
+        let bound = crate::injection::bind_user_parameters(&call.sql, "@", &values).unwrap();
+        assert!(bound.contains("\"name:arg_1\"(CAST('not an integer'"));
+        assert!(invocation_with_prefix(Dialect::Postgres, "s", "f", &f, false, "';").is_err());
+    }
+}

@@ -6,6 +6,7 @@
 pub mod catalog;
 pub mod extractor;
 pub mod injection;
+pub mod routine;
 pub mod schema;
 pub mod session;
 pub mod sql;

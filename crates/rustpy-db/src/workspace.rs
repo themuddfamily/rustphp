@@ -304,6 +304,8 @@ impl Workspace {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Object {
     #[serde(default)]
+    pub routine: Option<crate::routine::Routine>,
+    #[serde(default)]
     pub related_ddl: Vec<String>,
     pub catalog: String,
     pub schema: String,

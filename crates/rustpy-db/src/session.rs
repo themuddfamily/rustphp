@@ -845,6 +845,7 @@ impl Backend {
                         })
                         .collect();
                     out.push(Object {
+                        routine: None,
                         related_ddl,
                         catalog: String::new(),
                         schema: String::new(),
@@ -882,6 +883,7 @@ impl Backend {
                     let name = row.table.as_str()?.unwrap_or("").to_string();
                     let kind = row.table_type.as_str()?.unwrap_or("").to_string();
                     objects.push(Object {
+                        routine: None,
                         related_ddl: vec![],
                         catalog,
                         schema,
@@ -998,6 +1000,9 @@ impl Backend {
                     }
                 }
                 for (kind, sql) in crate::catalog::extras(source.dialect) {
+                    if kind == "ROUTINE" && source.dialect == Dialect::Postgres {
+                        continue; // Typed signatures below preserve overload/mode identity.
+                    }
                     if cancel.load(Ordering::Acquire) {
                         bail!("Canceled");
                     }
@@ -1021,10 +1026,11 @@ impl Backend {
                                 {
                                     continue;
                                 }
-                                objects.push(Object{related_ddl:vec![],catalog:row[0].clone(),schema,name:row[2].clone(),kind:kind.into(),columns:vec![],keys:vec![],ddl:format!("-- {kind} {}; use the provider's catalog/DDL routines for the complete definition",row[2])});
+                                objects.push(Object{routine:None,related_ddl:vec![],catalog:row[0].clone(),schema,name:row[2].clone(),kind:kind.into(),columns:vec![],keys:vec![],ddl:format!("-- {kind} {}; use the provider's catalog/DDL routines for the complete definition",row[2])});
                             }
                         }
                         Err(e) => objects.push(Object {
+                            routine: None,
                             related_ddl: vec![],
                             catalog: String::new(),
                             schema: String::new(),
@@ -1035,6 +1041,22 @@ impl Backend {
                             ddl: format!("-- Driver/server reported: {e}"),
                         }),
                     }
+                }
+                if source.dialect == Dialect::Postgres {
+                    if cancel.load(Ordering::Acquire) {
+                        bail!("Canceled");
+                    }
+                    let cursor = c
+                        .execute(
+                            crate::routine::POSTGRES_SIGNATURES,
+                            (),
+                            Some(settings.timeout_seconds.clamp(1, 300)),
+                        )?
+                        .context("PostgreSQL routine metadata returned no result")?;
+                    objects.extend(crate::routine::postgres_objects(
+                        read_catalog(cursor)?,
+                        &source.schemas,
+                    )?);
                 }
                 Ok(objects)
             }

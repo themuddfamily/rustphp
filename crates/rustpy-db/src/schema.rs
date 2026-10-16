@@ -134,6 +134,7 @@ pub fn parse_ddl(sql: &str) -> Vec<Object> {
             });
         }
         out.push(Object {
+            routine: None,
             related_ddl: vec![],
             catalog: String::new(),
             schema: String::new(),
