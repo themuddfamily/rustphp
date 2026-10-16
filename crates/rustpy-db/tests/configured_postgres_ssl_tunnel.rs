@@ -434,6 +434,12 @@ fn configured_owned_postgres_ssl_and_ssh_tunnel_catalog_schema_and_session_polic
     let ssh = executable("RUSTPY_TEST_SSH");
     let keygen = executable("RUSTPY_TEST_SSH_KEYGEN");
     let cat = executable("RUSTPY_TEST_CAT");
+    // AuthorizedKeysCommand parses a command string and requires its first
+    // byte to be '/'; quoting the executable makes sshd reject the directive.
+    // This provider fixture explicitly admits a plain absolute tool token.
+    let cat_program = cat.to_str().expect("admitted tool requires UTF-8");
+    assert!(cat_program.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/._+-".contains(&byte)),
+        "AuthorizedKeysCommand tool must be an admitted plain absolute token");
     let user = env("RUSTPY_TEST_SSH_USER");
     assert!(
         !user.is_empty()
@@ -525,7 +531,7 @@ fn configured_owned_postgres_ssl_and_ssh_tunnel_catalog_schema_and_session_polic
     let config = sshroot.join("ssh_config");
     std::fs::write(&config,format!("Host *\n HostName 127.0.0.1\n Port {ssh_port}\n User {user}\n IdentityFile {}\n IdentitiesOnly yes\n IdentityAgent none\n UserKnownHostsFile {}\n GlobalKnownHostsFile /dev/null\n StrictHostKeyChecking yes\n ControlMaster no\n",ssh_config_path(&sshroot.join("user")),ssh_config_path(&known))).unwrap();
     let daemon_config = sshroot.join("sshd_config");
-    std::fs::write(&daemon_config,format!("Port {ssh_port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nAuthorizedKeysFile none\nAuthorizedKeysCommand {} {}\nAuthorizedKeysCommandUser {user}\nAllowUsers {user}\nAuthenticationMethods publickey\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nPermitRootLogin prohibit-password\nStrictModes yes\nAllowTcpForwarding local\nPermitOpen 127.0.0.1:{database_port}\nAllowAgentForwarding no\nX11Forwarding no\n",ssh_config_path(&sshroot.join("host")),ssh_config_path(&sshroot.join("sshd.pid")),ssh_config_path(&cat),ssh_config_path(&authorized))).unwrap();
+    std::fs::write(&daemon_config,format!("Port {ssh_port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nAuthorizedKeysFile none\nAuthorizedKeysCommand {} {}\nAuthorizedKeysCommandUser {user}\nAllowUsers {user}\nAuthenticationMethods publickey\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nPermitRootLogin prohibit-password\nStrictModes yes\nAllowTcpForwarding local\nPermitOpen 127.0.0.1:{database_port}\nAllowAgentForwarding no\nX11Forwarding no\n",ssh_config_path(&sshroot.join("host")),ssh_config_path(&sshroot.join("sshd.pid")),cat_program,ssh_config_path(&authorized))).unwrap();
     let mut server = Command::new(sshd);
     server.args(["-D", "-e", "-f"]).arg(daemon_config);
     let mut ssh_server = Daemon::start(server, &sshroot.join("sshd.log"));
