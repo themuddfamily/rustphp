@@ -104,6 +104,7 @@ def main():
     started = time.time()
     counts = dict(passed=0, failed=0, skipped=0, errors=0)
     originals = (sys.stdout, sys.stderr)
+    hook_registry = None
     try:
         root, cwd, native = arguments(sys.argv[1:])
         os.chdir(cwd)
@@ -115,6 +116,43 @@ def main():
             raise RuntimeError('lettuce is not installed for ' + sys.executable)
         paths, tags, scenarios, failfast = plan(native)
         active = {}
+        hook_errors = []
+
+        class ObservedHook(object):
+            def __init__(self, callback):
+                self.callback = callback
+
+            def __getattr__(self, name):
+                # Lettuce's registration deduplication compares func_code.
+                # Delegate it and other callable metadata to the real hook.
+                return getattr(self.callback, name)
+
+            def __call__(self, *args, **kwargs):
+                try:
+                    return self.callback(*args, **kwargs)
+                except BaseException:
+                    # Runner.run masks escaping callback errors with the same
+                    # LettuceRunnerError it uses for an expected failfast stop.
+                    # Retain provenance before that native boundary loses it.
+                    hook_errors.append(traceback.format_exc())
+                    raise
+                finally:
+                    observe_loaded_hooks()
+
+        @lettuce.before.all
+        def observe_loaded_hooks():
+            # This public lifecycle hook runs after terrain/step loading. Keep
+            # registered callback order and arguments; never change provider
+            # source or intercept the debugger's tracing facility.
+            for situations in hook_registry.values():
+                for callbacks in situations.values():
+                    callbacks[:] = [callback if callback is observe_loaded_hooks
+                                    or isinstance(callback, ObservedHook)
+                                    else ObservedHook(callback)
+                                    for callback in callbacks]
+
+        from lettuce.registry import CALLBACK_REGISTRY
+        hook_registry = CALLBACK_REGISTRY
 
         def identity(scenario):
             feature = getattr(scenario, 'feature', None)
@@ -177,9 +215,13 @@ def main():
                 # Lettuce 0.2.23 rethrows its failfast stop as this sentinel
                 # after after_each_scenario has already reported the failure.
                 # Other provider/loading/hook errors remain infrastructure errors.
+                if hook_errors:
+                    raise RuntimeError('Lettuce callback failed:\n' + '\n'.join(hook_errors))
                 if not (failfast and text(error) == 'Test failed.'
                         and counts['failed'] > failures_before and not active):
                     raise
+            if hook_errors:
+                raise RuntimeError('Lettuce callback failed:\n' + '\n'.join(hook_errors))
             if failfast and counts['failed']:
                 break
         if not sum(counts.values()):
@@ -192,6 +234,11 @@ def main():
         code = 2
     finally:
         sys.stdout, sys.stderr = originals
+        if hook_registry is not None:
+            for situations in hook_registry.values():
+                for callbacks in situations.values():
+                    callbacks[:] = [callback.callback if isinstance(callback, ObservedHook)
+                                    else callback for callback in callbacks]
     emit(event='done', duration=max(0.0, time.time() - started), exit_code=code, **counts)
     return code
 

@@ -111,9 +111,11 @@ fn configured_python2_lettuce_actual_failures_selection_tags_and_process_entry()
         })
         .unwrap();
     assert_eq!(failed.outcome, Outcome::Failed);
-    assert!(failed
-        .id
-        .starts_with("features/actual.feature::Actual Legacy::"));
+    assert!(
+        failed
+            .id
+            .starts_with("features/actual.feature::Actual Legacy::")
+    );
     assert!(
         failed.traceback.contains("ACTUAL_LETTUCE_ASSERTION"),
         "real step.why traceback must survive: {failed:#?}"
@@ -178,9 +180,43 @@ fn configured_python2_lettuce_actual_failures_selection_tags_and_process_entry()
     assert!(records.iter().any(|record| record["event"] == "result"
         && record["id"] == selected
         && record["outcome"] == "passed"));
-    assert!(records
-        .iter()
-        .any(|record| record["event"] == "done" && record["exit_code"] == 0));
+    assert!(
+        records
+            .iter()
+            .any(|record| record["event"] == "done" && record["exit_code"] == 0)
+    );
+}
+
+#[test]
+#[ignore = "requires actual Python2.7/Lettuce SDK; native failfast must preserve genuine callback errors"]
+fn configured_python2_lettuce_failfast_preserves_scenario_and_feature_hook_errors() {
+    for (hook, late) in [
+        ("each_scenario", false),
+        ("each_feature", false),
+        ("each_feature", true),
+    ] {
+        let directory = project();
+        let root = directory.path().canonicalize().unwrap();
+        let registration = if late {
+            format!(
+                "@before.all\ndef register_late_hook():\n    after.{hook}(actual_broken_hook)\n"
+            )
+        } else {
+            format!("after.{hook}(actual_broken_hook)\n")
+        };
+        std::fs::write(root.join("features/terrain.py"), format!(
+            "from lettuce import before, after\ndef actual_broken_hook(value):\n    raise RuntimeError('ACTUAL_LETTUCE_HOOK_{hook}')\n{registration}"
+        )).unwrap();
+        let events = execute(
+            &root,
+            &["features/actual.feature".into()],
+            &["--failfast".into()],
+        );
+        assert_eq!(verdict(&events), (0, 1, 1, Some(2)), "{hook}: {events:#?}");
+        let marker = format!("ACTUAL_LETTUCE_HOOK_{hook}");
+        assert!(events.iter().any(|event| matches!(event, TestEvent::Failed(message) if message.contains(&marker) && message.contains("RuntimeError") && message.contains("actual_broken_hook"))), "original escaping callback traceback must survive Runner's failfast sentinel: {hook}: {events:#?}");
+        assert!(events.iter().any(|event| matches!(event, TestEvent::Result(result) if result.outcome == Outcome::Failed && result.traceback.contains("ACTUAL_LETTUCE_ASSERTION"))), "actual step failure remains independently reported: {hook}: {events:#?}");
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -264,7 +300,9 @@ fn configured_python2_lettuce_missing_provider_is_an_explicit_failure() {
     let events = finish(&mut run);
     assert!(events.iter().any(|event| matches!(event, TestEvent::Failed(message) if message.contains("lettuce is not installed"))), "{events:#?}");
     assert_eq!(verdict(&events), (0, 0, 1, Some(2)));
-    assert!(!events
-        .iter()
-        .any(|event| matches!(event, TestEvent::Result(_))));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Result(_)))
+    );
 }
