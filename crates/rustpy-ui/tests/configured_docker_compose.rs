@@ -184,8 +184,26 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
         "-c",
         "import time; print('RUSTPY_COMPOSE_READY',flush=True); time.sleep(300)"
     ]);
+    let mut volume_source = sdk.clone();
+    volume_source["ipc"] = serde_json::json!("shareable");
+    volume_source["volumes"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"type":"volume","target":"/shared-anonymous"}));
+    volume_source["command"] = serde_json::json!([
+        nice,
+        "-n",
+        "10",
+        "--",
+        python,
+        "-c",
+        "import pathlib,time; pathlib.Path('/shared-anonymous/value').write_text('actual shared π'); print('RUSTPY_SHARED_SOURCE_READY',flush=True); time.sleep(300)"
+    ]);
     let mut owned_sdk = sdk.clone();
-    owned_sdk["depends_on"] = serde_json::json!({"sdk":{"condition":"service_started"}});
+    owned_sdk["network_mode"] = serde_json::json!("service:volume-source");
+    owned_sdk["ipc"] = serde_json::json!("service:volume-source");
+    owned_sdk["pid"] = serde_json::json!("service:volume-source");
+    owned_sdk["volumes_from"] = serde_json::json!(["volume-source:ro"]);
     owned_sdk["command"] = serde_json::json!([
         nice,
         "-n",
@@ -193,7 +211,15 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
         "--",
         python,
         "-c",
-        "import time; print('RUSTPY_COMPOSE_OWNED_READY',flush=True); time.sleep(300)"
+        "import pathlib,time
+p=pathlib.Path('/shared-anonymous/value')
+deadline=time.monotonic()+5
+while not p.exists():
+ assert time.monotonic()<deadline
+ time.sleep(.01)
+assert p.read_text()=='actual shared π'
+print('RUSTPY_COMPOSE_OWNED_READY',flush=True)
+time.sleep(300)"
     ]);
     let mut disabled = probe.clone();
     disabled["profiles"] = serde_json::json!(["configured-profile"]);
@@ -220,7 +246,7 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
     std::fs::write(
         root.path().join("compose.yaml"),
         serde_json::to_vec_pretty(
-            &serde_json::json!({"name":project,"services":{"probe":probe,"sdk":sdk,"failed":failure,"owned-sdk":owned_sdk,"disabled-profile":disabled}}),
+            &serde_json::json!({"name":project,"services":{"probe":probe,"sdk":sdk,"failed":failure,"owned-sdk":owned_sdk,"volume-source":volume_source,"disabled-profile":disabled}}),
         )
         .unwrap(),
     )
@@ -448,17 +474,40 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
                 .unwrap()
                 .stdout_text();
             let mounts: Vec<serde_json::Value> = serde_json::from_str(out.trim()).unwrap();
-            Some(
-                mounts
-                    .iter()
-                    .find(|mount| mount["Destination"] == "/owned-anonymous")
-                    .unwrap()["Name"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned(),
-            )
+            let anonymous = mounts
+                .iter()
+                .filter(|mount| {
+                    ["/owned-anonymous", "/shared-anonymous"]
+                        .iter()
+                        .any(|target| mount["Destination"] == *target)
+                })
+                .map(|mount| mount["Name"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                anonymous.len(),
+                2,
+                "both direct and inherited anonymous mounts must be real"
+            );
+            let host = rustpy_deploy::CommandSpec::new(&fixture.cli).args([
+                "container",
+                "inspect",
+                "--format",
+                "{{json .HostConfig}}",
+                id.trim(),
+            ]);
+            let host = rustpy_deploy::exec::run_checked(&host, Duration::from_secs(15), |_| None)
+                .unwrap()
+                .stdout_text();
+            let host: serde_json::Value = serde_json::from_str(host.trim()).unwrap();
+            for field in ["NetworkMode", "IpcMode", "PidMode"] {
+                assert!(
+                    host[field].as_str().unwrap().starts_with("container:"),
+                    "real {field} sharing was not applied"
+                );
+            }
+            anonymous
         } else {
-            None
+            Vec::new()
         };
         let restore = if mode == "running" || mode == "drop" {
             let path = fixture.root.path().join("compose.yaml");
@@ -537,7 +586,7 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
             }
             std::thread::sleep(Duration::from_millis(30));
         }
-        if let Some(name) = anonymous {
+        for name in anonymous {
             let command = rustpy_deploy::CommandSpec::new(&fixture.cli).args([
                 "volume",
                 "ls",

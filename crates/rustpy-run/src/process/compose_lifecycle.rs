@@ -172,7 +172,7 @@ impl Plan {
             .stdin(Stdio::null());
         command
     }
-    fn query(&self, args: &[String], compose: bool) -> Result<String, String> {
+    fn verify_daemon(&self) -> Result<(), String> {
         if !self.daemon.is_empty() {
             let identity =
                 self.raw_query(&["info".into(), "--format".into(), "{{.ID}}".into()], false)?;
@@ -182,6 +182,10 @@ impl Plan {
                 );
             }
         }
+        Ok(())
+    }
+    fn query(&self, args: &[String], compose: bool) -> Result<String, String> {
+        self.verify_daemon()?;
         self.raw_query(args, compose)
     }
     fn raw_query(&self, args: &[String], compose: bool) -> Result<String, String> {
@@ -358,21 +362,30 @@ impl Plan {
                 active_profiles.insert(pair[1].clone());
             }
         }
+        if let Some(selected) = services.get(&self.service) {
+            if let Some(profiles) = selected["profiles"].as_array() {
+                active_profiles.extend(
+                    profiles
+                        .iter()
+                        .filter_map(|profile| profile.as_str().map(str::to_owned)),
+                );
+            }
+        }
+        let enabled = |service: &serde_json::Value| {
+            service["profiles"].as_array().is_none_or(|profiles| {
+                profiles.is_empty()
+                    || profiles.iter().any(|profile| {
+                        profile.as_str().is_some_and(|profile| {
+                            active_profiles.contains(profile) || active_profiles.contains("*")
+                        })
+                    })
+            })
+        };
         let mut wanted = std::collections::BTreeSet::new();
         let mut pending = if self.service.is_empty() {
             services
                 .iter()
-                .filter(|(_, service)| {
-                    service["profiles"].as_array().is_none_or(|profiles| {
-                        profiles.is_empty()
-                            || profiles.iter().any(|profile| {
-                                profile.as_str().is_some_and(|profile| {
-                                    active_profiles.contains(profile)
-                                        || active_profiles.contains("*")
-                                })
-                            })
-                    })
-                })
+                .filter(|(_, service)| enabled(service))
                 .map(|(name, _)| name.clone())
                 .collect::<Vec<_>>()
         } else {
@@ -385,13 +398,13 @@ impl Plan {
             let service = services
                 .get(&name)
                 .ok_or_else(|| format!("Compose service {name} missing"))?;
-            if let Some(dependencies) = service["depends_on"].as_object() {
-                for dependency in dependencies.keys() {
-                    if services.contains_key(dependency) {
-                        pending.push(dependency.clone());
-                    } else if dependencies[dependency]["required"].as_bool() != Some(false) {
-                        return Err(format!("Required Compose dependency {dependency} missing"));
-                    }
+            for (dependency, required) in service_dependencies(service)? {
+                if services.get(&dependency).is_some_and(&enabled) {
+                    pending.push(dependency);
+                } else if required {
+                    return Err(format!(
+                        "Required Compose dependency {dependency} missing or profile inactive"
+                    ));
                 }
             }
         }
@@ -424,9 +437,6 @@ impl Plan {
                     && service["pull_policy"] == "never")
             {
                 self.query(&["image".into(), "inspect".into(), image.into()], false)?;
-            }
-            if service.get("volumes_from").is_some() {
-                return Err("Isolated Compose cannot establish anonymous-volume provenance for volumes_from".into());
             }
             if let Some(name) = service["container_name"].as_str() {
                 let listed = self.query(
@@ -575,6 +585,9 @@ impl Plan {
         output: &Sender<OutputChunk>,
         stop: Option<&AtomicBool>,
     ) -> (SessionStatus, bool) {
+        if let Err(error) = self.verify_daemon() {
+            return (SessionStatus::Failed(error), false);
+        }
         let mut command_args = vec![
             "--host".into(),
             self.host.clone(),
@@ -802,6 +815,59 @@ pub(super) fn spawn(
     session
 }
 
+/// Runtime dependency edges documented by the Compose service specification.
+/// `extends` and build contexts are resolved before this effective model arrives.
+fn service_dependencies(service: &serde_json::Value) -> Result<Vec<(String, bool)>, String> {
+    let mut dependencies = std::collections::BTreeMap::new();
+    if let Some(entries) = service["depends_on"].as_object() {
+        for (name, options) in entries {
+            dependencies.insert(name.clone(), options["required"].as_bool() != Some(false));
+        }
+    }
+    if let Some(entries) = service["depends_on"].as_array() {
+        for entry in entries {
+            dependencies.insert(
+                entry.as_str().ok_or("Invalid Compose dependency")?.into(),
+                true,
+            );
+        }
+    }
+    for field in ["network_mode", "ipc", "pid"] {
+        if let Some(name) = service[field]
+            .as_str()
+            .and_then(|value| value.strip_prefix("service:"))
+        {
+            if name.is_empty() {
+                return Err(format!("Missing {field} service reference"));
+            }
+            dependencies.insert(name.into(), true);
+        }
+    }
+    for field in ["links", "volumes_from"] {
+        if let Some(entries) = service[field].as_array() {
+            for entry in entries {
+                let reference = entry
+                    .as_str()
+                    .ok_or_else(|| format!("Invalid Compose {field} reference"))?;
+                if field == "volumes_from" && reference.starts_with("container:") {
+                    return Err("Isolated Compose cannot establish ownership of inherited external-container anonymous volumes".into());
+                }
+                let reference = if field == "volumes_from" {
+                    reference.strip_prefix("service:").unwrap_or(reference)
+                } else {
+                    reference
+                };
+                let name = reference
+                    .split(':')
+                    .next()
+                    .filter(|name| !name.is_empty())
+                    .ok_or_else(|| format!("Missing Compose {field} service"))?;
+                dependencies.insert(name.into(), true);
+            }
+        }
+    }
+    Ok(dependencies.into_iter().collect())
+}
 fn finished_key(value: &str) -> Result<String, String> {
     let value = value
         .strip_suffix('Z')
@@ -829,6 +895,29 @@ fn creation_is_fenced(status: &SessionStatus, launched: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn effective_dependencies_include_sharing_links_and_inherited_volumes() {
+        let service = serde_json::json!({"depends_on":{"optional":{"required":false},"required":{}},"network_mode":"service:network","ipc":"service:ipc","pid":"service:pid","links":["linked:alias"],"volumes_from":["storage:ro","service:normalized:rw"]});
+        let edges = service_dependencies(&service)
+            .unwrap()
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        for name in ["network", "ipc", "pid", "linked", "storage", "required"] {
+            assert_eq!(edges.get(name), Some(&true));
+        }
+        assert_eq!(edges.get("normalized"), Some(&true));
+        assert_eq!(edges.get("optional"), Some(&false));
+        assert!(
+            service_dependencies(&serde_json::json!({"volumes_from":["container:external:ro"]}))
+                .is_err()
+        );
+        assert!(service_dependencies(&serde_json::json!({"pid":"service:"})).is_err());
+        assert!(
+            service_dependencies(&serde_json::json!({"network_mode":"host","ipc":"private"}))
+                .unwrap()
+                .is_empty()
+        );
+    }
     #[test]
     fn service_exit_order_normalizes_fractional_utc_precision() {
         assert!(
