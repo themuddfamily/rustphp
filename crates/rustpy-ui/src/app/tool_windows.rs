@@ -21,6 +21,7 @@ pub(super) struct State {
     apply_geometry: bool,
     drawn: std::collections::BTreeSet<String>,
     native_max_request: BTreeMap<String, bool>,
+    native_modal_hidden: std::collections::BTreeSet<String>,
 }
 impl State {
     pub fn restore(mut saved: Framework) -> Self {
@@ -76,6 +77,54 @@ impl IdeApp {
         tools.sort();
         tools.dedup();
         tools
+    }
+    fn native_tool_modal_suppressed(&self) -> bool {
+        !matches!(self.dialog, Dialog::None)
+            || self.choice.is_some()
+            || self.layout.exit_prompt.is_some()
+            || self.coordinated_quit_active()
+            || self.coordinated_quit_committed
+            || self.exit_requested
+    }
+    /// Global egui modals belong to the root native window. An AlwaysOnTop
+    /// sibling otherwise covers their buttons even while its WebView is hidden.
+    /// Hide only the presentation; process owners and saved placement survive.
+    pub(super) fn sync_native_tool_modality(&mut self, ctx: &egui::Context) {
+        let suppressed = self.native_tool_modal_suppressed();
+        let native = self
+            .framework_visible()
+            .into_iter()
+            .filter(|id| {
+                matches!(
+                    self.layout.tools.saved.placement(id).mode,
+                    Mode::Float | Mode::Window
+                )
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        self.layout
+            .tools
+            .native_modal_hidden
+            .retain(|id| native.contains(id));
+        for id in native {
+            let viewport = egui::ViewportId::from_hash_of(("native-tool", &id));
+            if suppressed {
+                if self.layout.tools.native_modal_hidden.insert(id) {
+                    ctx.send_viewport_cmd_to(
+                        viewport,
+                        egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal),
+                    );
+                    ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Visible(false));
+                }
+            } else if self.layout.tools.native_modal_hidden.remove(&id) {
+                let level = if self.layout.tools.saved.placement(&id).mode == Mode::Float {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                };
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::WindowLevel(level));
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Visible(true));
+            }
+        }
     }
     pub(super) fn tool_sidebar_visible(&self, id: &str) -> bool {
         self.layout.tools.saved.placement(id).sidebar
@@ -316,11 +365,13 @@ impl IdeApp {
                 }
                 Mode::Float | Mode::Window => {
                     let mut close = false;
+                    let suppressed = self.native_tool_modal_suppressed();
                     let viewport = egui::ViewportId::from_hash_of(("native-tool", &id));
                     let mut builder = egui::ViewportBuilder::default()
                         .with_title(format!("{} – RustPy", self.tool_display_title(&id)))
                         .with_inner_size([900.0, 440.0])
-                        .with_window_level(if placement.mode == Mode::Float {
+                        .with_visible(!suppressed)
+                        .with_window_level(if placement.mode == Mode::Float && !suppressed {
                             egui::WindowLevel::AlwaysOnTop
                         } else {
                             egui::WindowLevel::Normal
@@ -363,7 +414,9 @@ impl IdeApp {
                                 {
                                     self.tool_window_native_keys(ui.ctx());
                                 }
-                                self.framework_content(ui, &id);
+                                if !suppressed {
+                                    self.framework_content(ui, &id);
+                                }
                             });
                         });
                     if close {

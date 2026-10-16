@@ -170,3 +170,89 @@ fn named_state_round_trip_preserves_native_modes_metadata_and_right_tools() {
     restored.reveal_tool_window_content(ToolRef::Bottom(BottomTool::Run));
     assert_eq!(restored.layout.tools.saved.selected[&Slot::BottomLeft], run);
 }
+
+#[test]
+fn global_modal_hides_native_hosts_and_cancel_restores_levels_without_closing_tools() {
+    let mut app = fixture();
+    let float = tool_ref_id(ToolRef::Bottom(BottomTool::Todo));
+    let window = tool_ref_id(ToolRef::Bottom(BottomTool::Problems));
+    app.layout.tools.saved.placement_mut(&float).mode = Mode::Float;
+    app.layout.tools.saved.placement_mut(&window).mode = Mode::Window;
+    let saved = serde_json::to_value(&app.layout.tools.saved).unwrap();
+    let ctx = context();
+    let observe = |app: &mut IdeApp| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.sync_native_tool_modality(ui.ctx());
+        })
+    };
+    let commands = |output: &egui::FullOutput, id: &str| {
+        output.viewport_output[&egui::ViewportId::from_hash_of(("native-tool", id))]
+            .commands
+            .clone()
+    };
+    // A modal opened after the normal tool frame still suppresses both real
+    // native-host destinations; no close or logical placement edit is emitted.
+    app.layout.exit_prompt = Some(layout::ExitPrompt {
+        processes: vec!["Web Preview".into()],
+        process_count: 1,
+        dont_ask: false,
+        cancel_id: None,
+    });
+    let hidden = observe(&mut app);
+    for id in [&float, &window] {
+        let commands = commands(&hidden, id);
+        assert!(commands
+            .iter()
+            .any(|c| matches!(c, egui::ViewportCommand::Visible(false))));
+        assert!(commands.iter().any(|c| matches!(
+            c,
+            egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal)
+        )));
+        assert!(!commands
+            .iter()
+            .any(|c| matches!(c, egui::ViewportCommand::Close)));
+    }
+    hidden.drop_without_applying_deltas();
+    assert_eq!(
+        serde_json::to_value(&app.layout.tools.saved).unwrap(),
+        saved
+    );
+    app.layout.exit_prompt = None; // actual Cancel leaves the owner configuration intact
+    let restored = observe(&mut app);
+    for (id, level) in [
+        (&float, egui::WindowLevel::AlwaysOnTop),
+        (&window, egui::WindowLevel::Normal),
+    ] {
+        let commands = commands(&restored, id);
+        assert!(commands
+            .iter()
+            .any(|c| matches!(c, egui::ViewportCommand::Visible(true))));
+        assert!(commands
+            .iter()
+            .any(|c| matches!(c, egui::ViewportCommand::WindowLevel(actual) if *actual == level)));
+    }
+    restored.drop_without_applying_deltas();
+    assert_eq!(
+        serde_json::to_value(&app.layout.tools.saved).unwrap(),
+        saved
+    );
+    // Coordinated quit returns before normal tool rendering. Its frame-start
+    // synchronization must therefore also hide retained native hosts.
+    app.coordinated_quit_committed = true;
+    let quitting = observe(&mut app);
+    assert!(commands(&quitting, &float)
+        .iter()
+        .any(|c| matches!(c, egui::ViewportCommand::Visible(false))));
+    quitting.drop_without_applying_deltas();
+    app.coordinated_quit_committed = false;
+    app.hide_framework_tool(&float);
+    let after_close = observe(&mut app);
+    assert!(!after_close
+        .viewport_output
+        .get(&egui::ViewportId::from_hash_of(("native-tool", &float)))
+        .is_some_and(|output| output
+            .commands
+            .iter()
+            .any(|c| matches!(c, egui::ViewportCommand::Visible(true)))));
+    after_close.drop_without_applying_deltas();
+}
