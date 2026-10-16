@@ -29,13 +29,33 @@ impl Drop for OwnedSession {
     }
 }
 
+// Driver diagnostics can quote either the session password or its ODBC
+// attribute encoding. Scrub both before surfacing the actual connection error.
+fn safe_driver_error(error: &str) -> String {
+    let Ok(secret) = std::env::var("RUSTPY_TEST_POSTGRES_PASSWORD") else {
+        return "ODBC error unavailable: session-secret admission is missing".into();
+    };
+    if secret.is_empty() {
+        return "ODBC error unavailable: session-secret admission is empty".into();
+    }
+    let escaped = secret.replace('}', "}}");
+    let mut forms = [format!("{{{escaped}}}"), escaped, secret];
+    forms.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    forms.into_iter().fold(error.to_string(), |message, value| {
+        message.replace(&value, "[redacted]")
+    })
+}
+
 fn connected(session: &mut Session) {
     let deadline = Instant::now() + WAIT;
     loop {
         for reply in session.poll() {
             match reply {
                 Reply::Connected => return,
-                Reply::Error(_) => panic!("admitted PostgreSQL ODBC connection failed"),
+                Reply::Error(error) => panic!(
+                    "admitted PostgreSQL ODBC connection failed: {}",
+                    safe_driver_error(&error)
+                ),
                 Reply::Retired => panic!("ODBC worker retired before connection"),
                 _ => {}
             }
@@ -55,7 +75,10 @@ fn request(session: &mut Session, request: Request) -> Reply {
     loop {
         for reply in session.poll() {
             match reply {
-                Reply::Error(_) => panic!("configured ODBC request failed"),
+                Reply::Error(error) => panic!(
+                    "configured ODBC request failed: {}",
+                    safe_driver_error(&error)
+                ),
                 Reply::Retired => panic!("ODBC worker retired during request"),
                 Reply::State { .. } => state = true,
                 other => response = Some(other),
