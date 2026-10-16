@@ -81,6 +81,28 @@ pub fn tagged(text: &str) -> Vec<BTreeMap<String, String>> {
     }
     records
 }
+/// `p4 filelog -l -ztag` separates indexed revisions with blank lines, but
+/// emits depotFile only once per file. Those separators are not file boundaries.
+fn filelog_records(text: &str) -> anyhow::Result<Vec<BTreeMap<String, String>>> {
+    let mut files: Vec<BTreeMap<String, String>> = Vec::new();
+    for record in tagged(text) {
+        if record.contains_key("depotFile") {
+            files.push(record);
+        } else {
+            let file = files.last_mut().ok_or_else(|| {
+                anyhow::anyhow!("Perforce filelog metadata has no depotFile authority")
+            })?;
+            for (key, value) in record {
+                anyhow::ensure!(
+                    !file.contains_key(&key),
+                    "Perforce filelog repeats an indexed field within one file"
+                );
+                file.insert(key, value);
+            }
+        }
+    }
+    Ok(files)
+}
 pub fn decode(
     provider: Provider,
     root: &Path,
@@ -314,7 +336,12 @@ pub fn decode(
             }
         }
         Format::P4Tagged | Format::RevisionGraph => {
-            for (index, fields) in tagged(text).into_iter().enumerate() {
+            let records = if format == Format::RevisionGraph {
+                filelog_records(text)?
+            } else {
+                tagged(text)
+            };
+            for (index, fields) in records.into_iter().enumerate() {
                 if format == Format::RevisionGraph {
                     let file = fields.get("depotFile").cloned().unwrap_or_default();
                     for (key, value) in &fields {
@@ -497,6 +524,61 @@ mod tests {
         )
         .unwrap();
         assert_eq!(data.rows[0].fields["changelist"], "fix");
+    }
+    #[test]
+    fn filelog_blank_revision_separators_keep_each_depot_file_and_integration_authority() {
+        let raw = "... depotFile //depot/value.txt\n... rev0 2\n... change0 3\n... user0 owned\n... desc0 owned second43\n\n... rev1 1\n... change1 1\n... desc1 owned first42\n\n... depotFile //depot/branch.txt\n... rev0 1\n... change0 4\n... desc0 owned branch\n\n... how0,0 branch from\n... file0,0 //depot/value.txt\n... erev0,0 #2\n\n";
+        let generic = tagged(raw);
+        assert_eq!(
+            generic.len(),
+            4,
+            "generic blank-record behavior remains intact"
+        );
+        let graph = decode(
+            Provider::Perforce,
+            Path::new("/work"),
+            Format::RevisionGraph,
+            Operation::RevisionGraph,
+            raw,
+        )
+        .unwrap();
+        assert_eq!(graph.graph.len(), 3);
+        assert!(graph
+            .graph
+            .iter()
+            .any(|node| node.file == "//depot/value.txt"
+                && node.revision == 1
+                && node.change == "1"
+                && node.description == "owned first42"));
+        assert!(graph
+            .graph
+            .iter()
+            .any(|node| node.file == "//depot/value.txt"
+                && node.revision == 2
+                && node.change == "3"));
+        assert!(graph
+            .graph
+            .iter()
+            .any(|node| node.file == "//depot/branch.txt"
+                && node.revision == 1
+                && node.change == "4"));
+        assert!(graph
+            .edges
+            .iter()
+            .any(|edge| edge.from == "//depot/value.txt#2"
+                && edge.to == "//depot/value.txt#1"
+                && edge.relation == "previous revision"));
+        assert!(graph
+            .edges
+            .iter()
+            .any(|edge| edge.from == "//depot/branch.txt#1"
+                && edge.to == "//depot/value.txt#2"
+                && edge.relation == "branch from"));
+        assert_eq!(graph.raw, raw);
+        assert!(filelog_records("... rev0 1\n... change0 1\n").is_err());
+        assert!(
+            filelog_records("... depotFile //depot/value.txt\n... rev0 2\n\n... rev0 1\n").is_err()
+        );
     }
     #[test]
     fn p4_revision_graph_retains_integration_edges() {
