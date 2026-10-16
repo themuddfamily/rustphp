@@ -165,6 +165,9 @@ fn validate_literal(s: &str) -> Result<()> {
 }
 pub fn source_from_url(text: &str, id: u64) -> Result<(Source, String)> {
     let url = url::Url::parse(text.trim())?;
+    if url.scheme() == "mongodb+srv" {
+        bail!("MongoDB SRV discovery/TLS seed authority is not yet supported by the native single-host source; keep the original URL and configure a supported explicit host instead");
+    }
     let dialect = match url.scheme().split('+').next().unwrap_or("") {
         "postgres" | "postgresql" => Dialect::Postgres,
         "mysql" | "mariadb" => Dialect::Mysql,
@@ -192,6 +195,12 @@ pub fn source_from_url(text: &str, id: u64) -> Result<(Source, String)> {
             options.insert(k.into_owned(), v.into_owned());
         }
     }
+    if url.scheme() == "rediss" {
+        if options.get("tls").is_some_and(|value| value != "true") {
+            bail!("A rediss URL cannot disable TLS");
+        }
+        options.insert("tls".into(), "true".into());
+    }
     let driver = options.remove("driver").unwrap_or_default();
     let file = if dialect == Dialect::Sqlite || dialect == Dialect::DuckDb {
         url.path().into()
@@ -205,7 +214,11 @@ pub fn source_from_url(text: &str, id: u64) -> Result<(Source, String)> {
             dialect,
             file,
             host: url.host_str().unwrap_or("").into(),
-            port: url.port().unwrap_or(0),
+            port: url.port().unwrap_or(match dialect {
+                Dialect::Redis => 6379,
+                Dialect::Mongo => 27017,
+                _ => 0,
+            }),
             database: decode_url_component(url.path().trim_start_matches('/'))?,
             user: decode_url_component(url.username())?,
             driver,
@@ -406,4 +419,31 @@ fn decode_url_component(text: &str) -> Result<String> {
         }
     }
     Ok(String::from_utf8(bytes)?)
+}
+
+#[cfg(test)]
+mod native_url_authority_tests {
+    use super::*;
+    #[test]
+    fn rediss_scheme_carries_tls_and_session_secret_without_plaintext_downgrade() {
+        let (source, secret) =
+            source_from_url("rediss://person:private%40token@db.example/2", 7).unwrap();
+        assert_eq!(source.dialect, Dialect::Redis);
+        assert_eq!(source.options.get("tls").map(String::as_str), Some("true"));
+        assert_eq!(source.port, 6379);
+        assert_eq!(secret, "private@token");
+        assert!(!serde_json::to_string(&source).unwrap().contains("private"));
+        assert!(source_from_url("rediss://db.example/2?tls=false", 7).is_err());
+    }
+    #[test]
+    fn srv_url_is_rejected_before_a_single_host_definition_can_lose_discovery_authority() {
+        let error =
+            source_from_url("mongodb+srv://person:secret@cluster.example/data", 8).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("SRV discovery/TLS seed authority"));
+        assert!(!error.to_string().contains("secret"));
+        let (source, _) = source_from_url("mongodb://localhost/data", 9).unwrap();
+        assert_eq!(source.port, 27017);
+    }
 }

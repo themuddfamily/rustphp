@@ -89,7 +89,70 @@ pub(super) fn compare_filter(expected: Document) -> Result<Document> {
         .get("_id")
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("Captured Mongo document requires _id"))?;
-    Ok(doc! {"_id":{"$eq":id},"$expr":{"$eq":["$$ROOT",{"$literal":expected}]}})
+    let mut guards = vec![Bson::Document(
+        doc! {"$eq":["$$ROOT",{"$literal":expected.clone()}]},
+    )];
+    type_guards(
+        Bson::String("$$ROOT".into()),
+        &Bson::Document(expected),
+        &mut guards,
+    )?;
+    Ok(doc! {"_id":{"$eq":id},"$expr":{"$and":guards}})
+}
+// Mongo equality treats some differently sized numbers as equal. Add exact
+// BSON type guards at every node so Int64->Int32, nested arrays included,
+// cannot pass a CAS made from the old typed snapshot. No server JavaScript.
+fn type_guards(expression: Bson, expected: &Bson, guards: &mut Vec<Bson>) -> Result<()> {
+    ensure!(
+        guards.len() < 10000,
+        "Mongo snapshot has too many typed nodes for CAS"
+    );
+    let kind = match expected {
+        Bson::Double(_) => "double",
+        Bson::String(_) => "string",
+        Bson::Array(_) => "array",
+        Bson::Document(_) => "object",
+        Bson::Boolean(_) => "bool",
+        Bson::Null => "null",
+        Bson::RegularExpression(_) => "regex",
+        Bson::JavaScriptCode(_) => "javascript",
+        Bson::JavaScriptCodeWithScope(_) => "javascriptWithScope",
+        Bson::Int32(_) => "int",
+        Bson::Int64(_) => "long",
+        Bson::Timestamp(_) => "timestamp",
+        Bson::Binary(_) => "binData",
+        Bson::ObjectId(_) => "objectId",
+        Bson::DateTime(_) => "date",
+        Bson::Symbol(_) => "symbol",
+        Bson::Decimal128(_) => "decimal",
+        Bson::Undefined => "undefined",
+        Bson::MaxKey => "maxKey",
+        Bson::MinKey => "minKey",
+        Bson::DbPointer(_) => "dbPointer",
+    };
+    guards.push(Bson::Document(
+        doc! {"$eq":[{"$type":expression.clone()},kind]},
+    ));
+    match expected {
+        Bson::Document(document) => {
+            for (name, value) in document {
+                let child = Bson::Document(
+                    doc! {"$cond":[{"$eq":[{"$type":expression.clone()},"object"]},{"$getField":{"field":{"$literal":name},"input":expression.clone()}},{"$literal":Bson::Null}]},
+                );
+                type_guards(child, value, guards)?;
+            }
+        }
+        Bson::Array(items) => {
+            for (index, value) in items.iter().enumerate() {
+                let child = Bson::Document(
+                    doc! {"$cond":[{"$eq":[{"$type":expression.clone()},"array"]},{"$arrayElemAt":[expression.clone(),i64::try_from(index)?]},{"$literal":Bson::Null}]},
+                );
+                type_guards(child, value, guards)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 pub(super) fn request(c: &mut Connection, request: NativeRequest) -> Result<NativeEvent> {
     let db = c
@@ -246,10 +309,27 @@ mod tests {
             filter
                 .get_document("$expr")
                 .unwrap()
+                .get_array("$and")
+                .unwrap()[0]
+                .as_document()
+                .unwrap()
                 .get_array("$eq")
                 .unwrap()[1],
             Bson::Document(doc! {"$literal":original})
         );
         assert!(compare_filter(doc! {"no_id":1}).is_err());
+        let expression = filter
+            .get_document("$expr")
+            .unwrap()
+            .get_array("$and")
+            .unwrap();
+        assert!(expression.iter().any(|guard| guard
+            .as_document()
+            .and_then(|guard| guard.get_array("$eq").ok())
+            .is_some_and(|args| args.last() == Some(&Bson::String("long".into())))));
+        assert!(expression.iter().any(|guard| guard
+            .as_document()
+            .and_then(|guard| guard.get_array("$eq").ok())
+            .is_some_and(|args| args.last() == Some(&Bson::String("int".into())))));
     }
 }

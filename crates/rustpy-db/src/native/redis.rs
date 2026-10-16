@@ -1,5 +1,22 @@
 use super::*;
 use ::redis::{Client, Connection};
+// One server turn owns the type, page, TTL and exact value token. Separate
+// DUMP/read/DUMP calls admit an A->B->A race even when their tokens agree.
+const READ_SNAPSHOT: &str = r#"
+local k=KEYS[1]; local kind=redis.call('TYPE',k).ok
+local v=redis.call('DUMP',k); if v and #v>1048576 then return redis.error_reply('Snapshot exceeds 1 MiB') end
+local ttl=redis.call('PTTL',k); local start=tonumber(ARGV[1]); local limit=tonumber(ARGV[2]); local data={}; local next=0
+if (kind=='string' or kind=='list') and start>9007199254739992 then return redis.error_reply('Range exceeds exact integer precision') end
+if kind=='string' then
+ data=redis.call('GETRANGE',k,start,start+limit-1); if start+#data<redis.call('STRLEN',k) then next=start+#data end
+elseif kind=='list' then
+ data=redis.call('LRANGE',k,start,start+limit-1); if start+#data<redis.call('LLEN',k) then next=start+#data end
+elseif kind=='hash' or kind=='set' or kind=='zset' then
+ local cmd=({hash='HSCAN',set='SSCAN',zset='ZSCAN'})[kind]; local page=redis.call(cmd,k,ARGV[1],'COUNT',limit); next=page[1]; data=page[2]
+ if #data>(kind=='set' and 1000 or 2000) then return redis.error_reply('Page exceeds 1000 rows') end
+elseif kind~='none' then return redis.error_reply('Unsupported typed Redis value') end
+return {kind,ttl,v or false,data,tostring(next)}
+"#;
 pub(super) fn connect(source: &Source, secret: &str, timeout: Duration) -> Result<Connection> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let tls = source.options.get("tls").is_some_and(|v| v == "true");
@@ -88,51 +105,31 @@ pub(super) fn request(c: &mut Connection, request: NativeRequest) -> Result<Nati
         NativeRequest::RedisRead { key, cursor, limit } => {
             ensure!(key.len() <= MAX_BYTES, "Redis key exceeds limit");
             let limit = limit.clamp(1, MAX_ROWS);
-            let before: Option<Vec<u8>> = ::redis::cmd("DUMP").arg(&key).query(c)?;
-            ensure!(
-                before.as_ref().is_none_or(|v| v.len() <= MAX_BYTES),
-                "Redis value exceeds editable 1 MiB snapshot budget"
-            );
-            let kind: String = ::redis::cmd("TYPE").arg(&key).query(c)?;
-            let ttl_ms: i64 = ::redis::cmd("PTTL").arg(&key).query(c)?;
+            let (kind, ttl_ms, version, raw, next): (
+                String,
+                i64,
+                Option<Vec<u8>>,
+                ::redis::Value,
+                u64,
+            ) = ::redis::cmd("EVAL")
+                .arg(READ_SNAPSHOT)
+                .arg(1)
+                .arg(&key)
+                .arg(cursor)
+                .arg(limit)
+                .query(c)?;
             let (value, next_cursor) = match kind.as_str() {
                 "none" => (RedisValue::Missing, None),
                 "string" => {
-                    let start = i64::try_from(cursor)?;
-                    let end = start
-                        .checked_add(limit as i64 - 1)
-                        .ok_or_else(|| anyhow::anyhow!("Redis range overflow"))?;
-                    let bytes: Vec<u8> = ::redis::cmd("GETRANGE")
-                        .arg(&key)
-                        .arg(start)
-                        .arg(end)
-                        .query(c)?;
-                    let length: u64 = ::redis::cmd("STRLEN").arg(&key).query(c)?;
-                    let next = cursor.saturating_add(bytes.len() as u64);
-                    (RedisValue::String(bytes), (next < length).then_some(next))
+                    let bytes = ::redis::from_redis_value(raw)?;
+                    (RedisValue::String(bytes), (next != 0).then_some(next))
                 }
                 "list" => {
-                    let start = i64::try_from(cursor)?;
-                    let items: Vec<Vec<u8>> = ::redis::cmd("LRANGE")
-                        .arg(&key)
-                        .arg(start)
-                        .arg(
-                            start
-                                .checked_add(limit as i64 - 1)
-                                .ok_or_else(|| anyhow::anyhow!("Redis range overflow"))?,
-                        )
-                        .query(c)?;
-                    let length: u64 = ::redis::cmd("LLEN").arg(&key).query(c)?;
-                    let next = cursor.saturating_add(items.len() as u64);
-                    (RedisValue::List(items), (next < length).then_some(next))
+                    let items = ::redis::from_redis_value(raw)?;
+                    (RedisValue::List(items), (next != 0).then_some(next))
                 }
                 "hash" => {
-                    let (next, items): (u64, Vec<(Vec<u8>, Vec<u8>)>) = ::redis::cmd("HSCAN")
-                        .arg(&key)
-                        .arg(cursor)
-                        .arg("COUNT")
-                        .arg(limit)
-                        .query(c)?;
+                    let items: Vec<(Vec<u8>, Vec<u8>)> = ::redis::from_redis_value(raw)?;
                     ensure!(
                         items.len() <= MAX_ROWS,
                         "Redis hash page exceeds row budget"
@@ -140,22 +137,12 @@ pub(super) fn request(c: &mut Connection, request: NativeRequest) -> Result<Nati
                     (RedisValue::Hash(items), (next != 0).then_some(next))
                 }
                 "set" => {
-                    let (next, items): (u64, Vec<Vec<u8>>) = ::redis::cmd("SSCAN")
-                        .arg(&key)
-                        .arg(cursor)
-                        .arg("COUNT")
-                        .arg(limit)
-                        .query(c)?;
+                    let items: Vec<Vec<u8>> = ::redis::from_redis_value(raw)?;
                     ensure!(items.len() <= MAX_ROWS, "Redis set page exceeds row budget");
                     (RedisValue::Set(items), (next != 0).then_some(next))
                 }
                 "zset" => {
-                    let (next, items): (u64, Vec<(Vec<u8>, f64)>) = ::redis::cmd("ZSCAN")
-                        .arg(&key)
-                        .arg(cursor)
-                        .arg("COUNT")
-                        .arg(limit)
-                        .query(c)?;
+                    let items: Vec<(Vec<u8>, f64)> = ::redis::from_redis_value(raw)?;
                     ensure!(
                         items.len() <= MAX_ROWS,
                         "Redis sorted-set page exceeds row budget"
@@ -164,19 +151,14 @@ pub(super) fn request(c: &mut Connection, request: NativeRequest) -> Result<Nati
                 }
                 _ => bail!("Redis type {kind} is not supported for typed editing"),
             };
-            let after: Option<Vec<u8>> = ::redis::cmd("DUMP").arg(&key).query(c)?;
-            if before != after {
-                NativeEvent::Conflict
-            } else {
-                NativeEvent::RedisValue(RedisRecord {
-                    key,
-                    kind,
-                    ttl_ms,
-                    value,
-                    next_cursor,
-                    version: after,
-                })
-            }
+            NativeEvent::RedisValue(RedisRecord {
+                key,
+                kind,
+                ttl_ms,
+                value,
+                next_cursor,
+                version,
+            })
         }
         NativeRequest::RedisCompare {
             key,
