@@ -1,4 +1,6 @@
 //! Source fixtures: final verification owns execution.
+#[cfg(target_os = "linux")]
+mod data_provider_acceptance;
 use super::*;
 #[test]
 fn canonical_facet_reaches_project_settings_and_all_launch_environment_consumers() {

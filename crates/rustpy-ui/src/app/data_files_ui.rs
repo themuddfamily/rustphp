@@ -292,6 +292,18 @@ impl IdeApp {
         }
     }
     fn data_file_command(&mut self, command: Command, ctx: &egui::Context) {
+        if matches!(command, Command::XmlSchema | Command::Dtd | Command::XPath | Command::ShellCheck | Command::Shfmt | Command::Taplo | Command::Prettier) {
+            if !self.data_owner_current() {
+                self.data_files.message = "Document changed; reopen its data tools before running an external tool".into();
+                return;
+            }
+            if matches!(command, Command::Shfmt | Command::Taplo | Command::Prettier) {
+                let Some(index) = self.active else { return };
+                if !self.data_source_writable(index) {
+                    return;
+                }
+            }
+        }
         let project_safe_mode = self.project_safe_mode();
         let path = self.data_files.path.clone();
         let source = self.data_files.source.clone();
@@ -608,7 +620,7 @@ impl IdeApp {
             self.active
         };
         let Some(index) = index else { return };
-        if !self.refresh_file_permissions(index) {
+        if !self.data_source_writable(index) {
             return;
         }
         let tab = &self.tabs[index];
@@ -868,6 +880,16 @@ impl IdeApp {
 }
 
 impl IdeApp {
+    fn data_source_writable(&mut self, index: usize) -> bool {
+        if self.tabs[index].state.doc.is_read_only()
+            || !self.refresh_file_permissions(index)
+            || self.tabs[index].state.doc.is_read_only()
+        {
+            self.data_files.message = "Read-only document; data tools cannot modify its source".into();
+            return false;
+        }
+        true
+    }
     fn data_owner_current(&self) -> bool {
         self.data_files
             .owner
@@ -878,6 +900,8 @@ impl IdeApp {
                         tab.view.id == view
                             && tab.state.doc.identity() == document
                             && tab.state.doc.version() == version
+                            && tab.state.path.as_deref().unwrap_or(Path::new("untitled.json"))
+                                == self.data_files.path.as_path()
                     })
             })
     }
