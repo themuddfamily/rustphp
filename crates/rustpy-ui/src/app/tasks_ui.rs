@@ -515,18 +515,26 @@ impl IdeApp {
 
     pub(super) fn draw_open_task(&mut self, ctx: &egui::Context, mut st: Box<OpenTaskState>) {
         if self.file_session != st.session
-            || !self.project.as_ref().is_some_and(|p| p.root == st.root
-                && std::sync::Weak::ptr_eq(&st.analysis, &Arc::downgrade(&p.analysis))) {
+            || !self.project.as_ref().is_some_and(|p| {
+                p.root == st.root
+                    && std::sync::Weak::ptr_eq(&st.analysis, &Arc::downgrade(&p.analysis))
+            })
+        {
             return;
         }
-        let search_current = !self.project_safe_mode() && st.search_owner.as_ref().is_some_and(|owner| {
-            self.tasks.as_ref().is_some_and(|store| store.preferences.trackers.get(st.server) == Some(owner))
-        });
+        let search_current = !self.project_safe_mode()
+            && st.search_owner.as_ref().is_some_and(|owner| {
+                self.tasks
+                    .as_ref()
+                    .is_some_and(|store| store.preferences.trackers.get(st.server) == Some(owner))
+            });
         if st.search_owner.is_some() && !search_current {
             st.issues.clear();
             st.metadata.clear();
             st.search_owner = None;
-            st.issues_status = Some("Tracker or project authority changed; trust the project and search again".into());
+            st.issues_status = Some(
+                "Tracker or project authority changed; trust the project and search again".into(),
+            );
         }
         let theme = self.theme.clone();
         if let Some(rx) = &mut st.issues_rx {
@@ -537,7 +545,10 @@ impl IdeApp {
                 let res = if search_current {
                     res
                 } else {
-                    Err("Tracker or project authority changed; trust the project and search again".into())
+                    Err(
+                        "Tracker or project authority changed; trust the project and search again"
+                            .into(),
+                    )
                 };
 
                 match res {
@@ -714,7 +725,8 @@ impl IdeApp {
             st.issues.clear();
             st.metadata.clear();
             if self.project_safe_mode() {
-                st.issues_status = Some("Trust the project before searching its task tracker".into());
+                st.issues_status =
+                    Some("Trust the project before searching its task tracker".into());
             } else if let Some(server) = servers.get(st.server).cloned() {
                 st.search_owner = Some(server.clone());
                 let query = st.query.clone();
