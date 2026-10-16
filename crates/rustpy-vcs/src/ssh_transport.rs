@@ -380,7 +380,11 @@ fn encrypted_key_envelope(prefix: &[u8]) -> Result<bool, git2::Error> {
     let invalid = || git2::Error::from_str("Invalid or unsupported SSH private-key envelope");
     let text = std::str::from_utf8(prefix).map_err(|_| invalid())?;
     let mut lines = text.lines();
-    let header = lines.next().ok_or_else(invalid)?.trim_end();
+    // Both libssh2's PEM reader and OpenSSL skip preamble lines.
+    let header = lines
+        .find(|line| line.starts_with("-----BEGIN "))
+        .ok_or_else(invalid)?
+        .trim_end();
     if header == "-----BEGIN ENCRYPTED PRIVATE KEY-----" {
         return Ok(true);
     }
@@ -1015,6 +1019,8 @@ mod tests {
         for envelope in [
             "-----BEGIN RSA PRIVATE KEY-----\nopaque\n".into(),
             "-----BEGIN PRIVATE KEY-----\nopaque\n".into(),
+            "Exported SSH key\n\n-----BEGIN EC PRIVATE KEY-----\nopaque\n".into(),
+            format!("Exported SSH key\n{}", openssh_envelope("none")),
             openssh_envelope("none"),
         ] {
             std::fs::write(&key, envelope).unwrap();
