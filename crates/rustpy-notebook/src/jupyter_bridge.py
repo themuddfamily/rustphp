@@ -151,7 +151,10 @@ def command(req):
     elif op=='exit':closing.set()
 
 def setup():
-    source="import types as _rustpy_types\n_rustpy_values_module = _rustpy_types.ModuleType('rustpy_notebook_values')\nexec(%r, _rustpy_values_module.__dict__)\n_rustpy_values = _rustpy_values_module.Values(globals())\n%%matplotlib inline"%config['values']
+    # Kernels do not inherit the IDE console helper directory (including remote
+    # kernels). Inject the captured shared adapter and pass its callable directly,
+    # rather than importing a helper file from the kernel's ambient sys.path.
+    source="import types as _rustpy_types\n_rustpy_scientific_module = _rustpy_types.ModuleType('rustpy_notebook_scientific')\nexec(%r, _rustpy_scientific_module.__dict__)\n_rustpy_values_module = _rustpy_types.ModuleType('rustpy_notebook_values')\nexec(%r, _rustpy_values_module.__dict__)\n_rustpy_values = _rustpy_values_module.Values(globals(), scientific_table=_rustpy_scientific_module.scientific_table)\n%%matplotlib inline"%(config['scientific_table'], config['values'])
     # Keep IPython magic on its own execution line, rather than invalid Python after imports.
     source=source.replace('\n%matplotlib inline',"\ntry:\n get_ipython().run_line_magic('matplotlib', 'inline')\nexcept ImportError:\n pass" if cfg.get('matplotlib',True) else '')
     source += "\n" + r"""

@@ -457,7 +457,7 @@ impl Bridge {
                         }
                     }
                 });
-                let config = serde_json::json!({"connection":connection,"marker":marker,"values":rustpy_console::VALUE_ENGINE_SOURCE});
+                let config = serde_json::json!({"connection":connection,"marker":marker,"values":rustpy_console::VALUE_ENGINE_SOURCE,"scientific_table":rustpy_console::SCIENTIFIC_TABLE_SOURCE});
                 let mut write = |value: &serde_json::Value| -> std::io::Result<()> {
                     serde_json::to_writer(&mut input, value)?;
                     input.write_all(b"\n")?;

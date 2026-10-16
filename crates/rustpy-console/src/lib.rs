@@ -30,6 +30,8 @@ pub use history::History;
 /// The embedded helper script.
 pub const HELPER_SOURCE: &str = include_str!("console_helper.py");
 pub const VALUE_ENGINE_SOURCE: &str = include_str!("console_values.py");
+/// Shared bounded scientific adapter embedded directly into remote notebook kernels.
+pub const SCIENTIFIC_TABLE_SOURCE: &str = rustpy_debug::scientific::TABLE_SOURCE;
 pub mod debugger;
 /// Prefix of protocol lines on the helper's stdout.
 pub const PROTOCOL_PREFIX: &str = "##rustpy-console## ";
