@@ -56,7 +56,7 @@ fn request(session: &mut Session, request: Request) -> (Reply, bool) {
                     return (
                         response.expect("response precedes acknowledged state"),
                         auto_commit,
-                    )
+                    );
                 }
                 Reply::Retired => panic!("SQLite session retired during a request"),
                 other => {
@@ -143,7 +143,11 @@ fn failed_manual_submit_rolls_back_only_batch_and_preserves_prior_pending_work()
         matches!(failed, Reply::Error(ref error) if error.contains("UNIQUE constraint failed")),
         "actual second-statement constraint failure required"
     );
-    assert_eq!(rows(&mut editor.0, "SELECT id,payload FROM items ORDER BY id"), expected(&[(1,"prior user work")]), "failed Submit must remove its first successful INSERT2 while retaining prior pending INSERT1");
+    assert_eq!(
+        rows(&mut editor.0, "SELECT id,payload FROM items ORDER BY id"),
+        expected(&[(1, "prior user work")]),
+        "failed Submit must remove its first successful INSERT2 while retaining prior pending INSERT1"
+    );
     assert!(
         !manual_after_failure,
         "failed Submit must preserve manual transaction mode"

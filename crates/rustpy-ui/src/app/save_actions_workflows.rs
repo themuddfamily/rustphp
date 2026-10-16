@@ -349,7 +349,11 @@ mod configured_provider_tests {
         serde_json::to_string(&path.to_string_lossy()).unwrap()
     }
     fn logging(log: &Path, provider: &str) -> String {
-        format!("const stat=fs.readFileSync('/proc/self/stat','utf8');const start=stat.slice(stat.lastIndexOf(')')+1).trim().split(/\\s+/)[19];fs.appendFileSync({},JSON.stringify({{provider:{},pid:process.pid,start,cwd:process.cwd()}})+'\\n');", literal(log), serde_json::to_string(provider).unwrap())
+        format!(
+            "const stat=fs.readFileSync('/proc/self/stat','utf8');const start=stat.slice(stat.lastIndexOf(')')+1).trim().split(/\\s+/)[19];fs.appendFileSync({},JSON.stringify({{provider:{},pid:process.pid,start,cwd:process.cwd()}})+'\\n');",
+            literal(log),
+            serde_json::to_string(provider).unwrap()
+        )
     }
     fn receipts(log: &Path) -> Vec<serde_json::Value> {
         std::fs::read_to_string(log)
@@ -596,8 +600,11 @@ mod configured_provider_tests {
                     .collect::<Vec<_>>();
                 panic!(
                     "actual installed watcher did not finish/reconcile: status={:?}; pending={:?}; sessions={sessions:?}; disk={:?}; editor={:?}; modified={}",
-                    app.status, pending, std::fs::read_to_string(&watched),
-                    app.tabs[watched_tab].state.doc.text(), app.tabs[watched_tab].state.doc.is_modified()
+                    app.status,
+                    pending,
+                    std::fs::read_to_string(&watched),
+                    app.tabs[watched_tab].state.doc.text(),
+                    app.tabs[watched_tab].state.doc.is_modified()
                 );
             }
             std::thread::sleep(Duration::from_millis(5));

@@ -373,7 +373,9 @@ impl Backend {
                 "An offline DDL source supports catalog, completion, diagrams and comparison; it cannot execute SQL"
             ),
             Self::Odbc(c) => {
-                if !c.auto_commit { c.pending = true; }
+                if !c.auto_commit {
+                    c.pending = true;
+                }
                 let query_started = Instant::now();
                 let mut statement = c.preallocate()?;
                 statement.set_query_timeout_sec(timeout.clamp(1, 300))?;
@@ -1217,7 +1219,9 @@ fn validate_submit_transaction(
             .iter()
             .any(|change| matches!(change, Change::Sql(_)))
     {
-        bail!("This provider may implicitly commit raw SQL/DDL. Commit or roll back earlier work and choose auto-commit before submitting a script; typed row changes remain supported in manual mode");
+        bail!(
+            "This provider may implicitly commit raw SQL/DDL. Commit or roll back earlier work and choose auto-commit before submitting a script; typed row changes remain supported in manual mode"
+        );
     }
     Ok(())
 }
@@ -1226,11 +1230,28 @@ fn submit_savepoint(
 ) -> Result<(&'static str, &'static str, Option<&'static str>)> {
     Ok(match dialect {
         Dialect::Sqlite | Dialect::Postgres | Dialect::Mysql | Dialect::DuckDb => (
-            "SAVEPOINT rustpy_submit_batch", "ROLLBACK TO SAVEPOINT rustpy_submit_batch", Some("RELEASE SAVEPOINT rustpy_submit_batch")),
-        Dialect::SqlServer => ("SAVE TRANSACTION rustpy_submit_batch", "ROLLBACK TRANSACTION rustpy_submit_batch", None),
-        Dialect::Oracle => ("SAVEPOINT rustpy_submit_batch", "ROLLBACK TO rustpy_submit_batch", None),
-        Dialect::Db2 => ("SAVEPOINT rustpy_submit_batch ON ROLLBACK RETAIN CURSORS", "ROLLBACK TO SAVEPOINT rustpy_submit_batch", Some("RELEASE SAVEPOINT rustpy_submit_batch")),
-        _ => bail!("This provider does not expose a supported Submit savepoint; earlier pending work has been preserved"),
+            "SAVEPOINT rustpy_submit_batch",
+            "ROLLBACK TO SAVEPOINT rustpy_submit_batch",
+            Some("RELEASE SAVEPOINT rustpy_submit_batch"),
+        ),
+        Dialect::SqlServer => (
+            "SAVE TRANSACTION rustpy_submit_batch",
+            "ROLLBACK TRANSACTION rustpy_submit_batch",
+            None,
+        ),
+        Dialect::Oracle => (
+            "SAVEPOINT rustpy_submit_batch",
+            "ROLLBACK TO rustpy_submit_batch",
+            None,
+        ),
+        Dialect::Db2 => (
+            "SAVEPOINT rustpy_submit_batch ON ROLLBACK RETAIN CURSORS",
+            "ROLLBACK TO SAVEPOINT rustpy_submit_batch",
+            Some("RELEASE SAVEPOINT rustpy_submit_batch"),
+        ),
+        _ => bail!(
+            "This provider does not expose a supported Submit savepoint; earlier pending work has been preserved"
+        ),
     })
 }
 fn read_catalog(mut cursor: impl Cursor) -> Result<Vec<Vec<String>>> {

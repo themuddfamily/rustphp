@@ -177,7 +177,7 @@ impl IdeApp {
                 Ok(true) => {
                     return QuitProgress::PendingPersistence {
                         message: "Finishing pending password-store operations…".into(),
-                    }
+                    };
                 }
                 Ok(false) => {}
                 Err(error) => {

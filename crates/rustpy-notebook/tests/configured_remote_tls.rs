@@ -257,7 +257,10 @@ fn configured_owned_remote_jupyter_tls_token_refusal_cell_and_retirement() {
         ("accepted", &ca, token.as_str(), true),
     ] {
         let marker = root.join(format!("{case}-cell.json"));
-        let source=format!("import json,os,pathlib,sys\nr={{'pid':os.getpid(),'python':sys.executable,'value':6*7}}\npathlib.Path({}).write_text(json.dumps(r))\nprint('ACTUAL_REMOTE_TLS_CELL',json.dumps(r))",serde_json::to_string(&marker.to_string_lossy()).unwrap());
+        let source = format!(
+            "import json,os,pathlib,sys\nr={{'pid':os.getpid(),'python':sys.executable,'value':6*7}}\npathlib.Path({}).write_text(json.dumps(r))\nprint('ACTUAL_REMOTE_TLS_CELL',json.dumps(r))",
+            serde_json::to_string(&marker.to_string_lossy()).unwrap()
+        );
         let runner = CellRunner::start_with_connection(
             &python,
             &root,
@@ -513,7 +516,10 @@ def ready():"#)
         ("accepted-password", &password, true),
     ] {
         let marker = root.join(format!("{case}-cell.json"));
-        let source = format!("import json,os,pathlib,sys\nr={{'pid':os.getpid(),'python':sys.executable,'value':6*7}}\npathlib.Path({}).write_text(json.dumps(r))\nprint('ACTUAL_PASSWORD_TLS_CELL',json.dumps(r))", serde_json::to_string(&marker.to_string_lossy()).unwrap());
+        let source = format!(
+            "import json,os,pathlib,sys\nr={{'pid':os.getpid(),'python':sys.executable,'value':6*7}}\npathlib.Path({}).write_text(json.dumps(r))\nprint('ACTUAL_PASSWORD_TLS_CELL',json.dumps(r))",
+            serde_json::to_string(&marker.to_string_lossy()).unwrap()
+        );
         let runner = CellRunner::start_with_connection(
             &python,
             &root,

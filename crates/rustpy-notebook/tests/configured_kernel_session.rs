@@ -294,8 +294,12 @@ fn acceptance(kind: &str) {
     let managed = kind == "managed";
     let mut fixture = Fixture::start(kind);
     fixture.notebook.cells = vec![
-        Cell::code(format!("{IDENTITY}from IPython.display import display\nowner_token = 'π-owned'\ndisplay({{'text/plain': 'first π'}}, raw=True, metadata={{'phase': 1}}, display_id='owned-display')")),
-        Cell::code("from IPython.display import update_display\nupdate_display({'text/plain': 'updated 😀'}, raw=True, metadata={'phase': 2}, display_id='owned-display')"),
+        Cell::code(format!(
+            "{IDENTITY}from IPython.display import display\nowner_token = 'π-owned'\ndisplay({{'text/plain': 'first π'}}, raw=True, metadata={{'phase': 1}}, display_id='owned-display')"
+        )),
+        Cell::code(
+            "from IPython.display import update_display\nupdate_display({'text/plain': 'updated 😀'}, raw=True, metadata={'phase': 2}, display_id='owned-display')",
+        ),
         Cell::code("import time\nprint('interrupt-ready', flush=True)\ntime.sleep(120)"),
         Cell::code("print('QUEUED_CELL_MUST_NOT_RUN')"),
     ];
@@ -439,10 +443,10 @@ fn configured_local_debug_cell_hits_real_breakpoint_stack_continue_and_result() 
                     .split(|byte| *byte == 0)
                     .filter(|arg| !arg.is_empty())
                     .collect();
-                assert!(arguments.iter().any(|arg| PathBuf::from(
-                    String::from_utf8_lossy(arg).into_owned()
-                )
-                .ends_with("debugpy/adapter")));
+                assert!(arguments.iter().any(|arg| {
+                    PathBuf::from(String::from_utf8_lossy(arg).into_owned())
+                        .ends_with("debugpy/adapter")
+                }));
                 assert!(arguments.windows(2).any(|pair| pair[0] == b"--log-dir"
                     && pair[1] == logs.as_os_str().as_encoded_bytes()));
                 assert!(

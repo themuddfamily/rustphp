@@ -398,7 +398,10 @@ impl IdeApp {
                         .as_ref()
                         .is_some_and(|spec| spec.kind.special())
                     {
-                        return Err(format!("Before-launch configuration '{}' requires an interactive or compound session; select its executable member instead",cfg.name));
+                        return Err(format!(
+                            "Before-launch configuration '{}' requires an interactive or compound session; select its executable member instead",
+                            cfg.name
+                        ));
                     }
                     let cfg = if let Some(spec) = &cfg.type_options {
                         spec.materialize_at(&cfg, root)?
@@ -448,7 +451,7 @@ impl IdeApp {
                         )
                     }
                     Task::Configuration { .. } => {
-                        return Err("Unexpanded configuration prerequisite".into())
+                        return Err("Unexpanded configuration prerequisite".into());
                     }
                     Task::ExternalTool { name } => {
                         let tool = self

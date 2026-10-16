@@ -198,7 +198,7 @@ fn run_position(args: &[String]) -> Result<usize, String> {
                 index += 1
             }
             _ => {
-                return Err("Typed Docker ownership requires a captured docker run command".into())
+                return Err("Typed Docker ownership requires a captured docker run command".into());
             }
         }
     }

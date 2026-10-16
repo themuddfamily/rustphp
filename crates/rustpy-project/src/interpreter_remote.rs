@@ -709,7 +709,9 @@ mod tests {
         ];
         // Exercise the exact helper emitted into SSH/Vagrant wrappers and the
         // same one-command argv construction, using only an actual local shell.
-        let script = format!("{REMOTE_QUOTE_FUNCTION}remote=$(remote_quote \"$1\")\nshift\nfor arg do remote=\"$remote $(remote_quote \"$arg\")\"; done\nexec /bin/sh -c \"$remote\"\n");
+        let script = format!(
+            "{REMOTE_QUOTE_FUNCTION}remote=$(remote_quote \"$1\")\nshift\nfor arg do remote=\"$remote $(remote_quote \"$arg\")\"; done\nexec /bin/sh -c \"$remote\"\n"
+        );
         let output = std::process::Command::new("/bin/sh")
             .args(["-c", &script, "owned-quote-regression"])
             .arg(&executable)

@@ -134,7 +134,9 @@ impl Connection {
                     || !path.is_file()
                     || text.chars().any(char::is_control)
                 {
-                    return Err(format!("{label} requires an existing absolute path without control characters and an SSH connection"));
+                    return Err(format!(
+                        "{label} requires an existing absolute path without control characters and an SSH connection"
+                    ));
                 }
             }
         }

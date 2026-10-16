@@ -230,7 +230,9 @@ pub fn alter_sql(old: &Object, new: &TableDesign, d: Dialect) -> Result<String> 
                 || previous.default != c.default
             {
                 if d == Dialect::Sqlite {
-                    bail!("SQLite column changes require a reviewed table rebuild; create the replacement table then migrate data in a manual transaction");
+                    bail!(
+                        "SQLite column changes require a reviewed table rebuild; create the replacement table then migrate data in a manual transaction"
+                    );
                 }
                 let column = d.quote(&c.name);
                 let null = if c.nullable { "NULL" } else { "NOT NULL" };
@@ -322,7 +324,9 @@ pub fn alter_sql(old: &Object, new: &TableDesign, d: Dialect) -> Result<String> 
             if d == Dialect::Mysql {
                 statements.push(format!("ALTER TABLE {table} DROP PRIMARY KEY"));
             } else {
-                bail!("Changing an existing primary key requires its constraint name; inspect the provider catalog and queue DROP CONSTRAINT explicitly");
+                bail!(
+                    "Changing an existing primary key requires its constraint name; inspect the provider catalog and queue DROP CONSTRAINT explicitly"
+                );
             }
         }
         if !new.primary.is_empty() {
@@ -396,7 +400,9 @@ pub fn sqlite_rebuild_preview(old: &Object, new: &TableDesign) -> Result<String>
     .iter()
     .any(|clause| upper.contains(clause))
     {
-        bail!("This table has constraints/options requiring a source-preserving migration. Use its complete DDL and related indexes/triggers in the SQL console; the simplified designer refuses to discard them");
+        bail!(
+            "This table has constraints/options requiring a source-preserving migration. Use its complete DDL and related indexes/triggers in the SQL console; the simplified designer refuses to discard them"
+        );
     }
 
     let mut replacement = new.clone();
@@ -412,7 +418,15 @@ pub fn sqlite_rebuild_preview(old: &Object, new: &TableDesign) -> Result<String>
         bail!("Rebuild requires a common column to preserve existing rows");
     }
     let columns = common.join(",");
-    let mut sql=format!("{}\nINSERT INTO {} ({columns}) SELECT {columns} FROM {};\nDROP TABLE {};\nALTER TABLE {} RENAME TO {};",replacement.create_sql(Dialect::Sqlite)?,crate::quote_ident(&replacement.name),crate::quote_ident(&old.name),crate::quote_ident(&old.name),crate::quote_ident(&replacement.name),crate::quote_ident(&old.name));
+    let mut sql = format!(
+        "{}\nINSERT INTO {} ({columns}) SELECT {columns} FROM {};\nDROP TABLE {};\nALTER TABLE {} RENAME TO {};",
+        replacement.create_sql(Dialect::Sqlite)?,
+        crate::quote_ident(&replacement.name),
+        crate::quote_ident(&old.name),
+        crate::quote_ident(&old.name),
+        crate::quote_ident(&replacement.name),
+        crate::quote_ident(&old.name)
+    );
     for ddl in &old.related_ddl {
         if !new
             .drop_indexes

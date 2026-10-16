@@ -141,7 +141,7 @@ fn collect(mut input: impl Read, maximum: usize, overflow: &AtomicBool) -> Outpu
                 return Output {
                     bytes,
                     error: Some(error.to_string()),
-                }
+                };
             }
         }
     }
@@ -529,7 +529,10 @@ mod tests {
         use std::io::Write;
         match role.as_str() {
             "failure" => {
-                eprintln!("Traceback (most recent call last):\n  File provider.py, line 2\nValueError: actual provider failure\n{}", "x".repeat(5000));
+                eprintln!(
+                    "Traceback (most recent call last):\n  File provider.py, line 2\nValueError: actual provider failure\n{}",
+                    "x".repeat(5000)
+                );
                 std::process::exit(7);
             }
             "flood" => {

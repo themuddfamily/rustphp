@@ -606,10 +606,22 @@ fn configured_owned_postgres_ssl_and_ssh_tunnel_catalog_schema_and_session_polic
         &mut direct.0,
         "CREATE TABLE rustpy_tls_acceptance.items(id integer PRIMARY KEY)",
     );
-    query(&mut direct.0,"CREATE FUNCTION rustpy_tls_acceptance.answer() RETURNS integer LANGUAGE sql AS 'SELECT 42'");
-    query(&mut direct.0, "CREATE FUNCTION rustpy_tls_acceptance.add_values(a integer, b integer DEFAULT 7) RETURNS integer LANGUAGE sql AS 'SELECT a+b'");
-    query(&mut direct.0, "CREATE FUNCTION rustpy_tls_acceptance.add_values(a text) RETURNS text LANGUAGE sql AS 'SELECT a'");
-    query(&mut direct.0, "CREATE PROCEDURE rustpy_tls_acceptance.adjust(IN increment integer, INOUT total integer, OUT doubled integer) LANGUAGE plpgsql AS $$ BEGIN total := total+increment; doubled := increment*2; END $$");
+    query(
+        &mut direct.0,
+        "CREATE FUNCTION rustpy_tls_acceptance.answer() RETURNS integer LANGUAGE sql AS 'SELECT 42'",
+    );
+    query(
+        &mut direct.0,
+        "CREATE FUNCTION rustpy_tls_acceptance.add_values(a integer, b integer DEFAULT 7) RETURNS integer LANGUAGE sql AS 'SELECT a+b'",
+    );
+    query(
+        &mut direct.0,
+        "CREATE FUNCTION rustpy_tls_acceptance.add_values(a text) RETURNS text LANGUAGE sql AS 'SELECT a'",
+    );
+    query(
+        &mut direct.0,
+        "CREATE PROCEDURE rustpy_tls_acceptance.adjust(IN increment integer, INOUT total integer, OUT doubled integer) LANGUAGE plpgsql AS $$ BEGIN total := total+increment; doubled := increment*2; END $$",
+    );
     let Reply::Catalog(before) = request(&mut direct.0, Request::Catalog) else {
         panic!("actual pre-alter catalog required")
     };
@@ -680,7 +692,10 @@ fn configured_owned_postgres_ssl_and_ssh_tunnel_catalog_schema_and_session_polic
     );
     // A new same-prefix sibling makes omission unsafe even though the selected
     // two-input signature itself still has a default. Retain its full call.
-    query(&mut direct.0, "CREATE FUNCTION rustpy_tls_acceptance.add_values(a integer) RETURNS integer LANGUAGE sql AS 'SELECT a+100'");
+    query(
+        &mut direct.0,
+        "CREATE FUNCTION rustpy_tls_acceptance.add_values(a integer) RETURNS integer LANGUAGE sql AS 'SELECT a+100'",
+    );
     let Reply::Catalog(overloaded) = request(&mut direct.0, Request::Catalog) else {
         panic!("refreshed actual overload family required")
     };

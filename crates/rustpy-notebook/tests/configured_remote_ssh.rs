@@ -161,9 +161,10 @@ fn configured_private_ssh_notebook_cell_host_refusal_and_physical_retirement() {
     // /proc title is corroborating context, not an immutable argv array.
     let title = arguments.join(" ");
     assert!(
-        arguments.iter().any(|argument| Path::new(argument) == daemon_config)
-            || (title.contains("[listener]")
-                && title.contains(daemon_config.to_str().unwrap())),
+        arguments
+            .iter()
+            .any(|argument| Path::new(argument) == daemon_config)
+            || (title.contains("[listener]") && title.contains(daemon_config.to_str().unwrap())),
         "daemon title must corroborate captured private configuration; bounded actual /proc layout={arguments:?}"
     );
     assert!(present(&daemon), "daemon identity changed during admission");
@@ -191,7 +192,10 @@ fn configured_private_ssh_notebook_cell_host_refusal_and_physical_retirement() {
             "refused-notebook-cell.json"
         });
         assert!(!marker.exists(), "private provider case must be fresh");
-        let source=format!("import os,sys,json,pathlib\nr={{'pid':os.getpid(),'bridge':os.getppid(),'python':sys.executable,'value':6*7,'runtime':os.environ.get('JUPYTER_RUNTIME_DIR'),'config':os.environ.get('JUPYTER_CONFIG_DIR')}}\npathlib.Path({}).write_text(json.dumps(r))\nprint('ACTUAL_SSH_NOTEBOOK',json.dumps(r))",serde_json::to_string(&marker.to_string_lossy()).unwrap());
+        let source = format!(
+            "import os,sys,json,pathlib\nr={{'pid':os.getpid(),'bridge':os.getppid(),'python':sys.executable,'value':6*7,'runtime':os.environ.get('JUPYTER_RUNTIME_DIR'),'config':os.environ.get('JUPYTER_CONFIG_DIR')}}\npathlib.Path({}).write_text(json.dumps(r))\nprint('ACTUAL_SSH_NOTEBOOK',json.dumps(r))",
+            serde_json::to_string(&marker.to_string_lossy()).unwrap()
+        );
         let runner = CellRunner::start_with_connection(
             &python,
             &root,
@@ -279,7 +283,11 @@ fn configured_private_ssh_notebook_cell_host_refusal_and_physical_retirement() {
                     .contains("REMOTE HOST IDENTIFICATION HAS CHANGED"),
                 "actual changed-host-key refusal required, not arbitrary startup failure"
             );
-            assert_eq!(std::fs::read(&wrong_hosts).unwrap(),wrong_host_bytes,"CLI strict policy must override permissive private config without replacing trusted keys");
+            assert_eq!(
+                std::fs::read(&wrong_hosts).unwrap(),
+                wrong_host_bytes,
+                "CLI strict policy must override permissive private config without replacing trusted keys"
+            );
             client.close();
         }
         assert!(

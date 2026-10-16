@@ -150,8 +150,13 @@ pub fn invocation_with_prefix(
         parameters.push(marker);
     }
     if omitted {
-        ensure!(routine.allowed_default_input_counts.as_ref().is_some_and(|counts| counts.contains(&parameters.len())),
-            "Default omission is ambiguous or its complete overload family is unavailable; supply all input arguments");
+        ensure!(
+            routine
+                .allowed_default_input_counts
+                .as_ref()
+                .is_some_and(|counts| counts.contains(&parameters.len())),
+            "Default omission is ambiguous or its complete overload family is unavailable; supply all input arguments"
+        );
     }
     let arguments = args.join(", ");
     let sql = match (routine.kind, dialect) {
@@ -476,7 +481,10 @@ mod tests {
             ],
         );
         let call = invocation(Dialect::Postgres, "s", "p", &p, false).unwrap();
-        assert_eq!(call.sql,"CALL \"s\".\"p\"(CAST(:arg_1 AS \"pg_catalog\".\"int4\"), NULL, CAST(:arg_3 AS \"pg_catalog\".\"int4\"))");
+        assert_eq!(
+            call.sql,
+            "CALL \"s\".\"p\"(CAST(:arg_1 AS \"pg_catalog\".\"int4\"), NULL, CAST(:arg_3 AS \"pg_catalog\".\"int4\"))"
+        );
         assert_eq!(call.parameters, ["arg_1", "arg_3"]);
         assert!(invocation(Dialect::Mysql, "s", "p", &p, false).is_err());
         let bad = routine(

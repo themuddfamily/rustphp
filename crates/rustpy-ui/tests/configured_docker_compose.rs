@@ -3,8 +3,8 @@
 use rustpy_project::{
     configuration_types::{ConfigurationSpec, ConfigurationType},
     interpreter_remote::{
-        DiscoveryJob, DockerResources, DockerTransport, RemoteCandidate, RemoteKind,
-        install_wrapper,
+        install_wrapper, DiscoveryJob, DockerResources, DockerTransport, RemoteCandidate,
+        RemoteKind,
     },
 };
 use rustpy_run::{RunConfig, RunSession, SessionStatus};
@@ -278,13 +278,11 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
     let mut missing = candidate;
     missing.python = "/rustpy-absent-python".into();
     let failed = DiscoveryJob::remote(missing, adapters, true).unwrap();
-    assert!(
-        failed
-            .receiver
-            .recv_timeout(Duration::from_secs(30))
-            .unwrap()
-            .is_err()
-    );
+    assert!(failed
+        .receiver
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap()
+        .is_err());
     fixture.run(&["down", "--remove-orphans", "--timeout", "2"]);
     fixture.assert_absent();
 }
