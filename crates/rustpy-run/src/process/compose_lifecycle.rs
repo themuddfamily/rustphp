@@ -472,7 +472,9 @@ impl Plan {
         // Environment/profile files have already been resolved. Replaying them
         // would reintroduce mutable authority into the captured manifest.
         self.options.global.clear();
-        escape_replay_dollars(&mut config);
+        // `compose config` already emits escaped dollar values suitable for
+        // another Compose parse. Escaping again changes the container value.
+        // Preserve that captured representation when selecting its services.
         let file = self.directory.path().join("effective-compose.json");
         std::fs::write(
             &file,
@@ -628,7 +630,12 @@ impl Plan {
                 observation = Instant::now();
                 match self.service_exit() {
                     Ok(Some(code)) => {
-                        completed = Some(SessionStatus::Exited(code)); /* let logs drain at EOF */
+                        completed = Some(SessionStatus::Exited(code));
+                        // Compose's read-only log follower can remain attached
+                        // after every service has exited. Its EOF is not a
+                        // service completion fence. Retire the follower and
+                        // drain its pipes, then run the owned-resource cleanup.
+                        child.stop();
                     }
                     Ok(None) => {}
                     Err(error) => {
@@ -881,14 +888,6 @@ fn finished_key(value: &str) -> Result<String, String> {
     }
     Ok(format!("{seconds}.{fraction:0<9}"))
 }
-fn escape_replay_dollars(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::String(text) => *text = text.replace('$', "$$"),
-        serde_json::Value::Array(values) => values.iter_mut().for_each(escape_replay_dollars),
-        serde_json::Value::Object(values) => values.values_mut().for_each(escape_replay_dollars),
-        _ => {}
-    }
-}
 fn creation_is_fenced(status: &SessionStatus, launched: bool) -> bool {
     !launched || *status == SessionStatus::Exited(0)
 }
@@ -907,10 +906,10 @@ mod tests {
         }
         assert_eq!(edges.get("normalized"), Some(&true));
         assert_eq!(edges.get("optional"), Some(&false));
-        assert!(service_dependencies(
-            &serde_json::json!({"volumes_from":["container:external:ro"]})
-        )
-        .is_err());
+        assert!(
+            service_dependencies(&serde_json::json!({"volumes_from":["container:external:ro"]}))
+                .is_err()
+        );
         assert!(service_dependencies(&serde_json::json!({"pid":"service:"})).is_err());
         assert!(
             service_dependencies(&serde_json::json!({"network_mode":"host","ipc":"private"}))
@@ -965,14 +964,6 @@ mod tests {
         );
         assert_eq!(options.exit_from.as_deref(), Some("worker"));
         assert!(options.abort_exit);
-    }
-    #[test]
-    fn effective_manifest_escapes_values_for_exactly_one_compose_replay() {
-        let mut value = serde_json::json!({"command":["echo $LITERAL $$ end"],"environment":{"TOKEN":"a${b}"},"number":2});
-        escape_replay_dollars(&mut value);
-        assert_eq!(value["command"][0], "echo $$LITERAL $$$$ end");
-        assert_eq!(value["environment"]["TOKEN"], "a$${b}");
-        assert_eq!(value["number"], 2);
     }
     #[test]
     fn ambiguous_create_failure_keeps_authority_despite_empty_inventory() {
