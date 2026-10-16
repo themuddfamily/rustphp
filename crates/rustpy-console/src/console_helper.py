@@ -35,6 +35,7 @@ import types
 import base64
 from console_values import Values, execute, safe_repr
 from rustpy_scientific_table import scientific_table as _scientific_table
+from rustpy_scientific_plots import scientific_install, scientific_patch_interactive, scientific_capture
 
 PREFIX = "##rustpy-console## "
 _OUT = sys.__stdout__
@@ -110,7 +111,6 @@ VALUES = Values(NAMESPACE, scientific_table=_scientific_table)
 IPYTHON = None
 CAPTURE_PLOTS = os.environ.get("RUSTPY_SCIENTIFIC_CAPTURE") == "1"
 if CAPTURE_PLOTS:
-    from rustpy_scientific_plots import scientific_install
     scientific_install(True)
 DEBUG_ENDPOINT = None
 
@@ -323,6 +323,15 @@ def completion_target(code, cursor):
     return head[i:]
 
 
+def completion_name(match):
+    # rlcompleter appends either '(' or '()' to callable names (the latter
+    # for zero-argument methods such as str.upper). The UI replaces a name,
+    # not a call expression, and kind lookup must inspect the uncalled value.
+    if match.endswith("()"):
+        return match[:-2]
+    return match[:-1] if match.endswith("(") else match
+
+
 def do_complete(req):
     rid = req.get("id")
     code = req.get("code") or ""
@@ -384,7 +393,7 @@ def do_complete(req):
                     break
                 matches.append((match.rpartition(".")[2], match))
         for replacement, match in matches:
-            name = match.rstrip("(")
+            name = completion_name(match)
             kind = "variable"
             if match.startswith("%"):
                 kind = "function"
@@ -403,7 +412,7 @@ def do_complete(req):
                     kind = kind_of(obj)
                 except Exception:  # noqa: BLE001
                     kind = "variable"
-            name = replacement.rstrip("(")
+            name = completion_name(replacement)
             if name and name not in seen:
                 seen.add(name)
                 items.append({"name": name, "kind": kind})
@@ -428,7 +437,6 @@ def capture_plots(rid):
     if not CAPTURE_PLOTS:
         return
     try:
-        from rustpy_scientific_plots import scientific_patch_interactive, scientific_capture
         scientific_patch_interactive()
         for plot in scientific_capture():
             send(dict(id=rid, event='plot', **plot))
@@ -450,7 +458,6 @@ def configure(req):
             os.environ['RUSTPY_SCIENTIFIC_INTERACTIVE'] = '1' if req['interactive_plots'] else '0'
         if 'plots' in req:
             CAPTURE_PLOTS = bool(req['plots'])
-            from rustpy_scientific_plots import scientific_install
             scientific_install(CAPTURE_PLOTS)
             if CAPTURE_PLOTS:
                 # Select a headless backend before pyplot is imported.
