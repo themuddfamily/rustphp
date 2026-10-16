@@ -8,6 +8,8 @@ type IssueList = Vec<(String, String, String)>;
 
 pub(super) struct OpenTaskState {
     pub root: PathBuf,
+    pub session: u64,
+    pub analysis: std::sync::Weak<Analysis>,
     pub server: usize,
     pub metadata: Vec<crate::task_trackers::Issue>,
     pub search_owner: Option<rustpy_settings::tasks_workspace::Tracker>,
@@ -189,6 +191,8 @@ impl IdeApp {
         let has_git = self.project.as_ref().is_some_and(|p| p.git.is_some());
         let st = OpenTaskState {
             root,
+            session: self.file_session,
+            analysis: Arc::downgrade(&self.project.as_ref().unwrap().analysis),
             server: 0,
             metadata: Vec::new(),
             search_owner: None,
@@ -510,8 +514,19 @@ impl IdeApp {
     }
 
     pub(super) fn draw_open_task(&mut self, ctx: &egui::Context, mut st: Box<OpenTaskState>) {
-        if !self.project.as_ref().is_some_and(|p| p.root == st.root) {
+        if self.file_session != st.session
+            || !self.project.as_ref().is_some_and(|p| p.root == st.root
+                && std::sync::Weak::ptr_eq(&st.analysis, &Arc::downgrade(&p.analysis))) {
             return;
+        }
+        let search_current = !self.project_safe_mode() && st.search_owner.as_ref().is_some_and(|owner| {
+            self.tasks.as_ref().is_some_and(|store| store.preferences.trackers.get(st.server) == Some(owner))
+        });
+        if st.search_owner.is_some() && !search_current {
+            st.issues.clear();
+            st.metadata.clear();
+            st.search_owner = None;
+            st.issues_status = Some("Tracker or project authority changed; trust the project and search again".into());
         }
         let theme = self.theme.clone();
         if let Some(rx) = &mut st.issues_rx {
@@ -519,14 +534,10 @@ impl IdeApp {
                 let res = result
                     .map_err(|error| error.to_string())
                     .and_then(|value| value);
-                let res = if st.search_owner.as_ref().is_some_and(|owner| {
-                    self.tasks
-                        .as_ref()
-                        .is_some_and(|store| store.preferences.trackers.contains(owner))
-                }) {
+                let res = if search_current {
                     res
                 } else {
-                    Err("Tracker settings changed; search again".into())
+                    Err("Tracker or project authority changed; trust the project and search again".into())
                 };
 
                 match res {
@@ -700,7 +711,11 @@ impl IdeApp {
             if let Some(old) = st.issues_rx.take() {
                 old.cancel();
             }
-            if let Some(server) = servers.get(st.server).cloned() {
+            st.issues.clear();
+            st.metadata.clear();
+            if self.project_safe_mode() {
+                st.issues_status = Some("Trust the project before searching its task tracker".into());
+            } else if let Some(server) = servers.get(st.server).cloned() {
                 st.search_owner = Some(server.clone());
                 let query = st.query.clone();
                 let accounts = self.settings.github.clone();
@@ -727,6 +742,10 @@ impl IdeApp {
                     .map(|s| s.create_local(&summary))
                     .unwrap_or_default()
             } else if let Some(issue) = id.strip_prefix("issue:") {
+                if !search_current {
+                    self.set_status("Tracker or project authority changed; search again before opening an issue");
+                    return;
+                }
                 let title = st
                     .issues
                     .iter()

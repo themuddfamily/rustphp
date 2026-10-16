@@ -10,6 +10,7 @@ struct Server {
     url: String,
     requests: mpsc::Receiver<(String, serde_json::Value)>,
     release: Arc<AtomicBool>,
+    hold_search: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     join: Option<std::thread::JoinHandle<()>>,
 }
@@ -27,8 +28,10 @@ fn server(fail_post: bool, hold_post: bool) -> Server {
     let root = url.clone();
     let (tx, requests) = mpsc::channel();
     let release = Arc::new(AtomicBool::new(!hold_post));
+    let hold_search = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
     let (released, stopped) = (release.clone(), stop.clone());
+    let held_search = hold_search.clone();
     let join = std::thread::spawn(move || {
         while !stopped.load(Ordering::Acquire) {
             let (mut stream, _) = match listener.accept() {
@@ -60,7 +63,7 @@ fn server(fail_post: bool, hold_post: bool) -> Server {
             let post = request.starts_with("POST ");
             let body = if length == 0 { serde_json::Value::Null } else { serde_json::from_slice(&bytes[header_end..header_end+length]).unwrap() };
             tx.send((request, body)).unwrap();
-            if post {
+            if post || held_search.load(Ordering::Acquire) {
                 let deadline = Instant::now() + Duration::from_secs(15);
                 while !released.load(Ordering::Acquire) && !stopped.load(Ordering::Acquire) {
                     assert!(Instant::now() < deadline, "test must release actual worklog response");
@@ -75,7 +78,7 @@ fn server(fail_post: bool, hold_post: bool) -> Server {
             let _ = stream.write_all(response.as_bytes());
         }
     });
-    Server { url, requests, release, stop, join: Some(join) }
+    Server { url, requests, release, hold_search, stop, join: Some(join) }
 }
 
 struct Fixture { app: IdeApp, root: tempfile::TempDir, ctx: egui::Context, time: f64, server: Server, tracker: Tracker }
@@ -213,6 +216,49 @@ fn configured_untrusted_task_cannot_start_worklog_post() {
     assert!(fixture.server.requests.try_recv().is_err());
     assert!(!work(&fixture).sent && !work(&fixture).sending);
     assert!(fixture.app.task_workspace.notice.contains("Trust the project"));
+}
+
+#[test]
+#[ignore = "requires RUSTPY_TASK_PROVIDER_ACCEPTANCE=1 with RUSTPY_TRUST_ALL unset; actual search trust admission"]
+fn configured_untrusted_tracker_search_sends_nothing_then_explicit_trust_allows_search() {
+    let _serial = SERIAL.lock().unwrap();
+    assert!(!rustpy_settings::trust_all_from_env(), "unset RUSTPY_TRUST_ALL");
+    let mut fixture = fixture(false, false);
+    fixture.app.settings.trusted_projects.clear(); fixture.app.settings.trusted_locations.clear();
+    click(&mut fixture, "Search tracker");
+    assert!(matches!(&fixture.app.dialog, Dialog::OpenTask(state) if state.issues_rx.is_none()
+        && state.metadata.is_empty() && state.issues_status.as_ref().unwrap().contains("Trust the project")));
+    assert!(fixture.server.requests.try_recv().is_err());
+    fixture.app.trust_project_at(fixture.root.path());
+    open_actual_issue(&mut fixture);
+}
+
+#[test]
+#[ignore = "requires RUSTPY_TASK_PROVIDER_ACCEPTANCE=1 with RUSTPY_TRUST_ALL unset; held actual HTTP search responses"]
+fn configured_tracker_search_cannot_publish_after_trust_or_selected_tracker_changes() {
+    let _serial = SERIAL.lock().unwrap();
+    assert!(!rustpy_settings::trust_all_from_env(), "unset RUSTPY_TRUST_ALL");
+    for revoke in [false, true] {
+        let mut fixture = fixture(false, false);
+        fixture.server.hold_search.store(true, Ordering::Release);
+        fixture.server.release.store(false, Ordering::Release);
+        click(&mut fixture, "Search tracker");
+        let (request, _) = fixture.server.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(request.starts_with("GET /issues?"));
+        if revoke { fixture.app.settings.trusted_projects.clear(); fixture.app.settings.trusted_locations.clear(); }
+        else {
+            // Keep the old tracker configured: merely checking membership is
+            // insufficient when the selected tracker changes during a request.
+            let mut other = fixture.tracker.clone(); other.id.push_str("-replacement");
+            fixture.app.tasks.as_mut().unwrap().preferences.trackers.push(other);
+            if let Dialog::OpenTask(state) = &mut fixture.app.dialog { state.server = 1; }
+        }
+        fixture.server.release.store(true, Ordering::Release);
+        until(&mut fixture, |fixture| matches!(&fixture.app.dialog, Dialog::OpenTask(state) if state.issues_rx.is_none()));
+        assert!(matches!(&fixture.app.dialog, Dialog::OpenTask(state) if state.issues.is_empty()
+            && state.metadata.is_empty() && state.issues_status.as_ref().unwrap().contains("authority changed")));
+        assert!(fixture.app.tasks.as_ref().unwrap().tasks.iter().all(|task| task.remote_id.is_none()));
+    }
 }
 
 #[test]
