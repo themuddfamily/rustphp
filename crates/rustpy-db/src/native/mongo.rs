@@ -1,6 +1,6 @@
 use super::*;
 use mongodb::{
-    bson::{doc, Bson, Document},
+    bson::{self, doc, Bson, Document},
     sync::Client,
 };
 pub(super) struct Connection {
@@ -92,17 +92,30 @@ pub(super) fn compare_filter(expected: Document) -> Result<Document> {
     let mut guards = vec![Bson::Document(
         doc! {"$eq":["$$ROOT",{"$literal":expected.clone()}]},
     )];
+    let mut budget = bson::to_vec(guards[0].as_document().expect("literal guard"))?.len();
     type_guards(
         Bson::String("$$ROOT".into()),
         &Bson::Document(expected),
         &mut guards,
+        0,
+        &mut budget,
     )?;
     Ok(doc! {"_id":{"$eq":id},"$expr":{"$and":guards}})
 }
 // Mongo equality treats some differently sized numbers as equal. Add exact
 // BSON type guards at every node so Int64->Int32, nested arrays included,
 // cannot pass a CAS made from the old typed snapshot. No server JavaScript.
-fn type_guards(expression: Bson, expected: &Bson, guards: &mut Vec<Bson>) -> Result<()> {
+fn type_guards(
+    expression: Bson,
+    expected: &Bson,
+    guards: &mut Vec<Bson>,
+    depth: usize,
+    budget: &mut usize,
+) -> Result<()> {
+    ensure!(
+        depth <= 32,
+        "Mongo typed CAS supports nested values through depth32"
+    );
     ensure!(
         guards.len() < 10000,
         "Mongo snapshot has too many typed nodes for CAS"
@@ -130,24 +143,25 @@ fn type_guards(expression: Bson, expected: &Bson, guards: &mut Vec<Bson>) -> Res
         Bson::MinKey => "minKey",
         Bson::DbPointer(_) => "dbPointer",
     };
-    guards.push(Bson::Document(
-        doc! {"$eq":[{"$type":expression.clone()},kind]},
-    ));
+    let guard = doc! {"$eq":[{"$type":expression.clone()},kind]};
+    *budget = budget.saturating_add(bson::to_vec(&guard)?.len());
+    ensure!(*budget <= MAX_BYTES, "Mongo typed CAS filter exceeds 1 MiB");
+    guards.push(Bson::Document(guard));
     match expected {
         Bson::Document(document) => {
             for (name, value) in document {
                 let child = Bson::Document(
-                    doc! {"$cond":[{"$eq":[{"$type":expression.clone()},"object"]},{"$getField":{"field":{"$literal":name},"input":expression.clone()}},{"$literal":Bson::Null}]},
+                    doc! {"$let":{"vars":{"p":expression.clone()},"in":{"$cond":[{"$eq":[{"$type":"$$p"},"object"]},{"$getField":{"field":{"$literal":name},"input":"$$p"}},{"$literal":Bson::Null}]}}},
                 );
-                type_guards(child, value, guards)?;
+                type_guards(child, value, guards, depth + 1, budget)?;
             }
         }
         Bson::Array(items) => {
             for (index, value) in items.iter().enumerate() {
                 let child = Bson::Document(
-                    doc! {"$cond":[{"$eq":[{"$type":expression.clone()},"array"]},{"$arrayElemAt":[expression.clone(),i64::try_from(index)?]},{"$literal":Bson::Null}]},
+                    doc! {"$let":{"vars":{"p":expression.clone()},"in":{"$cond":[{"$eq":[{"$type":"$$p"},"array"]},{"$arrayElemAt":["$$p",i64::try_from(index)?]},{"$literal":Bson::Null}]}}},
                 );
-                type_guards(child, value, guards)?;
+                type_guards(child, value, guards, depth + 1, budget)?;
             }
         }
         _ => {}
