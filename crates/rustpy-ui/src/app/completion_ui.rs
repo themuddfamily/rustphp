@@ -560,13 +560,58 @@ impl IdeApp {
         let Some(item) = self.completion.items.get(self.completion.selected) else {
             return;
         };
-        let commit = ui.input(|input| {
-            input.events.iter().find_map(|event| match event {
-                egui::Event::Text(text) if matches!(text.as_str(), "." | "(" | "=" | " ") => {
-                    Some(text.clone())
-                }
-                _ => None,
+        // Shortcuts run before the editor consumes this frame's text. A later
+        // space/dot in a batch cannot commit a lookup computed for the prefix
+        // BEFORE earlier characters in that same batch were inserted.
+        if self
+            .active
+            .and_then(|index| self.tabs.get(index))
+            .is_none_or(|tab| {
+                self.completion.doc_version != tab.state.doc.version()
+                    || self.completion.caret != tab.state.primary().head()
             })
+        {
+            self.completion.visible = false;
+            return;
+        }
+        let commit = ui.input(|input| {
+            for event in &input.events {
+                match event {
+                    egui::Event::Text(text) => {
+                        return matches!(text.as_str(), "." | "(" | "=" | " ").then(|| text.clone())
+                    }
+                    egui::Event::Paste(_)
+                    | egui::Event::Cut
+                    | egui::Event::Ime(_)
+                    | egui::Event::PointerButton { pressed: true, .. } => return None,
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.command
+                        || modifiers.ctrl
+                        || modifiers.alt
+                        || matches!(
+                            key,
+                            egui::Key::Backspace
+                                | egui::Key::Delete
+                                | egui::Key::ArrowLeft
+                                | egui::Key::ArrowRight
+                                | egui::Key::ArrowUp
+                                | egui::Key::ArrowDown
+                                | egui::Key::Home
+                                | egui::Key::End
+                                | egui::Key::Enter
+                                | egui::Key::Tab
+                        ) =>
+                    {
+                        return None
+                    }
+                    _ => {}
+                }
+            }
+            None
         });
         let Some(commit) = commit else {
             return;
@@ -919,3 +964,7 @@ mod tests {
         assert!(old.show_parameter_info);
     }
 }
+
+#[cfg(test)]
+#[path = "completion_input_tests.rs"]
+mod input_tests;

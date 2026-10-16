@@ -3157,6 +3157,13 @@ impl IdeApp {
 
         self.import_completion = None;
         let Some(i) = self.active else { return };
+        // The installed/language-specific providers above own non-Python
+        // documents even when they have no matching suggestions. Their absence
+        // must not reinterpret HTML/CSS/JS as Python and offer Python imports.
+        if self.tabs[i].state.language != Language::Python {
+            self.completion.visible = false;
+            return;
+        }
         let Some((analysis, file)) = self.analysis_file(i) else {
             return;
         };
@@ -3299,6 +3306,10 @@ impl IdeApp {
     /// Ctrl+Shift+Space: completion ranked by the expected type at the caret.
     fn open_smart_completion(&mut self) {
         let Some(i) = self.active else { return };
+        if self.tabs[i].state.language != Language::Python {
+            self.open_completion(true);
+            return;
+        }
         let Some((analysis, file)) = self.analysis_file(i) else {
             return;
         };
