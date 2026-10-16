@@ -124,37 +124,41 @@ impl Fixture {
         // Transfer the newly launched snapshot back to the guarded App before
         // any assertion can unwind and remove files still used by Pandoc.
         self.app.markdown_workspace = workspace;
-        self.app.markdown_workspace.artifacts.last().map(|artifact| {
-            assert_eq!(artifact.version, version);
-            assert_eq!(artifact.file.as_ref(), Some(&self.source));
-            assert_eq!(artifact.root, self.directory.path());
-            let output = artifact.output.as_ref().unwrap();
-            assert_eq!(output.destination, destination);
-            let session = self
-                .app
-                .run_panel
-                .sessions
-                .iter()
-                .find(|s| s.id == artifact.id)
-                .unwrap();
-            assert_eq!(session.name, "Markdown: export docx");
-            let cfg = session.config.as_ref().unwrap();
-            let RunConfigKind::Program { program, args } = &cfg.kind else {
-                panic!("genuine export must retain its captured Program configuration")
-            };
-            assert_eq!(program, &PathBuf::from(&self.app.settings.markdown.pandoc));
-            assert_eq!(cfg.working_dir.as_deref(), self.source.parent());
-            assert_eq!(args[0], "--from=gfm+tex_math_dollars");
-            assert_eq!(std::fs::read_to_string(&args[1]).unwrap(), source);
-            let at = args.iter().position(|a| a == "--output").unwrap();
-            assert_eq!(Path::new(&args[at + 1]), output.temporary);
-            assert_ne!(output.temporary, destination);
-            Captured {
-                id: artifact.id,
-                directory: artifact.directory.path().into(),
-                output: output.temporary.clone(),
-            }
-        })
+        self.app
+            .markdown_workspace
+            .artifacts
+            .last()
+            .map(|artifact| {
+                assert_eq!(artifact.version, version);
+                assert_eq!(artifact.file.as_ref(), Some(&self.source));
+                assert_eq!(artifact.root, self.directory.path());
+                let output = artifact.output.as_ref().unwrap();
+                assert_eq!(output.destination, destination);
+                let session = self
+                    .app
+                    .run_panel
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == artifact.id)
+                    .unwrap();
+                assert_eq!(session.name, "Markdown: export docx");
+                let cfg = session.config.as_ref().unwrap();
+                let RunConfigKind::Program { program, args } = &cfg.kind else {
+                    panic!("genuine export must retain its captured Program configuration")
+                };
+                assert_eq!(program, &PathBuf::from(&self.app.settings.markdown.pandoc));
+                assert_eq!(cfg.working_dir.as_deref(), self.source.parent());
+                assert_eq!(args[0], "--from=gfm+tex_math_dollars");
+                assert_eq!(std::fs::read_to_string(&args[1]).unwrap(), source);
+                let at = args.iter().position(|a| a == "--output").unwrap();
+                assert_eq!(Path::new(&args[at + 1]), output.temporary);
+                assert_ne!(output.temporary, destination);
+                Captured {
+                    id: artifact.id,
+                    directory: artifact.directory.path().into(),
+                    output: output.temporary.clone(),
+                }
+            })
     }
     fn finish_producer(&mut self, captured: &Captured) {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -171,21 +175,40 @@ impl Fixture {
                 .find(|s| s.id == captured.id)
                 .unwrap();
             if !session.owns_process() {
-                let output: String = session.output.iter().map(|chunk| chunk.text.as_str()).collect();
-                assert_eq!(session.status, rustpy_run::SessionStatus::Exited(0), "real Pandoc export failed: {output}");
+                let output: String = session
+                    .output
+                    .iter()
+                    .map(|chunk| chunk.text.as_str())
+                    .collect();
+                assert_eq!(
+                    session.status,
+                    rustpy_run::SessionStatus::Exited(0),
+                    "real Pandoc export failed: {output}"
+                );
                 assert!(captured.output.is_file());
                 assert_docx(&std::fs::read(&captured.output).unwrap());
                 return;
             }
-            assert!(Instant::now() < deadline, "actual Pandoc process did not retire");
+            assert!(
+                Instant::now() < deadline,
+                "actual Pandoc process did not retire"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
     fn publish(&mut self, captured: &Captured) {
         self.app.poll_markdown_jobs();
         assert!(self.app.markdown_workspace.artifacts.is_empty());
-        assert!(!captured.directory.exists(), "retired artifact snapshot must be released");
-        assert!(self.app.run_panel.sessions.iter().any(|s| s.id == captured.id && !s.owns_process()));
+        assert!(
+            !captured.directory.exists(),
+            "retired artifact snapshot must be released"
+        );
+        assert!(self
+            .app
+            .run_panel
+            .sessions
+            .iter()
+            .any(|s| s.id == captured.id && !s.owns_process()));
     }
 }
 
@@ -202,7 +225,10 @@ fn zip_entry(bytes: &[u8], wanted: &str) -> Vec<u8> {
     assert!(bytes.starts_with(b"PK\x03\x04") && bytes.len() < 16 * 1024 * 1024);
     let end = (0..=bytes.len().checked_sub(22).unwrap())
         .rev()
-        .find(|&at| bytes[at..].starts_with(b"PK\x05\x06") && at + 22 + u16_at(bytes, at + 20) == bytes.len())
+        .find(|&at| {
+            bytes[at..].starts_with(b"PK\x05\x06")
+                && at + 22 + u16_at(bytes, at + 20) == bytes.len()
+        })
         .expect("genuine DOCX end-of-central-directory signature");
     let count = u16_at(bytes, end + 10);
     assert!(count > 0 && count < 512);
@@ -245,15 +271,38 @@ fn assert_docx(bytes: &[u8]) {
     assert!(types.contains("wordprocessingml.document.main+xml"));
     let document = zip_entry(bytes, "word/document.xml");
     let document = roxmltree::Document::parse(std::str::from_utf8(&document).unwrap()).unwrap();
-    let text: String = document.descendants().filter_map(|n| n.text().filter(|_| n.is_text())).collect();
-    for expected in ["Captured heading π", "Editor revision42", "bold marker", "café 雪", "Unicode café", "42", "Owned link"] {
-        assert!(text.contains(expected), "actual DOCX content missing {expected}");
+    let text: String = document
+        .descendants()
+        .filter_map(|n| n.text().filter(|_| n.is_text()))
+        .collect();
+    for expected in [
+        "Captured heading π",
+        "Editor revision42",
+        "bold marker",
+        "café 雪",
+        "Unicode café",
+        "42",
+        "Owned link",
+    ] {
+        assert!(
+            text.contains(expected),
+            "actual DOCX content missing {expected}"
+        );
     }
     assert!(!text.contains("Disk revision must not replace"));
-    assert!(document.descendants().any(|n| n.has_tag_name(("http://schemas.openxmlformats.org/wordprocessingml/2006/main", "tbl"))), "actual DOCX table expected");
+    assert!(
+        document.descendants().any(|n| n.has_tag_name((
+            "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+            "tbl"
+        ))),
+        "actual DOCX table expected"
+    );
     let relationships = zip_entry(bytes, "word/_rels/document.xml.rels");
-    let relationships = roxmltree::Document::parse(std::str::from_utf8(&relationships).unwrap()).unwrap();
-    assert!(relationships.descendants().any(|node| node.attribute("Target") == Some("https://example.invalid/owned-document")));
+    let relationships =
+        roxmltree::Document::parse(std::str::from_utf8(&relationships).unwrap()).unwrap();
+    assert!(relationships
+        .descendants()
+        .any(|node| node.attribute("Target") == Some("https://example.invalid/owned-document")));
 }
 
 #[test]
@@ -264,30 +313,63 @@ fn configured_pandoc_docx_export_preserves_snapshot_and_publication_authority() 
     let captured = fixture.export(&destination, false).unwrap();
     assert!(!destination.exists());
     fixture.finish_producer(&captured);
-    assert!(!destination.exists(), "producer must write only its owned staging output");
+    assert!(
+        !destination.exists(),
+        "producer must write only its owned staging output"
+    );
     fixture.publish(&captured);
     assert_docx(&std::fs::read(&destination).unwrap());
-    assert!(fixture.app.markdown_workspace.message.starts_with("Export completed:"));
-    assert_eq!(std::fs::read_to_string(&fixture.source).unwrap(), "# Disk revision must not replace editor content\n");
+    assert!(fixture
+        .app
+        .markdown_workspace
+        .message
+        .starts_with("Export completed:"));
+    assert_eq!(
+        std::fs::read_to_string(&fixture.source).unwrap(),
+        "# Disk revision must not replace editor content\n"
+    );
 
     let ids = fixture.ids();
     assert!(fixture.export(&destination, false).is_none());
-    assert_eq!(fixture.ids(), ids, "overwrite refusal must not launch Pandoc");
-    assert!(fixture.app.markdown_workspace.message.contains("enable overwrite"));
+    assert_eq!(
+        fixture.ids(),
+        ids,
+        "overwrite refusal must not launch Pandoc"
+    );
+    assert!(fixture
+        .app
+        .markdown_workspace
+        .message
+        .contains("enable overwrite"));
 
     let ids = fixture.ids();
     let source_path = fixture.source.clone();
     assert!(fixture.export(&source_path, true).is_none());
-    assert_eq!(fixture.ids(), ids, "source overwrite refusal must not launch Pandoc");
-    assert_eq!(std::fs::read_to_string(&fixture.source).unwrap(), "# Disk revision must not replace editor content\n");
+    assert_eq!(
+        fixture.ids(),
+        ids,
+        "source overwrite refusal must not launch Pandoc"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&fixture.source).unwrap(),
+        "# Disk revision must not replace editor content\n"
+    );
 
     let stale = fixture.directory.path().join("stale.docx");
     let captured = fixture.export(&stale, false).unwrap();
     fixture.finish_producer(&captured);
-    fixture.app.tabs[fixture.index].state.doc.set_text("# Changed revision\n", &[], &[]).unwrap();
+    fixture.app.tabs[fixture.index]
+        .state
+        .doc
+        .set_text("# Changed revision\n", &[], &[])
+        .unwrap();
     fixture.publish(&captured);
     assert!(!stale.exists(), "stale source may never publish");
-    assert!(fixture.app.markdown_workspace.message.contains("not published"));
+    assert!(fixture
+        .app
+        .markdown_workspace
+        .message
+        .contains("not published"));
     // Restore text via the normal document edit API; version authority remains
     // different even when content returns to the same source bytes.
     fixture.app.tabs[fixture.index].state.doc.undo().unwrap();
@@ -298,8 +380,15 @@ fn configured_pandoc_docx_export_preserves_snapshot_and_publication_authority() 
     fixture.finish_producer(&captured);
     std::fs::write(&guarded, "external revision43").unwrap();
     fixture.publish(&captured);
-    assert_eq!(std::fs::read_to_string(&guarded).unwrap(), "external revision43");
-    assert!(fixture.app.markdown_workspace.message.contains("destination changed"));
+    assert_eq!(
+        std::fs::read_to_string(&guarded).unwrap(),
+        "external revision43"
+    );
+    assert!(fixture
+        .app
+        .markdown_workspace
+        .message
+        .contains("destination changed"));
 
     let revoked = fixture.directory.path().join("revoked.docx");
     let captured = fixture.export(&revoked, false).unwrap();
@@ -307,9 +396,20 @@ fn configured_pandoc_docx_export_preserves_snapshot_and_publication_authority() 
     fixture.app.settings.trusted_projects.clear();
     assert!(!fixture.app.safe_mode && fixture.app.project_safe_mode());
     fixture.publish(&captured);
-    assert!(!revoked.exists(), "revoked trust cannot publish completed project output");
+    assert!(
+        !revoked.exists(),
+        "revoked trust cannot publish completed project output"
+    );
     let ids = fixture.ids();
     assert!(fixture.export(&revoked, false).is_none());
-    assert_eq!(fixture.ids(), ids, "untrusted action must not launch Pandoc");
-    assert!(fixture.app.markdown_workspace.message.contains("Trust the project"));
+    assert_eq!(
+        fixture.ids(),
+        ids,
+        "untrusted action must not launch Pandoc"
+    );
+    assert!(fixture
+        .app
+        .markdown_workspace
+        .message
+        .contains("Trust the project"));
 }
