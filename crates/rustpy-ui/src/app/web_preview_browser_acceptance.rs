@@ -324,9 +324,8 @@ fn configured_app_chrome_renders_navigates_reloads_saved_source_and_retires_owne
         "Actual configured browser launch: {}",
         app.run_panel.sessions[0].text()
     );
-    let first = std::panic::catch_unwind(|| {
-        rendered(&python, root.path(), port, &origin, "unsaved λ")
-    });
+    let first =
+        std::panic::catch_unwind(|| rendered(&python, root.path(), port, &origin, "unsaved λ"));
     let first = match first {
         Ok(value) => value,
         Err(original_panic) => {
