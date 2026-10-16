@@ -25,6 +25,12 @@ pub fn command_output(mut command: Command, timeout: Duration) -> Result<Vec<u8>
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: captured metadata has no interactive console.
+        command.creation_flags(0x0800_0000);
+    }
     let mut child = command
         .spawn()
         .map_err(|e| ProbeError::Spawn(e.to_string()))?;
@@ -77,7 +83,9 @@ pub fn command_output(mut command: Command, timeout: Duration) -> Result<Vec<u8>
     if result.is_err() {
         // A batch adapter can own Python/SSH/WSL descendants. Killing only
         // cmd.exe would leave both the process and its stdout reader alive.
+        use std::os::windows::process::CommandExt;
         if let Ok(mut killer) = Command::new("taskkill.exe")
+            .creation_flags(0x0800_0000)
             .args(["/F", "/T", "/PID", &child.id().to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -116,6 +124,18 @@ mod tests {
                     .unwrap();
             }
             Ok("timeout") => std::thread::sleep(Duration::from_secs(20)),
+            #[cfg(windows)]
+            Ok("no-window") => {
+                #[link(name = "kernel32")]
+                extern "system" {
+                    fn GetConsoleWindow() -> *mut std::ffi::c_void;
+                }
+                assert!(
+                    unsafe { GetConsoleWindow() }.is_null(),
+                    "captured metadata child allocated a native console window"
+                );
+                println!("ACTUAL_METADATA_CHILD_NO_CONSOLE");
+            }
             _ => {}
         }
     }
@@ -129,6 +149,14 @@ mod tests {
             ])
             .env("RUSTPY_METADATA_PROBE_FIXTURE", mode);
         command
+    }
+    #[cfg(windows)]
+    #[test]
+    fn captured_metadata_child_has_no_console_window() {
+        let output = command_output(child("no-window"), Duration::from_secs(5)).unwrap();
+        assert!(String::from_utf8(output)
+            .unwrap()
+            .contains("ACTUAL_METADATA_CHILD_NO_CONSOLE"));
     }
     #[test]
     fn drains_large_output_without_pipe_deadlock_and_reaps_timeouts() {

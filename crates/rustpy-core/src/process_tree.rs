@@ -25,7 +25,7 @@ pub struct ProcessTree {
     job: windows::Job,
 }
 impl ProcessTree {
-    /// Reserve a Unix group or create a suspended Windows process/group.
+    /// Reserve a Unix group or prepare a hidden, suspended Windows background process/group.
     /// A suspended Windows child must be attached via [`Self::new`] to resume.
     pub fn prepare(command: &mut Command) {
         #[cfg(unix)]
@@ -37,9 +37,13 @@ impl ProcessTree {
         {
             use std::os::windows::process::CommandExt;
             use windows_sys::Win32::System::Threading::{
-                CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED,
+                CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
             };
-            command.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
+            // Captured/background commands must not allocate a native console.
+            // PTY launchers prepare their own STARTUPINFO/ConPTY flags instead.
+            command.creation_flags(
+                CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+            );
         }
     }
     /// Attach the owned group/job, resuming a Windows child only after attach.
@@ -302,8 +306,7 @@ mod ownership_tests {
         Foundation::{FILETIME, WAIT_OBJECT_0},
         System::Threading::{
             GetCurrentProcess, GetProcessTimes, OpenProcess, WaitForSingleObject,
-            CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
-            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
         },
     };
 
@@ -383,6 +386,10 @@ mod ownership_tests {
             return;
         };
         let directory = PathBuf::from(directory);
+        assert!(
+            unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() }.is_null(),
+            "captured Job helpers must not allocate a console window"
+        );
         if std::env::var_os("RUSTPY_WINDOWS_JOB_GRANDCHILD").is_some() {
             publish(&directory.join("grandchild"));
         } else {
@@ -437,9 +444,6 @@ mod ownership_tests {
                 .env("RUSTPY_WINDOWS_JOB_CHILD", &directory)
                 .env_remove("RUSTPY_WINDOWS_JOB_GRANDCHILD");
             ProcessTree::prepare(&mut command);
-            // Preserve the production suspended/group flags while hiding the
-            // genuine console-only producer from the user's desktop.
-            command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
             let mut child = command.spawn().unwrap();
             let tree = match ProcessTree::new(&mut child) {
                 Ok(tree) => tree,
