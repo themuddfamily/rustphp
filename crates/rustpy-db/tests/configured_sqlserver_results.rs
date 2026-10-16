@@ -153,7 +153,9 @@ fn snapshot(session: &mut Session, name: &str) -> Result<Vec<Vec<String>>, &'sta
 }
 fn guarded_drop(proof: &Proof) -> String {
     let row = &proof.rows[0];
-    let body = format!("IF OBJECT_ID(N'dbo.{}',N'P')={} AND CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION({}))),2)=N'{}' BEGIN DROP PROCEDURE [dbo].[{}]; END ELSE THROW 51000,N'Owned routine identity changed; cleanup refused',1;", proof.name, row[0], row[0], row[4], proof.name);
+    let created = row[1].replace('\'', "''");
+    let modified = row[2].replace('\'', "''");
+    let body = format!("IF OBJECT_ID(N'dbo.{}',N'P')={} AND EXISTS(SELECT 1 FROM sys.objects WHERE object_id={} AND CONVERT(varchar(33),create_date,126)=N'{created}' AND CONVERT(varchar(33),modify_date,126)=N'{modified}') AND CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION({}))),2)=N'{}' BEGIN DROP PROCEDURE [dbo].[{}]; END ELSE THROW 51000,N'Owned routine identity changed; cleanup refused',1;", proof.name, row[0], row[0], row[0], row[4], proof.name);
     format!("EXEC sys.sp_executesql N'{}'", body.replace('\'', "''"))
 }
 fn proof(session: &mut Session, name: &str) -> Proof {
