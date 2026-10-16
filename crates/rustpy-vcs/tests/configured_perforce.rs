@@ -520,22 +520,37 @@ fn configured_perforce_public_workflow_preserves_jobs_shelves_and_file_revisions
         "actual job link removal must reach server"
     );
     let (_, graph) = case.operation(&a, Operation::RevisionGraph, paths(&file));
-    assert!(graph
-        .graph
-        .iter()
-        .any(|node| node.file == "//depot/value.txt"
-            && node.revision == 1
-            && node.change == first));
-    assert!(graph
-        .graph
-        .iter()
-        .any(|node| node.file == "//depot/value.txt"
-            && node.revision == 2
-            && node.change == second));
-    assert!(graph
-        .edges
-        .iter()
-        .any(|edge| edge.from == "//depot/value.txt#2" && edge.to == "//depot/value.txt#1"));
+    assert!(
+        graph
+            .graph
+            .iter()
+            .any(|node| node.file == "//depot/value.txt"
+                && node.revision == 1
+                && node.change == first),
+        "first depot revision missing; raw={:?}, decoded={:?}",
+        graph.raw,
+        graph.graph
+    );
+    assert!(
+        graph
+            .graph
+            .iter()
+            .any(|node| node.file == "//depot/value.txt"
+                && node.revision == 2
+                && node.change == second),
+        "second depot revision missing; raw={:?}, decoded={:?}",
+        graph.raw,
+        graph.graph
+    );
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|edge| edge.from == "//depot/value.txt#2" && edge.to == "//depot/value.txt#1"),
+        "revision edge missing; raw={:?}, decoded={:?}",
+        graph.raw,
+        graph.edges
+    );
     for (revision, content, change) in [("1", "42\n", &first), ("2", "43\n", &second)] {
         let args = Arguments {
             revision: revision.into(),
