@@ -195,8 +195,26 @@ fn redact(s: &str, secret: &str) -> String {
 }
 enum Backend {
     Sqlite(Box<crate::Connection>),
-    Odbc(odbc_api::Connection<'static>),
+    Odbc(OdbcConnection),
     Ddl(Vec<Object>),
+}
+// A successful explicit boundary is the only authority for enabling ODBC
+// auto-commit after manual work. Reads/metadata and failed statements may also
+// begin a transaction, so this deliberately does not classify SQL as read-only.
+struct OdbcConnection {
+    connection: odbc_api::Connection<'static>,
+    pending: bool,
+}
+impl std::ops::Deref for OdbcConnection {
+    type Target = odbc_api::Connection<'static>;
+    fn deref(&self) -> &Self::Target {
+        &self.connection
+    }
+}
+impl std::ops::DerefMut for OdbcConnection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.connection
+    }
 }
 impl Backend {
     fn open(source: &Source, secret: &str, settings: &Settings) -> Result<Self> {
@@ -266,7 +284,10 @@ impl Backend {
                 let _ = conn.execute(sql, (), Some(settings.timeout_seconds.clamp(1, 300)))?;
             }
             conn.set_autocommit(settings.auto_commit)?;
-            Ok(Self::Odbc(conn))
+            Ok(Self::Odbc(OdbcConnection {
+                connection: conn,
+                pending: false,
+            }))
         }
     }
     fn query(
@@ -409,7 +430,11 @@ impl Backend {
                     c.execute_script("ROLLBACK")?;
                 }
             }
-            Self::Odbc(c) => c.rollback()?,
+            Self::Odbc(c) => {
+                c.pending = true;
+                c.rollback()?;
+                c.pending = false;
+            }
             _ => {}
         }
         Ok(())
@@ -427,6 +452,23 @@ impl Backend {
                 std::time::Duration::from_secs(settings.timeout_seconds.clamp(1, 300) as u64);
             c.conn
                 .progress_handler(10000, Some(move || start.elapsed() > timeout));
+        }
+        if let Self::Odbc(c) = self {
+            if !settings.auto_commit
+                && matches!(
+                    &request,
+                    Request::Query { .. }
+                        | Request::Catalog
+                        | Request::ObjectDetails(_)
+                        | Request::Explain(_)
+                        | Request::Search(_)
+                        | Request::Submit(_)
+                        | Request::Isolation(_)
+                        | Request::ReadOnly(_)
+                )
+            {
+                c.pending = true;
+            }
         }
         Ok(match request {
             Request::Query { sql, limit } => {
@@ -555,7 +597,11 @@ impl Backend {
                             c.execute_script("BEGIN")?;
                         }
                     }
-                    Self::Odbc(c) => c.commit()?,
+                    Self::Odbc(c) => {
+                        c.pending = true;
+                        c.commit()?;
+                        c.pending = false;
+                    }
                     _ => bail!("Offline source"),
                 };
                 Reply::Done("Transaction committed".into())
@@ -580,12 +626,14 @@ impl Backend {
                         }
                     }
                     Self::Odbc(c) => {
-                        if enabled {
+                        if enabled && !settings.auto_commit && c.pending {
                             bail!(
-                                "Reconnect to change ODBC manual mode to auto-commit without an implicit commit"
+                                "Commit or roll back pending ODBC work before enabling auto-commit"
                             );
                         }
-                        c.set_autocommit(false)?
+                        if enabled != settings.auto_commit {
+                            c.set_autocommit(enabled)?;
+                        }
                     }
                     _ => {}
                 }
@@ -732,6 +780,11 @@ impl Backend {
                 })();
                 if let Err(e) = result {
                     self.rollback()?;
+                    if !settings.auto_commit {
+                        if let Self::Odbc(c) = self {
+                            c.pending = true;
+                        }
+                    }
                     return Err(e);
                 }
                 if settings.auto_commit {

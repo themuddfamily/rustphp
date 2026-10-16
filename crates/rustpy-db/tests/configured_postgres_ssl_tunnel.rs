@@ -676,6 +676,69 @@ fn configured_owned_postgres_ssl_and_ssh_tunnel_catalog_schema_and_session_polic
         ),
         "0"
     );
+    // A Stop/toggle must never implicitly commit manual user work. Only an
+    // acknowledged explicit transaction boundary authorizes the transition.
+    done(request(&mut tunneled.0, Request::AutoCommit(true))); // already enabled
+    done(request(&mut tunneled.0, Request::AutoCommit(false)));
+    query(
+        &mut tunneled.0,
+        "INSERT INTO rustpy_tls_acceptance.items VALUES(1,'rollback')",
+    );
+    assert!(matches!(
+        request(&mut tunneled.0, Request::AutoCommit(true)),
+        Reply::Error(_)
+    ));
+    done(request(&mut tunneled.0, Request::Rollback));
+    done(request(&mut tunneled.0, Request::AutoCommit(true)));
+    assert_eq!(
+        scalar(
+            &mut tunneled.0,
+            "SELECT COUNT(*) FROM rustpy_tls_acceptance.items"
+        ),
+        "0"
+    );
+    done(request(&mut tunneled.0, Request::AutoCommit(false)));
+    assert!(matches!(
+        request(
+            &mut tunneled.0,
+            Request::Query {
+                sql: "SELECT nonexistent_column FROM rustpy_tls_acceptance.items".into(),
+                limit: 1
+            }
+        ),
+        Reply::Error(_)
+    ));
+    assert!(matches!(
+        request(&mut tunneled.0, Request::AutoCommit(true)),
+        Reply::Error(_)
+    ));
+    done(request(&mut tunneled.0, Request::Rollback));
+    done(request(&mut tunneled.0, Request::AutoCommit(true)));
+    done(request(&mut tunneled.0, Request::AutoCommit(false)));
+    query(
+        &mut tunneled.0,
+        "INSERT INTO rustpy_tls_acceptance.items VALUES(2,'committed')",
+    );
+    done(request(&mut tunneled.0, Request::Commit));
+    done(request(&mut tunneled.0, Request::AutoCommit(true)));
+    assert_eq!(
+        scalar(
+            &mut tunneled.0,
+            "SELECT COUNT(*) FROM rustpy_tls_acceptance.items"
+        ),
+        "1"
+    );
+    done(request(&mut tunneled.0, Request::AutoCommit(false)));
+    assert!(matches!(
+        request(&mut tunneled.0, Request::Catalog),
+        Reply::Catalog(_)
+    ));
+    assert!(matches!(
+        request(&mut tunneled.0, Request::AutoCommit(true)),
+        Reply::Error(_)
+    ));
+    done(request(&mut tunneled.0, Request::Rollback));
+    done(request(&mut tunneled.0, Request::AutoCommit(true)));
     query(&mut tunneled.0, "DROP SCHEMA rustpy_tls_acceptance CASCADE");
     drop(tunneled);
     retired(&tunnel_processes);
