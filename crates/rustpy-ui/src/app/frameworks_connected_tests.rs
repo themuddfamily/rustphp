@@ -255,14 +255,24 @@ fn configured_rst_diagnostics(
         if ready && found == expect_issues {
             return diagnostics;
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "real RST validator did not publish expected={expect_issues}, path={:?}, interpreter={:?}, generation={} -> {}: {diagnostics:?}",
-            state.path,
-            state.framework_inputs.interpreter,
-            before,
-            rustpy_project::document_tools::generation()
-        );
+        if std::time::Instant::now() >= deadline {
+            // Inspect the public provider boundary only on failure; priming it
+            // earlier could conceal a failure to start work from the editor.
+            let inputs = &state.framework_inputs;
+            let provider = rustpy_project::document_tools::inspect(
+                &state.doc.text(), state.path.as_deref().unwrap(),
+                inputs.interpreter.as_deref(), inputs.sql_dialect.as_deref(),
+                inputs.check_unused_ignore_patterns, inputs.trusted,
+                inputs.project_revision,
+            );
+            let manager = rustpy_core::TaskManager::global();
+            panic!(
+                "real RST validator did not publish expected={expect_issues}, path={:?}, interpreter={:?}, trusted={}, level={:?}, generation={} -> {}, provider={provider:?}, running={:?}, finished={:?}: {diagnostics:?}",
+                state.path, inputs.interpreter, inputs.trusted, state.inspection_level,
+                before, rustpy_project::document_tools::generation(),
+                manager.running_all(), manager.finished()
+            );
+        }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
