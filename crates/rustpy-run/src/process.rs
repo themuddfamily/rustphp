@@ -838,7 +838,17 @@ impl RunSession {
                         .lock()
                         .map_err(|_| "Owned PTY child lock was poisoned".to_string())
                         .and_then(|mut child| {
-                            tree.poll_pty(child.as_mut()).map_err(|e| e.to_string())
+                            let status =
+                                tree.poll_pty(child.as_mut()).map_err(|e| e.to_string())?;
+                            #[cfg(windows)]
+                            if status.is_some() {
+                                // The Job barrier has retired the child and its
+                                // descendants. Finalize ConPTY on this worker:
+                                // try_wait alone leaves HPCON alive, preventing
+                                // the concurrently draining reader from EOF.
+                                child.wait().map_err(|e| e.to_string())?;
+                            }
+                            Ok(status)
                         });
                     match result {
                         Ok(Some(status)) => {

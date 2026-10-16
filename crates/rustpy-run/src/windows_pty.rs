@@ -132,6 +132,9 @@ impl Child for NativeChild {
         let status = self
             .try_wait()?
             .ok_or_else(|| io::Error::other("ConPTY child did not exit"))?;
+        // RunSession calls wait only on its background worker after the
+        // process-tree barrier, with the output reader still draining. Closing
+        // HPCON here releases the host's pipe writer so that reader reaches EOF.
         self.console.close();
         Ok(status)
     }
