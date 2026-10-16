@@ -433,8 +433,17 @@ fn configured_real_openssh_sdk_sftp_host_key_and_owned_retirement() {
         std::fs::write(&known, known_line("wrong-host.pub")).unwrap();
         let rejected = external_run(&plan, &local_project);
         assert!(matches!(rejected.status, rustpy_run::SessionStatus::Exited(code) if code != 0));
+        // System output includes the launched command, whose Python source
+        // contains this marker even if SSH refuses to run it. Only stdout
+        // from this request can establish that the remote program executed.
+        let rejected_stdout = rejected
+            .output
+            .iter()
+            .filter(|chunk| chunk.kind == rustpy_run::OutputKind::Stdout)
+            .map(|chunk| chunk.text.as_str())
+            .collect::<String>();
         assert!(
-            !rejected.console.text().contains("ACTUAL_EXTERNAL_TOOL="),
+            !rejected_stdout.contains("ACTUAL_EXTERNAL_TOOL="),
             "changed key must prevent remote tool execution"
         );
         assert!(rejected.console.text().to_lowercase().contains("host key"));
