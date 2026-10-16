@@ -19,6 +19,80 @@ pub struct RemoteCandidate {
     pub python: String,
     /// Compose/Vagrant commands must run against this explicitly selected project.
     pub project_root: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker: Option<DockerTransport>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DockerTransport {
+    pub executable: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<DockerResources>,
+}
+/// Optional daemon-side limits. Host CLI affinity does not constrain containers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DockerResources {
+    pub cpuset_cpus: String,
+    pub cpu_millis: u32,
+    pub threads: u16,
+    pub nice: u8,
+    pub nice_program: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub labels: std::collections::BTreeMap<String, String>,
+}
+impl DockerResources {
+    pub fn validate(&self) -> Result<(), String> {
+        let mut cpus = std::collections::BTreeSet::new();
+        if self.cpuset_cpus.len() > 4096 { return Err("CPU set exceeds limit".into()); }
+        for part in self.cpuset_cpus.split(',') {
+            let mut bounds = part.split('-');
+            let start = bounds.next().unwrap_or_default().parse::<u32>().map_err(|_| "Choose an explicit CPU set")?;
+            let end = bounds.next().map(str::parse::<u32>).transpose().map_err(|_| "Invalid CPU range")?.unwrap_or(start);
+            if bounds.next().is_some() || end < start || end - start > 1023 { return Err("Invalid CPU range".into()); }
+            cpus.extend(start..=end);
+            if cpus.len() > 1024 { return Err("CPU set exceeds limit".into()); }
+        }
+        if self.cpu_millis == 0 || u64::from(self.cpu_millis) > cpus.len() as u64 * 1000
+            || self.threads == 0 || self.nice > 19 {
+            return Err("CPU quota, thread count or nice adjustment is outside configured limits".into());
+        }
+        if !self.nice_program.starts_with('/') || self.nice_program.chars().any(char::is_control) {
+            return Err("Choose an absolute in-container nice executable".into());
+        }
+        if !self.name.is_empty() && (!self.name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            || !self.name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))) {
+            return Err("Invalid configured container name".into());
+        }
+        if self.labels.iter().any(|(key, value)| key.is_empty() || key.contains('=') || key.chars().chain(value.chars()).any(char::is_control)) {
+            return Err("Invalid configured container label".into());
+        }
+        Ok(())
+    }
+    pub fn environment_args(&self) -> Vec<String> {
+        ["OMP_NUM_THREADS", "OMP_THREAD_LIMIT", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS", "RAYON_NUM_THREADS", "RUST_TEST_THREADS", "PYTHON_CPU_COUNT"]
+            .into_iter().flat_map(|key| ["--env".into(), format!("{key}={}", self.threads)]).collect()
+    }
+    pub fn container_args(&self) -> Result<Vec<String>, String> {
+        self.validate()?;
+        let mut args = vec!["--cpuset-cpus".into(), self.cpuset_cpus.clone(), "--cpu-period".into(), "100000".into(), "--cpu-quota".into(), (u64::from(self.cpu_millis) * 100).to_string()];
+        args.extend(self.environment_args());
+        if !self.name.is_empty() { args.extend(["--name".into(), self.name.clone()]); }
+        for (key, value) in &self.labels { args.extend(["--label".into(), format!("{key}={value}")]); }
+        Ok(args)
+    }
+    pub fn process_prefix(&self) -> Result<Vec<String>, String> {
+        self.validate()?;
+        Ok(vec![self.nice_program.clone(), "-n".into(), self.nice.to_string(), "--".into()])
+    }
+}
+fn docker_run_prefix(candidate: &RemoteCandidate) -> Result<Vec<String>, String> {
+    let mut args = vec!["run".into(), "--rm".into(), "-i".into()];
+    let resources = candidate.docker.as_ref().and_then(|docker| docker.resources.as_ref());
+    if let Some(resources) = resources { args.extend(resources.container_args()?); }
+    args.extend(["-v".into(), format!("{}:/work", candidate.project_root.display()), "-w".into(), "/work".into(), candidate.target.clone()]);
+    if let Some(resources) = resources { args.extend(resources.process_prefix()?); }
+    Ok(args)
 }
 impl RemoteCandidate {
     pub fn label(&self) -> String {
@@ -39,6 +113,13 @@ impl RemoteCandidate {
         }
         if !self.project_root.is_absolute() {
             return Err("Choose an absolute project directory".into());
+        }
+        if let Some(docker) = &self.docker {
+            if self.kind != RemoteKind::Docker || !docker.executable.is_absolute() || !docker.executable.is_file()
+                || docker.executable.to_string_lossy().chars().any(char::is_control) {
+                return Err("Docker transport requires its installed absolute CLI and a Docker target".into());
+            }
+            if let Some(resources) = &docker.resources { resources.validate()?; }
         }
         Ok(())
     }
@@ -104,16 +185,7 @@ pub fn install_wrapper(candidate: &RemoteCandidate, directory: &Path) -> Result<
         ),
         RemoteKind::Docker => (
             "docker",
-            vec![
-                "run".into(),
-                "--rm".into(),
-                "-i".into(),
-                "-v".into(),
-                format!("{}:/work", candidate.project_root.display()),
-                "-w".into(),
-                "/work".into(),
-                candidate.target.clone(),
-            ],
+            docker_run_prefix(candidate)?,
             false,
         ),
         RemoteKind::Compose => (
@@ -146,8 +218,8 @@ pub fn install_wrapper(candidate: &RemoteCandidate, directory: &Path) -> Result<
             true,
         ),
     };
-    let executable =
-        which::which(tool).map_err(|_| format!("Required tool {tool} is not installed"))?;
+    let executable = if let Some(docker) = &candidate.docker { docker.executable.clone() }
+        else { which::which(tool).map_err(|_| format!("Required tool {tool} is not installed"))? };
     let mut script = format!(
         "#!/bin/sh\ncd -- {} || exit 125\n",
         quote(&candidate.project_root.to_string_lossy())
@@ -319,13 +391,14 @@ fn install_windows_wrapper(
         RemoteKind::Docker | RemoteKind::Compose => "docker.exe",
         RemoteKind::Vagrant => "vagrant.exe",
     };
-    let tool = which::which(tool).map_err(|_| format!("Required tool {tool} is not installed"))?;
+    let tool = if let Some(docker) = &candidate.docker { docker.executable.clone() }
+        else { which::which(tool).map_err(|_| format!("Required tool {tool} is not installed"))? };
     use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(candidate).map_err(|e| e.to_string())?;
     let key = format!("{:x}", Sha256::digest(&bytes));
     std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let adapter = directory.join(format!("remote-{key}.py"));
-    let config = serde_json::json!({"tool":tool, "candidate":candidate});
+    let config = serde_json::json!({"tool":tool, "candidate":candidate, "docker_prefix":docker_run_prefix(candidate)?});
     let config_literal = serde_json::to_string(&config.to_string()).map_err(|e| e.to_string())?;
     let script = format!(
         r#"import json, shlex, subprocess, sys
@@ -339,7 +412,7 @@ if kind == 'wsl':
 elif kind == 'ssh':
     args = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=yes', '--', target, shlex.join(python)]
 elif kind == 'docker':
-    args = ['run', '--rm', '-i', '-v', c['project_root'] + ':/work', '-w', '/work', target] + python
+    args = config['docker_prefix'] + python
 elif kind == 'compose':
     args = ['compose', 'exec', '-T', '--', target] + python
 elif kind == 'vagrant':
@@ -410,12 +483,30 @@ pub fn registered_wsl_distributions() -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_remote_records_remain_unchanged_and_invalid_resource_limits_refuse() {
+        let legacy = serde_json::json!({"kind":"docker","target":"local-python","python":"/usr/local/bin/python","project_root":"/work"});
+        let parsed: RemoteCandidate = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(parsed.docker.is_none());
+        assert_eq!(serde_json::to_value(parsed).unwrap(), legacy);
+        let policy = DockerResources { cpuset_cpus: "0,1".into(), cpu_millis: 2000, threads: 2, nice: 10, nice_program: "/usr/bin/nice".into(), name: String::new(), labels: Default::default() };
+        assert!(policy.validate().is_ok());
+        for cpuset in ["", "0,", "0-", "2-1", "0-1-2", "0;touch /tmp/unowned", "0-999999"] {
+            let mut invalid = policy.clone(); invalid.cpuset_cpus = cpuset.into();
+            assert!(invalid.container_args().is_err(), "reject {cpuset:?} before any launch");
+        }
+        let mut invalid = policy.clone(); invalid.cpu_millis = 2001;
+        assert!(invalid.container_args().is_err(), "quota cannot exceed the selected CPU set");
+        let mut invalid = policy; invalid.nice = 20;
+        assert!(invalid.process_prefix().is_err(), "invalid priority cannot silently become uncapped execution");
+    }
     fn candidate(kind: RemoteKind) -> RemoteCandidate {
         RemoteCandidate {
             kind,
             target: "configured-target".into(),
             python: "/opt/Python Space/bin/python".into(),
             project_root: std::env::current_dir().unwrap(),
+            docker: None,
         }
     }
     #[test]

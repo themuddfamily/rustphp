@@ -29,6 +29,7 @@ pub use coverage::{
     CoverageRun, FileCoverage, LineCoverage,
 };
 pub use process::{OutputChunk, OutputKind, RunSession, SessionStatus};
+pub use rustpy_project::interpreter_remote::DockerResources;
 pub use profile::{
     load_json_lines as load_profile_json_lines, run_with_profiler, CallerRef, FunctionStats,
     ProfileReport, ProfileRun,

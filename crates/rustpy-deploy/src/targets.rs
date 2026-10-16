@@ -2,6 +2,7 @@
 use crate::CommandSpec;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+pub use rustpy_run::DockerResources;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Docker {
@@ -13,6 +14,8 @@ pub struct Docker {
     pub ca: String,
     pub certificate: String,
     pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<DockerResources>,
 }
 impl Default for Docker {
     fn default() -> Self {
@@ -25,6 +28,7 @@ impl Default for Docker {
             ca: String::new(),
             certificate: String::new(),
             key: String::new(),
+            resources: None,
         }
     }
 }
@@ -452,7 +456,14 @@ pub fn python_command(
     let python = target(python)?;
     let machine = target(machine)?;
     if let Some(connection) = connection {
-        let mut prefix = vec!["exec".into(), "-i".into(), machine, python];
+        let mut prefix = vec!["exec".into(), "-i".into()];
+        if let Some(resources) = &connection.resources {
+            resources.validate().map_err(anyhow::Error::msg)?;
+            prefix.extend(resources.environment_args());
+        }
+        prefix.push(machine);
+        if let Some(resources) = &connection.resources { prefix.extend(resources.process_prefix().map_err(anyhow::Error::msg)?); }
+        prefix.push(python);
         prefix.extend(args.iter().cloned());
         connection.command(prefix)
     } else {
@@ -699,13 +710,17 @@ pub fn image_python_command(
         "run".into(),
         "--rm".into(),
         "-i".into(),
+    ];
+    if let Some(resources) = &connection.resources { prefix.extend(resources.container_args().map_err(anyhow::Error::msg)?); }
+    prefix.extend([
         "--volume".into(),
         format!("{}:{remote}", root.display()),
         "--workdir".into(),
         remote.into(),
         target(image)?,
-        target(python)?,
-    ];
+    ]);
+    if let Some(resources) = &connection.resources { prefix.extend(resources.process_prefix().map_err(anyhow::Error::msg)?); }
+    prefix.push(target(python)?);
     prefix.extend(args.iter().cloned());
     connection.command(prefix)
 }

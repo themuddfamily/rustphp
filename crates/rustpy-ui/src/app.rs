@@ -11335,6 +11335,7 @@ impl IdeApp {
                             python.trim().into()
                         },
                         project_root: root.clone(),
+                        docker: None,
                     };
                     match DiscoveryJob::remote(
                         candidate,
