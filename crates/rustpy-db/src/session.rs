@@ -89,8 +89,10 @@ impl Session {
                         let reply = backend
                             .handle(request, &captured, &mut settings, &stopped)
                             .unwrap_or_else(|e| Reply::Error(redact(&format!("{e:#}"), &secret)));
-                        if let Backend::Sqlite(c) = &backend {
-                            settings.auto_commit = c.conn.is_autocommit();
+                        match &backend {
+                            Backend::Sqlite(c) => settings.auto_commit = c.conn.is_autocommit(),
+                            Backend::Odbc(c) => settings.auto_commit = c.auto_commit,
+                            Backend::Ddl(_) => {}
                         }
                         if !matches!(&reply, Reply::Error(_)) {
                             if let Some(value) = read_only_request {
@@ -204,6 +206,20 @@ enum Backend {
 struct OdbcConnection {
     connection: odbc_api::Connection<'static>,
     pending: bool,
+    auto_commit: bool,
+}
+impl OdbcConnection {
+    fn set_mode(&mut self, enabled: bool) -> Result<()> {
+        if self.auto_commit == enabled {
+            return Ok(());
+        }
+        if enabled && self.pending {
+            bail!("Commit or roll back pending ODBC work before enabling auto-commit");
+        }
+        self.connection.set_autocommit(enabled)?;
+        self.auto_commit = enabled;
+        Ok(())
+    }
 }
 impl std::ops::Deref for OdbcConnection {
     type Target = odbc_api::Connection<'static>;
@@ -287,6 +303,7 @@ impl Backend {
             Ok(Self::Odbc(OdbcConnection {
                 connection: conn,
                 pending: false,
+                auto_commit: settings.auto_commit,
             }))
         }
     }
@@ -356,6 +373,7 @@ impl Backend {
                 "An offline DDL source supports catalog, completion, diagrams and comparison; it cannot execute SQL"
             ),
             Self::Odbc(c) => {
+                if !c.auto_commit { c.pending = true; }
                 let query_started = Instant::now();
                 let mut statement = c.preallocate()?;
                 statement.set_query_timeout_sec(timeout.clamp(1, 300))?;
@@ -632,7 +650,7 @@ impl Backend {
                             );
                         }
                         if enabled != settings.auto_commit {
-                            c.set_autocommit(enabled)?;
+                            c.set_mode(enabled)?;
                         }
                     }
                     _ => {}
@@ -762,12 +780,20 @@ impl Backend {
                     result?;
                     return Ok(Reply::Done("Changes submitted and committed; SQLite table rebuilt with related indexes/triggers and foreign-key validation".into()));
                 }
+                let savepoint = if settings.auto_commit {
+                    None
+                } else {
+                    Some(submit_savepoint(source.dialect)?)
+                };
                 let sqlite_auto = matches!(self,Self::Sqlite(c) if c.conn.is_autocommit());
                 if sqlite_auto {
                     self.query("BEGIN", 1, settings.timeout_seconds, cancel)?;
                 }
                 if let Self::Odbc(c) = self {
-                    c.set_autocommit(false)?;
+                    c.set_mode(false)?;
+                }
+                if let Some((begin, _, _)) = savepoint {
+                    self.query(begin, 1, settings.timeout_seconds, cancel)?;
                 }
                 let result = (|| -> Result<()> {
                     for change in changes {
@@ -779,13 +805,31 @@ impl Backend {
                     Ok(())
                 })();
                 if let Err(e) = result {
+                    if let Some((_, rollback, release)) = savepoint {
+                        // A cancelled request must still retire its own batch.
+                        // Never roll back earlier pending user work.
+                        let cleanup = AtomicBool::new(false);
+                        self.query(rollback, 1, settings.timeout_seconds, &cleanup)
+                            .with_context(|| {
+                                format!("Submit failed ({e}); batch rollback failed")
+                            })?;
+                        if let Some(release) = release {
+                            self.query(release, 1, settings.timeout_seconds, &cleanup)?;
+                        }
+                        return Err(e);
+                    }
                     self.rollback()?;
-                    if !settings.auto_commit {
-                        if let Self::Odbc(c) = self {
+                    if let Self::Odbc(c) = self {
+                        if settings.auto_commit {
+                            c.set_mode(true)?;
+                        } else {
                             c.pending = true;
                         }
                     }
                     return Err(e);
+                }
+                if let Some((_, _, Some(release))) = savepoint {
+                    self.query(release, 1, settings.timeout_seconds, cancel)?;
                 }
                 if settings.auto_commit {
                     match self {
@@ -795,8 +839,10 @@ impl Backend {
                             }
                         }
                         Self::Odbc(c) => {
+                            c.pending = true;
                             c.commit()?;
-                            c.set_autocommit(true)?;
+                            c.pending = false;
+                            c.set_mode(true)?;
                         }
                         _ => {}
                     }
@@ -1154,6 +1200,18 @@ impl Drop for TunnelProcess {
     }
 }
 
+fn submit_savepoint(
+    dialect: Dialect,
+) -> Result<(&'static str, &'static str, Option<&'static str>)> {
+    Ok(match dialect {
+        Dialect::Sqlite | Dialect::Postgres | Dialect::Mysql | Dialect::DuckDb => (
+            "SAVEPOINT rustpy_submit_batch", "ROLLBACK TO SAVEPOINT rustpy_submit_batch", Some("RELEASE SAVEPOINT rustpy_submit_batch")),
+        Dialect::SqlServer => ("SAVE TRANSACTION rustpy_submit_batch", "ROLLBACK TRANSACTION rustpy_submit_batch", None),
+        Dialect::Oracle => ("SAVEPOINT rustpy_submit_batch", "ROLLBACK TO rustpy_submit_batch", None),
+        Dialect::Db2 => ("SAVEPOINT rustpy_submit_batch ON ROLLBACK RETAIN CURSORS", "ROLLBACK TO SAVEPOINT rustpy_submit_batch", Some("RELEASE SAVEPOINT rustpy_submit_batch")),
+        _ => bail!("This provider does not expose a supported Submit savepoint; earlier pending work has been preserved"),
+    })
+}
 fn read_catalog(mut cursor: impl Cursor) -> Result<Vec<Vec<String>>> {
     let count = cursor.num_result_cols()?;
     let mut rows = vec![];

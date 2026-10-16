@@ -866,6 +866,119 @@ fn configured_owned_postgres_ssl_and_ssh_tunnel_catalog_schema_and_session_polic
     ));
     done(request(&mut tunneled.0, Request::Rollback));
     done(request(&mut tunneled.0, Request::AutoCommit(true)));
+    // Failed Submit rolls back only its savepoint, not the user's earlier row.
+    done(request(&mut tunneled.0, Request::AutoCommit(false)));
+    query(
+        &mut tunneled.0,
+        "INSERT INTO rustpy_tls_acceptance.items VALUES(10,'prior')",
+    );
+    assert!(matches!(
+        request(
+            &mut tunneled.0,
+            Request::Submit(vec![
+                Change::Sql("INSERT INTO rustpy_tls_acceptance.items VALUES(11,'batch')".into()),
+                Change::Sql(
+                    "INSERT INTO rustpy_tls_acceptance.items VALUES(10,'duplicate')".into()
+                )
+            ])
+        ),
+        Reply::Error(_)
+    ));
+    assert_eq!(
+        scalar(
+            &mut tunneled.0,
+            "SELECT COUNT(*) FROM rustpy_tls_acceptance.items"
+        ),
+        "2"
+    );
+    let mut observer_source = source.clone();
+    observer_source.ssh = None;
+    let mut observer = connect(observer_source.clone());
+    assert_eq!(
+        scalar(
+            &mut observer.0,
+            "SELECT COUNT(*) FROM rustpy_tls_acceptance.items"
+        ),
+        "1"
+    );
+    assert!(matches!(
+        request(&mut tunneled.0, Request::AutoCommit(true)),
+        Reply::Error(_)
+    ));
+    done(request(
+        &mut tunneled.0,
+        Request::Submit(vec![Change::Sql(
+            "INSERT INTO rustpy_tls_acceptance.items VALUES(12,'later batch')".into(),
+        )]),
+    ));
+    assert_eq!(
+        scalar(
+            &mut observer.0,
+            "SELECT COUNT(*) FROM rustpy_tls_acceptance.items"
+        ),
+        "1"
+    );
+    done(request(&mut tunneled.0, Request::Commit));
+    done(request(&mut tunneled.0, Request::AutoCommit(true)));
+    assert_eq!(
+        scalar(
+            &mut observer.0,
+            "SELECT COUNT(*) FROM rustpy_tls_acceptance.items"
+        ),
+        "3"
+    );
+    done(request(&mut tunneled.0, Request::AutoCommit(false)));
+    query(
+        &mut tunneled.0,
+        "INSERT INTO rustpy_tls_acceptance.items VALUES(13,'explicit rollback')",
+    );
+    assert!(matches!(
+        request(
+            &mut tunneled.0,
+            Request::Submit(vec![
+                Change::Sql("INSERT INTO rustpy_tls_acceptance.items VALUES(14,'batch')".into()),
+                Change::Sql(
+                    "INSERT INTO rustpy_tls_acceptance.items VALUES(13,'duplicate')".into()
+                )
+            ])
+        ),
+        Reply::Error(_)
+    ));
+    done(request(&mut tunneled.0, Request::Rollback));
+    done(request(&mut tunneled.0, Request::AutoCommit(true)));
+    assert_eq!(
+        scalar(
+            &mut observer.0,
+            "SELECT COUNT(*) FROM rustpy_tls_acceptance.items"
+        ),
+        "3"
+    );
+    // An automatic batch owns its outer rollback; the next ordinary write must
+    // really be automatic again, visible to another public Session immediately.
+    assert!(matches!(
+        request(
+            &mut tunneled.0,
+            Request::Submit(vec![
+                Change::Sql(
+                    "INSERT INTO rustpy_tls_acceptance.items VALUES(20,'automatic batch')".into()
+                ),
+                Change::Sql("INSERT INTO rustpy_tls_acceptance.items VALUES(2,'duplicate')".into())
+            ])
+        ),
+        Reply::Error(_)
+    ));
+    query(
+        &mut tunneled.0,
+        "INSERT INTO rustpy_tls_acceptance.items VALUES(21,'automatic restored')",
+    );
+    assert_eq!(
+        scalar(
+            &mut observer.0,
+            "SELECT COUNT(*) FROM rustpy_tls_acceptance.items"
+        ),
+        "4"
+    );
+    drop(observer);
     query(&mut tunneled.0, "DROP SCHEMA rustpy_tls_acceptance CASCADE");
     drop(tunneled);
     retired(&tunnel_processes);
