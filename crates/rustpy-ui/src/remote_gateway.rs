@@ -1,5 +1,7 @@
 //! Owned Gateway client transports and loopback forwarding. This module never
 //! discovers targets, installs tools, starts containers or executes project hooks.
+#[cfg(all(test, target_os = "linux"))]
+mod configured_tests;
 use rustpy_lsp::gateway::{self, Envelope, Request, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
