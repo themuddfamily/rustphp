@@ -330,7 +330,6 @@ fn mongo_extended_id_cas_and_find_use_real_owned_driver() {
         .append_pair("directConnection", "true")
         .append_pair("serverSelectionTimeoutMS", "5000")
         .append_pair("connectTimeoutMS", "5000")
-        .append_pair("socketTimeoutMS", "5000")
         .append_pair("maxPoolSize", "1");
     let client = mongodb::sync::Client::with_uri_str(url.as_str()).unwrap();
     let database = owner.0.source.database.clone();
