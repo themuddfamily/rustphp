@@ -265,20 +265,15 @@ impl IdeApp {
         }
         resources
     }
-    pub(super) fn services_workspace_ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme) {
-        let configs = self
-            .project
-            .as_ref()
-            .map(|project| project.run_configs.configs.clone())
-            .unwrap_or_default();
-        let processes = self
-            .run_panel
+    fn service_processes(&self) -> Vec<ProcessRow> {
+        self.run_panel
             .sessions
             .iter()
             .map(|session| ProcessRow {
                 id: session.id,
                 name: session.name.clone(),
                 status: session.status.clone(),
+                owns_process: session.owns_process(),
                 elapsed: session.elapsed(),
                 group: session
                     .config
@@ -286,7 +281,15 @@ impl IdeApp {
                     .map(services_panel::configuration_group)
                     .unwrap_or_else(|| "Processes".into()),
             })
-            .collect();
+            .collect()
+    }
+    pub(super) fn services_workspace_ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme) {
+        let configs = self
+            .project
+            .as_ref()
+            .map(|project| project.run_configs.configs.clone())
+            .unwrap_or_default();
+        let processes = self.service_processes();
         let resources = self.service_resources();
         let input = ServicesInput {
             configs: &configs,
@@ -1159,5 +1162,142 @@ impl IdeApp {
                 self.tabs[index].state.go_to_line(line, None);
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    struct Fixture {
+        app: IdeApp,
+        ctx: egui::Context,
+        _root: tempfile::TempDir,
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            for session in &mut self.app.run_panel.sessions {
+                session.stop();
+            }
+            // Keep the project alive through actual child/pipe retirement even
+            // when a UI assertion unwinds. Never equate Stop with completion.
+            while self.app.run_panel.sessions.iter().any(|s| s.owns_process()) {
+                for session in &mut self.app.run_panel.sessions {
+                    session.poll();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+    fn fixture() -> Fixture {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().into()));
+        app.run_panel.settings.confirm_rerun = false;
+        let cfg = RunConfig {
+            name: "owned service π".into(),
+            kind: RunConfigKind::Program { program: "sleep".into(), args: vec!["30".into()] },
+            working_dir: Some(root.path().into()),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.enable_accesskit();
+        let mut fixture = Fixture { app, ctx, _root: root };
+        fixture.app.run_panel.add_session(rustpy_run::RunSession::spawn(900, &cfg, None, fixture._root.path()));
+        assert!(fixture.app.run_panel.sessions[0].owns_process(), "real generic process must start");
+        fixture
+    }
+    fn frame(f: &mut Fixture, failed_snapshot: bool, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
+        let mut rows = f.app.service_processes();
+        if failed_snapshot {
+            // Model the legitimate late-error presentation emitted by a daemon
+            // owner, retaining physical ownership captured from a real process.
+            // No fake daemon or forged RunSession ownership is installed.
+            rows[0].status = rustpy_run::SessionStatus::Failed("retirement unresolved π".into());
+        }
+        let theme = f.app.theme.clone();
+        let time = f.ctx.input(|input| input.time) + 0.1;
+        let output = f.ctx.run_ui(egui::RawInput {
+            time: Some(time), focused: true, events,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 800.0))),
+            ..Default::default()
+        }, |ui| {
+            let events = f.app.services_panel.ui(ui, &theme, services_panel::ServicesInput {
+                configs: &[], processes: rows, resources: Vec::new(),
+            });
+            for event in events { f.app.handle_service_event(event); }
+        });
+        let update = output.platform_output.accesskit_update.clone().unwrap();
+        output.drop_without_applying_deltas();
+        update
+    }
+    fn retire(f: &mut Fixture, id: u64) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let session = f.app.run_panel.sessions.iter_mut().find(|s| s.id == id).unwrap();
+            session.poll();
+            if !session.owns_process() { break; }
+            assert!(Instant::now() < deadline, "service did not physically retire");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    #[test]
+    fn failed_owned_process_stays_visible_and_actual_services_stop_retires_it() {
+        let mut f = fixture();
+        let before_pid = f.app.run_panel.sessions[0].process_id().expect("real child PID");
+        frame(&mut f, true, vec![]);
+        let update = frame(&mut f, true, vec![]);
+        assert!(update.nodes.iter().any(|(_, node)| node.label().is_some_and(|text| text.contains("failed: retirement unresolved π"))));
+        let bounds = update.nodes.iter().find_map(|(_, node)| {
+            (node.role() == egui::accesskit::Role::Button && node.label() == Some("■"))
+                .then(|| node.bounds()).flatten()
+        }).expect("failed physically owned service retains actual Stop button");
+        let point = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+        frame(&mut f, true, vec![
+            egui::Event::PointerMoved(point),
+            egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ]);
+        retire(&mut f, 900);
+        assert!(!f.app.service_processes()[0].owns_process);
+        let update = frame(&mut f, true, vec![]);
+        assert!(!update.nodes.iter().any(|(_, node)| node.label() == Some("owned service π")), "retired process leaves the default live listing");
+        #[cfg(target_os = "linux")]
+        assert!(!PathBuf::from(format!("/proc/{before_pid}")).exists(), "child was reaped before retirement publication");
+        #[cfg(not(target_os = "linux"))]
+        let _ = before_pid;
+    }
+    #[test]
+    fn services_add_select_attach_show_and_rerun_dispatch_to_existing_owners() {
+        let mut f = fixture();
+        f.app.handle_service_event(ServicesEvent::Add(AddService::Configuration));
+        assert!(matches!(f.app.dialog, Dialog::RunConfigurations));
+        f.app.handle_service_event(ServicesEvent::Add(AddService::Django));
+        let django = f.app.project.as_ref().unwrap().run_configs.configs.last().unwrap();
+        assert_eq!(services_panel::configuration_group(django), "Django servers");
+        assert_eq!(django.parameters, "runserver");
+        f.app.handle_service_event(ServicesEvent::Add(AddService::Jupyter));
+        let jupyter = f.app.project.as_ref().unwrap().run_configs.configs.last().unwrap();
+        assert_eq!(services_panel::configuration_group(jupyter), "Jupyter servers");
+        assert_eq!(jupyter.parameters, "lab --no-browser");
+        f.app.handle_service_event(ServicesEvent::Add(AddService::Database));
+        assert_eq!(f.app.bottom, Some(BottomTool::Database));
+        assert!(f.app.db_panel.show_console);
+        f.app.dialog = Dialog::None;
+        f.app.handle_service_event(ServicesEvent::Select(ServiceId::Process(900)));
+        let theme = f.app.theme.clone();
+        let output = f.ctx.run_ui(Default::default(), |ui| f.app.service_console_ui(ui, &theme));
+        output.drop_without_applying_deltas();
+        assert_eq!(f.app.run_panel.active, Some(900));
+        assert_eq!(f.app.run_panel.sessions.len(), 1, "attach must reuse the captured owner");
+        f.app.handle_service_event(ServicesEvent::ShowService(ServiceId::Process(900)));
+        assert_eq!(f.app.bottom, Some(BottomTool::Run));
+        f.app.handle_service_event(ServicesEvent::StopService(ServiceId::Process(900)));
+        retire(&mut f, 900);
+        f.app.handle_service_event(ServicesEvent::RerunSession(900));
+        assert!(f.app.run_panel.sessions.iter().any(|s| s.id != 900 && s.name == "owned service π" && s.owns_process()), "rerun must launch the captured real Program configuration");
     }
 }

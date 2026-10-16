@@ -40,8 +40,32 @@ pub struct ProcessRow {
     pub id: u64,
     pub name: String,
     pub status: SessionStatus,
+    /// A failed presentation status can still retain a daemon/local owner.
+    pub owns_process: bool,
     pub elapsed: Duration,
     pub group: String,
+}
+
+impl ProcessRow {
+    fn into_resource(self, show_finished: bool) -> Option<ResourceRow> {
+        if !self.owns_process && !show_finished {
+            return None;
+        }
+        let status = match self.status {
+            SessionStatus::Running => "running".into(),
+            SessionStatus::Exited(code) => format!("exited ({code})"),
+            SessionStatus::Killed => "stopped".into(),
+            SessionStatus::Failed(error) => format!("failed: {error}"),
+        };
+        Some(ResourceRow {
+            id: ServiceId::Process(self.id),
+            name: self.name,
+            group: self.group,
+            status: format!("{status} · {:.1}s", self.elapsed.as_secs_f32()),
+            running: self.owns_process,
+            restartable: true,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -554,24 +578,9 @@ impl ServicesPanel {
                 }
                 let mut resources = input.resources;
                 for process in input.processes {
-                    let running = matches!(process.status, SessionStatus::Running);
-                    if !running && !self.show_finished {
-                        continue;
+                    if let Some(resource) = process.into_resource(self.show_finished) {
+                        resources.push(resource);
                     }
-                    let status = match process.status {
-                        SessionStatus::Running => "running".into(),
-                        SessionStatus::Exited(code) => format!("exited ({code})"),
-                        SessionStatus::Killed => "stopped".into(),
-                        SessionStatus::Failed(error) => format!("failed: {error}"),
-                    };
-                    resources.push(ResourceRow {
-                        id: ServiceId::Process(process.id),
-                        name: process.name,
-                        group: process.group,
-                        status: format!("{status} · {:.1}s", process.elapsed.as_secs_f32()),
-                        running,
-                        restartable: true,
-                    });
                 }
                 let mut grouped = std::collections::BTreeMap::<String, Vec<ResourceRow>>::new();
                 for resource in resources.into_iter().filter(|resource| {
