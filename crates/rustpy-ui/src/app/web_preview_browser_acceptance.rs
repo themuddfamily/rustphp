@@ -324,7 +324,47 @@ fn configured_app_chrome_renders_navigates_reloads_saved_source_and_retires_owne
         "Actual configured browser launch: {}",
         app.run_panel.sessions[0].text()
     );
-    let first = rendered(&python, root.path(), port, &origin, "unsaved λ");
+    let first = std::panic::catch_unwind(|| {
+        rendered(&python, root.path(), port, &origin, "unsaved λ")
+    });
+    let first = match first {
+        Ok(value) => value,
+        Err(original_panic) => {
+            // The App is not drawing frames while the real CDP driver waits.
+            // Drain late browser output on failure before unwinding drops its
+            // owned process tree; preserve the original assertion and panic.
+            let deadline = Instant::now() + Duration::from_millis(250);
+            while Instant::now() < deadline {
+                app.run_panel.poll();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let browser = &app.run_panel.sessions[0];
+            let text = browser.text();
+            let start = text.len().saturating_sub(32 * 1024);
+            let start = (start..=text.len())
+                .find(|offset| text.is_char_boundary(*offset))
+                .unwrap();
+            eprintln!(
+                "First actual browser render failed: status={:?}, owns_process={}, lifecycle={}\nBrowser output tail (at most 32 KiB):\n{}",
+                browser.status,
+                browser.owns_process(),
+                browser.lifecycle_stamp(),
+                &text[start..]
+            );
+            if let Some(server) = &app.web_preview.server {
+                eprintln!(
+                    "Actual preview host: {}, address={}, root={}, revision={}, running={}, cancelling={}",
+                    server.stamp(),
+                    server.address,
+                    server.root.display(),
+                    server.revision(),
+                    server.running(),
+                    server.cancelling()
+                );
+            }
+            std::panic::resume_unwind(original_panic);
+        }
+    };
     assert_eq!(first["js"], 42);
     assert_eq!(first["color"], "rgb(12, 34, 56)");
     assert_eq!(first["url"], url);
