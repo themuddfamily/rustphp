@@ -101,6 +101,138 @@ fn retired(captured: Identity) -> bool {
     identity(captured.pid).is_none_or(|current| current.start != captured.start)
 }
 
+struct Subreaper {
+    #[cfg(target_os = "linux")]
+    previous: i32,
+}
+impl Subreaper {
+    fn enter() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let mut previous = 0i32;
+            assert_eq!(
+                unsafe { libc::prctl(libc::PR_GET_CHILD_SUBREAPER, &mut previous as *mut i32) },
+                0
+            );
+            assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0);
+            Self { previous }
+        }
+        #[cfg(not(target_os = "linux"))]
+        panic!("real SSH session reaping acceptance requires Linux");
+    }
+}
+impl Drop for Subreaper {
+    fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, self.previous) } != 0 {
+            let error = std::io::Error::last_os_error();
+            if std::thread::panicking() {
+                eprintln!("cannot restore subreaper: {error}");
+            } else {
+                panic!("cannot restore subreaper: {error}");
+            }
+        }
+    }
+}
+
+struct PinnedSession {
+    captured: Identity,
+    #[cfg(target_os = "linux")]
+    descriptor: i32,
+}
+impl PinnedSession {
+    #[cfg(target_os = "linux")]
+    fn capture(ancestor: Identity) -> Vec<Self> {
+        let mut sessions = Vec::new();
+        for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+            let Some(captured) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+                .and_then(identity)
+            else {
+                continue;
+            };
+            if captured.pid == ancestor.pid || !is_owned_descendant(captured, ancestor) {
+                continue;
+            }
+            let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, captured.pid, 0) } as i32;
+            if descriptor < 0 {
+                assert!(
+                    retired(captured),
+                    "cannot pin live owned SSH descendant: {}",
+                    std::io::Error::last_os_error()
+                );
+                continue;
+            }
+            let pinned = Self {
+                captured,
+                descriptor,
+            };
+            // Revalidate after pinning, including ancestry. Never signal a
+            // reused PID or a process that was not this daemon's descendant.
+            if !retired(captured) && is_owned_descendant(captured, ancestor) {
+                sessions.push(pinned);
+            }
+        }
+        sessions
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn capture(_ancestor: Identity) -> Vec<Self> {
+        panic!("real SSH session pinning acceptance requires Linux");
+    }
+    fn terminate(&self) {
+        #[cfg(target_os = "linux")]
+        if !retired(self.captured) {
+            eprintln!(
+                "retiring captured SSH session {:?}: {}",
+                self.captured,
+                std::fs::read_to_string(format!("/proc/{}/stat", self.captured.pid))
+                    .unwrap_or_default()
+            );
+            let result = unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    self.descriptor,
+                    libc::SIGKILL,
+                    std::ptr::null::<libc::siginfo_t>(),
+                    0,
+                )
+            };
+            assert!(
+                result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            );
+        }
+    }
+    fn reap_if_adopted(&self) {
+        #[cfg(target_os = "linux")]
+        if !retired(self.captured) {
+            let result = unsafe {
+                libc::waitpid(
+                    self.captured.pid as i32,
+                    std::ptr::null_mut(),
+                    libc::WNOHANG,
+                )
+            };
+            assert!(
+                result >= 0
+                    || matches!(
+                        std::io::Error::last_os_error().raw_os_error(),
+                        Some(libc::ECHILD | libc::EINTR)
+                    )
+            );
+        }
+    }
+}
+impl Drop for PinnedSession {
+    fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        unsafe {
+            libc::close(self.descriptor);
+        }
+    }
+}
+
 struct Daemon {
     child: Child,
     owner: ProcessOwner,
@@ -133,7 +265,30 @@ impl Daemon {
     }
     fn stop(&mut self) {
         if !self.stopped {
+            // sshd creates new session/PGIDs. The public listener owner cannot
+            // own those escaped groups. This isolated fixture pins only its
+            // verified descendants and adopts/reaps them via scoped subreaper.
+            let sessions = PinnedSession::capture(self.identity);
+            for session in &sessions {
+                session.terminate();
+            }
             self.owner.stop(&mut self.child);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while sessions.iter().any(|s| !retired(s.captured)) {
+                for session in &sessions {
+                    session.reap_if_adopted();
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "captured SSH sessions not physically retired: {:?}",
+                    sessions
+                        .iter()
+                        .filter(|s| !retired(s.captured))
+                        .map(|s| s.captured)
+                        .collect::<Vec<_>>()
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
             self.stopped = true;
         }
     }
@@ -152,6 +307,7 @@ fn configured_real_openssh_sdk_sftp_host_key_and_owned_retirement() {
         "this acceptance uses Linux /proc physical identity, never silently skips"
     );
     assert_eq!(std::env::var("RUSTPY_OPENSSH_ADMITTED").as_deref(), Ok("1"));
+    let _subreaper = Subreaper::enter();
     let sshd = executable("RUSTPY_TEST_SSHD");
     let ssh = executable("RUSTPY_TEST_SSH");
     let scp = executable("RUSTPY_TEST_SCP");
@@ -489,8 +645,9 @@ fn configured_real_openssh_sdk_sftp_host_key_and_owned_retirement() {
             );
             daemon.stop(); // Normal shared supervisor retirement, never signal guessed PIDs.
             let disconnected = client.join().unwrap();
+            eprintln!("actual SSH client after owned session retirement: {disconnected:?}");
             assert!(
-                disconnected.is_err() || disconnected.is_ok_and(|output| !output.success),
+                matches!(disconnected, Ok(ref output) if !output.success),
                 "stopping owned daemon interrupts actual remote child"
             );
             assert!(
