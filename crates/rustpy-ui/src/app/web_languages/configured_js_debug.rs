@@ -112,6 +112,20 @@ fn configured_web_debug_launch_hits_real_node_breakpoint_variables_continue_and_
         !rustpy_settings::trust_all_from_env(),
         "fixture admits only its selected tools"
     );
+    let config = PathBuf::from(
+        std::env::var_os("RUSTPY_CONFIG_DIR").expect("explicit private profile required"),
+    );
+    let canonical_config = config
+        .canonicalize()
+        .expect("private profile must already exist");
+    assert!(
+        config.is_absolute()
+            && config.is_dir()
+            && (canonical_config.starts_with("/tmp/rustpy-cleanup-20261013")
+                || canonical_config
+                    .starts_with("/tmp/rustpy-tab-policy-source-preparation-20261013/row163")),
+        "keep App settings/publication inside an explicitly owned private RustPy profile"
+    );
     let absolute = |name: &str| {
         let path = PathBuf::from(std::env::var_os(name).expect(name));
         assert!(
