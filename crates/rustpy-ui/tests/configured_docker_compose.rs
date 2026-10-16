@@ -137,7 +137,7 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(cores.len(), 2, "two distinct physical cores required");
     let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
-    let nice: i32 = stat
+    let actor_nice: i32 = stat
         .rsplit_once(')')
         .unwrap()
         .1
@@ -146,7 +146,7 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
         .unwrap()
         .parse()
         .unwrap();
-    assert!(nice >= 10, "reduced-priority central actor required");
+    assert!(actor_nice >= 10, "reduced-priority central actor required");
     let project = format!(
         "rustpycompose{}",
         SystemTime::now()
