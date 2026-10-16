@@ -1872,3 +1872,7 @@ mod fixtures {
 #[cfg(test)]
 #[path = "web_languages/configured_lsp.rs"]
 mod configured_lsp;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "web_languages/configured_js_debug.rs"]
+mod configured_js_debug;
