@@ -3,7 +3,7 @@
 #![cfg(target_os = "linux")]
 use rustpy_deploy::targets::{docker_args, Docker, DockerArguments};
 use rustpy_project::configuration_types::{quote_arguments, ConfigurationSpec, ConfigurationType};
-use rustpy_run::{DockerResources, RunConfig, RunSession, SessionStatus};
+use rustpy_run::{DockerResources, OutputKind, RunConfig, RunSession, SessionStatus};
 use std::{
     collections::BTreeMap,
     io::Read,
@@ -232,6 +232,13 @@ fn finish(run: &mut RunSession) -> String {
     run.poll();
     run.output.iter().map(|chunk| chunk.text.as_str()).collect()
 }
+fn actual_stdout(run: &RunSession) -> String {
+    run.output
+        .iter()
+        .filter(|chunk| chunk.kind == OutputKind::Stdout)
+        .map(|chunk| chunk.text.as_str())
+        .collect()
+}
 const PROBE: &str = r#"import json,os,pathlib
 p=pathlib.Path('/sys/fs/cgroup/cpu.max')
 quota=list(map(int,p.read_text().split())) if p.exists() else [int(pathlib.Path('/sys/fs/cgroup/cpu/cpu.cfs_quota_us').read_text()),int(pathlib.Path('/sys/fs/cgroup/cpu/cpu.cfs_period_us').read_text())]
@@ -396,10 +403,9 @@ fn configured_typed_docker_stop_retires_actual_daemon_owned_container() {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         run.poll();
-        if run
-            .output
-            .iter()
-            .any(|chunk| chunk.text.contains("RUSTPY_ACTUAL_DOCKER="))
+        if actual_stdout(&run)
+            .lines()
+            .any(|line| line.starts_with("RUSTPY_ACTUAL_DOCKER="))
         {
             break;
         }
@@ -462,7 +468,10 @@ fn configured_typed_docker_quick_completion_and_immediate_stop_retire_daemon_own
         let mut run = RunSession::spawn(906, &configuration, None, fixture.root.path());
         let output = finish(&mut run);
         assert_eq!(run.status, SessionStatus::Exited(0), "{output}");
-        assert!(output.contains("quick actual π"), "{output}");
+        assert!(
+            actual_stdout(&run).lines().any(|line| line == "quick actual π"),
+            "{output}"
+        );
         assert!(fixture.names().trim().is_empty());
         let mut configuration = fixture.configuration("import time; time.sleep(60)");
         configuration.emulate_terminal = terminal;
@@ -484,7 +493,10 @@ fn configured_failed_docker_console_cannot_close_or_replace_before_physical_reti
     let configuration = fixture.configuration(&format!("{PROBE}\nimport time;time.sleep(60)"));
     let mut run = RunSession::spawn(908, &configuration, None, fixture.root.path());
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !run.text().contains("RUSTPY_ACTUAL_DOCKER=") {
+    while !actual_stdout(&run)
+        .lines()
+        .any(|line| line.starts_with("RUSTPY_ACTUAL_DOCKER="))
+    {
         run.poll();
         assert!(
             run.is_running() && Instant::now() < deadline,

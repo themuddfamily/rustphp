@@ -16,10 +16,11 @@ deadline=time.monotonic()+10
 while True:
     with opener.open('http://127.0.0.1:'+port+'/json/list',timeout=10) as response:
         pages=json.load(response)
+    all_pages=pages
     pages=[page for page in pages if page.get('type')=='page' and page.get('url','').startswith(origin)]
     if pages or time.monotonic()>=deadline:break
     time.sleep(0.05)
-assert len(pages)==1, 'expected exactly one owned preview tab'
+assert len(pages)==1, ('expected exactly one owned preview tab',origin,all_pages)
 socket=websocket.create_connection(pages[0]['webSocketDebuggerUrl'],timeout=15,suppress_origin=True,http_no_proxy=['127.0.0.1','localhost'])
 try:
     request={'id':1,'method':method,'params':json.loads(params)}
@@ -320,6 +321,7 @@ fn configured_app_chrome_renders_navigates_reloads_saved_source_and_retires_owne
         std::fs::canonicalize(format!("/proc/{pid}/exe")).unwrap(),
         chrome.canonicalize().unwrap()
     );
+    eprintln!("Actual configured browser launch: {}", app.run_panel.sessions[0].text());
     let first = rendered(&python, root.path(), port, &origin, "unsaved λ");
     assert_eq!(first["js"], 42);
     assert_eq!(first["color"], "rgb(12, 34, 56)");
