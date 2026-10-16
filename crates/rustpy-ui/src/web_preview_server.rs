@@ -134,6 +134,7 @@ impl Server {
             .map_err(|e| e.to_string())?;
         url.path_segments_mut()
             .map_err(|_| "Invalid preview origin")?
+            .pop_if_empty()
             .extend(relative.iter().map(|part| part.to_string_lossy()));
         Ok(url.into())
     }
@@ -740,6 +741,68 @@ mod tests {
         assert!(js.ends_with("window.answer=42;"));
         assert!(exchange(root.path(), &state, "/app.js", "").starts_with("HTTP/1.1 403"));
         assert!(exchange(root.path(), &state, "/cap/%2e%2e/secret", "").starts_with("HTTP/1.1 404"));
+    }
+    #[test]
+    fn generated_unicode_url_serves_nested_html_and_relative_asset_on_owned_host() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("folder λ");
+        std::fs::create_dir_all(nested.join("assets")).unwrap();
+        let html = "<body>actual π<link rel='stylesheet' href='assets/style%20%CF%80.css'></body>";
+        std::fs::write(nested.join("index π.html"), html).unwrap();
+        std::fs::write(nested.join("assets/style π.css"), "body { color: red; }").unwrap();
+        let mut server = Server::start(root.path(), true, Default::default()).unwrap();
+        let request = |target: &str| {
+            let mut stream =
+                TcpStream::connect_timeout(&server.address, Duration::from_secs(2)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            write!(
+                stream,
+                "GET {target} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                server.address
+            )
+            .unwrap();
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            response
+        };
+        let page = url::Url::parse(
+            &server
+                .url(&server.root.join("folder λ/index π.html"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            page.path(),
+            format!("/{}/folder%20%CE%BB/index%20%CF%80.html", server.token)
+        );
+        let response = request(page.path());
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        assert!(response.contains("actual π"));
+        assert!(response.contains("assets/style%20%CF%80.css"));
+        assert!(response.contains("location.reload()"));
+        let asset = page.join("assets/style%20%CF%80.css").unwrap();
+        let response = request(asset.path());
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        assert!(response.contains("Content-Type: text/css"));
+        assert!(response.ends_with("body { color: red; }"));
+        assert!(request("/forged-capability/folder%20%CE%BB/index%20%CF%80.html")
+            .starts_with("HTTP/1.1 403"));
+        assert!(request(&format!("/{}/%2e%2e/secret", server.token))
+            .starts_with("HTTP/1.1 404"));
+        server.cancel();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while server.running() {
+            assert!(Instant::now() < deadline, "owned preview host did not retire");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        server.reap();
+        assert!(TcpStream::connect_timeout(&server.address, Duration::from_millis(100)).is_err());
     }
     #[test]
     fn markdown_http_preview_uses_renderer_and_relative_host_assets() {
