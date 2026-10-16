@@ -280,6 +280,12 @@ fn configured_plantuml_current_buffer_renders_real_svg_and_browser_pixels() {
         .tempdir_in(&temporary)
         .unwrap();
     let profile = directory.path().join("chrome-profile");
+    let java_temp = directory.path().join("java-temp");
+    let java_profile = directory.path().join("java-profile");
+    for path in [&java_temp, &java_profile] {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    }
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
@@ -350,6 +356,9 @@ fn configured_plantuml_current_buffer_renders_real_svg_and_browser_pixels() {
     fixture.app.next_session_id += 1;
     let server_args = vec![
         "-Djava.awt.headless=true".into(),
+        format!("-Djava.io.tmpdir={}", java_temp.display()),
+        format!("-Duser.home={}", java_profile.display()),
+        "-XX:-UsePerfData".into(),
         "-XX:ActiveProcessorCount=2".into(),
         "-Xmx256m".into(),
         "-jar".into(),
