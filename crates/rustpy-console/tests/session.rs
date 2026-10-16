@@ -1,4 +1,4 @@
-//! End-to-end tests against the system `python3` (skipped when unavailable).
+//! Live console tests; required-provider mode binds an explicitly admitted Python.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -6,7 +6,28 @@ use std::time::{Duration, Instant};
 use rustpy_console::{ConsoleEvent, ConsoleSession};
 
 fn python() -> Option<PathBuf> {
-    which::which("python3").ok()
+    if std::env::var("RUSTPY_REQUIRE_PROVIDER_TESTS").is_ok_and(|value| value == "1") {
+        let path = PathBuf::from(
+            std::env::var_os("RUSTPY_PROVIDER_PYTHON")
+                .expect("required-provider mode needs RUSTPY_PROVIDER_PYTHON"),
+        );
+        assert!(
+            path.is_absolute() && path.is_file(),
+            "RUSTPY_PROVIDER_PYTHON must name an installed absolute executable: {}",
+            path.display()
+        );
+        Some(path)
+    } else {
+        which::which("python3").ok()
+    }
+}
+
+fn required_python() -> PathBuf {
+    assert!(
+        std::env::var("RUSTPY_REQUIRE_PROVIDER_TESTS").is_ok_and(|value| value == "1"),
+        "configured acceptance requires RUSTPY_REQUIRE_PROVIDER_TESTS=1"
+    );
+    python().expect("required configured Python")
 }
 
 /// Polls until the result for `id` arrives, collecting stdout/stderr on the way.
@@ -562,4 +583,220 @@ fn explicit_console_launch_options_and_failed_runfile_preserve_environment_bound
         Some("(1, None, 'present')")
     );
     session.stop();
+}
+
+#[test]
+#[ignore = "requires explicitly admitted RUSTPY_PROVIDER_PYTHON with real IPython"]
+fn configured_ipython_magic_help_and_completion_share_live_namespace() {
+    let python = required_python();
+    let directory = tempfile::tempdir().unwrap();
+    let mut session = ConsoleSession::start(&python, directory.path(), &[], "").unwrap();
+    wait_event(&mut session, |event| {
+        matches!(event, ConsoleEvent::Ready { .. })
+    });
+    let request = session.use_ipython(true);
+    let configured = wait_event(
+        &mut session,
+        |event| matches!(event, ConsoleEvent::Configured { id, .. } if *id == request),
+    );
+    assert!(
+        matches!(
+            configured,
+            ConsoleEvent::Configured {
+                ipython: true,
+                error: None,
+                ..
+            }
+        ),
+        "{configured:?}"
+    );
+    let request = session.exec("%pwd");
+    let (value, error, more, _, _) = wait_result(&mut session, request);
+    assert!(error.is_none() && !more, "{error:?}");
+    assert!(value.unwrap_or_default().contains(
+        &directory
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .to_string()
+    ));
+    let request = session.exec_fragment(
+        "def owned_help():\n    \"\"\"ACTUAL_IPYTHON_HELP_MARKER\"\"\"\n    return 42",
+    );
+    assert!(wait_result(&mut session, request).1.is_none());
+    let request = session.exec("owned_help?");
+    let (_, error, more, stdout, stderr) = wait_result(&mut session, request);
+    assert!(error.is_none() && !more, "{error:?}: {stderr}");
+    assert!(
+        stdout.contains("ACTUAL_IPYTHON_HELP_MARKER"),
+        "real IPython help missing: {stdout:?} {stderr:?}"
+    );
+    let request = session.complete("owned_h", 7);
+    assert!(
+        matches!(wait_event(&mut session, |event| matches!(event, ConsoleEvent::Completions { id, .. } if *id == request)),
+        ConsoleEvent::Completions { items, .. } if items.iter().any(|item| item.name.trim_end_matches('(') == "owned_help"))
+    );
+    let request = session.exec_fragment("π_owned = 'hello'");
+    assert!(wait_result(&mut session, request).1.is_none());
+    let code = "π_owned.up";
+    let request = session.complete(code, code.chars().count());
+    assert!(
+        matches!(wait_event(&mut session, |event| matches!(event, ConsoleEvent::Completions { id, .. } if *id == request)),
+        ConsoleEvent::Completions { items, prefix, .. } if prefix == "up" && items.iter().any(|item| item.name == "upper")),
+        "IPython member completion preserves Unicode code-point cursor and member-only insertion"
+    );
+    // A normal rlcompleter result cannot prove IPython's magic-name provider.
+    let request = session.complete("%matplo", 7);
+    assert!(
+        matches!(wait_event(&mut session, |event| matches!(event, ConsoleEvent::Completions { id, .. } if *id == request)),
+        ConsoleEvent::Completions { items, prefix, .. } if items.iter().any(|item|
+            (prefix == "%matplo" && item.name == "%matplotlib") || (prefix == "matplo" && item.name == "matplotlib"))),
+        "selected IPython must supply its real magic completion"
+    );
+    session.stop();
+    assert!(!session.is_running());
+}
+
+#[test]
+#[ignore = "requires explicitly admitted Python with real NumPy/pandas/matplotlib"]
+fn configured_scientific_handles_rectangles_and_real_matplotlib_plot_are_published() {
+    let python = required_python();
+    let directory = tempfile::tempdir().unwrap();
+    let mut session = ConsoleSession::start(
+        &python,
+        directory.path(),
+        &[("MPLBACKEND".into(), "Agg".into())],
+        "",
+    )
+    .unwrap();
+    wait_event(&mut session, |event| {
+        matches!(event, ConsoleEvent::Ready { .. })
+    });
+    let request = session.exec_fragment("import numpy as np\nimport pandas as pd\narray = np.arange(24).reshape(6, 4)\nframe = pd.DataFrame({'alpha': [10, 11, 12], 'beta': [20, 21, 22]}, index=['r0', 'r1', 'r2'])");
+    let result = wait_result(&mut session, request);
+    assert!(
+        result.1.is_none(),
+        "real scientific imports failed: {result:?}"
+    );
+    let request = session.request_vars();
+    let ConsoleEvent::Vars { items, .. } = wait_event(
+        &mut session,
+        |event| matches!(event, ConsoleEvent::Vars { id, .. } if *id == request),
+    ) else {
+        unreachable!()
+    };
+    let array = items
+        .iter()
+        .find(|item| item.name == "array")
+        .expect("real array variable");
+    let frame = items
+        .iter()
+        .find(|item| item.name == "frame")
+        .expect("real dataframe variable");
+    assert!(
+        array.value.contains("6") && array.value.contains("4"),
+        "{array:?}"
+    );
+    assert!(frame.value.contains("DataFrame"), "{frame:?}");
+    for (handle, row, column, expected, rows, columns) in [
+        (
+            array.expr.as_str(),
+            2,
+            1,
+            vec![vec!["9", "10"], vec!["13", "14"]],
+            6,
+            4,
+        ),
+        (
+            frame.expr.as_str(),
+            1,
+            0,
+            vec![vec!["11", "21"], vec!["12", "22"]],
+            3,
+            2,
+        ),
+    ] {
+        assert!(!handle.is_empty());
+        let request = session.request_data(handle, row, 2, column, 2);
+        let event = wait_event(
+            &mut session,
+            |event| matches!(event, ConsoleEvent::Data { id, .. } if *id == request),
+        );
+        let ConsoleEvent::Data {
+            table: Some(table),
+            error: None,
+            ..
+        } = event
+        else {
+            panic!("real scientific rectangle failed: {event:?}")
+        };
+        assert_eq!(
+            (
+                table.row_start,
+                table.col_start,
+                table.total_rows,
+                table.total_cols
+            ),
+            (row, column, rows, columns)
+        );
+        assert_eq!(table.rows, expected);
+        if handle == frame.expr {
+            assert_eq!(table.columns, ["alpha", "beta"]);
+            assert_eq!(table.index, ["r1", "r2"]);
+        }
+    }
+    let request = session.set_plot_capture(true);
+    let configured = wait_event(
+        &mut session,
+        |event| matches!(event, ConsoleEvent::Configured { id, .. } if *id == request),
+    );
+    assert!(
+        matches!(
+            configured,
+            ConsoleEvent::Configured {
+                plots: true,
+                error: None,
+                ..
+            }
+        ),
+        "{configured:?}"
+    );
+    let request = session.exec_fragment("import matplotlib.pyplot as plt\nplt.plot([0, 1], [1, 3])\nplt.title('ACTUAL_CONSOLE_PLOT')\nplt.show()");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let (mut plot, mut result) = (false, false);
+    while Instant::now() < deadline && !(plot && result) {
+        for event in session.poll() {
+            match event {
+                ConsoleEvent::Plot {
+                    id,
+                    mime,
+                    data_base64,
+                } if id == request => {
+                    assert_eq!(mime, "image/png");
+                    assert!(
+                        data_base64.starts_with("iVBORw0KGgo") && data_base64.len() > 1000,
+                        "matplotlib must publish a real encoded PNG"
+                    );
+                    plot = true;
+                }
+                ConsoleEvent::Result {
+                    id, error, more, ..
+                } if id == request => {
+                    assert!(error.is_none() && !more, "{error:?}");
+                    result = true;
+                }
+                ConsoleEvent::Failed(error) => panic!("scientific console failed: {error}"),
+                ConsoleEvent::Exited(code) => panic!("scientific console exited early: {code}"),
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        plot && result,
+        "real plot and completed execution must both arrive"
+    );
+    session.stop();
+    assert!(!session.is_running());
 }
