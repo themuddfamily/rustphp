@@ -354,3 +354,260 @@ fn configured_owned_remote_jupyter_tls_token_refusal_cell_and_retirement() {
     }
     provider.stop();
 }
+
+fn password_audit(path: &Path, after: u64, sessions: usize, kernels: usize) -> u64 {
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        if let Ok(bytes) = std::fs::read(path) {
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let revision = value["revision"].as_u64().unwrap();
+            if revision > after
+                && value["sessions"].as_u64() == Some(sessions as u64)
+                && value["kernels"].as_u64() == Some(kernels as u64)
+            {
+                return revision;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "owned password server did not reach required session/kernel state"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[ignore = "requires explicitly admitted real password-only Jupyter HTTPS/WSS SDK/kernelspec and TLS material; Linux, run alone"]
+fn configured_owned_remote_jupyter_password_tls_login_refusal_cell_and_retirement() {
+    assert_eq!(
+        std::env::var("RUSTPY_JUPYTER_REMOTE_ADMITTED").as_deref(),
+        Ok("1")
+    );
+    let python = required("RUSTPY_JUPYTER_TEST_PYTHON");
+    let cert = required("RUSTPY_JUPYTER_REMOTE_CERT");
+    let key = required("RUSTPY_JUPYTER_REMOTE_KEY");
+    let ca = required("RUSTPY_JUPYTER_REMOTE_CA");
+    let kernel =
+        std::env::var("RUSTPY_JUPYTER_TEST_KERNEL").expect("explicit registered kernelspec");
+    assert!(!kernel.is_empty() && kernel != "project");
+    let sdk = python.parent().unwrap().parent().unwrap();
+    assert!(
+        sdk.join("pyvenv.cfg").is_file(),
+        "admitted isolated SDK required"
+    );
+    let root = tempfile::tempdir().unwrap().keep().canonicalize().unwrap();
+    eprintln!(
+        "owned password-only Jupyter TLS evidence: {}",
+        root.display()
+    );
+    let mut environment = Vec::new();
+    for (name, folder) in [
+        ("JUPYTER_CONFIG_DIR", "config"),
+        ("JUPYTER_DATA_DIR", "data"),
+        ("JUPYTER_RUNTIME_DIR", "runtime"),
+        ("IPYTHONDIR", "ipython"),
+        ("MPLCONFIGDIR", "matplotlib"),
+    ] {
+        let path = root.join(folder);
+        std::fs::create_dir(&path).unwrap();
+        environment.push((name.to_string(), path.to_string_lossy().into_owned()));
+    }
+    environment.extend([
+        (
+            "JUPYTER_PATH".into(),
+            sdk.join("share/jupyter").to_string_lossy().into_owned(),
+        ),
+        ("PYTHONNOUSERSITE".into(), "1".into()),
+        ("PYTHONDONTWRITEBYTECODE".into(), "1".into()),
+        ("MPLBACKEND".into(), "Agg".into()),
+        ("NO_PROXY".into(), "127.0.0.1,localhost".into()),
+        ("no_proxy".into(), "127.0.0.1,localhost".into()),
+    ]);
+    let password = format!(
+        "owned-password-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let wrong_password = format!("{password}-incorrect");
+    // Installed Jupyter provides both the actual password hash and its login
+    // implementation. Leave XSRF protection enabled: the public bridge must
+    // retrieve _xsrf, submit the form, retain login cookies, and send XSRF headers
+    // for session creation/deletion before opening the authenticated WSS stream.
+    let server = SERVER.replace("c.IdentityProvider.token=options['token']", r#"from jupyter_server.auth import passwd
+from jupyter_server.auth.identity import PasswordIdentityProvider
+c.ServerApp.identity_provider_class=PasswordIdentityProvider
+c.IdentityProvider.token=''
+c.PasswordIdentityProvider.token=''
+c.PasswordIdentityProvider.hashed_password=passwd(options['password'])
+c.PasswordIdentityProvider.password_required=True
+c.PasswordIdentityProvider.allow_password_change=False"#)
+        .replace("def ready():", r#"assert isinstance(app.identity_provider, PasswordIdentityProvider)
+assert app.identity_provider.token == '' and app.identity_provider.auth_enabled
+assert app.identity_provider.hashed_password != options['password']
+assert app.identity_provider.passwd_check(options['password'])
+revision=0
+async def audit():
+    global revision
+    sessions=await app.session_manager.list_sessions()
+    kernels=app.kernel_manager.list_kernel_ids()
+    revision += 1
+    target=pathlib.Path(options['audit'])
+    temporary=target.with_suffix('.tmp')
+    temporary.write_text(json.dumps({'revision':revision,'sessions':len(sessions),'kernels':len(kernels)}))
+    temporary.replace(target)
+def ready():"#)
+        .replace("app.io_loop.add_callback(ready)", "from tornado.ioloop import PeriodicCallback\nmonitor=PeriodicCallback(audit,50)\nmonitor.start()\napp.io_loop.add_callback(ready)");
+    assert!(!server.contains("options['token']"));
+    let ready = root.join("ready.json");
+    let audit = root.join("live-audit.json");
+    let mut command = Command::new(&python);
+    command
+        .args(["-I", "-u", "-c", &server])
+        .current_dir(&root)
+        .envs(environment.iter().cloned())
+        .stdin(Stdio::piped())
+        .stdout(std::fs::File::create(root.join("server.stdout.log")).unwrap())
+        .stderr(std::fs::File::create(root.join("server.stderr.log")).unwrap())
+        .process_group(0);
+    let child = command
+        .spawn()
+        .expect("actual password-only Jupyter provider must start");
+    let owner = identity(child.id()).expect("actual Linux provider identity");
+    let mut provider = Provider {
+        child,
+        owner,
+        stopped: false,
+    };
+    serde_json::to_writer(
+        provider.child.stdin.as_mut().unwrap(),
+        &serde_json::json!({
+            "root":root, "cert":cert, "key":key, "password":password, "ready":ready, "audit":audit
+        }),
+    )
+    .unwrap();
+    provider.child.stdin.take().unwrap().flush().unwrap();
+    let deadline = Instant::now() + LIMIT;
+    while !ready.is_file() {
+        assert!(
+            provider.child.try_wait().unwrap().is_none(),
+            "password provider exited; inspect private logs"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "password-only HTTPS provider readiness deadline"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&ready).unwrap()).unwrap();
+    assert_eq!(receipt["pid"].as_u64(), Some(u64::from(provider.owner.pid)));
+    let port: u16 = receipt["port"].as_u64().unwrap().try_into().unwrap();
+    assert_ne!(port, 0);
+    let endpoint = format!("https://127.0.0.1:{port}/");
+    let mut revision = password_audit(&audit, 0, 0, 0);
+    for (case, selected_password, success) in [
+        ("wrong-password", &wrong_password, false),
+        ("accepted-password", &password, true),
+    ] {
+        let marker = root.join(format!("{case}-cell.json"));
+        let source = format!("import json,os,pathlib,sys\nr={{'pid':os.getpid(),'python':sys.executable,'value':6*7}}\npathlib.Path({}).write_text(json.dumps(r))\nprint('ACTUAL_PASSWORD_TLS_CELL',json.dumps(r))", serde_json::to_string(&marker.to_string_lossy()).unwrap());
+        let runner = CellRunner::start_with_connection(
+            &python,
+            &root,
+            &environment,
+            "",
+            Connection {
+                kind: "remote".into(),
+                kernel: kernel.clone(),
+                url: endpoint.clone(),
+                token: String::new(),
+                password: selected_password.clone(),
+                verify_ssl: true,
+                ca_file: ca.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+        )
+        .expect("public password-only remote bridge startup");
+        let mut client = Client {
+            runner,
+            notebook: Notebook::empty(),
+            messages: Vec::new(),
+        };
+        client.notebook.cells = vec![Cell::code(source)];
+        assert!(client.runner.run_cell(&mut client.notebook, 0));
+        let deadline = Instant::now() + LIMIT;
+        loop {
+            client.poll();
+            if success
+                && client.text().contains("ACTUAL_PASSWORD_TLS_CELL")
+                && !client.runner.is_busy()
+            {
+                break;
+            }
+            if !success
+                && client.runner.state() == KernelState::Dead
+                && !client.runner.owns_process()
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "password case {case} did not reach actual terminal oracle"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let messages = client.messages.join("\n");
+        for credential in [&password, &wrong_password] {
+            assert!(
+                !messages.contains(credential) && !client.text().contains(credential),
+                "passwords must never enter client output"
+            );
+        }
+        if success {
+            assert!(!client.notebook.cells[0]
+                .outputs
+                .iter()
+                .any(|output| matches!(output, Output::Error { .. })));
+            let result: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
+            assert_eq!(result["value"], 42);
+            assert_eq!(
+                Path::new(result["python"].as_str().unwrap()),
+                python.as_path()
+            );
+            let owner = identity(result["pid"].as_u64().unwrap().try_into().unwrap())
+                .expect("actual password kernel alive");
+            revision = password_audit(&audit, revision, 1, 1);
+            client.close();
+            let deadline = Instant::now() + LIMIT;
+            while present(&owner) {
+                assert!(
+                    Instant::now() < deadline,
+                    "password kernel survived authenticated session deletion"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        } else {
+            assert!(
+                !marker.exists() && !client.text().contains("ACTUAL_PASSWORD_TLS_CELL"),
+                "wrong password cannot execute a queued cell"
+            );
+            assert!(
+                messages.contains("401") || messages.contains("403"),
+                "real password login must be refused by the provider"
+            );
+            client.close();
+        }
+        // A fresh post-close audit proves refusal never created a session or
+        // kernel, and successful authenticated DELETE removed both resources.
+        revision = password_audit(&audit, revision, 0, 0);
+        assert!(
+            present(&provider.owner),
+            "client close must preserve separately owned server"
+        );
+    }
+    provider.stop();
+}
