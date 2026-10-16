@@ -55,11 +55,15 @@ struct Fixture {
     _directory: tempfile::TempDir,
     events: Vec<String>,
     debugger_endpoints: Vec<(String, u16)>,
+    adopted_adapter: Option<Identity>,
     owners: Vec<Identity>,
     closing: bool,
 }
 impl Fixture {
     fn start(kind: &str) -> Self {
+        Self::start_configured(kind, false)
+    }
+    fn start_configured(kind: &str, debug_logs: bool) -> Self {
         assert_eq!(
             std::env::var("RUSTPY_JUPYTER_TEST_ADMITTED").as_deref(),
             Ok("1"),
@@ -84,7 +88,7 @@ impl Fixture {
         for name in ["jupyter-config", "jupyter-runtime", "matplotlib"] {
             std::fs::create_dir_all(directory.path().join(name)).unwrap();
         }
-        let env = vec![
+        let mut env = vec![
             (
                 "JUPYTER_CONFIG_DIR".into(),
                 directory
@@ -113,6 +117,14 @@ impl Fixture {
             ("PYTHONDONTWRITEBYTECODE".into(), "1".into()),
             ("MPLBACKEND".into(), "Agg".into()),
         ];
+        if debug_logs {
+            let logs = directory.path().join("debugpy-owned-logs");
+            std::fs::create_dir(&logs).unwrap();
+            env.push((
+                "DEBUGPY_LOG_DIR".into(),
+                logs.to_string_lossy().into_owned(),
+            ));
+        }
         let runner = CellRunner::start_with_connection(
             &python,
             directory.path(),
@@ -131,6 +143,7 @@ impl Fixture {
             _directory: directory,
             events: Vec::new(),
             debugger_endpoints: Vec::new(),
+            adopted_adapter: None,
             owners: Vec::new(),
             closing: false,
         };
@@ -228,6 +241,8 @@ impl Fixture {
         while self.runner.owns_process() || self.owners.iter().any(present) {
             self.runner.poll(&mut self.notebook);
             self.runner.take_events();
+            self.reap_adapter()
+                .expect("reap positively captured adapter");
             assert!(
                 Instant::now() < deadline,
                 "owned transport/children did not physically retire: {:?}",
@@ -240,6 +255,21 @@ impl Fixture {
         }
         assert!(!self.runner.owns_process());
     }
+    fn reap_adapter(&self) -> std::io::Result<()> {
+        if let Some(adapter) = self.adopted_adapter.as_ref().filter(|owner| present(owner)) {
+            // Only the exact logged adapter can be adopted by this fixture.
+            // No wildcard waits or signals against guessed daemon PIDs.
+            let result =
+                unsafe { libc::waitpid(adapter.pid as i32, std::ptr::null_mut(), libc::WNOHANG) };
+            if result < 0 {
+                let error = std::io::Error::last_os_error();
+                if !matches!(error.raw_os_error(), Some(libc::ECHILD | libc::EINTR)) {
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -248,9 +278,12 @@ impl Drop for Fixture {
             // captured PIDs directly, which could now belong to another owner.
             self.runner.shutdown();
             let deadline = Instant::now() + LIMIT;
-            while self.runner.owns_process() && Instant::now() < deadline {
+            while (self.runner.owns_process() || self.adopted_adapter.as_ref().is_some_and(present))
+                && Instant::now() < deadline
+            {
                 self.runner.poll(&mut self.notebook);
                 self.runner.take_events();
+                let _ = self.reap_adapter();
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
@@ -337,7 +370,29 @@ fn configured_managed_kernel_session_roundtrip_and_retirement() {
 #[ignore = "requires explicit admitted real ipykernel/debugpy SDK and kernelspec; run alone on Linux"]
 fn configured_local_debug_cell_hits_real_breakpoint_stack_continue_and_result() {
     use rustpy_debug::{Breakpoint, DebugOptions, DebugSession, DebugState};
-    let mut fixture = Fixture::start("local");
+    // debugpy daemonizes its adapter. Adopt only this fixture's descendants so
+    // kernel shutdown can be followed by physical reaping even under PID 1
+    // implementations that do not reap detached children.
+    struct Subreaper(i32);
+    impl Drop for Subreaper {
+        fn drop(&mut self) {
+            let result = unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, self.0) };
+            if result != 0 && !std::thread::panicking() {
+                panic!(
+                    "cannot restore prior subreaper state: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
+        }
+    }
+    let mut previous = 0i32;
+    assert_eq!(
+        unsafe { libc::prctl(libc::PR_GET_CHILD_SUBREAPER, &mut previous as *mut i32) },
+        0
+    );
+    assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0);
+    let _subreaper = Subreaper(previous);
+    let mut fixture = Fixture::start_configured("local", true);
     fixture.notebook.cells = vec![Cell::code(IDENTITY.into())];
     fixture.execute(0);
     fixture.capture(0, false);
@@ -351,6 +406,60 @@ fn configured_local_debug_cell_hits_real_breakpoint_stack_continue_and_result() 
     fixture.until(|this| !this.debugger_endpoints.is_empty());
     assert_eq!(fixture.debugger_endpoints.len(), 1);
     let (host, port) = fixture.debugger_endpoints.pop().unwrap();
+    let logs = fixture._directory.path().join("debugpy-owned-logs");
+    let adapters: Vec<_> =
+        std::fs::read_dir(&logs)
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let pid = name
+                    .to_str()?
+                    .strip_prefix("debugpy.adapter-")?
+                    .strip_suffix(".log")?
+                    .parse::<u32>()
+                    .ok()?;
+                let metadata = std::fs::symlink_metadata(entry.path()).unwrap();
+                assert!(metadata.is_file() && metadata.len() <= 16 * 1024 * 1024);
+                let text = std::fs::read_to_string(entry.path()).unwrap();
+                assert!(
+                    text.contains(&format!(
+                        "Listening for incoming Client connections on {host}:{port}..."
+                    )),
+                    "private adapter log must identify the actual debugger endpoint"
+                );
+                let captured = identity(pid).expect("logged actual adapter must still be alive");
+                let executable = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap();
+                assert_eq!(
+                    executable.canonicalize().unwrap(),
+                    std::fs::canonicalize(fixture.runner.kernel_executable().unwrap()).unwrap()
+                );
+                let command = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap();
+                let arguments: Vec<_> = command
+                    .split(|byte| *byte == 0)
+                    .filter(|arg| !arg.is_empty())
+                    .collect();
+                assert!(arguments.iter().any(|arg| PathBuf::from(
+                    String::from_utf8_lossy(arg).into_owned()
+                )
+                .ends_with("debugpy/adapter")));
+                assert!(arguments.windows(2).any(|pair| pair[0] == b"--log-dir"
+                    && pair[1] == logs.as_os_str().as_encoded_bytes()));
+                assert!(
+                    present(&captured),
+                    "adapter identity changed during validation"
+                );
+                Some(captured)
+            })
+            .collect();
+    assert_eq!(
+        adapters.len(),
+        1,
+        "one actual private endpoint-owning adapter required"
+    );
+    let adapter = adapters.into_iter().next().unwrap();
+    fixture.adopted_adapter = Some(adapter.clone());
+    fixture.owners.push(adapter);
     let mut debug = DebugSession::attach_endpoint(
         &host,
         port,
@@ -407,33 +516,6 @@ fn configured_local_debug_cell_hits_real_breakpoint_stack_continue_and_result() 
         "cell result cannot precede Continue"
     );
 
-    // Capture actual adapter descendants while the kernel is suspended, before
-    // they can be reparented. The retained kernel supervisor owns retirement.
-    let kernel_pid = fixture.owners[0].pid;
-    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
-        let Some(mut current) = entry
-            .file_name()
-            .to_str()
-            .and_then(|pid| pid.parse::<u32>().ok())
-            .and_then(identity)
-        else {
-            continue;
-        };
-        let captured = current.clone();
-        for _ in 0..32 {
-            if current.parent == kernel_pid {
-                fixture.owners.push(captured);
-                break;
-            }
-            let Some(parent) = identity(current.parent) else {
-                break;
-            };
-            if parent.pid == current.pid {
-                break;
-            }
-            current = parent;
-        }
-    }
     debug.continue_();
     let deadline = Instant::now() + LIMIT;
     while fixture.runner.is_busy() {
