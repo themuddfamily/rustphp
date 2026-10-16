@@ -250,7 +250,6 @@ fn configured_app_chrome_renders_navigates_reloads_saved_source_and_retires_owne
         "--disable-sync".into(),
         "--disable-breakpad".into(),
         "--disable-crash-reporter".into(),
-        "--disable-crashpad-for-testing".into(),
         "--renderer-process-limit=2".into(),
         "--num-raster-threads=2".into(),
         "--remote-debugging-address=127.0.0.1".into(),
