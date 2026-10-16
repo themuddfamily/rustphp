@@ -197,10 +197,14 @@ fn configured_real_openssh_sdk_sftp_host_key_and_owned_retirement() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener); // sshd must own the actual listener; a bind race fails readiness.
+    // StrictModes rejects world-writable /tmp ancestors even for sealed private
+    // fixtures. Use the daemon's explicit read-only key command, preserving
+    // strict server modes and actual key authentication without user SSH files.
+    assert!(Path::new("/usr/bin/cat").is_file());
     let server_config = root.join("sshd_config");
     let path = |name: &str| root.join(name).to_string_lossy().into_owned();
     std::fs::write(&server_config, format!(
-        "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nAuthorizedKeysFile {}\nAllowUsers {user}\nAuthenticationMethods publickey\nPubkeyAuthentication yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nPermitRootLogin prohibit-password\nStrictModes yes\nUseDNS no\nAllowAgentForwarding no\nAllowTcpForwarding no\nX11Forwarding no\nPermitTunnel no\nPermitUserEnvironment no\nSubsystem sftp internal-sftp\nLogLevel VERBOSE\n",
+        "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nAuthorizedKeysFile none\nAuthorizedKeysCommand /usr/bin/cat {}\nAuthorizedKeysCommandUser {user}\nAllowUsers {user}\nAuthenticationMethods publickey\nPubkeyAuthentication yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nPermitRootLogin prohibit-password\nStrictModes yes\nUseDNS no\nAllowAgentForwarding no\nAllowTcpForwarding no\nX11Forwarding no\nPermitTunnel no\nPermitUserEnvironment no\nSubsystem sftp internal-sftp\nLogLevel VERBOSE\n",
         quote(&path("host")), quote(&path("sshd.pid")), quote(&authorized.to_string_lossy())
     )).unwrap();
     let known = root.join("known_hosts");
