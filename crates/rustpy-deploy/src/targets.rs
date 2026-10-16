@@ -1,6 +1,6 @@
 //! Captured Docker/Compose/registry and Vagrant command plans; no discovery side effects.
 use crate::CommandSpec;
-pub use rustpy_run::DockerResources;
+pub use rustpy_run::{DockerResources, LegacyDockerBuildResources};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,6 +16,8 @@ pub struct Docker {
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<DockerResources>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_build_resources: Option<LegacyDockerBuildResources>,
 }
 impl Default for Docker {
     fn default() -> Self {
@@ -29,11 +31,19 @@ impl Default for Docker {
             certificate: String::new(),
             key: String::new(),
             resources: None,
+            legacy_build_resources: None,
         }
     }
 }
 impl Docker {
     pub fn command(&self, args: Vec<String>) -> anyhow::Result<CommandSpec> {
+        if args.first().map(String::as_str) == Some("build") {
+            if let Some(resources) = &self.legacy_build_resources {
+                return Ok(self
+                    .base_command(resources.apply(&args).map_err(anyhow::Error::msg)?)?
+                    .with_env("DOCKER_BUILDKIT", "0"));
+            }
+        }
         let args = if let Some(resources) = &self.resources {
             match args.first().map(String::as_str) {
                 Some("run" | "create") => resources
@@ -962,5 +972,36 @@ mod sdk_fixtures {
             vagrant_args("Add box", "", "ubuntu/noble64").unwrap(),
             vec!["box", "add", "ubuntu/noble64"]
         );
+    }
+}
+
+#[cfg(test)]
+mod legacy_build_policy_tests {
+    use super::*;
+    #[test]
+    fn build_policy_is_captured_without_changing_defaults() {
+        let args = vec![
+            "build".into(),
+            "--tag".into(),
+            "owned:fixture".into(),
+            ".".into(),
+        ];
+        let ordinary = Docker::default().command(args.clone()).unwrap();
+        assert_eq!(ordinary.args, args);
+        assert!(ordinary.env.is_empty());
+        let docker = Docker {
+            legacy_build_resources: Some(LegacyDockerBuildResources {
+                cpuset_cpus: "0,1".into(),
+                cpu_millis: 2000,
+            }),
+            ..Default::default()
+        };
+        let command = docker.command(args).unwrap();
+        assert_eq!(
+            command.env.get("DOCKER_BUILDKIT").map(String::as_str),
+            Some("0")
+        );
+        assert!(command.args.iter().any(|arg| arg == "--force-rm"));
+        assert!(docker.command(command.args).is_err());
     }
 }

@@ -35,7 +35,7 @@ impl IdeApp {
                 program: command.program.into(),
                 args: command.args,
                 cwd: root.clone(),
-                env: Vec::new(),
+                env: command.env.into_iter().collect(),
             },
         );
         let mut specification = rustpy_project::configuration_types::ConfigurationSpec::new(
@@ -138,6 +138,7 @@ impl IdeApp {
                         program: command.program.into(),
                         args: command.args,
                     },
+                    env: command.env,
                     working_dir: Some(root),
                     temporary: true,
                     ..Default::default()

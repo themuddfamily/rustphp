@@ -182,10 +182,80 @@ pub struct ConfigurationSpec {
     pub executable: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker_resources: Option<crate::interpreter_remote::DockerResources>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_docker_build_resources: Option<LegacyDockerBuildResources>,
     pub adapter_arguments: Vec<String>,
     pub debug_request: String,
     pub debug_options: serde_json::Value,
     pub request_line: usize,
+}
+/// Explicit opt-in to Docker's legacy builder. CPU limits apply to every RUN;
+/// BuildKit is deliberately disabled for this command only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyDockerBuildResources {
+    pub cpuset_cpus: String,
+    pub cpu_millis: u32,
+}
+impl LegacyDockerBuildResources {
+    pub fn validate(&self) -> Result<(), String> {
+        crate::interpreter_remote::DockerResources {
+            cpuset_cpus: self.cpuset_cpus.clone(),
+            cpu_millis: self.cpu_millis,
+            threads: 1,
+            nice: 0,
+            nice_program: "/usr/bin/nice".into(),
+            name: String::new(),
+            labels: BTreeMap::new(),
+        }
+        .validate()
+    }
+    pub fn apply(&self, args: &[String]) -> Result<Vec<String>, String> {
+        self.validate()?;
+        if args.len() < 2 || args.first().map(String::as_str) != Some("build") {
+            return Err("Legacy build policy requires docker build".into());
+        }
+        // Accept only unambiguous options emitted by the public build planners.
+        let mut index = 1;
+        while index + 1 < args.len() {
+            match args[index].as_str() {
+                "-f" | "--file" | "-t" | "--tag" | "--label" | "--iidfile" => {
+                    if args[index + 1].starts_with('-') {
+                        return Err("Missing build option value".into());
+                    }
+                    index += 2;
+                }
+                _ => {
+                    return Err(format!(
+                        "Unsupported or policy-owned build option: {}",
+                        args[index]
+                    ));
+                }
+            }
+        }
+        if index != args.len() - 1 || args[index].starts_with('-') {
+            return Err("Choose exactly one local Docker build context".into());
+        }
+        let context = &args[index];
+        if context.contains("://") || context == "-" || context.starts_with("git@") {
+            return Err("Legacy build policy requires a local build context".into());
+        }
+        let mut result = vec![
+            "build".into(),
+            "--cpuset-cpus".into(),
+            self.cpuset_cpus.clone(),
+            "--cpu-period".into(),
+            "100000".into(),
+            "--cpu-quota".into(),
+            (u64::from(self.cpu_millis) * 100).to_string(),
+            "--pull=false".into(),
+            "--network=none".into(),
+            "--force-rm".into(),
+            "--rm=true".into(),
+            "--no-cache".into(),
+        ];
+        result.extend_from_slice(&args[1..]);
+        Ok(result)
+    }
 }
 impl Default for ConfigurationSpec {
     fn default() -> Self {
@@ -236,6 +306,7 @@ impl ConfigurationSpec {
             service: String::new(),
             executable: PathBuf::new(),
             docker_resources: None,
+            legacy_docker_build_resources: None,
             adapter_arguments: Vec::new(),
             debug_request: "launch".into(),
             debug_options: if kind == ConfigurationType::JavaScriptDebug {
@@ -259,6 +330,12 @@ impl ConfigurationSpec {
                 return Err(
                     "Container resource policy requires an explicit in-container command".into(),
                 );
+            }
+        }
+        if let Some(resources) = &self.legacy_docker_build_resources {
+            resources.validate()?;
+            if self.kind != ConfigurationType::DockerImage {
+                return Err("Legacy build policy requires a Docker image configuration".into());
             }
         }
         let optional_target = matches!(
@@ -380,6 +457,9 @@ impl ConfigurationSpec {
     /// appended by the existing command builder.
     pub fn materialize(&self, cfg: &RunConfig) -> Result<RunConfig, String> {
         self.validate()?;
+        if self.legacy_docker_build_resources.is_some() && !cfg.parameters.trim().is_empty() {
+            return Err("Put legacy build options in structured arguments; free-form parameters could override the policy".into());
+        }
         let mut result = cfg.clone();
         let mut args = self.arguments.clone();
         let target = self.target_argument();
@@ -544,6 +624,10 @@ impl ConfigurationSpec {
                 ];
                 command.append(&mut args);
                 command.push(".".into());
+                if let Some(resources) = &self.legacy_docker_build_resources {
+                    command = resources.apply(&command)?;
+                    result.env.insert("DOCKER_BUILDKIT".into(), "0".into());
+                }
                 args = Vec::new();
                 RunConfigKind::Program {
                     program: program("docker"),
@@ -1100,5 +1184,56 @@ mod docker_resource_tests {
             .materialize(&RunConfig::default())
             .unwrap_err()
             .contains("image builds"));
+    }
+}
+
+#[cfg(test)]
+mod legacy_build_policy_tests {
+    use super::*;
+    fn policy() -> LegacyDockerBuildResources {
+        LegacyDockerBuildResources {
+            cpuset_cpus: "0,1".into(),
+            cpu_millis: 2000,
+        }
+    }
+    #[test]
+    fn typed_build_captures_legacy_engine_and_rejects_overrides() {
+        let mut spec = ConfigurationSpec::new(ConfigurationType::DockerImage);
+        spec.target = "Dockerfile".into();
+        spec.image = "owned:fixture".into();
+        spec.legacy_docker_build_resources = Some(policy());
+        let cfg = RunConfig {
+            type_options: Some(spec.clone()),
+            ..Default::default()
+        };
+        let mut override_cfg = cfg.clone();
+        override_cfg.parameters = "--network=host".into();
+        assert!(spec.materialize(&override_cfg).is_err());
+        let lowered = spec.materialize(&cfg).unwrap();
+        assert_eq!(
+            lowered.env.get("DOCKER_BUILDKIT").map(String::as_str),
+            Some("0")
+        );
+        let RunConfigKind::Program { args, .. } = lowered.kind else {
+            panic!()
+        };
+        assert!(args.windows(2).any(|a| a == ["--cpu-quota", "200000"]));
+        assert!(
+            policy().apply(&args).is_err(),
+            "policy cannot be applied twice"
+        );
+        for option in ["--cpu-quota", "--network", "--pull", "--unknown"] {
+            assert!(
+                policy()
+                    .apply(&["build".into(), option.into(), "override".into(), ".".into()])
+                    .is_err()
+            );
+        }
+        assert!(policy().apply(&["build".into()]).is_err());
+        assert!(
+            policy()
+                .apply(&["build".into(), "https://example.invalid/context".into()])
+                .is_err()
+        );
     }
 }

@@ -17,6 +17,8 @@ pub struct CommandSpec {
     /// Written to the child's stdin, e.g. a curl config carrying the FTP password (keeps secrets
     /// out of the process list). Never shown by [`CommandSpec::display`] or `Debug`.
     pub stdin: Option<String>,
+    /// Captured per-command environment; values are omitted from logs.
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 impl CommandSpec {
@@ -25,6 +27,7 @@ impl CommandSpec {
             program: program.into(),
             args: Vec::new(),
             stdin: None,
+            env: Default::default(),
         }
     }
 
@@ -39,6 +42,11 @@ impl CommandSpec {
         S: Into<String>,
     {
         self.args.extend(args.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env.insert(key.into(), value.into());
         self
     }
 
@@ -73,6 +81,7 @@ impl fmt::Debug for CommandSpec {
         f.debug_struct("CommandSpec")
             .field("program", &self.program)
             .field("args", &self.args)
+            .field("environment_keys", &self.env.keys().collect::<Vec<_>>())
             .field("stdin", &self.stdin.as_ref().map(|_| "<redacted>"))
             .finish()
     }
@@ -297,6 +306,7 @@ pub fn run(spec: &CommandSpec, timeout: Duration) -> Result<Output, ExecError> {
     for (key, value) in &context.environment {
         cmd.env(key, value);
     }
+    cmd.envs(&spec.env);
     rustpy_run::process_owner::ProcessOwner::prepare(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -685,5 +695,21 @@ mod option_fixtures {
                 .args
                 .contains(&"-p".into())
         );
+    }
+}
+
+#[cfg(test)]
+mod captured_environment_tests {
+    use super::*;
+    #[test]
+    fn captured_environment_survives_configuration_without_log_disclosure() {
+        let command = CommandSpec::new("docker")
+            .arg("build")
+            .with_env("DOCKER_BUILDKIT", "0")
+            .with_env("PRIVATE_TOKEN", "secret-provider-value");
+        let copy = configure(&command, &Default::default());
+        assert_eq!(copy.env, command.env);
+        assert!(!format!("{copy:?}").contains("secret-provider-value"));
+        assert!(!copy.display().contains("secret-provider-value"));
     }
 }
