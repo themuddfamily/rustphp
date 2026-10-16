@@ -1,4 +1,6 @@
 //! Explicit diagnostic captures for this IDE process, with supervised tool ownership.
+#[cfg(all(test, target_os = "linux"))]
+mod configured_tests;
 use rustpy_core::{ProgressReporter, TaskError, TaskResult};
 use std::{
     io::Read,
