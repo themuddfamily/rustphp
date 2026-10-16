@@ -180,6 +180,8 @@ pub struct ConfigurationSpec {
     pub image: String,
     pub service: String,
     pub executable: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker_resources: Option<crate::interpreter_remote::DockerResources>,
     pub adapter_arguments: Vec<String>,
     pub debug_request: String,
     pub debug_options: serde_json::Value,
@@ -233,6 +235,7 @@ impl ConfigurationSpec {
             image: String::new(),
             service: String::new(),
             executable: PathBuf::new(),
+            docker_resources: None,
             adapter_arguments: Vec::new(),
             debug_request: "launch".into(),
             debug_options: if kind == ConfigurationType::JavaScriptDebug {
@@ -247,6 +250,17 @@ impl ConfigurationSpec {
         self.kind.label()
     }
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(resources) = &self.docker_resources {
+            resources.validate()?;
+            if self.kind != ConfigurationType::Docker {
+                return Err("Container resource policy currently supports Docker run only, not image builds or Compose".into());
+            }
+            if self.target.trim().is_empty() {
+                return Err(
+                    "Container resource policy requires an explicit in-container command".into(),
+                );
+            }
+        }
         let optional_target = matches!(
             self.kind,
             ConfigurationType::Pytest
@@ -494,6 +508,9 @@ impl ConfigurationSpec {
                 if !self.target.is_empty() {
                     command.push(self.target.clone());
                 }
+                if let Some(resources) = &self.docker_resources {
+                    command = resources.apply_container_command(&command)?;
+                }
                 args = Vec::new();
                 RunConfigKind::Program {
                     program: program("docker"),
@@ -618,12 +635,141 @@ impl ConfigurationSpec {
         Ok(result)
     }
 }
+impl crate::interpreter_remote::DockerResources {
+    /// Apply an explicit policy to a direct Docker run/create plan. Unknown
+    /// options fail closed instead of guessing the image/command boundary.
+    pub fn apply_container_command(&self, args: &[String]) -> Result<Vec<String>, String> {
+        self.validate()?;
+        if !args
+            .first()
+            .is_some_and(|verb| matches!(verb.as_str(), "run" | "create"))
+        {
+            return Err("Container resource policy needs a direct run/create command".into());
+        }
+        let mut index = 1;
+        let mut options = Vec::new();
+        while let Some(argument) = args.get(index) {
+            if argument == "--" {
+                index += 1;
+                break;
+            }
+            if !argument.starts_with('-') {
+                break;
+            }
+            let (flag, inline) = argument
+                .split_once('=')
+                .map_or((argument.as_str(), None), |(flag, value)| {
+                    (flag, Some(value))
+                });
+            if matches!(
+                flag,
+                "--cpuset-cpus" | "--cpu-period" | "--cpu-quota" | "--cpus" | "--entrypoint"
+            ) {
+                return Err(format!(
+                    "Explicit container policy owns {flag}; configure its policy fields instead"
+                ));
+            }
+            if matches!(
+                flag,
+                "--rm"
+                    | "--init"
+                    | "-i"
+                    | "--interactive"
+                    | "-t"
+                    | "--tty"
+                    | "-it"
+                    | "-ti"
+                    | "-d"
+                    | "--detach"
+                    | "--read-only"
+            ) {
+                if inline.is_some_and(|value| !matches!(value, "true" | "false")) {
+                    return Err(format!("Invalid boolean Docker option: {argument}"));
+                }
+                options.push(argument.clone());
+                index += 1;
+                continue;
+            }
+            if !matches!(
+                flag,
+                "--name"
+                    | "--label"
+                    | "-l"
+                    | "--env"
+                    | "-e"
+                    | "--volume"
+                    | "-v"
+                    | "--publish"
+                    | "-p"
+                    | "--workdir"
+                    | "-w"
+                    | "--user"
+                    | "-u"
+                    | "--network"
+                    | "--hostname"
+                    | "--add-host"
+                    | "--pull"
+                    | "--platform"
+                    | "--mount"
+                    | "--memory"
+                    | "-m"
+                    | "--pids-limit"
+                    | "--env-file"
+                    | "--security-opt"
+                    | "--cap-add"
+                    | "--cap-drop"
+            ) {
+                return Err(format!(
+                    "Unknown or ambiguous Docker option under explicit container policy: {argument}"
+                ));
+            }
+            let value = inline
+                .or_else(|| args.get(index + 1).map(String::as_str))
+                .filter(|value| !value.is_empty() && !value.starts_with('-'))
+                .ok_or_else(|| format!("Missing or ambiguous Docker option value: {argument}"))?;
+            if flag == "--name" && !self.name.is_empty() {
+                if value != self.name {
+                    return Err("Container name conflicts with explicit policy owner".into());
+                }
+            } else {
+                options.push(argument.clone());
+                if inline.is_none() {
+                    options.push(value.into());
+                }
+            }
+            index += if inline.is_some() { 1 } else { 2 };
+        }
+        let image = args
+            .get(index)
+            .filter(|image| !image.is_empty() && !image.starts_with('-'))
+            .ok_or("Explicit container policy requires an image")?;
+        let command = args.get(index+1..).filter(|command| !command.is_empty() && !command[0].is_empty())
+            .ok_or("Explicit container policy requires an in-container command; image default CMD is unknown")?;
+        let process = self.process_prefix()?;
+        let mut result = vec![args[0].clone()];
+        result.extend(options);
+        result.extend(self.container_args()?);
+        // Override the image entrypoint, so an arbitrary image ENTRYPOINT
+        // cannot turn the admitted nice command into inert argument text.
+        result.extend([
+            "--entrypoint".into(),
+            process[0].clone(),
+            "--".into(),
+            image.clone(),
+        ]);
+        result.extend_from_slice(&process[1..]);
+        result.extend_from_slice(command);
+        Ok(result)
+    }
+}
+
 pub fn quote_arguments(args: &[String]) -> String {
     args.iter()
         .map(|argument| format!("\"{}\"", argument.replace('"', "\"'\"'\"")))
         .collect::<Vec<_>>()
         .join(" ")
 }
+
 pub fn new_config(kind: ConfigurationType, root: &Path, names: &[&str]) -> RunConfig {
     let spec = ConfigurationSpec::new(kind);
     let mut cfg = RunConfig {
@@ -839,5 +985,127 @@ mod tests {
         let restored: RunConfig =
             serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(restored, cfg);
+    }
+}
+
+#[cfg(test)]
+mod docker_resource_tests {
+    use super::*;
+    fn policy() -> crate::interpreter_remote::DockerResources {
+        crate::interpreter_remote::DockerResources {
+            cpuset_cpus: "2,4".into(),
+            cpu_millis: 2000,
+            threads: 2,
+            nice: 10,
+            nice_program: "/usr/bin/nice".into(),
+            name: "owned".into(),
+            labels: Default::default(),
+        }
+    }
+    #[test]
+    fn old_docker_configuration_defaults_and_serde_keep_commands_unchanged() {
+        let spec: ConfigurationSpec = serde_json::from_value(
+            serde_json::json!({"kind":"docker","target":"","image":"python:3.12"}),
+        )
+        .unwrap();
+        assert!(spec.docker_resources.is_none());
+        assert!(
+            serde_json::to_value(&spec)
+                .unwrap()
+                .get("docker_resources")
+                .is_none()
+        );
+        let materialized = spec.materialize(&RunConfig::default()).unwrap();
+        assert_eq!(
+            materialized.kind,
+            RunConfigKind::Program {
+                program: "docker".into(),
+                args: vec![
+                    "run".into(),
+                    "--rm".into(),
+                    "--init".into(),
+                    "python:3.12".into()
+                ]
+            }
+        );
+    }
+    #[test]
+    fn typed_docker_policy_materializes_once_and_owns_real_command_entrypoint() {
+        let mut spec = ConfigurationSpec::new(ConfigurationType::Docker);
+        spec.image = "python@sha256:owned".into();
+        spec.target = "/usr/local/bin/python3".into();
+        spec.executable = "/private/docker".into();
+        spec.docker_resources = Some(policy());
+        spec.arguments = vec![
+            "--env".into(),
+            "OMP_NUM_THREADS=99".into(),
+            "--volume".into(),
+            "/host:/work:ro".into(),
+        ];
+        let lowered = spec.materialize(&RunConfig::default()).unwrap();
+        let RunConfigKind::Program { program, args } = lowered.kind else {
+            panic!("expected Docker program")
+        };
+        assert_eq!(program, PathBuf::from("/private/docker"));
+        assert_eq!(
+            args.iter()
+                .filter(|value| value.as_str() == "--cpu-quota")
+                .count(),
+            1
+        );
+        assert_eq!(
+            args.iter()
+                .filter(|value| value.as_str() == "--entrypoint")
+                .count(),
+            1
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--cpu-quota", "200000"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--entrypoint", "/usr/bin/nice"])
+        );
+        assert!(args.ends_with(&[
+            spec.image.clone(),
+            "-n".into(),
+            "10".into(),
+            "--".into(),
+            spec.target.clone()
+        ]));
+        assert!(
+            args.iter().position(|value| value == "OMP_NUM_THREADS=2")
+                > args.iter().position(|value| value == "OMP_NUM_THREADS=99")
+        );
+        let roundtrip: ConfigurationSpec =
+            serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
+        assert_eq!(roundtrip, spec);
+    }
+    #[test]
+    fn explicit_docker_policy_refuses_unknown_options_missing_commands_and_uncapped_builds() {
+        for arguments in [
+            vec!["run", "--unknown", "value", "image", "python"],
+            vec!["create", "--volume", "--network", "image", "python"],
+            vec!["run", "image"],
+            vec!["run", "--entrypoint=/bin/sh", "image", "python"],
+            vec!["run", "--cpus", "99", "image", "python"],
+        ] {
+            assert!(
+                policy()
+                    .apply_container_command(
+                        &arguments.into_iter().map(String::from).collect::<Vec<_>>()
+                    )
+                    .is_err()
+            );
+        }
+        let mut spec = ConfigurationSpec::new(ConfigurationType::DockerImage);
+        spec.image = "owned".into();
+        spec.docker_resources = Some(policy());
+        assert!(
+            spec.materialize(&RunConfig::default())
+                .unwrap_err()
+                .contains("image builds")
+        );
     }
 }

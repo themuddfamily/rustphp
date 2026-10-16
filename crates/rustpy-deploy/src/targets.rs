@@ -34,6 +34,22 @@ impl Default for Docker {
 }
 impl Docker {
     pub fn command(&self, args: Vec<String>) -> anyhow::Result<CommandSpec> {
+        let args = if let Some(resources) = &self.resources {
+            match args.first().map(String::as_str) {
+                Some("run" | "create") => resources
+                    .apply_container_command(&args)
+                    .map_err(anyhow::Error::msg)?,
+                Some("build") => anyhow::bail!(
+                    "Docker image build resource policy is not supported by this builder route"
+                ),
+                _ => args,
+            }
+        } else {
+            args
+        };
+        self.base_command(args)
+    }
+    fn base_command(&self, args: Vec<String>) -> anyhow::Result<CommandSpec> {
         anyhow::ensure!(
             self.endpoint.is_empty() || self.context.is_empty(),
             "Choose either a daemon endpoint or a Docker context"
@@ -276,12 +292,14 @@ pub fn docker_args(
             },
         ],
         "Create container" | "Run image" => {
-            let mut result = vec![if operation == "Run image" {
-                "run"
-            } else {
-                "create"
-            }
-            .into()];
+            let mut result = vec![
+                if operation == "Run image" {
+                    "run"
+                } else {
+                    "create"
+                }
+                .into(),
+            ];
             if operation == "Run image" {
                 result.push("--detach".into());
             }
@@ -356,15 +374,17 @@ pub fn docker_args(
 pub fn vagrant_args(operation: &str, machine: &str, box_name: &str) -> anyhow::Result<Vec<String>> {
     let mut args = match operation {
         "Status" => vec!["status".into(), "--machine-readable".into()],
-        "Up" | "Halt" | "Reload" | "Destroy" | "SSH" | "SSH config" => vec![match operation {
-            "SSH config" => "ssh-config",
-            "SSH" => "ssh",
-            "Up" => "up",
-            "Halt" => "halt",
-            "Reload" => "reload",
-            _ => "destroy",
-        }
-        .into()],
+        "Up" | "Halt" | "Reload" | "Destroy" | "SSH" | "SSH config" => vec![
+            match operation {
+                "SSH config" => "ssh-config",
+                "SSH" => "ssh",
+                "Up" => "up",
+                "Halt" => "halt",
+                "Reload" => "reload",
+                _ => "destroy",
+            }
+            .into(),
+        ],
         "Boxes" => vec!["box".into(), "list".into()],
         "Add box" => vec!["box".into(), "add".into(), target(box_name)?],
         "Remove box" => vec!["box".into(), "remove".into(), target(box_name)?],
@@ -512,7 +532,10 @@ pub fn install_python_adapter(
             .collect::<Vec<_>>()
             .join(" ");
         let body = if let Some(remote) = remote {
-            format!("quote() {{ printf \"'%s'\" \"$(printf '%s' \"$1\" | sed \"s/'/'\\\\''/g\")\"; }}\nremote={}\nfor arg do remote=\"$remote $(quote \"$arg\")\"; done\nexec {prefix} \"$remote\"\n",crate::sh_quote(&remote))
+            format!(
+                "quote() {{ printf \"'%s'\" \"$(printf '%s' \"$1\" | sed \"s/'/'\\\\''/g\")\"; }}\nremote={}\nfor arg do remote=\"$remote $(quote \"$arg\")\"; done\nexec {prefix} \"$remote\"\n",
+                crate::sh_quote(&remote)
+            )
         } else {
             format!("exec {prefix} \"$@\"\n")
         };
@@ -527,7 +550,11 @@ pub fn install_python_adapter(
         let ps = directory.join(format!("{name}.ps1"));
         let json = serde_json::to_string(&command.args)?.replace('\'', "''");
         let body = if let Some(remote) = remote {
-            format!("$remote='{}'\nforeach($a in $args){{$remote += \" '\" + $a.Replace(\"'\",\"'\\''\") + \"'\"}}\n& '{}' @prefix $remote",remote.replace('\'',"''"),command.program.replace('\'',"''"))
+            format!(
+                "$remote='{}'\nforeach($a in $args){{$remote += \" '\" + $a.Replace(\"'\",\"'\\''\") + \"'\"}}\n& '{}' @prefix $remote",
+                remote.replace('\'', "''"),
+                command.program.replace('\'', "''")
+            )
         } else {
             format!("& '{}' @prefix @args", command.program.replace('\'', "''"))
         };
@@ -724,8 +751,11 @@ pub fn image_python_command(
     }
     prefix.push(target(python)?);
     prefix.extend(args.iter().cloned());
-    connection.command(prefix)
+    // This SDK plan already includes its canonical resource/environment/nice
+    // arguments. Preserve that existing route without applying them twice.
+    connection.base_command(prefix)
 }
+
 pub fn compose_python_command(
     connection: &Docker,
     service: &str,
@@ -797,6 +827,111 @@ pub fn install_argv_adapter(
         Ok(file)
     }
 }
+
+#[cfg(test)]
+mod container_resource_tests {
+    use super::*;
+    fn connection() -> Docker {
+        Docker {
+            executable: "/private/docker".into(),
+            endpoint: "unix:///private/docker.sock".into(),
+            resources: Some(DockerResources {
+                cpuset_cpus: "2,4".into(),
+                cpu_millis: 2000,
+                threads: 2,
+                nice: 10,
+                nice_program: "/usr/bin/nice".into(),
+                name: "owned".into(),
+                labels: Default::default(),
+            }),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn deployment_run_and_create_apply_policy_while_read_only_and_sdk_routes_are_unchanged() {
+        let connection = connection();
+        for operation in ["Run image", "Create container"] {
+            let args = DockerArguments {
+                image: "python:3.12".into(),
+                command: vec!["/usr/local/bin/python3".into(), "-V".into()],
+                ..Default::default()
+            };
+            let command = connection
+                .command(docker_args(operation, &args, Path::new("/project")).unwrap())
+                .unwrap();
+            assert_eq!(command.program, "/private/docker");
+            assert!(
+                command
+                    .args
+                    .starts_with(&["--host".into(), "unix:///private/docker.sock".into()])
+            );
+            assert_eq!(
+                command
+                    .args
+                    .iter()
+                    .filter(|value| value.as_str() == "--cpu-quota")
+                    .count(),
+                1
+            );
+            assert!(
+                command
+                    .args
+                    .windows(2)
+                    .any(|pair| pair == ["--entrypoint", "/usr/bin/nice"])
+            );
+        }
+        assert_eq!(
+            connection.command(vec!["version".into()]).unwrap().args,
+            vec!["--host", "unix:///private/docker.sock", "version"]
+        );
+        let sdk = image_python_command(
+            &connection,
+            "python:3.12",
+            "python3",
+            Path::new("/project"),
+            "/work",
+            &["-V".into()],
+        )
+        .unwrap();
+        assert_eq!(
+            sdk.args
+                .iter()
+                .filter(|value| value.as_str() == "--cpu-quota")
+                .count(),
+            1
+        );
+        assert!(sdk.args.ends_with(&[
+            "python:3.12".into(),
+            "/usr/bin/nice".into(),
+            "-n".into(),
+            "10".into(),
+            "--".into(),
+            "python3".into(),
+            "-V".into()
+        ]));
+        assert!(
+            connection
+                .command(vec!["build".into(), ".".into()])
+                .is_err()
+        );
+        assert!(
+            connection
+                .command(vec!["run".into(), "image".into()])
+                .is_err()
+        );
+        assert!(
+            connection
+                .command(vec![
+                    "run".into(),
+                    "--unknown".into(),
+                    "image".into(),
+                    "python".into()
+                ])
+                .is_err()
+        );
+    }
+}
+
 #[cfg(test)]
 mod sdk_fixtures {
     use super::*;
@@ -813,9 +948,11 @@ mod sdk_fixtures {
         )
         .unwrap();
         assert!(image.args.contains(&"/project:/work".into()));
-        assert!(image
-            .args
-            .ends_with(&["python:3".into(), "python3".into(), "-V".into()]));
+        assert!(
+            image
+                .args
+                .ends_with(&["python:3".into(), "python3".into(), "-V".into()])
+        );
         let compose = compose_python_command(
             &docker,
             "api",
@@ -826,9 +963,11 @@ mod sdk_fixtures {
             &["-V".into()],
         )
         .unwrap();
-        assert!(compose
-            .args
-            .ends_with(&["api".into(), "python3".into(), "-V".into()]));
+        assert!(
+            compose
+                .args
+                .ends_with(&["api".into(), "python3".into(), "-V".into()])
+        );
         assert!(compose.args.contains(&"-T".into()));
     }
     #[test]
