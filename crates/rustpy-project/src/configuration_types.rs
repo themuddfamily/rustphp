@@ -1311,16 +1311,12 @@ mod legacy_build_policy_tests {
             );
         }
         std::fs::write(root.path().join("file"), "not a directory").unwrap();
-        assert!(
-            policy()
-                .apply_at(&["build".into(), "file".into()], root.path())
-                .is_err()
-        );
-        assert!(
-            policy()
-                .apply_at(&args, Path::new("relative-owner"))
-                .is_err()
-        );
+        assert!(policy()
+            .apply_at(&["build".into(), "file".into()], root.path())
+            .is_err());
+        assert!(policy()
+            .apply_at(&args, Path::new("relative-owner"))
+            .is_err());
         assert!(
             policy().apply(&args).is_err(),
             "unbound relative context must not use ambient cwd"
@@ -1355,17 +1351,13 @@ mod legacy_build_policy_tests {
             "policy cannot be applied twice"
         );
         for option in ["--cpu-quota", "--network", "--pull", "--unknown"] {
-            assert!(
-                policy()
-                    .apply(&["build".into(), option.into(), "override".into(), ".".into()])
-                    .is_err()
-            );
+            assert!(policy()
+                .apply(&["build".into(), option.into(), "override".into(), ".".into()])
+                .is_err());
         }
         assert!(policy().apply(&["build".into()]).is_err());
-        assert!(
-            policy()
-                .apply(&["build".into(), "https://example.invalid/context".into()])
-                .is_err()
-        );
+        assert!(policy()
+            .apply(&["build".into(), "https://example.invalid/context".into()])
+            .is_err());
     }
 }

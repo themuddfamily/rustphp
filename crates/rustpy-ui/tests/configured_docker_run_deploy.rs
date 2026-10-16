@@ -470,7 +470,10 @@ fn configured_typed_docker_quick_completion_and_immediate_stop_retire_daemon_own
         run.stop();
         let output = finish(&mut run);
         assert!(!matches!(run.status, SessionStatus::Failed(_)), "{output}");
-        assert!(fixture.names().trim().is_empty(), "immediate Stop must reconcile the actual daemon before terminal publication");
+        assert!(
+            fixture.names().trim().is_empty(),
+            "immediate Stop must reconcile the actual daemon before terminal publication"
+        );
     }
 }
 
@@ -483,7 +486,11 @@ fn configured_failed_docker_console_cannot_close_or_replace_before_physical_reti
     let deadline = Instant::now() + Duration::from_secs(10);
     while !run.text().contains("RUSTPY_ACTUAL_DOCKER=") {
         run.poll();
-        assert!(run.is_running() && Instant::now() < deadline, "actual Docker owner never became ready: {}", run.text());
+        assert!(
+            run.is_running() && Instant::now() < deadline,
+            "actual Docker owner never became ready: {}",
+            run.text()
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(!fixture.names().trim().is_empty());
@@ -500,14 +507,25 @@ fn configured_failed_docker_console_cannot_close_or_replace_before_physical_reti
     assert_eq!(panel.process_stamps().len(), 1);
     assert!(!panel.can_replace(908));
     panel.request_close(908);
-    assert_eq!(panel.sessions.len(), 1, "close must wait for physical ownership");
+    assert_eq!(
+        panel.sessions.len(),
+        1,
+        "close must wait for physical ownership"
+    );
     let deadline = Instant::now() + Duration::from_secs(30);
     while panel.has_running() {
         panel.poll();
-        assert!(Instant::now() < deadline, "Docker ownership did not retire: {:?}", panel.process_stamps());
+        assert!(
+            Instant::now() < deadline,
+            "Docker ownership did not retire: {:?}",
+            panel.process_stamps()
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     panel.poll();
     assert!(fixture.names().trim().is_empty());
-    assert!(panel.sessions.is_empty(), "deferred close completes only after physical retirement");
+    assert!(
+        panel.sessions.is_empty(),
+        "deferred close completes only after physical retirement"
+    );
 }

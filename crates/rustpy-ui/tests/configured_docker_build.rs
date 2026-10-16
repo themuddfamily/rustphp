@@ -1,8 +1,8 @@
 //! Explicit legacy-builder acceptance. No pulls, provider installation, or daemon changes.
 #![cfg(target_os = "linux")]
 use rustpy_deploy::{
+    targets::{docker_args, Docker, DockerArguments},
     CommandSpec,
-    targets::{Docker, DockerArguments, docker_args},
 };
 use rustpy_project::configuration_types::{ConfigurationSpec, ConfigurationType};
 use rustpy_run::{LegacyDockerBuildResources, RunConfig, RunSession, SessionStatus};

@@ -272,11 +272,19 @@ impl RunSession {
                 session.docker_local.finish(session.status.clone());
                 session.local_retired.store(true, Ordering::Release);
             }
-            session.docker_owner = Some(prepared.start(session.local_retired.clone(), session.docker_local.clone(), session.launched, session.tree.clone()));
+            session.docker_owner = Some(prepared.start(
+                session.local_retired.clone(),
+                session.docker_local.clone(),
+                session.launched,
+                session.tree.clone(),
+            ));
             // Even a local launch failure cannot publish completion while a
             // daemon create request from a spawned CLI remains unresolved.
             if session.status != SessionStatus::Running {
-                session.pending_exit = Some(std::mem::replace(&mut session.status, SessionStatus::Running));
+                session.pending_exit = Some(std::mem::replace(
+                    &mut session.status,
+                    SessionStatus::Running,
+                ));
                 session.finished_at = None;
             }
         }
@@ -286,15 +294,39 @@ impl RunSession {
         let (_, rx) = unbounded();
         let (_, status_rx) = unbounded();
         let mut session = Self {
-            id, name: name.into(), command_line: String::new(), started: Instant::now(),
-            status: SessionStatus::Failed(error.clone()), output: Vec::new(), console: ConsoleBuffer::default(),
-            output_bytes: 0, stdout_revision: 0, stderr_revision: 0, raw_limit: RAW_OUTPUT_LIMIT,
-            input_encoding: Encoding::Utf8, pty: None, tree: None,
-            capture_cancel: Arc::new(AtomicBool::new(false)), readers: Arc::new(AtomicUsize::new(0)),
-            pending_exit: None, docker_owner: None, local_retired: Arc::new(AtomicBool::new(true)), docker_local: Arc::new(docker_lifecycle::Local::default()), launched: false,
-            finished_at: Some(Instant::now()), config: None, child: None, rx, status_rx, stdin: None, redirected_input: false,
+            id,
+            name: name.into(),
+            command_line: String::new(),
+            started: Instant::now(),
+            status: SessionStatus::Failed(error.clone()),
+            output: Vec::new(),
+            console: ConsoleBuffer::default(),
+            output_bytes: 0,
+            stdout_revision: 0,
+            stderr_revision: 0,
+            raw_limit: RAW_OUTPUT_LIMIT,
+            input_encoding: Encoding::Utf8,
+            pty: None,
+            tree: None,
+            capture_cancel: Arc::new(AtomicBool::new(false)),
+            readers: Arc::new(AtomicUsize::new(0)),
+            pending_exit: None,
+            docker_owner: None,
+            local_retired: Arc::new(AtomicBool::new(true)),
+            docker_local: Arc::new(docker_lifecycle::Local::default()),
+            launched: false,
+            finished_at: Some(Instant::now()),
+            config: None,
+            child: None,
+            rx,
+            status_rx,
+            stdin: None,
+            redirected_input: false,
         };
-        session.push_output(OutputChunk { kind: OutputKind::System, text: format!("{error}\n") });
+        session.push_output(OutputChunk {
+            kind: OutputKind::System,
+            text: format!("{error}\n"),
+        });
         session
     }
 
@@ -459,7 +491,11 @@ impl RunSession {
                 let docker_local = session.docker_local.clone();
                 std::thread::spawn(move || {
                     struct Retired(Arc<AtomicBool>);
-                    impl Drop for Retired { fn drop(&mut self) { self.0.store(true, Ordering::Release); } }
+                    impl Drop for Retired {
+                        fn drop(&mut self) {
+                            self.0.store(true, Ordering::Release);
+                        }
+                    }
                     let _retired = Retired(local_retired);
                     let status = loop {
                         let result = child
@@ -526,7 +562,10 @@ impl RunSession {
             self.readers.load(Ordering::Acquire),
             self.capture_cancel.load(Ordering::Acquire),
             self.pending_exit,
-            self.docker_owner.as_ref().map(|owner| owner.stamp()).unwrap_or_default()
+            self.docker_owner
+                .as_ref()
+                .map(|owner| owner.stamp())
+                .unwrap_or_default()
         )
     }
     pub fn process_id(&self) -> Option<u32> {
@@ -780,29 +819,36 @@ impl RunSession {
             let local_retired = session.local_retired.clone();
             let docker_local = session.docker_local.clone();
             std::thread::spawn(move || {
-              struct Retired(Arc<AtomicBool>);
-              impl Drop for Retired { fn drop(&mut self) { self.0.store(true, Ordering::Release); } }
-              let _retired = Retired(local_retired);
-              loop {
-                let result = worker
-                    .lock()
-                    .map_err(|_| "Owned PTY child lock was poisoned".to_string())
-                    .and_then(|mut child| tree.poll_pty(child.as_mut()).map_err(|e| e.to_string()));
-                match result {
-                    Ok(Some(status)) => {
-                        docker_local.finish(SessionStatus::Exited(status.exit_code() as i32));
-                        let _ = status_tx.send(SessionStatus::Exited(status.exit_code() as i32));
-                        break;
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        docker_local.finish(SessionStatus::Failed(error.clone()));
-                        let _ = status_tx.send(SessionStatus::Failed(error));
-                        break;
+                struct Retired(Arc<AtomicBool>);
+                impl Drop for Retired {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Release);
                     }
                 }
-                std::thread::sleep(std::time::Duration::from_millis(30));
-              }
+                let _retired = Retired(local_retired);
+                loop {
+                    let result = worker
+                        .lock()
+                        .map_err(|_| "Owned PTY child lock was poisoned".to_string())
+                        .and_then(|mut child| {
+                            tree.poll_pty(child.as_mut()).map_err(|e| e.to_string())
+                        });
+                    match result {
+                        Ok(Some(status)) => {
+                            docker_local.finish(SessionStatus::Exited(status.exit_code() as i32));
+                            let _ =
+                                status_tx.send(SessionStatus::Exited(status.exit_code() as i32));
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            docker_local.finish(SessionStatus::Failed(error.clone()));
+                            let _ = status_tx.send(SessionStatus::Failed(error));
+                            break;
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                }
             });
             Ok(PtySession {
                 child,
@@ -887,15 +933,24 @@ impl RunSession {
             }
             if let Some(owner) = &self.docker_owner {
                 if owner.unresolved() && !owner.retired() {
-                    let error = format!("Docker retirement unresolved; background ownership retained: {}", owner.stamp());
+                    let error = format!(
+                        "Docker retirement unresolved; background ownership retained: {}",
+                        owner.stamp()
+                    );
                     self.status = SessionStatus::Failed(error.clone());
                     self.finished_at = Some(Instant::now());
-                    self.push_output(OutputChunk { kind: OutputKind::System, text: format!("\n{error}\n") });
+                    self.push_output(OutputChunk {
+                        kind: OutputKind::System,
+                        text: format!("\n{error}\n"),
+                    });
                     return true;
                 }
             }
             if self.pending_exit.is_some()
-                && self.docker_owner.as_ref().is_none_or(|owner| owner.retired())
+                && self
+                    .docker_owner
+                    .as_ref()
+                    .is_none_or(|owner| owner.retired())
                 && self.readers.load(Ordering::Acquire) == 0
                 && self.rx.is_empty()
             {

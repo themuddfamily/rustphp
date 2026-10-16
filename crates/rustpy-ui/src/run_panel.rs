@@ -287,14 +287,19 @@ impl RunPanel {
         self.focus_requested = true;
     }
     pub fn can_replace(&self, id: u64) -> bool {
-        !self.settings.open_new_tab && !self.tabs.get(&id).is_some_and(|tab| tab.pinned)
-            && !self.sessions.iter().any(|session| session.id == id && session.has_pending_daemon_retirement())
+        !self.settings.open_new_tab
+            && !self.tabs.get(&id).is_some_and(|tab| tab.pinned)
+            && !self
+                .sessions
+                .iter()
+                .any(|session| session.id == id && session.has_pending_daemon_retirement())
     }
     pub fn authorize_rerun(&mut self, id: u64) -> bool {
         if self.approved_rerun.take() == Some(id) {
             return true;
         }
-        if self.settings.confirm_rerun && self.sessions.iter().any(|s| s.id == id && s.owns_process())
+        if self.settings.confirm_rerun
+            && self.sessions.iter().any(|s| s.id == id && s.owns_process())
         {
             self.confirm = Some(Confirmation::Rerun(id));
             false

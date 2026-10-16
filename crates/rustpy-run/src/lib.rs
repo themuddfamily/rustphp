@@ -33,8 +33,8 @@ pub use profile::{
     load_json_lines as load_profile_json_lines, run_with_profiler, CallerRef, FunctionStats,
     ProfileReport, ProfileRun,
 };
-pub use rustpy_project::configuration_types::LegacyDockerBuildResources;
 pub use rustpy_project::config::{RunConfig, RunConfigKind, RunConfigStore};
+pub use rustpy_project::configuration_types::LegacyDockerBuildResources;
 pub use rustpy_project::interpreter::{
     discover_interpreters, discover_interpreters_with, Interpreter,
 };
