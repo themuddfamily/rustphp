@@ -9,10 +9,7 @@ use rustpy_db::{
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -21,13 +18,61 @@ pub(super) struct NativeWorkspace {
     owners: Vec<NativeConsole>,
 }
 #[derive(Clone, Default)]
-struct WriteOutcome(Arc<AtomicBool>);
+struct WriteOutcome(Arc<Mutex<WriteState>>);
+#[derive(Default)]
+struct WriteState {
+    unconfirmed: bool,
+    pending: Option<(u64, u64)>,
+    last_operation: Option<(u64, u64)>,
+}
 impl WriteOutcome {
     fn get(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.lock().unwrap().unconfirmed
     }
-    fn set(&self, value: bool) {
-        self.0.store(value, Ordering::Release);
+    fn writer(&self) -> Option<u64> {
+        self.0
+            .lock()
+            .unwrap()
+            .last_operation
+            .map(|(owner, _)| owner)
+    }
+    fn operation(&self) -> Option<(u64, u64)> {
+        self.0.lock().unwrap().last_operation
+    }
+    fn begin(&self, session: u64, request: u64) -> bool {
+        let mut state = self.0.lock().unwrap();
+        if state.unconfirmed || state.pending.is_some() {
+            return false;
+        }
+        state.unconfirmed = true;
+        state.pending = Some((session, request));
+        state.last_operation = Some((session, request));
+        true
+    }
+    fn finish(&self, session: u64, request: u64, confirmed: bool) {
+        let mut state = self.0.lock().unwrap();
+        if state.pending == Some((session, request)) {
+            state.pending = None;
+            state.unconfirmed = !confirmed;
+        }
+    }
+    fn retired(&self, session: u64) {
+        let mut state = self.0.lock().unwrap();
+        if state.pending.is_some_and(|(owner, _)| owner == session) {
+            state.pending = None;
+        }
+    }
+    fn can_resolve(&self) -> bool {
+        let state = self.0.lock().unwrap();
+        state.unconfirmed && state.pending.is_none()
+    }
+    fn resolve(&self) -> bool {
+        let mut state = self.0.lock().unwrap();
+        if state.pending.is_some() {
+            return false;
+        }
+        state.unconfirmed = false;
+        true
     }
 }
 struct NativeConsole {
@@ -43,6 +88,7 @@ struct NativeConsole {
     dirty: bool,
     unconfirmed_write: WriteOutcome,
     outcome_checked: bool,
+    outcome_generation: Option<(u64, u64)>,
     scan_pattern: String,
     scan_cursor: u64,
     keys: Vec<Vec<u8>>,
@@ -115,14 +161,21 @@ impl NativeWorkspace {
             return Err("Close a database session before opening another".into());
         }
         let canonical_root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
-        let unresolved = self.owners.iter().find(|c| {
-            c.canonical_root == canonical_root
-                && c.owner.source.id == source.id
-                && c.unconfirmed_write.get()
-        });
-        let unconfirmed_write = unresolved
+        // Exact captured connection authority: changed endpoints must never inherit
+        // a previous server's edit buffer or reconciliation acknowledgement.
+        let authority = self
+            .owners
+            .iter()
+            .find(|c| c.canonical_root == canonical_root && c.owner.source == source);
+        let unconfirmed_write = authority
             .map(|c| c.unconfirmed_write.clone())
             .unwrap_or_default();
+        let unresolved = self.owners.iter().find(|c| {
+            c.canonical_root == canonical_root
+                && c.owner.source == source
+                && unconfirmed_write.get()
+                && Some(c.owner.id) == unconfirmed_write.writer()
+        });
         let retained_document = unresolved.map(|c| {
             (
                 c.document.clone(),
@@ -131,6 +184,11 @@ impl NativeWorkspace {
                 c.record.clone(),
                 c.key_hex.clone(),
                 c.value_hex.clone(),
+                c.record_cursor,
+                c.index,
+                c.field_hex.clone(),
+                c.score.clone(),
+                c.expiry.clone(),
             )
         });
         let owner = NativeSession::start(id, source, secret, timeout).map_err(|e| e.to_string())?;
@@ -147,6 +205,7 @@ impl NativeWorkspace {
             dirty: false,
             unconfirmed_write,
             outcome_checked: false,
+            outcome_generation: None,
             scan_pattern: "*".into(),
             scan_cursor: 0,
             keys: Vec::new(),
@@ -172,8 +231,19 @@ impl NativeWorkspace {
             document: "{}".into(),
             new_document: false,
         });
-        if let Some((document, collection, new_document, record, key_hex, value_hex)) =
-            retained_document
+        if let Some((
+            document,
+            collection,
+            new_document,
+            record,
+            key_hex,
+            value_hex,
+            record_cursor,
+            index,
+            field_hex,
+            score,
+            expiry,
+        )) = retained_document
         {
             let c = self.owners.last_mut().unwrap();
             c.document = document;
@@ -182,6 +252,11 @@ impl NativeWorkspace {
             c.record = record;
             c.key_hex = key_hex;
             c.value_hex = value_hex;
+            c.record_cursor = record_cursor;
+            c.index = index;
+            c.field_hex = field_hex;
+            c.score = score;
+            c.expiry = expiry;
             c.dirty = true;
         }
         Ok(())
@@ -278,6 +353,9 @@ impl NativeWorkspace {
             for reply in replies {
                 c.reply(reply, valid);
             }
+            if !c.owner.alive() {
+                c.unconfirmed_write.retired(c.owner.id);
+            }
         }
     }
     pub(super) fn tabs(
@@ -338,9 +416,11 @@ impl NativeWorkspace {
         }
         if c.unconfirmed_write.get() && c.pending.is_none() {
             ui.label("A previous write has no confirmation and may already have applied. Further changes are blocked, including after reconnecting. Your local value or document and its identity have been retained.");
-            ui.checkbox(&mut c.outcome_checked, "I checked the server outcome and accept responsibility for resolving this write");
-            if ui.add_enabled(c.outcome_checked, egui::Button::new("Resolve unconfirmed write")).clicked() {
-                c.unconfirmed_write.set(false);
+            let operation = c.unconfirmed_write.operation();
+            if c.outcome_generation != operation { c.outcome_checked = false; c.outcome_generation = operation; }
+            ui.add_enabled(c.unconfirmed_write.can_resolve(), egui::Checkbox::new(&mut c.outcome_checked, "I checked the server outcome and accept responsibility for resolving this write"));
+            if ui.add_enabled(c.outcome_checked && c.unconfirmed_write.can_resolve(), egui::Button::new("Resolve unconfirmed write")).clicked() {
+                if !c.unconfirmed_write.resolve() { return; }
                 c.outcome_checked = false;
                 c.status = "Write outcome explicitly resolved. Review the server value before making further changes.".into();
             }
@@ -424,17 +504,27 @@ impl NativeConsole {
             self.status = "Reconnect before continuing.".into();
             return;
         };
+        let writes = kind.writes();
+        if writes && !self.unconfirmed_write.begin(self.owner.id, id) {
+            self.status =
+                "Wait for the other console's write to finish or resolve its outcome.".into();
+            return;
+        }
         match self.owner.send(id, request) {
             Ok(()) => {
                 self.next_request = id;
                 if kind.writes() {
-                    self.unconfirmed_write.set(true);
                     self.outcome_checked = false;
                 }
                 self.pending = Some(Pending { id, kind });
                 self.status = "Operation in progress…".into();
             }
-            Err(e) => self.status = e.to_string(),
+            Err(e) => {
+                if writes {
+                    self.unconfirmed_write.finish(self.owner.id, id, true);
+                }
+                self.status = e.to_string();
+            }
         }
     }
     fn read(&mut self, request: NativeRequest) {
@@ -533,6 +623,14 @@ impl NativeConsole {
         if !valid || self.stale {
             return;
         }
+        if pending.kind.writes() {
+            let confirmed = matches!(
+                &reply.event,
+                NativeEvent::Mutation { .. } | NativeEvent::Conflict
+            );
+            self.unconfirmed_write
+                .finish(self.owner.id, reply.request_id, confirmed);
+        }
         match reply.event {
             NativeEvent::RedisKeys { cursor, keys } => {
                 self.scan_cursor = cursor;
@@ -574,7 +672,6 @@ impl NativeConsole {
             }
             NativeEvent::Mutation { affected } if affected > 0 => {
                 self.dirty = false;
-                self.unconfirmed_write.set(false);
                 self.status = format!("Saved a change to {affected} item(s).");
                 match pending.kind {
                     PendingKind::RedisWrite(key) => self.read(NativeRequest::RedisRead {
@@ -590,7 +687,6 @@ impl NativeConsole {
             }
             NativeEvent::Conflict | NativeEvent::Mutation { affected: 0 } => {
                 self.load_string_all = false;
-                self.unconfirmed_write.set(false);
                 self.status="The server value changed. Your local edits have been kept. Discard them and reload before trying again.".into();
             }
             NativeEvent::Error(error) => {
@@ -1186,6 +1282,45 @@ mod configured_tests {
         sync::Arc,
         time::Instant,
     };
+    #[test]
+    fn shared_write_authority_serializes_owners_and_rejects_old_acknowledgements() {
+        let first = WriteOutcome::default();
+        let second = first.clone();
+        assert!(first.begin(11, 7));
+        assert!(
+            !second.begin(12, 1),
+            "other console cannot dispatch concurrently"
+        );
+        assert!(
+            !second.resolve(),
+            "in-flight write cannot be resolved from another console"
+        );
+        first.finish(11, 7, false);
+        assert!(second.get());
+        assert!(second.can_resolve());
+        assert!(second.resolve());
+        assert!(second.begin(12, 1));
+        first.finish(11, 7, true);
+        first.retired(11);
+        assert!(
+            second.get(),
+            "old acknowledgement/retirement cannot clear the new operation"
+        );
+        assert!(!second.can_resolve());
+        second.retired(12);
+        assert!(
+            second.get(),
+            "retirement alone does not confirm the remote outcome"
+        );
+        assert!(second.resolve());
+        assert!(first.begin(11, 8));
+        first.finish(11, 8, true);
+        assert!(
+            !second.get(),
+            "matching acknowledged operation releases shared admission"
+        );
+    }
+
     struct NetGuard(Arc<rustpy_net::NetConfig>);
     impl NetGuard {
         fn direct() -> Self {
@@ -1619,6 +1754,31 @@ mod configured_tests {
             ..Default::default()
         };
         open(&mut f, source.clone(), "");
+        let preexisting = f.panel.workspace.active.unwrap();
+        f.replace("Collection", "records");
+        f.activate("New document");
+        f.replace(
+            "Document (canonical Extended JSON; preserve _id)",
+            r#"{"label":"other console draft"}"#,
+        );
+        f.activate("Connect / New console");
+        idle(&mut f);
+        assert_ne!(active(&f).owner.id, preexisting);
+        assert!(
+            Arc::ptr_eq(
+                &active(&f).unconfirmed_write.0,
+                &f.panel
+                    .workspace
+                    .native
+                    .owners
+                    .iter()
+                    .find(|c| c.owner.id == preexisting)
+                    .unwrap()
+                    .unconfirmed_write
+                    .0
+            ),
+            "two consoles opened before any write share authority"
+        );
         f.replace("Collection", "records");
         f.activate("New document");
         let original = serde_json::json!({"_id":{"$oid":"507f1f77bcf86cd799439011"},"n":{"$numberLong":"9007199254740993"},"label":"original"});
@@ -1775,9 +1935,30 @@ mod configured_tests {
         c.document = serde_json::to_string_pretty(&inserted).unwrap();
         c.new_document = true;
         c.dirty = true;
-        c.unconfirmed_write.set(true);
+        let authority = c.unconfirmed_write.clone();
+        let original_request = c.next_request;
+        assert!(authority.begin(c.owner.id, original_request));
         let retained = c.document.clone();
         let before = c.next_request;
+        f.panel.workspace.active = Some(preexisting);
+        let other_before = active(&f).next_request;
+        f.activate("Insert document");
+        assert_eq!(
+            active(&f).next_request,
+            other_before,
+            "preexisting idle console cannot bypass another write"
+        );
+        f.activate(
+            "I checked the server outcome and accept responsibility for resolving this write",
+        );
+        f.activate("Resolve unconfirmed write");
+        assert!(
+            !authority.can_resolve(),
+            "other console cannot resolve the original in-flight owner"
+        );
+        assert!(authority.get());
+        authority.finish(id, original_request, false);
+        f.panel.workspace.active = Some(id);
         f.activate("Insert document");
         f.activate("Discard local edits");
         assert_eq!(
