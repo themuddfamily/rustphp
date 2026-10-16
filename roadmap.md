@@ -450,7 +450,7 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
-- 2026-10-16: Current configured JavaScript debugging, real PDF/DOCX exports and all 20 required-provider Python debugger session checks pass. Template, PlantUML and Conda fixture corrections plus genuine Markdown fenced-Python acceptance are integrated; fresh gates and whole-row completion checks remain outstanding (253 complete / 38 partial).
+- 2026-10-16: Current configured JavaScript debugging, real PDF/DOCX exports, PlantUML rendering, Markdown fenced-Python execution and all 20 required-provider Python debugger session checks pass. Template and Conda corrections are integrated; final template acceptance, Conda offline metadata and whole-row completion checks remain outstanding (253 complete / 38 partial).
 
 - 2026-10-16: Reviewed6feb2db0 integrates76 missing ordinary menu/dialog keys and456 translations across six complete catalogs, plus direct-widget/dialog/tip extraction regressions. VCS/Project/Debug all-target integration Clippy passes atcef4c24f; global strict/full and actual new provider/locale fixtures remain pending. Counts stay252 verified/39 partial; two formal OPEN findings await acceptance.
 
