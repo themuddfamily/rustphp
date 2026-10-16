@@ -15,6 +15,8 @@ use rustpy_run::{OutputChunk, OutputKind};
 use serde_json::{json, Value};
 
 use crate::dap::{DapClient, Message};
+#[path = "session/javascript_children.rs"]
+mod javascript_children;
 pub use crate::model::{
     apply_completion, breakpoint_rejection, completion_position, dap_breakpoints, debug_command,
     identifier_start, log_expression, Breakpoint, ColumnEncoding, CompletionItem, Completions,
@@ -211,6 +213,7 @@ pub struct DebugSession {
     pub backend: crate::backend_workspace::BackendWorkspace,
     child: Option<Child>,
     client: Option<DapClient>,
+    javascript_children: javascript_children::Children,
     pending: HashMap<u64, Pending>,
     stdio_rx: Receiver<OutputChunk>,
     initialized: bool,
@@ -322,7 +325,7 @@ impl DebugSession {
         } else {
             DapClient::connect(&address, Duration::from_secs(20))?
         };
-        let seq = client.request("initialize", json!({"clientID":"rustpy", "clientName":"RustPy", "adapterID":adapter_id, "pathFormat":"path", "linesStartAt1":true, "columnsStartAt1":true, "supportsVariableType":true, "supportsVariablePaging":true, "supportsRunInTerminalRequest":false}))?;
+        let seq = client.request("initialize", json!({"clientID":"rustpy", "clientName":"RustPy", "adapterID":adapter_id, "pathFormat":"path", "linesStartAt1":true, "columnsStartAt1":true, "supportsVariableType":true, "supportsVariablePaging":true, "supportsRunInTerminalRequest":false, "supportsStartDebuggingRequest":adapter_id == "javascript"}))?;
         let (_, rx) = unbounded();
         let mut pending = HashMap::new();
         pending.insert(seq, Pending::Initialize);
@@ -366,6 +369,7 @@ impl DebugSession {
             started: Instant::now(),
             child: None,
             client: Some(client),
+            javascript_children: Default::default(),
             pending,
             stdio_rx: rx,
             initialized: false,
@@ -525,6 +529,7 @@ impl DebugSession {
             started: Instant::now(),
             child: Some(child),
             client: None,
+            javascript_children: Default::default(),
             pending: HashMap::new(),
             stdio_rx: rx,
             initialized: false,
@@ -744,6 +749,7 @@ impl DebugSession {
             });
             changed = true;
         }
+        changed |= self.poll_javascript_children();
         changed
     }
 
@@ -799,7 +805,14 @@ impl DebugSession {
                 }
                 self.handle_response(pending, body);
             }
-            Message::Request { seq, command, .. } => {
+            Message::Request {
+                seq,
+                command,
+                arguments,
+            } => {
+                if command == "startDebugging" && self.start_javascript_child(seq, &arguments) {
+                    return;
+                }
                 // Reverse requests we don't support.
                 if let Some(c) = &mut self.client {
                     let _ = c.respond(seq, &command, false, json!({}));
@@ -826,6 +839,18 @@ impl DebugSession {
     }
 
     fn handle_failure(&mut self, pending: Pending, command: &str, msg: String) {
+        if self.javascript_children.launch.is_some()
+            && matches!(
+                &pending,
+                Pending::Initialize
+                    | Pending::Attach
+                    | Pending::ConfigurationDone
+                    | Pending::SetBreakpoints(..)
+                    | Pending::SetExceptionBreakpoints
+            )
+        {
+            self.javascript_children.handshake_failed = true;
+        }
         match pending {
             Pending::Evaluate(target, epoch) => {
                 if epoch != self.stop_epoch {
@@ -1228,9 +1253,14 @@ impl DebugSession {
                             .into();
                     }
                 }
+                if let Some((child_request, child_args)) = &self.javascript_children.launch {
+                    request = child_request.clone();
+                    args = child_args.clone();
+                }
                 self.request(&request, args, Pending::Attach);
             }
             Pending::Attach => {
+                self.javascript_children.launch_acknowledged = true;
                 if !self.is_javascript_adapter() {
                     self.debugger_system_info();
                 }
@@ -1277,6 +1307,7 @@ impl DebugSession {
             }
             Pending::SetExceptionBreakpoints => {}
             Pending::ConfigurationDone => {
+                self.javascript_children.configuration_acknowledged = true;
                 if self.state == DebugState::Starting {
                     self.state = DebugState::Running;
                 }
@@ -2229,17 +2260,20 @@ impl DebugSession {
 
     /// Disconnect acknowledgements are polled before a replacement claims the endpoint.
     pub fn disconnect_completed(&self) -> bool {
-        self.client
+        (self
+            .client
             .as_ref()
             .is_none_or(|client| !client.is_connected())
             || !self
                 .pending
                 .values()
-                .any(|pending| matches!(pending, Pending::Disconnect))
+                .any(|pending| matches!(pending, Pending::Disconnect)))
+            && self.javascript_children.disconnect_completed()
     }
 
     /// Terminates the debuggee.
     pub fn stop(&mut self) {
+        self.stop_javascript_children();
         if self.client.as_ref().is_some_and(|c| !c.is_connected()) {
             // The adapter is not up yet: nothing to tell it, and stop connecting.
             self.client = None;
@@ -2249,7 +2283,9 @@ impl DebugSession {
                 json!({ "terminateDebuggee": self.child.is_some() || self.config.type_options.as_ref().is_some_and(|spec|spec.kind==rustpy_project::configuration_types::ConfigurationType::JavaScriptDebug && spec.debug_request=="launch") }),
                 Pending::Disconnect,
             );
-            std::thread::sleep(Duration::from_millis(100));
+            if !self.is_javascript_adapter() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
         self.endpoint = None;
         if let Some(child) = &mut self.child {
@@ -2302,6 +2338,7 @@ impl DebugSession {
 
 impl Drop for DebugSession {
     fn drop(&mut self) {
+        self.stop_javascript_children();
         self.endpoint = None;
         self.client = None;
         if let Some(mut child) = self.child.take() {
