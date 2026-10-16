@@ -1,5 +1,8 @@
 //! Integrated documentation tasks and reStructuredText editor lookup.
 use super::*;
+#[cfg(test)]
+#[path = "sphinx_task_execution.rs"]
+mod task_execution;
 impl IdeApp {
     pub(super) fn sphinx_settings_page(&mut self, ui: &mut egui::Ui) {
         ui.heading("Sphinx");
