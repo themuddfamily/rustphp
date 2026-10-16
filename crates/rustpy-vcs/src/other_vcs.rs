@@ -637,9 +637,9 @@ pub fn plan(
                 command.push("--".into());
                 command.extend(targets);
             }
-            if out.format == Format::HgJson {
-                out.args.push("--quiet".into());
-            }
+            // Mercurial's JSON changeset formatter honors --quiet by returning
+            // only rev/node, omitting descriptions, authors and branch data.
+            // Machine-readable output already suppresses the prose formatter.
             out.args.extend(command);
         }
         Provider::Subversion => {
@@ -1008,6 +1008,29 @@ mod tests {
             "provider",
         )
         .unwrap()
+    }
+    #[test]
+    fn mercurial_history_requests_complete_json_changeset_metadata() {
+        for operation in [Operation::Log, Operation::Incoming, Operation::Outgoing] {
+            let plan = command(Provider::Mercurial, operation, Arguments::default());
+            assert_eq!(plan.format, Format::HgJson);
+            assert!(!plan.args.iter().any(|arg| arg == "--quiet" || arg == "-q"));
+            let history = results::decode(
+                Provider::Mercurial,
+                Path::new("/workspace"),
+                plan.format,
+                operation,
+                r#"[{"rev":0,"node":"0123456789abcdef","branch":"default","user":"Owned Author","desc":"owned first42\nsecond line"}]"#,
+            )
+            .unwrap();
+            assert_eq!(history.rows[0].label, "owned first42");
+            assert_eq!(history.rows[0].fields["desc"], "owned first42\nsecond line");
+            assert!(history.rows[0].detail.contains("Owned Author"));
+            assert_eq!(
+                history.rows[0].revision.as_deref(),
+                Some("0123456789abcdef")
+            );
+        }
     }
     #[test]
     fn mercurial_incoming_preserves_no_changes_success_and_mq_is_explicit() {

@@ -370,6 +370,10 @@ fn configured_subversion_checkout_commit_update_properties_and_locks_use_real_pr
         .iter()
         .any(|row| row.label == "owned second43" && row.revision.as_deref() == Some("2")));
     let ignores = "*.pyc\n__pycache__";
+    // svn:ignore is a special line-list property: SVN canonicalizes its stored
+    // bytes with a final newline, even when propset input lacks that newline.
+    let stored_ignores = "*.pyc\n__pycache__\n";
+    let custom_property = "  leading café & 雪\n\tsecond line  \n\n";
     case.operation(
         &a,
         &sa,
@@ -379,9 +383,24 @@ fn configured_subversion_checkout_commit_update_properties_and_locks_use_real_pr
             ..paths(&a)
         },
     );
+    case.operation(
+        &a,
+        &sa,
+        Operation::SetProperty,
+        Arguments {
+            name: "rustpy:owned-whitespace".into(),
+            value: custom_property.into(),
+            ..paths(&a)
+        },
+    );
     let (_, properties) = case.operation(&a, &sa, Operation::Properties, paths(&a));
     assert!(properties.rows.iter().any(|row| row.label == "svn:ignore"
-        && row.fields.get("value").map(String::as_str) == Some(ignores)));
+        && row.fields.get("value").map(String::as_str) == Some(stored_ignores)));
+    assert!(properties
+        .rows
+        .iter()
+        .any(|row| row.label == "rustpy:owned-whitespace"
+            && row.fields.get("value").map(String::as_str) == Some(custom_property)));
     case.operation(&a, &sa, Operation::Commit, message("owned ignore property"));
     case.operation(&b, &sb, Operation::Update, Arguments::default());
     let (_, copied_properties) = case.operation(&b, &sb, Operation::Properties, paths(&b));
@@ -389,7 +408,12 @@ fn configured_subversion_checkout_commit_update_properties_and_locks_use_real_pr
         .rows
         .iter()
         .any(|row| row.label == "svn:ignore"
-            && row.fields.get("value").map(String::as_str) == Some(ignores)));
+            && row.fields.get("value").map(String::as_str) == Some(stored_ignores)));
+    assert!(copied_properties
+        .rows
+        .iter()
+        .any(|row| row.label == "rustpy:owned-whitespace"
+            && row.fields.get("value").map(String::as_str) == Some(custom_property)));
     case.operation(
         &a,
         &sa,
