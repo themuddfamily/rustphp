@@ -235,9 +235,15 @@ impl LegacyDockerBuildResources {
         if index != args.len() - 1 || args[index].starts_with('-') {
             return Err("Choose exactly one local Docker build context".into());
         }
-        let context = &args[index];
-        if context.contains("://") || context == "-" || context.starts_with("git@") {
-            return Err("Legacy build policy requires a local build context".into());
+        let context = Path::new(&args[index]);
+        if !context.is_absolute() {
+            return Err("Legacy build policy requires a resolved absolute local context".into());
+        }
+        let context = context
+            .canonicalize()
+            .map_err(|error| format!("Cannot resolve local build context: {error}"))?;
+        if !context.is_dir() {
+            return Err("Legacy build policy requires an existing local directory".into());
         }
         let mut result = vec![
             "build".into(),
@@ -253,8 +259,31 @@ impl LegacyDockerBuildResources {
             "--rm=true".into(),
             "--no-cache".into(),
         ];
-        result.extend_from_slice(&args[1..]);
+        result.extend_from_slice(&args[1..index]);
+        result.push(
+            context
+                .to_str()
+                .ok_or("Build context must be UTF-8")?
+                .into(),
+        );
         Ok(result)
+    }
+    /// Resolve relative contexts only against an explicitly captured working directory.
+    pub fn apply_at(&self, args: &[String], working_dir: &Path) -> Result<Vec<String>, String> {
+        if !working_dir.is_absolute() {
+            return Err("Build working directory must be absolute".into());
+        }
+        let mut resolved = args.to_vec();
+        let context = resolved.last_mut().ok_or("Missing build context")?;
+        let path = Path::new(context);
+        if !path.is_absolute() {
+            *context = working_dir
+                .join(path)
+                .to_str()
+                .ok_or("Build context must be UTF-8")?
+                .into();
+        }
+        self.apply(&resolved)
     }
 }
 impl Default for ConfigurationSpec {
@@ -625,7 +654,18 @@ impl ConfigurationSpec {
                 command.append(&mut args);
                 command.push(".".into());
                 if let Some(resources) = &self.legacy_docker_build_resources {
-                    command = resources.apply(&command)?;
+                    let current = std::env::current_dir().map_err(|error| error.to_string())?;
+                    let working_dir = cfg.working_dir.as_deref().unwrap_or(&current);
+                    let working_dir = if working_dir.is_absolute() {
+                        working_dir.to_path_buf()
+                    } else {
+                        current.join(working_dir)
+                    };
+                    let working_dir = working_dir
+                        .canonicalize()
+                        .map_err(|error| error.to_string())?;
+                    command = resources.apply_at(&command, &working_dir)?;
+                    result.working_dir = Some(working_dir);
                     result.env.insert("DOCKER_BUILDKIT".into(), "0".into());
                 }
                 args = Vec::new();
@@ -1195,6 +1235,49 @@ mod legacy_build_policy_tests {
             cpuset_cpus: "0,1".into(),
             cpu_millis: 2000,
         }
+    }
+    #[test]
+    fn local_context_is_verified_against_captured_directory() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("context")).unwrap();
+        let expected = root.path().join("context").canonicalize().unwrap();
+        let args = vec!["build".into(), "context".into()];
+        let relative = policy().apply_at(&args, root.path()).unwrap();
+        assert_eq!(relative.last().unwrap(), expected.to_str().unwrap());
+        let absolute = policy()
+            .apply(&["build".into(), expected.to_str().unwrap().into()])
+            .unwrap();
+        assert_eq!(relative, absolute);
+        for remote in [
+            "https://example.invalid/repo.git",
+            "github.com/owner/repo.git",
+            "otheruser@host:path",
+            "git@host:repo",
+            "-",
+            "missing",
+        ] {
+            assert!(
+                policy()
+                    .apply_at(&["build".into(), remote.into()], root.path())
+                    .is_err(),
+                "accepted {remote}"
+            );
+        }
+        std::fs::write(root.path().join("file"), "not a directory").unwrap();
+        assert!(
+            policy()
+                .apply_at(&["build".into(), "file".into()], root.path())
+                .is_err()
+        );
+        assert!(
+            policy()
+                .apply_at(&args, Path::new("relative-owner"))
+                .is_err()
+        );
+        assert!(
+            policy().apply(&args).is_err(),
+            "unbound relative context must not use ambient cwd"
+        );
     }
     #[test]
     fn typed_build_captures_legacy_engine_and_rejects_overrides() {

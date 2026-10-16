@@ -59,6 +59,21 @@ impl Docker {
         };
         self.base_command(args)
     }
+    /// Bind relative build contexts to the captured project directory.
+    pub fn command_at(&self, args: Vec<String>, working_dir: &Path) -> anyhow::Result<CommandSpec> {
+        if args.first().map(String::as_str) == Some("build") {
+            if let Some(resources) = &self.legacy_build_resources {
+                return Ok(self
+                    .base_command(
+                        resources
+                            .apply_at(&args, working_dir)
+                            .map_err(anyhow::Error::msg)?,
+                    )?
+                    .with_env("DOCKER_BUILDKIT", "0"));
+            }
+        }
+        self.command(args)
+    }
     fn base_command(&self, args: Vec<String>) -> anyhow::Result<CommandSpec> {
         anyhow::ensure!(
             self.endpoint.is_empty() || self.context.is_empty(),
@@ -618,15 +633,18 @@ pub fn document_command(root: &Path, path: &Path) -> anyhow::Result<Option<Comma
         } else {
             format!("{name}:latest")
         };
-        connection.command(docker_args(
-            "Build Dockerfile",
-            &DockerArguments {
-                path: path.to_string_lossy().into_owned(),
-                image,
-                ..Default::default()
-            },
+        connection.command_at(
+            docker_args(
+                "Build Dockerfile",
+                &DockerArguments {
+                    path: path.to_string_lossy().into_owned(),
+                    image,
+                    ..Default::default()
+                },
+                root,
+            )?,
             root,
-        )?)?
+        )?
     } else {
         connection.command(docker_args(
             "Compose up",
@@ -996,7 +1014,8 @@ mod legacy_build_policy_tests {
             }),
             ..Default::default()
         };
-        let command = docker.command(args).unwrap();
+        let root = std::env::current_dir().unwrap();
+        let command = docker.command_at(args, &root).unwrap();
         assert_eq!(
             command.env.get("DOCKER_BUILDKIT").map(String::as_str),
             Some("0")

@@ -94,7 +94,7 @@ if ui.button("Use Compose interpreter").clicked(){image_interpreter=Some(true);}
         if let Some(operation) = action {
             if let Some(connection) = connection.clone() {
                 match rustpy_deploy::targets::docker_args(&operation, &args, &root)
-                    .and_then(|args| connection.command(args))
+                    .and_then(|args| connection.command_at(args, &root))
                 {
                     Ok(command) => {
                         state.operation = operation.clone();
