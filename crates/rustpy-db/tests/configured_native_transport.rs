@@ -489,3 +489,67 @@ fn configured_redis_ssh_rejects_changed_key_and_reaps_forwarder() {
 fn configured_mongo_ssh_rejects_changed_key_and_reaps_forwarder() {
     ssh_case("MONGO", Dialect::Mongo);
 }
+
+#[test]
+#[ignore = "Root runner only: seed fresh owned disposable Mongo through official native driver"]
+fn configured_mongo_tls_seed_owned_transport_document() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let (_policy, root, token) = Policy::admit();
+    let marker: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("native-transport-owner.json")).unwrap())
+            .unwrap();
+    assert_eq!(marker["token"], token);
+    assert_eq!(marker["root"], root.to_str().unwrap());
+    let mut source = source("MONGO", Dialect::Mongo, &root);
+    source.read_only = false;
+    let mut owner = Owner::start(source, "MONGO");
+    owner.startup(true);
+    let NativeEvent::MongoDocuments {
+        documents,
+        has_more,
+    } = owner.request(
+        1,
+        NativeRequest::MongoFind {
+            collection: "rustpy_native_transport".into(),
+            filter: serde_json::json!({"_id":token}),
+            sort: serde_json::json!({}),
+            skip: 0,
+            limit: 1,
+        },
+    )
+    else {
+        panic!("expected fresh native Mongo lookup");
+    };
+    assert!(
+        documents.is_empty() && !has_more,
+        "refuse to overwrite existing seed identity"
+    );
+    assert!(matches!(owner.request(2, NativeRequest::MongoInsert {
+        collection: "rustpy_native_transport".into(),
+        document: serde_json::json!({"_id":token,"n":{"$numberLong":"42"},"wide":{"$numberLong":"9007199254740993"},"binary":{"$binary":{"base64":"AP+AKg==","subType":"00"}}}),
+    }), NativeEvent::Mutation { affected: 1 }));
+    let NativeEvent::MongoDocuments {
+        documents,
+        has_more,
+    } = owner.request(
+        3,
+        NativeRequest::MongoFind {
+            collection: "rustpy_native_transport".into(),
+            filter: serde_json::json!({"_id":token}),
+            sort: serde_json::json!({}),
+            skip: 0,
+            limit: 2,
+        },
+    )
+    else {
+        panic!("expected actual inserted native BSON");
+    };
+    assert!(!has_more);
+    assert_eq!(
+        documents,
+        vec![
+            serde_json::json!({"_id":token,"n":{"$numberLong":"42"},"wide":{"$numberLong":"9007199254740993"},"binary":{"$binary":{"base64":"AP+AKg==","subType":"00"}}})
+        ]
+    );
+    owner.retire();
+}
