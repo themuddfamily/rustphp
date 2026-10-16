@@ -941,3 +941,136 @@ impl IdeApp {
         true
     }
 }
+
+#[cfg(test)]
+mod configured_cython_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    struct CompilerFixture {
+        app: IdeApp,
+        root: tempfile::TempDir,
+    }
+    impl Drop for CompilerFixture {
+        fn drop(&mut self) {
+            for session in &mut self.app.run_panel.sessions {
+                session.stop();
+            }
+        }
+    }
+
+    fn configured_compiler() -> CompilerFixture {
+        let interpreter = PathBuf::from(
+            std::env::var_os("RUSTPY_CYTHON_PYTHON")
+                .expect("set RUSTPY_CYTHON_PYTHON to an admitted absolute SDK with Cython"),
+        );
+        assert!(interpreter.is_absolute() && interpreter.is_file());
+        // Preserve venv executable spelling, including bin/python symlinks.
+        let mut command = std::process::Command::new(&interpreter);
+        command.args(["-I", "-c", "import Cython; print('RUSTPY_CYTHON_READY:' + Cython.__version__)"]);
+        let (status, out, err) = rustpy_project::native_skeleton::supervise_tool_status(
+            &mut command,
+            &rustpy_core::CancellationToken::new(),
+            Duration::from_secs(5),
+            262144,
+        )
+        .expect("admitted Cython provider preflight must complete");
+        assert!(
+            status.success() && String::from_utf8_lossy(&out).contains("RUSTPY_CYTHON_READY:"),
+            "Cython must be installed in the admitted SDK: {}",
+            String::from_utf8_lossy(&err)
+        );
+        let sdk = rustpy_project::interpreter::probe_detailed(&interpreter, "configured-acceptance")
+            .expect("admitted SDK must pass the production interpreter probe")
+            .interpreter;
+        assert_eq!(sdk.path, interpreter, "selected SDK spelling must be retained");
+        let root = tempfile::Builder::new().prefix("cython π workspace ").tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().into()));
+        let project = app.project.as_mut().unwrap();
+        project.interpreter_rx = None;
+        project.interpreter = Some(sdk);
+        CompilerFixture { app, root }
+    }
+
+    fn compile_active(fixture: &mut CompilerFixture, path: &Path) -> (i32, String) {
+        fixture.app.open_file(path);
+        let index = fixture.app.active.unwrap();
+        assert_eq!(fixture.app.tabs[index].state.language, Language::Cython);
+        let source = fixture.app.tabs[index].state.doc.text();
+        let version = fixture.app.tabs[index].state.doc.version();
+        let identity = fixture.app.tabs[index].state.doc.identity();
+        fixture.app.tabs[index].state.doc.set_read_only(true);
+        let session_id = fixture.app.next_session_id;
+        // This is the actual Compile Cython consumer used by the Frameworks
+        // dialog, including configuration lowering, SDK routing and Run output.
+        fixture.app.framework_launch(13);
+        let session = fixture.app.run_panel.sessions.iter_mut()
+            .find(|session| session.id == session_id)
+            .expect("Compile Cython must publish an actual Run session");
+        assert_eq!(session.name, "Compile Cython");
+        assert!(session.command_line.contains("cython"));
+        assert!(session.command_line.contains("-3"));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            session.poll();
+            if !session.is_running() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "Cython child did not finish: {}", session.text());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let output = session.text();
+        let code = match &session.status {
+            rustpy_run::SessionStatus::Exited(code) => *code,
+            status => panic!("Cython did not exit normally: {status:?}\n{output}"),
+        };
+        let state = &fixture.app.tabs[index].state;
+        assert_eq!(state.doc.identity(), identity);
+        assert_eq!(state.doc.version(), version);
+        assert_eq!(state.doc.text(), source);
+        assert!(state.doc.is_read_only());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+        (code, output)
+    }
+
+    #[test]
+    #[ignore = "requires RUSTPY_CYTHON_PYTHON with real Cython; central configured acceptance"]
+    fn configured_compile_cython_generates_c_and_reports_real_import_and_type_errors() {
+        let mut fixture = configured_compiler();
+        let dependency = fixture.root.path().join("dependency.pxd");
+        let declarations = "ctypedef int Counter\ncdef inline Counter add_one(Counter value):\n    return value + 1\n";
+        std::fs::write(&dependency, declarations).unwrap();
+        let valid = fixture.root.path().join("unicode_source.pyx");
+        let source = "# cython: language_level=3\n# Unicode path and binding: π\nfrom dependency cimport Counter, add_one\ncpdef Counter increase(Counter π):\n    return add_one(π)\n";
+        std::fs::write(&valid, source).unwrap();
+        let (code, output) = compile_active(&mut fixture, &valid);
+        assert_eq!(code, 0, "{output}");
+        let generated_path = valid.with_extension("c");
+        let generated = std::fs::read_to_string(&generated_path)
+            .expect("actual Cython compiler must create the generated C source");
+        assert!(generated.contains("Generated by Cython"));
+        assert!(generated.contains("increase") && generated.contains("add_one"));
+        assert_eq!(std::fs::read_to_string(&dependency).unwrap(), declarations);
+        for (name, broken, diagnostic) in [
+            ("missing_import.pyx", "from rustpy_absent_cython_dependency cimport Missing\n", "rustpy_absent_cython_dependency"),
+            ("invalid_type.pyx", "cdef int* invalid_pointer = 1\n", "Cannot assign type"),
+        ] {
+            let path = fixture.root.path().join(name);
+            std::fs::write(&path, broken).unwrap();
+            let (code, output) = compile_active(&mut fixture, &path);
+            assert_ne!(code, 0, "real Cython must reject {name}: {output}");
+            assert!(output.contains(diagnostic), "{name}: {output}");
+            assert!(output.contains(name), "compiler diagnostics retain source identity: {output}");
+            // Cython versions may remove failed output or retain a deliberately
+            // unusable #error artifact. Neither may replace successful output.
+            if let Ok(failed_output) = std::fs::read_to_string(path.with_extension("c")) {
+                assert!(failed_output.contains("#error"), "failed compilation published usable C");
+            }
+        }
+        assert_eq!(std::fs::read_to_string(generated_path).unwrap(), generated);
+        assert_eq!(std::fs::read_to_string(&valid).unwrap(), source);
+        assert_eq!(std::fs::read_to_string(dependency).unwrap(), declarations);
+    }
+}
