@@ -65,9 +65,7 @@ def run_workload(label):
 "#;
 
 fn project(root: &Path) {
-    for directory in ["fixtureapp/management/commands"] {
-        std::fs::create_dir_all(root.join(directory)).unwrap();
-    }
+    std::fs::create_dir_all(root.join("fixtureapp/management/commands")).unwrap();
     for path in [
         "fixtureapp/__init__.py",
         "fixtureapp/management/__init__.py",
