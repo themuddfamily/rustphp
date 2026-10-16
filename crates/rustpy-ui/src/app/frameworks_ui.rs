@@ -1,6 +1,19 @@
 //! Framework workspace: canonical project facet, source structure and existing launch authorities.
 use super::*;
 use rustpy_project::frameworks::{self, Facet};
+
+fn legacy_framework_target(root: &Path, key: usize) -> &'static str {
+    match key {
+        // Keep an existing pserve configuration authoritative; RustPy's minimal
+        // Pyramid scaffold instead exposes a directly runnable WSGI script.
+        8 if !root.join("development.ini").is_file() && root.join("app.py").is_file() => "app.py",
+        8 => "development.ini",
+        // The generated wrapper captures the external web2py installation and
+        // keeps applications inside the project rather than the framework tree.
+        9 if root.join("run_web2py.py").is_file() => "run_web2py.py",
+        _ => "web2py.py",
+    }
+}
 #[derive(Default)]
 pub(super) struct State {
     pub(super) facet: Facet,
@@ -388,11 +401,11 @@ impl IdeApp {
             }
             8 => {
                 spec.kind = Kind::Pyramid;
-                spec.target = "development.ini".into();
+                spec.target = legacy_framework_target(&root, key).into();
             }
             9 => {
                 spec.kind = Kind::Web2py;
-                spec.target = "web2py.py".into();
+                spec.target = legacy_framework_target(&root, key).into();
             }
             10 => {
                 spec.kind = Kind::AppEngine;
@@ -1145,3 +1158,40 @@ mod configured_cython_tests {
 #[cfg(test)]
 #[path = "frameworks_ui/configured_template_tests.rs"]
 mod configured_template_tests;
+
+#[cfg(test)]
+mod legacy_action_targets {
+    use super::*;
+    use rustpy_project::{configuration_types::{ConfigurationSpec, ConfigurationType}, project_templates::{plan, TemplateOptions}, setup::ProjectKind};
+
+    #[test]
+    fn pyramid_action_runs_generated_entry_and_preserves_existing_pserve_configuration() {
+        let root = tempfile::tempdir().unwrap();
+        let scaffold = plan(ProjectKind::Pyramid, &TemplateOptions::default()).unwrap();
+        let entry = scaffold.files.iter().find(|file| file.path == Path::new("app.py")).unwrap();
+        std::fs::write(root.path().join(&entry.path), &entry.contents).unwrap();
+        let mut spec = ConfigurationSpec::new(ConfigurationType::Pyramid);
+        spec.target = legacy_framework_target(root.path(), 8).into();
+        let cfg = spec.materialize(&RunConfig::default()).unwrap();
+        assert!(matches!(cfg.kind, RunConfigKind::Python { script } if script == Path::new("app.py")));
+        std::fs::write(root.path().join("development.ini"), "[app:main]\n").unwrap();
+        spec.target = legacy_framework_target(root.path(), 8).into();
+        let cfg = spec.materialize(&RunConfig::default()).unwrap();
+        assert!(matches!(cfg.kind, RunConfigKind::PythonModule { module } if module == "pyramid.scripts.pserve"));
+        assert!(cfg.parameters.contains("development.ini"));
+    }
+
+    #[test]
+    fn web2py_action_prefers_project_wrapper_and_retains_conventional_entry() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(legacy_framework_target(root.path(), 9), "web2py.py");
+        std::fs::write(root.path().join("web2py.py"), "# conventional installation\n").unwrap();
+        std::fs::write(root.path().join("run_web2py.py"), "# captured project wrapper\n").unwrap();
+        let mut spec = ConfigurationSpec::new(ConfigurationType::Web2py);
+        spec.target = legacy_framework_target(root.path(), 9).into();
+        let cfg = spec.materialize(&RunConfig::default()).unwrap();
+        assert!(matches!(cfg.kind, RunConfigKind::Python { script } if script == Path::new("run_web2py.py")));
+        std::fs::remove_file(root.path().join("run_web2py.py")).unwrap();
+        assert_eq!(legacy_framework_target(root.path(), 9), "web2py.py");
+    }
+}
