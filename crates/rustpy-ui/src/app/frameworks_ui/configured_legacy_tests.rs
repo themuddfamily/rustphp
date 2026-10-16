@@ -144,12 +144,16 @@ fn configured_pyramid_web2py_scaffolds_serve_unicode_through_framework_actions_a
         assert!(owned.app.project_safe_mode());
         owned.app.framework_launch(key);
         assert!(owned.app.run_panel.sessions.is_empty());
-        owned.app.settings.trust_project(owned._root.path());
-        owned.app.safe_mode = false;
+        let ctx = egui::Context::default();
+        owned.app.handle_action(Action::TrustProject, &ctx);
+        assert!(
+            !owned.app.project_safe_mode(),
+            "actual Trust Project action must admit this captured root: {:?}",
+            owned.app.status
+        );
         let id = owned.app.next_session_id;
         drop(reservation);
         owned.app.framework_launch(key);
-        let ctx = egui::Context::default();
         let deadline = Instant::now() + Duration::from_secs(30);
         let actual = loop {
             owned.app.poll_run_workflows(&ctx);
@@ -159,11 +163,12 @@ fn configured_pyramid_web2py_scaffolds_serve_unicode_through_framework_actions_a
                     break reply;
                 }
             }
-            assert!(
-                Instant::now() < deadline,
-                "genuine server did not serve captured content: {:?}",
-                owned.app.status
-            );
+            if Instant::now() >= deadline {
+                let sessions = owned.app.run_panel.sessions.iter().map(|session| {
+                    (session.id, &session.name, &session.status, session.text())
+                }).collect::<Vec<_>>();
+                panic!("genuine server did not serve captured content: status={:?}; sessions={sessions:?}", owned.app.status);
+            }
             std::thread::sleep(Duration::from_millis(20));
         };
         assert!(actual.starts_with("HTTP/1.0 200") || actual.starts_with("HTTP/1.1 200"));
