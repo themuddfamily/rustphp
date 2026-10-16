@@ -340,3 +340,165 @@ impl DatabaseWorkspace {
         egui::CollapsingHeader::new("Migrations awareness (Alembic / Django)").show(ui,|ui|{if ui.button("Refresh project migration sources").clicked()&&self.migration_job.is_none(){if let Some(root)=self.root.clone(){let(tx,rx)=std::sync::mpsc::sync_channel(1);self.migration_job=Some(rx);let _=std::thread::Builder::new().name("database-migrations".into()).spawn(move||{let migrations=rustpy_db::injection::migrations(&root);let _=tx.send((root,migrations));});}}for migration in &self.migrations{if ui.link(format!("{} · {} · {}",migration.framework,migration.revision,migration.path.display())).clicked(){self.events.push(super::DbEvent::Navigate(migration.path.clone(),1));}for dependency in &migration.dependencies{ui.monospace(dependency);}}ui.label("Source awareness never imports settings or runs migrations. Use the framework task runner for an explicitly selected migration.");});
     }
 }
+
+#[cfg(test)]
+mod connected_routine_tests {
+    use super::*;
+    use crate::db_panel::properties::ui_fixture::Fixture;
+    use rustpy_db::routine::{
+        ParameterMode, Routine, RoutineKind, RoutineParameter, RoutineResultShape,
+    };
+
+    #[test]
+    fn published_routine_and_defaults_fill_the_active_parameter_pane_and_execute_owned_sqlite() {
+        let mut f = Fixture::new();
+        let source = Source {
+            id: 1,
+            name: "Local SQL".into(),
+            file: f.root.path().join("local.sqlite"),
+            ..Default::default()
+        };
+        f.panel.workspace.model.sources.push(source);
+        f.panel.workspace.selected = Some(1);
+        f.panel.workspace.model.settings.parameter_prefix = "@".into();
+        f.frame(vec![]);
+        f.frame(vec![]);
+        f.activate("Connect / New console");
+        assert!(
+            f.panel.workspace.owners.is_empty(),
+            "untrusted panel cannot admit a session"
+        );
+        f.panel.set_database_execution_allowed(true);
+        f.activate("Connect / New console");
+        f.ready();
+        assert_eq!(f.panel.workspace.owners.len(), 1);
+        let active = f.panel.workspace.active.unwrap();
+        f.activate("Connect / New console");
+        f.ready();
+        let inactive = f.panel.workspace.active.unwrap();
+        assert_ne!(active, inactive);
+        f.panel
+            .workspace
+            .owners
+            .iter_mut()
+            .find(|c| c.owner.id == inactive)
+            .unwrap()
+            .sql = "SELECT 'inactive stays unchanged'".into();
+        f.activate(&format!("Local SQL / console {active}"));
+        assert_eq!(f.panel.workspace.active, Some(active));
+        // Isolate the real catalog-button consumer from provider discovery.
+        // SQLite's actual builtin accepts both substr(text,start,length) and
+        // substr(text,start); it independently checks the generated calls below.
+        let parameters: Vec<_> = (1..=3)
+            .map(|ordinal| RoutineParameter {
+                name: format!("input{ordinal}"),
+                data_type: if ordinal == 1 { "text" } else { "integer" }.into(),
+                mode: ParameterMode::In,
+                ordinal,
+                has_default: ordinal == 3,
+                variadic: false,
+                type_schema: String::new(),
+                type_name: String::new(),
+            })
+            .collect();
+        let routine: Routine = serde_json::from_value(serde_json::json!({
+            "kind": RoutineKind::Function,
+            "result_shape": RoutineResultShape::Scalar,
+            "specific_name": "sqlite-builtin-substr",
+            "parameters": parameters,
+            "allowed_default_input_counts": [2]
+        }))
+        .unwrap();
+        let object = Object {
+            routine: Some(routine),
+            related_ddl: vec![],
+            catalog: String::new(),
+            schema: String::new(),
+            name: "substr".into(),
+            kind: "ROUTINE".into(),
+            columns: vec![],
+            keys: vec![],
+            ddl: String::new(),
+        };
+        f.panel.workspace.objects.insert(active, vec![object]);
+        f.frame(vec![]);
+        f.activate("substr · ROUTINE (0 columns)");
+        f.panel
+            .workspace
+            .parameters
+            .insert("stale_from_previous_query".into(), "99".into());
+        f.activate("Run routine…");
+        let console = f
+            .panel
+            .workspace
+            .owners
+            .iter()
+            .find(|c| c.owner.id == active)
+            .unwrap();
+        assert_eq!(console.sql, "SELECT \"substr\"(@arg_1, @arg_2, @arg_3)");
+        assert_eq!(
+            f.panel
+                .workspace
+                .parameters
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["arg_1", "arg_2", "arg_3"]
+        );
+        f.replace_parameter("arg_1", "'héllo'");
+        f.replace_parameter("arg_2", "2");
+        f.replace_parameter("arg_3", "2");
+        assert_eq!(f.panel.workspace.parameters["arg_1"], "'héllo'");
+        f.activate("Execute script");
+        f.ready();
+        let console = f
+            .panel
+            .workspace
+            .owners
+            .iter()
+            .find(|c| c.owner.id == active)
+            .unwrap();
+        assert_eq!(console.results[0].1.rows[0][0].display(), "él");
+        f.activate("Run routine with defaults…");
+        let console = f
+            .panel
+            .workspace
+            .owners
+            .iter()
+            .find(|c| c.owner.id == active)
+            .unwrap();
+        assert_eq!(console.sql, "SELECT \"substr\"(@arg_1, @arg_2)");
+        assert_eq!(
+            f.panel
+                .workspace
+                .parameters
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["arg_1", "arg_2"]
+        );
+        f.replace_parameter("arg_1", "'héllo'");
+        f.replace_parameter("arg_2", "2");
+        f.activate("Execute script");
+        f.ready();
+        let console = f
+            .panel
+            .workspace
+            .owners
+            .iter()
+            .find(|c| c.owner.id == active)
+            .unwrap();
+        assert_eq!(console.results[0].1.rows[0][0].display(), "éllo");
+        assert_eq!(
+            f.panel
+                .workspace
+                .owners
+                .iter()
+                .find(|c| c.owner.id == inactive)
+                .unwrap()
+                .sql,
+            "SELECT 'inactive stays unchanged'"
+        );
+        f.retire();
+    }
+}
