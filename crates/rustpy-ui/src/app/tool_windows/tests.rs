@@ -181,15 +181,20 @@ fn global_modal_hides_native_hosts_and_cancel_restores_levels_without_closing_to
     let saved = serde_json::to_value(&app.layout.tools.saved).unwrap();
     let ctx = context();
     let observe = |app: &mut IdeApp| {
-        ctx.run_ui(egui::RawInput::default(), |ui| {
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
             app.sync_native_tool_modality(ui.ctx());
-        })
+        });
+        let commands = output
+            .viewport_output
+            .iter()
+            .map(|(id, viewport)| (*id, viewport.commands.clone()))
+            .collect::<std::collections::HashMap<_, _>>();
+        output.drop_without_applying_deltas();
+        commands
     };
-    let commands = |output: &egui::FullOutput, id: &str| {
-        output.viewport_output[&egui::ViewportId::from_hash_of(("native-tool", id))]
-            .commands
-            .clone()
-    };
+    let commands =
+        |output: &std::collections::HashMap<egui::ViewportId, Vec<egui::ViewportCommand>>,
+         id: &str| { output[&egui::ViewportId::from_hash_of(("native-tool", id))].clone() };
     // A modal opened after the normal tool frame still suppresses both real
     // native-host destinations; no close or logical placement edit is emitted.
     app.layout.exit_prompt = Some(layout::ExitPrompt {
@@ -212,7 +217,6 @@ fn global_modal_hides_native_hosts_and_cancel_restores_levels_without_closing_to
             .iter()
             .any(|c| matches!(c, egui::ViewportCommand::Close)));
     }
-    hidden.drop_without_applying_deltas();
     assert_eq!(
         serde_json::to_value(&app.layout.tools.saved).unwrap(),
         saved
@@ -231,7 +235,6 @@ fn global_modal_hides_native_hosts_and_cancel_restores_levels_without_closing_to
             .iter()
             .any(|c| matches!(c, egui::ViewportCommand::WindowLevel(actual) if *actual == level)));
     }
-    restored.drop_without_applying_deltas();
     assert_eq!(
         serde_json::to_value(&app.layout.tools.saved).unwrap(),
         saved
@@ -243,16 +246,12 @@ fn global_modal_hides_native_hosts_and_cancel_restores_levels_without_closing_to
     assert!(commands(&quitting, &float)
         .iter()
         .any(|c| matches!(c, egui::ViewportCommand::Visible(false))));
-    quitting.drop_without_applying_deltas();
     app.coordinated_quit_committed = false;
     app.hide_framework_tool(&float);
     let after_close = observe(&mut app);
     assert!(!after_close
-        .viewport_output
         .get(&egui::ViewportId::from_hash_of(("native-tool", &float)))
-        .is_some_and(|output| output
-            .commands
+        .is_some_and(|commands| commands
             .iter()
             .any(|c| matches!(c, egui::ViewportCommand::Visible(true)))));
-    after_close.drop_without_applying_deltas();
 }
