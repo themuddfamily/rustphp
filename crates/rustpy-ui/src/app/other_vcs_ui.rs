@@ -35,7 +35,10 @@ pub(super) struct OtherVcsWorkspace {
 }
 impl IdeApp {
     pub(super) fn other_vcs_process_labels(&self) -> Vec<String> {
-        let mut labels = Vec::new();
+        let mut labels: Vec<_> = other_vcs::runner::poll_retiring()
+            .into_iter()
+            .map(|label| format!("VCS cleanup: {label}"))
+            .collect();
         if let Some(running) = &self.other_vcs_workspace.running {
             labels.push(format!(
                 "{} {} ({})",
@@ -73,7 +76,8 @@ impl IdeApp {
                     .file_changes
                     .iter()
                     .map(|change| (&change.root, &change.path, change.removed))
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>(),
+                other_vcs::runner::poll_retiring()
             )
         )
     }
@@ -189,6 +193,9 @@ impl IdeApp {
         true
     }
     pub(super) fn poll_other_vcs(&mut self, ctx: &egui::Context) {
+        if !other_vcs::runner::poll_retiring().is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(25));
+        }
         let project = self
             .project
             .as_ref()
