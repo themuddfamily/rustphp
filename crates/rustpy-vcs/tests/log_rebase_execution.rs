@@ -195,8 +195,49 @@ fn actual_conflicting_reorder_retains_original_branch_and_public_abort_restores_
     plan.entries.swap(0, 1);
     let (success, output) = finish(repo.start_log_rebase(&plan).unwrap());
     assert!(!success, "dependent reorder must conflict: {output:?}");
-    assert_ne!(native.state(), git2::RepositoryState::Clean);
-    assert!(native.index().unwrap().has_conflicts());
+    assert_ne!(
+        native.state(),
+        git2::RepositoryState::Clean,
+        "failed rewrite must retain real rebase state: {output:?}"
+    );
+    // Seeding used this repository's cached libgit2 index. GitJob executes Git
+    // externally, so refresh that cache before inspecting its on-disk stages.
+    let mut conflicted_index = native.index().unwrap();
+    conflicted_index.read(true).unwrap();
+    assert!(
+        conflicted_index.has_conflicts(),
+        "dependent reorder must publish real index conflicts: {output:?}"
+    );
+    let conflicts = conflicted_index
+        .conflicts()
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(
+        conflicts.iter().any(|conflict| {
+            conflict
+                .ancestor
+                .as_ref()
+                .is_some_and(|entry| entry.path == b"value.txt")
+                && conflict
+                    .our
+                    .as_ref()
+                    .is_some_and(|entry| entry.path == b"value.txt")
+                && conflict
+                    .their
+                    .as_ref()
+                    .is_some_and(|entry| entry.path == b"value.txt")
+        }),
+        "expected three-stage value.txt conflict: {output:?}"
+    );
+    let conflicted_text =
+        std::fs::read_to_string(native.workdir().unwrap().join("value.txt")).unwrap();
+    assert!(
+        conflicted_text.contains("<<<<<<<")
+            && conflicted_text.contains("=======")
+            && conflicted_text.contains(">>>>>>>"),
+        "real worktree conflict markers required: {output:?}"
+    );
     assert_eq!(
         native
             .find_reference(&branch)
