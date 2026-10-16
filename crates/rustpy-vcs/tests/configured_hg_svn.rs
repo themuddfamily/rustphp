@@ -60,6 +60,7 @@ impl Case {
             .tempdir_in(parent)
             .unwrap();
         let hgrc = directory.path().join("private-hgrc");
+        std::fs::create_dir(directory.path().join("svn-config")).unwrap();
         std::fs::write(
             &hgrc,
             "[ui]\nusername = Owned VCS Fixture <owned@example.test>\ninteractive = False\n",
@@ -85,7 +86,21 @@ impl Case {
     fn root(&self) -> &Path {
         self.directory.path()
     }
-    fn execute(&self, plan: CommandPlan, endpoint: &str) -> (Completed, Data) {
+    fn execute(&self, mut plan: CommandPlan, endpoint: &str) -> (Completed, Data) {
+        if self.provider == Provider::Subversion
+            && Path::new(&plan.executable).canonicalize().unwrap() == self.executable
+        {
+            // SVN otherwise creates/reads ~/.subversion even for file://.
+            // Apply its real global option to setup checkout and planned jobs;
+            // svnadmin is a different admitted executable and has no such flag.
+            plan.args.splice(
+                0..0,
+                [
+                    "--config-dir".into(),
+                    self.root().join("svn-config").to_str().unwrap().into(),
+                ],
+            );
+        }
         let format = plan.format;
         let operation = plan.operation;
         let root = plan.root.clone();
