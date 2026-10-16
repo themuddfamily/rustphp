@@ -8,6 +8,14 @@ pub enum RoutineKind {
     Function,
     Procedure,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RoutineResultShape {
+    #[default]
+    Unknown,
+    Scalar,
+    Table,
+    None,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ParameterMode {
     In,
@@ -29,6 +37,8 @@ pub struct RoutineParameter {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Routine {
     pub kind: RoutineKind,
+    #[serde(default)]
+    pub result_shape: RoutineResultShape,
     pub specific_name: String,
     pub parameters: Vec<RoutineParameter>,
     /// Input arities proven unambiguous against a complete captured overload
@@ -67,6 +77,10 @@ pub fn invocation_with_prefix(
     ensure!(
         !name.is_empty() && !name.contains('\0') && !schema.contains('\0'),
         "Invalid routine identity"
+    );
+    ensure!(
+        routine.result_shape != RoutineResultShape::Unknown,
+        "Refresh this routine's signature to determine its result shape before invocation"
     );
     let target = if schema.is_empty() {
         dialect.quote(name)
@@ -141,6 +155,11 @@ pub fn invocation_with_prefix(
     }
     let arguments = args.join(", ");
     let sql = match (routine.kind, dialect) {
+        (RoutineKind::Function, Dialect::SqlServer)
+            if routine.result_shape == RoutineResultShape::Table =>
+        {
+            format!("SELECT * FROM {target}({arguments})")
+        }
         (RoutineKind::Function, Dialect::Oracle) => {
             format!("SELECT {target}({arguments}) FROM dual")
         }
@@ -179,8 +198,10 @@ SELECT current_database(), n.nspname, p.proname, p.prokind::text, p.oid::text,
  AND (SELECT count(*) FROM unnest(COALESCE(p.proallargtypes,p.proargtypes::oid[])) WITH ORDINALITY x(oid,ord)
  WHERE x.ord<=a.ordinality AND COALESCE(p.proargmodes[x.ord],'i') IN ('i','b','v')) > p.pronargs-p.pronargdefaults
  THEN 'true' ELSE 'false' END,
- COALESCE(array_length(p.proallargtypes,1),p.pronargs)::text, count(*) OVER()::text
+ COALESCE(array_length(p.proallargtypes,1),p.pronargs)::text, count(*) OVER()::text,
+ CASE WHEN p.prokind='p' THEN 'none' WHEN p.proretset OR rt.typtype='c' OR rt.typname='record' THEN 'table' ELSE 'scalar' END
 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+JOIN pg_catalog.pg_type rt ON rt.oid=p.prorettype
 LEFT JOIN LATERAL unnest(COALESCE(p.proallargtypes,p.proargtypes::oid[])) WITH ORDINALITY a(type_oid,ordinality) ON true
 LEFT JOIN pg_catalog.pg_type t ON t.oid=a.type_oid
 LEFT JOIN pg_catalog.pg_namespace tn ON tn.oid=t.typnamespace
@@ -197,7 +218,7 @@ pub(crate) fn signature_objects(
     let mut expected = std::collections::BTreeMap::new();
     let total = rows.len();
     for row in rows {
-        ensure!(row.len() >= 14, "Incomplete provider routine metadata");
+        ensure!(row.len() >= 15, "Incomplete provider routine metadata");
         ensure!(
             row[13].parse::<usize>()? == total,
             "Incomplete provider overload family (catalog row limit reached)"
@@ -210,6 +231,16 @@ pub(crate) fn signature_objects(
             "p" => RoutineKind::Procedure,
             _ => bail!("Unknown provider routine kind"),
         };
+        let result_shape = match row[14].as_str() {
+            "scalar" => RoutineResultShape::Scalar,
+            "table" => RoutineResultShape::Table,
+            "none" => RoutineResultShape::None,
+            _ => bail!("Unknown provider routine result shape"),
+        };
+        ensure!(
+            (kind == RoutineKind::Procedure) == (result_shape == RoutineResultShape::None),
+            "Inconsistent provider routine kind/result shape"
+        );
         let arity: usize = row[12].parse()?;
         if let Some(prior) = expected.insert(row[4].clone(), arity) {
             ensure!(prior == arity, "Inconsistent provider routine signature");
@@ -217,6 +248,7 @@ pub(crate) fn signature_objects(
         let object = objects.entry(row[4].clone()).or_insert_with(|| Object {
             routine: Some(Routine {
                 kind,
+                result_shape,
                 specific_name: row[4].clone(),
                 parameters: Vec::new(),
                 allowed_default_input_counts: None,
@@ -230,6 +262,11 @@ pub(crate) fn signature_objects(
             keys: Vec::new(),
             ddl: "-- Use object details for the provider routine definition".into(),
         });
+        let signature = object.routine.as_ref().unwrap();
+        ensure!(
+            signature.kind == kind && signature.result_shape == result_shape,
+            "Inconsistent provider routine signature identity"
+        );
         let ordinal: usize = row[5].parse()?;
         if ordinal == 0 {
             continue;
@@ -339,7 +376,8 @@ SELECT DB_NAME(),s.name,o.name,CASE WHEN o.type IN ('P','PC') THEN 'p' ELSE 'f' 
  COALESCE(p.name,''),CASE WHEN p.is_output=1 THEN 'b' ELSE 'i' END,
  COALESCE(t.name,''),COALESCE(SCHEMA_NAME(t.schema_id),''),COALESCE(t.name,''),
  'false',CAST(COUNT(p.parameter_id) OVER(PARTITION BY o.object_id) AS varchar(20)),
- CAST(COUNT(*) OVER() AS varchar(20))
+ CAST(COUNT(*) OVER() AS varchar(20)),
+ CASE WHEN o.type IN ('IF','TF','FT') THEN 'table' WHEN o.type IN ('P','PC') THEN 'none' ELSE 'scalar' END
 FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id
 LEFT JOIN sys.parameters p ON p.object_id=o.object_id AND p.parameter_id>0
 LEFT JOIN sys.types t ON t.user_type_id=p.user_type_id
@@ -356,7 +394,7 @@ SELECT r.ROUTINE_CATALOG,r.ROUTINE_SCHEMA,r.ROUTINE_NAME,
  CASE p.PARAMETER_MODE WHEN 'OUT' THEN 'o' WHEN 'INOUT' THEN 'b' ELSE 'i' END,
  COALESCE(p.DTD_IDENTIFIER,''),'','','false',
  CAST(COUNT(p.ORDINAL_POSITION) OVER(PARTITION BY r.ROUTINE_CATALOG,r.ROUTINE_SCHEMA,r.SPECIFIC_NAME,r.ROUTINE_TYPE) AS CHAR),
- CAST(COUNT(*) OVER() AS CHAR)
+ CAST(COUNT(*) OVER() AS CHAR),CASE WHEN r.ROUTINE_TYPE='FUNCTION' THEN 'scalar' ELSE 'none' END
 FROM information_schema.ROUTINES r LEFT JOIN information_schema.PARAMETERS p
  ON p.SPECIFIC_CATALOG=r.ROUTINE_CATALOG AND p.SPECIFIC_SCHEMA=r.ROUTINE_SCHEMA
  AND p.SPECIFIC_NAME=r.SPECIFIC_NAME AND p.ROUTINE_TYPE=r.ROUTINE_TYPE AND p.ORDINAL_POSITION>0
@@ -370,7 +408,8 @@ SELECT '',p.OWNER,p.OBJECT_NAME,CASE WHEN p.OBJECT_TYPE='FUNCTION' THEN 'f' ELSE
  COALESCE(a.ARGUMENT_NAME,''),CASE a.IN_OUT WHEN 'OUT' THEN 'o' WHEN 'IN/OUT' THEN 'b' ELSE 'i' END,
  COALESCE(a.DATA_TYPE,''),COALESCE(a.TYPE_OWNER,''),COALESCE(a.TYPE_NAME,''),
  CASE WHEN a.DEFAULTED='Y' THEN 'true' ELSE 'false' END,
- TO_CHAR(COUNT(a.POSITION) OVER(PARTITION BY p.OBJECT_ID,p.SUBPROGRAM_ID)),TO_CHAR(COUNT(*) OVER())
+ TO_CHAR(COUNT(a.POSITION) OVER(PARTITION BY p.OBJECT_ID,p.SUBPROGRAM_ID)),TO_CHAR(COUNT(*) OVER()),
+ CASE WHEN p.OBJECT_TYPE='FUNCTION' THEN 'scalar' ELSE 'none' END
 FROM ALL_PROCEDURES p LEFT JOIN ALL_ARGUMENTS a ON a.OBJECT_ID=p.OBJECT_ID
  AND a.SUBPROGRAM_ID=p.SUBPROGRAM_ID AND a.DATA_LEVEL=0 AND a.POSITION>0
 WHERE p.OBJECT_TYPE IN ('FUNCTION','PROCEDURE') AND p.PROCEDURE_NAME IS NULL
@@ -400,6 +439,11 @@ mod tests {
         let allowed_default_input_counts = Some((0..parameters.len()).collect());
         Routine {
             kind,
+            result_shape: if kind == RoutineKind::Procedure {
+                RoutineResultShape::None
+            } else {
+                RoutineResultShape::Scalar
+            },
             parameters,
             specific_name: "123".into(),
             allowed_default_input_counts,
@@ -499,9 +543,10 @@ mod tests {
                 "false",
                 "1",
                 "2",
+                "scalar",
             ],
             vec![
-                "db", "s", "f", "f", "11", "0", "", "i", "", "", "", "false", "0", "2",
+                "db", "s", "f", "f", "11", "0", "", "i", "", "", "", "false", "0", "2", "scalar",
             ],
         ];
         let objects = signature_objects(
@@ -535,6 +580,7 @@ mod tests {
             "false",
             "2",
             "1",
+            "scalar",
         ];
         assert!(
             signature_objects(vec![row.into_iter().map(str::to_owned).collect()], &[]).is_err()
@@ -571,6 +617,7 @@ mod tests {
                 "false",
                 "2",
                 "3",
+                "scalar",
             ],
             [
                 "db",
@@ -587,6 +634,7 @@ mod tests {
                 "true",
                 "2",
                 "3",
+                "scalar",
             ],
             [
                 "db",
@@ -603,6 +651,7 @@ mod tests {
                 "false",
                 "1",
                 "3",
+                "scalar",
             ],
         ];
         let objects = signature_objects(
@@ -633,7 +682,7 @@ mod tests {
     #[test]
     fn provider_zero_arity_requires_real_metadata_and_keeps_exec_route() {
         let zero = [
-            "db", "dbo", "work", "p", "125", "0", "", "i", "", "", "", "false", "0", "1",
+            "db", "dbo", "work", "p", "125", "0", "", "i", "", "", "", "false", "0", "1", "none",
         ];
         let objects =
             signature_objects(vec![zero.into_iter().map(str::to_owned).collect()], &[]).unwrap();
@@ -657,5 +706,98 @@ mod tests {
         let call = invocation(Dialect::Oracle, "APP", "WORK", routine, false).unwrap();
         assert_eq!(crate::split_statements(&call.sql).len(), 1);
         assert_eq!(call.sql, "CALL \"APP\".\"WORK\"()");
+    }
+}
+
+#[cfg(test)]
+mod table_function_tests {
+    use super::*;
+    #[test]
+    fn sqlserver_table_functions_keep_zero_and_multiple_argument_table_calls() {
+        let rows = [
+            [
+                "db",
+                "odd]schema",
+                "zero]items",
+                "f",
+                "200",
+                "0",
+                "",
+                "i",
+                "",
+                "",
+                "",
+                "false",
+                "0",
+                "3",
+                "table",
+            ],
+            [
+                "db", "dbo", "items", "f", "201", "1", "@low", "i", "int", "sys", "int", "false",
+                "2", "3", "table",
+            ],
+            [
+                "db", "dbo", "items", "f", "201", "2", "@label", "i", "nvarchar", "sys",
+                "nvarchar", "false", "2", "3", "table",
+            ],
+        ];
+        let objects = signature_objects(
+            rows.into_iter()
+                .map(|r| r.into_iter().map(str::to_owned).collect())
+                .collect(),
+            &[],
+        )
+        .unwrap();
+        let zero = objects.iter().find(|o| o.name == "zero]items").unwrap();
+        let signature = zero.routine.as_ref().unwrap();
+        assert_eq!(signature.result_shape, RoutineResultShape::Table);
+        let call = invocation(
+            Dialect::SqlServer,
+            &zero.schema,
+            &zero.name,
+            signature,
+            false,
+        )
+        .unwrap();
+        assert_eq!(call.sql, "SELECT * FROM [odd]]schema].[zero]]items]()");
+        assert!(call.parameters.is_empty());
+        let items = objects.iter().find(|o| o.name == "items").unwrap();
+        let signature = items.routine.as_ref().unwrap();
+        let call = invocation(
+            Dialect::SqlServer,
+            &items.schema,
+            &items.name,
+            signature,
+            false,
+        )
+        .unwrap();
+        assert_eq!(call.sql, "SELECT * FROM [dbo].[items](:arg_1, :arg_2)");
+        let values = [
+            ("arg_1".into(), "3".into()),
+            ("arg_2".into(), "'quote '''' ; stays data'".into()),
+        ]
+        .into_iter()
+        .collect();
+        let bound = crate::injection::bind_user_parameters(&call.sql, ":", &values).unwrap();
+        assert_eq!(
+            bound,
+            "SELECT * FROM [dbo].[items](3, 'quote '''' ; stays data')"
+        );
+        let mut scalar = signature.clone();
+        scalar.result_shape = RoutineResultShape::Scalar;
+        assert_eq!(
+            invocation(Dialect::SqlServer, "dbo", "scalar", &scalar, false)
+                .unwrap()
+                .sql,
+            "SELECT [dbo].[scalar](:arg_1, :arg_2)"
+        );
+        let restored: Routine =
+            serde_json::from_slice(&serde_json::to_vec(signature).unwrap()).unwrap();
+        assert_eq!(restored.result_shape, RoutineResultShape::Table);
+        let mut legacy = serde_json::to_value(signature).unwrap();
+        legacy.as_object_mut().unwrap().remove("result_shape");
+        let legacy: Routine = serde_json::from_value(legacy).unwrap();
+        assert_eq!(legacy.result_shape, RoutineResultShape::Unknown);
+        assert!(invocation(Dialect::SqlServer, "dbo", "items", &legacy, false).is_err());
     }
 }

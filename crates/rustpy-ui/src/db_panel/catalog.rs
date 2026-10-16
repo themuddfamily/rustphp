@@ -73,7 +73,7 @@ impl DatabaseWorkspace {
                                     }
                                     if object.kind == "ROUTINE" {
                                         if let Some(signature) = &object.routine {
-                                            ui.label(format!("{:?}", signature.kind));
+                                            ui.label(format!("{:?} · {:?}", signature.kind, signature.result_shape));
                                             for parameter in &signature.parameters {
                                                 ui.label(format!("{} · {:?} {}: {}{}", parameter.ordinal,
                                                     parameter.mode, parameter.name, parameter.data_type,
