@@ -165,6 +165,24 @@ fn docker_run_prefix(candidate: &RemoteCandidate) -> Result<Vec<String>, String>
     }
     Ok(args)
 }
+// Compose owns container CPU limits in its captured service definition. These
+// exec options constrain the actual interpreter process without creating a service.
+fn compose_exec_prefix(candidate: &RemoteCandidate) -> Result<Vec<String>, String> {
+    let mut args = vec!["compose".into(), "exec".into(), "-T".into()];
+    let resources = candidate
+        .docker
+        .as_ref()
+        .and_then(|transport| transport.resources.as_ref());
+    if let Some(resources) = resources {
+        resources.validate()?;
+        args.extend(resources.environment_args());
+    }
+    args.extend(["--".into(), candidate.target.clone()]);
+    if let Some(resources) = resources {
+        args.extend(resources.process_prefix()?);
+    }
+    Ok(args)
+}
 impl RemoteCandidate {
     pub fn label(&self) -> String {
         format!("{:?}: {}", self.kind, self.target)
@@ -186,7 +204,7 @@ impl RemoteCandidate {
             return Err("Choose an absolute project directory".into());
         }
         if let Some(docker) = &self.docker {
-            if self.kind != RemoteKind::Docker
+            if !matches!(self.kind, RemoteKind::Docker | RemoteKind::Compose)
                 || !docker.executable.is_absolute()
                 || !docker.executable.is_file()
                 || docker
@@ -196,7 +214,7 @@ impl RemoteCandidate {
                     .any(char::is_control)
             {
                 return Err(
-                    "Docker transport requires its installed absolute CLI and a Docker target"
+                    "Docker transport requires its installed absolute CLI and a Docker or Compose target"
                         .into(),
                 );
             }
@@ -267,17 +285,7 @@ pub fn install_wrapper(candidate: &RemoteCandidate, directory: &Path) -> Result<
             true,
         ),
         RemoteKind::Docker => ("docker", docker_run_prefix(candidate)?, false),
-        RemoteKind::Compose => (
-            "docker",
-            vec![
-                "compose".into(),
-                "exec".into(),
-                "-T".into(),
-                "--".into(),
-                candidate.target.clone(),
-            ],
-            false,
-        ),
+        RemoteKind::Compose => ("docker", compose_exec_prefix(candidate)?, false),
         RemoteKind::Wsl => (
             "wsl.exe",
             if candidate.target.is_empty() {
@@ -483,7 +491,7 @@ fn install_windows_wrapper(
     let key = format!("{:x}", Sha256::digest(&bytes));
     std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let adapter = directory.join(format!("remote-{key}.py"));
-    let config = serde_json::json!({"tool":tool, "candidate":candidate, "docker_prefix":docker_run_prefix(candidate)?});
+    let config = serde_json::json!({"tool":tool, "candidate":candidate, "docker_prefix":docker_run_prefix(candidate)?, "compose_prefix":compose_exec_prefix(candidate)?});
     let config_literal = serde_json::to_string(&config.to_string()).map_err(|e| e.to_string())?;
     let script = format!(
         r#"import json, shlex, subprocess, sys
@@ -499,7 +507,7 @@ elif kind == 'ssh':
 elif kind == 'docker':
     args = config['docker_prefix'] + python
 elif kind == 'compose':
-    args = ['compose', 'exec', '-T', '--', target] + python
+    args = config['compose_prefix'] + python
 elif kind == 'vagrant':
     args = ['ssh', target, '-c', shlex.join(python)]
 else:
