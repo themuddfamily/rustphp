@@ -824,7 +824,7 @@ impl IdeApp {
             Ok((directory, input)) => {
                 let temporary_output = directory.path().join(format!("output.{format}"));
                 let cwd = file.and_then(Path::parent).unwrap_or(&root).to_path_buf();
-                let args = vec![
+                let mut args = vec![
                     "--from=gfm+tex_math_dollars".into(),
                     input.to_string_lossy().into_owned(),
                     "--standalone".into(),
@@ -833,6 +833,9 @@ impl IdeApp {
                     "--resource-path".into(),
                     cwd.to_string_lossy().into_owned(),
                 ];
+                if format == "pdf" && !self.settings.markdown.pdf_engine.trim().is_empty() {
+                    args.push(format!("--pdf-engine={}", self.settings.markdown.pdf_engine));
+                }
                 let cfg = RunConfig {
                     name: format!("Markdown: export {format}"),
                     kind: RunConfigKind::Program {
@@ -1029,6 +1032,7 @@ impl IdeApp {
         );
         for (label, value) in [
             ("Pandoc executable", &mut settings.pandoc),
+            ("PDF engine executable (empty = Pandoc default)", &mut settings.pdf_engine),
             ("KaTeX asset directory URL", &mut settings.katex_assets),
             ("Mermaid module URL", &mut settings.mermaid_script),
             (
