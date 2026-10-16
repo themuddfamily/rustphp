@@ -8,12 +8,15 @@ struct Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
+        self.app.cancel_run_workflows();
         for session in &mut self.app.run_panel.sessions {
             session.stop();
         }
         // Retain every session and its project files on assertion failure until
         // the shared supervisor acknowledges process/tree/pipe retirement.
-        while self.app.run_panel.has_running() {
+        let context = egui::Context::default();
+        while self.app.run_workflows_pending() || self.app.run_panel.has_running() {
+            self.app.poll_run_workflows(&context);
             self.app.run_panel.poll();
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -25,6 +28,22 @@ impl Fixture {
         let source = std::fs::read_to_string(path).unwrap();
         let id = self.app.next_session_id;
         self.app.framework_launch(key);
+        let context = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            self.app.poll_run_workflows(&context);
+            self.app.run_panel.poll();
+            if self.app.run_panel.launcher.launched.contains_key(&id)
+                && self.app.run_panel.sessions.iter().any(|session| session.id == id)
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "real framework workflow did not publish its captured session"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let config = self
             .app
             .run_panel
