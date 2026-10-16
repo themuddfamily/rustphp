@@ -10,6 +10,37 @@ use rustpy_deploy::{
 };
 use rustpy_project::interpreter_remote::{discover_configured, RemoteCandidate, RemoteKind};
 use rustpy_run::process_owner::ProcessOwner;
+use rustpy_ui::external_tools::{execution_plan, output_source_path, ExecutionPlan, MacroContext};
+
+fn external_run(plan: &ExecutionPlan, root: &Path) -> rustpy_run::RunSession {
+    let mut session = rustpy_run::RunSession::spawn(390, &plan.config, None, root);
+    let captured = session.process_id().and_then(identity);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while session.is_running() && Instant::now() < deadline {
+        session.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if session.is_running() {
+        session.stop();
+        let retirement = Instant::now() + Duration::from_secs(5);
+        while session.is_running() && Instant::now() < retirement {
+            session.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!(
+            "actual SSH external tool exceeded deadline: {:?}",
+            session.status
+        );
+    }
+    session.poll();
+    if let Some(captured) = captured {
+        assert!(
+            retired(captured),
+            "external tool SSH child physically retired"
+        );
+    }
+    session
+}
 
 fn executable(name: &str) -> PathBuf {
     let path = PathBuf::from(
@@ -298,6 +329,112 @@ fn configured_real_openssh_sdk_sftp_host_key_and_owned_retirement() {
         assert_eq!(metadata.sysconfig, local_metadata.sysconfig);
         assert_eq!(metadata.bits, local_metadata.bits);
         assert_eq!(metadata.interpreter.path, adapter);
+
+        // Actual persisted external-tool plan -> RunSession -> real SSH. The
+        // default transfer context here proves the explicit config owns -F.
+        let local_project = root.join("local tool project");
+        std::fs::create_dir(&local_project).unwrap();
+        let local_source = local_project.join("π diagnostic.py");
+        std::fs::write(&local_source, "# actual external tool source\n").unwrap();
+        let remote_root = path("remote/tool work");
+        transport.mkdirs(&remote_root).unwrap();
+        let remote_source = format!("{remote_root}/π diagnostic.py");
+        transport.upload(&local_source, &remote_source).unwrap();
+        let inert = format!("π ' ; $(touch {})", quote(&path("must-not-exist")));
+        let context = MacroContext {
+            file: Some(local_source.clone()), project_root: Some(local_project.clone()),
+            prompt: Some(inert.clone()),
+            selected_text: Some("import json,os,sys;print('ACTUAL_EXTERNAL_TOOL='+json.dumps(dict(argv=sys.argv[1:],cwd=os.getcwd(),value=os.environ.get('OWNED_TOOL_VALUE'),home=os.environ.get('HOME'))));print('REMOTE_DIAGNOSTIC '+sys.argv[1]+':7:3:');print('ACTUAL_EXTERNAL_TOOL_STDERR',file=sys.stderr)".into()),
+            ..Default::default()
+        };
+        let mut tool = rustpy_settings::ExternalTool {
+            name: "Actual private-config SSH external tool".into(),
+            program: python.to_string_lossy().into_owned(),
+            arguments: "-I -c $SelectedText$ $FilePath$ $Prompt$".into(),
+            working_dir: "$ProjectFileDir$".into(),
+            ..Default::default()
+        };
+        tool.options.inherit_environment = false;
+        tool.options
+            .environment
+            .insert("OWNED_TOOL_VALUE".into(), "$Prompt$".into());
+        tool.options.output_filters =
+            vec!["^REMOTE_DIAGNOSTIC $FILE_PATH$:$LINE$:$COLUMN$:$".into()];
+        tool.options.ssh = Some(rustpy_settings::external_tools::Ssh {
+            host: "127.0.0.1".into(),
+            port,
+            user: user.clone(),
+            key_file: Some(root.join("user")),
+            ssh_program: ssh.to_string_lossy().into_owned(),
+            ssh_config_file: Some(client_config.clone()),
+            remote_project_root: remote_root.clone(),
+            remote_interpreter: python.to_string_lossy().into_owned(),
+            ..Default::default()
+        });
+        let plan = rustpy_deploy::transfer::with_context(Default::default(), || {
+            execution_plan(&tool, &context)
+        })
+        .unwrap();
+        let completed = external_run(&plan, &local_project);
+        assert_eq!(
+            completed.status,
+            rustpy_run::SessionStatus::Exited(0),
+            "{}",
+            completed.console.text()
+        );
+        let stdout = completed
+            .output
+            .iter()
+            .filter(|chunk| chunk.kind == rustpy_run::OutputKind::Stdout)
+            .map(|chunk| chunk.text.as_str())
+            .collect::<String>();
+        let stderr = completed
+            .output
+            .iter()
+            .filter(|chunk| chunk.kind == rustpy_run::OutputKind::Stderr)
+            .map(|chunk| chunk.text.as_str())
+            .collect::<String>();
+        let receipt = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("ACTUAL_EXTERNAL_TOOL="))
+            .expect("actual remote Python must publish receipt");
+        let receipt: serde_json::Value = serde_json::from_str(receipt).unwrap();
+        assert_eq!(receipt["argv"], serde_json::json!([remote_source, inert]));
+        assert_eq!(receipt["cwd"], remote_root);
+        assert_eq!(receipt["value"], context.prompt.as_deref().unwrap());
+        assert!(
+            receipt["home"].is_null(),
+            "remote environment inheritance must actually be disabled"
+        );
+        assert!(stderr.contains("ACTUAL_EXTERNAL_TOOL_STDERR"));
+        assert!(
+            !root.join("must-not-exist").exists(),
+            "macro argv/environment values must never execute shell syntax"
+        );
+        let filter = regex::Regex::new(&plan.links.filters[0]).unwrap();
+        let diagnostic = stdout
+            .lines()
+            .find_map(|line| filter.captures(line))
+            .expect("actual captured output must match configured production filter");
+        assert_eq!(&diagnostic["line"], "7");
+        assert_eq!(&diagnostic["column"], "3");
+        assert_eq!(
+            output_source_path(Path::new(&diagnostic["path"]), &plan.links),
+            Some(local_source)
+        );
+        assert_eq!(
+            output_source_path(Path::new("/outside/mapping.py"), &plan.links),
+            None
+        );
+        std::fs::write(&known, known_line("wrong-host.pub")).unwrap();
+        let rejected = external_run(&plan, &local_project);
+        assert!(matches!(rejected.status, rustpy_run::SessionStatus::Exited(code) if code != 0));
+        assert!(
+            !rejected.console.text().contains("ACTUAL_EXTERNAL_TOOL="),
+            "changed key must prevent remote tool execution"
+        );
+        assert!(rejected.console.text().to_lowercase().contains("host key"));
+        std::fs::write(&known, known_line("host.pub")).unwrap();
 
         let marker = root.join("owned-python.pid");
         let source = format!(

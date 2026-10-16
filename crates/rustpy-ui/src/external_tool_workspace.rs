@@ -7,7 +7,7 @@ use rustpy_settings::{
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ConsoleLinks {
+pub struct ConsoleLinks {
     pub filters: Vec<String>,
     pub local_cwd: Option<PathBuf>,
     pub remote_cwd: Option<String>,
@@ -115,7 +115,7 @@ pub(crate) fn remote_path(path: &Path, mappings: &[PathMapping]) -> Result<PathB
     Err(format!("No SSH path mapping for {}", path.display()))
 }
 /// Paths outside a remote mapping never silently open an unrelated local file.
-pub(crate) fn output_path(path: &Path, links: &ConsoleLinks) -> Option<PathBuf> {
+pub fn output_path(path: &Path, links: &ConsoleLinks) -> Option<PathBuf> {
     if let Some(cwd) = &links.remote_cwd {
         let text = path.to_string_lossy().into_owned();
         let absolute = normalized_remote(&if text.starts_with('/') {
@@ -227,7 +227,21 @@ pub(crate) fn ssh_invocation(
         quote(&cwd),
         argv.join(" ")
     );
-    let command = rustpy_deploy::ssh::ssh_command(&target, &rustpy_deploy::ssh::remote_sh(&script));
+    let mut captured = rustpy_deploy::transfer::current();
+    if let Some(config) = &ssh.ssh_config_file {
+        let text = config
+            .to_str()
+            .ok_or("SSH config path must be valid UTF-8")?;
+        if !config.is_absolute() || text.chars().any(char::is_control) || !config.is_file() {
+            return Err(
+                "Select an existing absolute SSH config file without control characters".into(),
+            );
+        }
+        captured.options.ssh_config_file = text.to_owned();
+    }
+    let command = rustpy_deploy::transfer::with_context(captured, || {
+        rustpy_deploy::ssh::ssh_command(&target, &rustpy_deploy::ssh::remote_sh(&script))
+    });
     Ok(Invocation {
         program: PathBuf::from(&ssh.ssh_program),
         args: command.args,
@@ -252,12 +266,12 @@ pub(crate) fn invocation(
 }
 
 #[derive(Debug)]
-pub(crate) struct Plan {
+pub struct Plan {
     pub config: rustpy_project::RunConfig,
     pub links: ConsoleLinks,
 }
 #[derive(Debug)]
-pub(crate) enum PlanError {
+pub enum PlanError {
     Invocation(InvocationError),
     Invalid(String),
 }
@@ -295,7 +309,9 @@ pub(crate) fn plan_with_ssh_confirmation(
     Ok(prepared)
 }
 
-pub(crate) fn plan(tool: &ExternalTool, ctx: &MacroContext) -> Result<Plan, PlanError> {
+/// Prepare a captured launch without executing it. Callers still own project
+/// trust admission and RunSession retirement; headless SSH refuses unknown keys.
+pub fn plan(tool: &ExternalTool, ctx: &MacroContext) -> Result<Plan, PlanError> {
     let filters = validate(tool).map_err(PlanError::Invalid)?;
     if tool.program.trim().is_empty() {
         return Err(PlanError::Invocation(InvocationError::NoProgram));
@@ -436,7 +452,7 @@ mod tests {
         assert!(!plan.config.show_console_on_stderr);
     }
     #[test]
-    fn ssh_plan_executes_remote_argv_and_maps_output_back() {
+    fn ssh_plan_quotes_remote_argv_and_maps_output_back() {
         let mut tool = tool();
         tool.options.ssh = Some(Ssh {
             host: "build.example".into(),
@@ -474,6 +490,43 @@ mod tests {
             output_path(Path::new("../../etc/passwd"), &planned.links),
             None
         );
+    }
+    #[test]
+    fn explicit_ssh_config_is_validated_and_scoped_to_its_plan() {
+        let directory = tempfile::tempdir().unwrap();
+        let selected = directory.path().join("private ssh config");
+        std::fs::write(&selected, "Host *\n  BatchMode yes\n").unwrap();
+        let mut tool = tool();
+        tool.options.ssh = Some(Ssh {
+            host: "build.example".into(),
+            remote_project_root: "/srv/project".into(),
+            ssh_config_file: Some(selected.clone()),
+            ..Default::default()
+        });
+        let before = rustpy_deploy::transfer::current().options.ssh_config_file;
+        let planned = plan(&tool, &context()).unwrap();
+        let rustpy_project::RunConfigKind::Program { args, .. } = planned.config.kind else {
+            panic!("SSH program")
+        };
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "-F" && Path::new(&pair[1]) == selected.as_path()));
+        assert_eq!(
+            rustpy_deploy::transfer::current().options.ssh_config_file,
+            before
+        );
+        for rejected in [
+            PathBuf::from("relative-config"),
+            directory.path().join("missing"),
+            directory.path().join("bad\nconfig"),
+        ] {
+            tool.options.ssh.as_mut().unwrap().ssh_config_file = Some(rejected);
+            assert!(plan(&tool, &context()).is_err());
+            assert_eq!(
+                rustpy_deploy::transfer::current().options.ssh_config_file,
+                before
+            );
+        }
     }
     #[test]
     fn longest_mapping_is_source_authoritative() {

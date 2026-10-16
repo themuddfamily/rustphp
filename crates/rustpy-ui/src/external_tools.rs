@@ -18,6 +18,12 @@ use rustpy_settings::ExternalTool;
 
 use crate::actions::{KeyChord, Keymap};
 
+// One launch authority shared by the IDE, prerequisite jobs and admitted hosts.
+pub use crate::external_tool_workspace::{
+    output_path as output_source_path, plan as execution_plan, ConsoleLinks, Plan as ExecutionPlan,
+    PlanError as ExecutionPlanError,
+};
+
 /// Values the `$Macro$`s expand to, gathered by the application when a tool runs.
 #[derive(Clone, Debug, Default)]
 pub struct MacroContext {

@@ -37,6 +37,8 @@ pub struct Ssh {
     pub user: String,
     pub key_file: Option<PathBuf>,
     pub ssh_program: String,
+    /// Explicit local OpenSSH configuration; None keeps normal SSH config lookup.
+    pub ssh_config_file: Option<PathBuf>,
     pub remote_project_root: String,
     pub remote_interpreter: String,
     pub mappings: Vec<PathMapping>,
@@ -49,6 +51,7 @@ impl Default for Ssh {
             user: String::new(),
             key_file: None,
             ssh_program: "ssh".into(),
+            ssh_config_file: None,
             remote_project_root: String::new(),
             remote_interpreter: String::new(),
             mappings: vec![],
@@ -76,6 +79,7 @@ mod tests {
         let options = Options {
             ssh: Some(Ssh {
                 host: "build.example".into(),
+                ssh_config_file: Some("/private/ssh/config".into()),
                 ..Default::default()
             }),
             ..Default::default()

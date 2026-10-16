@@ -86,6 +86,16 @@ pub(crate) fn options(ui: &mut egui::Ui, tool: &mut ExternalTool) {
                 ui.label("Local SSH executable");
                 ui.text_edit_singleline(&mut ssh.ssh_program);
                 ui.end_row();
+                ui.label("Local SSH config file (optional, absolute)");
+                let mut config = ssh
+                    .ssh_config_file
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default();
+                if ui.text_edit_singleline(&mut config).changed() {
+                    ssh.ssh_config_file = (!config.is_empty()).then(|| config.into());
+                }
+                ui.end_row();
                 ui.label("Remote project root");
                 ui.text_edit_singleline(&mut ssh.remote_project_root);
                 ui.end_row();
