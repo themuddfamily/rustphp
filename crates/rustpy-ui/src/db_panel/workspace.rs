@@ -1,9 +1,9 @@
 //! Database workspace consumer. Native handles never leave the retained worker.
 use super::{DbEvent, DbPanel};
 use rustpy_db::{
+    QueryResult,
     session::{Reply, Request, Session},
     workspace::*,
-    QueryResult,
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -12,6 +12,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct DatabaseWorkspace {
     pub model: Workspace,
+    pub(super) native: super::native::NativeWorkspace,
     pub root: Option<PathBuf>,
     pub owners: Vec<Console>,
     pub retired: Vec<Console>,
@@ -141,6 +142,7 @@ impl DatabaseWorkspace {
         if self.root.as_deref() == Some(root) {
             return;
         }
+        self.native.project_changed();
         for mut owner in self.owners.drain(..) {
             owner.owner.stop();
             self.retired.push(owner);
@@ -183,6 +185,8 @@ impl DatabaseWorkspace {
         }
     }
     pub fn poll(&mut self) {
+        self.native
+            .poll(self.root.as_deref(), self.admitted, &self.model.sources);
         for console in &mut self.owners {
             for reply in console.owner.poll() {
                 match reply {
@@ -282,6 +286,44 @@ impl DatabaseWorkspace {
         }
     }
     pub(super) fn connect(&mut self, source: Source) -> Result<(), String> {
+        if self.owners.len() + self.native.tab_count() >= 32
+            || self.owners.iter().filter(|c| c.owner.alive()).count()
+                + self.retired.len()
+                + self.native.live_count()
+                >= 16
+        {
+            return Err(
+                "Close retained database tabs or wait for retiring sessions before opening another"
+                    .into(),
+            );
+        }
+        if !source.ddl_only && matches!(source.dialect, Dialect::Redis | Dialect::Mongo) {
+            if !self.admitted {
+                return Err("Trust this project before opening a native database session".into());
+            }
+            let root = self
+                .root
+                .as_deref()
+                .ok_or("Open a project before connecting a native source")?;
+            let id = self
+                .next
+                .checked_add(1)
+                .ok_or("Database session ID limit reached")?;
+            self.native.connect(
+                id,
+                source.clone(),
+                std::mem::take(&mut self.secret),
+                root,
+                std::time::Duration::from_secs(
+                    self.model.settings.timeout_seconds.clamp(1, 300) as u64
+                ),
+            )?;
+            self.next = id;
+            self.active = Some(id);
+            self.selected = Some(source.id);
+            self.table = None;
+            return Ok(());
+        }
         if self.owners.len() >= 32 {
             return Err("Close retained console tabs before opening more (limit 32)".into());
         }
@@ -399,6 +441,7 @@ impl DatabaseWorkspace {
             .iter()
             .find(|c| Some(c.owner.id) == self.active)
             .map(|c| c.owner.source.dialect)
+            .or_else(|| self.native.source(self.active).map(|source| source.dialect))
             .unwrap_or_default()
     }
     pub(super) fn result_object(&self) -> Option<&Object> {
@@ -421,6 +464,9 @@ impl DbPanel {
     pub(crate) fn set_database_execution_allowed(&mut self, allowed: bool) {
         self.execution_allowed = allowed;
         self.workspace.admitted = allowed;
+        if !allowed {
+            self.workspace.native.stop_all();
+        }
     }
     pub(crate) fn poll_database(&mut self) {
         self.workspace.poll();
@@ -439,6 +485,7 @@ impl DbPanel {
                     c.owner.stopping,
                 )
             })
+            .chain(self.workspace.native.rows())
             .chain(
                 self.workspace
                     .extractor_id
@@ -447,6 +494,11 @@ impl DbPanel {
             .collect()
     }
     pub(crate) fn select_database_owner(&mut self, id: u64) -> bool {
+        if let Some(source) = self.workspace.native.source(Some(id)) {
+            self.workspace.active = Some(id);
+            self.workspace.selected = Some(source.id);
+            return true;
+        }
         let Some(console) = self
             .workspace
             .owners
@@ -460,6 +512,7 @@ impl DbPanel {
         true
     }
     pub(crate) fn stop_database(&mut self, id: u64) {
+        self.workspace.native.stop(id);
         if let Some(c) = self
             .workspace
             .owners
@@ -476,6 +529,7 @@ impl DbPanel {
         }
     }
     pub(crate) fn stop_all_database(&mut self) {
+        self.workspace.native.stop_all();
         for c in self
             .workspace
             .owners
@@ -488,8 +542,16 @@ impl DbPanel {
             let _ = p.kill();
         }
     }
+    pub(crate) fn database_native_pending_changes(&self) -> usize {
+        self.workspace.native.pending_changes()
+    }
+    pub(crate) fn database_native_stamps(&self) -> Vec<String> {
+        self.workspace.native.stamps()
+    }
     pub(crate) fn database_pending_changes(&self) -> usize {
-        self.workspace.changes.len() + self.workspace.owners.iter().filter(|c| c.dirty).count()
+        self.workspace.changes.len()
+            + self.workspace.owners.iter().filter(|c| c.dirty).count()
+            + self.workspace.native.pending_changes()
     }
     pub(crate) fn database_has_owners(&self) -> bool {
         !self.database_owners().is_empty() || self.workspace.extractor_process.is_some()
@@ -671,6 +733,7 @@ impl DbPanel {
                 }
             }
         });
+        w.native.tabs(ui, &mut w.active, w.root.as_deref());
         ui.horizontal_wrapped(|ui| {
             for console in &w.owners {
                 if ui
@@ -692,11 +755,21 @@ impl DbPanel {
         });
         ui.horizontal(|ui| {
             if ui.button("Refresh").clicked() {
-                w.send(Request::Catalog);
+                if let Some(id) = w.active.filter(|_| w.native.contains(w.active)) {
+                    w.native.refresh(id);
+                } else {
+                    w.send(Request::Catalog);
+                }
             }
             if ui.button("Close inactive console tab").clicked() {
                 if let Some(id) = w.active {
-                    if w.owners
+                    if w.native.contains(Some(id)) {
+                        match w.native.close_inactive(id) {
+                            Ok(()) => w.active = None,
+                            Err(error) => w.last_error = error,
+                        }
+                    } else if w
+                        .owners
                         .iter()
                         .find(|c| c.owner.id == id)
                         .is_some_and(|c| !c.owner.alive())
@@ -710,26 +783,39 @@ impl DbPanel {
                 }
             }
             if ui.button("Disconnect / Cancel").clicked() {
+                if let Some(id) = w.active {
+                    w.native.stop(id);
+                }
                 if let Some(c) = w.owners.iter_mut().find(|c| Some(c.owner.id) == w.active) {
                     c.owner.stop();
                 }
             }
-            ui.label("Speed search");
-            ui.text_edit_singleline(&mut w.search);
-        });
-        ui.horizontal(|ui| {
-            ui.label("Schemas (comma separated)");
-            ui.text_edit_singleline(&mut w.schema_filter);
-            if ui.button("Edit selected schemas…").clicked() {
-                w.edit_selected_schemas();
+            if !w.native.contains(w.active) {
+                ui.label("Speed search");
+                ui.text_edit_singleline(&mut w.search);
             }
         });
-        w.catalog_ui(ui);
-        w.migrations_ui(ui);
-        w.console_ui(ui);
-        w.grid_ui(ui);
-        w.pending_ui(ui);
-        w.design_ui(ui);
+        if !w.native.contains(w.active) {
+            ui.horizontal(|ui| {
+                ui.label("Schemas (comma separated)");
+                ui.text_edit_singleline(&mut w.schema_filter);
+                if ui.button("Edit selected schemas…").clicked() {
+                    w.edit_selected_schemas();
+                }
+            });
+        }
+        if let Some(id) = w.active.filter(|_| w.native.contains(w.active)) {
+            w.native
+                .poll(w.root.as_deref(), w.admitted, &w.model.sources);
+            w.native.ui(ui, id, w.admitted);
+        } else {
+            w.catalog_ui(ui);
+            w.migrations_ui(ui);
+            w.console_ui(ui);
+            w.grid_ui(ui);
+            w.pending_ui(ui);
+            w.design_ui(ui);
+        }
         if !w.last_error.is_empty() {
             ui.colored_label(egui::Color32::LIGHT_RED, &w.last_error);
         }

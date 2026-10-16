@@ -8,6 +8,7 @@ use crate::theme::UiTheme;
 mod catalog;
 mod console;
 mod grid;
+mod native;
 mod plan;
 mod properties;
 mod workspace;
@@ -50,7 +51,8 @@ impl DbPanel {
                     self.workspace
                         .owners
                         .iter()
-                        .any(|c| c.owner.source == *source && c.owner.alive() && !c.owner.stopping),
+                        .any(|c| c.owner.source == *source && c.owner.alive() && !c.owner.stopping)
+                        || self.workspace.native.source_running(source),
                 )
             })
             .collect()
@@ -69,7 +71,7 @@ impl DbPanel {
         self.workspace.selected = Some(source.id);
         self.selected_source = Some(source.name.clone());
         self.show_console = true;
-        self.workspace.active = None;
+        self.workspace.active = self.workspace.native.source_owner(&source);
         if let Some(c) = self
             .workspace
             .owners
@@ -95,6 +97,16 @@ impl DbPanel {
         self.workspace.connect(source)
     }
     pub(crate) fn disconnect_service(&mut self, id: &str) {
+        if let Some(source) = self
+            .workspace
+            .model
+            .sources
+            .iter()
+            .find(|source| serde_json::to_string(source).ok().as_deref() == Some(id))
+            .cloned()
+        {
+            self.workspace.native.stop_source(&source);
+        }
         for console in &mut self.workspace.owners {
             if serde_json::to_string(&console.owner.source).ok().as_deref() == Some(id) {
                 console.owner.stop();

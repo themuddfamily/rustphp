@@ -8,13 +8,21 @@ impl DatabaseWorkspace {
         egui::CollapsingHeader::new("Data Source Properties → Options → Introspection").default_open(true).show(ui,|ui|{
         ui.horizontal(|ui|{let name_label=ui.label("Name");ui.add(egui::TextEdit::singleline(&mut self.draft.name).id_salt("database-source-name")).labelled_by(name_label.id);egui::ComboBox::from_id_salt("database-dialect").selected_text(format!("{:?}",self.draft.dialect)).show_ui(ui,|ui|{for d in Dialect::ALL{ui.selectable_value(&mut self.draft.dialect,*d,format!("{d:?}"));}});ui.checkbox(&mut self.draft.ddl_only,"Offline DDL data source");});
         if self.draft.dialect==Dialect::Sqlite||self.draft.ddl_only{let mut file=self.draft.file.display().to_string();ui.horizontal(|ui|{let file_label=ui.label("File");if ui.add(egui::TextEdit::singleline(&mut file).id_salt("database-source-file")).labelled_by(file_label.id).changed(){self.draft.file=file.into();}});}else{
-            ui.label("External SQL/document sources use a registered native ODBC driver. MongoDB/Redis/Cassandra need a vendor SQL/ODBC driver; install it outside RustPy. H2 and Big Data Tools have no built-in adapter.");
+            let native=matches!(self.draft.dialect,Dialect::Mongo|Dialect::Redis);
+            if native {
+                ui.label("Redis / MongoDB connection. Changes apply immediately. Credentials are used only for this session.");
+                if self.draft.port==0 {self.draft.port=if self.draft.dialect==Dialect::Redis {6379}else{27017};}
+            } else {
+            ui.label("External SQL sources use a registered native ODBC driver. Cassandra needs a vendor SQL/ODBC driver. H2 and Big Data Tools have no built-in adapter.");
             ui.horizontal(|ui|{ui.label("Driver");ui.text_edit_singleline(&mut self.draft.driver);if ui.button("List installed drivers").clicked()&&self.drivers.is_none(){let(tx,rx)=std::sync::mpsc::sync_channel(1);self.drivers=Some(rx);let _=std::thread::Builder::new().name("database-drivers".into()).spawn(move||{let result=(||->anyhow::Result<Vec<String>>{let env=odbc_api_for_ui_drivers()?;Ok(env)})().map_err(|e|e.to_string());let _=tx.send(result);});}});
             for name in &self.driver_names{if ui.selectable_label(self.draft.driver==*name,name).clicked(){self.draft.driver=name.clone();}}
+            }
             ui.horizontal(|ui|{ui.label("Host");ui.text_edit_singleline(&mut self.draft.host);ui.label("Port");ui.add(egui::DragValue::new(&mut self.draft.port));});ui.horizontal(|ui|{ui.label("Database / project");ui.text_edit_singleline(&mut self.draft.database);ui.label("User");ui.text_edit_singleline(&mut self.draft.user);});
             ui.horizontal(|ui|{ui.label("Session password / token");ui.add(egui::TextEdit::singleline(&mut self.secret).password(true));});
-            ui.label("Driver options as JSON: SSL certificate paths, verification, warehouse, authentication mode, DSN. Never store passwords/tokens here. Exact option names are driver-specific.");ui.add(egui::TextEdit::multiline(&mut self.options).code_editor().desired_rows(3));
-            let mut tunnel=self.draft.ssh.is_some();if ui.checkbox(&mut tunnel,"SSH tunnel (strict known-host verification, key/agent authentication)").changed(){self.draft.ssh=tunnel.then(Default::default);}
+            if native {ui.label("Connection options (JSON string values): tls, tlsCAFile; Redis tlsClientCert + tlsClientKey; Mongo tlsCertificateKeyFile + authSource. SSH, proxy routing and shared certificate acceptance are not yet supported for these connections. Never put passwords/tokens in options.");}
+            else {ui.label("Driver options as JSON: SSL certificate paths, verification, warehouse, authentication mode, DSN. Never store passwords/tokens here. Exact option names are driver-specific.");}
+            ui.add(egui::TextEdit::multiline(&mut self.options).code_editor().desired_rows(3));
+            let mut tunnel=self.draft.ssh.is_some();if ui.add_enabled(!native||tunnel,egui::Checkbox::new(&mut tunnel,"SSH tunnel (strict known-host verification, key/agent authentication)")).changed(){self.draft.ssh=tunnel.then(Default::default);}
 if let Some(t)=&mut self.draft.ssh{
     let mut program=t.ssh_program.display().to_string();
     ui.horizontal(|ui|{let label=ui.label("SSH executable (optional)");
@@ -52,7 +60,9 @@ fn validate_tunnel_paths(tunnel: &Tunnel) -> Result<(), String> {
     ] {
         if let Some(path) = path {
             let Some(text) = path.to_str() else {
-                return Err(format!("{name} cannot be persisted as a UTF-8 database setting; the original path has been preserved"));
+                return Err(format!(
+                    "{name} cannot be persisted as a UTF-8 database setting; the original path has been preserved"
+                ));
             };
             if text.chars().any(char::is_control) || !path.is_absolute() || !path.is_file() {
                 return Err(format!(
@@ -258,7 +268,8 @@ pub(super) mod ui_fixture {
             self.panel.stop_all_database();
             let until = Instant::now() + Duration::from_secs(5);
             let mut overdue = false;
-            // These fixtures own local SQLite workers only. Keep the panel's
+            // Keep every fixture-owned session (including explicitly admitted
+            // native providers), the panel's
             // JoinHandles and its TempDir alive until polling actually joins
             // them, including when a control/assertion failed mid-request.
             // A coordinator timeout may terminate the whole test process, but
@@ -268,7 +279,9 @@ pub(super) mod ui_fixture {
                 self.panel.poll_database();
                 if !overdue && Instant::now() >= until {
                     overdue = true;
-                    eprintln!("database fixture cleanup exceeded 5s; retaining worker and source ownership until physical retirement");
+                    eprintln!(
+                        "database fixture cleanup exceeded 5s; retaining worker and source ownership until physical retirement"
+                    );
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -375,11 +388,12 @@ pub(super) mod ui_fixture {
         f.replace("SSH config file (optional)", "relative/config");
         f.activate("Save properties");
         assert!(f.panel.workspace.properties);
-        assert!(f
-            .panel
-            .workspace
-            .last_error
-            .contains("existing absolute SSH config file"));
+        assert!(
+            f.panel
+                .workspace
+                .last_error
+                .contains("existing absolute SSH config file")
+        );
         assert_eq!(std::fs::read(&path).unwrap(), original);
         let missing = f.root.path().join("missing-config");
         f.replace("SSH config file (optional)", missing.to_str().unwrap());

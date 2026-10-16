@@ -1,5 +1,5 @@
 use super::{catalog::write_new, workspace::*};
-use rustpy_db::{workspace::*, Value};
+use rustpy_db::{Value, workspace::*};
 use std::path::Path;
 impl DatabaseWorkspace {
     pub(super) fn grid_ui(&mut self, ui: &mut egui::Ui) {
@@ -7,14 +7,9 @@ impl DatabaseWorkspace {
             return;
         };
         ui.separator();
-        match self.current_dialect() {
-            Dialect::Mongo => {
-                ui.label("Mongo document editor · collections and JSON/BSON fields supplied by the selected ODBC driver");
-            }
-            Dialect::Redis => {
-                ui.label("Redis key/value editor · keys, values and types supplied by the selected ODBC driver");
-            }
-            _ => {}
+        if matches!(self.current_dialect(), Dialect::Mongo | Dialect::Redis) {
+            ui.label("Native key/document operations use their captured native editor; SQL rows cannot be submitted as native mutations.");
+            return;
         }
 
         ui.horizontal_wrapped(|ui| {
