@@ -164,9 +164,13 @@ fn configured_pyramid_web2py_scaffolds_serve_unicode_through_framework_actions_a
                 }
             }
             if Instant::now() >= deadline {
-                let sessions = owned.app.run_panel.sessions.iter().map(|session| {
-                    (session.id, &session.name, &session.status, session.text())
-                }).collect::<Vec<_>>();
+                let sessions = owned
+                    .app
+                    .run_panel
+                    .sessions
+                    .iter()
+                    .map(|session| (session.id, &session.name, &session.status, session.text()))
+                    .collect::<Vec<_>>();
                 panic!("genuine server did not serve captured content: status={:?}; sessions={sessions:?}", owned.app.status);
             }
             std::thread::sleep(Duration::from_millis(20));
