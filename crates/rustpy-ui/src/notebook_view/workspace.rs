@@ -630,6 +630,20 @@ impl NotebookData {
         ui.label("Kernel name / registered kernels");ui.text_edit_singleline(&mut connection.kernel);if ["local","ssh","docker"].contains(&connection.kind.as_str())&&ui.button("Use selected interpreter's IPykernel").clicked(){connection.kernel="project".into();}
 if let Some(kernel)=&self.kernel{egui::ComboBox::from_id_salt("notebook_kernels").selected_text(&connection.kernel).show_ui(ui,|ui|{for name in &kernel.kernels{ui.selectable_value(&mut connection.kernel,name.clone(),name);}});}
         for(label,value)in [("Server URL",&mut connection.url),("SSH host alias",&mut connection.host),("Docker container",&mut connection.container),("Remote Python",&mut connection.python),("Remote working directory",&mut connection.cwd),("CA PEM path",&mut connection.ca_file),("Forwarded/reachable debugger host",&mut connection.debug_host),("Debugger bind address",&mut connection.debug_bind)]{ui.horizontal(|ui|{ui.label(label);ui.text_edit_singleline(value);});}
+        if connection.kind == "ssh" {
+            for (label, selected) in [
+                ("Local SSH executable (optional)", &mut connection.ssh_program),
+                ("Local SSH config file (optional)", &mut connection.ssh_config_file),
+            ] {
+                let mut value = selected.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    if ui.text_edit_singleline(&mut value).changed() {
+                        *selected = (!value.is_empty()).then(|| PathBuf::from(value));
+                    }
+                });
+            }
+        }
         ui.add(egui::DragValue::new(&mut connection.debug_port).range(0..=65535).prefix("Debugger port (0 = automatic): "));ui.label("Remote debugging requires a reachable host and listener/published port or an existing SSH forward.");
         ui.checkbox(&mut connection.verify_ssl,"Verify server SSL certificate");ui.horizontal(|ui|{ui.label("Token (session only)");ui.add(egui::TextEdit::singleline(&mut connection.token).password(true));});ui.horizontal(|ui|{ui.label("Password (session only)");ui.add(egui::TextEdit::singleline(&mut connection.password).password(true));});
         ui.horizontal(|ui|{if ui.button("Start / connect selected kernel").clicked(){if self.kernel.as_ref().is_some_and(|kernel|kernel.owns_process()){self.shutdown();self.kernel_error=Some("Previous kernel is stopping. Connect again after it retires.".into());}else{self.kernel=None;self.ensure_kernel(python,cwd);}}
