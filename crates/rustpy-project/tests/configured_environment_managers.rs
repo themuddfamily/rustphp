@@ -444,29 +444,51 @@ rustpy-poetry-payload = { path = "rustpy_poetry_payload-1.0-py3-none-any.whl" }
 #[ignore = "requires admitted actual uv, Python >=3.12, and genuine offline pip seed wheel"]
 fn configured_uv_task_seeds_and_syncs_locked_offline_sdk() {
     const SELECTOR: &str = "configured_uv_task_seeds_and_syncs_locked_offline_sdk";
-    assert_eq!(std::env::var("RUSTPY_ENVIRONMENT_MANAGERS_ADMITTED").as_deref(), Ok("1"));
-    let base = PathBuf::from(std::env::var_os("RUSTPY_ENVIRONMENT_PYTHON").expect("absolute selected SDK required"));
-    let uv = PathBuf::from(std::env::var_os("RUSTPY_UV_CLI").expect("absolute actual uv CLI required"));
-    let seed = PathBuf::from(std::env::var_os("RUSTPY_UV_SEED_WHEEL").expect("absolute genuine offline pip wheel required"));
+    assert_eq!(
+        std::env::var("RUSTPY_ENVIRONMENT_MANAGERS_ADMITTED").as_deref(),
+        Ok("1")
+    );
+    let base = PathBuf::from(
+        std::env::var_os("RUSTPY_ENVIRONMENT_PYTHON").expect("absolute selected SDK required"),
+    );
+    let uv =
+        PathBuf::from(std::env::var_os("RUSTPY_UV_CLI").expect("absolute actual uv CLI required"));
+    let seed = PathBuf::from(
+        std::env::var_os("RUSTPY_UV_SEED_WHEEL")
+            .expect("absolute genuine offline pip wheel required"),
+    );
     for provider in [&base, &uv, &seed] {
-        assert!(provider.is_absolute() && provider.is_file(), "missing admitted provider: {provider:?}");
+        assert!(
+            provider.is_absolute() && provider.is_file(),
+            "missing admitted provider: {provider:?}"
+        );
     }
     if let Some(private) = std::env::var_os("RUSTPY_UV_FIXTURE_CHILD") {
         let private = PathBuf::from(private);
         assert!(private.is_absolute() && private.is_dir());
         for (key, leaf) in [("UV_CACHE_DIR", "cache"), ("UV_FIND_LINKS", "seed-wheels")] {
-            assert_eq!(std::env::var_os(key).map(PathBuf::from), Some(private.join(leaf)));
+            assert_eq!(
+                std::env::var_os(key).map(PathBuf::from),
+                Some(private.join(leaf))
+            );
         }
         for key in ["UV_NO_INDEX", "UV_OFFLINE", "UV_NO_CONFIG", "UV_NO_BUILD"] {
             assert_eq!(std::env::var(key).as_deref(), Ok("true"));
         }
         assert_eq!(std::env::var("UV_PYTHON_DOWNLOADS").as_deref(), Ok("never"));
-        let selected = rustpy_project::interpreter::probe(&base, "admitted uv base").expect("selected SDK must work");
-        assert!(selected.major_minor() >= (3, 12), "fixture admits pip-only uv seeding on Python >=3.12");
+        let selected = rustpy_project::interpreter::probe(&base, "admitted uv base")
+            .expect("selected SDK must work");
+        assert!(
+            selected.major_minor() >= (3, 12),
+            "fixture admits pip-only uv seeding on Python >=3.12"
+        );
         let root = private.join("uv project π");
         std::fs::create_dir(&root).unwrap();
         let wheel = root.join("rustpy_uv_payload-1.0-py3-none-any.whl");
-        python(&base, &root, r#"import sys, zipfile
+        python(
+            &base,
+            &root,
+            r#"import sys, zipfile
 files = {
  'rustpy_uv_payload.py': 'VALUE = 42\nTEXT = "π"\n',
  'rustpy_uv_payload-1.0.dist-info/METADATA': 'Metadata-Version: 2.1\nName: rustpy-uv-payload\nVersion: 1.0\n',
@@ -475,46 +497,87 @@ files = {
 files['rustpy_uv_payload-1.0.dist-info/RECORD'] = ''.join(name + ',,\n' for name in files) + 'rustpy_uv_payload-1.0.dist-info/RECORD,,\n'
 with zipfile.ZipFile(sys.argv[1], 'w') as archive:
  for name, content in files.items(): archive.writestr(name, content)
-"#, &[&wheel]);
+"#,
+            &[&wheel],
+        );
         let wheel_url = url::Url::from_file_path(&wheel).expect("owned absolute wheel URL");
-        std::fs::write(root.join("pyproject.toml"), format!(r#"[project]
+        std::fs::write(
+            root.join("pyproject.toml"),
+            format!(
+                r#"[project]
 name = "rustpy-uv-project"
 version = "1.0"
 requires-python = ">=3.12"
 dependencies = ["rustpy-uv-payload @ {wheel_url}"]
-"#)).unwrap();
+"#
+            ),
+        )
+        .unwrap();
         let location = root.join("SDK λ");
         let request = Request {
-            root: root.clone(), manager: Manager::Uv, existing: false,
-            executable: uv.clone(), base: base.clone(), location: location.clone(),
-            python_version: String::new(), inherit_site_packages: false, install: true,
+            root: root.clone(),
+            manager: Manager::Uv,
+            existing: false,
+            executable: uv.clone(),
+            base: base.clone(),
+            location: location.clone(),
+            python_version: String::new(),
+            inherit_site_packages: false,
+            install: true,
         };
         assert!(Task::start(request.clone(), false).is_err());
         assert!(!location.exists());
         let mut lock = Command::new(&uv);
-        lock.args(["lock", "--offline", "--python"]).arg(&base).current_dir(&root);
-        supervised_tool(&mut lock, &CancellationToken::new(), Duration::from_secs(120), 1024 * 1024)
-            .expect("actual uv must produce the offline lock from the owned wheel");
-        assert!(!location.exists() && !root.join(".venv").exists(), "lock preparation must not create an SDK");
+        lock.args(["lock", "--offline", "--python"])
+            .arg(&base)
+            .current_dir(&root);
+        supervised_tool(
+            &mut lock,
+            &CancellationToken::new(),
+            Duration::from_secs(120),
+            1024 * 1024,
+        )
+        .expect("actual uv must produce the offline lock from the owned wheel");
+        assert!(
+            !location.exists() && !root.join(".venv").exists(),
+            "lock preparation must not create an SDK"
+        );
         let lock_before = std::fs::read(root.join("uv.lock")).expect("real uv lock required");
         let mut task = OwnedTask::start(request.clone());
         let (created, progress) = complete(&mut task);
-        assert_eq!(progress.len(), 2, "public Task must run uv venv seeding and locked sync");
+        assert_eq!(
+            progress.len(),
+            2,
+            "public Task must run uv venv seeding and locked sync"
+        );
         assert!(created.is_venv);
         assert_eq!(created.path, location.join("bin/python"));
         assert_eq!(created.prefix, location);
-        assert!(!root.join(".venv").exists(), "sync must use the captured Unicode SDK location");
+        assert!(
+            !root.join(".venv").exists(),
+            "sync must use the captured Unicode SDK location"
+        );
         assert_eq!(std::fs::read(root.join("uv.lock")).unwrap(), lock_before);
         let observed: serde_json::Value = serde_json::from_slice(&python(
             &created.path, &root,
             "import json, os, sys, rustpy_uv_payload as p; print(json.dumps([p.VALUE, p.TEXT, sys.executable, sys.prefix, os.getcwd()]))",
             &[],
         )).unwrap();
-        assert_eq!(observed, serde_json::json!([42, "π", created.path, location, root]));
-        assert!(Task::start(request.clone(), true).is_err(), "new uv SDK must not overwrite an existing one");
+        assert_eq!(
+            observed,
+            serde_json::json!([42, "π", created.path, location, root])
+        );
+        assert!(
+            Task::start(request.clone(), true).is_err(),
+            "new uv SDK must not overwrite an existing one"
+        );
         let other = private.join("other project λ");
         std::fs::create_dir(&other).unwrap();
-        let mut reuse = OwnedTask::start(Request { existing: true, root: other.clone(), ..request });
+        let mut reuse = OwnedTask::start(Request {
+            existing: true,
+            root: other.clone(),
+            ..request
+        });
         let (reused, progress) = complete(&mut reuse);
         assert!(progress.is_empty());
         assert_eq!(reused.path, created.path);
@@ -531,31 +594,57 @@ dependencies = ["rustpy-uv-payload @ {wheel_url}"]
         assert_eq!(loaded.entries[0].projects, vec![root, other]);
         return;
     }
-    let temporary_root = PathBuf::from(std::env::var_os("TMPDIR").expect("private TMPDIR required"));
+    let temporary_root =
+        PathBuf::from(std::env::var_os("TMPDIR").expect("private TMPDIR required"));
     assert!(temporary_root.is_absolute() && temporary_root.is_dir());
-    let private = tempfile::Builder::new().prefix("configured-uv-").tempdir_in(temporary_root).unwrap();
+    let private = tempfile::Builder::new()
+        .prefix("configured-uv-")
+        .tempdir_in(temporary_root)
+        .unwrap();
     for leaf in ["cache", "seed-wheels", "tmp"] {
         std::fs::create_dir(private.path().join(leaf)).unwrap();
     }
-    let filename = seed.file_name().unwrap().to_str().expect("seed wheel name must be UTF8");
-    assert!(filename.starts_with("pip-") && filename.ends_with(".whl"), "admit a genuine pip seed wheel");
+    let filename = seed
+        .file_name()
+        .unwrap()
+        .to_str()
+        .expect("seed wheel name must be UTF8");
+    assert!(
+        filename.starts_with("pip-") && filename.ends_with(".whl"),
+        "admit a genuine pip seed wheel"
+    );
     std::fs::copy(&seed, private.path().join("seed-wheels").join(filename)).unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap());
-    child.args([SELECTOR, "--ignored", "--exact", "--nocapture", "--test-threads=1"])
+    child
+        .args([
+            SELECTOR,
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("RUSTPY_UV_FIXTURE_CHILD", private.path())
         .env("UV_CACHE_DIR", private.path().join("cache"))
         .env("UV_FIND_LINKS", private.path().join("seed-wheels"))
         .env("TMPDIR", private.path().join("tmp"))
-        .env("UV_NO_INDEX", "true").env("UV_OFFLINE", "true")
-        .env("UV_NO_CONFIG", "true").env("UV_NO_BUILD", "true")
+        .env("UV_NO_INDEX", "true")
+        .env("UV_OFFLINE", "true")
+        .env("UV_NO_CONFIG", "true")
+        .env("UV_NO_BUILD", "true")
         .env("UV_PYTHON_DOWNLOADS", "never")
-        .env("UV_CONCURRENT_DOWNLOADS", "2").env("UV_CONCURRENT_BUILDS", "2")
+        .env("UV_CONCURRENT_DOWNLOADS", "2")
+        .env("UV_CONCURRENT_BUILDS", "2")
         .env("UV_CONCURRENT_INSTALLS", "2")
         .env_remove("UV_PROJECT_ENVIRONMENT")
-        .env_remove("VIRTUAL_ENV").env_remove("CONDA_PREFIX").env_remove("CONDA_DEFAULT_ENV");
+        .env_remove("VIRTUAL_ENV")
+        .env_remove("CONDA_PREFIX")
+        .env_remove("CONDA_DEFAULT_ENV");
     // As in the Poetry case, nested managers have independent process groups.
     // Retain this controller through child unwind and OwnedTask's terminal drain.
-    struct OwnedController { child: std::process::Child, reaped: bool }
+    struct OwnedController {
+        child: std::process::Child,
+        reaped: bool,
+    }
     impl Drop for OwnedController {
         fn drop(&mut self) {
             while !self.reaped {
@@ -566,7 +655,10 @@ dependencies = ["rustpy-uv-payload @ {wheel_url}"]
             }
         }
     }
-    let mut controller = OwnedController { child: child.spawn().expect("start real uv controller"), reaped: false };
+    let mut controller = OwnedController {
+        child: child.spawn().expect("start real uv controller"),
+        reaped: false,
+    };
     let status = controller.child.wait().expect("reap real uv controller");
     controller.reaped = true;
     assert!(status.success(), "actual uv controller failed: {status}");

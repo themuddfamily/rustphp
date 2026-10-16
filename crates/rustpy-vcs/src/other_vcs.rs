@@ -1021,9 +1021,10 @@ mod tests {
             let plan = command(Provider::Mercurial, operation, Arguments::default());
             assert_eq!(plan.format, Format::HgJson);
             assert!(!plan.args.iter().any(|arg| arg == "--quiet" || arg == "-q"));
-            assert!(plan.args.windows(2).any(|pair| {
-                pair[0] == "--config" && pair[1] == "ui.message-output=stderr"
-            }));
+            assert!(plan
+                .args
+                .windows(2)
+                .any(|pair| { pair[0] == "--config" && pair[1] == "ui.message-output=stderr" }));
             let history = results::decode(
                 Provider::Mercurial,
                 Path::new("/workspace"),

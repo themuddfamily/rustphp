@@ -41,9 +41,7 @@ impl ProcessTree {
             };
             // Captured/background commands must not allocate a native console.
             // PTY launchers prepare their own STARTUPINFO/ConPTY flags instead.
-            command.creation_flags(
-                CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
-            );
+            command.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
         }
     }
     /// Attach the owned group/job, resuming a Windows child only after attach.
@@ -305,8 +303,8 @@ mod ownership_tests {
     use windows_sys::Win32::{
         Foundation::{FILETIME, WAIT_OBJECT_0},
         System::Threading::{
-            GetCurrentProcess, GetProcessTimes, OpenProcess, WaitForSingleObject,
-            CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            GetCurrentProcess, GetProcessTimes, OpenProcess, WaitForSingleObject, CREATE_NO_WINDOW,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
         },
     };
 
