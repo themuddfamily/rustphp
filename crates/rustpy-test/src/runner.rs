@@ -632,23 +632,8 @@ impl TestRun {
             | Framework::Nose2
             | Framework::Lettuce
             | Framework::Tox => {
-                let script = reporter_dir.path().join("rustpy_test_reporter.py");
-                std::fs::write(&script, REPORTER).context("cannot write the test reporter")?;
-                std::fs::write(
-                    reporter_dir.path().join("rustpy_doctest_reporter.py"),
-                    include_str!("doctest_reporter.py"),
-                )
-                .context("cannot write the doctest adapter")?;
-                std::fs::write(
-                    reporter_dir.path().join("rustpy_legacy_reporter.py"),
-                    include_str!("legacy_reporter.py"),
-                )
-                .context("cannot write legacy test adapters")?;
-                std::fs::write(
-                    reporter_dir.path().join("rustpy_pytest_plugin.py"),
-                    include_str!("pytest_plugin.py"),
-                )
-                .context("cannot write pytest worker plugin")?;
+                let script = provision_reporter(reporter_dir.path())
+                    .context("cannot provision the selected framework reporter")?;
                 if targets.is_empty()
                     && framework == Framework::Unittest
                     && !unittest_discovery_requested(extra_args)
@@ -2956,6 +2941,11 @@ commands = python -c "import sys; print('ACTUAL_TOX_BAD'); sys.exit(3)"
 pub fn provision_reporter(directory: &Path) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(directory)?;
     for (name, content) in [
+        ("rustpy_test_entry.py", include_str!("test_entry.py")),
+        (
+            "rustpy_lettuce_reporter.py",
+            include_str!("lettuce_reporter.py"),
+        ),
         ("rustpy_test_reporter.py", REPORTER),
         (
             "rustpy_doctest_reporter.py",
@@ -2977,7 +2967,7 @@ pub fn provision_reporter(directory: &Path) -> std::io::Result<PathBuf> {
         staged.as_file().sync_all()?;
         staged.persist(&target).map_err(|error| error.error)?;
     }
-    Ok(directory.join("rustpy_test_reporter.py"))
+    Ok(directory.join("rustpy_test_entry.py"))
 }
 
 #[cfg(test)]
