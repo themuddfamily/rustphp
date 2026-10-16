@@ -34,7 +34,12 @@ impl Fixture {
             self.app.poll_run_workflows(&context);
             self.app.run_panel.poll();
             if self.app.run_panel.launcher.launched.contains_key(&id)
-                && self.app.run_panel.sessions.iter().any(|session| session.id == id)
+                && self
+                    .app
+                    .run_panel
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == id)
             {
                 break;
             }

@@ -3,7 +3,11 @@
 //! the loopback endpoint and UTF-8 ~h protocol used by production Markdown.
 use super::*;
 use rustpy_settings::web_browsers::{DefaultBrowser, Kind, Profile};
-use std::{collections::BTreeMap, io::Read, time::{Duration, Instant}};
+use std::{
+    collections::BTreeMap,
+    io::Read,
+    time::{Duration, Instant},
+};
 const DRIVER: &str = r#"import json,sys,time,urllib.request,websocket
 port,origin,method,params=sys.argv[1:]
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -133,7 +137,16 @@ impl Fixture {
     fn cdp(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
         let id = self.app.next_session_id;
         self.app.next_session_id += 1;
-        let args = vec!["-I".into(), "-u".into(), "-c".into(), DRIVER.into(), self.port.to_string(), self.origin.clone(), method.into(), params.to_string()];
+        let args = vec![
+            "-I".into(),
+            "-u".into(),
+            "-c".into(),
+            DRIVER.into(),
+            self.port.to_string(),
+            self.origin.clone(),
+            method.into(),
+            params.to_string(),
+        ];
         let environment = BTreeMap::from([
             ("NO_PROXY".into(), "127.0.0.1,localhost".into()),
             ("no_proxy".into(), "127.0.0.1,localhost".into()),
@@ -191,17 +204,37 @@ impl Drop for Fixture {
 // the briefly reserved numeric port. This readback does not establish lifetime
 // authority: the App already owns the spawned process and its readers.
 fn owns_listener(pid: u32, start: &str, port: u16) -> bool {
-    if identity(pid).as_deref() != Some(start) { return false; }
-    let sockets = std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap()
-        .filter_map(Result::ok).filter_map(|entry| std::fs::read_link(entry.path()).ok())
-        .filter_map(|path| path.to_str()?.strip_prefix("socket:[")?.strip_suffix(']').map(str::to_owned))
+    if identity(pid).as_deref() != Some(start) {
+        return false;
+    }
+    let sockets = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+        .filter_map(|path| {
+            path.to_str()?
+                .strip_prefix("socket:[")?
+                .strip_suffix(']')
+                .map(str::to_owned)
+        })
         .collect::<Vec<_>>();
     let found = ["tcp", "tcp6"].iter().any(|name| {
-        std::fs::read_to_string(format!("/proc/net/{name}")).unwrap().lines().skip(1).any(|line| {
-            let fields = line.split_whitespace().collect::<Vec<_>>();
-            fields.get(3) == Some(&"0A") && fields.get(1).and_then(|v| v.rsplit(':').next()).and_then(|v| u16::from_str_radix(v, 16).ok()) == Some(port)
-                && fields.get(9).is_some_and(|inode| sockets.iter().any(|s| s.as_str() == *inode))
-        })
+        std::fs::read_to_string(format!("/proc/net/{name}"))
+            .unwrap()
+            .lines()
+            .skip(1)
+            .any(|line| {
+                let fields = line.split_whitespace().collect::<Vec<_>>();
+                fields.get(3) == Some(&"0A")
+                    && fields
+                        .get(1)
+                        .and_then(|v| v.rsplit(':').next())
+                        .and_then(|v| u16::from_str_radix(v, 16).ok())
+                        == Some(port)
+                    && fields
+                        .get(9)
+                        .is_some_and(|inode| sockets.iter().any(|s| s.as_str() == *inode))
+            })
     });
     found && identity(pid).as_deref() == Some(start)
 }
@@ -211,13 +244,30 @@ fn owns_listener(pid: u32, start: &str, port: u16) -> bool {
 fn configured_plantuml_current_buffer_renders_real_svg_and_browser_pixels() {
     assert_eq!(required("RUSTPY_BROWSER_ADMITTED"), "1");
     assert_eq!(required("RUSTPY_PLANTUML_ADMITTED"), "1");
-    for name in ["RUSTPY_TRUST_ALL", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE", "AT_SPI_BUS_ADDRESS", "SESSION_MANAGER", "DESKTOP_STARTUP_ID"] {
-        assert!(std::env::var_os(name).is_none(), "ambient authority forbidden: {name}");
+    for name in [
+        "RUSTPY_TRUST_ALL",
+        "JAVA_TOOL_OPTIONS",
+        "JDK_JAVA_OPTIONS",
+        "_JAVA_OPTIONS",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "DBUS_STARTER_ADDRESS",
+        "DBUS_STARTER_BUS_TYPE",
+        "AT_SPI_BUS_ADDRESS",
+        "SESSION_MANAGER",
+        "DESKTOP_STARTUP_ID",
+    ] {
+        assert!(
+            std::env::var_os(name).is_none(),
+            "ambient authority forbidden: {name}"
+        );
     }
     let java = admitted_file("RUSTPY_PLANTUML_JAVA", "RUSTPY_PLANTUML_JAVA_SHA256");
     let jar = admitted_file("RUSTPY_PLANTUML_JAR", "RUSTPY_PLANTUML_JAR_SHA256");
     let chrome = admitted_file("RUSTPY_BROWSER_CHROME", "RUSTPY_BROWSER_CHROME_SHA256");
-    let python = admitted_file("RUSTPY_BROWSER_TEST_PYTHON", "RUSTPY_BROWSER_TEST_PYTHON_SHA256");
+    let python = admitted_file(
+        "RUSTPY_BROWSER_TEST_PYTHON",
+        "RUSTPY_BROWSER_TEST_PYTHON_SHA256",
+    );
     let temporary = PathBuf::from(required("TMPDIR")).canonicalize().unwrap();
     for name in ["RUSTPY_CONFIG_DIR", "RUSTPY_SYSTEM_DIR", "RUSTPY_LOG_DIR"] {
         let path = PathBuf::from(required(name));
@@ -225,7 +275,10 @@ fn configured_plantuml_current_buffer_renders_real_svg_and_browser_pixels() {
         std::fs::create_dir_all(&path).unwrap();
         assert!(path.canonicalize().unwrap().starts_with(&temporary));
     }
-    let directory = tempfile::Builder::new().prefix("actual-plantuml-").tempdir_in(&temporary).unwrap();
+    let directory = tempfile::Builder::new()
+        .prefix("actual-plantuml-")
+        .tempdir_in(&temporary)
+        .unwrap();
     let profile = directory.path().join("chrome-profile");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -233,10 +286,28 @@ fn configured_plantuml_current_buffer_renders_real_svg_and_browser_pixels() {
     let endpoint = format!("http://127.0.0.1:{port}/plantuml/svg");
     let path = directory.path().join("captured π.md");
     std::fs::write(&path, "# Disk must not render\n").unwrap();
-    let diagram = "@startuml\nAlice -> Bob: Captured café π 42\nBob --> Alice: Current λ result\n@enduml\n";
+    let diagram =
+        "@startuml\nAlice -> Bob: Captured café π 42\nBob --> Alice: Current λ result\n@enduml\n";
     let source = format!("# Current PlantUML π\n\n```plantuml\n{diagram}```\n");
     let arguments = rustpy_project::configuration_types::quote_arguments(&[
-        "--headless=new".into(), "--no-sandbox".into(), "--disable-gpu".into(), "--disable-dev-shm-usage".into(), "--no-first-run".into(), "--no-default-browser-check".into(), "--disable-background-networking".into(), "--disable-extensions".into(), "--disable-component-update".into(), "--disable-sync".into(), "--disable-breakpad".into(), "--disable-crash-reporter".into(), "--renderer-process-limit=2".into(), "--num-raster-threads=2".into(), "--remote-debugging-address=127.0.0.1".into(), "--remote-debugging-port=0".into(), format!("--user-data-dir={}", profile.display()), "$URL$".into(),
+        "--headless=new".into(),
+        "--no-sandbox".into(),
+        "--disable-gpu".into(),
+        "--disable-dev-shm-usage".into(),
+        "--no-first-run".into(),
+        "--no-default-browser-check".into(),
+        "--disable-background-networking".into(),
+        "--disable-extensions".into(),
+        "--disable-component-update".into(),
+        "--disable-sync".into(),
+        "--disable-breakpad".into(),
+        "--disable-crash-reporter".into(),
+        "--renderer-process-limit=2".into(),
+        "--num-raster-threads=2".into(),
+        "--remote-debugging-address=127.0.0.1".into(),
+        "--remote-debugging-port=0".into(),
+        format!("--user-data-dir={}", profile.display()),
+        "$URL$".into(),
     ]);
     let mut settings = Settings::default();
     settings.markdown.math = false;
@@ -244,39 +315,113 @@ fn configured_plantuml_current_buffer_renders_real_svg_and_browser_pixels() {
     settings.markdown.plantuml = true;
     settings.markdown.plantuml_server = endpoint.clone();
     settings.web_browsers.default = DefaultBrowser::Profile("actual-plantuml-chrome".into());
-    settings.web_browsers.profiles.push(Profile { id: "actual-plantuml-chrome".into(), name: "Actual PlantUML Chrome".into(), kind: Kind::Chrome, program: chrome.to_string_lossy().into_owned(), arguments, enabled: true });
+    settings.web_browsers.profiles.push(Profile {
+        id: "actual-plantuml-chrome".into(),
+        name: "Actual PlantUML Chrome".into(),
+        kind: Kind::Chrome,
+        program: chrome.to_string_lossy().into_owned(),
+        arguments,
+        enabled: true,
+    });
     let mut app = IdeApp::new_welcome(settings);
     app.open_file(&path);
     let index = app.active.unwrap();
-    app.tabs[index].state.doc.set_text(&source, &[], &[]).unwrap();
-    let mut fixture = Fixture { app, directory, python, port: 0, origin: String::new() };
+    app.tabs[index]
+        .state
+        .doc
+        .set_text(&source, &[], &[])
+        .unwrap();
+    let mut fixture = Fixture {
+        app,
+        directory,
+        python,
+        port: 0,
+        origin: String::new(),
+    };
     fixture.app.safe_mode = true;
-    fixture.app.markdown_browser(&source, Some(&path), &egui::Context::default(), &mut Workspace::default());
+    fixture.app.markdown_browser(
+        &source,
+        Some(&path),
+        &egui::Context::default(),
+        &mut Workspace::default(),
+    );
     assert!(fixture.app.run_panel.sessions.is_empty() && !fixture.app.web_preview_pending());
     let server_id = fixture.app.next_session_id;
     fixture.app.next_session_id += 1;
-    let server_args = vec!["-Djava.awt.headless=true".into(), "-XX:ActiveProcessorCount=2".into(), "-Xmx256m".into(), "-jar".into(), jar.to_string_lossy().into_owned(), format!("-picoweb:{port}:127.0.0.1")];
-    let server = RunSession::spawn_command(server_id, "Actual private PlantUML PicoWeb", &java, &server_args, fixture.directory.path(), &BTreeMap::new());
+    let server_args = vec![
+        "-Djava.awt.headless=true".into(),
+        "-XX:ActiveProcessorCount=2".into(),
+        "-Xmx256m".into(),
+        "-jar".into(),
+        jar.to_string_lossy().into_owned(),
+        format!("-picoweb:{port}:127.0.0.1"),
+    ];
+    let server = RunSession::spawn_command(
+        server_id,
+        "Actual private PlantUML PicoWeb",
+        &java,
+        &server_args,
+        fixture.directory.path(),
+        &BTreeMap::new(),
+    );
     fixture.app.run_panel.add_session(server);
-    let server_pid = fixture.app.run_panel.sessions.iter().find(|s| s.id == server_id).unwrap().process_id().expect("real Java process");
+    let server_pid = fixture
+        .app
+        .run_panel
+        .sessions
+        .iter()
+        .find(|s| s.id == server_id)
+        .unwrap()
+        .process_id()
+        .expect("real Java process");
     let server_start = identity(server_pid).unwrap();
-    assert_eq!(std::fs::canonicalize(format!("/proc/{server_pid}/exe")).unwrap(), java.canonicalize().unwrap());
+    assert_eq!(
+        std::fs::canonicalize(format!("/proc/{server_pid}/exe")).unwrap(),
+        java.canonicalize().unwrap()
+    );
     let deadline = Instant::now() + Duration::from_secs(30);
     while !owns_listener(server_pid, &server_start, port) {
         fixture.app.run_panel.poll();
-        let server = fixture.app.run_panel.sessions.iter().find(|s| s.id == server_id).unwrap();
-        assert!(server.owns_process(), "actual Java provider failed: {}", server.text());
+        let server = fixture
+            .app
+            .run_panel
+            .sessions
+            .iter()
+            .find(|s| s.id == server_id)
+            .unwrap();
+        assert!(
+            server.owns_process(),
+            "actual Java provider failed: {}",
+            server.text()
+        );
         assert!(Instant::now() < deadline, "actual Java listener deadline");
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(fixture.app.settings.trust_project(fixture.directory.path()));
     fixture.app.safe_mode = false;
-    fixture.app.markdown_browser(&source, Some(&path), &egui::Context::default(), &mut Workspace::default());
-    let browser = fixture.app.run_panel.sessions.iter().find(|s| s.id != server_id).unwrap();
+    fixture.app.markdown_browser(
+        &source,
+        Some(&path),
+        &egui::Context::default(),
+        &mut Workspace::default(),
+    );
+    let browser = fixture
+        .app
+        .run_panel
+        .sessions
+        .iter()
+        .find(|s| s.id != server_id)
+        .unwrap();
     let browser_id = browser.id;
-    let RunConfigKind::Program { program, args } = &browser.config.as_ref().unwrap().kind else { panic!("actual Chrome command"); };
+    let RunConfigKind::Program { program, args } = &browser.config.as_ref().unwrap().kind else {
+        panic!("actual Chrome command");
+    };
     assert_eq!(program, &chrome);
-    let page = args.iter().find(|a| a.starts_with("http://127.0.0.1:")).unwrap().clone();
+    let page = args
+        .iter()
+        .find(|a| a.starts_with("http://127.0.0.1:"))
+        .unwrap()
+        .clone();
     let url = url::Url::parse(&page).unwrap();
     fixture.origin = format!("http://127.0.0.1:{}/", url.port().unwrap());
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -292,51 +437,127 @@ fn configured_plantuml_current_buffer_renders_real_svg_and_browser_pixels() {
     let expression = r#"(()=>{const i=document.querySelector('img[alt="PlantUML diagram"]');const b=i?.getBoundingClientRect();return {heading:document.querySelector('h1')?.textContent,src:i?.src,complete:i?.complete,width:i?.naturalWidth,height:i?.naturalHeight,clip:b?{x:b.x+scrollX,y:b.y+scrollY,width:b.width,height:b.height,scale:1}:null}})()"#;
     let deadline = Instant::now() + Duration::from_secs(30);
     let observed = loop {
-        let response = fixture.cdp("Runtime.evaluate", serde_json::json!({"expression":expression,"returnByValue":true}));
+        let response = fixture.cdp(
+            "Runtime.evaluate",
+            serde_json::json!({"expression":expression,"returnByValue":true}),
+        );
         let value = response["result"]["value"].clone();
-        if value["complete"] == true && value["width"].as_u64().is_some_and(|w| w > 100) { break value; }
-        assert!(Instant::now() < deadline, "actual PlantUML image failed: {value}");
+        if value["complete"] == true && value["width"].as_u64().is_some_and(|w| w > 100) {
+            break value;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "actual PlantUML image failed: {value}"
+        );
         std::thread::sleep(Duration::from_millis(50));
     };
-    let hex = diagram.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let hex = diagram
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
     assert_eq!(observed["heading"], "Current PlantUML π");
     assert_eq!(observed["src"], format!("{endpoint}/~h{hex}"));
     assert!(observed["height"].as_u64().unwrap() > 50);
     // Real Chrome pixels from the actual image rectangle, no canvas/DOM writes.
-    let screenshot = fixture.cdp("Page.captureScreenshot", serde_json::json!({"format":"png","captureBeyondViewport":true,"clip":observed["clip"]}));
+    let screenshot = fixture.cdp(
+        "Page.captureScreenshot",
+        serde_json::json!({"format":"png","captureBeyondViewport":true,"clip":observed["clip"]}),
+    );
     use base64::Engine;
-    let png = base64::engine::general_purpose::STANDARD.decode(screenshot["data"].as_str().unwrap()).unwrap();
-    let pixels = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap().to_rgba8();
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(screenshot["data"].as_str().unwrap())
+        .unwrap();
+    let pixels = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+        .unwrap()
+        .to_rgba8();
     assert!(pixels.width() > 100 && pixels.height() > 50);
     let background = *pixels.get_pixel(0, 0);
-    assert!(pixels.pixels().filter(|pixel| **pixel != background && pixel[3] > 0).count() > 200, "actual diagram rectangle must contain rendered strokes/text");
+    assert!(
+        pixels
+            .pixels()
+            .filter(|pixel| **pixel != background && pixel[3] > 0)
+            .count()
+            > 200,
+        "actual diagram rectangle must contain rendered strokes/text"
+    );
     // Read the genuine server SVG at exactly the production-selected URL; the
     // browser's image pixels above independently establish actual display.
     let svg_script = "import sys,urllib.request; o=urllib.request.build_opener(urllib.request.ProxyHandler({})); r=o.open(sys.argv[1],timeout=15); assert r.headers.get_content_type()=='image/svg+xml'; print(r.read(1048577).decode('utf-8'))";
     let svg_id = fixture.app.next_session_id;
     fixture.app.next_session_id += 1;
-    let svg = RunSession::spawn_command(svg_id, "Read actual PlantUML SVG", &fixture.python, &["-I".into(), "-c".into(), svg_script.into(), observed["src"].as_str().unwrap().into()], fixture.directory.path(), &BTreeMap::new());
+    let svg = RunSession::spawn_command(
+        svg_id,
+        "Read actual PlantUML SVG",
+        &fixture.python,
+        &[
+            "-I".into(),
+            "-c".into(),
+            svg_script.into(),
+            observed["src"].as_str().unwrap().into(),
+        ],
+        fixture.directory.path(),
+        &BTreeMap::new(),
+    );
     fixture.app.run_panel.add_session(svg);
     let deadline = Instant::now() + Duration::from_secs(30);
     let svg = loop {
         fixture.app.run_panel.poll();
-        let session = fixture.app.run_panel.sessions.iter().find(|s| s.id == svg_id).unwrap();
+        let session = fixture
+            .app
+            .run_panel
+            .sessions
+            .iter()
+            .find(|s| s.id == svg_id)
+            .unwrap();
         if !session.owns_process() {
-            assert_eq!(session.status, rustpy_run::SessionStatus::Exited(0), "{}", session.text());
+            assert_eq!(
+                session.status,
+                rustpy_run::SessionStatus::Exited(0),
+                "{}",
+                session.text()
+            );
             break session.text();
         }
-        assert!(Instant::now() < deadline, "real SVG reader retirement deadline");
+        assert!(
+            Instant::now() < deadline,
+            "real SVG reader retirement deadline"
+        );
         std::thread::sleep(Duration::from_millis(10));
     };
     let document = roxmltree::Document::parse(svg.trim()).expect("genuine valid SVG XML");
     assert_eq!(document.root_element().tag_name().name(), "svg");
-    let labels = document.descendants().filter(|n| n.is_element() && n.tag_name().name() == "text").filter_map(|n| n.text()).collect::<Vec<_>>().join(" ");
-    assert!(labels.contains("Captured café π 42") && labels.contains("Current λ result"), "real SVG must contain captured Unicode diagram labels: {labels}");
+    let labels = document
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "text")
+        .filter_map(|n| n.text())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        labels.contains("Captured café π 42") && labels.contains("Current λ result"),
+        "real SVG must contain captured Unicode diagram labels: {labels}"
+    );
     assert!(!svg.contains("Syntax Error"));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Disk must not render\n");
-    let browser_pid = fixture.app.run_panel.sessions.iter().find(|s| s.id == browser_id).unwrap().process_id().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# Disk must not render\n"
+    );
+    let browser_pid = fixture
+        .app
+        .run_panel
+        .sessions
+        .iter()
+        .find(|s| s.id == browser_id)
+        .unwrap()
+        .process_id()
+        .unwrap();
     let mut owners = browser_children(browser_pid);
     owners.extend(browser_children(server_pid));
     fixture.drain();
-    assert!(owners.iter().all(|(pid, start)| identity(*pid).as_ref() != Some(start)), "all captured Java/browser identities must physically retire");
+    assert!(
+        owners
+            .iter()
+            .all(|(pid, start)| identity(*pid).as_ref() != Some(start)),
+        "all captured Java/browser identities must physically retire"
+    );
 }
