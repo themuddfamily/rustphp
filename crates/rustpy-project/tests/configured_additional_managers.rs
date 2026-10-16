@@ -26,43 +26,79 @@ fn finish(owner: &mut Owned) -> (Interpreter, Vec<String>) {
             Some(Event::Progress(line)) => output.push(line),
             Some(Event::Finished(result)) => {
                 owner.1 = true;
-                return (result.expect("genuine manager must create/probe the environment"), output);
+                return (
+                    result.expect("genuine manager must create/probe the environment"),
+                    output,
+                );
             }
             None => {}
         }
-        assert!(Instant::now() < deadline, "manager did not complete: {output:?}");
+        assert!(
+            Instant::now() < deadline,
+            "manager did not complete: {output:?}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
 fn executable(name: &str) -> PathBuf {
     let path = PathBuf::from(std::env::var_os(name).expect(name));
-    assert!(path.is_absolute() && path.is_file(), "admit installed absolute {name}");
+    assert!(
+        path.is_absolute() && path.is_file(),
+        "admit installed absolute {name}"
+    );
     path
 }
 fn private_env(name: &str, root: &Path) {
     let path = PathBuf::from(std::env::var_os(name).expect(name));
     assert!(path.is_absolute() && path.is_dir());
-    assert!(path.canonicalize().unwrap().starts_with(root), "{name} must be privately owned");
+    assert!(
+        path.canonicalize().unwrap().starts_with(root),
+        "{name} must be privately owned"
+    );
 }
 
 #[test]
 #[ignore = "explicit installed Pipenv/Hatch/PDM and Python; private offline manager caches/config required; run alone"]
 fn configured_pipenv_hatch_pdm_create_probe_reuse_and_persist_private_environments() {
-    assert_eq!(std::env::var("RUSTPY_ADDITIONAL_MANAGERS_ADMITTED").as_deref(), Ok("1"));
+    assert_eq!(
+        std::env::var("RUSTPY_ADDITIONAL_MANAGERS_ADMITTED").as_deref(),
+        Ok("1")
+    );
     let base = executable("RUSTPY_ENVIRONMENT_PYTHON");
-    let parent = PathBuf::from(std::env::var_os("RUSTPY_ADDITIONAL_MANAGER_ROOT").expect("private root"));
+    let parent =
+        PathBuf::from(std::env::var_os("RUSTPY_ADDITIONAL_MANAGER_ROOT").expect("private root"));
     assert!(parent.is_absolute() && parent.is_dir());
     let parent = parent.canonicalize().unwrap();
-    for name in ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "PIPENV_CACHE_DIR", "WORKON_HOME", "VIRTUALENV_OVERRIDE_APP_DATA", "HATCH_DATA_DIR", "HATCH_CACHE_DIR", "PDM_CACHE_DIR"] {
+    for name in [
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "PIPENV_CACHE_DIR",
+        "WORKON_HOME",
+        "VIRTUALENV_OVERRIDE_APP_DATA",
+        "HATCH_DATA_DIR",
+        "HATCH_CACHE_DIR",
+        "PDM_CACHE_DIR",
+    ] {
         private_env(name, &parent);
     }
     assert_eq!(std::env::var("PIP_NO_INDEX").as_deref(), Ok("1"));
     assert_eq!(std::env::var("PIP_CONFIG_FILE").as_deref(), Ok("/dev/null"));
     assert_eq!(std::env::var("PIPENV_DONT_LOAD_ENV").as_deref(), Ok("1"));
     assert_eq!(std::env::var("PDM_CHECK_UPDATE").as_deref(), Ok("false"));
-    assert_eq!(std::env::var("VIRTUALENV_NO_PERIODIC_UPDATE").as_deref(), Ok("1"));
-    let private = tempfile::Builder::new().prefix("additional-managers-λ-").tempdir_in(&parent).unwrap();
-    for (manager, variable) in [(Manager::Pipenv, "RUSTPY_PIPENV_EXECUTABLE"), (Manager::Hatch, "RUSTPY_HATCH_EXECUTABLE"), (Manager::Pdm, "RUSTPY_PDM_EXECUTABLE")] {
+    assert_eq!(
+        std::env::var("VIRTUALENV_NO_PERIODIC_UPDATE").as_deref(),
+        Ok("1")
+    );
+    let private = tempfile::Builder::new()
+        .prefix("additional-managers-λ-")
+        .tempdir_in(&parent)
+        .unwrap();
+    for (manager, variable) in [
+        (Manager::Pipenv, "RUSTPY_PIPENV_EXECUTABLE"),
+        (Manager::Hatch, "RUSTPY_HATCH_EXECUTABLE"),
+        (Manager::Pdm, "RUSTPY_PDM_EXECUTABLE"),
+    ] {
         let program = executable(variable);
         let root = private.path().join(manager.name());
         std::fs::create_dir(&root).unwrap();
@@ -70,20 +106,48 @@ fn configured_pipenv_hatch_pdm_create_probe_reuse_and_persist_private_environmen
         // Hatch's environment is deliberately detached from packaging/build
         // backends: no build frontend or network dependency resolution is needed.
         std::fs::write(root.join("pyproject.toml"), "[project]\nname='rustpy-owned-manager'\nversion='1.0'\ndependencies=[]\n[tool.hatch.envs.default]\nskip-install=true\n[tool.pdm]\ndistribution=false\n").unwrap();
-        let request = Request { root: root.clone(), manager, existing: false, executable: program,
-            base: base.clone(), location: root.join(".venv"), python_version: String::new(),
-            inherit_site_packages: false, install: false };
-        assert!(Task::start(request.clone(), false).is_err(), "trust refusal before any provider");
+        let request = Request {
+            root: root.clone(),
+            manager,
+            existing: false,
+            executable: program,
+            base: base.clone(),
+            location: root.join(".venv"),
+            python_version: String::new(),
+            inherit_site_packages: false,
+            install: false,
+        };
+        assert!(
+            Task::start(request.clone(), false).is_err(),
+            "trust refusal before any provider"
+        );
         assert!(!root.join(".venv").exists());
         let mut task = Owned(Task::start(request.clone(), true).unwrap(), false);
         let (created, progress) = finish(&mut task);
         assert!(created.is_venv && !created.version.is_empty() && !created.sys_path.is_empty());
-        assert!(created.prefix.canonicalize().unwrap().starts_with(&parent), "manager must not select/mutate an ambient SDK");
+        assert!(
+            created.prefix.canonicalize().unwrap().starts_with(&parent),
+            "manager must not select/mutate an ambient SDK"
+        );
         assert_ne!(created.path, base);
         assert!(progress.iter().any(|line| line.contains(manager.name())));
-        let mut reused = Owned(Task::start(Request { existing: true, location: created.prefix.clone(), ..request }, true).unwrap(), false);
+        let mut reused = Owned(
+            Task::start(
+                Request {
+                    existing: true,
+                    location: created.prefix.clone(),
+                    ..request
+                },
+                true,
+            )
+            .unwrap(),
+            false,
+        );
         let (existing, output) = finish(&mut reused);
-        assert!(output.is_empty(), "existing reuse must not execute manager commands");
+        assert!(
+            output.is_empty(),
+            "existing reuse must not execute manager commands"
+        );
         assert_eq!(existing.path, created.path);
         assert_eq!(existing.version, created.version);
         let registry_path = root.join("registry.json");

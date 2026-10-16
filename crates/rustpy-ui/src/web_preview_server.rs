@@ -817,17 +817,27 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let state = state();
-        for (extension, mime) in [("woff", "font/woff"), ("woff2", "font/woff2"), ("ttf", "font/ttf")] {
+        for (extension, mime) in [
+            ("woff", "font/woff"),
+            ("woff2", "font/woff2"),
+            ("ttf", "font/ttf"),
+        ] {
             let path = root.join(format!("owned.{extension}"));
             std::fs::write(&path, "owned font route bytes").unwrap();
-            assert!(web_asset(&path), "saved font edits must invalidate the preview");
+            assert!(
+                web_asset(&path),
+                "saved font edits must invalidate the preview"
+            );
             let response = exchange(&root, &state, &format!("/cap/owned.{extension}"), "");
             assert!(response.starts_with("HTTP/1.1 200"));
             assert!(response.contains(&format!("Content-Type: {mime}")));
             assert!(response.ends_with("owned font route bytes"));
         }
         let huge = root.join("oversize.woff2");
-        std::fs::File::create(&huge).unwrap().set_len(32 * 1024 * 1024 + 1).unwrap();
+        std::fs::File::create(&huge)
+            .unwrap()
+            .set_len(32 * 1024 * 1024 + 1)
+            .unwrap();
         assert!(exchange(&root, &state, "/cap/oversize.woff2", "").starts_with("HTTP/1.1 413"));
         assert!(exchange(&root, &state, "/cap/%2e%2e/owned.ttf", "").starts_with("HTTP/1.1 404"));
         assert!(exchange(&root, &state, "/unadmitted/owned.woff2", "").starts_with("HTTP/1.1 403"));
