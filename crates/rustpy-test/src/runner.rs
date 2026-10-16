@@ -2665,19 +2665,30 @@ def test_actual(value):
         )
         .unwrap();
         let coverage = root.join("coverage.json");
-        let mut run = TestRun::start(
+        // Select the installed plugins explicitly, independent of the caller's
+        // discovery policy. Disable entry-point discovery to avoid duplicate
+        // registration when this configured fixture runs outside Root's harness.
+        let options = TestRunOptions {
+            env: vec![("PYTEST_DISABLE_PLUGIN_AUTOLOAD".into(), "1".into())],
+            ..Default::default()
+        };
+        let mut run = TestRun::start_with(
             71,
             Framework::Pytest,
             &py,
             &root,
             &["test_workers.py".into()],
             &[
+                "-p".into(),
+                "xdist.plugin".into(),
+                "-p".into(),
+                "pytest_cov.plugin".into(),
                 "-n".into(),
                 "2".into(),
                 "--cov=target_module".into(),
                 format!("--cov-report=json:{}", coverage.display()),
             ],
-            &[],
+            &options,
         )
         .unwrap();
         let events = run_to_end(&mut run);
