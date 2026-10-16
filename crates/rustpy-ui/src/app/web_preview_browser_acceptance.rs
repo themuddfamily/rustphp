@@ -321,7 +321,10 @@ fn configured_app_chrome_renders_navigates_reloads_saved_source_and_retires_owne
         std::fs::canonicalize(format!("/proc/{pid}/exe")).unwrap(),
         chrome.canonicalize().unwrap()
     );
-    eprintln!("Actual configured browser launch: {}", app.run_panel.sessions[0].text());
+    eprintln!(
+        "Actual configured browser launch: {}",
+        app.run_panel.sessions[0].text()
+    );
     let first = rendered(&python, root.path(), port, &origin, "unsaved λ");
     assert_eq!(first["js"], 42);
     assert_eq!(first["color"], "rgb(12, 34, 56)");

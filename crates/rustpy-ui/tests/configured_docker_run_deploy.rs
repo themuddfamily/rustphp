@@ -469,7 +469,9 @@ fn configured_typed_docker_quick_completion_and_immediate_stop_retire_daemon_own
         let output = finish(&mut run);
         assert_eq!(run.status, SessionStatus::Exited(0), "{output}");
         assert!(
-            actual_stdout(&run).lines().any(|line| line == "quick actual π"),
+            actual_stdout(&run)
+                .lines()
+                .any(|line| line == "quick actual π"),
             "{output}"
         );
         assert!(fixture.names().trim().is_empty());
