@@ -2183,18 +2183,30 @@ impl IdeApp {
 
     /// Polls the debug session and moves the editor to the execution point.
     fn debug_transport_pending(&self) -> Vec<(u64, String)> {
-        let mut pending = self.debug.iter().chain(self.debug_sessions.iter().map(|(session, _)| session))
+        let mut pending = self
+            .debug
+            .iter()
+            .chain(self.debug_sessions.iter().map(|(session, _)| session))
             .flat_map(DebugSession::transport_cleanup_ids)
-            .map(|id| (id, format!("Debugger transport {id} cleanup"))).collect::<Vec<_>>();
+            .map(|id| (id, format!("Debugger transport {id} cleanup")))
+            .collect::<Vec<_>>();
         pending.extend(rustpy_debug::dap::poll_retiring_transports());
         pending.sort_by_key(|(id, _)| *id);
         pending.dedup_by_key(|(id, _)| *id);
         pending
     }
     fn poll_debug_transport_retirement(&mut self, ctx: &egui::Context) -> bool {
-        for session in self.debug.iter_mut().chain(self.debug_sessions.iter_mut().map(|(session, _)| session)) { session.poll(); }
+        for session in self
+            .debug
+            .iter_mut()
+            .chain(self.debug_sessions.iter_mut().map(|(session, _)| session))
+        {
+            session.poll();
+        }
         let pending = !self.debug_transport_pending().is_empty();
-        if pending { ctx.request_repaint_after(std::time::Duration::from_millis(25)); }
+        if pending {
+            ctx.request_repaint_after(std::time::Duration::from_millis(25));
+        }
         pending
     }
 
@@ -11937,6 +11949,7 @@ impl eframe::App for IdeApp {
         if !self.coordinated_quit_active() && !self.coordinated_quit_committed {
             self.refresh_project_trust();
         }
+        self.sync_native_tool_modality(ui.ctx());
         self.web_preview_begin_frame(ui.ctx());
         self.poll_vcs_mappings(ui.ctx());
         self.poll_other_vcs(ui.ctx());
@@ -12417,6 +12430,7 @@ impl eframe::App for IdeApp {
         self.history_auxiliary_dialogs(&ctx);
         self.poll_directory_comparison(&ctx);
         self.draw_exit_prompt(&ctx);
+        self.sync_native_tool_modality(&ctx);
         self.background_ui(&ctx);
         self.save_synchronization_tick(&ctx);
         {

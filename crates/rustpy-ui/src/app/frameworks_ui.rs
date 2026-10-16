@@ -1162,22 +1162,34 @@ mod configured_template_tests;
 #[cfg(test)]
 mod legacy_action_targets {
     use super::*;
-    use rustpy_project::{configuration_types::{ConfigurationSpec, ConfigurationType}, project_templates::{plan, TemplateOptions}, setup::ProjectKind};
+    use rustpy_project::{
+        configuration_types::{ConfigurationSpec, ConfigurationType},
+        project_templates::{plan, TemplateOptions},
+        setup::ProjectKind,
+    };
 
     #[test]
     fn pyramid_action_runs_generated_entry_and_preserves_existing_pserve_configuration() {
         let root = tempfile::tempdir().unwrap();
         let scaffold = plan(ProjectKind::Pyramid, &TemplateOptions::default()).unwrap();
-        let entry = scaffold.files.iter().find(|file| file.path == Path::new("app.py")).unwrap();
+        let entry = scaffold
+            .files
+            .iter()
+            .find(|file| file.path == Path::new("app.py"))
+            .unwrap();
         std::fs::write(root.path().join(&entry.path), &entry.contents).unwrap();
         let mut spec = ConfigurationSpec::new(ConfigurationType::Pyramid);
         spec.target = legacy_framework_target(root.path(), 8).into();
         let cfg = spec.materialize(&RunConfig::default()).unwrap();
-        assert!(matches!(cfg.kind, RunConfigKind::Python { script } if script == Path::new("app.py")));
+        assert!(
+            matches!(cfg.kind, RunConfigKind::Python { script } if script == Path::new("app.py"))
+        );
         std::fs::write(root.path().join("development.ini"), "[app:main]\n").unwrap();
         spec.target = legacy_framework_target(root.path(), 8).into();
         let cfg = spec.materialize(&RunConfig::default()).unwrap();
-        assert!(matches!(cfg.kind, RunConfigKind::PythonModule { module } if module == "pyramid.scripts.pserve"));
+        assert!(
+            matches!(cfg.kind, RunConfigKind::PythonModule { module } if module == "pyramid.scripts.pserve")
+        );
         assert!(cfg.parameters.contains("development.ini"));
     }
 
@@ -1185,12 +1197,22 @@ mod legacy_action_targets {
     fn web2py_action_prefers_project_wrapper_and_retains_conventional_entry() {
         let root = tempfile::tempdir().unwrap();
         assert_eq!(legacy_framework_target(root.path(), 9), "web2py.py");
-        std::fs::write(root.path().join("web2py.py"), "# conventional installation\n").unwrap();
-        std::fs::write(root.path().join("run_web2py.py"), "# captured project wrapper\n").unwrap();
+        std::fs::write(
+            root.path().join("web2py.py"),
+            "# conventional installation\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("run_web2py.py"),
+            "# captured project wrapper\n",
+        )
+        .unwrap();
         let mut spec = ConfigurationSpec::new(ConfigurationType::Web2py);
         spec.target = legacy_framework_target(root.path(), 9).into();
         let cfg = spec.materialize(&RunConfig::default()).unwrap();
-        assert!(matches!(cfg.kind, RunConfigKind::Python { script } if script == Path::new("run_web2py.py")));
+        assert!(
+            matches!(cfg.kind, RunConfigKind::Python { script } if script == Path::new("run_web2py.py"))
+        );
         std::fs::remove_file(root.path().join("run_web2py.py")).unwrap();
         assert_eq!(legacy_framework_target(root.path(), 9), "web2py.py");
     }

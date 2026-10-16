@@ -405,7 +405,7 @@ equivalent and are listed only for completeness.
 ---
 
 ## 7. Professional-edition extras summary (cross-reference)
-- [x] Web development stack (HTML/CSS/JS/TS/frameworks) — §6 Frameworks — **Verified: accepted whole-scope fixtures and retained provider evidence, with matching strict/build/full gates at054f0f65; see HANDOFF.**
+- [~] Web development stack (HTML/CSS/JS/TS/frameworks) — §6 Frameworks — **Reopened: actual native HTML-save-v6 exposed Python suggestions leaking into HTML and stale completion commits during batched typing. The integrated repair awaits fresh checks and exact native Save replay.**
 - [~] Django / Flask / FastAPI / Pyramid / web2py / Jinja2 / Mako / Chameleon / Google App Engine — §6 — **Implementation merged; verification deferred to the final stage.**
 - [~] Database tools & SQL (DataGrip) — §6 — **Implementation merged; verification deferred to the final stage.**
 - [x] HTTP Client & Endpoints — §6 — **Verified with whole HTTP Client400: accepted fullworkspacev5 HTTP/endpoints consumers and actual auth/WebSocket/JS/GraphQL/gRPC executions.**
