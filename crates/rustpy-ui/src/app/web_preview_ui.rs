@@ -854,14 +854,25 @@ mod tests {
             viewport_id: viewport,
             viewports: [
                 (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
-                (child, egui::ViewportInfo { parent: Some(egui::ViewportId::ROOT), ..Default::default() }),
-            ].into(),
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000., 720.))),
+                (
+                    child,
+                    egui::ViewportInfo {
+                        parent: Some(egui::ViewportId::ROOT),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into(),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000., 720.),
+            )),
             ..Default::default()
         };
         ctx.run_ui(input(egui::ViewportId::ROOT), |ui| {
             app.web_preview_begin_frame(ui.ctx());
-        }).drop_without_applying_deltas();
+        })
+        .drop_without_applying_deltas();
         // Model the actual immediate child-content callback between root setup
         // and finalization. Use egui's real viewport-local popup memory, without
         // constructing a native browser or pretending these are pixel checks.
@@ -870,28 +881,51 @@ mod tests {
             egui::Popup::open_id(ui.ctx(), popup);
             assert!(egui::Popup::is_any_open(ui.ctx()));
             app.web_preview_tool(ui);
-        }).drop_without_applying_deltas();
+        })
+        .drop_without_applying_deltas();
         ctx.run_ui(input(egui::ViewportId::ROOT), |ui| {
-            assert!(!egui::Popup::is_any_open(ui.ctx()), "root cannot see the detached popup");
-            assert!(!app.web_preview_frame_visible(ui.ctx()), "captured content popup must suppress the real native child");
+            assert!(
+                !egui::Popup::is_any_open(ui.ctx()),
+                "root cannot see the detached popup"
+            );
+            assert!(
+                !app.web_preview_frame_visible(ui.ctx()),
+                "captured content popup must suppress the real native child"
+            );
             let before = app.web_preview.host.hide_requests();
             app.web_preview_finish_frame(ui.ctx());
             assert_eq!(app.web_preview.host.hide_requests(), before + 1);
-            assert!(app.web_preview.frame_popup_open, "root finalization must not discard the child observation");
-        }).drop_without_applying_deltas();
+            assert!(
+                app.web_preview.frame_popup_open,
+                "root finalization must not discard the child observation"
+            );
+        })
+        .drop_without_applying_deltas();
         ctx.run_ui(input(egui::ViewportId::ROOT), |ui| {
             app.web_preview_begin_frame(ui.ctx());
-            assert!(!app.web_preview.frame_popup_open, "new root frame resets the prior observation");
-        }).drop_without_applying_deltas();
+            assert!(
+                !app.web_preview.frame_popup_open,
+                "new root frame resets the prior observation"
+            );
+        })
+        .drop_without_applying_deltas();
         ctx.run_ui(input(child), |ui| {
             egui::Popup::close_id(ui.ctx(), popup);
             app.web_preview_tool(ui);
-        }).drop_without_applying_deltas();
+        })
+        .drop_without_applying_deltas();
         ctx.run_ui(input(egui::ViewportId::ROOT), |ui| {
-            assert!(app.web_preview_frame_visible(ui.ctx()), "closed child popup must not suppress subsequent frames");
+            assert!(
+                app.web_preview_frame_visible(ui.ctx()),
+                "closed child popup must not suppress subsequent frames"
+            );
             app.dialog = Dialog::About;
-            assert!(!app.web_preview_frame_visible(ui.ctx()), "root dialog suppression remains authoritative");
-        }).drop_without_applying_deltas();
+            assert!(
+                !app.web_preview_frame_visible(ui.ctx()),
+                "root dialog suppression remains authoritative"
+            );
+        })
+        .drop_without_applying_deltas();
     }
     #[test]
     fn frame_setup_keeps_native_child_mapped_but_current_layout_still_suppresses_it() {

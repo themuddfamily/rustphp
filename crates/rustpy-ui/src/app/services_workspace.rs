@@ -1304,10 +1304,16 @@ mod tests {
         assert!(
             update.nodes.iter().any(|(_, node)| {
                 node.role() == egui::accesskit::Role::Label
-                    && node.value().is_some_and(|text| text.contains("failed: retirement unresolved π"))
+                    && node
+                        .value()
+                        .is_some_and(|text| text.contains("failed: retirement unresolved π"))
             }),
             "actual Services failure text missing from Label/value: {:?}",
-            update.nodes.iter().map(|(_, node)| (node.role(), node.label(), node.value())).collect::<Vec<_>>()
+            update
+                .nodes
+                .iter()
+                .map(|(_, node)| (node.role(), node.label(), node.value()))
+                .collect::<Vec<_>>()
         );
         let bounds = update
             .nodes
