@@ -119,10 +119,10 @@ mod file_templates_ui;
 mod find_bar;
 mod font_ui;
 mod formatter_tools;
-#[cfg(test)]
-mod frameworks_connected_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod framework_shell_acceptance_tests;
+#[cfg(test)]
+mod frameworks_connected_tests;
 mod frameworks_ui;
 mod generate_methods_ui;
 #[cfg(test)]

@@ -15,13 +15,20 @@ impl Drop for ShellFixture {
 }
 
 fn configured_shell(django: bool) -> ShellFixture {
-    let interpreter = PathBuf::from(std::env::var_os("RUSTPY_FRAMEWORK_PYTHON")
-        .expect("set RUSTPY_FRAMEWORK_PYTHON to the admitted Django/Flask SDK"));
+    let interpreter = PathBuf::from(
+        std::env::var_os("RUSTPY_FRAMEWORK_PYTHON")
+            .expect("set RUSTPY_FRAMEWORK_PYTHON to the admitted Django/Flask SDK"),
+    );
     assert!(interpreter.is_absolute() && interpreter.is_file());
-    let sdk = rustpy_project::interpreter::probe_detailed(&interpreter, "framework-shell-acceptance")
-        .expect("admitted SDK must pass the production interpreter probe").interpreter;
+    let sdk =
+        rustpy_project::interpreter::probe_detailed(&interpreter, "framework-shell-acceptance")
+            .expect("admitted SDK must pass the production interpreter probe")
+            .interpreter;
     assert_eq!(sdk.path, interpreter, "preserve selected venv spelling");
-    let root = tempfile::Builder::new().prefix("framework shell π ").tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("framework shell π ")
+        .tempdir()
+        .unwrap();
     std::fs::create_dir(root.path().join("working directory")).unwrap();
     std::fs::create_dir(root.path().join("shell_models")).unwrap();
     for (name, source) in [
@@ -37,7 +44,10 @@ fn configured_shell(django: bool) -> ShellFixture {
     settings.python_console.use_ipython = false;
     settings.python_console.startup_script = "startup_value='captured-startup'".into();
     settings.python_console.working_directory = Some(root.path().join("working directory"));
-    settings.python_console.environment.insert("RUSTPY_SHELL_CAPTURE".into(), "selected-environment-π".into());
+    settings.python_console.environment.insert(
+        "RUSTPY_SHELL_CAPTURE".into(),
+        "selected-environment-π".into(),
+    );
     let mut app = IdeApp::new(settings, Some(root.path().into()));
     let project = app.project.as_mut().unwrap();
     project.interpreter_rx = None;
@@ -49,9 +59,22 @@ fn configured_shell(django: bool) -> ShellFixture {
     app.frameworks.facet.flask_app = "shell_app:app".into();
     assert!(app.save_framework_facet());
     app.framework_shell(django);
-    assert!(app.py_console.is_running(), "{:?}", app.py_console.start_error());
-    assert!(app.py_console.names().last().unwrap().starts_with(if django { "Django " } else { "Flask " }));
-    ShellFixture { app, root, interpreter }
+    assert!(
+        app.py_console.is_running(),
+        "{:?}",
+        app.py_console.start_error()
+    );
+    assert!(app
+        .py_console
+        .names()
+        .last()
+        .unwrap()
+        .starts_with(if django { "Django " } else { "Flask " }));
+    ShellFixture {
+        app,
+        root,
+        interpreter,
+    }
 }
 
 fn execute_snapshot(fixture: &mut ShellFixture, name: &str, code: &str) -> serde_json::Value {
@@ -66,24 +89,49 @@ fn execute_snapshot(fixture: &mut ShellFixture, name: &str, code: &str) -> serde
     loop {
         fixture.app.py_console.poll();
         if !fixture.app.py_console.execution_pending() && path.is_file() {
-            let result: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let result: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             assert!(result.get("error").is_none(), "{result}");
-            assert_eq!(result["executable"].as_str().unwrap(), fixture.interpreter.to_str().unwrap());
-            assert_eq!(PathBuf::from(result["cwd"].as_str().unwrap()).canonicalize().unwrap(), fixture.root.path().join("working directory").canonicalize().unwrap());
+            assert_eq!(
+                result["executable"].as_str().unwrap(),
+                fixture.interpreter.to_str().unwrap()
+            );
+            assert_eq!(
+                PathBuf::from(result["cwd"].as_str().unwrap())
+                    .canonicalize()
+                    .unwrap(),
+                fixture
+                    .root
+                    .path()
+                    .join("working directory")
+                    .canonicalize()
+                    .unwrap()
+            );
             assert_eq!(result["environment"], "selected-environment-π");
             assert_eq!(result["startup"], "captured-startup");
             return result;
         }
-        assert!(Instant::now() < deadline, "framework shell result missing; running={}, startup_error={:?}", fixture.app.py_console.is_running(), fixture.app.py_console.start_error());
+        assert!(
+            Instant::now() < deadline,
+            "framework shell result missing; running={}, startup_error={:?}",
+            fixture.app.py_console.is_running(),
+            fixture.app.py_console.start_error()
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
 
 fn stop_and_assert_reaped(fixture: &mut ShellFixture, pid: u64) {
-    assert!(PathBuf::from(format!("/proc/{pid}")).exists(), "actual helper must be alive before Stop");
+    assert!(
+        PathBuf::from(format!("/proc/{pid}")).exists(),
+        "actual helper must be alive before Stop"
+    );
     fixture.app.py_console.stop();
     assert!(!fixture.app.py_console.is_running());
-    assert!(!PathBuf::from(format!("/proc/{pid}")).exists(), "Stop must physically reap the helper");
+    assert!(
+        !PathBuf::from(format!("/proc/{pid}")).exists(),
+        "Stop must physically reap the helper"
+    );
 }
 
 #[test]
@@ -93,9 +141,16 @@ fn configured_django_shell_action_initializes_models_database_and_selected_launc
     let mut fixture = configured_shell(true);
     let first = execute_snapshot(&mut fixture, "django-first.json", "from django.apps import apps\nfrom django.db import connection\nassert apps.ready\nassert ShellRecord is apps.get_model('shell_models','ShellRecord')\nwith connection.schema_editor() as schema:\n    schema.create_model(ShellRecord)\nShellRecord.objects.create(label='actual-model-π')\nshell_answer=ShellRecord.objects.get().label");
     assert_eq!(first["answer"], "actual-model-π");
-    let second = execute_snapshot(&mut fixture, "django-second.json", "shell_answer=ShellRecord.objects.count()+40");
+    let second = execute_snapshot(
+        &mut fixture,
+        "django-second.json",
+        "shell_answer=ShellRecord.objects.count()+40",
+    );
     assert_eq!(second["answer"], 41);
-    assert_eq!(first["pid"], second["pid"], "persistent shell namespace and database");
+    assert_eq!(
+        first["pid"], second["pid"],
+        "persistent shell namespace and database"
+    );
     stop_and_assert_reaped(&mut fixture, first["pid"].as_u64().unwrap());
 }
 
