@@ -1,8 +1,8 @@
 //! Captured Docker/Compose/registry and Vagrant command plans; no discovery side effects.
 use crate::CommandSpec;
+pub use rustpy_run::DockerResources;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-pub use rustpy_run::DockerResources;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Docker {
@@ -462,7 +462,9 @@ pub fn python_command(
             prefix.extend(resources.environment_args());
         }
         prefix.push(machine);
-        if let Some(resources) = &connection.resources { prefix.extend(resources.process_prefix().map_err(anyhow::Error::msg)?); }
+        if let Some(resources) = &connection.resources {
+            prefix.extend(resources.process_prefix().map_err(anyhow::Error::msg)?);
+        }
         prefix.push(python);
         prefix.extend(args.iter().cloned());
         connection.command(prefix)
@@ -706,12 +708,10 @@ pub fn image_python_command(
     } else {
         remote_root
     };
-    let mut prefix = vec![
-        "run".into(),
-        "--rm".into(),
-        "-i".into(),
-    ];
-    if let Some(resources) = &connection.resources { prefix.extend(resources.container_args().map_err(anyhow::Error::msg)?); }
+    let mut prefix = vec!["run".into(), "--rm".into(), "-i".into()];
+    if let Some(resources) = &connection.resources {
+        prefix.extend(resources.container_args().map_err(anyhow::Error::msg)?);
+    }
     prefix.extend([
         "--volume".into(),
         format!("{}:{remote}", root.display()),
@@ -719,7 +719,9 @@ pub fn image_python_command(
         remote.into(),
         target(image)?,
     ]);
-    if let Some(resources) = &connection.resources { prefix.extend(resources.process_prefix().map_err(anyhow::Error::msg)?); }
+    if let Some(resources) = &connection.resources {
+        prefix.extend(resources.process_prefix().map_err(anyhow::Error::msg)?);
+    }
     prefix.push(target(python)?);
     prefix.extend(args.iter().cloned());
     connection.command(prefix)
