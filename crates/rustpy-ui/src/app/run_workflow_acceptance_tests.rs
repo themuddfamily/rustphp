@@ -116,8 +116,16 @@ if mode=='hold':
         // trusting the project rediscovers from model/workspace authority.
         // Use the same selection consumer as the interpreter chooser.
         app.select_interpreter(sdk);
-        assert_eq!(rustpy_project::ProjectModel::load(root.path()).sdk.as_deref(), Some(python.as_path()));
-        assert_eq!(app.effective_workspace().interpreter.as_deref(), Some(python.as_path()));
+        assert_eq!(
+            rustpy_project::ProjectModel::load(root.path())
+                .sdk
+                .as_deref(),
+            Some(python.as_path())
+        );
+        assert_eq!(
+            app.effective_workspace().interpreter.as_deref(),
+            Some(python.as_path())
+        );
     } else {
         app.project.as_mut().unwrap().interpreter = Some(sdk);
     }
@@ -326,8 +334,19 @@ fn configured_startup_task_waits_for_trust_then_runs_once_through_actual_app_fra
                 .iter()
                 .all(|session| !session.is_running())
     });
-    assert_eq!(fixture.app.project.as_ref().unwrap().interpreter.as_ref().unwrap().path, fixture.python,
-        "startup rediscovery must preserve the explicitly configured project SDK");
+    assert_eq!(
+        fixture
+            .app
+            .project
+            .as_ref()
+            .unwrap()
+            .interpreter
+            .as_ref()
+            .unwrap()
+            .path,
+        fixture.python,
+        "startup rediscovery must preserve the explicitly configured project SDK"
+    );
     assert_chain(&fixture);
     for _ in 0..8 {
         tick(&mut fixture, true);
