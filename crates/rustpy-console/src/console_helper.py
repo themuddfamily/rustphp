@@ -329,29 +329,57 @@ def do_complete(req):
     cursor = req.get("cursor")
     if cursor is None or cursor > len(code):
         cursor = len(code)
+    cursor = max(0, cursor)
     text = completion_target(code, cursor)
+    prefix = text.rpartition(".")[2]
     items = []
     seen = set()
     try:
-        import rlcompleter
+        if IPYTHON is not None:
+            # The public shell API supplies a single, common replacement
+            # fragment. Its offsets, like Python slices, count Unicode characters.
+            # Supply the physical line containing the captured request cursor,
+            # including text after it, rather than completing the current input.
+            line_start = code.rfind("\n", 0, cursor) + 1
+            line_end = code.find("\n", cursor)
+            line = code[line_start:line_end if line_end >= 0 else len(code)]
+            fragment, candidates = IPYTHON.complete("", line, cursor - line_start)
+            head = code[line_start:cursor]
+            # Our protocol replaces only the final identifier. Never widen that
+            # edit for IPython path/string/magic matchers with different spans.
+            if not head.endswith(fragment) or not fragment.endswith(prefix):
+                candidates = []
+            preserved = fragment[:len(fragment) - len(prefix)] if prefix else fragment
+            matches = []
+            for candidate in candidates[:501]:
+                if candidate.startswith(preserved):
+                    suffix = candidate[len(preserved):]
+                    if suffix.startswith(prefix):
+                        matches.append((suffix, candidate))
+        else:
+            import rlcompleter
 
-        completer = rlcompleter.Completer(NAMESPACE)
-        state = 0
-        while text:
-            match = completer.complete(text, state)
-            if match is None or state > 500:
-                break
-            state += 1
+            completer = rlcompleter.Completer(NAMESPACE)
+            matches = []
+            for state in range(501):
+                if not text:
+                    break
+                match = completer.complete(text, state)
+                if match is None:
+                    break
+                matches.append((match.rpartition(".")[2], match))
+        for replacement, match in matches:
             name = match.rstrip("(")
             kind = "variable"
-            if "." in text:
+            if match.startswith("%"):
+                kind = "function"
+            elif "." in text:
                 parent_expr, _, attr = name.rpartition(".")
                 try:
                     parent = eval(parent_expr, NAMESPACE)
                     kind = kind_of(getattr(parent, attr))
                 except Exception:  # noqa: BLE001
                     kind = "attribute"
-                name = attr
             elif keyword.iskeyword(name):
                 kind = "keyword"
             else:
@@ -360,13 +388,14 @@ def do_complete(req):
                     kind = kind_of(obj)
                 except Exception:  # noqa: BLE001
                     kind = "variable"
+            name = replacement.rstrip("(")
             if name and name not in seen:
                 seen.add(name)
                 items.append({"name": name, "kind": kind})
     except Exception:  # noqa: BLE001
         pass
     items.sort(key=lambda it: (it["name"].startswith("_"), it["name"].lower()))
-    send({"id": rid, "event": "completions", "items": items, "prefix": text.rpartition(".")[2]})
+    send({"id": rid, "event": "completions", "items": items, "prefix": prefix})
 
 
 def do_vars(req):
