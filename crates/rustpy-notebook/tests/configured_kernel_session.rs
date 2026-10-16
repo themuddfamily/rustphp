@@ -393,11 +393,11 @@ fn configured_local_debug_cell_hits_real_breakpoint_stack_continue_and_result() 
     assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0);
     let _subreaper = Subreaper(previous);
     let mut fixture = Fixture::start_configured("local", true);
-    fixture.notebook.cells = vec![Cell::code(IDENTITY.into())];
+    fixture.notebook.cells = vec![Cell::code(IDENTITY)];
     fixture.execute(0);
     fixture.capture(0, false);
     fixture.notebook.cells.push(Cell::code(
-        "debug_cell_value = 41\ndebug_cell_value += 1\nprint('ACTUAL_DEBUG_CELL_RESULT', debug_cell_value)".into(),
+        "debug_cell_value = 41\ndebug_cell_value += 1\nprint('ACTUAL_DEBUG_CELL_RESULT', debug_cell_value)",
     ));
     fixture.notebook.ensure_cell_ids();
     let cell_id = fixture.notebook.cells[1].id.as_ref().unwrap().clone();
