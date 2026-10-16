@@ -31,7 +31,7 @@ fn allowed_cpus() -> Vec<u32> {
         .trim();
     let mut cpus = Vec::new();
     for part in list.split(',') {
-        let (start, end) = part.split_once('-').map_or((part, part), |pair| pair);
+        let (start, end) = part.split_once('-').unwrap_or((part, part));
         cpus.extend(start.parse::<u32>().unwrap()..=end.parse::<u32>().unwrap());
     }
     assert_eq!(
