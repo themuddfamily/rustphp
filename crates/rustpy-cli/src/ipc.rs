@@ -947,10 +947,13 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        if let Ok(registration) = self.registration.lock() {
-            registration.unregister();
-        }
         self.shutdown.store(true, Ordering::SeqCst);
+        if let Ok(mut registration) = self.registration.lock() {
+            // Client/accept threads may still retain this Arc after the logical
+            // window closes. Release its discovery lease now, rather than leave
+            // a busy, recordless registration until the last thread exits.
+            let _ = registration.detach_from_discovery();
+        }
         // Wake the accept loop so its thread ends.
         let _ = TcpStream::connect_timeout(
             &SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)),
@@ -2796,6 +2799,30 @@ mod owner_probe_tests {
 #[cfg(test)]
 mod native_project_host_fixtures {
     use super::*;
+    #[test]
+    fn closing_window_releases_discovery_while_client_registration_is_retained() {
+        let directory = tempfile::tempdir().unwrap();
+        let window = Server::start_secondary(directory.path()).unwrap();
+        let retained = window.registration.clone();
+        let id = window.window_id();
+        assert_eq!(
+            crate::window_registry::live_windows(directory.path())
+                .unwrap()
+                .len(),
+            1
+        );
+        drop(window);
+        // Simulate a client thread which has not yet released its registration.
+        // Its continued allocation must not retain logical-window authority.
+        assert_eq!(retained.lock().unwrap().info.id, id);
+        assert!(!directory.path().join("windows").join(id).exists());
+        let presence = crate::window_registry::presence_until(
+            directory.path(),
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(presence.live.is_empty() && presence.uncertain.is_empty());
+    }
     #[test]
     fn router_transport_is_never_a_logical_window_or_uncertain_quit_member() {
         let directory = tempfile::tempdir().unwrap();
