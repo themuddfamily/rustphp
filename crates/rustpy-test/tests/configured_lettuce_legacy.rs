@@ -111,11 +111,9 @@ fn configured_python2_lettuce_actual_failures_selection_tags_and_process_entry()
         })
         .unwrap();
     assert_eq!(failed.outcome, Outcome::Failed);
-    assert!(
-        failed
-            .id
-            .starts_with("features/actual.feature::Actual Legacy::")
-    );
+    assert!(failed
+        .id
+        .starts_with("features/actual.feature::Actual Legacy::"));
     assert!(
         failed.traceback.contains("ACTUAL_LETTUCE_ASSERTION"),
         "real step.why traceback must survive: {failed:#?}"
@@ -180,11 +178,9 @@ fn configured_python2_lettuce_actual_failures_selection_tags_and_process_entry()
     assert!(records.iter().any(|record| record["event"] == "result"
         && record["id"] == selected
         && record["outcome"] == "passed"));
-    assert!(
-        records
-            .iter()
-            .any(|record| record["event"] == "done" && record["exit_code"] == 0)
-    );
+    assert!(records
+        .iter()
+        .any(|record| record["event"] == "done" && record["exit_code"] == 0));
 }
 
 #[test]
@@ -300,9 +296,7 @@ fn configured_python2_lettuce_missing_provider_is_an_explicit_failure() {
     let events = finish(&mut run);
     assert!(events.iter().any(|event| matches!(event, TestEvent::Failed(message) if message.contains("lettuce is not installed"))), "{events:#?}");
     assert_eq!(verdict(&events), (0, 0, 1, Some(2)));
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, TestEvent::Result(_)))
-    );
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, TestEvent::Result(_))));
 }
