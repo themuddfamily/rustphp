@@ -294,7 +294,7 @@ impl Fixture {
         }
         for name in ["host", "user", "wrong-host"] {
             run(
-                &keygen,
+                keygen,
                 &[
                     "-q".into(),
                     "-t".into(),
@@ -340,7 +340,7 @@ impl Fixture {
         quote(&path("user")), quote(&known.to_string_lossy())
     )).unwrap();
         let log = root.join("sshd.log");
-        let daemon = Daemon::start(&sshd, &server_config, &log);
+        let daemon = Daemon::start(sshd, &server_config, &log);
         Self {
             daemon: Some(daemon),
             directory,

@@ -1,6 +1,6 @@
 //! Real loopback OpenSSH acceptance. Explicitly run this test alone: it starts
 //! its own daemon and keys, never uses an existing server or user SSH config.
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 #[path = "support/configured_openssh.rs"]

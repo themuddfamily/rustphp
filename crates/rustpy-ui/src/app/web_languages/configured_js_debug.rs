@@ -37,7 +37,12 @@ impl Owned {
                 .run_panel
                 .sessions
                 .iter()
-                .find(|session| session.config.name.ends_with(" adapter"))
+                .find(|session| {
+                    session
+                        .config
+                        .as_ref()
+                        .is_some_and(|config| config.name.ends_with(" adapter"))
+                })
                 .and_then(|session| session.process_id())
                 .and_then(identity);
         }
