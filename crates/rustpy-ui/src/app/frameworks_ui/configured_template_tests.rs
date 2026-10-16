@@ -154,11 +154,11 @@ fn configured_mako_chameleon_render_unicode_expressions_and_report_template_erro
         );
     }
     for (path, key, invalid, error) in [
-        (&mako, 16, "Mako λ ${1 + }", "SyntaxException"),
+        (&mako, 16, "Mako λ ${1 + }\n", "SyntaxException"),
         (
             &chameleon,
             17,
-            "<p>Chameleon λ ${1 + }</p>",
+            "<p>Chameleon λ ${1 + }</p>\n",
             "ExpressionError",
         ),
     ] {
