@@ -18,7 +18,7 @@ odbc-api = "29.2"
 csv = "1.3"
 url.workspace = true
 redis = { version = "=1.7.1", default-features = false, features = ["tls-rustls"] }
-mongodb = { version = "=3.9.1", default-features = false, features = ["sync", "compat-3-0-0", "rustls-tls", "redact-errors"] }
+mongodb = { version = "=3.9.1", default-features = false, features = ["sync", "compat-3-0-0", "rustls-tls", "redact-errors", "socks5-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]

@@ -7,9 +7,15 @@ pub(super) struct Connection {
     client: Option<Client>,
     database: String,
     timeout: Duration,
+    bridge: Option<mongo_bridge::Bridge>,
     snapshots: std::collections::BTreeMap<(String, String), Document>,
 }
-pub(super) fn connect(source: &Source, secret: &str, timeout: Duration) -> Result<Connection> {
+pub(super) fn connect(
+    source: &Source,
+    secret: &str,
+    policy: transport::Policy,
+) -> Result<Connection> {
+    let timeout = policy.timeout;
     ensure!(!source.database.is_empty(), "Choose a MongoDB database");
     ensure!(
         !source.options.contains_key("tlsClientCert")
@@ -29,6 +35,7 @@ pub(super) fn connect(source: &Source, secret: &str, timeout: Duration) -> Resul
     }
     url.set_path(&source.database);
     let millis = timeout.as_millis().to_string();
+    let bridge = mongo_bridge::Bridge::start(policy)?;
     {
         let mut query = url.query_pairs_mut();
         query
@@ -37,10 +44,16 @@ pub(super) fn connect(source: &Source, secret: &str, timeout: Duration) -> Resul
             .append_pair("retryReads", "false")
             .append_pair("connectTimeoutMS", &millis)
             .append_pair("serverSelectionTimeoutMS", &millis)
-            .append_pair("socketTimeoutMS", &millis)
-            .append_pair("maxPoolSize", "1");
+            .append_pair("maxPoolSize", "1")
+            .append_pair("tls", "false")
+            .append_pair("proxyHost", "127.0.0.1")
+            .append_pair("proxyPort", &bridge.address.port().to_string())
+            .append_pair("proxyUsername", "rustpy")
+            .append_pair("proxyPassword", &bridge.password);
         for (key, value) in &source.options {
-            query.append_pair(key, value);
+            if key == "authSource" {
+                query.append_pair(key, value);
+            }
         }
     }
     let client = Client::with_uri_str(url.as_str())?;
@@ -57,6 +70,7 @@ pub(super) fn connect(source: &Source, secret: &str, timeout: Duration) -> Resul
         client: Some(client),
         database: source.database.clone(),
         timeout,
+        bridge: Some(bridge),
         snapshots: Default::default(),
     })
 }
@@ -65,6 +79,7 @@ impl Drop for Connection {
         if let Some(client) = self.client.take() {
             client.shutdown().run();
         }
+        drop(self.bridge.take());
     }
 }
 pub(super) fn document(value: Value) -> Result<Document> {

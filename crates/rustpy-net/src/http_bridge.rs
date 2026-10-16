@@ -239,7 +239,7 @@ pub(crate) fn relay_one_request(client: TcpStream, upstream: TcpStream) -> io::R
 }
 
 /// Opens a `CONNECT` tunnel to `host:port` through the proxy on `stream`.
-pub(crate) fn connect_tunnel(
+pub fn connect_tunnel(
     stream: &mut TcpStream,
     proxy: &ProxyServer,
     host: &str,

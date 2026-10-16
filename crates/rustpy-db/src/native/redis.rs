@@ -1,5 +1,80 @@
 use super::*;
-use ::redis::{Client, Connection};
+use ::redis::ConnectionLike;
+use std::io::{Read, Write};
+pub(super) struct Connection {
+    wire: transport::Wire,
+    parser: ::redis::Parser,
+    db: i64,
+    open: bool,
+}
+impl Connection {
+    fn send_bytes(&mut self, command: &[u8]) -> ::redis::RedisResult<()> {
+        if let Err(error) = self.wire.write_all(command).and_then(|_| self.wire.flush()) {
+            self.open = false;
+            return Err(error.into());
+        }
+        Ok(())
+    }
+    fn response(&mut self) -> ::redis::RedisResult<::redis::Value> {
+        let value = self
+            .parser
+            .parse_value((&mut self.wire).take((4 * MAX_BYTES) as u64));
+        if value.is_err() {
+            self.open = false;
+        }
+        value
+    }
+}
+impl ConnectionLike for Connection {
+    fn req_packed_command(&mut self, command: &[u8]) -> ::redis::RedisResult<::redis::Value> {
+        self.send_bytes(command)?;
+        match self.response()? {
+            ::redis::Value::ServerError(error) => Err(error.into()),
+            value => Ok(value),
+        }
+    }
+    fn req_packed_commands(
+        &mut self,
+        command: &[u8],
+        offset: usize,
+        count: usize,
+    ) -> ::redis::RedisResult<Vec<::redis::Value>> {
+        let total = offset
+            .checked_add(count)
+            .filter(|n| *n <= 256)
+            .ok_or_else(|| {
+                ::redis::RedisError::from(std::io::Error::other(
+                    "Native pipeline exceeds256 replies",
+                ))
+            })?;
+        self.send_bytes(command)?;
+        let mut out = Vec::new();
+        let mut error = None;
+        for index in 0..total {
+            let value = self.response()?;
+            match value {
+                ::redis::Value::ServerError(value) => {
+                    error = Some(value);
+                }
+                value if index >= offset => out.push(value),
+                _ => {}
+            }
+        }
+        if let Some(error) = error {
+            return Err(error.into());
+        }
+        Ok(out)
+    }
+    fn get_db(&self) -> i64 {
+        self.db
+    }
+    fn check_connection(&mut self) -> bool {
+        ::redis::cmd("PING").query::<String>(self).is_ok()
+    }
+    fn is_open(&self) -> bool {
+        self.open
+    }
+}
 // One server turn owns the type, page, TTL and exact value token. Separate
 // DUMP/read/DUMP calls admit an A->B->A race even when their tokens agree.
 const READ_SNAPSHOT: &str = r#"
@@ -17,68 +92,39 @@ elseif kind=='hash' or kind=='set' or kind=='zset' then
 elseif kind~='none' then return redis.error_reply('Unsupported typed Redis value') end
 return {kind,ttl,v or false,data,tostring(next)}
 "#;
-pub(super) fn connect(source: &Source, secret: &str, timeout: Duration) -> Result<Connection> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let tls = source.options.get("tls").is_some_and(|v| v == "true");
-    let mut url = url::Url::parse(if tls {
-        "rediss://localhost/"
-    } else {
-        "redis://localhost/"
-    })?;
-    url.set_host(Some(&source.host))
-        .map_err(|_| anyhow::anyhow!("Invalid Redis host"))?;
-    url.set_port(Some(source.port))
-        .map_err(|_| anyhow::anyhow!("Invalid Redis port"))?;
-    url.set_username(&source.user)
-        .map_err(|_| anyhow::anyhow!("Invalid Redis user"))?;
-    if !secret.is_empty() {
-        url.set_password(Some(secret))
-            .map_err(|_| anyhow::anyhow!("Invalid Redis credential"))?;
-    }
+pub(super) fn connect(
+    source: &Source,
+    secret: &str,
+    policy: transport::Policy,
+) -> Result<Connection> {
     let database = if source.database.is_empty() {
         0
     } else {
         source.database.parse::<u32>()?
     };
-    url.set_path(&database.to_string());
     ensure!(
         !source.options.contains_key("authSource")
             && !source.options.contains_key("tlsCertificateKeyFile"),
         "Mongo-specific options cannot configure Redis"
     );
-    let read = |key: &str| -> Result<Option<Vec<u8>>> {
-        source
-            .options
-            .get(key)
-            .map(std::fs::read)
-            .transpose()
-            .map_err(Into::into)
+    let mut connection = Connection {
+        wire: policy.open(false)?,
+        parser: ::redis::Parser::new(),
+        db: database as i64,
+        open: true,
     };
-    let cert = read("tlsClientCert")?;
-    let key = read("tlsClientKey")?;
-    ensure!(
-        cert.is_some() == key.is_some(),
-        "Redis client certificate and key must both be selected"
-    );
-    let client = if tls {
-        Client::build_with_tls(
-            url.as_str(),
-            ::redis::TlsCertificates {
-                client_tls: cert.zip(key).map(|(client_cert, client_key)| {
-                    ::redis::ClientTlsConfig {
-                        client_cert,
-                        client_key,
-                    }
-                }),
-                root_cert: read("tlsCAFile")?,
-            },
-        )?
-    } else {
-        Client::open(url.as_str())?
-    };
-    let mut connection = client.get_connection_with_timeout(timeout)?;
-    connection.set_read_timeout(Some(timeout))?;
-    connection.set_write_timeout(Some(timeout))?;
+    if !source.user.is_empty() || !secret.is_empty() {
+        let mut auth = ::redis::cmd("AUTH");
+        if !source.user.is_empty() {
+            auth.arg(&source.user);
+        }
+        let _: () = auth.arg(secret).query(&mut connection)?;
+    }
+    if database != 0 {
+        let _: () = ::redis::cmd("SELECT")
+            .arg(database)
+            .query(&mut connection)?;
+    }
     let _: String = ::redis::cmd("PING").query(&mut connection)?;
     Ok(connection)
 }

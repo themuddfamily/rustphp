@@ -132,12 +132,25 @@ pub fn tls_config(cfg: &NetConfig) -> Arc<rustls::ClientConfig> {
 }
 
 fn build_tls_config(cfg: &NetConfig) -> Arc<rustls::ClientConfig> {
+    tls_config_with_roots(cfg, &[]).expect("the bundled TLS configuration is valid")
+}
+
+/// Source-private roots use the same shared host-pinned verifier without
+/// mutating global trust or the cached ordinary HTTP client configuration.
+pub fn tls_config_with_roots(
+    cfg: &NetConfig,
+    extra_roots: &[Vec<u8>],
+) -> Result<Arc<rustls::ClientConfig>, rustls::Error> {
     let started = Instant::now();
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
     let mut extra = 0usize;
+    for root in extra_roots {
+        roots.add(rustls::pki_types::CertificateDer::from(root.clone()))?;
+        extra += 1;
+    }
     if cfg.certificates.use_system_store {
         let (added, _) = roots.add_parsable_certificates(
             certs::system_certificates()
@@ -162,7 +175,7 @@ fn build_tls_config(cfg: &NetConfig) -> Arc<rustls::ClientConfig> {
         provider.clone(),
     )
     .build()
-    .expect("the bundled root store is not empty");
+    .map_err(|error| rustls::Error::General(error.to_string()))?;
     let verifier = verifier::ConfirmingVerifier {
         inner,
         store,
@@ -170,7 +183,7 @@ fn build_tls_config(cfg: &NetConfig) -> Arc<rustls::ClientConfig> {
     };
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
-        .expect("the ring provider supports TLS 1.2 and 1.3")
+        .map_err(|error| rustls::Error::General(error.to_string()))?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
@@ -178,7 +191,7 @@ fn build_tls_config(cfg: &NetConfig) -> Arc<rustls::ClientConfig> {
         "TLS configuration with {extra} system/accepted certificates built in {:?}",
         started.elapsed()
     );
-    Arc::new(config)
+    Ok(Arc::new(config))
 }
 
 /// A `ureq` agent builder for requests to `url` with the configured proxy and

@@ -13,9 +13,11 @@ use std::{
     time::Duration,
 };
 mod mongo;
+mod mongo_bridge;
 mod redis;
 #[cfg(test)]
 mod tests;
+mod transport;
 pub const MAX_BYTES: usize = 1024 * 1024;
 pub const MAX_ROWS: usize = 1000;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -92,6 +94,10 @@ pub enum NativeRequest {
 impl NativeRequest {
     pub fn validate_for(&self, source: &Source) -> Result<()> {
         ensure!(
+            !source.ddl_only,
+            "Offline DDL sources cannot admit native requests"
+        );
+        ensure!(
             !source.read_only || !self.is_mutation(),
             "Native source is read-only"
         );
@@ -146,6 +152,44 @@ pub struct NativeReply {
 struct Control {
     stop: AtomicBool,
     canceled: AtomicU64,
+    active: AtomicU64,
+    deadline: std::sync::Mutex<Option<std::time::Instant>>,
+    sockets: std::sync::Mutex<std::collections::BTreeMap<u64, std::net::TcpStream>>,
+    next_socket: AtomicU64,
+}
+impl Control {
+    fn interrupted(&self) -> bool {
+        let active = self.active.load(Ordering::Acquire);
+        self.stop.load(Ordering::Acquire)
+            || (active != 0 && self.canceled.load(Ordering::Acquire) == active)
+            || self
+                .deadline
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+    }
+    fn shutdown_sockets(&self) {
+        for socket in self
+            .sockets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+        {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+    }
+    fn remaining(&self, fallback: Duration) -> Duration {
+        self.deadline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|deadline| {
+                deadline
+                    .saturating_duration_since(std::time::Instant::now())
+                    .min(fallback)
+            })
+            .unwrap_or(fallback)
+            .max(Duration::from_millis(1))
+    }
 }
 struct Retiring {
     label: String,
@@ -185,6 +229,10 @@ impl NativeSession {
         );
         source.validate()?;
         ensure!(
+            !source.ddl_only,
+            "Offline DDL sources cannot open native network sessions"
+        );
+        ensure!(
             !source.host.is_empty() && source.port > 0,
             "Native source requires host and port"
         );
@@ -205,6 +253,10 @@ impl NativeSession {
         let control = Arc::new(Control {
             stop: AtomicBool::new(false),
             canceled: AtomicU64::new(0),
+            active: AtomicU64::new(0),
+            deadline: std::sync::Mutex::new(None),
+            sockets: Default::default(),
+            next_socket: AtomicU64::new(1),
         });
         let state = control.clone();
         let captured = source.clone();
@@ -214,16 +266,21 @@ impl NativeSession {
    let connected=(||->Result<Backend>{
     validate_transport(&captured,&cfg,&proxy_env)?;
     ensure!(!state.stop.load(Ordering::Acquire),"Native connection canceled");
-    match captured.dialect{Dialect::Redis=>Ok(Backend::Redis(redis::connect(&captured,&secret,timeout)?)),Dialect::Mongo=>Ok(Backend::Mongo(mongo::connect(&captured,&secret,timeout)?)),_=>unreachable!()}
+    let policy=transport::Policy::capture(captured.clone(),cfg,proxy_env.to_vec(),state.clone(),timeout)?;
+    *state.deadline.lock().unwrap_or_else(|e|e.into_inner())=Some(std::time::Instant::now()+timeout);
+    let backend=match captured.dialect{Dialect::Redis=>Ok(Backend::Redis(redis::connect(&captured,&secret,policy)?)),Dialect::Mongo=>Ok(Backend::Mongo(mongo::connect(&captured,&secret,policy)?)),_=>unreachable!()};
+    *state.deadline.lock().unwrap_or_else(|e|e.into_inner())=None;
+    backend
    })();
    match connected{
     Ok(mut backend)=>{send(0,NativeEvent::Connected);
      while !state.stop.load(Ordering::Acquire){let Ok((request_id,request))=requests.recv_timeout(Duration::from_millis(100))else{continue};
       if state.stop.load(Ordering::Acquire){break;}
       let mutation=request.is_mutation();
+      state.active.store(request_id,Ordering::Release);*state.deadline.lock().unwrap_or_else(|e|e.into_inner())=Some(std::time::Instant::now()+timeout);
       let result=(||{request.validate_for(&captured)?;ensure!(state.canceled.load(Ordering::Acquire)!=request_id,"Request canceled before admission");backend.request(request)})();
       let event=if state.canceled.load(Ordering::Acquire)==request_id||state.stop.load(Ordering::Acquire){NativeEvent::Error(if mutation{"Request canceled; mutation outcome may be uncertain. Refresh before editing again."}else{"Request canceled"}.into())}else{match result{Ok(event)=>event,Err(error)=>NativeEvent::Error(redact(&format!("{error:#}"),&secret))}};
-      send(request_id,event);
+      state.active.store(0,Ordering::Release);*state.deadline.lock().unwrap_or_else(|e|e.into_inner())=None;send(request_id,event);
      }
      backend.close();
     },Err(error)=>send(0,NativeEvent::Error(redact(&format!("{error:#}"),&secret))),
@@ -284,9 +341,13 @@ impl NativeSession {
     }
     pub fn stop(&mut self) {
         self.control.stop.store(true, Ordering::Release);
+        self.control.shutdown_sockets();
     }
     pub fn cancel(&self, request_id: u64) {
         self.control.canceled.store(request_id, Ordering::Release);
+        if self.control.active.load(Ordering::Acquire) == request_id {
+            self.control.shutdown_sockets();
+        }
     }
     pub fn busy(&self) -> bool {
         self.pending.is_some()
@@ -318,7 +379,7 @@ impl Drop for NativeSession {
     }
 }
 enum Backend {
-    Redis(::redis::Connection),
+    Redis(redis::Connection),
     Mongo(mongo::Connection),
 }
 impl Backend {
@@ -349,10 +410,13 @@ fn redact(message: &str, secret: &str) -> String {
 }
 fn validate_transport(
     source: &Source,
-    cfg: &rustpy_net::NetConfig,
-    env: &[(String, Option<String>)],
+    _cfg: &rustpy_net::NetConfig,
+    _env: &[(String, Option<String>)],
 ) -> Result<()> {
-    ensure!(source.ssh.is_none(),"Native driver SSH transport is unavailable: select a separately admitted loopback tunnel; no SSH process was started");
+    if let Some(tunnel) = &source.ssh {
+        let _ =
+            crate::session::captured_ssh_command(tunnel, &tunnel.remote_host, tunnel.remote_port)?;
+    }
     let mut target = url::Url::parse("https://localhost/")?;
     target
         .set_host(Some(&source.host))
@@ -360,22 +424,10 @@ fn validate_transport(
     target
         .set_port(Some(source.port))
         .map_err(|_| anyhow::anyhow!("Invalid native port"))?;
-    let route = rustpy_net::proxy::choose(&cfg.proxy, target.as_str(), &|key| {
-        env.iter()
-            .find(|(name, _)| name == key)
-            .and_then(|(_, value)| value.clone())
-    });
-    ensure!(matches!(route,rustpy_net::ProxyChoice::Direct),"Native drivers cannot honor this captured proxy/PAC route; no direct fallback was attempted");
     let tls = source
         .options
         .get("tls")
         .is_some_and(|value| value == "true");
-    if tls {
-        ensure!(!cfg.certificates.accept_automatically&&cfg.cert_store().list().is_empty(),"Native TLS cannot honor shared certificate acceptance overrides; no connection was attempted");
-        if !source.options.contains_key("tlsCAFile") {
-            ensure!(match source.dialect{Dialect::Mongo=>!cfg.certificates.use_system_store,Dialect::Redis=>cfg.certificates.use_system_store,_=>false},"This native driver cannot mirror the shared system-root selection; select an explicit source CA file");
-        }
-    }
     for (key, value) in &source.options {
         ensure!(
             [
