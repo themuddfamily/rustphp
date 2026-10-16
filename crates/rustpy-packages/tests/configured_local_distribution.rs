@@ -16,6 +16,8 @@ ROOT = pathlib.Path(__file__).parent
 NAME = 'rustpy_owned_acceptance'
 def version():
     return (ROOT / 'version.txt').read_text().strip()
+def metadata():
+    return ('Metadata-Version: 2.2\nName: rustpy-owned-acceptance\nVersion: ' + version() + '\n\n').encode('utf-8')
 def get_requires_for_build_sdist(config_settings=None):
     return []
 def get_requires_for_build_wheel(config_settings=None):
@@ -23,16 +25,21 @@ def get_requires_for_build_wheel(config_settings=None):
 def build_sdist(sdist_directory, config_settings=None):
     prefix = NAME + '-' + version()
     filename = prefix + '.tar.gz'
-    with tarfile.open(pathlib.Path(sdist_directory) / filename, 'w:gz') as archive:
+    with tarfile.open(pathlib.Path(sdist_directory) / filename, 'w:gz', format=tarfile.PAX_FORMAT) as archive:
         for name in ['pyproject.toml', 'owned_backend.py', 'version.txt']:
             archive.add(ROOT / name, arcname=prefix + '/' + name)
+        contents = metadata()
+        info = tarfile.TarInfo(prefix + '/PKG-INFO')
+        info.size = len(contents)
+        info.mode = 0o644
+        archive.addfile(info, io.BytesIO(contents))
     return filename
 def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     v = version()
     info = NAME + '-' + v + '.dist-info'
     files = {
         NAME + '/__init__.py': ('VERSION = ' + repr(v) + '\nVALUE = ' + repr('owned-' + v) + '\n').encode(),
-        info + '/METADATA': ('Metadata-Version: 2.1\nName: rustpy-owned-acceptance\nVersion: ' + v + '\n\n').encode(),
+        info + '/METADATA': metadata(),
         info + '/WHEEL': b'Wheel-Version: 1.0\nGenerator: RustPy owned acceptance\nRoot-Is-Purelib: true\nTag: py3-none-any\n',
     }
     record = io.StringIO(newline='')
