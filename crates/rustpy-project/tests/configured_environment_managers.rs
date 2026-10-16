@@ -74,7 +74,10 @@ fn complete(task: &mut OwnedTask) -> (Interpreter, Vec<String>) {
                 }
             }
         }
-        assert!(Instant::now() < deadline, "environment manager timed out: {progress:?}");
+        assert!(
+            Instant::now() < deadline,
+            "environment manager timed out: {progress:?}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -88,11 +91,14 @@ fn configured_virtualenv_task_installs_probes_reuses_and_persists_registry() {
         "explicit real-provider admission is required"
     );
     let base = PathBuf::from(
-        std::env::var_os("RUSTPY_ENVIRONMENT_PYTHON")
-            .expect("select the absolute real Python SDK"),
+        std::env::var_os("RUSTPY_ENVIRONMENT_PYTHON").expect("select the absolute real Python SDK"),
     );
-    assert!(base.is_absolute() && base.is_file(), "missing admitted SDK: {base:?}");
-    let temporary_root = PathBuf::from(std::env::var_os("TMPDIR").expect("private TMPDIR required"));
+    assert!(
+        base.is_absolute() && base.is_file(),
+        "missing admitted SDK: {base:?}"
+    );
+    let temporary_root =
+        PathBuf::from(std::env::var_os("TMPDIR").expect("private TMPDIR required"));
     assert!(temporary_root.is_absolute() && temporary_root.is_dir());
     let private = tempfile::Builder::new()
         .prefix("configured-environment-")
@@ -138,10 +144,17 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         install: true,
     };
     assert!(Task::start(request.clone(), false).is_err());
-    assert!(!location.exists(), "untrusted admission must not create an SDK");
+    assert!(
+        !location.exists(),
+        "untrusted admission must not create an SDK"
+    );
     let mut task = OwnedTask::start(request.clone());
     let (created, progress) = complete(&mut task);
-    assert_eq!(progress.len(), 2, "create and actual pip install must both run");
+    assert_eq!(
+        progress.len(),
+        2,
+        "create and actual pip install must both run"
+    );
     assert!(created.is_venv);
     assert_eq!(created.prefix, location);
     assert_eq!(created.path, location.join("bin/python"));
@@ -152,17 +165,34 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         &[],
     );
     let observed: serde_json::Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(observed, serde_json::json!([42, "π", created.path, location, root]));
-    assert!(Task::start(request.clone(), true).is_err(), "new must not overwrite an existing SDK");
-    let mut existing = OwnedTask::start(Request { existing: true, root: other.clone(), ..request });
+    assert_eq!(
+        observed,
+        serde_json::json!([42, "π", created.path, location, root])
+    );
+    assert!(
+        Task::start(request.clone(), true).is_err(),
+        "new must not overwrite an existing SDK"
+    );
+    let mut existing = OwnedTask::start(Request {
+        existing: true,
+        root: other.clone(),
+        ..request
+    });
     let (reused, progress) = complete(&mut existing);
-    assert!(progress.is_empty(), "existing SDK reuse must not run creation/install");
+    assert!(
+        progress.is_empty(),
+        "existing SDK reuse must not run creation/install"
+    );
     assert_eq!(reused.path, created.path);
     assert_eq!(reused.version, created.version);
 
     let extra = other.join("extra π");
     std::fs::create_dir(&extra).unwrap();
-    let removed = reused.sys_path.first().expect("probe must publish search paths").clone();
+    let removed = reused
+        .sys_path
+        .first()
+        .expect("probe must publish search paths")
+        .clone();
     let mut registry = Registry::default();
     registry.remember(created, &root, "First SDK", false);
     registry.entries[0].paths.push(extra.clone());

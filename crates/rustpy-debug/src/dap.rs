@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender, bounded};
-use serde_json::{Value, json};
+use crossbeam_channel::{bounded, Receiver, Sender};
+use serde_json::{json, Value};
 
 /// An incoming protocol message.
 #[derive(Clone, Debug)]
