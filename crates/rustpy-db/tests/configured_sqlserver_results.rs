@@ -10,12 +10,15 @@ impl Drop for Owner {
     fn drop(&mut self) {
         self.0.stop();
         let end = Instant::now() + Duration::from_secs(20);
-        while self.0.alive() && Instant::now() < end {
+        while self.0.alive() {
             self.0.poll();
             std::thread::sleep(Duration::from_millis(5));
         }
         if !std::thread::panicking() {
-            assert!(!self.0.alive(), "worker must physically retire");
+            assert!(
+                Instant::now() < end,
+                "worker retirement exceeded its deadline (ownership retained until retirement)"
+            );
         }
     }
 }
