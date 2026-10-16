@@ -1107,3 +1107,6 @@ mod configured_render_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod configured_plantuml_tests;
+
+#[cfg(test)]
+mod configured_python_tests;
