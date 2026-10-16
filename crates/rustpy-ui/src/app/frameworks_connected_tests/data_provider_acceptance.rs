@@ -8,6 +8,7 @@ struct Fixture {
     context: egui::Context,
     time: f64,
     last_click: String,
+    completed_sessions: std::collections::BTreeSet<u64>,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -49,6 +50,7 @@ fn fixture(name: &str, source: &str) -> Fixture {
         context,
         time: 0.0,
         last_click: String::new(),
+        completed_sessions: Default::default(),
     }
 }
 
@@ -146,10 +148,30 @@ fn replace(fixture: &mut Fixture, source: &str) {
     );
 }
 
-fn result(fixture: &mut Fixture, previous: usize) -> (rustpy_run::SessionStatus, String) {
+fn session_ids(fixture: &Fixture) -> Vec<u64> {
+    fixture
+        .app
+        .run_panel
+        .sessions
+        .iter()
+        .map(|session| session.id)
+        .collect()
+}
+
+fn result(fixture: &mut Fixture) -> (rustpy_run::SessionStatus, String) {
+    // RunPanel intentionally replaces an unpinned finished tab of the same
+    // name. A fresh session identity, rather than vector growth, proves launch.
+    let fresh = fixture
+        .app
+        .run_panel
+        .sessions
+        .iter()
+        .filter(|session| !fixture.completed_sessions.contains(&session.id))
+        .map(|session| session.id)
+        .collect::<Vec<_>>();
     assert_eq!(
-        fixture.app.run_panel.sessions.len(),
-        previous + 1,
+        fresh.len(),
+        1,
         "actual tool must launch; status={:?}; {}; current={:?}; data_dialog={}; click={}",
         fixture.app.status,
         fixture.app.data_files.acceptance_details(),
@@ -162,9 +184,17 @@ fn result(fixture: &mut Fixture, previous: usize) -> (rustpy_run::SessionStatus,
         matches!(fixture.app.dialog, Dialog::DataFiles),
         fixture.last_click
     );
+    let id = fresh[0];
+    fixture.completed_sessions.insert(id);
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        let session = &mut fixture.app.run_panel.sessions[previous];
+        let session = fixture
+            .app
+            .run_panel
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == id)
+            .unwrap();
         session.poll();
         if !session.is_running() {
             let status = session.status.clone();
@@ -198,7 +228,7 @@ fn configured_shellcheck_reports_unsaved_source_and_clean_readonly_control() {
     replace(&mut fixture, dirty);
     tools(&mut fixture);
     click(&mut fixture, "ShellCheck");
-    let (status, output) = result(&mut fixture, 0);
+    let (status, output) = result(&mut fixture);
     assert_eq!(status, rustpy_run::SessionStatus::Exited(1), "{output}");
     assert!(
         output.contains("SC2086"),
@@ -215,7 +245,7 @@ fn configured_shellcheck_reports_unsaved_source_and_clean_readonly_control() {
     fixture.app.tabs[index].state.doc.set_read_only(true);
     tools(&mut fixture);
     click(&mut fixture, "ShellCheck");
-    let (status, output) = result(&mut fixture, 1);
+    let (status, output) = result(&mut fixture);
     assert_eq!(status, rustpy_run::SessionStatus::Exited(0), "{output}");
     assert!(!output.contains("SC2086"));
     assert!(fixture.app.tabs[index].state.doc.is_read_only());
@@ -241,7 +271,7 @@ fn configured_shfmt_formats_unsaved_source_and_refuses_stale_and_readonly_writes
     replace(&mut fixture, dirty);
     tools(&mut fixture);
     click(&mut fixture, "shfmt");
-    let (status, output) = result(&mut fixture, 0);
+    let (status, output) = result(&mut fixture);
     assert_eq!(status, rustpy_run::SessionStatus::Exited(0), "{output}");
     assert_eq!(
         std::fs::read_to_string(fixture.root.path().join("format π.sh")).unwrap(),
@@ -254,18 +284,19 @@ fn configured_shfmt_formats_unsaved_source_and_refuses_stale_and_readonly_writes
         "external-tool synchronization publishes actual formatted bytes to editor"
     );
     tools(&mut fixture);
+    let prior_sessions = session_ids(&fixture);
     replace(&mut fixture, dirty);
     let version = fixture.app.tabs[index].state.doc.version();
     click(&mut fixture, "shfmt");
     assert_eq!(
-        fixture.app.run_panel.sessions.len(),
-        1,
+        session_ids(&fixture),
+        prior_sessions,
         "stale button must not spawn"
     );
     fixture.app.data_format_active();
     assert_eq!(
-        fixture.app.run_panel.sessions.len(),
-        1,
+        session_ids(&fixture),
+        prior_sessions,
         "stale general Format must not spawn"
     );
     assert_eq!(fixture.app.tabs[index].state.doc.version(), version);
@@ -280,15 +311,15 @@ fn configured_shfmt_formats_unsaved_source_and_refuses_stale_and_readonly_writes
     fixture.app.tabs[index].state.doc.set_read_only(true);
     click(&mut fixture, "shfmt");
     assert_eq!(
-        fixture.app.run_panel.sessions.len(),
-        1,
+        session_ids(&fixture),
+        prior_sessions,
         "read-only button must not spawn"
     );
     fixture.app.dialog = Dialog::None;
     fixture.app.data_format_active();
     assert_eq!(
-        fixture.app.run_panel.sessions.len(),
-        1,
+        session_ids(&fixture),
+        prior_sessions,
         "read-only general Format must not spawn"
     );
     assert!(fixture.app.tabs[index].state.doc.is_read_only());
@@ -317,7 +348,7 @@ fn configured_xmllint_reports_real_dtd_error_then_accepts_clean_unsaved_document
     replace(&mut fixture, dirty);
     tools(&mut fixture);
     click(&mut fixture, "Validate DTD");
-    let (status, output) = result(&mut fixture, 0);
+    let (status, output) = result(&mut fixture);
     assert!(
         matches!(status, rustpy_run::SessionStatus::Exited(code) if code != 0),
         "{status:?}: {output}"
@@ -332,12 +363,17 @@ fn configured_xmllint_reports_real_dtd_error_then_accepts_clean_unsaved_document
     );
     // The original dialog is stale after an editor edit; validation must not
     // silently save/run a different source than the one it captured.
+    let prior_sessions = session_ids(&fixture);
     replace(&mut fixture, clean);
     click(&mut fixture, "Validate DTD");
-    assert_eq!(fixture.app.run_panel.sessions.len(), 1);
+    assert_eq!(
+        session_ids(&fixture),
+        prior_sessions,
+        "stale validator must not replace a completed session"
+    );
     tools(&mut fixture);
     click(&mut fixture, "Validate DTD");
-    let (status, output) = result(&mut fixture, 1);
+    let (status, output) = result(&mut fixture);
     assert_eq!(status, rustpy_run::SessionStatus::Exited(0), "{output}");
     assert!(!output.contains("validity error"));
     assert_eq!(
