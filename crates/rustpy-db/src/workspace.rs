@@ -119,6 +119,7 @@ pub struct Source {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tunnel {
     /// Explicit local OpenSSH executable; empty preserves PATH lookup.
+    #[serde(default)]
     pub ssh_program: PathBuf,
     /// Optional private OpenSSH configuration, selected by the user.
     pub config_file: Option<PathBuf>,
@@ -689,4 +690,40 @@ pub fn statistics(r: &QueryResult, column: usize) -> String {
         numbers.iter().copied().reduce(f64::min),
         numbers.iter().copied().reduce(f64::max)
     )
+}
+
+#[cfg(test)]
+mod tunnel_compatibility_tests {
+    use super::Tunnel;
+    use std::path::PathBuf;
+
+    #[test]
+    fn legacy_tunnel_json_preserves_connection_and_ambient_ssh_on_roundtrip() {
+        let legacy = serde_json::json!({
+            "destination": "developer@host",
+            "local_port": 15432,
+            "remote_host": "database.internal",
+            "remote_port": 5432,
+            "identity": "/private/id_ed25519",
+            "known_hosts": "/private/known_hosts"
+        });
+        let tunnel: Tunnel = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(tunnel.ssh_program.as_os_str().is_empty());
+        assert_eq!(tunnel.config_file, None);
+        let encoded = serde_json::to_value(&tunnel).unwrap();
+        for (key, value) in legacy.as_object().unwrap() {
+            assert_eq!(encoded.get(key), Some(value), "legacy field {key}");
+        }
+        let restored: Tunnel = serde_json::from_value(encoded).unwrap();
+        assert_eq!(restored, tunnel);
+
+        let selected = Tunnel {
+            ssh_program: PathBuf::from("/selected/bin/ssh"),
+            config_file: Some(PathBuf::from("/private/ssh_config")),
+            ..restored
+        };
+        let selected_roundtrip: Tunnel =
+            serde_json::from_slice(&serde_json::to_vec(&selected).unwrap()).unwrap();
+        assert_eq!(selected_roundtrip, selected);
+    }
 }
