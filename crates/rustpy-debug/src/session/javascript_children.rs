@@ -18,6 +18,20 @@ pub(super) struct Children {
 }
 
 impl Children {
+    pub(super) fn is_stopping(&self) -> bool {
+        self.stopped
+    }
+    pub(super) fn transport_cleanup_ids(&self) -> Vec<u64> {
+        self.parents
+            .iter()
+            .flat_map(DebugSession::transport_cleanup_ids)
+            .chain(
+                self.pending
+                    .iter()
+                    .flat_map(|child| child.session.transport_cleanup_ids()),
+            )
+            .collect()
+    }
     pub(super) fn disconnect_completed(&self) -> bool {
         self.pending.is_empty() && self.parents.iter().all(DebugSession::disconnect_completed)
     }

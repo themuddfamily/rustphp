@@ -2,8 +2,9 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{bounded, Receiver, Sender};
@@ -37,6 +38,8 @@ pub enum Message {
 /// sent before it is up wait in a queue and go out once it is.
 pub struct DapClient {
     _legacy: Option<crate::legacy_wire::LegacyBridge>,
+    workers: Arc<Workers>,
+    permit: Option<TransportPermit>,
     seq: u64,
     queued_bytes: Arc<AtomicUsize>,
     /// Encoded messages for the writer thread.
@@ -47,6 +50,91 @@ pub struct DapClient {
     closed: Arc<AtomicBool>,
     listener: Arc<Mutex<Option<TcpListener>>>,
     socket: Arc<Mutex<Option<TcpStream>>>,
+}
+
+const MAX_TRANSPORTS: usize = 256;
+static LIVE_TRANSPORTS: AtomicUsize = AtomicUsize::new(0);
+static NEXT_TRANSPORT: AtomicU64 = AtomicU64::new(1);
+
+struct TransportPermit {
+    id: u64,
+    active: AtomicBool,
+}
+impl TransportPermit {
+    fn acquire() -> anyhow::Result<Self> {
+        let previous = LIVE_TRANSPORTS.fetch_add(1, Ordering::AcqRel);
+        if previous >= MAX_TRANSPORTS {
+            LIVE_TRANSPORTS.fetch_sub(1, Ordering::AcqRel);
+            anyhow::bail!("Too many active or retiring DAP transports");
+        }
+        Ok(Self {
+            id: NEXT_TRANSPORT.fetch_add(1, Ordering::Relaxed),
+            active: AtomicBool::new(true),
+        })
+    }
+}
+impl TransportPermit {
+    fn release(&self) {
+        if self.active.swap(false, Ordering::AcqRel) {
+            LIVE_TRANSPORTS.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+impl Drop for TransportPermit {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+#[derive(Default)]
+struct Workers(Mutex<Vec<JoinHandle<()>>>);
+impl Workers {
+    fn push(&self, handle: JoinHandle<()>) {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(handle);
+    }
+    fn poll(&self) -> bool {
+        let mut handles = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let mut index = 0;
+        while index < handles.len() {
+            if handles[index].is_finished() {
+                // is_finished includes thread-local destruction; this join never
+                // waits for live work. The connector stays here until it can no
+                // longer publish a writer handle into the same collection.
+                let _ = handles.swap_remove(index).join();
+            } else {
+                index += 1;
+            }
+        }
+        handles.is_empty()
+    }
+}
+struct RetiringTransport {
+    permit: TransportPermit,
+    workers: Arc<Workers>,
+}
+fn retiring() -> &'static Mutex<Vec<RetiringTransport>> {
+    static RETIRING: OnceLock<Mutex<Vec<RetiringTransport>>> = OnceLock::new();
+    RETIRING.get_or_init(Default::default)
+}
+/// Joins only physically finished dropped transport workers. Stable IDs remain
+/// pending until both connector/reader and writer have actually been joined.
+pub fn poll_retiring_transports() -> Vec<(u64, String)> {
+    let mut entries = retiring().lock().unwrap_or_else(|error| error.into_inner());
+    entries.retain(|entry| !entry.workers.poll());
+    let mut pending = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.permit.id,
+                format!("Debugger transport {} cleanup", entry.permit.id),
+            )
+        })
+        .collect::<Vec<_>>();
+    pending.sort_by_key(|(id, _)| *id);
+    pending
 }
 
 impl DapClient {
@@ -74,6 +162,12 @@ impl DapClient {
         timeout: Duration,
         listener: Option<TcpListener>,
     ) -> anyhow::Result<Self> {
+        // Reclaim already-finished dropped clients before applying the live
+        // transport limit, including non-UI callers without a frame poll.
+        let _ = poll_retiring_transports();
+        let permit = TransportPermit::acquire()?;
+        let workers = Arc::new(Workers::default());
+        let peer_workers = workers.clone();
         // Transport direction is captured at admission, not inferred later
         // from a listener that cancellation may already have revoked.
         let accepting = listener.is_some();
@@ -88,7 +182,7 @@ impl DapClient {
         let connected = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicBool::new(false));
         let (addr, up, stop) = (addr.to_string(), connected.clone(), closed.clone());
-        std::thread::Builder::new()
+        let connector = std::thread::Builder::new()
             .name("dap-connect".into())
             .spawn(move || {
                 let connection = if accepting {
@@ -126,28 +220,53 @@ impl DapClient {
                 let write_errors = in_tx.clone();
                 let write_up = up.clone();
                 let _ = writer.set_write_timeout(Some(Duration::from_secs(5)));
-                std::thread::spawn(move || {
-                    for frame in out_rx {
-                        write_budget.fetch_sub(frame.len(), Ordering::AcqRel);
-                        if writer
-                            .write_all(&frame)
-                            .and_then(|_| writer.flush())
-                            .is_err()
-                        {
-                            write_up.store(false, Ordering::SeqCst);
-                            let _ = write_errors.try_send(Message::TransportError(
-                                "DAP transport write failed or timed out".into(),
-                            ));
-                            return;
-                        }
+                let writer_stop = stop.clone();
+                let writer_handle =
+                    std::thread::Builder::new()
+                        .name("dap-write".into())
+                        .spawn(move || {
+                            while !writer_stop.load(Ordering::SeqCst) {
+                                let frame = match out_rx.recv_timeout(Duration::from_millis(25)) {
+                                    Ok(frame) => frame,
+                                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+                                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                                };
+                                write_budget.fetch_sub(frame.len(), Ordering::AcqRel);
+                                if writer
+                                    .write_all(&frame)
+                                    .and_then(|_| writer.flush())
+                                    .is_err()
+                                {
+                                    write_up.store(false, Ordering::SeqCst);
+                                    writer_stop.store(true, Ordering::SeqCst);
+                                    let _ = writer.shutdown(std::net::Shutdown::Both);
+                                    let _ = write_errors.try_send(Message::TransportError(
+                                        "DAP transport write failed or timed out".into(),
+                                    ));
+                                    return;
+                                }
+                            }
+                        });
+                match writer_handle {
+                    Ok(handle) => peer_workers.push(handle),
+                    Err(error) => {
+                        up.store(false, Ordering::SeqCst);
+                        let _ = in_tx.try_send(Message::TransportError(format!(
+                            "Cannot start DAP writer: {error}"
+                        )));
+                        return;
                     }
-                });
+                }
                 if let Err(error) = read_messages(stream, &in_tx) {
                     let _ = in_tx.try_send(Message::TransportError(error.to_string()));
                 }
+                stop.store(true, Ordering::SeqCst);
                 up.store(false, Ordering::SeqCst);
             })?;
+        workers.push(connector);
         Ok(DapClient {
+            workers,
+            permit: Some(permit),
             _legacy: None,
             seq: 0,
             queued_bytes,
@@ -158,6 +277,44 @@ impl DapClient {
             listener,
             socket,
         })
+    }
+
+    /// Request transport retirement without waiting on a worker or mutex-held
+    /// network operation. Incoming backpressure is drained by poll_retirement.
+    pub fn close(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.listener
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(socket) = self
+            .socket
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+        {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+    }
+    pub fn poll_retirement(&mut self) -> bool {
+        if self.closed.load(Ordering::SeqCst) {
+            // A bounded incoming channel may hold a reader inside send().
+            // Continue draining while it responds to the closed socket.
+            while self.incoming.try_recv().is_ok() {}
+        }
+        self.is_retired()
+    }
+    pub fn lifecycle_id(&self) -> u64 {
+        self.permit.as_ref().expect("live DAP transport permit").id
+    }
+    pub fn is_retired(&self) -> bool {
+        let retired = self.workers.poll();
+        if retired {
+            if let Some(permit) = &self.permit {
+                permit.release();
+            }
+        }
+        retired
     }
 
     /// Whether the connection to the adapter is up.
@@ -189,6 +346,10 @@ impl DapClient {
     }
 
     fn send(&mut self, msg: &Value) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.closed.load(Ordering::SeqCst),
+            "DAP transport is closed"
+        );
         let body = serde_json::to_vec(msg)?;
         anyhow::ensure!(
             body.len() <= MAX_FRAME_BYTES,
@@ -223,18 +384,19 @@ impl DapClient {
 
 impl Drop for DapClient {
     fn drop(&mut self) {
-        self.closed.store(true, Ordering::SeqCst);
-        self.listener
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take();
-        if let Some(socket) = self
-            .socket
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take()
-        {
-            let _ = socket.shutdown(std::net::Shutdown::Both);
+        self.close();
+        if let Some(permit) = self.permit.take() {
+            if !self.workers.poll() {
+                // No new thread and no lossy full-queue fallback: admission's
+                // global permit already bounds this registry to MAX_TRANSPORTS.
+                retiring()
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push(RetiringTransport {
+                        permit,
+                        workers: self.workers.clone(),
+                    });
+            }
         }
     }
 }
@@ -720,5 +882,93 @@ mod bounded_codec_tests {
             assert!(super::read_frame(&mut Cursor::new(frame)).is_err());
         }
         assert!(super::read_frame(&mut Cursor::new(vec![b'a'; MAX_HEADER_BYTES + 1])).is_err());
+    }
+}
+
+#[cfg(test)]
+mod worker_retirement_tests {
+    use super::*;
+
+    #[test]
+    fn close_drains_full_reader_queue_and_joins_both_transport_workers() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = DapClient::connect(
+            &listener.local_addr().unwrap().to_string(),
+            Duration::from_secs(3),
+        )
+        .unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut peer = loop {
+            match listener.accept() {
+                Ok((peer, _)) => break peer,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::yield_now()
+                }
+                Err(error) => panic!("owned DAP connection failed: {error}"),
+            }
+        };
+        peer.set_write_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let body = serde_json::to_vec(
+            &json!({"type":"event","event":"output","body":{"output":"owned π"}}),
+        )
+        .unwrap();
+        for _ in 0..32 {
+            write!(peer, "Content-Length: {}\r\n\r\n", body.len()).unwrap();
+            peer.write_all(&body).unwrap();
+        }
+        while client.incoming.len() < 16 {
+            assert!(
+                Instant::now() < deadline,
+                "actual reader never filled its bounded queue"
+            );
+            std::thread::yield_now();
+        }
+        assert!(!client.is_retired());
+        client.close();
+        while !client.poll_retirement() {
+            assert!(
+                Instant::now() < deadline,
+                "closed socket/reader backpressure/writer must physically retire"
+            );
+            std::thread::yield_now();
+        }
+        assert!(
+            client.workers.0.lock().unwrap().is_empty(),
+            "both actual worker handles were joined"
+        );
+    }
+
+    #[test]
+    fn drop_retains_stable_worker_owner_until_finished_and_joined() {
+        let mut client = DapClient::listen("127.0.0.1:0", Duration::from_secs(3)).unwrap();
+        let id = client.lifecycle_id();
+        let (release, held) = crossbeam_channel::bounded::<()>(0);
+        // A deterministic physical-worker fence prevents scheduler timing from
+        // turning the pending-registry assertion into a probabilistic test.
+        client.workers.push(std::thread::spawn(move || {
+            let _ = held.recv();
+        }));
+        client.close();
+        drop(client);
+        assert!(poll_retiring_transports()
+            .iter()
+            .any(|(pending, _)| *pending == id));
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while poll_retiring_transports()
+            .iter()
+            .any(|(pending, _)| *pending == id)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "captured owner must disappear only after join"
+            );
+            std::thread::yield_now();
+        }
     }
 }
