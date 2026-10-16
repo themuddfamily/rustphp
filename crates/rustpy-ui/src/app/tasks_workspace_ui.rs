@@ -22,10 +22,18 @@ pub(super) struct Workspace {
 enum Outcome {
     Credential,
     Sent {
-        task: String,
-        item: u64,
+        owner: Box<WorklogOwner>,
         receipt: String,
     },
+}
+struct WorklogOwner {
+    root: PathBuf,
+    session: u64,
+    analysis: std::sync::Weak<Analysis>,
+    tracker: Tracker,
+    task: String,
+    remote: String,
+    item: WorkItem,
 }
 impl Drop for Workspace {
     fn drop(&mut self) {
@@ -302,7 +310,14 @@ impl IdeApp {
 
             match result {
                 Ok(Ok(Outcome::Credential))=>self.task_workspace.notice="Credential saved in Password Safe".into(),
-                Ok(Ok(Outcome::Sent{task,item,receipt}))=>{if let Some(work)=self.tasks.as_mut().and_then(|s|s.tasks.iter_mut().find(|t|t.id==task)).and_then(|t|t.work_items.iter_mut().find(|w|w.id==item)){work.sent=true;work.receipt=Some(receipt);self.save_tasks();}self.task_workspace.notice="Work item accepted by tracker".into();},
+                Ok(Ok(Outcome::Sent{owner,receipt}))=>{
+                    if self.worklog_owner_current(&owner) {
+                        if let Some(work)=self.tasks.as_mut().and_then(|s|s.tasks.iter_mut().find(|t|t.id==owner.task)).and_then(|t|t.work_items.iter_mut().find(|w|w.id==owner.item.id)){work.sent=true;work.receipt=Some(receipt);self.save_tasks();}
+                        self.task_workspace.notice="Work item accepted by tracker".into();
+                    } else {
+                        self.task_workspace.notice="Tracker accepted the request, but task, tracker or project authority changed; local work item was not modified. Check the tracker before resending.".into();
+                    }
+                },
                 Ok(Err(error))=>self.task_workspace.notice=format!("{error}. No automatic retry; check the tracker before resending a timed-out request."),
                 Err(error)=>self.task_workspace.notice=error.to_string(),
             }
@@ -414,12 +429,21 @@ if let Some(url)=&task.url{ui.hyperlink_to("Open issue",url);}});
             );
         }
         if let Some((task, tracker, id, item)) = send {
+            if self.project_safe_mode() {
+                self.task_workspace.notice = "Trust the project before sending task work items".into();
+                return;
+            }
             let server = self
                 .tasks
                 .as_ref()
                 .and_then(|s| s.preferences.trackers.iter().find(|s| s.id == tracker))
                 .cloned();
             if let Some(server) = server {
+                let owner = Box::new(WorklogOwner {
+                    root: root.clone(), session: self.file_session,
+                    analysis: Arc::downgrade(&self.project.as_ref().unwrap().analysis),
+                    tracker: server.clone(), task: task.clone(), remote: id.clone(), item: item.clone(),
+                });
                 self.task_workspace.inflight = Some((task.clone(), item.id));
                 if let Some(work) = self
                     .tasks
@@ -441,8 +465,7 @@ if let Some(url)=&task.url{ui.hyperlink_to("Open issue",url);}});
                                 progress.token(),
                             )
                             .map(|receipt| Outcome::Sent {
-                                task,
-                                item: item.id,
+                                owner,
                                 receipt,
                             }))
                         },
@@ -472,4 +495,25 @@ if let Some(url)=&task.url{ui.hyperlink_to("Open issue",url);}});
             }
         }
     }
+    fn worklog_owner_current(&self, owner: &WorklogOwner) -> bool {
+        !self.project_safe_mode()
+            && self.file_session == owner.session
+            && self.project.as_ref().is_some_and(|project| project.root == owner.root
+                && std::sync::Weak::ptr_eq(&owner.analysis, &Arc::downgrade(&project.analysis)))
+            && self.tasks.as_ref().is_some_and(|store| {
+                store.preferences.trackers.contains(&owner.tracker)
+                    && store.tasks.iter().find(|task| task.id == owner.task).is_some_and(|task| {
+                        task.tracker.as_deref() == Some(&owner.tracker.id)
+                            && task.remote_id.as_deref() == Some(&owner.remote)
+                            && task.work_items.iter().find(|item| item.id == owner.item.id).is_some_and(|item| {
+                                let mut current = item.clone();
+                                current.sending = false;
+                                current == owner.item
+                            })
+                    })
+            })
+    }
 }
+
+#[cfg(test)]
+mod acceptance_tests;
