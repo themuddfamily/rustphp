@@ -63,6 +63,8 @@ mod api_error;
 mod client;
 mod compatible;
 mod config;
+#[cfg(test)]
+mod configured_https_tests;
 mod markdown;
 #[cfg(test)]
 mod mock_server;
