@@ -640,6 +640,12 @@ pub fn plan(
             // Mercurial's JSON changeset formatter honors --quiet by returning
             // only rev/node, omitting descriptions, authors and branch data.
             // Machine-readable output already suppresses the prose formatter.
+            if out.format == Format::HgJson {
+                // Incoming/outgoing still emit status prose. Keep that on the
+                // separately captured stderr channel, leaving stdout pure JSON.
+                out.args
+                    .extend(["--config".into(), "ui.message-output=stderr".into()]);
+            }
             out.args.extend(command);
         }
         Provider::Subversion => {
@@ -1015,6 +1021,9 @@ mod tests {
             let plan = command(Provider::Mercurial, operation, Arguments::default());
             assert_eq!(plan.format, Format::HgJson);
             assert!(!plan.args.iter().any(|arg| arg == "--quiet" || arg == "-q"));
+            assert!(plan.args.windows(2).any(|pair| {
+                pair[0] == "--config" && pair[1] == "ui.message-output=stderr"
+            }));
             let history = results::decode(
                 Provider::Mercurial,
                 Path::new("/workspace"),
