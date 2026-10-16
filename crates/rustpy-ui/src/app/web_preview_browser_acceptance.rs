@@ -144,7 +144,9 @@ fn configured_app_chrome_renders_navigates_reloads_saved_source_and_retires_owne
     settings.web_browsers.default = DefaultBrowser::Profile("actual-owned-chrome".into());
     settings.web_browsers.reload_on_save = true;
     settings.web_browsers.profiles.push(Profile { id:"actual-owned-chrome".into(),name:"Actual owned Chrome".into(),kind:Kind::Chrome,program:chrome.to_string_lossy().into_owned(),arguments,enabled:true });
-    let mut app = IdeApp::new(settings, None);
+    // A welcome App intentionally owns no cwd-discovered project. Admission
+    // below therefore exercises trust of this captured preview folder alone.
+    let mut app = IdeApp::new_welcome(settings);
     app.open_file(&path);
     app.safe_mode = true;
     app.open_current_web_preview(false);
