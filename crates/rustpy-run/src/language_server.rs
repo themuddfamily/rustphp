@@ -73,7 +73,7 @@ impl Client {
         let stopping = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(AtomicBool::new(true));
         let stamp = tree.stamp();
-        {
+        let writer = {
             let stopping = stopping.clone();
             let events = events_tx.clone();
             thread::spawn(move || {
@@ -90,9 +90,9 @@ impl Client {
                         break;
                     }
                 }
-            });
-        }
-        {
+            })
+        };
+        let stdout_reader = {
             let stopping = stopping.clone();
             let events = events_tx.clone();
             thread::spawn(move || {
@@ -119,9 +119,9 @@ impl Client {
                     }
                 }
                 stopping.store(true, Ordering::Release);
-            });
-        }
-        {
+            })
+        };
+        let stderr_reader = {
             let events = events_tx.clone();
             thread::spawn(move || {
                 let mut stderr = BufReader::new(stderr);
@@ -139,8 +139,8 @@ impl Client {
                         }
                     }
                 }
-            });
-        }
+            })
+        };
         {
             let stopping = stopping.clone();
             let alive = alive.clone();
@@ -166,6 +166,17 @@ impl Client {
                     }
                 };
                 stopping.store(true, Ordering::Release);
+                // The background supervisor retains every pipe owner until the
+                // tree has retired and blocked reads/writes can finish. Neither
+                // UI Stop nor Client Drop waits on these joins. In particular,
+                // is_running must not become false while an output worker still
+                // owns a server pipe or the writer still owns its stdin.
+                for worker in [writer, stdout_reader, stderr_reader] {
+                    if worker.join().is_err() {
+                        let _ = events_tx
+                            .try_send(Event::Error("Language-server pipe worker panicked".into()));
+                    }
+                }
                 alive.store(false, Ordering::Release);
                 let _ = events_tx.try_send(Event::Exited(code));
             });
