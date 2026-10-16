@@ -1868,3 +1868,7 @@ mod fixtures {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "web_languages/configured_lsp.rs"]
+mod configured_lsp;
