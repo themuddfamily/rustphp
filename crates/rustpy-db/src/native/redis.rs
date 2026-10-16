@@ -1,31 +1,43 @@
 use super::*;
 use ::redis::ConnectionLike;
 use std::io::{Read, Write};
-pub(super) struct Connection {
-    wire: transport::Wire,
+pub(super) struct Connection<W = transport::Wire> {
+    wire: Option<W>,
     parser: ::redis::Parser,
     db: i64,
-    open: bool,
 }
-impl Connection {
+impl<W: Read + Write> Connection<W> {
+    fn closed_error() -> ::redis::RedisError {
+        std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "Native Redis connection is closed; open a new captured session",
+        )
+        .into()
+    }
+    fn poison(&mut self) {
+        // A failed write or partial RESP read destroys reply ownership. Closing
+        // the real wire is mandatory: a later command must never consume the
+        // previous operation's delayed reply, even if the parser could resume.
+        drop(self.wire.take());
+    }
     fn send_bytes(&mut self, command: &[u8]) -> ::redis::RedisResult<()> {
-        if let Err(error) = self.wire.write_all(command).and_then(|_| self.wire.flush()) {
-            self.open = false;
+        let wire = self.wire.as_mut().ok_or_else(Self::closed_error)?;
+        if let Err(error) = wire.write_all(command).and_then(|_| wire.flush()) {
+            self.poison();
             return Err(error.into());
         }
         Ok(())
     }
     fn response(&mut self) -> ::redis::RedisResult<::redis::Value> {
-        let value = self
-            .parser
-            .parse_value((&mut self.wire).take((4 * MAX_BYTES) as u64));
+        let wire = self.wire.as_mut().ok_or_else(Self::closed_error)?;
+        let value = self.parser.parse_value(wire.take((4 * MAX_BYTES) as u64));
         if value.is_err() {
-            self.open = false;
+            self.poison();
         }
         value
     }
 }
-impl ConnectionLike for Connection {
+impl<W: Read + Write> ConnectionLike for Connection<W> {
     fn req_packed_command(&mut self, command: &[u8]) -> ::redis::RedisResult<::redis::Value> {
         self.send_bytes(command)?;
         match self.response()? {
@@ -72,7 +84,7 @@ impl ConnectionLike for Connection {
         ::redis::cmd("PING").query::<String>(self).is_ok()
     }
     fn is_open(&self) -> bool {
-        self.open
+        self.wire.is_some()
     }
 }
 // One server turn owns the type, page, TTL and exact value token. Separate
@@ -108,10 +120,9 @@ pub(super) fn connect(
         "Mongo-specific options cannot configure Redis"
     );
     let mut connection = Connection {
-        wire: policy.open(false)?,
+        wire: Some(policy.open(false)?),
         parser: ::redis::Parser::new(),
         db: database as i64,
-        open: true,
     };
     if !source.user.is_empty() || !secret.is_empty() {
         let mut auth = ::redis::cmd("AUTH");
@@ -274,4 +285,128 @@ pub(super) fn request(c: &mut Connection, request: NativeRequest) -> Result<Nati
         _ => bail!("This request requires a MongoDB session"),
     };
     bounded(event)
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    use std::{io, sync::Mutex};
+
+    struct Script {
+        input: io::Cursor<Vec<u8>>,
+        writes: Arc<Mutex<Vec<u8>>>,
+        dropped: Arc<AtomicBool>,
+        read_limit: usize,
+        fail_write: bool,
+        fail_flush: bool,
+    }
+    impl Read for Script {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            let remaining = self
+                .read_limit
+                .saturating_sub(self.input.position() as usize);
+            if remaining == 0 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let limit = bytes.len().min(remaining);
+            self.input.read(&mut bytes[..limit])
+        }
+    }
+    impl Write for Script {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.fail_write {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            self.writes.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            if self.fail_flush {
+                Err(io::ErrorKind::BrokenPipe.into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+    impl Drop for Script {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::Release);
+        }
+    }
+    fn scripted(input: &[u8]) -> Connection<Script> {
+        Connection {
+            wire: Some(Script {
+                input: io::Cursor::new(input.to_vec()),
+                writes: Default::default(),
+                dropped: Default::default(),
+                read_limit: usize::MAX,
+                fail_write: false,
+                fail_flush: false,
+            }),
+            parser: ::redis::Parser::new(),
+            db: 0,
+        }
+    }
+
+    #[test]
+    fn partial_read_parse_write_and_flush_failures_close_and_fence_both_request_paths() {
+        let command = ::redis::cmd("PING").get_packed_command();
+        for failure in 0..4 {
+            // The first reply is incomplete at the simulated timeout. A stale
+            // complete reply remains queued behind it and must never be reused.
+            let mut connection = scripted(if failure == 1 {
+                b"?invalid\r\n:9\r\n"
+            } else {
+                b"$4\r\nPONG\r\n:9\r\n"
+            });
+            let wire = connection.wire.as_mut().unwrap();
+            let writes = wire.writes.clone();
+            let dropped = wire.dropped.clone();
+            match failure {
+                0 => wire.read_limit = 6,
+                1 => {}
+                2 => wire.fail_write = true,
+                _ => wire.fail_flush = true,
+            }
+            assert!(connection.req_packed_command(&command).is_err());
+            assert!(!connection.is_open());
+            assert!(dropped.load(Ordering::Acquire));
+            let before = writes.lock().unwrap().clone();
+            assert!(connection.req_packed_command(&command).is_err());
+            assert!(connection.req_packed_commands(&command, 0, 1).is_err());
+            assert!(!connection.check_connection());
+            assert_eq!(*writes.lock().unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn pipeline_partial_reply_poisoning_does_not_publish_or_reuse_earlier_results() {
+        let mut connection = scripted(b":1\r\n$4\r\nPONG\r\n:9\r\n");
+        let wire = connection.wire.as_mut().unwrap();
+        wire.read_limit = 10;
+        let writes = wire.writes.clone();
+        let dropped = wire.dropped.clone();
+        assert!(connection
+            .req_packed_commands(b"two commands", 0, 2)
+            .is_err());
+        assert!(dropped.load(Ordering::Acquire));
+        let before = writes.lock().unwrap().clone();
+        assert!(connection
+            .req_packed_commands(b"later command", 0, 1)
+            .is_err());
+        assert_eq!(*writes.lock().unwrap(), before);
+    }
+
+    #[test]
+    fn complete_server_errors_are_drained_without_poisoning_the_stream() {
+        let mut connection = scripted(b"-ERR rejected\r\n:2\r\n:3\r\n");
+        assert!(connection
+            .req_packed_commands(b"two commands", 0, 2)
+            .is_err());
+        assert!(connection.is_open());
+        assert_eq!(
+            connection.req_packed_command(b"next").unwrap(),
+            ::redis::Value::Int(3)
+        );
+    }
 }
