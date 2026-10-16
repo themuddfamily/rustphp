@@ -257,7 +257,11 @@ fn configured_rst_diagnostics(
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "real RST validator did not publish expected={expect_issues}: {diagnostics:?}"
+            "real RST validator did not publish expected={expect_issues}, path={:?}, interpreter={:?}, generation={} -> {}: {diagnostics:?}",
+            state.path,
+            state.framework_inputs.interpreter,
+            before,
+            rustpy_project::document_tools::generation()
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }

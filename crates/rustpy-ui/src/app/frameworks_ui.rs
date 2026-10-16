@@ -1017,6 +1017,14 @@ mod configured_cython_tests {
         // This is the actual Compile Cython consumer used by the Frameworks
         // dialog, including configuration lowering, SDK routing and Run output.
         fixture.app.framework_launch(13);
+        let captured = fixture.app.run_panel.launcher.launched.get(&session_id)
+            .expect("Compile Cython must retain its exact launched configuration").clone();
+        assert!(matches!(&captured.kind, RunConfigKind::PythonModule { module } if module == "cython"));
+        assert_eq!(captured.working_dir.as_deref(), Some(fixture.root.path()));
+        let spec = captured.type_options.as_ref().expect("typed Cython module route");
+        assert_eq!(spec.target, "cython");
+        assert_eq!(spec.arguments, vec!["-3".to_string(), path.display().to_string()]);
+        let sdk = &fixture.app.project.as_ref().unwrap().interpreter.as_ref().unwrap().path;
         let session = fixture
             .app
             .run_panel
@@ -1024,7 +1032,11 @@ mod configured_cython_tests {
             .iter_mut()
             .find(|session| session.id == session_id)
             .expect("Compile Cython must publish an actual Run session");
-        assert_eq!(session.name, "Compile Cython");
+        // Each newly compiled source keeps the existing unique configuration
+        // name; the captured session/configuration identity is authoritative.
+        assert_eq!(session.name, captured.name);
+        assert!(session.command_line.contains(sdk.to_str().unwrap()));
+        assert!(session.command_line.contains(path.to_str().unwrap()));
         assert!(session.command_line.contains("cython"));
         assert!(session.command_line.contains("-3"));
         let deadline = Instant::now() + Duration::from_secs(30);
