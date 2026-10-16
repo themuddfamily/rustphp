@@ -634,12 +634,14 @@ fn typed_form(ui: &mut egui::Ui, cfg: &mut RunConfig) -> bool {
             }
             if spec.kind == ConfigurationType::DockerCompose {
                 field(ui, "Compose service (blank: all)", &mut spec.service);
-                ui.label("Session ownership");
-                changed |= ui.checkbox(&mut spec.compose_owned_project, "Isolated owned project (Stop removes resources created by this run)").changed();
-                ui.end_row();
             }
             if spec.kind == ConfigurationType::Conda {
                 field(ui, "Conda environment name", &mut spec.environment);
+            }
+            if spec.kind == ConfigurationType::DockerCompose {
+                ui.label("Session ownership");
+                changed |= ui.checkbox(&mut spec.compose_owned_project, "Isolated owned project (Stop removes resources created by this run)").changed();
+                ui.end_row();
             }
             if matches!(
                 spec.kind,
