@@ -715,6 +715,7 @@ impl Backend {
                 if changes.is_empty() {
                     bail!("No changes to submit");
                 }
+                validate_submit_transaction(source.dialect, settings.auto_commit, &changes)?;
                 if changes
                     .iter()
                     .any(|c| matches!(c, Change::SqliteRebuild { .. }))
@@ -1200,6 +1201,26 @@ impl Drop for TunnelProcess {
     }
 }
 
+fn validate_submit_transaction(
+    dialect: Dialect,
+    auto_commit: bool,
+    changes: &[Change],
+) -> Result<()> {
+    // Oracle/MySQL DDL can commit the user's outer transaction before executing
+    // and destroy its savepoint. Opaque scripts (including executable comments
+    // and dynamic SQL) cannot be certified as transaction-preserving here.
+    // Typed row mutations remain supported in manual mode; arbitrary scripts
+    // require the user to finish earlier work and explicitly choose auto mode.
+    if !auto_commit
+        && matches!(dialect, Dialect::Mysql | Dialect::Oracle)
+        && changes
+            .iter()
+            .any(|change| matches!(change, Change::Sql(_)))
+    {
+        bail!("This provider may implicitly commit raw SQL/DDL. Commit or roll back earlier work and choose auto-commit before submitting a script; typed row changes remain supported in manual mode");
+    }
+    Ok(())
+}
 fn submit_savepoint(
     dialect: Dialect,
 ) -> Result<(&'static str, &'static str, Option<&'static str>)> {
@@ -1394,5 +1415,36 @@ mod workspace_session_tests {
         assert!(backend
             .query("SELECT 1", 10, 1, &AtomicBool::new(false))
             .is_err());
+    }
+    #[test]
+    fn implicit_commit_provider_scripts_are_rejected_before_a_mixed_manual_batch() {
+        let row = Change::Insert {
+            table: "items".into(),
+            values: vec![("id".into(), Value::Int(1))],
+        };
+        for dialect in [Dialect::Mysql, Dialect::Oracle] {
+            assert!(
+                validate_submit_transaction(dialect, false, std::slice::from_ref(&row)).is_ok()
+            );
+            for script in [
+                "ALTER TABLE items ADD label INTEGER",
+                "/* leading */ CREATE TABLE other(id INT)",
+                "/*!50000 ALTER TABLE items ADD label INTEGER */",
+                "BEGIN EXECUTE IMMEDIATE 'DROP TABLE items'; END;",
+            ] {
+                let mixed = [row.clone(), Change::Sql(script.into())];
+                assert!(validate_submit_transaction(dialect, false, &mixed).is_err());
+                assert!(validate_submit_transaction(dialect, true, &mixed).is_ok());
+            }
+        }
+        assert!(validate_submit_transaction(
+            Dialect::Postgres,
+            false,
+            &[
+                row,
+                Change::Sql("ALTER TABLE items ADD label INTEGER".into())
+            ]
+        )
+        .is_ok());
     }
 }
