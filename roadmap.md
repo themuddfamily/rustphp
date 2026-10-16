@@ -450,6 +450,8 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-16: Current configured JavaScript debugging, real PDF/DOCX exports and all 20 required-provider Python debugger session checks pass. Template, PlantUML and Conda fixture corrections plus genuine Markdown fenced-Python acceptance are integrated; fresh gates and whole-row completion checks remain outstanding (253 complete / 38 partial).
+
 - 2026-10-16: Reviewed6feb2db0 integrates76 missing ordinary menu/dialog keys and456 translations across six complete catalogs, plus direct-widget/dialog/tip extraction regressions. VCS/Project/Debug all-target integration Clippy passes atcef4c24f; global strict/full and actual new provider/locale fixtures remain pending. Counts stay252 verified/39 partial; two formal OPEN findings await acceptance.
 
 - 2026-10-16: Fullworkspacev6 completed at9a3bc55c with6,308 aggregate passes and one fixture failure (released numeric port reuse; raw429 summaries/121 ignored). Reviewed53c241b7 replaces vacancy with exact owned Linux socket closure; no production DAP change. Integrated built-in SSH2cb2d728, non-Git lifecycle daea3ed2/7c06ae37 and actual Virtualenv acceptance694be6f0/9aba4323 source; new fixtures and corrected gates remain pending. Two concrete lifecycle/localization findings are OPEN; whole counts remain252 verified/39 partial. Root reclaimed about96.9GiB of superseded generated test executables while preserving current artifacts, source and shared libraries. User push of9a3bc55c succeeded; later source is local.

@@ -530,10 +530,17 @@ fn configured_plantuml_current_buffer_renders_real_svg_and_browser_pixels() {
             // chunks. Decode only the owned reader's structured stdout record;
             // never trim arbitrary bytes until malformed XML happens to parse.
             let output = session.text();
-            let records = output.lines().filter_map(|line| line.strip_prefix("RUSTPY_PLANTUML_SVG=")).collect::<Vec<_>>();
+            let records = output
+                .lines()
+                .filter_map(|line| line.strip_prefix("RUSTPY_PLANTUML_SVG="))
+                .collect::<Vec<_>>();
             assert_eq!(records.len(), 1, "exactly one genuine SVG response record");
-            let payload: serde_json::Value = serde_json::from_str(records[0]).expect("genuine SVG response JSON");
-            break payload["svg"].as_str().expect("genuine SVG string").to_owned();
+            let payload: serde_json::Value =
+                serde_json::from_str(records[0]).expect("genuine SVG response JSON");
+            break payload["svg"]
+                .as_str()
+                .expect("genuine SVG string")
+                .to_owned();
         }
         assert!(
             Instant::now() < deadline,

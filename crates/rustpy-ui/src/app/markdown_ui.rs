@@ -834,7 +834,10 @@ impl IdeApp {
                     cwd.to_string_lossy().into_owned(),
                 ];
                 if format == "pdf" && !self.settings.markdown.pdf_engine.trim().is_empty() {
-                    args.push(format!("--pdf-engine={}", self.settings.markdown.pdf_engine));
+                    args.push(format!(
+                        "--pdf-engine={}",
+                        self.settings.markdown.pdf_engine
+                    ));
                 }
                 let cfg = RunConfig {
                     name: format!("Markdown: export {format}"),
@@ -1032,7 +1035,10 @@ impl IdeApp {
         );
         for (label, value) in [
             ("Pandoc executable", &mut settings.pandoc),
-            ("PDF engine executable (empty = Pandoc default)", &mut settings.pdf_engine),
+            (
+                "PDF engine executable (empty = Pandoc default)",
+                &mut settings.pdf_engine,
+            ),
             ("KaTeX asset directory URL", &mut settings.katex_assets),
             ("Mermaid module URL", &mut settings.mermaid_script),
             (
