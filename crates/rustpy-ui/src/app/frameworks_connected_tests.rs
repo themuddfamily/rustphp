@@ -53,10 +53,16 @@ fn admitted_framework_python(modules: &str) -> PathBuf {
         std::env::var_os("RUSTPY_FRAMEWORK_PYTHON")
             .expect("set RUSTPY_FRAMEWORK_PYTHON to the explicitly admitted provider interpreter"),
     );
-    let interpreter = selected.canonicalize().expect("admitted interpreter exists");
+    let interpreter = selected
+        .canonicalize()
+        .expect("admitted interpreter exists");
     assert!(interpreter.is_file());
     let mut command = std::process::Command::new(&interpreter);
-    command.args(["-I", "-c", &format!("import {modules}; print('RUSTPY_PROVIDER_READY')")]);
+    command.args([
+        "-I",
+        "-c",
+        &format!("import {modules}; print('RUSTPY_PROVIDER_READY')"),
+    ]);
     let (status, out, err) = rustpy_project::native_skeleton::supervise_tool_status(
         &mut command,
         &rustpy_core::CancellationToken::new(),
@@ -94,28 +100,46 @@ fn configured_django_catalogue_publishes_template_diagnostics_and_clean_control(
     let source = "{% load acceptance %}{% acceptance_tag %}{% url 'rustpy_missing_url' %}";
     std::fs::write(&path, source).unwrap();
     let catalog = rustpy_project::framework_catalog::capture(
-        root.path(), &interpreter, 1, &path, true,
+        root.path(),
+        &interpreter,
+        1,
+        &path,
+        true,
         &rustpy_core::CancellationToken::new(),
     );
     assert_eq!(catalog.interpreter_valid, Some(true));
-    assert!(catalog.installed.as_ref().is_some_and(|items| items.iter().any(|(name, _)| name.eq_ignore_ascii_case("django"))));
+    assert!(catalog.installed.as_ref().is_some_and(|items| items
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("django"))));
     assert!(catalog.django_complete && catalog.django_templates);
     assert!(catalog.urls.iter().any(|name| name == "acceptance_home"));
-    assert!(catalog.libraries.iter().any(|(name, tags, _)| name == "acceptance" && tags.iter().any(|tag| tag == "acceptance_tag")));
+    assert!(catalog
+        .libraries
+        .iter()
+        .any(|(name, tags, _)| name == "acceptance"
+            && tags.iter().any(|tag| tag == "acceptance_tag")));
     let mut state = crate::editor::EditorState::from_text(source, Language::Template);
     state.path = Some(path.clone());
     state.framework_inputs = Arc::new(rustpy_analysis::inspections::framework_tools::Inputs {
-        root: Some(root.path().into()), trusted: true,
-        interpreter: Some(interpreter), django_complete: catalog.django_complete,
+        root: Some(root.path().into()),
+        trusted: true,
+        interpreter: Some(interpreter),
+        django_complete: catalog.django_complete,
         django_template_engine: catalog.django_templates,
-        template_tags: catalog.tags, template_filters: catalog.filters,
-        template_libraries: catalog.libraries, url_names: catalog.urls,
-        settings_keys: catalog.settings, ..Default::default()
+        template_tags: catalog.tags,
+        template_filters: catalog.filters,
+        template_libraries: catalog.libraries,
+        url_names: catalog.urls,
+        settings_keys: catalog.settings,
+        ..Default::default()
     });
     state.doc.set_read_only(true);
     let version = state.doc.version();
     let diagnostics = state.diagnostics();
-    let missing = diagnostics.iter().filter(|d| d.code == "DjangoTemplate").collect::<Vec<_>>();
+    let missing = diagnostics
+        .iter()
+        .filter(|d| d.code == "DjangoTemplate")
+        .collect::<Vec<_>>();
     assert_eq!(missing.len(), 1, "{diagnostics:?}");
     assert!(missing[0].message.contains("rustpy_missing_url"));
     assert_eq!(state.doc.text(), source);
@@ -125,7 +149,10 @@ fn configured_django_catalogue_publishes_template_diagnostics_and_clean_control(
     let mut control = crate::editor::EditorState::from_text(&clean, Language::Template);
     control.path = Some(path.clone());
     control.framework_inputs = state.framework_inputs.clone();
-    assert!(!control.diagnostics().iter().any(|d| d.code == "DjangoTemplate"));
+    assert!(!control
+        .diagnostics()
+        .iter()
+        .any(|d| d.code == "DjangoTemplate"));
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
 }
 
@@ -145,33 +172,66 @@ fn configured_pytest_catalogue_reaches_actual_analysis_and_preserves_unknown_fix
     let file = db.file(id).unwrap();
     let revision = db.revision_excluding(Path::new("<framework>"));
     let catalog = rustpy_project::framework_catalog::capture(
-        root.path(), &interpreter, revision, &path, true,
+        root.path(),
+        &interpreter,
+        revision,
+        &path,
+        true,
         &rustpy_core::CancellationToken::new(),
     );
     assert_eq!(catalog.interpreter_valid, Some(true));
     assert!(catalog.fixtures_complete);
-    assert!(catalog.fixtures.iter().any(|name| name == "registered_fixture"));
-    assert!(!catalog.fixtures.iter().any(|name| name == "rustpy_missing_fixture"));
+    assert!(catalog
+        .fixtures
+        .iter()
+        .any(|name| name == "registered_fixture"));
+    assert!(!catalog
+        .fixtures
+        .iter()
+        .any(|name| name == "rustpy_missing_fixture"));
     let inputs = analysis_jobs::AnalysisInputs {
         inspections: InspectionOptions {
             framework: Arc::new(rustpy_analysis::inspections::framework_tools::Inputs {
-                root: Some(root.path().into()), interpreter: Some(interpreter),
-                trusted: true, interpreter_checked: true, ..Default::default()
-            }), ..Default::default()
+                root: Some(root.path().into()),
+                interpreter: Some(interpreter),
+                trusted: true,
+                interpreter_checked: true,
+                ..Default::default()
+            }),
+            ..Default::default()
         },
-        disabled_inspections: Vec::new(), grammar: false, grammar_policy: None,
-        dictionary: None, parameter_hints: false, type_hints: false,
+        disabled_inspections: Vec::new(),
+        grammar: false,
+        grammar_policy: None,
+        dictionary: None,
+        parameter_hints: false,
+        type_hints: false,
         index: Default::default(),
     };
-    let result = analysis_jobs::analyze_file(&db, &file, &inputs, &rustpy_core::CancellationToken::new()).unwrap();
-    let unknown = result.diagnostics.iter().filter(|d| d.code == "PytestUnknownFixture").collect::<Vec<_>>();
+    let result =
+        analysis_jobs::analyze_file(&db, &file, &inputs, &rustpy_core::CancellationToken::new())
+            .unwrap();
+    let unknown = result
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "PytestUnknownFixture")
+        .collect::<Vec<_>>();
     assert_eq!(unknown.len(), 1, "{:?}", result.diagnostics);
     assert!(unknown[0].message.contains("rustpy_missing_fixture"));
     let clean = source.replace(", rustpy_missing_fixture", "");
     std::fs::write(&path, &clean).unwrap();
     let id = db.set_file_text(&path, &clean);
-    let control = analysis_jobs::analyze_file(&db, &db.file(id).unwrap(), &inputs, &rustpy_core::CancellationToken::new()).unwrap();
-    assert!(!control.diagnostics.iter().any(|d| d.code == "PytestUnknownFixture"));
+    let control = analysis_jobs::analyze_file(
+        &db,
+        &db.file(id).unwrap(),
+        &inputs,
+        &rustpy_core::CancellationToken::new(),
+    )
+    .unwrap();
+    assert!(!control
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "PytestUnknownFixture"));
 }
 
 fn configured_rst_diagnostics(
@@ -191,7 +251,10 @@ fn configured_rst_diagnostics(
         if ready && found == expect_issues {
             return diagnostics;
         }
-        assert!(std::time::Instant::now() < deadline, "real RST validator did not publish expected={expect_issues}: {diagnostics:?}");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "real RST validator did not publish expected={expect_issues}: {diagnostics:?}"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
@@ -206,24 +269,46 @@ fn configured_sphinx_and_docutils_publish_source_bound_editor_diagnostics() {
         let (source, clean, needle) = if sphinx {
             std::fs::write(root.path().join("conf.py"), "project='RustPy configured acceptance'\nmaster_doc='index'\nextensions=[]\nfrom docutils import nodes\ndef role(name,rawtext,text,lineno,inliner,options=None,content=None):return [nodes.inline(rawtext,text)],[]\ndef setup(app):app.add_role('rustpy_valid',role)\n").unwrap();
             std::fs::write(root.path().join("other.rst"), "Other\n=====\n").unwrap();
-            ("Index\n=====\n\n:rustpy_valid:`accepted`\n\n:doc:`rustpy_missing_document`\n", "Index\n=====\n\n:rustpy_valid:`accepted`\n\n:doc:`other`\n", "rustpy_missing_document")
+            (
+                "Index\n=====\n\n:rustpy_valid:`accepted`\n\n:doc:`rustpy_missing_document`\n",
+                "Index\n=====\n\n:rustpy_valid:`accepted`\n\n:doc:`other`\n",
+                "rustpy_missing_document",
+            )
         } else {
-            ("Title\n=====\n\n.. rustpy_missing_directive::\n", "Title\n=====\n\n.. note:: A valid directive.\n", "rustpy_missing_directive")
+            (
+                "Title\n=====\n\n.. rustpy_missing_directive::\n",
+                "Title\n=====\n\n.. note:: A valid directive.\n",
+                "rustpy_missing_directive",
+            )
         };
         let path = root.path().join("index.rst");
         std::fs::write(&path, source).unwrap();
         let mut state = crate::editor::EditorState::from_text(source, Language::Rst);
         state.path = Some(path.clone());
         state.framework_inputs = Arc::new(rustpy_analysis::inspections::framework_tools::Inputs {
-            root: Some(root.path().into()), interpreter: Some(interpreter.clone()),
-            trusted: true, project_revision: 1, ..Default::default()
+            root: Some(root.path().into()),
+            interpreter: Some(interpreter.clone()),
+            trusted: true,
+            project_revision: 1,
+            ..Default::default()
         });
         state.doc.set_read_only(true);
         let version = state.doc.version();
         let diagnostics = configured_rst_diagnostics(&mut state, true);
-        assert!(diagnostics.iter().any(|d| d.code == "RstInspection" && d.message.contains(needle)), "{diagnostics:?}");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.code == "RstInspection" && d.message.contains(needle)),
+            "{diagnostics:?}"
+        );
         if sphinx {
-            assert!(!diagnostics.iter().any(|d| d.message.contains("Unknown interpreted text role") && d.message.contains("rustpy_valid")), "configured Sphinx role must be loaded: {diagnostics:?}");
+            assert!(
+                !diagnostics
+                    .iter()
+                    .any(|d| d.message.contains("Unknown interpreted text role")
+                        && d.message.contains("rustpy_valid")),
+                "configured Sphinx role must be loaded: {diagnostics:?}"
+            );
         }
         assert_eq!(state.doc.text(), source);
         assert_eq!(state.doc.version(), version);

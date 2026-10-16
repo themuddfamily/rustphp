@@ -2696,9 +2696,14 @@ mod tests {
     fn python_with_debugpy() -> Option<PathBuf> {
         let required = std::env::var("RUSTPY_REQUIRE_PROVIDER_TESTS").as_deref() == Ok("1");
         let py = if required {
-            let path = PathBuf::from(std::env::var_os("RUSTPY_PROVIDER_PYTHON")
-                .expect("required provider acceptance needs RUSTPY_PROVIDER_PYTHON"));
-            assert!(path.is_absolute() && path.is_file(), "admit an absolute installed Python interpreter");
+            let path = PathBuf::from(
+                std::env::var_os("RUSTPY_PROVIDER_PYTHON")
+                    .expect("required provider acceptance needs RUSTPY_PROVIDER_PYTHON"),
+            );
+            assert!(
+                path.is_absolute() && path.is_file(),
+                "admit an absolute installed Python interpreter"
+            );
             path
         } else {
             which::which("python3").ok()?
@@ -2708,9 +2713,16 @@ mod tests {
             .output();
         let available = result.as_ref().is_ok_and(|output| output.status.success());
         if required {
-            assert!(available, "required debugpy provider missing for {}: {result:?}", py.display());
-            eprintln!("REQUIRED_PROVIDER debugpy python={} version={}", py.display(),
-                String::from_utf8_lossy(&result.as_ref().unwrap().stdout).trim());
+            assert!(
+                available,
+                "required debugpy provider missing for {}: {result:?}",
+                py.display()
+            );
+            eprintln!(
+                "REQUIRED_PROVIDER debugpy python={} version={}",
+                py.display(),
+                String::from_utf8_lossy(&result.as_ref().unwrap().stdout).trim()
+            );
         }
         if !available {
             eprintln!("debugpy not installed; skipping");
