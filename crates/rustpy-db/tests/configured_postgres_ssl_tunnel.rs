@@ -500,7 +500,7 @@ fn configured_owned_postgres_ssl_and_ssh_tunnel_catalog_schema_and_session_polic
     let local_port = port();
     let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "''"));
     use std::io::Write as _;
-    writeln!(std::fs::OpenOptions::new().append(true).open(data.join("postgresql.conf")).unwrap(),"\nlisten_addresses='127.0.0.1'\nport={database_port}\nunix_socket_directories={}\nssl=on\nssl_cert_file={}\nssl_key_file={}\n",quote(&pg),quote(&pg.join("server.crt")),quote(&pg.join("server.key"))).unwrap();
+    writeln!(std::fs::OpenOptions::new().append(true).open(data.join("postgresql.conf")).unwrap(),"\nlisten_addresses='127.0.0.1'\nport={database_port}\nunix_socket_directories=''\nssl=on\nssl_cert_file={}\nssl_key_file={}\n",quote(&pg.join("server.crt")),quote(&pg.join("server.key"))).unwrap();
     std::fs::write(data.join("pg_hba.conf"),"local all all trust\nhostnossl all all 127.0.0.1/32 reject\nhostssl all all 127.0.0.1/32 scram-sha-256\n").unwrap();
     let mut server = Command::new(postgres);
     server.arg("-D").arg(&data);
