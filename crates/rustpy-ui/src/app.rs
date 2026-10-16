@@ -3127,6 +3127,9 @@ impl IdeApp {
         if self.open_basic_completion(explicit) {
             return;
         }
+        if self.open_prose_completion(explicit) {
+            return;
+        }
         if self.open_path_completion(explicit) {
             return;
         }

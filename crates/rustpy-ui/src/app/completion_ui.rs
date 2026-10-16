@@ -1,5 +1,7 @@
 //! Lookup presentation, selected-symbol help and context commit behavior.
 use super::*;
+#[path = "prose_completion.rs"]
+mod prose_completion;
 
 #[derive(PartialEq, Eq)]
 struct CompletionHelpKey {
