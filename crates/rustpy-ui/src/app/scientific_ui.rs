@@ -566,3 +566,7 @@ impl IdeApp {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "scientific_ui/configured_producer_tests.rs"]
+mod configured_producer_tests;
