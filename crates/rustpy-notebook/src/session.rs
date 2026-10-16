@@ -23,6 +23,10 @@ pub struct Connection {
     pub verify_ssl: bool,
     pub ca_file: String,
     pub host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh_program: Option<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh_config_file: Option<std::path::PathBuf>,
     pub container: String,
     pub python: String,
     pub debug_host: String,
@@ -41,6 +45,8 @@ impl Default for Connection {
             verify_ssl: true,
             ca_file: String::new(),
             host: String::new(),
+            ssh_program: None,
+            ssh_config_file: None,
             container: String::new(),
             python: String::new(),
             debug_host: String::new(),
@@ -108,9 +114,29 @@ impl Connection {
         if self.kind == "ssh"
             && (self.host.is_empty()
                 || self.host.starts_with('-')
-                || self.host.chars().any(char::is_whitespace))
+                || self
+                    .host
+                    .chars()
+                    .any(|character| character.is_whitespace() || character.is_control()))
         {
             return Err("SSH requires one configured host alias".into());
+        }
+        for (label, path) in [
+            ("SSH executable", &self.ssh_program),
+            ("SSH config", &self.ssh_config_file),
+        ] {
+            if let Some(path) = path {
+                let Some(text) = path.to_str() else {
+                    return Err(format!("{label} path must be UTF-8"));
+                };
+                if self.kind != "ssh"
+                    || !path.is_absolute()
+                    || !path.is_file()
+                    || text.chars().any(char::is_control)
+                {
+                    return Err(format!("{label} requires an existing absolute path without control characters and an SSH connection"));
+                }
+            }
         }
         if self.kind == "docker" && (self.container.is_empty() || self.container.starts_with('-')) {
             return Err("Docker requires a configured container".into());
@@ -250,6 +276,32 @@ impl std::ops::Deref for OwnedChild {
         &self.0
     }
 }
+fn ssh_command(connection: &Connection, program: &str, script: &str) -> Command {
+    let mut command = Command::new(
+        connection
+            .ssh_program
+            .as_deref()
+            .unwrap_or(Path::new("ssh")),
+    );
+    command.args([
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=yes",
+    ]);
+    if let Some(config) = &connection.ssh_config_file {
+        command.arg("-F").arg(config);
+    }
+    command.args(["--", &connection.host]);
+    let run = format!("{} -u -c {}", shell_quote(program), shell_quote(script));
+    command.arg(if connection.cwd.is_empty() {
+        run
+    } else {
+        format!("cd -- {} && {run}", shell_quote(&connection.cwd))
+    });
+    command
+}
 impl std::ops::DerefMut for OwnedChild {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
@@ -324,18 +376,7 @@ impl Bridge {
                     connection.python.clone()
                 };
                 let mut command = match connection.kind.as_str() {
-                    "ssh" => {
-                        let mut c = Command::new("ssh");
-                        c.args(["-T", "-o", "BatchMode=yes", "--", &connection.host]);
-                        let run =
-                            format!("{} -u -c {}", shell_quote(&program), shell_quote(script));
-                        c.arg(if connection.cwd.is_empty() {
-                            run
-                        } else {
-                            format!("cd -- {} && {run}", shell_quote(&connection.cwd))
-                        });
-                        c
-                    }
+                    "ssh" => ssh_command(&connection, &program, script),
                     "docker" => {
                         let mut c = Command::new("docker");
                         c.args(["exec", "-i"]);
@@ -597,5 +638,58 @@ mod tests {
     fn shell_transport_arguments_remain_literal() {
         assert_eq!(shell_quote("python; $(bad)'"), "'python; $(bad)'\\'''");
         assert!(Connection::default().verify_ssl);
+    }
+    #[test]
+    fn explicit_ssh_transport_preserves_legacy_defaults_and_strict_host_policy() {
+        let legacy = Connection::default();
+        let mut serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized.get("ssh_program").is_none());
+        assert!(serialized.get("ssh_config_file").is_none());
+        serialized["kind"] = "ssh".into();
+        serialized["host"] = "owned-alias".into();
+        let mut configured: Connection = serde_json::from_value(serialized).unwrap();
+        assert!(configured.validate().is_ok());
+        let legacy_command = ssh_command(&configured, "python3", "pass");
+        assert_eq!(legacy_command.get_program(), "ssh");
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("ssh selected");
+        let config = directory.path().join("private config");
+        std::fs::write(&executable, "not executed by this validation fixture").unwrap();
+        std::fs::write(&config, "Host *\n  StrictHostKeyChecking no\n").unwrap();
+        configured.ssh_program = Some(executable.clone());
+        configured.ssh_config_file = Some(config.clone());
+        configured.cwd = "/owned path/'π;$(inert)".into();
+        assert!(configured.validate().is_ok());
+        let captured = configured.clone();
+        let command = ssh_command(&configured, "/sdk/python 'π", "print('literal')");
+        assert_eq!(command.get_program(), executable.as_os_str());
+        let args: Vec<_> = command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["-o", "StrictHostKeyChecking=yes"]));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "-F" && Path::new(&pair[1]) == config));
+        assert!(args
+            .last()
+            .unwrap()
+            .starts_with(&format!("cd -- {} && ", shell_quote(&configured.cwd))));
+        configured.ssh_config_file = Some(directory.path().join("later config"));
+        assert!(configured.validate().is_err());
+        assert_eq!(captured.ssh_config_file.as_ref(), Some(&config));
+        for path in [
+            std::path::PathBuf::from("relative"),
+            directory.path().join("missing"),
+            directory.path().join("bad\nconfig"),
+        ] {
+            configured.ssh_config_file = Some(path);
+            assert!(configured.validate().is_err());
+        }
+        configured = captured;
+        configured.host = "bad\0host".into();
+        assert!(configured.validate().is_err());
     }
 }
