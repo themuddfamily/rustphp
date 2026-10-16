@@ -324,6 +324,9 @@ fn assert_docx(bytes: &[u8]) {
 #[ignore = "ROOT-admitted absolute genuine Pandoc and isolated config/system/log dirs; DOCX producer acceptance"]
 fn configured_pandoc_docx_export_preserves_snapshot_and_publication_authority() {
     let mut fixture = Fixture::admitted();
+    // A configured engine must never leak into DOCX arguments. Reusing the
+    // admitted executable spelling avoids introducing any extra tool here.
+    fixture.app.settings.markdown.pdf_engine = fixture.app.settings.markdown.pandoc.clone();
     let destination = fixture.directory.path().join("actual output π.docx");
     let captured = fixture.export(&destination, false).unwrap();
     assert!(!destination.exists());
