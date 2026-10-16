@@ -18,6 +18,8 @@
 //! host/key type but different public keys. The changed key must not be the
 //! actual sshd key. Run SSH selectors with the TLS provider options too, so the
 //! original HOST/SNI is verified through -W rather than loopback substitution.
+//! Use HOST=localhost, a certificate with only DNS:localhost in its SAN, and
+//! SSH_REMOTE_HOST=127.0.0.1 so substituting the forwarding address cannot pass.
 //!
 //! Seed Redis keys `rustpy-native:TOKEN:42` = ASCII42 and
 //! `rustpy-native:TOKEN:binary` = bytes00 ff 80 2a. Seed Mongo collection
