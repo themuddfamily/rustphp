@@ -394,6 +394,9 @@ try:
 except ImportError:print('[]');sys.exit(0)
 except Exception:pass
 for line in warnings.getvalue().splitlines()[:4096]:
+ # Sphinx's programmatic warning formatter can colour StringIO output too.
+ # Remove presentation escapes before resolving the diagnostic's source owner.
+ line=re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]','',line)
  match=re.match(r'^(.*?):(\d+):\s*(?:WARNING|ERROR|SEVERE|\((?:WARNING|ERROR|SEVERE)/\d+\))[: ]*(.*)',line)
  if not match:continue
  try:owner=pathlib.Path(match.group(1)).resolve()

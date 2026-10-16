@@ -288,7 +288,7 @@ fn configured_sphinx_and_docutils_publish_source_bound_editor_diagnostics() {
     for sphinx in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let (source, clean, needle) = if sphinx {
-            std::fs::write(root.path().join("conf.py"), "project='RustPy configured acceptance'\nmaster_doc='index'\nextensions=[]\nfrom docutils import nodes\ndef role(name,rawtext,text,lineno,inliner,options=None,content=None):return [nodes.inline(rawtext,text)],[]\ndef setup(app):app.add_role('rustpy_valid',role)\n").unwrap();
+            std::fs::write(root.path().join("conf.py"), "project='RustPy configured acceptance'\nmaster_doc='index'\nextensions=[]\nfrom sphinx.util.console import coloron\ncoloron()\nfrom docutils import nodes\ndef role(name,rawtext,text,lineno,inliner,options=None,content=None):return [nodes.inline(rawtext,text)],[]\ndef setup(app):app.add_role('rustpy_valid',role)\n").unwrap();
             std::fs::write(root.path().join("other.rst"), "Other\n=====\n").unwrap();
             (
                 "Index\n=====\n\n:rustpy_valid:`accepted`\n\n:doc:`rustpy_missing_document`\n",
@@ -323,6 +323,9 @@ fn configured_sphinx_and_docutils_publish_source_bound_editor_diagnostics() {
             "{diagnostics:?}"
         );
         if sphinx {
+            // The real configured Sphinx producer deliberately enables colour;
+            // editor diagnostics must contain source text, not terminal escapes.
+            assert!(diagnostics.iter().all(|d| !d.message.contains('\u{1b}')));
             assert!(
                 !diagnostics
                     .iter()
