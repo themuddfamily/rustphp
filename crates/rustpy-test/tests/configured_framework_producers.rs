@@ -93,6 +93,16 @@ fn configured_hypothesis_real_success_failure_and_falsifying_example_metadata() 
 @given(value=st.integers(min_value=-10, max_value=10))
 def test_actual_success(value):
     assert value + 1 > value
+    from rustpy_pytest_plugin import _hypothesis_failure_text
+    item = type("Item", (), {"obj": staticmethod(test_actual_success)})()
+    ordinary = type("Item", (), {"obj": staticmethod(lambda: None)})()
+    for heading in ("Falsifying example: test_actual_success(value=1)",
+                    "Failing test case: test_actual_success(value=1)"):
+        report = type("Report", (), {"longreprtext": heading})()
+        assert _hypothesis_failure_text(item, report) == heading
+        assert _hypothesis_failure_text(ordinary, report) == ""
+    report = type("Report", (), {"longreprtext": "ordinary AssertionError: value=1"})()
+    assert _hypothesis_failure_text(item, report) == ""
 @settings(max_examples=5, derandomize=True, database=None)
 @given(value=st.integers(min_value=1, max_value=100))
 def test_actual_failure(value):
@@ -121,11 +131,13 @@ def test_actual_failure(value):
     let records = results(&events);
     let failed = records.iter().find(|result| result.id == id).unwrap();
     assert_eq!(failed.outcome, Outcome::Failed);
+    let has_example_heading =
+        |text: &str| text.contains("Falsifying example") || text.contains("Failing test case:");
     assert!(
-        failed.traceback.contains("Falsifying example") && failed.traceback.contains("value=1"),
+        has_example_heading(&failed.traceback) && failed.traceback.contains("value=1"),
         "{failed:#?}"
     );
-    assert!(events.iter().any(|event| matches!(event, TestEvent::Metadata(metadata) if metadata.id == id && metadata.hypothesis.contains("Falsifying example"))), "actual Hypothesis metadata must reach the common protocol: {events:#?}");
+    assert!(events.iter().any(|event| matches!(event, TestEvent::Metadata(metadata) if metadata.id == id && has_example_heading(&metadata.hypothesis) && metadata.hypothesis.contains("value=1"))), "actual minimized Hypothesis example must reach the common protocol: {events:#?}");
     started_before_result(&events, id);
     started_before_result(&events, "test_properties.py::test_actual_success");
 }
@@ -164,9 +176,11 @@ class Cases(unittest.TestCase):
             .find(|result| result.id == child)
             .unwrap_or_else(|| panic!("actual subtest child missing: {events:#?}"));
         assert_eq!(result.outcome, outcome);
-        assert!(events
-            .iter()
-            .any(|event| matches!(event, TestEvent::Collected { id, .. } if id == &child)));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, TestEvent::Collected { id, .. } if id == &child))
+        );
         started_before_result(&events, &child);
     }
     assert_eq!(
@@ -177,11 +191,13 @@ class Cases(unittest.TestCase):
             .outcome,
         Outcome::Failed
     );
-    assert!(records
-        .iter()
-        .any(|result| result.id.ends_with("::test_good")
-            && result.outcome == Outcome::Passed
-            && result.stdout.contains("ACTUAL_UNITTEST_GOOD")));
+    assert!(
+        records
+            .iter()
+            .any(|result| result.id.ends_with("::test_good")
+                && result.outcome == Outcome::Passed
+                && result.stdout.contains("ACTUAL_UNITTEST_GOOD"))
+    );
     let summary = done(&events);
     assert_eq!(
         (summary.passed, summary.failed, summary.exit_code),
@@ -207,7 +223,16 @@ class ActualLegacy(unittest.TestCase):
     .unwrap();
     let events = execute(&root, framework, &["test_legacy".into()], &[]);
     let summary = done(&events);
-    assert_eq!((summary.passed, summary.failed, summary.errors, summary.exit_code), (1, 1, 0, Some(1)), "native installed legacy framework must really execute, never substitute unittest: {events:#?}");
+    assert_eq!(
+        (
+            summary.passed,
+            summary.failed,
+            summary.errors,
+            summary.exit_code
+        ),
+        (1, 1, 0, Some(1)),
+        "native installed legacy framework must really execute, never substitute unittest: {events:#?}"
+    );
     let records = results(&events);
     let passed = records
         .iter()
@@ -278,9 +303,11 @@ def actual_check(step, value):
         "native installed Lettuce must execute both scenarios: {events:#?}"
     );
     let records = results(&events);
-    assert!(records
-        .iter()
-        .any(|result| result.id.ends_with("::passes") && result.outcome == Outcome::Passed));
+    assert!(
+        records
+            .iter()
+            .any(|result| result.id.ends_with("::passes") && result.outcome == Outcome::Passed)
+    );
     assert!(records.iter().any(|result| result.id.ends_with("::fails")
         && result.outcome == Outcome::Failed
         && result.traceback.contains("ACTUAL_LETTUCE_FAILURE")));

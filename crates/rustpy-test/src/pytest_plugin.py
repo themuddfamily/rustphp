@@ -5,6 +5,18 @@ import pytest
 from rustpy_test_reporter import PytestReporter, count_assert_explanations, install_equality_capture
 
 
+def _hypothesis_failure_text(item, report):
+    text = getattr(report, "longreprtext", "")
+    # Upstream changed the minimized-example heading. Require the actual
+    # decorated-test marker so an unrelated assertion mentioning it cannot
+    # acquire Hypothesis metadata merely through its traceback text.
+    if getattr(getattr(item, "obj", None), "is_hypothesis_test", False) and any(
+        heading in text for heading in ("Falsifying example", "Failing test case:", "Hypothesis")
+    ):
+        return text
+    return ""
+
+
 def pytest_configure(config):
     # xdist workers import the plugin without executing reporter.main(). Keep
     # their unittest comparison capture on this same canonical module too.
@@ -23,8 +35,8 @@ def pytest_runtest_makereport(item, call):
     metadata = dict(id=item.nodeid, logs=getattr(report, "caplog", "") or "",
                     worker=os.environ.get("PYTEST_XDIST_WORKER"),
                     hypothesis="\n".join(str(content) for name, content in getattr(report, "sections", []) if "hypothesis" in name.lower()))
-    if not metadata["hypothesis"] and any(text in getattr(report, "longreprtext", "") for text in ("Falsifying example", "Hypothesis")):
-        metadata["hypothesis"] = report.longreprtext
+    if not metadata["hypothesis"]:
+        metadata["hypothesis"] = _hypothesis_failure_text(item, report)
     fixtures = []
     for name, definitions in getattr(getattr(item, "_fixtureinfo", None), "name2fixturedefs", {}).items():
         if definitions:
