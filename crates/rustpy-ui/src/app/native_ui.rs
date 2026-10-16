@@ -112,6 +112,26 @@ impl IdeApp {
                     );
                 }
             });
+        #[cfg(target_os = "linux")]
+        for (label, selected) in [
+            (
+                "Zenity executable (empty uses /usr/bin/zenity)",
+                &mut self.settings.native_ui.zenity_program,
+            ),
+            (
+                "KDialog executable (empty uses /usr/bin/kdialog)",
+                &mut self.settings.native_ui.kdialog_program,
+            ),
+        ] {
+            ui.label(label);
+            let mut text = selected
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if ui.text_edit_singleline(&mut text).changed() {
+                *selected = (!text.is_empty()).then(|| PathBuf::from(text));
+            }
+        }
     }
     /// Optional File menu extension; the canonical Open action also follows
     /// the native toggle through native_open_path_dialog.

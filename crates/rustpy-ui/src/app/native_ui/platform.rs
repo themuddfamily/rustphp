@@ -33,6 +33,26 @@ struct Plan {
 }
 #[cfg(any(target_os = "linux", test))]
 fn linux_plan(provider: LinuxProvider, kind: Kind, directory: &Path, name: &str) -> Plan {
+    linux_plan_with_program(
+        provider,
+        kind,
+        directory,
+        name,
+        if provider == LinuxProvider::Kdialog {
+            "/usr/bin/kdialog"
+        } else {
+            "/usr/bin/zenity"
+        },
+    )
+}
+#[cfg(any(target_os = "linux", test))]
+fn linux_plan_with_program(
+    provider: LinuxProvider,
+    kind: Kind,
+    directory: &Path,
+    name: &str,
+    program: &str,
+) -> Plan {
     let mut args = vec![
         "-c".into(),
         include_str!("chooser.sh").into(),
@@ -45,7 +65,7 @@ fn linux_plan(provider: LinuxProvider, kind: Kind, directory: &Path, name: &str)
     };
     if provider == LinuxProvider::Kdialog {
         args.extend([
-            "/usr/bin/kdialog".into(),
+            program.into(),
             match kind {
                 Kind::File => "--getopenfilename",
                 Kind::Directory => "--getexistingdirectory",
@@ -56,7 +76,7 @@ fn linux_plan(provider: LinuxProvider, kind: Kind, directory: &Path, name: &str)
         ]);
     } else {
         args.extend([
-            "/usr/bin/zenity".into(),
+            program.into(),
             "--file-selection".into(),
             "--title=RustPy".into(),
         ]);
@@ -77,6 +97,42 @@ fn linux_plan(provider: LinuxProvider, kind: Kind, directory: &Path, name: &str)
         request: None,
         json: false,
     }
+}
+#[cfg(any(target_os = "linux", test))]
+fn checked_provider(path: &Path) -> Result<String, String> {
+    let text = path
+        .to_str()
+        .ok_or("The configured native dialog executable must use a UTF-8 path")?;
+    if !path.is_absolute() || text.chars().any(char::is_control) {
+        return Err(
+            "Choose an absolute native dialog executable path without control characters".into(),
+        );
+    }
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| "The configured native dialog executable is unavailable")?;
+    let metadata = canonical
+        .metadata()
+        .map_err(|_| "The configured native dialog executable is unavailable")?;
+    if !metadata.is_file() {
+        return Err("The configured native dialog executable must be a regular file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err("The configured native dialog file is not executable".into());
+        }
+    }
+    let text = canonical
+        .to_str()
+        .ok_or("The native dialog executable resolves to a non-UTF-8 path")?;
+    if text.chars().any(char::is_control) {
+        return Err(
+            "The native dialog executable resolves to a path with control characters".into(),
+        );
+    }
+    Ok(text.into())
 }
 #[cfg(any(target_os = "macos", test))]
 fn macos_plan(kind: Kind, directory: &Path, name: &str) -> Plan {
@@ -210,7 +266,17 @@ pub(super) fn choose(
         };
         let mut errors = Vec::new();
         for provider in providers {
-            match execute(linux_plan(provider, kind, directory, name), cancel) {
+            let selected = match provider {
+                LinuxProvider::Kdialog => settings.kdialog_program.as_deref(),
+                _ => settings.zenity_program.as_deref(),
+            };
+            let plan = if let Some(selected) = selected {
+                let program = checked_provider(selected)?;
+                linux_plan_with_program(provider, kind, directory, name, &program)
+            } else {
+                linux_plan(provider, kind, directory, name)
+            };
+            match execute(plan, cancel) {
                 Ok(result) => return Ok(result),
                 Err(error) => errors.push(error),
             }
@@ -257,5 +323,44 @@ mod fixtures {
         assert!(decode(b"relative-path\n", false).is_err());
         assert!(decode(b"", false).is_err());
         assert!(decode(br#"{"path":null,"execute":"python"}"#, true).is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn explicit_provider_is_validated_and_stays_one_positional_argument() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let provider = folder.path().join("real provider ' λ");
+        std::fs::write(&provider, b"fixture bytes, never executed").unwrap();
+        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let selected = checked_provider(&provider).unwrap();
+        let plan = linux_plan_with_program(
+            LinuxProvider::Zenity,
+            Kind::File,
+            folder.path(),
+            "",
+            &selected,
+        );
+        assert_eq!(plan.program, PathBuf::from("/bin/sh"));
+        assert_eq!(plan.args[3], selected);
+        assert!(!plan.args[1].contains("real provider"));
+        assert_eq!(plan.args[4], "--file-selection");
+        assert_eq!(
+            plan.args.last().unwrap(),
+            &format!("--filename={}/", folder.path().display())
+        );
+        assert_eq!(
+            linux_plan(LinuxProvider::Zenity, Kind::File, folder.path(), "").args[3],
+            "/usr/bin/zenity"
+        );
+        assert_eq!(
+            linux_plan(LinuxProvider::Kdialog, Kind::File, folder.path(), "").args[3],
+            "/usr/bin/kdialog"
+        );
+        assert!(checked_provider(Path::new("project/zenity")).is_err());
+        assert!(checked_provider(&folder.path().join("missing")).is_err());
+        assert!(checked_provider(folder.path()).is_err());
+        assert!(checked_provider(Path::new("/tmp/provider\nname")).is_err());
+        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(checked_provider(&provider).is_err());
     }
 }
