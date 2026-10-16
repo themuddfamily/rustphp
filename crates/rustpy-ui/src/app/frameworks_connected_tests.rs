@@ -53,10 +53,11 @@ fn admitted_framework_python(modules: &str) -> PathBuf {
         std::env::var_os("RUSTPY_FRAMEWORK_PYTHON")
             .expect("set RUSTPY_FRAMEWORK_PYTHON to the explicitly admitted provider interpreter"),
     );
-    let interpreter = selected
-        .canonicalize()
-        .expect("admitted interpreter exists");
-    assert!(interpreter.is_file());
+    assert!(selected.is_absolute(), "admitted interpreter must be absolute");
+    assert!(selected.is_file(), "admitted interpreter exists");
+    // A venv's executable may be a symlink to system Python. Preserve its
+    // selected spelling so Python still discovers that venv's pyvenv.cfg.
+    let interpreter = selected;
     let mut command = std::process::Command::new(&interpreter);
     command.args([
         "-I",
