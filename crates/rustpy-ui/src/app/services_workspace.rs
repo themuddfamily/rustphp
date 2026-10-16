@@ -1299,9 +1299,16 @@ mod tests {
             .expect("real child PID");
         frame(&mut f, true, vec![]);
         let update = frame(&mut f, true, vec![]);
-        assert!(update.nodes.iter().any(|(_, node)| node
-            .label()
-            .is_some_and(|text| text.contains("failed: retirement unresolved π"))));
+        // egui exposes static Label text through AccessKit's value property;
+        // its button/selectable labels use the separate label property.
+        assert!(
+            update.nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Label
+                    && node.value().is_some_and(|text| text.contains("failed: retirement unresolved π"))
+            }),
+            "actual Services failure text missing from Label/value: {:?}",
+            update.nodes.iter().map(|(_, node)| (node.role(), node.label(), node.value())).collect::<Vec<_>>()
+        );
         let bounds = update
             .nodes
             .iter()
