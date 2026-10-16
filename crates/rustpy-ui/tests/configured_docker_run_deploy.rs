@@ -424,3 +424,52 @@ fn configured_typed_docker_stop_retires_actual_daemon_owned_container() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+#[ignore = "explicit genuine admitted Docker daemon and pinned local image; no pulls"]
+fn configured_typed_docker_pre_create_refusals_finish_without_claiming_a_container() {
+    let fixture = Fixture::new();
+    let configuration = fixture.configuration(PROBE);
+    let mut spec = configuration.type_options.clone().unwrap();
+    spec.image = format!("rustpy-absent-{}:never", fixture.label);
+    let absent = spec.materialize(&configuration).unwrap();
+    let mut run = RunSession::spawn(904, &absent, None, fixture.root.path());
+    let output = finish(&mut run);
+    assert_eq!(run.status, SessionStatus::Exited(125), "{output}");
+    assert!(output.contains("No such image"), "{output}");
+    assert!(fixture.names().trim().is_empty());
+
+    let mut invalid = configuration;
+    if let rustpy_run::RunConfigKind::Program { args, .. } = &mut invalid.kind {
+        args.insert(3, "--rustpy-unknown-option".into());
+    } else {
+        panic!("typed Docker must materialize to the actual program route");
+    }
+    let mut run = RunSession::spawn(905, &invalid, None, fixture.root.path());
+    let output = finish(&mut run);
+    assert_eq!(run.status, SessionStatus::Exited(125), "{output}");
+    assert!(output.contains("unknown flag"), "{output}");
+    assert!(fixture.names().trim().is_empty());
+}
+
+#[test]
+#[ignore = "explicit real Docker admission; quick completion and immediate Stop ownership barriers"]
+fn configured_typed_docker_quick_completion_and_immediate_stop_retire_daemon_ownership() {
+    let fixture = Fixture::new();
+    for terminal in [false, true] {
+        let mut configuration = fixture.configuration("print('quick actual π', flush=True)");
+        configuration.emulate_terminal = terminal;
+        let mut run = RunSession::spawn(906, &configuration, None, fixture.root.path());
+        let output = finish(&mut run);
+        assert_eq!(run.status, SessionStatus::Exited(0), "{output}");
+        assert!(output.contains("quick actual π"), "{output}");
+        assert!(fixture.names().trim().is_empty());
+        let mut configuration = fixture.configuration("import time; time.sleep(60)");
+        configuration.emulate_terminal = terminal;
+        let mut run = RunSession::spawn(907, &configuration, None, fixture.root.path());
+        run.stop();
+        let output = finish(&mut run);
+        assert!(!matches!(run.status, SessionStatus::Failed(_)), "{output}");
+        assert!(fixture.names().trim().is_empty(), "immediate Stop must reconcile the actual daemon before terminal publication");
+    }
+}

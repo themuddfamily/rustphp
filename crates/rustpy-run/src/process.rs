@@ -78,6 +78,7 @@ pub struct RunSession {
     pending_exit: Option<SessionStatus>,
     docker_owner: Option<docker_lifecycle::Owner>,
     local_retired: Arc<AtomicBool>,
+    docker_local: Arc<docker_lifecycle::Local>,
     launched: bool,
     pub finished_at: Option<Instant>,
     /// The configuration the session runs, as launched (macros expanded; set
@@ -268,9 +269,10 @@ impl RunSession {
         session.config = Some(cfg.clone());
         if let Some(prepared) = prepared {
             if session.status != SessionStatus::Running {
+                session.docker_local.finish(session.status.clone());
                 session.local_retired.store(true, Ordering::Release);
             }
-            session.docker_owner = Some(prepared.start(session.local_retired.clone(), session.launched, session.tree.clone()));
+            session.docker_owner = Some(prepared.start(session.local_retired.clone(), session.docker_local.clone(), session.launched, session.tree.clone()));
             // Even a local launch failure cannot publish completion while a
             // daemon create request from a spawned CLI remains unresolved.
             if session.status != SessionStatus::Running {
@@ -289,7 +291,7 @@ impl RunSession {
             output_bytes: 0, stdout_revision: 0, stderr_revision: 0, raw_limit: RAW_OUTPUT_LIMIT,
             input_encoding: Encoding::Utf8, pty: None, tree: None,
             capture_cancel: Arc::new(AtomicBool::new(false)), readers: Arc::new(AtomicUsize::new(0)),
-            pending_exit: None, docker_owner: None, local_retired: Arc::new(AtomicBool::new(true)), launched: false,
+            pending_exit: None, docker_owner: None, local_retired: Arc::new(AtomicBool::new(true)), docker_local: Arc::new(docker_lifecycle::Local::default()), launched: false,
             finished_at: Some(Instant::now()), config: None, child: None, rx, status_rx, stdin: None, redirected_input: false,
         };
         session.push_output(OutputChunk { kind: OutputKind::System, text: format!("{error}\n") });
@@ -383,6 +385,7 @@ impl RunSession {
             pending_exit: None,
             docker_owner: None,
             local_retired: Arc::new(AtomicBool::new(false)),
+            docker_local: Arc::new(docker_lifecycle::Local::default()),
             launched: false,
             finished_at: None,
             config: None,
@@ -444,7 +447,7 @@ impl RunSession {
                 }
                 if let Some(err) = stderr {
                     spawn_reader_encoding(
-                        err,
+                        docker_lifecycle::DiagnosticReader(err, session.docker_local.clone()),
                         OutputKind::Stderr,
                         tx.clone(),
                         session.input_encoding,
@@ -453,6 +456,7 @@ impl RunSession {
                     );
                 }
                 let local_retired = session.local_retired.clone();
+                let docker_local = session.docker_local.clone();
                 std::thread::spawn(move || {
                     struct Retired(Arc<AtomicBool>);
                     impl Drop for Retired { fn drop(&mut self) { self.0.store(true, Ordering::Release); } }
@@ -466,6 +470,7 @@ impl RunSession {
                             Ok(Some(status)) => break status,
                             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(30)),
                             Err(error) => {
+                                docker_local.finish(SessionStatus::Failed(error.clone()));
                                 let _ = status_tx.send(SessionStatus::Failed(error));
                                 return;
                             }
@@ -479,11 +484,13 @@ impl RunSession {
                     };
                     #[cfg(not(unix))]
                     let killed = false;
-                    let _ = status_tx.send(if killed {
+                    let status = if killed {
                         SessionStatus::Killed
                     } else {
                         SessionStatus::Exited(code)
-                    });
+                    };
+                    docker_local.finish(status.clone());
+                    let _ = status_tx.send(status);
                 });
             }
             Err(e) => {
@@ -685,6 +692,7 @@ impl RunSession {
             pending_exit: None,
             docker_owner: None,
             local_retired: Arc::new(AtomicBool::new(false)),
+            docker_local: Arc::new(docker_lifecycle::Local::default()),
             launched: false,
             finished_at: None,
             config: None,
@@ -762,7 +770,7 @@ impl RunSession {
             let child = Arc::new(Mutex::new(child));
             let worker = child.clone();
             spawn_reader_encoding(
-                reader,
+                docker_lifecycle::DiagnosticReader(reader, session.docker_local.clone()),
                 OutputKind::Stdout,
                 tx.clone(),
                 encoding,
@@ -770,6 +778,7 @@ impl RunSession {
                 session.readers.clone(),
             );
             let local_retired = session.local_retired.clone();
+            let docker_local = session.docker_local.clone();
             std::thread::spawn(move || {
               struct Retired(Arc<AtomicBool>);
               impl Drop for Retired { fn drop(&mut self) { self.0.store(true, Ordering::Release); } }
@@ -781,11 +790,13 @@ impl RunSession {
                     .and_then(|mut child| tree.poll_pty(child.as_mut()).map_err(|e| e.to_string()));
                 match result {
                     Ok(Some(status)) => {
+                        docker_local.finish(SessionStatus::Exited(status.exit_code() as i32));
                         let _ = status_tx.send(SessionStatus::Exited(status.exit_code() as i32));
                         break;
                     }
                     Ok(None) => {}
                     Err(error) => {
+                        docker_local.finish(SessionStatus::Failed(error.clone()));
                         let _ = status_tx.send(SessionStatus::Failed(error));
                         break;
                     }
@@ -872,6 +883,15 @@ impl RunSession {
             if self.pending_exit.is_none() {
                 if let Ok(status) = self.status_rx.try_recv() {
                     self.pending_exit = Some(status);
+                }
+            }
+            if let Some(owner) = &self.docker_owner {
+                if owner.unresolved() && !owner.retired() {
+                    let error = format!("Docker retirement unresolved; background ownership retained: {}", owner.stamp());
+                    self.status = SessionStatus::Failed(error.clone());
+                    self.finished_at = Some(Instant::now());
+                    self.push_output(OutputChunk { kind: OutputKind::System, text: format!("\n{error}\n") });
+                    return true;
                 }
             }
             if self.pending_exit.is_some()

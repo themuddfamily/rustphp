@@ -6,6 +6,28 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const LABEL: &str = "rustpy.run.owner";
 static NEXT: AtomicU64 = AtomicU64::new(1);
+#[derive(Default)]
+pub(super) struct Local {
+    exit: Mutex<Option<SessionStatus>>,
+    diagnostics: Mutex<String>,
+}
+impl Local {
+    pub(super) fn finish(&self, status: SessionStatus) { if let Ok(mut exit) = self.exit.lock() { *exit = Some(status); } }
+    fn refused(&self) -> bool {
+        self.exit.lock().ok().and_then(|exit| exit.as_ref().map(|status| self.diagnostics.lock().map(|text| definite_refusal(status, &text)).unwrap_or(false))).unwrap_or(false)
+    }
+}
+pub(super) struct DiagnosticReader<R>(pub R, pub Arc<Local>);
+impl<R: Read> Read for DiagnosticReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.0.read(buffer)?;
+        if let Ok(mut text) = self.1.diagnostics.lock() {
+            let remaining = 16384usize.saturating_sub(text.len());
+            text.extend(String::from_utf8_lossy(&buffer[..count]).chars().take(remaining));
+        }
+        Ok(count)
+    }
+}
 pub(super) struct Prepared {
     program: PathBuf,
     prefix: Vec<String>,
@@ -19,11 +41,13 @@ pub(super) struct Owner {
     stop: Arc<AtomicBool>,
     retired: Arc<AtomicBool>,
     detail: Arc<Mutex<String>>,
+    unresolved: Arc<AtomicBool>,
 }
 impl Owner {
     pub(super) fn stop(&self) { self.stop.store(true, Ordering::Release); }
     pub(super) fn retired(&self) -> bool { self.retired.load(Ordering::Acquire) }
     pub(super) fn stamp(&self) -> String { self.detail.lock().map(|s| s.clone()).unwrap_or_else(|_| "Docker ownership state poisoned".into()) }
+    pub(super) fn unresolved(&self) -> bool { self.unresolved.load(Ordering::Acquire) }
 }
 impl Drop for Owner { fn drop(&mut self) { self.stop(); } }
 
@@ -47,6 +71,9 @@ pub(super) fn prepare(cfg: &RunConfig, program: &Path, args: &mut Vec<String>, c
     }
     let cid = directory.join("container.cid");
     let prefix = args[..run].to_vec();
+    // The lifecycle owner, rather than docker run --rm, removes the container.
+    // This preserves both stopped containers and their CID until reconciled.
+    if args.get(run+1).is_some_and(|arg| arg == "--rm") { args.remove(run+1); }
     args.splice(run+1..run+1, ["--cidfile".into(), cid.to_string_lossy().into_owned(), "--label".into(), format!("{LABEL}={token}")]);
     let mut environment = if cfg.workflow.inherit_environment { std::env::vars_os().collect() } else { BTreeMap::new() };
     environment.extend(env.iter().map(|(key,value)| (OsString::from(key), OsString::from(value))));
@@ -69,6 +96,15 @@ fn run_position(args: &[String]) -> Result<usize, String> {
     Err("Typed Docker run command is missing".into())
 }
 fn full_id(value: &str) -> bool { value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) }
+fn definite_refusal(status: &SessionStatus, diagnostics: &str) -> bool {
+    if *status != SessionStatus::Exited(125) { return false; }
+    // These CLI/daemon refusals occur before create. Transport loss, signals,
+    // and arbitrary nonzero application exits are deliberately not evidence.
+    diagnostics.lines().map(str::trim).any(|line| {
+        line.starts_with("unknown flag:") || line.starts_with("unknown shorthand flag:")
+            || line.starts_with("docker: Error response from daemon: No such image:")
+    })
+}
 impl Prepared {
     fn command(&self, args: &[String]) -> Result<String, String> {
         let mut command = Command::new(&self.program);
@@ -100,20 +136,26 @@ impl Prepared {
         if !self.listed(format!("id={id}"))?.is_empty() { return Err("Owned Docker container has not physically retired".into()); }
         Ok(())
     }
-    pub(super) fn start(self, local_done: Arc<AtomicBool>, launched: bool, tree: Option<Arc<ProcessTree>>) -> Owner {
+    pub(super) fn start(self, local_done: Arc<AtomicBool>, local: Arc<Local>, launched: bool, tree: Option<Arc<ProcessTree>>) -> Owner {
         let stop = Arc::new(AtomicBool::new(false));
         let retired = Arc::new(AtomicBool::new(false));
         let detail = Arc::new(Mutex::new(format!("Docker owner {} awaiting CLI retirement", self.token)));
-        let owner = Owner { stop: stop.clone(), retired: retired.clone(), detail: detail.clone() };
+        let unresolved = Arc::new(AtomicBool::new(false));
+        let owner = Owner { stop: stop.clone(), retired: retired.clone(), detail: detail.clone(), unresolved: unresolved.clone() };
         rustpy_core::TaskManager::global().task(format!("Docker container ownership · {}", self.token)).cancellable(false).spawn(move |progress| {
             let mut known = std::collections::BTreeSet::new();
+            let mut failures = 0u32;
+            let mut uncertain_since = None;
             loop {
                 if !launched {
                     retired.store(true, Ordering::Release); break;
                 }
-                if !stop.load(Ordering::Acquire) && !local_done.load(Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_millis(50)); continue;
+                // Observe the CID while the CLI is still alive, including a
+                // process which creates and finishes before the UI next polls.
+                if let Ok(value) = std::fs::read_to_string(&self.cid) {
+                    if full_id(value.trim()) { known.insert(value.trim().to_owned()); }
                 }
+                if !stop.load(Ordering::Acquire) && !local_done.load(Ordering::Acquire) { std::thread::sleep(Duration::from_millis(25)); continue; }
                 let attempt = (|| -> Result<bool, String> {
                     match std::fs::read_to_string(&self.cid) {
                         Ok(value) if full_id(value.trim()) => { known.insert(value.trim().to_owned()); }
@@ -124,7 +166,13 @@ impl Prepared {
                     if known.is_empty() {
                         // Keep the CLI alive on Stop: daemon creation may still
                         // be in flight. An empty list is not retirement proof.
-                        return Err("Docker creation/CID publication unresolved; retaining ownership and retrying".into());
+                        let refused = local_done.load(Ordering::Acquire) && local.refused();
+                        if refused {
+                            // A definite pre-create refusal plus this reachable
+                            // daemon's successful owner query proves no create.
+                            return Ok(true);
+                        }
+                        return Err("Docker creation/CID publication unresolved; cleanup authority retained".into());
                     }
                     for id in &known { self.remove_owned(id)?; }
                     Ok(self.listed(format!("label={LABEL}={}", self.token))?.is_empty())
@@ -137,15 +185,18 @@ impl Prepared {
                     }
                     Ok(false) => progress.set_text("Waiting for owned Docker container removal"),
                     Err(error) => {
+                        failures = failures.saturating_add(1);
+                        if uncertain_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(15) { unresolved.store(true, Ordering::Release); }
                         progress.set_text(&error);
                         if let Ok(mut state) = detail.lock() { *state = error; }
                     }
                 }
-                std::thread::sleep(Duration::from_millis(250));
+                // Keep unresolved authority without a permanent tight poll.
+                std::thread::sleep(Duration::from_secs(u64::from(failures.clamp(1, 30))));
             }
             let _ = std::fs::remove_file(&self.cid);
             let _ = std::fs::remove_dir(&self.directory);
-            if let Ok(mut state) = detail.lock() { *state = "owned Docker container physically retired".into(); }
+            if let Ok(mut state) = detail.lock() { *state = "Docker ownership reconciled; no owned daemon container remains".into(); }
             Ok(())
         });
         owner
@@ -155,6 +206,14 @@ impl Prepared {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_definite_pre_create_refusals_can_finish_without_a_container_identity() {
+        assert!(definite_refusal(&SessionStatus::Exited(125), "docker: Error response from daemon: No such image: private:missing\n"));
+        assert!(definite_refusal(&SessionStatus::Exited(125), "unknown flag: --invalid\nSee 'docker run --help'."));
+        assert!(!definite_refusal(&SessionStatus::Exited(125), "docker: error during connect: EOF"));
+        assert!(!definite_refusal(&SessionStatus::Killed, "unknown flag: --invalid"));
+        assert!(!definite_refusal(&SessionStatus::Exited(1), "unknown flag: --invalid"));
+    }
     #[test]
     fn ordinary_programs_keep_their_arguments_and_do_not_acquire_daemon_ownership() {
         let cfg = RunConfig::default();
