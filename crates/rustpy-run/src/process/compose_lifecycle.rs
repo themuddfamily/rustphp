@@ -1,5 +1,5 @@
 //! Explicit isolated Compose sessions. Creation completes before start/Stop can
-//! retire the project; `start --attach` cannot issue later create requests.
+//! retire the project. Startup completes before read-only log following.
 use super::*;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const PROJECT: &str = "com.docker.compose.project";
@@ -249,6 +249,34 @@ impl Plan {
         self.file = file;
         Ok(())
     }
+    fn service_exit(&self) -> Result<Option<i32>, String> {
+        let ids = self.inventory("container")?;
+        if ids.len() != 1 {
+            return Err("Expected exactly one owned Compose container".into());
+        }
+        let state = self.query(
+            &[
+                "container".into(),
+                "inspect".into(),
+                "--format".into(),
+                "{{json .State}}".into(),
+                ids[0].clone(),
+            ],
+            false,
+        )?;
+        let state: serde_json::Value = serde_json::from_str(&state).map_err(|e| e.to_string())?;
+        if state["Running"] == true {
+            return Ok(None);
+        }
+        match state["Status"].as_str() {
+            Some("exited" | "dead") => state["ExitCode"]
+                .as_i64()
+                .and_then(|code| i32::try_from(code).ok())
+                .map(Some)
+                .ok_or("Invalid Compose service exit code".into()),
+            _ => Err("Compose start returned without starting the service".into()),
+        }
+    }
     fn stage(
         &self,
         args: &[String],
@@ -277,6 +305,9 @@ impl Plan {
                 inherit_environment: false,
             },
         );
+        let following = args.first().is_some_and(|arg| arg == "logs");
+        let mut observation = Instant::now();
+        let mut completed = None;
         while child.owns_process() {
             child.poll();
             for chunk in child.output.drain(..) {
@@ -285,6 +316,18 @@ impl Plan {
             child.clear_output();
             if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
                 child.stop();
+            } else if following && observation.elapsed() >= Duration::from_millis(100) {
+                observation = Instant::now();
+                match self.service_exit() {
+                    Ok(Some(code)) => {
+                        completed = Some(SessionStatus::Exited(code)); /* let logs drain at EOF */
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        completed = Some(SessionStatus::Failed(error));
+                        child.stop();
+                    }
+                }
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -293,7 +336,22 @@ impl Plan {
             let _ = output.send(chunk);
         }
         child.clear_output();
-        (child.status.clone(), child.launched)
+        if following
+            && completed.is_none()
+            && !stop.is_some_and(|stop| stop.load(Ordering::Acquire))
+        {
+            completed = Some(match self.service_exit() {
+                Ok(Some(code)) => SessionStatus::Exited(code),
+                Ok(None) => SessionStatus::Failed(
+                    "Compose log stream ended while service remains running".into(),
+                ),
+                Err(error) => SessionStatus::Failed(error),
+            });
+        }
+        (
+            completed.unwrap_or_else(|| child.status.clone()),
+            child.launched,
+        )
     }
 }
 pub(super) fn spawn(
@@ -401,40 +459,13 @@ pub(super) fn spawn(
                         );
                         creation_fenced = creation_is_fenced(&created, launched);
                         if created == SessionStatus::Exited(0) && !stop.load(Ordering::Acquire) {
-                            final_status = plan.stage(
-                                &["start".into(), "--attach".into(), plan.service.clone()],
-                                &output,
-                                Some(&stop),
-                            ).0;
-                            if !stop.load(Ordering::Acquire)
-                                && matches!(final_status, SessionStatus::Exited(_))
-                            {
-                                let ids = plan.inventory("container");
-                                final_status = match ids.and_then(|ids| {
-                                    if ids.len() != 1 {
-                                        return Err(
-                                            "Expected exactly one owned Compose container".into()
-                                        );
-                                    }
-                                    plan.query(
-                                        &[
-                                            "container".into(),
-                                            "inspect".into(),
-                                            "--format".into(),
-                                            "{{json .State}}".into(),
-                                            ids[0].clone(),
-                                        ],
-                                        false,
-                                    )
-                                }) {
-                                    Ok(state) => match serde_json::from_str::<serde_json::Value>(&state) {
-                                        Ok(state) if state["Running"] == false => state["ExitCode"].as_i64().and_then(|code| i32::try_from(code).ok()).map(SessionStatus::Exited).unwrap_or_else(||SessionStatus::Failed("Invalid Compose service exit code".into())),
-                                        Ok(_) => SessionStatus::Failed("Compose attach ended while the service is still running".into()),
-                                        Err(error) => SessionStatus::Failed(error.to_string()),
-                                    },
-                                    Err(error) => SessionStatus::Failed(error),
-                                };
-                            }
+                            // `compose start` has no --attach flag. Await all
+                            // startup requests, then follow logs read-only.
+                            let (started, launched) = plan.stage(&["start".into(), plan.service.clone()],&output,None);
+                            creation_fenced = creation_is_fenced(&started,launched);
+                            if started==SessionStatus::Exited(0) && !stop.load(Ordering::Acquire) {
+                                final_status = plan.stage(&["logs".into(),"--follow".into(),"--no-color".into(),plan.service.clone()],&output,Some(&stop)).0;
+                            } else if started!=SessionStatus::Exited(0) { final_status=started; }
                         } else if created != SessionStatus::Exited(0) {
                             final_status = created;
                         }
