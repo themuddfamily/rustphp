@@ -8,54 +8,171 @@ use rustpy_db::{
 };
 use std::time::{Duration, Instant};
 
-struct Owner(Session);
+struct OwnedObject {
+    name: String,
+    kind: &'static str,
+    snapshot: Vec<Vec<String>>,
+}
+struct Owner {
+    session: Session,
+    objects: Vec<OwnedObject>,
+}
+impl Owner {
+    fn create(&mut self, name: String, kind: &'static str, sql: String) {
+        let Reply::Results(scope) = query(
+            &mut self.session,
+            "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA'), USER FROM dual".into(),
+        ) else {
+            panic!("actual Oracle schema authority required");
+        };
+        assert!(
+            scope.iter().any(|(_, result)| result
+                .rows
+                .first()
+                .is_some_and(|row| row.len() == 2 && row[0].display() == row[1].display())),
+            "unqualified fixture DDL must target the actual authenticated owner's schema"
+        );
+        assert!(
+            snapshot(&mut self.session, &name, kind)
+                .expect("pre-create identity query")
+                .is_empty(),
+            "fixture must never replace an existing object"
+        );
+        query(&mut self.session, sql);
+        // Register immediately after successful CREATE, before assertions about
+        // catalog, capabilities or results can unwind. Object ID, DDL timestamp
+        // and complete stored source identify the exact created object.
+        let proof =
+            snapshot(&mut self.session, &name, kind).expect("capture created object identity");
+        assert!(!proof.is_empty(), "created object identity must exist");
+        self.objects.push(OwnedObject {
+            name,
+            kind,
+            snapshot: proof,
+        });
+    }
+    fn cleanup(&mut self) -> bool {
+        let mut clean = true;
+        for object in self.objects.drain(..).rev() {
+            match snapshot(&mut self.session, &object.name, object.kind) {
+                Ok(current) if current == object.snapshot => {
+                    let reply = request_outcome(
+                        &mut self.session,
+                        Request::Query {
+                            sql: format!(
+                                "DROP {} {}",
+                                object.kind,
+                                Dialect::Oracle.quote(&object.name)
+                            ),
+                            limit: 20,
+                        },
+                    );
+                    clean &= matches!(reply, Ok(Reply::Results(_)))
+                        && snapshot(&mut self.session, &object.name, object.kind)
+                            .is_ok_and(|rows| rows.is_empty());
+                }
+                Ok(current) if current.is_empty() => {}
+                _ => clean = false, // Never drop a replaced/unverified object.
+            }
+        }
+        clean
+    }
+}
 impl Drop for Owner {
     fn drop(&mut self) {
-        self.0.stop();
+        // Roll back any deliberate read-only/failed transaction before DDL.
+        let _ = request_outcome(&mut self.session, Request::Rollback);
+        let clean = self.cleanup();
+        self.session.stop();
         let deadline = Instant::now() + Duration::from_secs(30);
-        while self.0.alive() {
-            self.0.poll();
+        while self.session.alive() {
+            self.session.poll();
             std::thread::sleep(Duration::from_millis(5));
         }
+        if !clean {
+            eprintln!("Oracle fixture cleanup could not verify/remove its exact owned object; no unverified object was dropped");
+        }
         if !std::thread::panicking() {
+            assert!(clean, "exact owned Oracle object cleanup must succeed");
             assert!(
                 Instant::now() < deadline,
-                "worker retirement exceeded deadline; ownership was retained until retirement"
+                "worker retirement exceeded deadline; ownership retained through retirement"
             );
         }
+    }
+}
+fn snapshot(
+    session: &mut Session,
+    name: &str,
+    kind: &str,
+) -> Result<Vec<Vec<String>>, &'static str> {
+    // Both identifiers are fixture-generated, never user/provider SQL text.
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        || !matches!(kind, "PROCEDURE" | "TABLE")
+    {
+        return Err("invalid fixture identity");
+    }
+    let sql = format!("SELECT TO_CHAR(o.OBJECT_ID), TO_CHAR(o.CREATED,'YYYY-MM-DD HH24:MI:SS'), TO_CHAR(o.LAST_DDL_TIME,'YYYY-MM-DD HH24:MI:SS'), o.STATUS, COALESCE(s.TEXT,' ') FROM USER_OBJECTS o LEFT JOIN USER_SOURCE s ON s.NAME=o.OBJECT_NAME AND s.TYPE=o.OBJECT_TYPE WHERE o.OBJECT_NAME='{name}' AND o.OBJECT_TYPE='{kind}' ORDER BY s.LINE");
+    match request_outcome(session, Request::Query { sql, limit: 1000 })? {
+        Reply::Results(sets) => {
+            let mut rows = Vec::new();
+            for (_, set) in sets {
+                if set.truncated {
+                    return Err("owned source identity exceeded capture bound");
+                }
+                rows.extend(
+                    set.rows
+                        .into_iter()
+                        .map(|row| row.into_iter().map(|v| v.display()).collect()),
+                );
+            }
+            Ok(rows)
+        }
+        _ => Err("object identity query failed"),
     }
 }
 fn required(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("explicit {name} admission required"))
 }
-fn receive(session: &mut Session, connected: bool) -> Reply {
+fn receive(session: &mut Session, connected: bool) -> Result<Reply, &'static str> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut response = None;
     let mut state = false;
     loop {
         for reply in session.poll() {
             match reply {
-                Reply::Error(_) => panic!("actual Oracle request failed; driver diagnostic suppressed to protect session credentials"),
-                Reply::Retired => panic!("Oracle worker retired prematurely"),
-                Reply::Connected if connected => return Reply::Connected,
+                Reply::Retired => return Err("Oracle worker retired prematurely"),
+                Reply::Connected if connected => return Ok(Reply::Connected),
                 Reply::State { .. } => state = true,
                 other => response = Some(other),
             }
         }
         if state {
             if let Some(response) = response.take() {
-                return response;
+                return Ok(response);
             }
         }
-        assert!(Instant::now() < deadline, "actual Oracle request timed out");
+        if Instant::now() >= deadline {
+            return Err("actual Oracle request timed out");
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
 }
-fn request(session: &mut Session, value: Request) -> Reply {
+fn request_outcome(session: &mut Session, value: Request) -> Result<Reply, &'static str> {
     session
         .send(value)
-        .expect("idle retained Oracle owner accepts request");
+        .map_err(|_| "Oracle owner did not accept request")?;
     receive(session, false)
+}
+fn request(session: &mut Session, value: Request) -> Reply {
+    let reply = request_outcome(session, value).expect("actual Oracle request completed");
+    assert!(
+        !matches!(reply, Reply::Error(_)),
+        "actual Oracle request failed; driver diagnostic suppressed to protect credentials"
+    );
+    reply
 }
 fn query(session: &mut Session, sql: String) -> Reply {
     request(session, Request::Query { sql, limit: 20 })
@@ -73,8 +190,8 @@ fn configured_oracle_catalog_out_inout_and_implicit_result_roundtrip() {
     assert!(source.ssh.is_none() && !source.ddl_only);
     let secret = required("RUSTPY_TEST_ORACLE_PASSWORD");
     assert!(!secret.is_empty());
-    let mut owner = Owner(
-        Session::start(
+    let mut owner = Owner {
+        session: Session::start(
             1,
             source,
             "owned Oracle outputs".into(),
@@ -85,12 +202,13 @@ fn configured_oracle_catalog_out_inout_and_implicit_result_roundtrip() {
             },
         )
         .expect("start worker"),
-    );
-    receive(&mut owner.0, true);
+        objects: Vec::new(),
+    };
+    receive(&mut owner.session, true).expect("actual Oracle connected");
     // Unique fixture-only identity; root owns and destroys the whole database.
     let name = format!("RUSTPY_OUT_{}", std::process::id());
-    query(&mut owner.0, format!("CREATE PROCEDURE {name}(n IN NUMBER, answer OUT NUMBER, text_value IN OUT VARCHAR2) AS BEGIN answer := n + 1; text_value := text_value || ':owned'; END;"));
-    let Reply::Catalog(objects) = request(&mut owner.0, Request::Catalog) else {
+    owner.create(name.clone(), "PROCEDURE", format!("CREATE PROCEDURE {name}(n IN NUMBER, answer OUT NUMBER, text_value IN OUT VARCHAR2) AS BEGIN answer := n + 1; text_value := text_value || ':owned'; END;"));
+    let Reply::Catalog(objects) = request(&mut owner.session, Request::Catalog) else {
         panic!("actual Oracle catalog required");
     };
     let object = objects
@@ -122,7 +240,7 @@ fn configured_oracle_catalog_out_inout_and_implicit_result_roundtrip() {
     .into_iter()
     .collect();
     let sql = bind_user_parameters(&call.sql, "@", &values).unwrap();
-    let Reply::Results(results) = query(&mut owner.0, sql) else {
+    let Reply::Results(results) = query(&mut owner.session, sql) else {
         panic!("actual implicit output results required");
     };
     let result = results
@@ -144,5 +262,51 @@ fn configured_oracle_catalog_out_inout_and_implicit_result_roundtrip() {
         "@"
     )
     .is_err());
-    query(&mut owner.0, format!("DROP PROCEDURE {name}"));
+    // Oracle read-only is transaction-scoped, not a persistent session toggle.
+    let table = format!("RUSTPY_RO_{}", std::process::id());
+    owner.create(
+        table.clone(),
+        "TABLE",
+        format!("CREATE TABLE {table}(n NUMBER)"),
+    );
+    query(
+        &mut owner.session,
+        format!("INSERT INTO {table} VALUES (42)"),
+    );
+    request(&mut owner.session, Request::Commit);
+    request(&mut owner.session, Request::AutoCommit(false));
+    query(&mut owner.session, "SET TRANSACTION READ ONLY".into());
+    let Reply::Results(rows) = query(&mut owner.session, format!("SELECT n FROM {table}")) else {
+        panic!("read-only SELECT must succeed");
+    };
+    assert!(rows.iter().any(|(_, result)| result
+        .rows
+        .first()
+        .and_then(|row| row.first())
+        .is_some_and(|value| value.display() == "42")));
+    let refused = request_outcome(
+        &mut owner.session,
+        Request::Query {
+            sql: format!("INSERT INTO {table} VALUES (43)"),
+            limit: 20,
+        },
+    )
+    .expect("actual read-only refusal must complete");
+    assert!(matches!(refused, Reply::Error(ref error) if error.contains("ORA-01456")),
+        "Oracle must report its genuine read-only transaction write refusal (diagnostic suppressed)");
+    request(&mut owner.session, Request::Rollback);
+    request(&mut owner.session, Request::AutoCommit(true));
+    let Reply::Results(rows) = query(&mut owner.session, format!("SELECT COUNT(*) FROM {table}"))
+    else {
+        panic!("readback required");
+    };
+    assert!(rows.iter().any(|(_, result)| result
+        .rows
+        .first()
+        .and_then(|row| row.first())
+        .is_some_and(|value| value.display() == "1")));
+    assert!(
+        owner.cleanup(),
+        "exact owned procedure/table must be verified and removed"
+    );
 }

@@ -222,43 +222,152 @@ struct OdbcConnection {
     oracle_implicit_results: Option<String>,
 }
 impl OdbcConnection {
-    fn oracle_implicit_results(&mut self, timeout: usize) -> Result<String> {
+    fn oracle_implicit_results(&mut self, timeout: usize, cancel: &AtomicBool) -> Result<String> {
         if let Some(version) = &self.oracle_implicit_results {
             return Ok(version.clone());
         }
-        let version = {
-            let cursor = self.connection.execute(
-                "SELECT VERSION FROM PRODUCT_COMPONENT_VERSION WHERE PRODUCT LIKE 'Oracle Database%'",
-                (), Some(timeout.clamp(1, 300)),
-            )?.context("Oracle server version query returned no cursor")?;
-            let rows = read_catalog(cursor)?;
-            rows.first()
-                .and_then(|row| row.first())
-                .cloned()
-                .context("Oracle server version was unavailable")?
-        };
+        let version_results = self.query(
+            "SELECT VERSION FROM PRODUCT_COMPONENT_VERSION WHERE PRODUCT LIKE 'Oracle Database%'",
+            2,
+            timeout,
+            cancel,
+        )?;
+        let versions = version_results
+            .iter()
+            .filter(|result| !result.columns.is_empty())
+            .collect::<Vec<_>>();
+        anyhow::ensure!(
+            versions.len() == 1
+                && versions[0].columns.len() == 1
+                && !versions[0].truncated
+                && versions[0].rows.len() == 1
+                && versions[0].rows[0].len() == 1,
+            "Oracle server version was unavailable"
+        );
+        let version = versions[0].rows[0][0].display();
         anyhow::ensure!(
             crate::routine::oracle_server_version_supported(&version),
             "Oracle implicit results require a captured server version of at least 12"
         );
         // This is a real, read-only result roundtrip through the selected driver,
         // not an inference from the server version or a driver filename.
-        let cursor = self
-            .connection
-            .execute(
-                crate::routine::ORACLE_IMPLICIT_PROBE,
-                (),
-                Some(timeout.clamp(1, 300)),
-            )?
-            .context("Selected Oracle ODBC driver did not expose an implicit result")?;
-        let rows = read_catalog(cursor)?;
+        let results = self.query(crate::routine::ORACLE_IMPLICIT_PROBE, 2, timeout, cancel)?;
+        let cursors = results
+            .iter()
+            .filter(|result| !result.columns.is_empty())
+            .collect::<Vec<_>>();
         anyhow::ensure!(
-            rows == vec![vec!["rustpy_implicit_result_v1".to_owned()]],
+            cursors.len() == 1
+                && cursors[0].columns.len() == 1
+                && !cursors[0].truncated
+                && cursors[0].rows.len() == 1
+                && cursors[0].rows[0].len() == 1
+                && cursors[0].rows[0][0].display() == "rustpy_implicit_result_v1",
             "Selected Oracle ODBC driver did not return the implicit-result sentinel"
         );
         self.oracle_implicit_results = Some(version.clone());
         Ok(version)
     }
+    fn query(
+        &mut self,
+        sql: &str,
+        limit: usize,
+        timeout: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<QueryResult>> {
+        if !self.auto_commit {
+            self.pending = true;
+        }
+        let query_started = Instant::now();
+        let mut statement = self.preallocate()?;
+        statement.set_query_timeout_sec(timeout.clamp(1, 300))?;
+        let mut results = vec![];
+        let mut bytes = 0;
+        // Keep the statement even when SQLExecDirect starts with a row
+        // count. Preallocated::execute returns None for that state and
+        // would hide any later SELECT/implicit result sets.
+        let mut handle = statement.into_handle();
+        // SAFETY: this freshly allocated statement has no bound buffers
+        // or parameters; SQL text is owned for the duration of the call.
+        unsafe { handle.exec_direct(&SqlText::new(sql)) }.into_result_bool(&handle)?;
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                bail!("Canceled; transaction state should be checked before reuse");
+            }
+            let count = handle.num_result_cols().into_result(&handle)?;
+            if count == 0 {
+                let affected = handle.row_count().into_result(&handle)?;
+                results.push(QueryResult {
+                    affected: usize::try_from(affected).ok(),
+                    elapsed: query_started.elapsed(),
+                    ..Default::default()
+                });
+                // SAFETY: no buffers are bound and SQLExecDirect or the
+                // previous SQLMoreResults completed synchronously.
+                if !unsafe { handle.more_results() }.into_result_bool(&handle)? {
+                    break;
+                }
+                anyhow::ensure!(results.len() < 32, "Query exceeds 32 result sets");
+                continue;
+            }
+            anyhow::ensure!(count > 0, "Invalid ODBC result column count");
+            // SAFETY: positive SQLNumResultCols proves cursor state;
+            // this owner has exclusive access and no bound buffers.
+            let mut current = unsafe { odbc_api::CursorImpl::new(handle) };
+            let start = Instant::now();
+            let columns = current
+                .column_names()?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let count = columns.len();
+            let binary = (1..=count)
+                .map(|i| {
+                    current
+                        .col_data_type(i as u16)
+                        .map(|t| format!("{t:?}").to_ascii_uppercase().contains("BINARY"))
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            if count > 4096 {
+                bail!("Result has too many columns");
+            }
+            let mut result = QueryResult {
+                columns,
+                ..Default::default()
+            };
+            while let Some(mut row) = current.next_row()? {
+                if cancel.load(Ordering::Acquire) {
+                    bail!("Canceled; transaction state should be checked before reuse");
+                }
+                if result.rows.len() >= limit.min(100_000) {
+                    result.truncated = true;
+                    break;
+                }
+                let mut values = vec![];
+                for (index, is_binary) in binary.iter().copied().enumerate() {
+                    let value = read_cell(&mut row, (index + 1) as u16, is_binary, cancel)?;
+                    bytes += value.display().len();
+                    if bytes > 32 * 1024 * 1024 {
+                        bail!("Result exceeds 32 MiB; narrow the query");
+                    }
+                    values.push(value);
+                }
+                result.rows.push(values);
+            }
+            result.elapsed = query_started.elapsed().max(start.elapsed());
+            results.push(result);
+            handle = current.into_stmt();
+            // SAFETY: row data was read synchronously and no pointers
+            // to row or parameter buffers remain bound.
+            if !unsafe { handle.more_results() }.into_result_bool(&handle)? {
+                break;
+            }
+            anyhow::ensure!(results.len() < 32, "Query exceeds 32 result sets");
+        }
+        if results.is_empty() {
+            results.push(QueryResult::default());
+        }
+        Ok(results)
+    }
+
     fn set_mode(&mut self, enabled: bool) -> Result<()> {
         if self.auto_commit == enabled {
             return Ok(());
@@ -423,99 +532,7 @@ impl Backend {
             Self::Ddl(_) => bail!(
                 "An offline DDL source supports catalog, completion, diagrams and comparison; it cannot execute SQL"
             ),
-            Self::Odbc(c) => {
-                if !c.auto_commit {
-                    c.pending = true;
-                }
-                let query_started = Instant::now();
-                let mut statement = c.preallocate()?;
-                statement.set_query_timeout_sec(timeout.clamp(1, 300))?;
-                let mut results = vec![];
-                let mut bytes = 0;
-                // Keep the statement even when SQLExecDirect starts with a row
-                // count. Preallocated::execute returns None for that state and
-                // would hide any later SELECT/implicit result sets.
-                let mut handle = statement.into_handle();
-                // SAFETY: this freshly allocated statement has no bound buffers
-                // or parameters; SQL text is owned for the duration of the call.
-                unsafe { handle.exec_direct(&SqlText::new(sql)) }.into_result_bool(&handle)?;
-                loop {
-                    if cancel.load(Ordering::Acquire) {
-                        bail!("Canceled; transaction state should be checked before reuse");
-                    }
-                    let count = handle.num_result_cols().into_result(&handle)?;
-                    if count == 0 {
-                        let affected = handle.row_count().into_result(&handle)?;
-                        results.push(QueryResult {
-                            affected: usize::try_from(affected).ok(),
-                            elapsed: query_started.elapsed(),
-                            ..Default::default()
-                        });
-                        // SAFETY: no buffers are bound and SQLExecDirect or the
-                        // previous SQLMoreResults completed synchronously.
-                        if !unsafe { handle.more_results() }.into_result_bool(&handle)? {
-                            break;
-                        }
-                        anyhow::ensure!(results.len() < 32, "Query exceeds 32 result sets");
-                        continue;
-                    }
-                    anyhow::ensure!(count > 0, "Invalid ODBC result column count");
-                    // SAFETY: positive SQLNumResultCols proves cursor state;
-                    // this owner has exclusive access and no bound buffers.
-                    let mut current = unsafe { odbc_api::CursorImpl::new(handle) };
-                    let start = Instant::now();
-                    let columns = current
-                        .column_names()?
-                        .collect::<std::result::Result<Vec<_>, _>>()?;
-                    let count = columns.len();
-                    let binary = (1..=count)
-                        .map(|i| {
-                            current
-                                .col_data_type(i as u16)
-                                .map(|t| format!("{t:?}").to_ascii_uppercase().contains("BINARY"))
-                        })
-                        .collect::<std::result::Result<Vec<_>, _>>()?;
-                    if count > 4096 {
-                        bail!("Result has too many columns");
-                    }
-                    let mut result = QueryResult {
-                        columns,
-                        ..Default::default()
-                    };
-                    while let Some(mut row) = current.next_row()? {
-                        if cancel.load(Ordering::Acquire) {
-                            bail!("Canceled; transaction state should be checked before reuse");
-                        }
-                        if result.rows.len() >= limit.min(100_000) {
-                            result.truncated = true;
-                            break;
-                        }
-                        let mut values = vec![];
-                        for (index, is_binary) in binary.iter().copied().enumerate() {
-                            let value = read_cell(&mut row, (index + 1) as u16, is_binary, cancel)?;
-                            bytes += value.display().len();
-                            if bytes > 32 * 1024 * 1024 {
-                                bail!("Result exceeds 32 MiB; narrow the query");
-                            }
-                            values.push(value);
-                        }
-                        result.rows.push(values);
-                    }
-                    result.elapsed = query_started.elapsed().max(start.elapsed());
-                    results.push(result);
-                    handle = current.into_stmt();
-                    // SAFETY: row data was read synchronously and no pointers
-                    // to row or parameter buffers remain bound.
-                    if !unsafe { handle.more_results() }.into_result_bool(&handle)? {
-                        break;
-                    }
-                    anyhow::ensure!(results.len() < 32, "Query exceeds 32 result sets");
-                }
-                if results.is_empty() {
-                    results.push(QueryResult::default());
-                }
-                Ok(results)
-            }
+            Self::Odbc(c) => c.query(sql, limit, timeout, cancel),
         }
     }
     fn rollback(&mut self) -> Result<()> {
@@ -577,7 +594,7 @@ impl Backend {
                             let Self::Odbc(connection) = self else {
                                 bail!("Oracle output bindings require a live ODBC connection");
                             };
-                            connection.oracle_implicit_results(settings.timeout_seconds)?;
+                            connection.oracle_implicit_results(settings.timeout_seconds, cancel)?;
                         }
                         vec![(Default::default(), sql)]
                     } else {
@@ -1197,8 +1214,9 @@ impl Backend {
                             if source.dialect == Dialect::Oracle {
                                 // Unknown/unsupported drivers retain ordinary input-only
                                 // routine metadata, but never gain output authority.
-                                let capability =
-                                    c.oracle_implicit_results(settings.timeout_seconds).ok();
+                                let capability = c
+                                    .oracle_implicit_results(settings.timeout_seconds, cancel)
+                                    .ok();
                                 for object in &mut signatures {
                                     if let Some(routine) = &mut object.routine {
                                         routine.oracle_implicit_results = capability.clone();
