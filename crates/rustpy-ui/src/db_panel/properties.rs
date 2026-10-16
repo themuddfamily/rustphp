@@ -99,7 +99,7 @@ pub(super) mod ui_fixture {
             let ctx = egui::Context::default();
             crate::theme::install_fonts(&ctx);
             ctx.enable_accesskit();
-            ctx.style_mut(|style| style.animation_time = 0.0);
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
             Self {
                 panel,
                 ctx,

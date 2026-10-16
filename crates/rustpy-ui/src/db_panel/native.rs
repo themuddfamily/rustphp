@@ -1335,7 +1335,7 @@ mod configured_tests {
         fn direct() -> Self {
             let saved = rustpy_net::config();
             let mut selected = (*saved).clone();
-            selected.proxy.mode = rustpy_net::ProxyMode::None;
+            selected.proxy.mode = rustpy_net::ProxyMode::NoProxy;
             rustpy_net::configure(selected);
             Self(saved)
         }
@@ -1347,7 +1347,7 @@ mod configured_tests {
     }
     struct Provider {
         child: Child,
-        owner: rustpy_run::ProcessOwner,
+        owner: rustpy_run::ProcessTree,
         pid: u32,
         start: u64,
         stopped: bool,
@@ -1368,11 +1368,11 @@ mod configured_tests {
                 .stdin(Stdio::null())
                 .stdout(std::fs::File::create(log).unwrap())
                 .stderr(std::fs::File::options().append(true).open(log).unwrap());
-            rustpy_run::ProcessOwner::prepare(&mut command);
+            rustpy_run::ProcessTree::prepare(&mut command);
             let mut child = command
                 .spawn()
                 .expect("explicitly admitted native provider executable");
-            let owner = rustpy_run::ProcessOwner::attach(&mut child).unwrap_or_else(|error| {
+            let owner = rustpy_run::ProcessTree::new(&mut child).unwrap_or_else(|error| {
                 let _ = child.kill();
                 let _ = child.wait();
                 panic!("attach owned native provider: {error}")
@@ -1409,7 +1409,7 @@ mod configured_tests {
         }
         fn stop(&mut self) {
             if !self.stopped {
-                self.owner.stop(&mut self.child);
+                self.owner.force(&mut self.child);
                 self.stopped = true;
             }
             assert_ne!(
@@ -1426,7 +1426,7 @@ mod configured_tests {
     impl Drop for Provider {
         fn drop(&mut self) {
             if !self.stopped {
-                self.owner.stop(&mut self.child);
+                self.owner.force(&mut self.child);
                 self.stopped = true;
             }
         }
