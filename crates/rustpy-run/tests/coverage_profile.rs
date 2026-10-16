@@ -5,15 +5,45 @@ use std::time::{Duration, Instant};
 
 use rustpy_project::{Interpreter, RunConfig, RunConfigKind};
 use rustpy_run::coverage::{
-    coverage_available, html_report, import_report, kept_data_file, load_json, run_with_coverage,
-    run_with_coverage_opts, CoverageOptions, LineCoverage,
+    coverage_available as probe_coverage_available, html_report, import_report, kept_data_file,
+    load_json, run_with_coverage, run_with_coverage_opts, CoverageOptions, LineCoverage,
 };
 use rustpy_run::profile::{load_json_lines, run_with_profiler, PROFILE_PREFIX};
 
+fn required_providers() -> bool {
+    std::env::var("RUSTPY_REQUIRE_PROVIDER_TESTS").as_deref() == Ok("1")
+}
+
 fn python() -> Option<PathBuf> {
-    which::which("python3")
-        .or_else(|_| which::which("python"))
-        .ok()
+    if required_providers() {
+        let path = PathBuf::from(
+            std::env::var_os("RUSTPY_PROVIDER_PYTHON")
+                .expect("required provider acceptance needs RUSTPY_PROVIDER_PYTHON"),
+        );
+        assert!(
+            path.is_absolute() && path.is_file(),
+            "admit an absolute installed Python interpreter"
+        );
+        eprintln!("REQUIRED_PROVIDER Python={}", path.display());
+        Some(path)
+    } else {
+        which::which("python3")
+            .or_else(|_| which::which("python"))
+            .ok()
+    }
+}
+
+fn coverage_available(python: &Path) -> bool {
+    let available = probe_coverage_available(python);
+    if required_providers() {
+        assert!(
+            available,
+            "required coverage.py provider missing for {}",
+            python.display()
+        );
+        eprintln!("REQUIRED_PROVIDER coverage.py python={}", python.display());
+    }
+    available
 }
 
 fn interpreter(path: &Path) -> Interpreter {
@@ -117,6 +147,14 @@ fn profiler_runs_script_and_reports_hot_function() {
         "profile lines leaked: {output:?}"
     );
     let report = run.report().expect("profile report");
+    if required_providers() {
+        assert_eq!(report.engine, "cprofile");
+        eprintln!(
+            "REQUIRED_PROVIDER cprofile python={} functions={}",
+            py.display(),
+            report.functions.len()
+        );
+    }
     let hot = report
         .functions
         .iter()
@@ -559,4 +597,117 @@ fn measured_runs_read_the_redirected_input() {
             "{name}: {output:?}"
         );
     }
+}
+
+/// Actual optional-provider acceptance, never a protocol replay or silent skip.
+fn configured_yappi(clock: &str, id: u64) {
+    assert!(
+        required_providers(),
+        "explicitly set RUSTPY_REQUIRE_PROVIDER_TESTS=1"
+    );
+    let py = python().expect("required provider Python");
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("thread_profile.py");
+    std::fs::write(&script, "import threading, time\ndef hot(n):\n    total = 0\n    for i in range(n):\n        total += i * i\n    return total\ndef worker():\n    for _ in range(3):\n        hot(4000)\n    time.sleep(0.01)\ndef main():\n    thread = threading.Thread(target=worker, name='rustpy-owned-profile-worker')\n    thread.start()\n    for _ in range(3):\n        hot(4000)\n    thread.join()\n    print('YAPPI_THREADS_FINISHED')\nmain()\n").unwrap();
+    let cfg = RunConfig::for_script(&script);
+    let interp = interpreter(&py);
+    let options = rustpy_run::profile::ProfileOptions {
+        engine: "yappi".into(),
+        clock: clock.into(),
+        threads: true,
+        builtins: true,
+    };
+    let mut run =
+        rustpy_run::profile::run_with_profiler_opts(id, &cfg, Some(&interp), dir.path(), &options)
+            .expect("actual yappi runner starts");
+    let mut output = Vec::new();
+    assert!(
+        wait_until(
+            || {
+                output.extend(run.poll());
+                !run.is_running()
+            },
+            Duration::from_secs(60)
+        ),
+        "owned yappi run did not retire: {output:?}"
+    );
+    output.extend(run.poll());
+    assert_eq!(
+        run.exit_code(),
+        Some(0),
+        "required yappi provider run failed: {output:?}"
+    );
+    assert!(run.error().is_none(), "{:?}: {output:?}", run.error());
+    assert!(output
+        .iter()
+        .any(|(line, error)| !error && line == "YAPPI_THREADS_FINISHED"));
+    assert!(!output
+        .iter()
+        .any(|(line, _)| line.starts_with(PROFILE_PREFIX.trim_end())));
+    let report = run.report().expect("actual yappi provider report");
+    assert_eq!(report.engine, "yappi");
+    assert!(!report.sampling);
+    assert_eq!(report.exit_code, Some(0));
+    let hot = report
+        .functions
+        .iter()
+        .find(|function| function.name == "hot" && function.file.ends_with("thread_profile.py"))
+        .expect("threaded hot function collected");
+    assert_eq!(
+        hot.ncalls, 6,
+        "calls from both actual Python threads must be collected"
+    );
+    assert!(hot.tottime >= 0.0 && hot.cumtime >= hot.tottime);
+    let index = report.find(&hot.file, hot.line, &hot.name).unwrap();
+    let callers = report.callers_of(index);
+    for name in ["main", "worker"] {
+        assert!(
+            callers
+                .iter()
+                .any(|(caller, calls)| report.functions[*caller].name == name && *calls == 3),
+            "real {name} -> hot call graph edge missing: {callers:?}"
+        );
+    }
+    let mut thread_ids: Vec<_> = report.threads.iter().map(|thread| thread.id).collect();
+    thread_ids.sort_unstable();
+    thread_ids.dedup();
+    assert!(
+        thread_ids.len() >= 2,
+        "main and worker thread statistics missing: {:?}",
+        report.threads
+    );
+    assert!(report
+        .threads
+        .iter()
+        .all(|thread| thread.total_time >= 0.0 && thread.schedules > 0));
+    let pstat = report
+        .pstat_file
+        .as_ref()
+        .expect("actual yappi pstat artifact");
+    assert!(std::fs::metadata(pstat).unwrap().len() > 0);
+    let imported = rustpy_run::profile_tools::import_report(pstat, &py, dir.path())
+        .expect("public pstat import consumes the actual provider artifact");
+    assert!(imported
+        .functions
+        .iter()
+        .any(|function| function.name == "hot" && function.ncalls == 6));
+    eprintln!(
+        "REQUIRED_PROVIDER yappi clock={clock} python={} functions={} threads={} pstat={}",
+        py.display(),
+        report.functions.len(),
+        thread_ids.len(),
+        pstat.display()
+    );
+}
+
+#[test]
+#[ignore = "requires explicitly admitted Python with installed yappi; set required provider mode"]
+fn configured_yappi_wall_clock_threads_and_pstat_roundtrip() {
+    configured_yappi("wall", 71001);
+}
+
+#[test]
+#[ignore = "requires explicitly admitted Python with installed yappi; set required provider mode"]
+fn configured_yappi_cpu_clock_threads_and_pstat_roundtrip() {
+    configured_yappi("cpu", 71002);
 }
