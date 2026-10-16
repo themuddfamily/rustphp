@@ -164,6 +164,66 @@ fn oauth(value: &Value, options: &Options, control: &Control) -> Result<String, 
     let token: Value = serde_json::from_str(&response.body).map_err(|error| error.to_string())?;
     Ok(field(&token, "access_token")?.into())
 }
+// Authentication parameters are comma-separated, but quoted values (notably
+// realms and qop lists) may themselves contain commas and escaped quotes.
+fn digest_fields(challenge: &str) -> Result<std::collections::HashMap<String, String>, String> {
+    let malformed = || "Malformed Digest challenge".to_string();
+    let mut chars = challenge.chars().peekable();
+    let mut fields = std::collections::HashMap::new();
+    while chars.peek().is_some() {
+        while chars.peek().is_some_and(|c| c.is_ascii_whitespace()) {
+            chars.next();
+        }
+        if chars.peek().is_none() {
+            break;
+        }
+        let mut name = String::new();
+        while chars.peek().is_some_and(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(*c)) {
+            name.push(chars.next().unwrap());
+        }
+        while chars.peek().is_some_and(|c| c.is_ascii_whitespace()) {
+            chars.next();
+        }
+        if name.is_empty() || chars.next() != Some('=') {
+            return Err(malformed());
+        }
+        while chars.peek().is_some_and(|c| c.is_ascii_whitespace()) {
+            chars.next();
+        }
+        let mut value = String::new();
+        if chars.peek() == Some(&'"') {
+            chars.next();
+            loop {
+                match chars.next() {
+                    Some('"') => break,
+                    Some('\\') => value.push(chars.next().ok_or_else(malformed)?),
+                    Some(c) if c != '\r' && c != '\n' => value.push(c),
+                    _ => return Err(malformed()),
+                }
+            }
+            while chars.peek().is_some_and(|c| c.is_ascii_whitespace()) {
+                chars.next();
+            }
+        } else {
+            while chars.peek().is_some_and(|c| *c != ',') {
+                value.push(chars.next().unwrap());
+            }
+            value = value.trim().to_string();
+        }
+        if value.contains(['\r', '\n']) || fields.insert(name.to_ascii_lowercase(), value).is_some() {
+            return Err(malformed());
+        }
+        match chars.next() {
+            None => break,
+            Some(',') if chars.peek().is_some() => {}
+            _ => return Err(malformed()),
+        }
+    }
+    Ok(fields)
+}
+fn digest_quoted(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
 fn digest(
     request: &mut HttpRequest,
     value: &Value,
@@ -178,11 +238,7 @@ fn digest(
     let challenge = challenge
         .strip_prefix("Digest ")
         .ok_or("Unsupported authentication challenge")?;
-    let fields = challenge
-        .split(',')
-        .filter_map(|part| part.trim().split_once('='))
-        .map(|(key, value)| (key.to_owned(), value.trim_matches('"').to_owned()))
-        .collect::<std::collections::HashMap<_, _>>();
+    let fields = digest_fields(challenge)?;
     let realm = fields.get("realm").ok_or("Digest challenge has no realm")?;
     let nonce = fields.get("nonce").ok_or("Digest challenge has no nonce")?;
     let algorithm = fields.get("algorithm").map(String::as_str).unwrap_or("MD5");
@@ -220,12 +276,16 @@ fn digest(
     } else {
         format!("{a1}:{nonce}:{a2}")
     })?;
-    let mut authorization=format!("Digest username=\"{user}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{uri}\", response=\"{digest}\", algorithm={algorithm}");
+    let mut authorization = format!(
+        "Digest username={}, realm={}, nonce={}, uri={}, response={}, algorithm={algorithm}",
+        digest_quoted(user), digest_quoted(realm), digest_quoted(nonce),
+        digest_quoted(&uri), digest_quoted(&digest),
+    );
     if qop {
         authorization.push_str(&format!(", qop=auth, nc=00000001, cnonce=\"{cnonce}\""));
     }
     if let Some(opaque) = fields.get("opaque") {
-        authorization.push_str(&format!(", opaque=\"{opaque}\""));
+        authorization.push_str(&format!(", opaque={}", digest_quoted(opaque)));
     }
     header(request, "Authorization", authorization);
     Ok(())
