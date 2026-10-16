@@ -357,7 +357,7 @@ impl Plan {
         if let Some(profiles) = self.environment.get("COMPOSE_PROFILES") {
             active_profiles.extend(profiles.split(',').map(str::to_owned));
         }
-        for pair in self.options.global.chunks_exact(2) {
+        for pair in self.options.global.as_chunks::<2>().0 {
             if pair[0] == "--profile" {
                 active_profiles.insert(pair[1].clone());
             }
@@ -399,7 +399,7 @@ impl Plan {
                 .get(&name)
                 .ok_or_else(|| format!("Compose service {name} missing"))?;
             for (dependency, required) in service_dependencies(service)? {
-                if services.get(&dependency).is_some_and(&enabled) {
+                if services.get(&dependency).is_some_and(enabled) {
                     pending.push(dependency);
                 } else if required {
                     return Err(format!(
