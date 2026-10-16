@@ -81,13 +81,14 @@ fn assert_probe(output: &str, cpus: &[u32]) {
     assert!(value["nice"].as_i64().unwrap() >= 10);
     assert!(value["threads"].as_u64().unwrap() <= 2);
     assert_eq!(value["omp"], "2");
+    assert_eq!(value["literal"], "${RUSTPY_SHOULD_STAY_LITERAL}");
     let quota = value["quota"].as_array().unwrap();
     assert_eq!(quota[0].as_i64().unwrap(), 2 * quota[1].as_i64().unwrap());
 }
 const PROBE: &str = r#"import os,json,pathlib
 p=pathlib.Path('/sys/fs/cgroup/cpu.max')
 q=list(map(int,p.read_text().split())) if p.exists() else [int(pathlib.Path('/sys/fs/cgroup/cpu/cpu.cfs_quota_us').read_text()),int(pathlib.Path('/sys/fs/cgroup/cpu/cpu.cfs_period_us').read_text())]
-print('RUSTPY_COMPOSE='+json.dumps(dict(cpus=sorted(os.sched_getaffinity(0)),quota=q,nice=os.getpriority(os.PRIO_PROCESS,0),threads=len(list(pathlib.Path('/proc/self/task').iterdir())),omp=os.environ['OMP_NUM_THREADS'],payload=pathlib.Path('/work/input.txt').read_text())),flush=True)
+print('RUSTPY_COMPOSE='+json.dumps(dict(cpus=sorted(os.sched_getaffinity(0)),quota=q,nice=os.getpriority(os.PRIO_PROCESS,0),threads=len(list(pathlib.Path('/proc/self/task').iterdir())),omp=os.environ['OMP_NUM_THREADS'],literal=os.environ['RUSTPY_LITERAL'],payload=pathlib.Path('/work/input.txt').read_text())),flush=True)
 "#;
 #[test]
 #[ignore = "requires genuine private Docker CLI/Compose plugin, local pinned image and central capped actor"]
@@ -167,7 +168,7 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
         .tempdir_in(mount)
         .unwrap();
     std::fs::write(root.path().join("input.txt"), "actual Compose π").unwrap();
-    let limits = serde_json::json!({"image":image,"pull_policy":"never","network_mode":"none","cpuset":cpuset,"cpu_period":100000,"cpu_quota":200000,"environment":{"OMP_NUM_THREADS":"2","OPENBLAS_NUM_THREADS":"2"},"volumes":[{"type":"bind","source":root.path(),"target":"/work","read_only":true}],"working_dir":"/work","entrypoint":[]});
+    let limits = serde_json::json!({"image":image,"pull_policy":"never","network_mode":"none","cpuset":cpuset,"cpu_period":100000,"cpu_quota":200000,"environment":{"OMP_NUM_THREADS":"2","OPENBLAS_NUM_THREADS":"2","RUSTPY_LITERAL":"$${RUSTPY_SHOULD_STAY_LITERAL}"},"volumes":[{"type":"bind","source":root.path(),"target":"/work","read_only":true}],"working_dir":"/work","entrypoint":[]});
     let mut failure = limits.clone();
     failure["command"] =
         serde_json::json!([nice, "-n", "10", "--", python, "-c", "raise SystemExit(7)"]);
@@ -183,10 +184,15 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
         "-c",
         "import time; print('RUSTPY_COMPOSE_READY',flush=True); time.sleep(300)"
     ]);
+    let mut owned_sdk = sdk.clone();
+    owned_sdk["volumes"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"type":"volume","target":"/owned-anonymous"}));
     std::fs::write(
         root.path().join("compose.yaml"),
         serde_json::to_vec_pretty(
-            &serde_json::json!({"name":project,"services":{"probe":probe,"sdk":sdk,"failed":failure}}),
+            &serde_json::json!({"name":project,"services":{"probe":probe,"sdk":sdk,"failed":failure,"owned-sdk":owned_sdk}}),
         )
         .unwrap(),
     )
@@ -303,6 +309,7 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
         owned_spec.service = match mode {
             "fast" => "probe",
             "failure" => "failed",
+            "running" => "owned-sdk",
             _ => "sdk",
         }
         .into();
@@ -349,6 +356,44 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+        let owned_project = output
+            .lines()
+            .find_map(|line| line.strip_prefix("RUSTPY_COMPOSE_OWNED_PROJECT="))
+            .unwrap()
+            .to_owned();
+        let anonymous = if mode == "running" {
+            let command = rustpy_deploy::CommandSpec::new(&fixture.cli).args([
+                "ps",
+                "-aq",
+                "--filter",
+                &format!("label=com.docker.compose.project={owned_project}"),
+            ]);
+            let id = rustpy_deploy::exec::run_checked(&command, Duration::from_secs(15), |_| None)
+                .unwrap()
+                .stdout_text();
+            let inspect = rustpy_deploy::CommandSpec::new(&fixture.cli).args([
+                "container",
+                "inspect",
+                "--format",
+                "{{json .Mounts}}",
+                id.trim(),
+            ]);
+            let out = rustpy_deploy::exec::run_checked(&inspect, Duration::from_secs(15), |_| None)
+                .unwrap()
+                .stdout_text();
+            let mounts: Vec<serde_json::Value> = serde_json::from_str(out.trim()).unwrap();
+            Some(
+                mounts
+                    .iter()
+                    .find(|mount| mount["Destination"] == "/owned-anonymous")
+                    .unwrap()["Name"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
         let restore = if mode == "running" || mode == "drop" {
             let path = fixture.root.path().join("compose.yaml");
             let previous = std::fs::read(&path).unwrap();
@@ -425,6 +470,22 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(30));
+        }
+        if let Some(name) = anonymous {
+            let command = rustpy_deploy::CommandSpec::new(&fixture.cli).args([
+                "volume",
+                "ls",
+                "-q",
+                "--filter",
+                &format!("name={name}"),
+            ]);
+            let out = rustpy_deploy::exec::run_checked(&command, Duration::from_secs(15), |_| None)
+                .unwrap()
+                .stdout_text();
+            assert!(
+                !out.lines().any(|line| line == name),
+                "owned anonymous volume survived physical retirement"
+            );
         }
         drop(restore);
         let named = fixture.run(&["ps", "-q", "sdk"]);

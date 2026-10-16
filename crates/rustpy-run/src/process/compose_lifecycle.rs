@@ -36,6 +36,10 @@ struct Plan {
     project_dir: PathBuf,
     environment: BTreeMap<String, String>,
     project: String,
+    host: String,
+    daemon: String,
+    named_volumes: std::collections::BTreeSet<String>,
+    anonymous_volumes: Mutex<std::collections::BTreeSet<String>>,
     file: PathBuf,
     service: String,
     directory: PrivateDirectory,
@@ -82,6 +86,7 @@ fn validate(cfg: &RunConfig, args: &[String]) -> Result<(), String> {
 impl Plan {
     fn spec(&self, args: &[String], compose: bool) -> Command {
         let mut command = Command::new(&self.program);
+        command.args(["--host", &self.host]);
         if compose {
             command
                 .args(["compose", "--project-directory"])
@@ -98,6 +103,18 @@ impl Plan {
         command
     }
     fn query(&self, args: &[String], compose: bool) -> Result<String, String> {
+        if !self.daemon.is_empty() {
+            let identity =
+                self.raw_query(&["info".into(), "--format".into(), "{{.ID}}".into()], false)?;
+            if identity.trim() != self.daemon {
+                return Err(
+                    "Captured Docker daemon identity changed; retirement authority retained".into(),
+                );
+            }
+        }
+        self.raw_query(args, compose)
+    }
+    fn raw_query(&self, args: &[String], compose: bool) -> Result<String, String> {
         let mut command = self.spec(args, compose);
         let (status, out, err) = rustpy_project::native_skeleton::supervise_tool_status(
             &mut command,
@@ -143,9 +160,34 @@ impl Plan {
             })
             .collect()
     }
+    fn anonymous_present(&self, name: &str) -> Result<bool, String> {
+        Ok(self
+            .query(
+                &[
+                    "volume".into(),
+                    "ls".into(),
+                    "-q".into(),
+                    "--filter".into(),
+                    format!("name={name}"),
+                ],
+                false,
+            )?
+            .lines()
+            .any(|line| line == name))
+    }
     fn absent(&self) -> Result<bool, String> {
         for kind in ["container", "network", "volume"] {
             if !self.inventory(kind)?.is_empty() {
+                return Ok(false);
+            }
+        }
+        for name in self
+            .anonymous_volumes
+            .lock()
+            .map_err(|_| "Anonymous ownership poisoned")?
+            .iter()
+        {
+            if self.anonymous_present(name)? {
                 return Ok(false);
             }
         }
@@ -172,12 +214,54 @@ impl Plan {
                 if label.trim() != self.project {
                     return Err("Compose ownership label changed; removal refused".into());
                 }
+                if kind == "container" {
+                    let mounts = self.query(
+                        &[
+                            "container".into(),
+                            "inspect".into(),
+                            "--format".into(),
+                            "{{json .Mounts}}".into(),
+                            id.clone(),
+                        ],
+                        false,
+                    )?;
+                    let mounts: Vec<serde_json::Value> =
+                        serde_json::from_str(&mounts).map_err(|e| e.to_string())?;
+                    for mount in mounts {
+                        if mount["Type"] == "volume" {
+                            let name = mount["Name"].as_str().ok_or("Volume mount name missing")?;
+                            if !self.named_volumes.contains(name) {
+                                if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_hexdigit())
+                                {
+                                    return Err(
+                                        "Unrecognized anonymous volume identity; removal refused"
+                                            .into(),
+                                    );
+                                }
+                                self.anonymous_volumes
+                                    .lock()
+                                    .map_err(|_| "Anonymous ownership poisoned")?
+                                    .insert(name.into());
+                            }
+                        }
+                    }
+                }
                 let mut args = vec![kind.into(), "rm".into()];
                 if kind == "container" {
                     args.push("-f".into());
                 }
                 args.push(id);
                 self.query(&args, false)?;
+            }
+        }
+        for name in self
+            .anonymous_volumes
+            .lock()
+            .map_err(|_| "Anonymous ownership poisoned")?
+            .iter()
+        {
+            if self.anonymous_present(name)? {
+                self.query(&["volume".into(), "rm".into(), name.clone()], false)?;
             }
         }
         if !self.absent()? {
@@ -236,10 +320,21 @@ impl Plan {
                 }
             }
         }
+        if selected.get("volumes_from").is_some() {
+            return Err("Isolated Compose cannot own inherited external anonymous mounts".into());
+        }
+        if let Some(volumes) = config["volumes"].as_object() {
+            for entry in volumes.values() {
+                if let Some(name) = entry["name"].as_str() {
+                    self.named_volumes.insert(name.into());
+                }
+            }
+        }
         // The selected independent service is the complete captured workload.
         let service = selected.clone();
         config["services"] =
             serde_json::Value::Object([(self.service.clone(), service)].into_iter().collect());
+        escape_replay_dollars(&mut config);
         let file = self.directory.path().join("effective-compose.json");
         std::fs::write(
             &file,
@@ -284,6 +379,8 @@ impl Plan {
         stop: Option<&AtomicBool>,
     ) -> (SessionStatus, bool) {
         let mut command_args = vec![
+            "--host".into(),
+            self.host.clone(),
             "compose".into(),
             "--project-directory".into(),
             self.project_dir.to_string_lossy().into_owned(),
@@ -418,16 +515,25 @@ pub(super) fn spawn(
                 let directory = PrivateDirectory::new(&project)?;
                 let source = captured.1.join(&captured.2).canonicalize().map_err(|e|e.to_string())?;
                 let project_dir = source.parent().ok_or("Compose file has no parent")?.to_path_buf();
+                if environment.get("DOCKER_CONTEXT").is_some_and(|value: &String|!value.is_empty()) {return Err("Isolated Compose requires explicit endpoint authority without DOCKER_CONTEXT override".into());}
+                let host=environment.get("DOCKER_HOST").filter(|value|!value.is_empty()).ok_or("Isolated Compose requires a captured explicit DOCKER_HOST")?.clone();
+                if !["unix://","npipe://","tcp://"].iter().any(|prefix|host.starts_with(prefix)){return Err("Isolated Compose requires a direct Unix, named-pipe or TCP endpoint".into());}
                 let mut plan = Plan {
                     program: captured.0,
                     cwd: captured.1.clone(),
                     project_dir,
                     environment,
                     project,
+                    host,
+                    daemon:String::new(),
+                    named_volumes:Default::default(),
+                    anonymous_volumes:Mutex::new(Default::default()),
                     file: source,
                     service: captured.3,
                     directory,
                 };
+                plan.daemon=plan.raw_query(&["info".into(),"--format".into(),"{{.ID}}".into()],false)?.trim().to_owned();
+                if plan.daemon.is_empty(){return Err("Docker daemon identity missing".into());}
                 plan.capture()?;
                 Ok(plan)
             })();
@@ -502,12 +608,28 @@ pub(super) fn spawn(
     session
 }
 
+fn escape_replay_dollars(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => *text = text.replace('$', "$$"),
+        serde_json::Value::Array(values) => values.iter_mut().for_each(escape_replay_dollars),
+        serde_json::Value::Object(values) => values.values_mut().for_each(escape_replay_dollars),
+        _ => {}
+    }
+}
 fn creation_is_fenced(status: &SessionStatus, launched: bool) -> bool {
     !launched || *status == SessionStatus::Exited(0)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn effective_manifest_escapes_values_for_exactly_one_compose_replay() {
+        let mut value = serde_json::json!({"command":["echo $LITERAL $$ end"],"environment":{"TOKEN":"a${b}"},"number":2});
+        escape_replay_dollars(&mut value);
+        assert_eq!(value["command"][0], "echo $$LITERAL $$$$ end");
+        assert_eq!(value["environment"]["TOKEN"], "a$${b}");
+        assert_eq!(value["number"], 2);
+    }
     #[test]
     fn ambiguous_create_failure_keeps_authority_despite_empty_inventory() {
         assert!(creation_is_fenced(&SessionStatus::Exited(0), true));
