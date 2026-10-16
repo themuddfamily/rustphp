@@ -165,9 +165,10 @@ fn configured_web_debug_launch_hits_real_node_breakpoint_variables_continue_and_
     let path = directory.path().join("owned π.cjs");
     let pid_file = directory.path().join("debuggee-identity.json");
     let completed = directory.path().join("continued.txt");
+    let exited = directory.path().join("actual-exit.json");
     let source = format!(
-        "const fs = require('node:fs');\nconst identityPath = {};\nfs.writeFileSync(identityPath, JSON.stringify({{pid:process.pid,start:fs.readFileSync('/proc/self/stat','utf8').split(') ').pop().trim().split(/\\s+/)[19]}}));\nconst ownedValue42 = 42;\nconst ownedMessage = 'ACTUAL_NODE_DAP_CONTINUED_7182';\nconsole.log(ownedMessage, ownedValue42);\nfs.writeFileSync({}, 'continued-after-real-breakpoint');\n",
-        serde_json::to_string(&pid_file).unwrap(), serde_json::to_string(&completed).unwrap());
+        "const fs = require('node:fs'); process.on('exit', code => fs.writeFileSync({}, JSON.stringify({{pid:process.pid,code}})));\nconst identityPath = {};\nfs.writeFileSync(identityPath, JSON.stringify({{pid:process.pid,start:fs.readFileSync('/proc/self/stat','utf8').split(') ').pop().trim().split(/\\s+/)[19]}}));\nconst ownedValue42 = 42;\nconst ownedMessage = 'ACTUAL_NODE_DAP_CONTINUED_7182';\nconsole.log(ownedMessage, ownedValue42);\nfs.writeFileSync({}, 'continued-after-real-breakpoint');\n",
+        serde_json::to_string(&exited).unwrap(), serde_json::to_string(&pid_file).unwrap(), serde_json::to_string(&completed).unwrap());
     std::fs::write(&path, &source).unwrap();
     let mut settings = Settings::default();
     settings.web_development.node = node.to_str().unwrap().into();
@@ -233,8 +234,8 @@ fn configured_web_debug_launch_hits_real_node_breakpoint_variables_continue_and_
     assert!(matches!(&debug.state, DebugState::Stopped { reason, .. } if reason == "breakpoint"));
     assert_eq!(debug.is_verified(&path, 6), Some(true));
     assert!(
-        !completed.exists(),
-        "continue oracle must not be pre-seeded before suspension"
+        !completed.exists() && !exited.exists(),
+        "continue and actual exit oracles must not be pre-seeded before suspension"
     );
     let mut requested = std::collections::HashSet::new();
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -274,16 +275,45 @@ fn configured_web_debug_launch_hits_real_node_breakpoint_variables_continue_and_
     }
     owned.app.debug.as_mut().unwrap().continue_();
     owned.until(
-        "real continued program completion and exited event",
+        // js-debug 1.140.0 Binder._markTargetAsTerminated emits terminated
+        // for the target. Its root launcher forwards only restart metadata,
+        // not IStopMetadata.code, so a DAP exited event is not guaranteed.
+        // Obtain the actual zero exit status independently from Node's exit
+        // callback; never manufacture a code in DebugSession.
+        "real continued program completion, actual exit receipt and DAP termination",
         |fixture| {
             completed.is_file()
+                && exited.is_file()
                 && fixture
                     .app
                     .debug
                     .as_ref()
-                    .is_some_and(|debug| matches!(debug.state, DebugState::Terminated(Some(0))))
+                    .is_some_and(|debug| matches!(debug.state, DebugState::Terminated(_)))
         },
     );
+    let exit: serde_json::Value = serde_json::from_slice(&std::fs::read(&exited).unwrap()).unwrap();
+    assert_eq!(
+        exit["code"].as_i64(),
+        Some(0),
+        "the actual Node exit callback must report success"
+    );
+    assert_eq!(
+        exit["pid"].as_u64(),
+        Some(u64::from(
+            owned
+                .debuggee
+                .as_ref()
+                .expect("captured actual debuggee identity")
+                .pid
+        )),
+        "exit receipt must come from the same owned program that hit the breakpoint"
+    );
+    if let DebugState::Terminated(Some(code)) = owned.app.debug.as_ref().unwrap().state {
+        assert_eq!(
+            code, 0,
+            "any adapter-provided exit status must agree with the real program"
+        );
+    }
     assert_eq!(
         std::fs::read_to_string(&completed).unwrap(),
         "continued-after-real-breakpoint"
