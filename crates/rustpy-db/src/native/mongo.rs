@@ -250,8 +250,13 @@ pub(super) fn request(c: &mut Connection, request: NativeRequest) -> Result<Nati
             document: json,
         } => {
             collection_name(&collection)?;
+            let document = document(json)?;
+            ensure!(
+                document.contains_key("_id"),
+                "Prepare and retain the Mongo insert identity before dispatch"
+            );
             db.collection::<Document>(&collection)
-                .insert_one(document(json)?)
+                .insert_one(document)
                 .run()?;
             NativeEvent::Mutation { affected: 1 }
         }
