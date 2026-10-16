@@ -28,14 +28,48 @@ fn python(python: &Path, root: &Path, script: &str, args: &[&Path]) -> Vec<u8> {
     .0
 }
 
-fn complete(task: &Task) -> (Interpreter, Vec<String>) {
+struct OwnedTask {
+    task: Task,
+    terminal: bool,
+}
+
+impl OwnedTask {
+    fn start(request: Request) -> Self {
+        Self {
+            task: Task::start(request, true).unwrap(),
+            terminal: false,
+        }
+    }
+}
+
+impl Drop for OwnedTask {
+    fn drop(&mut self) {
+        if self.terminal {
+            return;
+        }
+        self.task.cancel();
+        // Cancellation is a request, not physical retirement. Keep the private
+        // project alive until the worker has returned from supervised tooling
+        // and probing, including when an assertion unwinds the fixture.
+        loop {
+            if matches!(self.task.poll(), Some(Event::Finished(_))) {
+                self.terminal = true;
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn complete(task: &mut OwnedTask) -> (Interpreter, Vec<String>) {
     let deadline = Instant::now() + Duration::from_secs(180);
     let mut progress = Vec::new();
     loop {
-        if let Some(event) = task.poll() {
+        if let Some(event) = task.task.poll() {
             match event {
                 Event::Progress(message) => progress.push(message),
                 Event::Finished(result) => {
+                    task.terminal = true;
                     return (result.expect("actual environment manager failed"), progress);
                 }
             }
@@ -105,8 +139,8 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
     };
     assert!(Task::start(request.clone(), false).is_err());
     assert!(!location.exists(), "untrusted admission must not create an SDK");
-    let task = Task::start(request.clone(), true).unwrap();
-    let (created, progress) = complete(&task);
+    let mut task = OwnedTask::start(request.clone());
+    let (created, progress) = complete(&mut task);
     assert_eq!(progress.len(), 2, "create and actual pip install must both run");
     assert!(created.is_venv);
     assert_eq!(created.prefix, location);
@@ -120,8 +154,8 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
     let observed: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(observed, serde_json::json!([42, "π", created.path, location, root]));
     assert!(Task::start(request.clone(), true).is_err(), "new must not overwrite an existing SDK");
-    let existing = Task::start(Request { existing: true, root: other.clone(), ..request }, true).unwrap();
-    let (reused, progress) = complete(&existing);
+    let mut existing = OwnedTask::start(Request { existing: true, root: other.clone(), ..request });
+    let (reused, progress) = complete(&mut existing);
     assert!(progress.is_empty(), "existing SDK reuse must not run creation/install");
     assert_eq!(reused.path, created.path);
     assert_eq!(reused.version, created.version);
