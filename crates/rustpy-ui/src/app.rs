@@ -228,6 +228,8 @@ mod rename_ui;
 mod rst_workspace;
 mod run_configuration_sessions;
 mod run_configuration_workflows;
+#[cfg(all(test, target_os = "linux"))]
+mod run_workflow_acceptance_tests;
 mod run_console;
 mod run_launch;
 mod safe_delete_ui;
