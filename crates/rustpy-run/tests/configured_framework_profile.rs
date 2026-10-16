@@ -301,3 +301,188 @@ fn configured_cprofile_named_framework_and_test_targets() {
 fn configured_yappi_named_framework_and_test_targets() {
     configured_frameworks("yappi", 73600);
 }
+
+// Keep this separate from the named task/test cases: this acceptance must
+// actually enter Django's development HTTP server and dispatch a socket request.
+#[cfg(unix)]
+fn configured_django_server(engine: &str, id: u64) {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+
+    let interpreter = admitted_interpreter();
+    let root = tempfile::tempdir().unwrap();
+    project(root.path());
+    std::fs::write(root.path().join("settings.py"), "SECRET_KEY = 'owned-server-profile'\nINSTALLED_APPS = []\nDATABASES = {}\nROOT_URLCONF = 'server_urls'\nALLOWED_HOSTS = ['127.0.0.1']\nMIDDLEWARE = []\n").unwrap();
+    std::fs::write(
+        root.path().join("server_urls.py"),
+        r#"import os, signal, threading
+from django.http import HttpResponse
+from django.urls import path
+from profile_workload import framework_hot
+
+def actual_profile_view(request):
+    assert request.path == '/owned-profile/'
+    result = sum(framework_hot() for _ in range(3))
+    assert result == 256032
+    with open('served.pid', 'w') as stream:
+        stream.write(str(os.getpid()))
+    print('DJANGO_SERVER_PROFILE_RESPONSE ' + str(result), flush=True)
+    # Signal only this fixture's own server process. Django catches SIGINT's
+    # KeyboardInterrupt and returns normally, so both profilers finalize data.
+    timer = threading.Timer(1.0, lambda: os.kill(os.getpid(), signal.SIGINT))
+    timer.daemon = True
+    timer.start()
+    return HttpResponse('OWNED_DJANGO_PROFILE=' + str(result), content_type='text/plain')
+
+urlpatterns = [path('owned-profile/', actual_profile_view)]
+"#,
+    )
+    .unwrap();
+    let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = reservation.local_addr().unwrap();
+    let mut spec = ConfigurationSpec::new(ConfigurationType::DjangoServer);
+    spec.target = "manage.py".into();
+    spec.arguments = vec![
+        address.to_string(),
+        "--noreload".into(),
+        "--nothreading".into(),
+    ];
+    let base = RunConfig {
+        name: format!("actual Django server {engine}"),
+        working_dir: Some(root.path().into()),
+        interpreter: Some(interpreter.path.clone()),
+        ..Default::default()
+    };
+    let mut cfg = spec.materialize(&base).unwrap();
+    cfg.type_options = Some(spec);
+    cfg.env.insert("PYTHONUNBUFFERED".into(), "1".into());
+    assert!(
+        matches!(&cfg.kind, RunConfigKind::Python { script } if script == Path::new("manage.py"))
+    );
+    assert!(
+        cfg.parameters.starts_with("runserver "),
+        "{}",
+        cfg.parameters
+    );
+    drop(reservation);
+    let mut run = run_with_profiler_opts(
+        id,
+        &cfg,
+        Some(&interpreter),
+        root.path(),
+        &ProfileOptions {
+            engine: engine.into(),
+            ..Default::default()
+        },
+    )
+    .expect("public DjangoServer profiler starts");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut captured = Vec::new();
+    let mut stream = loop {
+        captured.extend(run.poll());
+        assert!(
+            run.is_running(),
+            "server exited before HTTP readiness: {captured:?}"
+        );
+        if let Ok(stream) = TcpStream::connect_timeout(&address, Duration::from_millis(100)) {
+            break stream;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "owned server readiness deadline: {captured:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream
+        .write_all(b"GET /owned-profile/ HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(
+        response.starts_with("HTTP/1.0 200") || response.starts_with("HTTP/1.1 200"),
+        "{response}"
+    );
+    assert!(
+        response.ends_with("OWNED_DJANGO_PROFILE=256032"),
+        "{response}"
+    );
+    captured.extend(retire(&mut run));
+    assert_eq!(run.exit_code(), Some(0), "{engine}: {captured:?}");
+    assert!(run.error().is_none(), "{:?}: {captured:?}", run.error());
+    assert!(
+        captured
+            .iter()
+            .any(|(line, stderr)| !stderr && line == "DJANGO_SERVER_PROFILE_RESPONSE 256032"),
+        "{captured:?}"
+    );
+    assert!(!captured
+        .iter()
+        .any(|(line, _)| line.starts_with(PROFILE_PREFIX.trim_end())));
+    let report = run
+        .report()
+        .expect("clean real server exit publishes profile");
+    assert_eq!(report.engine, engine);
+    assert_eq!(report.exit_code, Some(0));
+    assert!(!report.sampling);
+    for (name, file, calls) in [
+        ("actual_profile_view", "server_urls.py", 1),
+        ("framework_hot", "profile_workload.py", 3),
+    ] {
+        let function = report
+            .functions
+            .iter()
+            .find(|function| function.name == name && function.file.ends_with(file))
+            .expect("real HTTP view and workload appear in profile");
+        assert_eq!(function.ncalls, calls);
+        assert_eq!(function.primitive_calls, calls);
+        assert_eq!(
+            Path::new(&function.file).canonicalize().unwrap(),
+            root.path().join(file).canonicalize().unwrap()
+        );
+        assert!(
+            function.line > 0
+                && function.cumtime.is_finite()
+                && function.cumtime >= function.tottime
+        );
+    }
+    assert!(
+        std::fs::metadata(report.pstat_file.as_ref().unwrap())
+            .unwrap()
+            .len()
+            > 0
+    );
+    let pid: u32 = std::fs::read_to_string(root.path().join("served.pid"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    #[cfg(target_os = "linux")]
+    assert!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "owned real server must physically retire"
+    );
+    assert!(
+        TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_err(),
+        "owned server socket must close"
+    );
+    eprintln!("REQUIRED_DJANGO_SERVER_PROFILE engine={engine} pid={pid} address={address} response=256032 functions={}", report.functions.len());
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires admitted real Django/yappi SDK; serves owned loopback HTTP and self-stops normally"]
+fn configured_cprofile_actual_django_server_request_and_clean_report() {
+    configured_django_server("cprofile", 73700);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires admitted real Django/yappi SDK; serves owned loopback HTTP and self-stops normally"]
+fn configured_yappi_actual_django_server_request_and_clean_report() {
+    configured_django_server("yappi", 73800);
+}
