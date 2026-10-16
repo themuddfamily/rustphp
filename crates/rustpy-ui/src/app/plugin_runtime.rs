@@ -997,19 +997,24 @@ mod configured_execution_tests {
         assert_eq!(app.tabs[index].state.doc.text(), "x");
         assert_eq!(app.tabs[index].state.language, Language::Json);
         let diagnostics = &app.tabs[index].state.plugin_diagnostics.as_ref().unwrap().1;
-        assert!(diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("Guest-produced diagnostic")));
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("Guest-produced diagnostic"))
+        );
         assert!(app.open_plugin_completion(true));
-        assert!(app
-            .completion
-            .items
-            .iter()
-            .any(|item| item.label.as_str() == "guest_value"));
+        assert!(
+            app.completion
+                .items
+                .iter()
+                .any(|item| item.label.as_str() == "guest_value")
+        );
         assert!(crate::plugin_host::color_scheme("Actual Guest Theme").is_some());
-        assert!(crate::plugin_host::keymap_names()
-            .iter()
-            .any(|name| name == "Actual Guest Keys"));
+        assert!(
+            crate::plugin_host::keymap_names()
+                .iter()
+                .any(|name| name == "Actual Guest Keys")
+        );
         app.scheme = super::super::settings_ui::scheme_by_name("Actual Guest Theme").unwrap();
         app.settings.editor.color_scheme = app.scheme.name.clone();
         app.settings.keymap = "Actual Guest Keys".into();
@@ -1027,11 +1032,41 @@ mod configured_execution_tests {
             app.plugin_runtime.entries[ID].response.tool_windows[0].text,
             "Guest-produced window body"
         );
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.plugin_runtime_windows(ui.ctx())
-        });
-        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("Guest-produced window body"))));
-        output.drop_without_applying_deltas();
+        let mut painted = Vec::new();
+        for frame in 0..4 {
+            // A newly opened egui window first measures its content. Give it
+            // bounded real frames before requiring the painted body text.
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(f64::from(frame) / 60.0),
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.plugin_runtime_windows(ui.ctx()),
+            );
+            painted.extend(output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            }));
+            // Dispose before assertions, including their failure/unwind path.
+            output.drop_without_applying_deltas();
+            if painted
+                .iter()
+                .any(|text| text.contains("Guest-produced window body"))
+            {
+                break;
+            }
+        }
+        assert!(
+            painted
+                .iter()
+                .any(|text| text.contains("Guest-produced window body")),
+            "actual window body was not painted after sizing frames: {painted:?}"
+        );
         app.queue_plugin_action(ID, "actual.replace");
         settle(&mut app, &ctx);
         assert_eq!(app.tabs[index].state.doc.text(), "y");
@@ -1074,15 +1109,17 @@ mod configured_execution_tests {
         denied.capabilities.remove(&Capability::DocumentWrite);
         write_manifest(&denied);
         let denied_grant = runtime::digest(&source, &denied).unwrap();
-        assert!(runtime::invoke(
-            &source,
-            &denied,
-            &denied_grant,
-            request,
-            &app.settings.plugins
-        )
-        .unwrap_err()
-        .contains("DocumentWrite"));
+        assert!(
+            runtime::invoke(
+                &source,
+                &denied,
+                &denied_grant,
+                request,
+                &app.settings.plugins
+            )
+            .unwrap_err()
+            .contains("DocumentWrite")
+        );
         app.queue_plugin_action(ID, "actual.replace");
         app.plugin_runtime_tick(&ctx);
         assert!(app.plugin_runtime.pending.is_some());

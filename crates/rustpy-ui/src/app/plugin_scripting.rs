@@ -365,8 +365,8 @@ fn supervised_script(
     use std::{
         process::Stdio,
         sync::{
-            atomic::{AtomicBool, Ordering},
             Arc,
+            atomic::{AtomicBool, Ordering},
         },
         time::Instant,
     };
@@ -534,28 +534,34 @@ mod admission_tests {
     #[test]
     fn supervised_scripts_bound_both_pipes_and_retire_on_timeout() {
         let token = rustpy_core::CancellationToken::new();
-        assert!(supervised_script(
-            &mut fixture_command("pipes"),
-            &token,
-            Duration::from_secs(5),
-            1024
-        )
-        .is_err());
-        assert!(supervised_script(
-            &mut fixture_command("timeout"),
-            &token,
-            Duration::from_millis(100),
-            1024
-        )
-        .is_err());
+        assert!(
+            supervised_script(
+                &mut fixture_command("pipes"),
+                &token,
+                Duration::from_secs(5),
+                1024
+            )
+            .is_err()
+        );
+        assert!(
+            supervised_script(
+                &mut fixture_command("timeout"),
+                &token,
+                Duration::from_millis(100),
+                1024
+            )
+            .is_err()
+        );
         token.cancel();
-        assert!(supervised_script(
-            &mut fixture_command("timeout"),
-            &token,
-            Duration::from_secs(5),
-            1024
-        )
-        .is_err());
+        assert!(
+            supervised_script(
+                &mut fixture_command("timeout"),
+                &token,
+                Duration::from_secs(5),
+                1024
+            )
+            .is_err()
+        );
     }
     #[cfg(target_os = "linux")]
     #[test]
@@ -680,36 +686,71 @@ print('Actual Python transcript π')
         app.run_ide_script(None);
         assert!(app.plugin_runtime.script.pending.is_some());
         finish(&mut app, &ctx);
-        assert!(app
-            .plugin_runtime
-            .script
-            .message
-            .contains("Actual Python IDE API publication"));
-        assert!(app
-            .plugin_runtime
-            .script
-            .message
-            .contains("Actual Python transcript π"));
+        assert!(
+            app.plugin_runtime
+                .script
+                .message
+                .contains("Actual Python IDE API publication")
+        );
+        assert!(
+            app.plugin_runtime
+                .script
+                .message
+                .contains("Actual Python transcript π")
+        );
         assert_eq!(app.tabs[index].state.doc.text(), "x");
-        assert!(app.tabs[index]
-            .state
-            .plugin_diagnostics
-            .as_ref()
-            .unwrap()
-            .1
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("Actual Python diagnostic")));
+        assert!(
+            app.tabs[index]
+                .state
+                .plugin_diagnostics
+                .as_ref()
+                .unwrap()
+                .1
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("Actual Python diagnostic"))
+        );
         assert!(app.open_plugin_completion(true));
-        assert!(app
-            .completion
-            .items
-            .iter()
-            .any(|item| item.label.as_str() == "actual_python_value"));
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.plugin_runtime_windows(ui.ctx())
-        });
-        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("Actual Python window body"))));
-        output.drop_without_applying_deltas();
+        assert!(
+            app.completion
+                .items
+                .iter()
+                .any(|item| item.label.as_str() == "actual_python_value")
+        );
+        let mut painted = Vec::new();
+        for frame in 0..4 {
+            // A newly opened egui window first measures its content. Give it
+            // bounded real frames before requiring the painted body text.
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(f64::from(frame) / 60.0),
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.plugin_runtime_windows(ui.ctx()),
+            );
+            painted.extend(output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            }));
+            // Dispose before assertions, including their failure/unwind path.
+            output.drop_without_applying_deltas();
+            if painted
+                .iter()
+                .any(|text| text.contains("Actual Python window body"))
+            {
+                break;
+            }
+        }
+        assert!(
+            painted
+                .iter()
+                .any(|text| text.contains("Actual Python window body")),
+            "actual window body was not painted after sizing frames: {painted:?}"
+        );
         #[cfg(target_os = "linux")]
         retired(&root.join("positive-owners.json"));
         app.queue_plugin_action("ide-script", "actual.replace");
