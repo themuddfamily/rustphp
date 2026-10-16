@@ -74,7 +74,7 @@ impl IdeApp {
         let _ = self
             .vcs_workspace
             .mappings
-            .save(&self.vcs_workspace.project);
+            .save(&self.other_vcs_workspace.project);
         let _ = self.settings.save();
         self.enqueue_provider_request(Request {
             root: settings.root.clone(),
