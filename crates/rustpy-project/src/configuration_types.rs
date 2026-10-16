@@ -1009,12 +1009,10 @@ mod docker_resource_tests {
         )
         .unwrap();
         assert!(spec.docker_resources.is_none());
-        assert!(
-            serde_json::to_value(&spec)
-                .unwrap()
-                .get("docker_resources")
-                .is_none()
-        );
+        assert!(serde_json::to_value(&spec)
+            .unwrap()
+            .get("docker_resources")
+            .is_none());
         let materialized = spec.materialize(&RunConfig::default()).unwrap();
         assert_eq!(
             materialized.kind,
@@ -1059,14 +1057,12 @@ mod docker_resource_tests {
                 .count(),
             1
         );
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == ["--cpu-quota", "200000"])
-        );
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == ["--entrypoint", "/usr/bin/nice"])
-        );
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--cpu-quota", "200000"]));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--entrypoint", "/usr/bin/nice"]));
         assert!(args.ends_with(&[
             spec.image.clone(),
             "-n".into(),
@@ -1091,21 +1087,18 @@ mod docker_resource_tests {
             vec!["run", "--entrypoint=/bin/sh", "image", "python"],
             vec!["run", "--cpus", "99", "image", "python"],
         ] {
-            assert!(
-                policy()
-                    .apply_container_command(
-                        &arguments.into_iter().map(String::from).collect::<Vec<_>>()
-                    )
-                    .is_err()
-            );
+            assert!(policy()
+                .apply_container_command(
+                    &arguments.into_iter().map(String::from).collect::<Vec<_>>()
+                )
+                .is_err());
         }
         let mut spec = ConfigurationSpec::new(ConfigurationType::DockerImage);
         spec.image = "owned".into();
         spec.docker_resources = Some(policy());
-        assert!(
-            spec.materialize(&RunConfig::default())
-                .unwrap_err()
-                .contains("image builds")
-        );
+        assert!(spec
+            .materialize(&RunConfig::default())
+            .unwrap_err()
+            .contains("image builds"));
     }
 }

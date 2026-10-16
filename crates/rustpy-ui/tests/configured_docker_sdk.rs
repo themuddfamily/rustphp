@@ -117,8 +117,10 @@ fn configured_real_docker_lifecycle_and_both_sdk_consumers_enforce_daemon_side_l
     let python = required("RUSTPY_DOCKER_PYTHON");
     let nice = required("RUSTPY_DOCKER_NICE");
     let mount_root = PathBuf::from(required("RUSTPY_DOCKER_MOUNT_ROOT"));
-    assert!(mount_root.is_absolute() && mount_root.is_dir(),
-        "admit an existing host directory that the selected daemon sees at the same path");
+    assert!(
+        mount_root.is_absolute() && mount_root.is_dir(),
+        "admit an existing host directory that the selected daemon sees at the same path"
+    );
     let mount_root = mount_root.canonicalize().unwrap();
     assert!(python.starts_with('/') && nice.starts_with('/'));
     let cpus = inherited_cpus();

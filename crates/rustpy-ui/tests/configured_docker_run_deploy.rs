@@ -1,8 +1,8 @@
 //! Genuine pinned local image through typed RunSession and public deployment plans.
 //! No pulls, builds, Compose/WSL claims, or unrelated daemon mutations.
 #![cfg(target_os = "linux")]
-use rustpy_deploy::targets::{Docker, DockerArguments, docker_args};
-use rustpy_project::configuration_types::{ConfigurationSpec, ConfigurationType, quote_arguments};
+use rustpy_deploy::targets::{docker_args, Docker, DockerArguments};
+use rustpy_project::configuration_types::{quote_arguments, ConfigurationSpec, ConfigurationType};
 use rustpy_run::{DockerResources, RunConfig, RunSession, SessionStatus};
 use std::{
     collections::BTreeMap,

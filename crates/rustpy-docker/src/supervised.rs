@@ -624,9 +624,19 @@ mod tests {
     }
     #[test]
     fn failed_provider_retains_bounded_multiline_cause_and_exit_status() {
-        let error = run(&fixture_capture("failure"), FIXTURE_ARGS, Duration::from_secs(3),
-            &CancellationToken::new(), &PhaseState::default()).unwrap_err().to_string();
-        assert!(error.contains("7") && error.contains("ValueError: actual provider failure"), "{error}");
+        let error = run(
+            &fixture_capture("failure"),
+            FIXTURE_ARGS,
+            Duration::from_secs(3),
+            &CancellationToken::new(),
+            &PhaseState::default(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("7") && error.contains("ValueError: actual provider failure"),
+            "{error}"
+        );
         assert!(error.contains("\n  File provider.py, line 2\n"));
         assert!(error.len() < 4200, "provider failure stays bounded");
     }

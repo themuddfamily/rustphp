@@ -292,14 +292,12 @@ pub fn docker_args(
             },
         ],
         "Create container" | "Run image" => {
-            let mut result = vec![
-                if operation == "Run image" {
-                    "run"
-                } else {
-                    "create"
-                }
-                .into(),
-            ];
+            let mut result = vec![if operation == "Run image" {
+                "run"
+            } else {
+                "create"
+            }
+            .into()];
             if operation == "Run image" {
                 result.push("--detach".into());
             }
@@ -374,17 +372,15 @@ pub fn docker_args(
 pub fn vagrant_args(operation: &str, machine: &str, box_name: &str) -> anyhow::Result<Vec<String>> {
     let mut args = match operation {
         "Status" => vec!["status".into(), "--machine-readable".into()],
-        "Up" | "Halt" | "Reload" | "Destroy" | "SSH" | "SSH config" => vec![
-            match operation {
-                "SSH config" => "ssh-config",
-                "SSH" => "ssh",
-                "Up" => "up",
-                "Halt" => "halt",
-                "Reload" => "reload",
-                _ => "destroy",
-            }
-            .into(),
-        ],
+        "Up" | "Halt" | "Reload" | "Destroy" | "SSH" | "SSH config" => vec![match operation {
+            "SSH config" => "ssh-config",
+            "SSH" => "ssh",
+            "Up" => "up",
+            "Halt" => "halt",
+            "Reload" => "reload",
+            _ => "destroy",
+        }
+        .into()],
         "Boxes" => vec!["box".into(), "list".into()],
         "Add box" => vec!["box".into(), "add".into(), target(box_name)?],
         "Remove box" => vec!["box".into(), "remove".into(), target(box_name)?],
@@ -860,11 +856,9 @@ mod container_resource_tests {
                 .command(docker_args(operation, &args, Path::new("/project")).unwrap())
                 .unwrap();
             assert_eq!(command.program, "/private/docker");
-            assert!(
-                command
-                    .args
-                    .starts_with(&["--host".into(), "unix:///private/docker.sock".into()])
-            );
+            assert!(command
+                .args
+                .starts_with(&["--host".into(), "unix:///private/docker.sock".into()]));
             assert_eq!(
                 command
                     .args
@@ -873,12 +867,10 @@ mod container_resource_tests {
                     .count(),
                 1
             );
-            assert!(
-                command
-                    .args
-                    .windows(2)
-                    .any(|pair| pair == ["--entrypoint", "/usr/bin/nice"])
-            );
+            assert!(command
+                .args
+                .windows(2)
+                .any(|pair| pair == ["--entrypoint", "/usr/bin/nice"]));
         }
         assert_eq!(
             connection.command(vec!["version".into()]).unwrap().args,
@@ -909,26 +901,20 @@ mod container_resource_tests {
             "python3".into(),
             "-V".into()
         ]));
-        assert!(
-            connection
-                .command(vec!["build".into(), ".".into()])
-                .is_err()
-        );
-        assert!(
-            connection
-                .command(vec!["run".into(), "image".into()])
-                .is_err()
-        );
-        assert!(
-            connection
-                .command(vec![
-                    "run".into(),
-                    "--unknown".into(),
-                    "image".into(),
-                    "python".into()
-                ])
-                .is_err()
-        );
+        assert!(connection
+            .command(vec!["build".into(), ".".into()])
+            .is_err());
+        assert!(connection
+            .command(vec!["run".into(), "image".into()])
+            .is_err());
+        assert!(connection
+            .command(vec![
+                "run".into(),
+                "--unknown".into(),
+                "image".into(),
+                "python".into()
+            ])
+            .is_err());
     }
 }
 
@@ -948,11 +934,9 @@ mod sdk_fixtures {
         )
         .unwrap();
         assert!(image.args.contains(&"/project:/work".into()));
-        assert!(
-            image
-                .args
-                .ends_with(&["python:3".into(), "python3".into(), "-V".into()])
-        );
+        assert!(image
+            .args
+            .ends_with(&["python:3".into(), "python3".into(), "-V".into()]));
         let compose = compose_python_command(
             &docker,
             "api",
@@ -963,11 +947,9 @@ mod sdk_fixtures {
             &["-V".into()],
         )
         .unwrap();
-        assert!(
-            compose
-                .args
-                .ends_with(&["api".into(), "python3".into(), "-V".into()])
-        );
+        assert!(compose
+            .args
+            .ends_with(&["api".into(), "python3".into(), "-V".into()]));
         assert!(compose.args.contains(&"-T".into()));
     }
     #[test]
