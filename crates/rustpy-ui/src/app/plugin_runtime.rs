@@ -125,6 +125,7 @@ impl IdeApp {
         }
         if self.plugin_runtime.owner.take().is_some() {
             crate::plugin_host::clear_runtime_styles();
+            self.apply_plugin_changes();
         }
     }
     fn plugin_document(&self) -> Option<runtime::Document> {
@@ -297,6 +298,7 @@ impl IdeApp {
                 .retain(|id, _| id == "ide-script");
             self.plugin_runtime.registry = fingerprint;
             crate::plugin_host::clear_runtime_styles();
+            self.apply_plugin_changes();
             for tab in &mut self.tabs {
                 if let Some((previous, mapped)) =
                     self.plugin_runtime.mapped.remove(&tab.state.doc.identity())
@@ -797,4 +799,309 @@ fn publisher_authority(settings: &rustpy_settings::plugins::Settings) -> String 
         settings.require_signatures,
         serde_json::to_string(&settings.publishers).unwrap_or_default()
     )
+}
+
+#[cfg(test)]
+mod configured_execution_tests {
+    use super::*;
+    use rustpy_plugins::runtime::{Capability, RuntimeManifest};
+
+    const ID: &str = "org.rustpy.actual-wasm-acceptance";
+
+    fn leb(mut value: u64) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        loop {
+            let low = (value & 127) as u8;
+            value >>= 7;
+            bytes.push(low | if value == 0 { 0 } else { 128 });
+            if value == 0 {
+                return bytes;
+            }
+        }
+    }
+    fn signed(mut value: i64) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        loop {
+            let low = (value & 127) as u8;
+            value >>= 7;
+            let done = (value == 0 && low & 64 == 0) || (value == -1 && low & 64 != 0);
+            bytes.push(low | if done { 0 } else { 128 });
+            if done {
+                return bytes;
+            }
+        }
+    }
+    fn section(wasm: &mut Vec<u8>, id: u8, bytes: &[u8]) {
+        wasm.push(id);
+        wasm.extend(leb(bytes.len() as u64));
+        wasm.extend(bytes);
+    }
+    fn guest(base: &serde_json::Value, action: &serde_json::Value) -> Vec<u8> {
+        // An actual import-free guest: allocator returns a separate request
+        // buffer; invoke reads the serialized event and returns guest-owned
+        // UTF-8 JSON from its data segment. It never supplies host Rust values.
+        let base = serde_json::to_vec(base).unwrap();
+        let action = serde_json::to_vec(action).unwrap();
+        assert!(base.len() < 4096 && action.len() < 4096);
+        let request = serde_json::to_vec(&Request {
+            api_version: 1,
+            event: "action".into(),
+            action: None,
+            document: None,
+        })
+        .unwrap();
+        let marker = b"\"event\":\"action\"";
+        let event_byte = request
+            .windows(marker.len())
+            .position(|part| part == marker)
+            .unwrap()
+            + b"\"event\":\"".len()
+            + 4;
+        let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+        section(
+            &mut wasm,
+            1,
+            &[2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7e],
+        );
+        section(&mut wasm, 3, &[2, 0, 1]);
+        section(&mut wasm, 5, &[1, 0, 1]);
+        let mut exports = vec![3];
+        for (name, kind, index) in [
+            ("memory", 2, 0),
+            ("rustpy_alloc", 0, 0),
+            ("rustpy_invoke", 0, 1),
+        ] {
+            exports.extend(leb(name.len() as u64));
+            exports.extend(name.as_bytes());
+            exports.extend([kind, index]);
+        }
+        section(&mut wasm, 7, &exports);
+        let mut allocator = vec![0, 0x41];
+        allocator.extend(signed(16384));
+        allocator.push(0x0b);
+        let mut invoke = vec![0, 0x20, 0, 0x2d, 0];
+        invoke.extend(leb(event_byte as u64));
+        invoke.push(0x41);
+        invoke.extend(signed(i64::from(b'o')));
+        invoke.extend([0x46, 0x04, 0x7e, 0x42]);
+        invoke.extend(signed((8192i64 << 32) | action.len() as i64));
+        invoke.extend([0x05, 0x42]);
+        invoke.extend(signed((1024i64 << 32) | base.len() as i64));
+        invoke.extend([0x0b, 0x0b]);
+        let mut code = vec![2];
+        for body in [allocator, invoke] {
+            code.extend(leb(body.len() as u64));
+            code.extend(body);
+        }
+        section(&mut wasm, 10, &code);
+        let mut data = vec![2];
+        for (offset, bytes) in [(1024, base), (8192, action)] {
+            data.extend([0, 0x41]);
+            data.extend(signed(offset));
+            data.push(0x0b);
+            data.extend(leb(bytes.len() as u64));
+            data.extend(bytes);
+        }
+        section(&mut wasm, 11, &data);
+        wasm
+    }
+    struct Installed;
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            let _ = crate::plugin_host::update(|registry| registry.uninstall(ID));
+        }
+    }
+    fn settle(app: &mut IdeApp, ctx: &egui::Context) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            app.plugin_runtime_tick(ctx);
+            if app.plugin_runtime.pending.is_none() && app.plugin_runtime.queue.is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "actual guest did not settle: {}",
+                app.plugin_runtime.message
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    #[ignore = "explicit admitted installed-WASM/App consumer acceptance; serial isolated config required"]
+    fn actual_wasm_registry_guest_publishes_app_consumers_and_rejects_stale_revoked_permissions() {
+        assert_eq!(
+            std::env::var("RUSTPY_REQUIRE_PROVIDER_TESTS").as_deref(),
+            Ok("1")
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let source = root.join("plugin");
+        std::fs::create_dir(&source).unwrap();
+        let base = serde_json::json!({"api_version":1,
+            "actions":[{"id":"actual.replace","title":"Actual guest replace"}],
+            "tool_windows":[{"id":"actual.window","title":"Actual guest window","text":"Guest-produced window body","actions":["actual.replace"]}],
+            "diagnostics":[{"start":0,"end":1,"severity":"warning","code":"ActualGuest","message":"Guest-produced diagnostic"}],
+            "completions":[{"label":"guest_value","insert":"guest_value","detail":"Guest-produced completion"}],
+            "file_types":[{"extensions":["actualguest"],"language":"json"}],
+            "themes":[{"name":"Actual Guest Theme","base":"Darcula","colors":{"Keyword":"#123456"}}],
+            "keymaps":[{"name":"Actual Guest Keys","bindings":{"EditorLineStart":["Alt+Home"]}}],
+            "status":"Actual Wasm publication"});
+        let mut action = base.clone();
+        action["edits"] = serde_json::json!([{"start":0,"end":1,"text":"y"}]);
+        let manifest = RuntimeManifest {
+            api_version: 1,
+            module: "actual.wasm".into(),
+            capabilities: [
+                Capability::DocumentRead,
+                Capability::DocumentWrite,
+                Capability::Actions,
+                Capability::ToolWindows,
+                Capability::Inspections,
+                Capability::Completion,
+                Capability::FileTypes,
+                Capability::Themes,
+                Capability::Keymaps,
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let write_manifest = |manifest: &RuntimeManifest| {
+            std::fs::write(source.join("plugin.json"), serde_json::json!({"id":ID,"name":"Actual Wasm Acceptance","version":"1.0.0","runtime":manifest}).to_string()).unwrap()
+        };
+        write_manifest(&manifest);
+        std::fs::write(source.join("actual.wasm"), guest(&base, &action)).unwrap();
+        assert!(
+            crate::plugin_host::registry().get(ID).is_none(),
+            "fixture ID must be isolated"
+        );
+        crate::plugin_host::update(|registry| registry.install_from_dir(&source)).unwrap();
+        let _installed = Installed;
+        let registry = crate::plugin_host::registry();
+        let installed = registry.get(ID).unwrap();
+        let grant = runtime::digest(&installed.dir, &manifest).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(&root);
+        settings.plugins.require_signatures = false;
+        settings
+            .plugins
+            .runtime_grants
+            .insert(ID.into(), grant.clone());
+        let mut app = IdeApp::new(settings, Some(root.clone()));
+        let mut state = EditorState::from_text("x", Language::PlainText);
+        state.path = Some(root.join("sample.actualguest"));
+        app.push_tab(state);
+        let index = app.active.unwrap();
+        let ctx = egui::Context::default();
+        settle(&mut app, &ctx);
+        assert_eq!(app.tabs[index].state.doc.text(), "x");
+        assert_eq!(app.tabs[index].state.language, Language::Json);
+        let diagnostics = &app.tabs[index].state.plugin_diagnostics.as_ref().unwrap().1;
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("Guest-produced diagnostic"))
+        );
+        assert!(app.open_plugin_completion(true));
+        assert!(
+            app.completion
+                .items
+                .iter()
+                .any(|item| item.label.as_str() == "guest_value")
+        );
+        assert!(crate::plugin_host::color_scheme("Actual Guest Theme").is_some());
+        assert!(
+            crate::plugin_host::keymap_names()
+                .iter()
+                .any(|name| name == "Actual Guest Keys")
+        );
+        app.scheme = super::super::settings_ui::scheme_by_name("Actual Guest Theme").unwrap();
+        app.settings.editor.color_scheme = app.scheme.name.clone();
+        app.settings.keymap = "Actual Guest Keys".into();
+        app.apply_custom_shortcuts();
+        assert_eq!(
+            app.scheme.styles[&rustpy_highlight::HighlightTag::Keyword].fg,
+            Some(rustpy_highlight::Rgb(0x12, 0x34, 0x56))
+        );
+        assert_eq!(
+            app.keymap
+                .lookup(crate::actions::KeyChord::parse("Alt+Home").unwrap()),
+            Some(Action::CaretLineStart)
+        );
+        assert_eq!(
+            app.plugin_runtime.entries[ID].response.tool_windows[0].text,
+            "Guest-produced window body"
+        );
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            app.plugin_runtime_windows(ctx)
+        });
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("Guest-produced window body"))));
+        output.drop_without_applying_deltas();
+        app.queue_plugin_action(ID, "actual.replace");
+        settle(&mut app, &ctx);
+        assert_eq!(app.tabs[index].state.doc.text(), "y");
+        assert!(app.tabs[index].state.undo());
+        assert_eq!(app.tabs[index].state.doc.text(), "x");
+
+        let captured = (
+            app.tabs[index].state.doc.identity(),
+            app.tabs[index].state.doc.version(),
+            0,
+        );
+        let request = Request {
+            api_version: 1,
+            event: "action".into(),
+            action: Some("actual.replace".into()),
+            document: app.plugin_document(),
+        };
+        let response = runtime::invoke(
+            &installed.dir,
+            &manifest,
+            &grant,
+            request.clone(),
+            &app.settings.plugins,
+        )
+        .unwrap();
+        app.tabs[index].state.apply_text_edits(
+            vec![(
+                TextRange::new(TextSize::new(0), TextSize::new(1)),
+                "z".into(),
+            )],
+            "newer editor",
+        );
+        app.publish_plugin_response(ID, "action", Some(captured), response);
+        assert_eq!(
+            app.tabs[index].state.doc.text(),
+            "z",
+            "stale actual guest result must not overwrite newer text"
+        );
+        let mut denied = manifest.clone();
+        denied.capabilities.remove(&Capability::DocumentWrite);
+        write_manifest(&denied);
+        let denied_grant = runtime::digest(&source, &denied).unwrap();
+        assert!(
+            runtime::invoke(
+                &source,
+                &denied,
+                &denied_grant,
+                request,
+                &app.settings.plugins
+            )
+            .unwrap_err()
+            .contains("DocumentWrite")
+        );
+        app.queue_plugin_action(ID, "actual.replace");
+        app.plugin_runtime_tick(&ctx);
+        assert!(app.plugin_runtime.pending.is_some());
+        app.settings.plugins.runtime_grants.remove(ID);
+        settle(&mut app, &ctx);
+        assert_eq!(app.tabs[index].state.doc.text(), "z");
+        assert!(!app.plugin_runtime.entries.contains_key(ID));
+        assert!(crate::plugin_host::color_scheme("Actual Guest Theme").is_none());
+        assert_ne!(app.scheme.name, "Actual Guest Theme");
+        assert_ne!(app.settings.keymap, "Actual Guest Keys");
+        assert_eq!(app.tabs[index].state.language, Language::PlainText);
+        app.cancel_plugin_runtime();
+        assert!(app.plugin_jobs().is_empty());
+    }
 }

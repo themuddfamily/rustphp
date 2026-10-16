@@ -365,8 +365,8 @@ fn supervised_script(
     use std::{
         process::Stdio,
         sync::{
-            atomic::{AtomicBool, Ordering},
             Arc,
+            atomic::{AtomicBool, Ordering},
         },
         time::Instant,
     };
@@ -534,28 +534,34 @@ mod admission_tests {
     #[test]
     fn supervised_scripts_bound_both_pipes_and_retire_on_timeout() {
         let token = rustpy_core::CancellationToken::new();
-        assert!(supervised_script(
-            &mut fixture_command("pipes"),
-            &token,
-            Duration::from_secs(5),
-            1024
-        )
-        .is_err());
-        assert!(supervised_script(
-            &mut fixture_command("timeout"),
-            &token,
-            Duration::from_millis(100),
-            1024
-        )
-        .is_err());
+        assert!(
+            supervised_script(
+                &mut fixture_command("pipes"),
+                &token,
+                Duration::from_secs(5),
+                1024
+            )
+            .is_err()
+        );
+        assert!(
+            supervised_script(
+                &mut fixture_command("timeout"),
+                &token,
+                Duration::from_millis(100),
+                1024
+            )
+            .is_err()
+        );
         token.cancel();
-        assert!(supervised_script(
-            &mut fixture_command("timeout"),
-            &token,
-            Duration::from_secs(5),
-            1024
-        )
-        .is_err());
+        assert!(
+            supervised_script(
+                &mut fixture_command("timeout"),
+                &token,
+                Duration::from_secs(5),
+                1024
+            )
+            .is_err()
+        );
     }
     #[cfg(target_os = "linux")]
     #[test]
@@ -580,5 +586,216 @@ mod admission_tests {
                     .lines()
                     .any(|line| line.starts_with("State:") && line.contains('Z'))
         );
+    }
+}
+
+#[cfg(test)]
+mod configured_execution_tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn app(root: &Path) -> IdeApp {
+        assert_eq!(
+            std::env::var("RUSTPY_REQUIRE_PROVIDER_TESTS").as_deref(),
+            Ok("1")
+        );
+        let python = PathBuf::from(
+            std::env::var_os("RUSTPY_PROVIDER_PYTHON")
+                .expect("explicit absolute real Python SDK required"),
+        );
+        assert!(python.is_absolute() && python.is_file());
+        let mut settings = Settings::default();
+        settings.trust_project(root);
+        settings.plugins.scripting_interpreter = python.display().to_string();
+        let mut app = IdeApp::new(settings, Some(root.into()));
+        let mut state = EditorState::from_text("x", Language::PlainText);
+        state.path = Some(root.join("actual-script.txt"));
+        app.push_tab(state);
+        app
+    }
+    fn admit(app: &mut IdeApp, source: String) {
+        app.plugin_runtime.script.source = source;
+        app.plugin_runtime.script.consent = true;
+        app.plugin_runtime.script.consent_scope = app.script_authority();
+        assert!(app.script_authorized());
+    }
+    fn finish(app: &mut IdeApp, ctx: &egui::Context) {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while app.plugin_runtime.script.pending.is_some() {
+            app.poll_plugin_script(ctx);
+            if Instant::now() >= deadline {
+                app.stop_all_plugin_scripts();
+                panic!(
+                    "real selected Python did not retire: {}",
+                    app.plugin_runtime.script.message
+                );
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(app.plugin_script_jobs().is_empty());
+    }
+    fn wait_file(app: &mut IdeApp, path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !path.is_file() {
+            assert!(
+                app.plugin_runtime.script.pending.is_some(),
+                "actual script was not admitted"
+            );
+            if Instant::now() >= deadline {
+                app.stop_all_plugin_scripts();
+                panic!(
+                    "actual selected Python did not publish readiness: {}",
+                    path.display()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fn retired(path: &Path) {
+        let owners: Vec<u32> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for pid in owners {
+            assert!(
+                !PathBuf::from(format!("/proc/{pid}")).exists(),
+                "owned script/descendant {pid} survived physical retirement"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "explicit real RUSTPY_PROVIDER_PYTHON and serial isolated App config required"]
+    fn configured_actual_python_ide_api_publishes_actions_diagnostics_completion_and_undo() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let mut app = app(&root);
+        let index = app.active.unwrap();
+        let ctx = egui::Context::default();
+        let source = r#"import json, os
+with open(os.path.join(os.path.dirname(ide.document['path']), 'positive-owners.json'), 'w') as stream:
+    json.dump([os.getpid()], stream)
+ide.notify('Actual Python IDE API publication')
+ide.register_action('actual.replace', 'Actual Python replace')
+ide.tool_window('actual.window', 'Actual Python window', 'Actual Python window body', ['actual.replace'])
+ide.inspect(0, 1, 'Actual Python diagnostic', 'ActualPython')
+ide.complete('actual_python_value', 'actual_python_value', 'Actual Python completion')
+if ide.action == 'actual.replace':
+    ide.replace(0, 1, 'y')
+print('Actual Python transcript π')
+"#.to_string();
+        admit(&mut app, source);
+        app.run_ide_script(None);
+        assert!(app.plugin_runtime.script.pending.is_some());
+        finish(&mut app, &ctx);
+        assert!(
+            app.plugin_runtime
+                .script
+                .message
+                .contains("Actual Python IDE API publication")
+        );
+        assert!(
+            app.plugin_runtime
+                .script
+                .message
+                .contains("Actual Python transcript π")
+        );
+        assert_eq!(app.tabs[index].state.doc.text(), "x");
+        assert!(
+            app.tabs[index]
+                .state
+                .plugin_diagnostics
+                .as_ref()
+                .unwrap()
+                .1
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("Actual Python diagnostic"))
+        );
+        assert!(app.open_plugin_completion(true));
+        assert!(
+            app.completion
+                .items
+                .iter()
+                .any(|item| item.label.as_str() == "actual_python_value")
+        );
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            app.plugin_runtime_windows(ctx)
+        });
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("Actual Python window body"))));
+        output.drop_without_applying_deltas();
+        #[cfg(target_os = "linux")]
+        retired(&root.join("positive-owners.json"));
+        app.queue_plugin_action("ide-script", "actual.replace");
+        assert!(app.plugin_runtime.script.pending.is_some());
+        finish(&mut app, &ctx);
+        assert_eq!(app.tabs[index].state.doc.text(), "y");
+        assert!(app.tabs[index].state.undo());
+        assert_eq!(app.tabs[index].state.doc.text(), "x");
+        #[cfg(target_os = "linux")]
+        retired(&root.join("positive-owners.json"));
+        app.plugin_runtime
+            .script
+            .source
+            .push_str("\n# changed after admission\n");
+        app.run_ide_script(None);
+        assert!(
+            app.plugin_runtime.script.pending.is_none(),
+            "changed source needs a new exact consent"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "explicit real Python SDK; actual stale publication, revocation and owned descendant retirement"]
+    fn configured_actual_python_stale_result_and_revocation_retire_physical_owners() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let mut app = app(&root);
+        let index = app.active.unwrap();
+        let ctx = egui::Context::default();
+        // Complete a real response without polling App publication, then change
+        // the editor. The captured document epoch must reject that response.
+        admit(
+            &mut app,
+            r#"import json, os
+ide.replace(0, 1, 'STALE')
+with open(os.path.join(os.path.dirname(ide.document['path']), 'stale-ready'), 'w') as stream:
+    stream.write('ready')
+"#
+            .into(),
+        );
+        app.run_ide_script(None);
+        wait_file(&mut app, &root.join("stale-ready"));
+        app.tabs[index].state.apply_text_edits(
+            vec![(
+                TextRange::new(TextSize::new(0), TextSize::new(1)),
+                "newer".into(),
+            )],
+            "newer editor",
+        );
+        finish(&mut app, &ctx);
+        assert_eq!(app.tabs[index].state.doc.text(), "newer");
+
+        admit(
+            &mut app,
+            r#"import json, os, subprocess, sys, time
+child = subprocess.Popen([sys.executable, '-I', '-S', '-c', 'import time; time.sleep(60)'])
+path = os.path.join(os.path.dirname(ide.document['path']), 'waiting-owners.json')
+with open(path + '.tmp', 'w') as stream:
+    json.dump([os.getpid(), child.pid], stream)
+    stream.flush()
+    os.fsync(stream.fileno())
+os.rename(path + '.tmp', path)
+time.sleep(60)
+ide.replace(0, 5, 'UNAUTHORIZED')
+"#
+            .into(),
+        );
+        app.run_ide_script(None);
+        wait_file(&mut app, &root.join("waiting-owners.json"));
+        app.plugin_runtime.script.consent = false;
+        finish(&mut app, &ctx);
+        assert_eq!(app.tabs[index].state.doc.text(), "newer");
+        assert!(app.plugin_runtime.script.message.contains("cancelled"));
+        retired(&root.join("waiting-owners.json"));
+        assert!(!app.retire_plugin_script(&ctx));
     }
 }
