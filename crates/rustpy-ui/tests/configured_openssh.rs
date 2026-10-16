@@ -117,7 +117,7 @@ impl Drop for Daemon {
 #[ignore = "requires explicit RUSTPY_OPENSSH_ADMITTED=1, absolute SSHD/SSH/SCP/SSH_KEYGEN/PYTHON paths and existing login user; Linux only"]
 fn configured_real_openssh_sdk_sftp_host_key_and_owned_retirement() {
     assert!(
-        cfg!(target_os = "linux"),
+        Path::new("/proc/self/stat").is_file(),
         "this acceptance uses Linux /proc physical identity, never silently skips"
     );
     assert_eq!(std::env::var("RUSTPY_OPENSSH_ADMITTED").as_deref(), Ok("1"));

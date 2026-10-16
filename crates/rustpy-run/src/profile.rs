@@ -510,11 +510,11 @@ mod protocol_framing_tests {
             split -= 1;
         }
         let mut stdout = std::io::stdout().lock();
-        stdout.write_all(frame[..split].as_bytes()).unwrap();
+        stdout.write_all(&frame.as_bytes()[..split]).unwrap();
         stdout.flush().unwrap();
         eprintln!("PROFILE_PROGRAM_STDERR_BETWEEN_CHUNKS");
         std::thread::sleep(Duration::from_millis(30));
-        stdout.write_all(frame[split..].as_bytes()).unwrap();
+        stdout.write_all(&frame.as_bytes()[split..]).unwrap();
         writeln!(stdout).unwrap();
         writeln!(
             stdout,

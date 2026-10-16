@@ -283,8 +283,7 @@ fn configured_authenticated_private_pep503_install_inventory_and_uninstall() {
     );
     missing.repositories[0].password_environment = missing_env.into();
     let error = command_plan(root.path(), &python, &missing, &install)
-        .err()
-        .expect("missing credential must refuse before spawning pip");
+        .expect_err("missing credential must refuse before spawning pip");
     assert!(error.to_string().contains(missing_env));
     assert!(!error.to_string().contains(&secret));
     assert!(
