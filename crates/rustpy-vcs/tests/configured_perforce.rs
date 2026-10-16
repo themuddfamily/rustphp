@@ -291,6 +291,7 @@ impl Case {
             assert_eq!(Path::new(&setup.executable), self.admitted.p4.path);
             self.execute(
                 CommandPlan {
+                    tfs_authority: None,
                     root: setup.cwd,
                     provider: Provider::Perforce,
                     operation: Operation::Info,

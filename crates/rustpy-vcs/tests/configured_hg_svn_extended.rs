@@ -172,6 +172,7 @@ impl Case {
             let program = Path::new(&command.executable).canonicalize().unwrap();
             assert!(program == self.executable || svnadmin == Some(program.as_path()));
             let plan = CommandPlan {
+                tfs_authority: None,
                 root: command.cwd,
                 provider: self.provider,
                 operation: Operation::Status,
