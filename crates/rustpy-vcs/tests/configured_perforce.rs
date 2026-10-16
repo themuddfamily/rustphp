@@ -33,6 +33,7 @@ struct Tool {
 }
 #[derive(Deserialize)]
 struct Descriptor {
+    unicode: bool,
     source: String,
     token: String,
     endpoint: String,
@@ -98,6 +99,7 @@ impl Case {
         );
         let admitted: Descriptor =
             serde_json::from_slice(&std::fs::read(descriptor).unwrap()).unwrap();
+        assert!(admitted.unicode, "explicit UTF-8 server authority required");
         assert_eq!(admitted.source, required("RUSTPY_P4_SOURCE"));
         assert!(
             admitted.source.len() == 40 && admitted.source.bytes().all(|b| b.is_ascii_hexdigit())
@@ -185,7 +187,7 @@ impl Case {
                     "P4TRUST".into(),
                     directory.path().join("trust").to_str().unwrap().into(),
                 ),
-                ("P4CHARSET".into(), "none".into()),
+                ("P4CHARSET".into(), "utf8".into()),
                 ("P4PASSWD".into(), "".into()),
                 ("P4LOGINSSO".into(), "".into()),
                 ("P4COMMANDCHARSET".into(), "".into()),
