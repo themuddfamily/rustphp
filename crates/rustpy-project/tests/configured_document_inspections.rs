@@ -116,6 +116,7 @@ fn configured_document_validators_publish_dirty_clean_and_authority_bound_result
             "const value = 42;\n",
             None,
             "JavaScriptSyntax",
+            1,
         ),
         (
             "script λ.bash",
@@ -123,6 +124,7 @@ fn configured_document_validators_publish_dirty_clean_and_authority_bound_result
             "if true; then printf '%s' 42; fi\n",
             None,
             "ShellSyntax",
+            2, // Bash locates the missing `fi` at the following EOF line.
         ),
         (
             "query π.sql",
@@ -130,6 +132,7 @@ fn configured_document_validators_publish_dirty_clean_and_authority_bound_result
             "SELECT 42;\n",
             Some("sqlite"),
             "SqlDialect",
+            1,
         ),
         // This requires the actual selected SDK's sqlglot. Its missing-import
         // empty result fails the positive assertion; no silent prerequisite skip.
@@ -139,9 +142,11 @@ fn configured_document_validators_publish_dirty_clean_and_authority_bound_result
             "SELECT 42::INTEGER;\n",
             Some("postgresql"),
             "SqlDialect",
+            1,
         ),
     ];
-    for (index, (name, dirty, clean, dialect, code)) in cases.into_iter().enumerate() {
+    for (index, (name, dirty, clean, dialect, code, expected_line)) in cases.into_iter().enumerate()
+    {
         let path = directory.path().join(name);
         let revision = 100 + index as u64 * 10;
         std::fs::write(&path, dirty).unwrap();
@@ -165,10 +170,10 @@ fn configured_document_validators_publish_dirty_clean_and_authority_bound_result
 
         let issues = owner.result(dirty, &path, &python, dialect, revision);
         assert!(
-            issues
-                .iter()
-                .any(|issue| issue.code == code && issue.line == 1 && !issue.message.is_empty()),
-            "{name}: actual {code} diagnostic absent: {issues:?}"
+            issues.iter().any(|issue| issue.code == code
+                && issue.line == expected_line
+                && !issue.message.is_empty()),
+            "{name}: actual {code} diagnostic at line {expected_line} absent: {issues:?}"
         );
         assert!(
             document_tools::inspect(dirty, &path, Some(&python), dialect, false, false, revision)
@@ -196,7 +201,7 @@ fn configured_document_validators_publish_dirty_clean_and_authority_bound_result
         assert!(owner
             .result(dirty, &path, &python, dialect, revision + 3)
             .iter()
-            .any(|issue| issue.code == code));
+            .any(|issue| issue.code == code && issue.line == expected_line));
     }
     assert!(owner.drained());
 }
