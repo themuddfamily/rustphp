@@ -15,7 +15,7 @@ fn docker(cli: &str, args: &[String]) -> String {
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
         Duration::from_secs(30),
     )
-    .unwrap_or_else(|error| panic!("owned Docker operation failed: {error:#}"))
+    .unwrap_or_else(|error| panic!("owned Docker operation failed for {args:?}: {error:#}"))
 }
 fn inherited_cpus() -> Vec<u32> {
     let stat = std::fs::read_to_string("/proc/self/stat").unwrap();

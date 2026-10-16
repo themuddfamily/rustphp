@@ -326,20 +326,8 @@ fn run(
         } else {
             err.trim()
         };
-        bail!(
-            "{}",
-            if message.is_empty() {
-                format!("{} exited with {status}", capture.program)
-            } else {
-                message
-                    .lines()
-                    .next()
-                    .unwrap_or(message)
-                    .chars()
-                    .take(4096)
-                    .collect()
-            }
-        );
+        let detail = message.chars().take(4096).collect::<String>();
+        bail!("Docker command exited with {status}:\n{detail}");
     }
     Ok(out)
 }
@@ -540,6 +528,10 @@ mod tests {
         };
         use std::io::Write;
         match role.as_str() {
+            "failure" => {
+                eprintln!("Traceback (most recent call last):\n  File provider.py, line 2\nValueError: actual provider failure\n{}", "x".repeat(5000));
+                std::process::exit(7);
+            }
             "flood" => {
                 let writer = std::thread::spawn(|| {
                     let mut stdout = std::io::stdout().lock();
@@ -629,6 +621,14 @@ mod tests {
         assert_eq!(output.bytes, b"0123");
         assert!(overflow.load(Ordering::Acquire));
         assert!(output.error.is_none());
+    }
+    #[test]
+    fn failed_provider_retains_bounded_multiline_cause_and_exit_status() {
+        let error = run(&fixture_capture("failure"), FIXTURE_ARGS, Duration::from_secs(3),
+            &CancellationToken::new(), &PhaseState::default()).unwrap_err().to_string();
+        assert!(error.contains("7") && error.contains("ValueError: actual provider failure"), "{error}");
+        assert!(error.contains("\n  File provider.py, line 2\n"));
+        assert!(error.len() < 4200, "provider failure stays bounded");
     }
     #[test]
     fn independent_streams_keep_stderr_even_with_large_stdout() {
