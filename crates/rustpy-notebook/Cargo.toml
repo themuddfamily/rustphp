@@ -11,7 +11,7 @@ rustpy-console.workspace = true
 crossbeam-channel.workspace = true
 libc.workspace = true
 url.workspace = true
-pulldown-cmark.workspace = true
+pulldown-cmark = { workspace = true, features = ["html"] }
 anyhow.workspace = true
 log.workspace = true
 serde.workspace = true
