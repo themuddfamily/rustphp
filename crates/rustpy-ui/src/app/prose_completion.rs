@@ -247,7 +247,8 @@ mod tests {
         frame(&mut app, &ctx, key(egui::Key::Space, egui::Modifiers::CTRL));
         assert!(
             app.completion.visible,
-            "actual Ctrl+Space opens prose lookup"
+            "actual Ctrl+Space opens prose lookup: source={source:?}, caret={caret}, items={:?}",
+            app.completion.items
         );
         frame(&mut app, &ctx, vec![]);
         frame(&mut app, &ctx, vec![]);

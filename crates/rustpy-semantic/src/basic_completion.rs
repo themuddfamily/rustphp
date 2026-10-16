@@ -65,6 +65,40 @@ fn prefix(text: &str, end: usize) -> (usize, &str) {
         });
     (start, &before[start..])
 }
+/// Imported annotation forms are instances in typing's stub, rather than
+/// ordinary classes. Keep their resolved canonical class identity; accepting
+/// every imported value would leak functions/constants into annotation lookup.
+fn imported_annotation_form(
+    db: &Analysis,
+    file: &FileInfo,
+    binding: &crate::scope::Binding,
+    offset: TextSize,
+    ty: &Type,
+) -> bool {
+    if !matches!(binding.kind, BindingKind::Import(_)) {
+        return false;
+    }
+    let Type::Instance(class, _) = ty else {
+        return false;
+    };
+    if !matches!(class.name.as_str(), "_SpecialForm" | "_SpecialGenericAlias") {
+        return false;
+    }
+    let canonical = ["typing", "typing_extensions"].into_iter().any(|name| {
+        matches!(db.resolver.resolve(name), Some(crate::module::ModuleSource::Stub(module)) if module == name)
+            && db.module(name).is_some_and(|module| module.id == class.file)
+    });
+    canonical
+        && !file.parse.syntax_node().descendants().filter_map(ast::DelStmt::cast).any(|deleted| {
+            deleted.text_range().start() >= binding.range.end()
+                && deleted.text_range().start() < offset
+                && file.scopes.scope_at(deleted.text_range().start()) == binding.scope
+                && deleted.targets().into_iter().any(|target| {
+                    matches!(target.unparen(), ast::Expr::Name(name) if name.name_text() == binding.name.as_str())
+                })
+        })
+}
+
 fn scope_types(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<CompletionItem> {
     let inf = Inferer::new(db);
     let mut scope = Some(file.scopes.scope_at(offset));
@@ -89,6 +123,7 @@ fn scope_types(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Com
                     | Type::ParamSpec(_)
                     | Type::TypeVarTuple(_)
             ) || binding.kind == BindingKind::TypeAlias
+                || imported_annotation_form(db, file, binding, offset, &ty)
             {
                 out.push(item(name, CompletionKind::Class, &ty.to_string()));
             }
@@ -839,4 +874,86 @@ pub fn replacement_end(text: &str, offset: usize, segment: bool) -> usize {
                 }
             })
             .unwrap_or(text.len().saturating_sub(offset))
+}
+
+#[cfg(test)]
+mod imported_annotation_tests {
+    use super::*;
+
+    fn candidates(source: &str) -> BasicCompletion {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("fixture.py");
+        let offset = source.find("$0").unwrap();
+        let source = source.replacen("$0", "", 1);
+        let db = Analysis::for_project(root.path());
+        let id = db.set_file_text(&path, &source);
+        let file = db.file(id).unwrap();
+        complete(&db, &file, TextSize::new(offset as u32)).unwrap()
+    }
+
+    #[test]
+    fn canonical_imported_forms_and_aliases_keep_existing_binding_without_autoimport() {
+        for (source, expected) in [
+            (
+                "from typing import Optional\nvalue = None # type: Opt$0",
+                "Optional",
+            ),
+            (
+                "from typing import Optional as Maybe\nvalue: May$0",
+                "Maybe",
+            ),
+            (
+                "from typing import Literal as Choice\nvalue = None # type: Cho$0",
+                "Choice",
+            ),
+        ] {
+            let completion = candidates(source);
+            let index = completion
+                .items
+                .iter()
+                .position(|item| item.label == expected)
+                .expect("canonical imported annotation form remains in the existing lookup");
+            assert_eq!(completion.items[index].insert, expected);
+            assert!(
+                completion.imports[index].is_none(),
+                "already imported form must not add another import"
+            );
+        }
+    }
+
+    #[test]
+    fn rebound_forms_and_unrelated_or_lookalike_values_are_not_annotation_candidates() {
+        for (source, rejected) in [
+            (
+                "from typing import Optional as Maybe\nMaybe = 1\nvalue: May$0",
+                "Maybe",
+            ),
+            (
+                "from typing import Optional\nOptional = 1\nvalue = None # type: Opt$0",
+                "Optional",
+            ),
+            (
+                "from typing import TYPE_CHECKING as Flag\nvalue: Fla$0",
+                "Flag",
+            ),
+            (
+                "from typing import cast as Convert\nvalue: Con$0",
+                "Convert",
+            ),
+            (
+                "class _SpecialForm: pass\nlookalike = _SpecialForm()\nvalue: loo$0",
+                "lookalike",
+            ),
+            (
+                "from typing import Optional as Maybe\ndel Maybe\nvalue: May$0",
+                "Maybe",
+            ),
+        ] {
+            let completion = candidates(source);
+            assert!(
+                !completion.items.iter().any(|item| item.label == rejected),
+                "{source}"
+            );
+        }
+    }
 }
