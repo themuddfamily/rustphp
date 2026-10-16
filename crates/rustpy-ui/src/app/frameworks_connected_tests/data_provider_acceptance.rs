@@ -162,7 +162,9 @@ fn result(fixture: &mut Fixture, previous: usize) -> (rustpy_run::SessionStatus,
 #[test]
 #[ignore = "requires RUSTPY_SHELLCHECK absolute installed executable; actual App command"]
 fn configured_shellcheck_reports_unsaved_source_and_clean_readonly_control() {
-    let _serial = CONFIGURED_PROVIDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _serial = CONFIGURED_PROVIDERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let executable = configured("RUSTPY_SHELLCHECK");
     let clean = "#!/bin/sh\nvalue='hello π'\nprintf '%s\\n' \"$value\"\n";
     let dirty = "#!/bin/sh\nvalue='hello π'\nprintf '%s\\n' $value\n";
@@ -202,7 +204,9 @@ fn configured_shellcheck_reports_unsaved_source_and_clean_readonly_control() {
 #[test]
 #[ignore = "requires RUSTPY_SHFMT absolute installed executable; actual App formatting/publication"]
 fn configured_shfmt_formats_unsaved_source_and_refuses_stale_and_readonly_writes() {
-    let _serial = CONFIGURED_PROVIDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _serial = CONFIGURED_PROVIDERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let executable = configured("RUSTPY_SHFMT");
     let initial = "#!/bin/sh\necho original\n";
     let dirty = "#!/bin/sh\nif true;then\necho 'π'\nfi\n";
@@ -277,7 +281,9 @@ fn configured_shfmt_formats_unsaved_source_and_refuses_stale_and_readonly_writes
 #[test]
 #[ignore = "requires RUSTPY_XMLLINT absolute installed executable; actual App DTD validator"]
 fn configured_xmllint_reports_real_dtd_error_then_accepts_clean_unsaved_document() {
-    let _serial = CONFIGURED_PROVIDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _serial = CONFIGURED_PROVIDERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let executable = configured("RUSTPY_XMLLINT");
     let clean = "<!DOCTYPE root [<!ELEMENT root (value)><!ELEMENT value (#PCDATA)>]>\n<root><value>π</value></root>\n";
     let dirty = "<!DOCTYPE root [<!ELEMENT root (value)><!ELEMENT value (#PCDATA)>]>\n<root><wrong>π</wrong></root>\n";
