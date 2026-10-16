@@ -17,6 +17,7 @@ struct Captured {
     id: u64,
     directory: PathBuf,
     output: PathBuf,
+    format: String,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -105,6 +106,9 @@ impl Fixture {
         self.app.run_panel.sessions.iter().map(|s| s.id).collect()
     }
     fn export(&mut self, destination: &Path, overwrite: bool) -> Option<Captured> {
+        self.export_format(destination, overwrite, "docx")
+    }
+    fn export_format(&mut self, destination: &Path, overwrite: bool, format: &str) -> Option<Captured> {
         let source = self.app.tabs[self.index].state.doc.text();
         let version = self.app.tabs[self.index].state.doc.version();
         let mut workspace = std::mem::take(&mut self.app.markdown_workspace);
@@ -118,7 +122,7 @@ impl Fixture {
             self.index,
             &source,
             Some(&self.source),
-            "docx",
+            format,
             &mut workspace,
         );
         // Transfer the newly launched snapshot back to the guarded App before
@@ -141,7 +145,7 @@ impl Fixture {
                     .iter()
                     .find(|s| s.id == artifact.id)
                     .unwrap();
-                assert_eq!(session.name, "Markdown: export docx");
+                assert_eq!(session.name, format!("Markdown: export {format}"));
                 let cfg = session.config.as_ref().unwrap();
                 let RunConfigKind::Program { program, args } = &cfg.kind else {
                     panic!("genuine export must retain its captured Program configuration")
@@ -153,10 +157,16 @@ impl Fixture {
                 let at = args.iter().position(|a| a == "--output").unwrap();
                 assert_eq!(Path::new(&args[at + 1]), output.temporary);
                 assert_ne!(output.temporary, destination);
+                if format == "pdf" && !self.app.settings.markdown.pdf_engine.is_empty() {
+                    assert!(args.contains(&format!("--pdf-engine={}", self.app.settings.markdown.pdf_engine)));
+                } else {
+                    assert!(!args.iter().any(|arg| arg.starts_with("--pdf-engine=")));
+                }
                 Captured {
                     id: artifact.id,
                     directory: artifact.directory.path().into(),
                     output: output.temporary.clone(),
+                    format: format.into(),
                 }
             })
     }
@@ -186,7 +196,12 @@ impl Fixture {
                     "real Pandoc export failed: {output}"
                 );
                 assert!(captured.output.is_file());
-                assert_docx(&std::fs::read(&captured.output).unwrap());
+                let bytes = std::fs::read(&captured.output).unwrap();
+                if captured.format == "docx" {
+                    assert_docx(&bytes);
+                } else {
+                    assert!(bytes.starts_with(b"%PDF-") && bytes.len() < 16 * 1024 * 1024);
+                }
                 return;
             }
             assert!(
@@ -412,4 +427,60 @@ fn configured_pandoc_docx_export_preserves_snapshot_and_publication_authority() 
         .markdown_workspace
         .message
         .contains("Trust the project"));
+}
+
+fn admitted_pdf_tool(name: &str) -> PathBuf {
+    let path = PathBuf::from(required(name));
+    assert!(path.is_absolute() && path.is_file());
+    let expected = required(&format!("{name}_SHA256"));
+    let actual: String = rustpy_net::x509::sha256(&std::fs::read(&path).unwrap())
+        .iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(actual, expected, "admitted PDF tool bytes changed");
+    path
+}
+fn read_pdf(tool: &Path, args: &[&std::ffi::OsStr]) -> String {
+    let mut command = std::process::Command::new(tool);
+    command.args(args);
+    let (out, _) = rustpy_project::native_skeleton::supervised_tool(
+        &mut command, &rustpy_core::CancellationToken::new(), Duration::from_secs(30), 1024 * 1024,
+    ).expect("genuine admitted PDF reader must succeed");
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+#[ignore = "ROOT-admitted genuine Pandoc, WeasyPrint, pdfinfo and pdftotext with pinned bytes/private profile"]
+fn configured_pandoc_weasyprint_pdf_exports_unsaved_content_and_rejects_stale_publication() {
+    let mut fixture = Fixture::admitted();
+    assert!(fixture.app.settings.markdown.pdf_engine.is_empty(), "default must preserve Pandoc's engine choice");
+    let engine = admitted_pdf_tool("RUSTPY_TEST_WEASYPRINT");
+    let info = admitted_pdf_tool("RUSTPY_TEST_PDFINFO");
+    let text = admitted_pdf_tool("RUSTPY_TEST_PDFTOTEXT");
+    fixture.app.settings.markdown.pdf_engine = engine.to_str().unwrap().into();
+    let destination = fixture.directory.path().join("actual output π.pdf");
+    let captured = fixture.export_format(&destination, false, "pdf").unwrap();
+    fixture.finish_producer(&captured);
+    assert!(!destination.exists());
+    fixture.publish(&captured);
+    let bytes = std::fs::read(&destination).unwrap();
+    assert!(bytes.starts_with(b"%PDF-") && bytes.len() < 16 * 1024 * 1024);
+    let metadata = read_pdf(&info, &[destination.as_os_str()]);
+    assert!(metadata.lines().any(|line| line.strip_prefix("Pages:")
+        .and_then(|pages| pages.trim().parse::<usize>().ok()).is_some_and(|pages| pages > 0)), "real PDF must contain pages: {metadata}");
+    let extracted = read_pdf(&text, &[std::ffi::OsStr::new("-layout"), destination.as_os_str(), std::ffi::OsStr::new("-")]);
+    for expected in ["Captured heading π", "Editor revision42", "bold marker", "café", "Unicode café", "42", "Owned link"] {
+        assert!(extracted.contains(expected), "actual PDF content missing {expected}: {extracted}");
+    }
+    assert!(!extracted.contains("Disk revision must not replace"));
+    // Inspect real link annotations through Poppler, including compressed PDF
+    // objects; byte searching would incorrectly assume an uncompressed writer.
+    let urls = read_pdf(&info, &[std::ffi::OsStr::new("-url"), destination.as_os_str()]);
+    assert!(urls.contains("https://example.invalid/owned-document"));
+    assert_eq!(std::fs::read_to_string(&fixture.source).unwrap(), "# Disk revision must not replace editor content\n");
+    let stale = fixture.directory.path().join("stale.pdf");
+    let captured = fixture.export_format(&stale, false, "pdf").unwrap();
+    fixture.finish_producer(&captured);
+    fixture.app.tabs[fixture.index].state.doc.set_text("# Changed revision\n", &[], &[]).unwrap();
+    fixture.publish(&captured);
+    assert!(!stale.exists());
+    assert!(fixture.app.markdown_workspace.message.contains("not published"));
 }

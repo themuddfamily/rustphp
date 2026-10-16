@@ -28,6 +28,7 @@ pub struct Settings {
     pub mermaid: bool,
     pub plantuml: bool,
     pub pandoc: String,
+    pub pdf_engine: String,
     pub katex_assets: String,
     pub mermaid_script: String,
     pub plantuml_server: String,
@@ -49,6 +50,7 @@ impl Default for Settings {
             mermaid: false,
             plantuml: false,
             pandoc: "pandoc".into(),
+            pdf_engine: String::new(),
             katex_assets: "https://cdn.jsdelivr.net/npm/katex@0.16.22/dist".into(),
             mermaid_script: "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs"
                 .into(),
