@@ -26,7 +26,8 @@ use windows_sys::Win32::{
             InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
             WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED,
             CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
-            PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTUPINFOEXW,
+            PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES,
+            STARTUPINFOEXW,
         },
     },
 };
@@ -307,6 +308,9 @@ pub(crate) fn spawn(
     }
     let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
     startup.StartupInfo.cb = std::mem::size_of_val(&startup) as u32;
+    // Explicit NULL standard handles prevent redirected host stdio from being
+    // inherited past the pseudoconsole; Windows fills them from this ConPTY.
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     startup.lpAttributeList = attributes.pointer();
     let program = crate::process::resolve_program(program);
     let application = wide(program.as_os_str());
@@ -415,8 +419,9 @@ mod tests {
         Foundation::FILETIME,
         System::{
             Console::{
-                GetConsoleScreenBufferInfo, GetStdHandle, ReadConsoleW, WriteConsoleW,
-                CONSOLE_SCREEN_BUFFER_INFO, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+                GetConsoleMode, GetConsoleScreenBufferInfo, GetStdHandle, ReadConsoleW,
+                WriteConsoleW, CONSOLE_SCREEN_BUFFER_INFO, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+                STD_OUTPUT_HANDLE,
             },
             Threading::{
                 GetCurrentProcess, GetProcessTimes, OpenProcess, CREATE_NO_WINDOW,
@@ -476,6 +481,19 @@ mod tests {
                 std::thread::sleep(Duration::from_secs(1));
             }
         }
+        // The native supervisor redirects its own standard streams to files.
+        // Every ConPTY client stream must nevertheless be a real console handle.
+        for device in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let mut mode = 0;
+            assert_ne!(
+                unsafe { GetConsoleMode(GetStdHandle(device), &mut mode) },
+                0,
+                "ConPTY standard handle {device} bypassed its console: {}",
+                io::Error::last_os_error()
+            );
+        }
+        println!("RUSTPY_CONPTY_STDOUT");
+        eprintln!("RUSTPY_CONPTY_STDERR");
         let _descendant = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", PRODUCER, "--nocapture", "--test-threads=1"])
             .env("RUSTPY_WINDOWS_PTY_GRANDCHILD", "1")
@@ -604,6 +622,8 @@ mod tests {
                 );
                 std::thread::sleep(Duration::from_millis(5));
             };
+            assert!(session.console.text().contains("RUSTPY_CONPTY_STDOUT"));
+            assert!(session.console.text().contains("RUSTPY_CONPTY_STDERR"));
             assert!(!leader.retired() && !descendant.retired());
             let stamp = session.lifecycle_stamp();
             let job = stamp
