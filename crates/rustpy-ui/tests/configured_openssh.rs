@@ -197,9 +197,9 @@ fn configured_real_openssh_sdk_sftp_host_key_and_owned_retirement() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener); // sshd must own the actual listener; a bind race fails readiness.
-    // StrictModes rejects world-writable /tmp ancestors even for sealed private
-    // fixtures. Use the daemon's explicit read-only key command, preserving
-    // strict server modes and actual key authentication without user SSH files.
+                    // StrictModes rejects world-writable /tmp ancestors even for sealed private
+                    // fixtures. Use the daemon's explicit read-only key command, preserving
+                    // strict server modes and actual key authentication without user SSH files.
     assert!(Path::new("/usr/bin/cat").is_file());
     let server_config = root.join("sshd_config");
     let path = |name: &str| root.join(name).to_string_lossy().into_owned();

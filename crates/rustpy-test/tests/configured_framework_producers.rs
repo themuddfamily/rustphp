@@ -176,11 +176,9 @@ class Cases(unittest.TestCase):
             .find(|result| result.id == child)
             .unwrap_or_else(|| panic!("actual subtest child missing: {events:#?}"));
         assert_eq!(result.outcome, outcome);
-        assert!(
-            events
-                .iter()
-                .any(|event| matches!(event, TestEvent::Collected { id, .. } if id == &child))
-        );
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Collected { id, .. } if id == &child)));
         started_before_result(&events, &child);
     }
     assert_eq!(
@@ -191,13 +189,11 @@ class Cases(unittest.TestCase):
             .outcome,
         Outcome::Failed
     );
-    assert!(
-        records
-            .iter()
-            .any(|result| result.id.ends_with("::test_good")
-                && result.outcome == Outcome::Passed
-                && result.stdout.contains("ACTUAL_UNITTEST_GOOD"))
-    );
+    assert!(records
+        .iter()
+        .any(|result| result.id.ends_with("::test_good")
+            && result.outcome == Outcome::Passed
+            && result.stdout.contains("ACTUAL_UNITTEST_GOOD")));
     let summary = done(&events);
     assert_eq!(
         (summary.passed, summary.failed, summary.exit_code),
@@ -303,11 +299,9 @@ def actual_check(step, value):
         "native installed Lettuce must execute both scenarios: {events:#?}"
     );
     let records = results(&events);
-    assert!(
-        records
-            .iter()
-            .any(|result| result.id.ends_with("::passes") && result.outcome == Outcome::Passed)
-    );
+    assert!(records
+        .iter()
+        .any(|result| result.id.ends_with("::passes") && result.outcome == Outcome::Passed));
     assert!(records.iter().any(|result| result.id.ends_with("::fails")
         && result.outcome == Outcome::Failed
         && result.traceback.contains("ACTUAL_LETTUCE_FAILURE")));

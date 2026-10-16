@@ -292,9 +292,20 @@ impl IdeApp {
         }
     }
     fn data_file_command(&mut self, command: Command, ctx: &egui::Context) {
-        if matches!(command, Command::XmlSchema | Command::Dtd | Command::XPath | Command::ShellCheck | Command::Shfmt | Command::Taplo | Command::Prettier) {
+        if matches!(
+            command,
+            Command::XmlSchema
+                | Command::Dtd
+                | Command::XPath
+                | Command::ShellCheck
+                | Command::Shfmt
+                | Command::Taplo
+                | Command::Prettier
+        ) {
             if !self.data_owner_current() {
-                self.data_files.message = "Document changed; reopen its data tools before running an external tool".into();
+                self.data_files.message =
+                    "Document changed; reopen its data tools before running an external tool"
+                        .into();
                 return;
             }
             if matches!(command, Command::Shfmt | Command::Taplo | Command::Prettier) {
@@ -885,7 +896,8 @@ impl IdeApp {
             || !self.refresh_file_permissions(index)
             || self.tabs[index].state.doc.is_read_only()
         {
-            self.data_files.message = "Read-only document; data tools cannot modify its source".into();
+            self.data_files.message =
+                "Read-only document; data tools cannot modify its source".into();
             return false;
         }
         true
@@ -900,7 +912,11 @@ impl IdeApp {
                         tab.view.id == view
                             && tab.state.doc.identity() == document
                             && tab.state.doc.version() == version
-                            && tab.state.path.as_deref().unwrap_or(Path::new("untitled.json"))
+                            && tab
+                                .state
+                                .path
+                                .as_deref()
+                                .unwrap_or(Path::new("untitled.json"))
                                 == self.data_files.path.as_path()
                     })
             })
