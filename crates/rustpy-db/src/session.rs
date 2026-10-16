@@ -1,7 +1,10 @@
 //! Retained, bounded session owner: one connection and transaction per console.
 use crate::{workspace::*, QueryResult, Value};
 use anyhow::{bail, Context, Result};
-use odbc_api::{Cursor, ResultSetMetadata};
+use odbc_api::{
+    handles::{SqlText, Statement},
+    Cursor, ResultSetMetadata,
+};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -381,16 +384,37 @@ impl Backend {
                 statement.set_query_timeout_sec(timeout.clamp(1, 300))?;
                 let mut results = vec![];
                 let mut bytes = 0;
-                let mut cursor = statement.execute(sql, ())?;
-                if cursor.is_none() {
-                    drop(cursor);
-                    return Ok(vec![QueryResult {
-                        affected: statement.row_count()?,
-                        elapsed: query_started.elapsed(),
-                        ..Default::default()
-                    }]);
-                }
-                while let Some(mut current) = cursor {
+                // Keep the statement even when SQLExecDirect starts with a row
+                // count. Preallocated::execute returns None for that state and
+                // would hide any later SELECT/implicit result sets.
+                let mut handle = statement.into_handle();
+                // SAFETY: this freshly allocated statement has no bound buffers
+                // or parameters; SQL text is owned for the duration of the call.
+                unsafe { handle.exec_direct(&SqlText::new(sql)) }.into_result_bool(&handle)?;
+                loop {
+                    if cancel.load(Ordering::Acquire) {
+                        bail!("Canceled; transaction state should be checked before reuse");
+                    }
+                    let count = handle.num_result_cols().into_result(&handle)?;
+                    if count == 0 {
+                        let affected = handle.row_count().into_result(&handle)?;
+                        results.push(QueryResult {
+                            affected: usize::try_from(affected).ok(),
+                            elapsed: query_started.elapsed(),
+                            ..Default::default()
+                        });
+                        // SAFETY: no buffers are bound and SQLExecDirect or the
+                        // previous SQLMoreResults completed synchronously.
+                        if !unsafe { handle.more_results() }.into_result_bool(&handle)? {
+                            break;
+                        }
+                        anyhow::ensure!(results.len() < 32, "Query exceeds 32 result sets");
+                        continue;
+                    }
+                    anyhow::ensure!(count > 0, "Invalid ODBC result column count");
+                    // SAFETY: positive SQLNumResultCols proves cursor state;
+                    // this owner has exclusive access and no bound buffers.
+                    let mut current = unsafe { odbc_api::CursorImpl::new(handle) };
                     let start = Instant::now();
                     let columns = current
                         .column_names()?
@@ -431,10 +455,13 @@ impl Backend {
                     }
                     result.elapsed = query_started.elapsed().max(start.elapsed());
                     results.push(result);
-                    cursor = current.more_results()?;
-                    if results.len() >= 32 {
+                    handle = current.into_stmt();
+                    // SAFETY: row data was read synchronously and no pointers
+                    // to row or parameter buffers remain bound.
+                    if !unsafe { handle.more_results() }.into_result_bool(&handle)? {
                         break;
                     }
+                    anyhow::ensure!(results.len() < 32, "Query exceeds 32 result sets");
                 }
                 if results.is_empty() {
                     results.push(QueryResult::default());
