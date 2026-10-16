@@ -17,6 +17,7 @@ use crate::process_tree::ProcessTree;
 use rustpy_project::config::{RunConfig, RunConfigKind};
 use rustpy_project::interpreter::Interpreter;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+mod docker_lifecycle;
 
 /// Standard-input ownership and environment policy for a captured command.
 pub struct CommandInput {
@@ -75,6 +76,9 @@ pub struct RunSession {
     capture_cancel: Arc<AtomicBool>,
     readers: Arc<AtomicUsize>,
     pending_exit: Option<SessionStatus>,
+    docker_owner: Option<docker_lifecycle::Owner>,
+    local_retired: Arc<AtomicBool>,
+    launched: bool,
     pub finished_at: Option<Instant>,
     /// The configuration the session runs, as launched (macros expanded; set
     /// by [`RunSession::spawn`], `None` for a bare command line). Rerun of an
@@ -221,7 +225,15 @@ impl RunSession {
         interpreter: Option<&Interpreter>,
         project_root: &Path,
     ) -> RunSession {
-        let (program, args, cwd, env) = Self::command_for(cfg, interpreter, project_root);
+        let (program, mut args, cwd, env) = Self::command_for(cfg, interpreter, project_root);
+        let prepared = match docker_lifecycle::prepare(cfg, &program, &mut args, &cwd, &env) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let mut session = Self::failed_preparation(id, &cfg.name, error);
+                session.config = Some(cfg.clone());
+                return session;
+            }
+        };
         let mut session = if cfg.emulate_terminal {
             Self::spawn_pty_command_with_input(
                 id,
@@ -254,6 +266,33 @@ impl RunSession {
         }
         session.close_redirected_stdin(cfg, project_root);
         session.config = Some(cfg.clone());
+        if let Some(prepared) = prepared {
+            if session.status != SessionStatus::Running {
+                session.local_retired.store(true, Ordering::Release);
+            }
+            session.docker_owner = Some(prepared.start(session.local_retired.clone(), session.launched, session.tree.clone()));
+            // Even a local launch failure cannot publish completion while a
+            // daemon create request from a spawned CLI remains unresolved.
+            if session.status != SessionStatus::Running {
+                session.pending_exit = Some(std::mem::replace(&mut session.status, SessionStatus::Running));
+                session.finished_at = None;
+            }
+        }
+        session
+    }
+    fn failed_preparation(id: u64, name: &str, error: String) -> Self {
+        let (_, rx) = unbounded();
+        let (_, status_rx) = unbounded();
+        let mut session = Self {
+            id, name: name.into(), command_line: String::new(), started: Instant::now(),
+            status: SessionStatus::Failed(error.clone()), output: Vec::new(), console: ConsoleBuffer::default(),
+            output_bytes: 0, stdout_revision: 0, stderr_revision: 0, raw_limit: RAW_OUTPUT_LIMIT,
+            input_encoding: Encoding::Utf8, pty: None, tree: None,
+            capture_cancel: Arc::new(AtomicBool::new(false)), readers: Arc::new(AtomicUsize::new(0)),
+            pending_exit: None, docker_owner: None, local_retired: Arc::new(AtomicBool::new(true)), launched: false,
+            finished_at: Some(Instant::now()), config: None, child: None, rx, status_rx, stdin: None, redirected_input: false,
+        };
+        session.push_output(OutputChunk { kind: OutputKind::System, text: format!("{error}\n") });
         session
     }
 
@@ -342,6 +381,9 @@ impl RunSession {
             capture_cancel: Arc::new(AtomicBool::new(false)),
             readers: Arc::new(AtomicUsize::new(0)),
             pending_exit: None,
+            docker_owner: None,
+            local_retired: Arc::new(AtomicBool::new(false)),
+            launched: false,
             finished_at: None,
             config: None,
             child: None,
@@ -363,6 +405,7 @@ impl RunSession {
         ProcessTree::prepare(&mut cmd);
         match cmd.spawn() {
             Ok(mut child) => {
+                session.launched = true;
                 let tree = match ProcessTree::new(&mut child) {
                     Ok(tree) => Arc::new(tree),
                     Err(error) => {
@@ -409,7 +452,11 @@ impl RunSession {
                         session.readers.clone(),
                     );
                 }
+                let local_retired = session.local_retired.clone();
                 std::thread::spawn(move || {
+                    struct Retired(Arc<AtomicBool>);
+                    impl Drop for Retired { fn drop(&mut self) { self.0.store(true, Ordering::Release); } }
+                    let _retired = Retired(local_retired);
                     let status = loop {
                         let result = child
                             .lock()
@@ -463,7 +510,7 @@ impl RunSession {
     }
     pub fn lifecycle_stamp(&self) -> String {
         format!(
-            "run:{}:{}:readers={}:capture_cancel={}:pending_exit={:?}",
+            "run:{}:{}:readers={}:capture_cancel={}:pending_exit={:?}:docker={}",
             self.id,
             self.tree
                 .as_ref()
@@ -471,7 +518,8 @@ impl RunSession {
                 .unwrap_or_else(|| "no-process".into()),
             self.readers.load(Ordering::Acquire),
             self.capture_cancel.load(Ordering::Acquire),
-            self.pending_exit
+            self.pending_exit,
+            self.docker_owner.as_ref().map(|owner| owner.stamp()).unwrap_or_default()
         )
     }
     pub fn process_id(&self) -> Option<u32> {
@@ -635,6 +683,9 @@ impl RunSession {
             capture_cancel: Arc::new(AtomicBool::new(false)),
             readers: Arc::new(AtomicUsize::new(0)),
             pending_exit: None,
+            docker_owner: None,
+            local_retired: Arc::new(AtomicBool::new(false)),
+            launched: false,
             finished_at: None,
             config: None,
             child: None,
@@ -674,6 +725,7 @@ impl RunSession {
                     command.env(key, value);
                 }
                 let mut child = pair.slave.spawn_command(command)?;
+                session.launched = true;
                 drop(pair.slave);
                 let endpoints = (|| -> anyhow::Result<_> {
                     Ok((pair.master.try_clone_reader()?, pair.master.take_writer()?))
@@ -694,6 +746,7 @@ impl RunSession {
                 }
             };
             let mut child = parts.child;
+            session.launched = true;
             let reader = parts.reader;
             let writer = parts.writer;
             let master = parts.master;
@@ -716,7 +769,12 @@ impl RunSession {
                 session.capture_cancel.clone(),
                 session.readers.clone(),
             );
-            std::thread::spawn(move || loop {
+            let local_retired = session.local_retired.clone();
+            std::thread::spawn(move || {
+              struct Retired(Arc<AtomicBool>);
+              impl Drop for Retired { fn drop(&mut self) { self.0.store(true, Ordering::Release); } }
+              let _retired = Retired(local_retired);
+              loop {
                 let result = worker
                     .lock()
                     .map_err(|_| "Owned PTY child lock was poisoned".to_string())
@@ -733,6 +791,7 @@ impl RunSession {
                     }
                 }
                 std::thread::sleep(std::time::Duration::from_millis(30));
+              }
             });
             Ok(PtySession {
                 child,
@@ -816,6 +875,7 @@ impl RunSession {
                 }
             }
             if self.pending_exit.is_some()
+                && self.docker_owner.as_ref().is_none_or(|owner| owner.retired())
                 && self.readers.load(Ordering::Acquire) == 0
                 && self.rx.is_empty()
             {
@@ -848,6 +908,13 @@ impl RunSession {
         // A forced close must unblock a reader waiting on a full UI channel;
         // it keeps draining/discarding until the owned pipes reach EOF.
         self.capture_cancel.store(true, Ordering::Release);
+        if let Some(owner) = &self.docker_owner {
+            // Keep docker run alive until the daemon identity is resolved.
+            // The background owner removes that exact container before it
+            // requests local process-tree termination.
+            owner.stop();
+            return;
+        }
         let Some(tree) = &self.tree else {
             return;
         };
