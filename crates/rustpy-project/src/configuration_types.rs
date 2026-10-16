@@ -184,6 +184,10 @@ pub struct ConfigurationSpec {
     pub docker_resources: Option<crate::interpreter_remote::DockerResources>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_docker_build_resources: Option<LegacyDockerBuildResources>,
+    /// Run one independent Compose service in a fresh project owned by this session.
+    /// Ordinary named/external projects retain their existing lifecycle when false.
+    #[serde(default)]
+    pub compose_owned_project: bool,
     pub adapter_arguments: Vec<String>,
     pub debug_request: String,
     pub debug_options: serde_json::Value,
@@ -334,6 +338,7 @@ impl ConfigurationSpec {
             image: String::new(),
             service: String::new(),
             executable: PathBuf::new(),
+            compose_owned_project: false,
             docker_resources: None,
             legacy_docker_build_resources: None,
             adapter_arguments: Vec::new(),
@@ -350,6 +355,9 @@ impl ConfigurationSpec {
         self.kind.label()
     }
     pub fn validate(&self) -> Result<(), String> {
+        if self.compose_owned_project && self.kind != ConfigurationType::DockerCompose {
+            return Err("Isolated Compose ownership requires a Compose configuration".into());
+        }
         if let Some(resources) = &self.docker_resources {
             resources.validate()?;
             if self.kind != ConfigurationType::Docker {

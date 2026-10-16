@@ -57,10 +57,10 @@ pub(super) struct Prepared {
     token: String,
 }
 pub(super) struct Owner {
-    stop: Arc<AtomicBool>,
-    retired: Arc<AtomicBool>,
-    detail: Arc<Mutex<String>>,
-    unresolved: Arc<AtomicBool>,
+    pub(super) stop: Arc<AtomicBool>,
+    pub(super) retired: Arc<AtomicBool>,
+    pub(super) detail: Arc<Mutex<String>>,
+    pub(super) unresolved: Arc<AtomicBool>,
 }
 impl Owner {
     pub(super) fn stop(&self) {

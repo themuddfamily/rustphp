@@ -15,6 +15,12 @@ use std::{
 fn required(key: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| panic!("explicit {key} required"))
 }
+struct RestoreFile(PathBuf, Vec<u8>);
+impl Drop for RestoreFile {
+    fn drop(&mut self) {
+        std::fs::write(&self.0, &self.1).unwrap();
+    }
+}
 struct Compose {
     cli: String,
     root: tempfile::TempDir,
@@ -162,6 +168,9 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
         .unwrap();
     std::fs::write(root.path().join("input.txt"), "actual Compose π").unwrap();
     let limits = serde_json::json!({"image":image,"pull_policy":"never","network_mode":"none","cpuset":cpuset,"cpu_period":100000,"cpu_quota":200000,"environment":{"OMP_NUM_THREADS":"2","OPENBLAS_NUM_THREADS":"2"},"volumes":[{"type":"bind","source":root.path(),"target":"/work","read_only":true}],"working_dir":"/work","entrypoint":[]});
+    let mut failure = limits.clone();
+    failure["command"] =
+        serde_json::json!([nice, "-n", "10", "--", python, "-c", "raise SystemExit(7)"]);
     let mut probe = limits.clone();
     probe["command"] = serde_json::json!([nice, "-n", "10", "--", python, "-c", PROBE]);
     let mut sdk = limits;
@@ -172,12 +181,12 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
         "--",
         python,
         "-c",
-        "import time; time.sleep(300)"
+        "import time; print('RUSTPY_COMPOSE_READY',flush=True); time.sleep(300)"
     ]);
     std::fs::write(
         root.path().join("compose.yaml"),
         serde_json::to_vec_pretty(
-            &serde_json::json!({"name":project,"services":{"probe":probe,"sdk":sdk}}),
+            &serde_json::json!({"name":project,"services":{"probe":probe,"sdk":sdk,"failed":failure}}),
         )
         .unwrap(),
     )
@@ -278,11 +287,152 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
     let mut missing = candidate;
     missing.python = "/rustpy-absent-python".into();
     let failed = DiscoveryJob::remote(missing, adapters, true).unwrap();
-    assert!(failed
-        .receiver
-        .recv_timeout(Duration::from_secs(30))
-        .unwrap()
-        .is_err());
+    assert!(
+        failed
+            .receiver
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap()
+            .is_err()
+    );
+    // Keep the user's named SDK project alive: isolated cleanup must not touch it.
+    // Explicit isolated ownership uses fresh projects, leaving the user's named
+    // project semantics intact. The guard below does not know these project IDs.
+    for mode in ["fast", "failure", "immediate", "running", "drop"] {
+        let mut owned_spec = spec.clone();
+        owned_spec.compose_owned_project = true;
+        owned_spec.service = match mode {
+            "fast" => "probe",
+            "failure" => "failed",
+            _ => "sdk",
+        }
+        .into();
+        owned_spec.arguments = vec!["--no-build".into(), "--pull".into(), "never".into()];
+        let cfg = RunConfig {
+            type_options: Some(owned_spec.clone()),
+            working_dir: Some(fixture.root.path().into()),
+            env: [
+                ("DOCKER_HOST".into(), required("DOCKER_HOST")),
+                ("DOCKER_CONFIG".into(), required("DOCKER_CONFIG")),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let cfg = owned_spec
+            .materialize_at(&cfg, fixture.root.path())
+            .unwrap();
+        let mut session = RunSession::spawn(912, &cfg, None, fixture.root.path());
+        assert!(
+            session.owns_process(),
+            "preflight must retain RunPanel ownership"
+        );
+        if mode == "immediate" {
+            let start = Instant::now();
+            session.stop();
+            assert!(start.elapsed() < Duration::from_millis(100));
+        }
+        let deadline = Instant::now() + Duration::from_secs(75);
+        let mut output = String::new();
+        let mut stopped = mode == "immediate";
+        while session.owns_process() {
+            session.poll();
+            output = session
+                .output
+                .iter()
+                .map(|chunk| chunk.text.as_str())
+                .collect();
+            if (mode == "running" || mode == "drop") && output.contains("RUSTPY_COMPOSE_READY") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "owned Compose {mode} did not retire: {output}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let restore = if mode == "running" || mode == "drop" {
+            let path = fixture.root.path().join("compose.yaml");
+            let previous = std::fs::read(&path).unwrap();
+            std::fs::write(&path, "invalid: [changed after captured launch").unwrap();
+            Some(RestoreFile(path, previous))
+        } else {
+            None
+        };
+        if mode == "running" {
+            assert!(session.owns_process());
+            session.stop();
+            stopped = true;
+        }
+        let project = output
+            .lines()
+            .find_map(|line| line.strip_prefix("RUSTPY_COMPOSE_OWNED_PROJECT="))
+            .expect("captured owned project token")
+            .to_owned();
+        if mode == "drop" {
+            drop(session);
+        } else {
+            while session.owns_process() {
+                session.poll();
+                assert!(
+                    Instant::now() < deadline,
+                    "owned Compose cleanup timeout: {:?}",
+                    session.output
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            session.poll();
+            if !stopped {
+                assert_eq!(
+                    session.status,
+                    SessionStatus::Exited(if mode == "failure" { 7 } else { 0 }),
+                    "{:?}",
+                    session.output
+                );
+                if mode != "failure" {
+                    assert_probe(
+                        &session
+                            .output
+                            .iter()
+                            .map(|chunk| chunk.text.as_str())
+                            .collect::<String>(),
+                        &cpus,
+                    );
+                }
+            }
+        }
+        // Repeated observations AFTER terminal/Drop prove no later startup
+        // creation follows the explicit create→start fence. No cleanup fallback.
+        let mut absent_since = None;
+        loop {
+            let command = rustpy_deploy::CommandSpec::new(&fixture.cli).args([
+                "ps",
+                "-aq",
+                "--filter",
+                &format!("label=com.docker.compose.project={project}"),
+            ]);
+            let listed =
+                rustpy_deploy::exec::run_checked(&command, Duration::from_secs(15), |_| None)
+                    .unwrap()
+                    .stdout_text();
+            if mode == "drop" && !listed.trim().is_empty() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            assert!(
+                listed.trim().is_empty(),
+                "owned Compose project {project} survives {mode}"
+            );
+            if absent_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(2) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        drop(restore);
+        let named = fixture.run(&["ps", "-q", "sdk"]);
+        assert!(
+            !named.trim().is_empty(),
+            "isolated owner removed the user's named project"
+        );
+    }
     fixture.run(&["down", "--remove-orphans", "--timeout", "2"]);
     fixture.assert_absent();
 }
