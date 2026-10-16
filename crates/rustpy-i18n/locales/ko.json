@@ -987,5 +987,20 @@
   "Server Certificates": "서버 인증서",
   "Diagnostic Tools": "진단 도구",
   "Python External Documentation": "Python 외부 문서",
-  "Memory Indicator": "메모리 표시기"
+  "Memory Indicator": "메모리 표시기",
+  "Plots / SciView": "플롯 / SciView",
+  "Web Preview": "웹 미리보기",
+  "Attach to Local Python Process…": "로컬 Python 프로세스에 연결…",
+  "Compact Mode": "간결한 모드",
+  "Emacs": "Emacs 편집",
+  "Force Run to Cursor": "커서까지 강제 실행",
+  "Main Menu": "주 메뉴",
+  "Main Toolbar": "주 도구 모음",
+  "No background code analysis, completion popups while typing or semantic highlighting": "백그라운드 코드 분석, 입력 중 완성 팝업 및 의미 강조 표시 안 함",
+  "Prefer source declarations over stubs": "스텁보다 소스 선언 우선",
+  "Project Windows": "프로젝트 창",
+  "Python formatters": "Python 서식 도구",
+  "Quick Documentation on hover": "마우스를 올리면 빠른 문서 표시",
+  "Render Documentation Comments": "문서 주석 렌더링",
+  "Sticky Lines": "고정 줄"
 }

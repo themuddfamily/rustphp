@@ -1015,5 +1015,20 @@
   "Subpixel": "Subpíxel",
   "BGR horizontal subpixel order": "Orden horizontal de subpíxeles BGR",
   "Subpixel uses filtered RGB/BGR coverage from the font atlas. Use only with a matching horizontal-stripe display. Rotated, translucent text and transparent windows use grayscale; color emoji keep their colors.": "El modo subpíxel usa cobertura RGB/BGR filtrada del atlas de fuentes. Úselo solo con una pantalla de franjas horizontales compatible. El texto girado o translúcido y las ventanas transparentes usan escala de grises; los emojis de color conservan sus colores.",
-  "Text coverage modes require the native Glow renderer. Other renderers retain grayscale.": "Los modos de cobertura de texto requieren el renderizador nativo Glow. Los demás renderizadores conservan la escala de grises."
+  "Text coverage modes require the native Glow renderer. Other renderers retain grayscale.": "Los modos de cobertura de texto requieren el renderizador nativo Glow. Los demás renderizadores conservan la escala de grises.",
+  "Plots / SciView": "Gráficos / SciView",
+  "Web Preview": "Vista previa web",
+  "Attach to Local Python Process…": "Conectar a proceso local de Python…",
+  "Compact Mode": "Modo compacto",
+  "Emacs": "Emacs",
+  "Force Run to Cursor": "Forzar ejecución hasta el cursor",
+  "Main Menu": "Menú principal",
+  "Main Toolbar": "Barra de herramientas principal",
+  "No background code analysis, completion popups while typing or semantic highlighting": "Sin análisis de código en segundo plano, ventanas de completado al escribir ni resaltado semántico",
+  "Prefer source declarations over stubs": "Preferir declaraciones de origen a stubs",
+  "Project Windows": "Ventanas de proyecto",
+  "Python formatters": "Formateadores de Python",
+  "Quick Documentation on hover": "Documentación rápida al pasar el cursor",
+  "Render Documentation Comments": "Renderizar comentarios de documentación",
+  "Sticky Lines": "Líneas fijadas"
 }

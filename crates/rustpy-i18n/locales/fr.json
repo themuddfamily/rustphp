@@ -1015,5 +1015,20 @@
   "Subpixel": "Sous-pixel",
   "BGR horizontal subpixel order": "Ordre horizontal des sous-pixels BGR",
   "Subpixel uses filtered RGB/BGR coverage from the font atlas. Use only with a matching horizontal-stripe display. Rotated, translucent text and transparent windows use grayscale; color emoji keep their colors.": "Le mode sous-pixel utilise une couverture RVB/BGR filtrée de l’atlas de polices. À utiliser uniquement avec un écran à bandes horizontales correspondant. Le texte pivoté ou translucide et les fenêtres transparentes utilisent les niveaux de gris ; les emoji en couleur conservent leurs couleurs.",
-  "Text coverage modes require the native Glow renderer. Other renderers retain grayscale.": "Les modes de couverture du texte nécessitent le moteur natif Glow. Les autres moteurs conservent les niveaux de gris."
+  "Text coverage modes require the native Glow renderer. Other renderers retain grayscale.": "Les modes de couverture du texte nécessitent le moteur natif Glow. Les autres moteurs conservent les niveaux de gris.",
+  "Plots / SciView": "Graphiques / SciView",
+  "Web Preview": "Aperçu web",
+  "Attach to Local Python Process…": "S’attacher à un processus Python local…",
+  "Compact Mode": "Mode compact",
+  "Emacs": "Emacs",
+  "Force Run to Cursor": "Forcer l’exécution jusqu’au curseur",
+  "Main Menu": "Menu principal",
+  "Main Toolbar": "Barre d’outils principale",
+  "No background code analysis, completion popups while typing or semantic highlighting": "Désactive l’analyse du code en arrière-plan, les fenêtres de complétion pendant la saisie et la coloration sémantique",
+  "Prefer source declarations over stubs": "Préférer les déclarations source aux stubs",
+  "Project Windows": "Fenêtres de projet",
+  "Python formatters": "Formateurs Python",
+  "Quick Documentation on hover": "Documentation rapide au survol",
+  "Render Documentation Comments": "Afficher les commentaires de documentation enrichis",
+  "Sticky Lines": "Lignes épinglées"
 }

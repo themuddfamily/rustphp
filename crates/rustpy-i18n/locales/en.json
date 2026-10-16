@@ -1001,5 +1001,20 @@
   "Server Certificates": "Server Certificates",
   "Diagnostic Tools": "Diagnostic Tools",
   "Python External Documentation": "Python External Documentation",
-  "Memory Indicator": "Memory Indicator"
+  "Memory Indicator": "Memory Indicator",
+  "Plots / SciView": "Plots / SciView",
+  "Web Preview": "Web Preview",
+  "Attach to Local Python Process…": "Attach to Local Python Process…",
+  "Compact Mode": "Compact Mode",
+  "Emacs": "Emacs",
+  "Force Run to Cursor": "Force Run to Cursor",
+  "Main Menu": "Main Menu",
+  "Main Toolbar": "Main Toolbar",
+  "No background code analysis, completion popups while typing or semantic highlighting": "No background code analysis, completion popups while typing or semantic highlighting",
+  "Prefer source declarations over stubs": "Prefer source declarations over stubs",
+  "Project Windows": "Project Windows",
+  "Python formatters": "Python formatters",
+  "Quick Documentation on hover": "Quick Documentation on hover",
+  "Render Documentation Comments": "Render Documentation Comments",
+  "Sticky Lines": "Sticky Lines"
 }

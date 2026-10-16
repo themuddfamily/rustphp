@@ -987,5 +987,20 @@
   "Server Certificates": "服务器证书",
   "Diagnostic Tools": "诊断工具",
   "Python External Documentation": "Python 外部文档",
-  "Memory Indicator": "内存指示器"
+  "Memory Indicator": "内存指示器",
+  "Plots / SciView": "绘图 / SciView",
+  "Web Preview": "Web 预览",
+  "Attach to Local Python Process…": "附加到本地 Python 进程…",
+  "Compact Mode": "紧凑模式",
+  "Emacs": "Emacs 编辑",
+  "Force Run to Cursor": "强制运行到光标",
+  "Main Menu": "主菜单",
+  "Main Toolbar": "主工具栏",
+  "No background code analysis, completion popups while typing or semantic highlighting": "不进行后台代码分析、输入时弹出补全或语义高亮",
+  "Prefer source declarations over stubs": "优先导航到源声明而非存根",
+  "Project Windows": "项目窗口",
+  "Python formatters": "Python 格式化工具",
+  "Quick Documentation on hover": "悬停时显示快速文档",
+  "Render Documentation Comments": "渲染文档注释",
+  "Sticky Lines": "粘性行"
 }

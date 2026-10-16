@@ -1001,5 +1001,20 @@
   "Subpixel": "Subpixel",
   "BGR horizontal subpixel order": "Horizontale BGR-Subpixelreihenfolge",
   "Subpixel uses filtered RGB/BGR coverage from the font atlas. Use only with a matching horizontal-stripe display. Rotated, translucent text and transparent windows use grayscale; color emoji keep their colors.": "Subpixel verwendet gefilterte RGB/BGR-Abdeckung aus dem Schriftatlas. Nur mit einem passenden Bildschirm mit horizontalen Streifen verwenden. Gedrehter, durchscheinender Text und transparente Fenster verwenden Graustufen; farbige Emojis behalten ihre Farben.",
-  "Text coverage modes require the native Glow renderer. Other renderers retain grayscale.": "Textabdeckungsmodi erfordern den nativen Glow-Renderer. Andere Renderer behalten Graustufen bei."
+  "Text coverage modes require the native Glow renderer. Other renderers retain grayscale.": "Textabdeckungsmodi erfordern den nativen Glow-Renderer. Andere Renderer behalten Graustufen bei.",
+  "Plots / SciView": "Diagramme / SciView",
+  "Web Preview": "Webvorschau",
+  "Attach to Local Python Process…": "An lokalen Python-Prozess anhängen…",
+  "Compact Mode": "Kompaktmodus",
+  "Emacs": "Emacs",
+  "Force Run to Cursor": "Ausführung bis zum Cursor erzwingen",
+  "Main Menu": "Hauptmenü",
+  "Main Toolbar": "Hauptsymbolleiste",
+  "No background code analysis, completion popups while typing or semantic highlighting": "Keine Codeanalyse im Hintergrund, Vervollständigungs-Popups beim Tippen oder semantische Hervorhebung",
+  "Prefer source declarations over stubs": "Quelldeklarationen gegenüber Stubs bevorzugen",
+  "Project Windows": "Projektfenster",
+  "Python formatters": "Python-Formatierer",
+  "Quick Documentation on hover": "Schnelldokumentation beim Zeigen",
+  "Render Documentation Comments": "Dokumentationskommentare rendern",
+  "Sticky Lines": "Angeheftete Zeilen"
 }

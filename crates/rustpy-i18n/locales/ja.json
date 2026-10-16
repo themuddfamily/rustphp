@@ -987,5 +987,20 @@
   "Server Certificates": "サーバー証明書",
   "Diagnostic Tools": "診断ツール",
   "Python External Documentation": "Python 外部ドキュメント",
-  "Memory Indicator": "メモリインジケーター"
+  "Memory Indicator": "メモリインジケーター",
+  "Plots / SciView": "プロット / SciView",
+  "Web Preview": "Web プレビュー",
+  "Attach to Local Python Process…": "ローカル Python プロセスに接続…",
+  "Compact Mode": "コンパクトモード",
+  "Emacs": "Emacs 編集",
+  "Force Run to Cursor": "カーソルまで強制実行",
+  "Main Menu": "メインメニュー",
+  "Main Toolbar": "メインツールバー",
+  "No background code analysis, completion popups while typing or semantic highlighting": "バックグラウンド解析、入力中の補完ポップアップ、意味に基づく強調表示を無効化",
+  "Prefer source declarations over stubs": "スタブよりソースの宣言を優先",
+  "Project Windows": "プロジェクトウィンドウ",
+  "Python formatters": "Python フォーマッター",
+  "Quick Documentation on hover": "ホバー時にクイックドキュメントを表示",
+  "Render Documentation Comments": "ドキュメントコメントをレンダリング",
+  "Sticky Lines": "固定行"
 }
