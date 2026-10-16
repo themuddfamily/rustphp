@@ -118,6 +118,10 @@ pub struct Source {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tunnel {
+    /// Explicit local OpenSSH executable; empty preserves PATH lookup.
+    pub ssh_program: PathBuf,
+    /// Optional private OpenSSH configuration, selected by the user.
+    pub config_file: Option<PathBuf>,
     pub destination: String,
     pub local_port: u16,
     pub remote_host: String,

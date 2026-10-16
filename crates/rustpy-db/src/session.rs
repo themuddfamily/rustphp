@@ -1001,7 +1001,27 @@ impl TunnelProcess {
         {
             bail!("Invalid SSH tunnel endpoint");
         }
-        let mut command = std::process::Command::new("ssh");
+        let program = if t.ssh_program.as_os_str().is_empty() {
+            std::path::Path::new("ssh")
+        } else {
+            anyhow::ensure!(
+                t.ssh_program.is_absolute() && t.ssh_program.is_file(),
+                "Choose an existing absolute SSH executable"
+            );
+            t.ssh_program.as_path()
+        };
+        let mut command = std::process::Command::new(program);
+        if let Some(config) = &t.config_file {
+            anyhow::ensure!(
+                config.is_absolute()
+                    && config.is_file()
+                    && config
+                        .to_str()
+                        .is_some_and(|value| !value.chars().any(char::is_control)),
+                "Choose an existing absolute SSH config file without control characters"
+            );
+            command.arg("-F").arg(config);
+        }
         command
             .args([
                 "-N",
