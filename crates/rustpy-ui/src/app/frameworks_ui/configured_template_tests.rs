@@ -25,7 +25,7 @@ impl Drop for Fixture {
 impl Fixture {
     fn render(&mut self, path: &Path, key: usize, python: &Path) -> (i32, String) {
         self.app.open_file(path);
-        let source = std::fs::read_to_string(path).unwrap();
+        let source = self.app.tabs[self.app.active.unwrap()].state.doc.text();
         let id = self.app.next_session_id;
         self.app.framework_launch(key);
         let context = egui::Context::default();
@@ -43,6 +43,12 @@ impl Fixture {
             {
                 break;
             }
+            assert!(
+                self.app.run_workflows_pending(),
+                "framework launch refused before session publication: status={:?}, next_session_id={}, expected={id}",
+                self.app.status,
+                self.app.next_session_id,
+            );
             assert!(
                 Instant::now() < deadline,
                 "real framework workflow did not publish its captured session"
@@ -156,9 +162,9 @@ fn configured_mako_chameleon_render_unicode_expressions_and_report_template_erro
             "ExpressionError",
         ),
     ] {
-        std::fs::write(path, invalid).unwrap();
-        // Keep the editor and disk in agreement before invoking the saved-file
-        // renderer; the execution itself still comes only from the real engine.
+        // Edit through the document, then let the production launch save it.
+        // Writing the disk first would manufacture an external-change conflict
+        // against the editor's captured disk revision and correctly block Run.
         let index = fixture
             .app
             .tabs
