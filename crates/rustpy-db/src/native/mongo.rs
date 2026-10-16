@@ -107,7 +107,14 @@ pub(super) fn compare_filter(expected: Document) -> Result<Document> {
     let mut guards = vec![Bson::Document(
         doc! {"$eq":["$$ROOT",{"$literal":expected.clone()}]},
     )];
-    let mut budget = bson::to_vec(guards[0].as_document().expect("literal guard"))?.len();
+    // Charge the outer filter, repeated _id and BSON array element headers too.
+    // Sixteen bytes per guard exceeds the index/type/terminator overhead for
+    // the bounded 10000-element array. Refuse before accumulating the filter.
+    let mut budget = bson::to_vec(&doc! {"_id":{"$eq":id.clone()}})?.len()
+        + 128
+        + 16
+        + bson::to_vec(guards[0].as_document().expect("literal guard"))?.len();
+    ensure!(budget <= MAX_BYTES, "Mongo typed CAS filter exceeds 1 MiB");
     type_guards(
         Bson::String("$$ROOT".into()),
         &Bson::Document(expected),
@@ -159,7 +166,7 @@ fn type_guards(
         Bson::DbPointer(_) => "dbPointer",
     };
     let guard = doc! {"$eq":[{"$type":expression.clone()},kind]};
-    *budget = budget.saturating_add(bson::to_vec(&guard)?.len());
+    *budget = budget.saturating_add(bson::to_vec(&guard)?.len() + 16);
     ensure!(*budget <= MAX_BYTES, "Mongo typed CAS filter exceeds 1 MiB");
     guards.push(Bson::Document(guard));
     match expected {
