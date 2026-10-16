@@ -42,9 +42,10 @@ fn observe_children(program: &Path, seen: &mut BTreeMap<u32, u64>) {
                 .ok()
                 .as_deref()
                 == Some(program)
-                && let Some(start) = identity(pid)
             {
-                seen.insert(pid, start);
+                if let Some(start) = identity(pid) {
+                    seen.insert(pid, start);
+                }
             }
         }
     }
