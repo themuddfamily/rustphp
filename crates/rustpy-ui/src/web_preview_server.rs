@@ -251,6 +251,9 @@ pub fn web_asset(path: &Path) -> bool {
                 | "jpeg"
                 | "gif"
                 | "webp"
+                | "woff"
+                | "woff2"
+                | "ttf"
                 | "md"
                 | "markdown"
         )
@@ -338,6 +341,7 @@ fn mime(path: &Path) -> &'static str {
         "webp" => "image/webp",
         "woff" => "font/woff",
         "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
         _ => "application/octet-stream",
     }
 }
@@ -807,6 +811,36 @@ mod tests {
         }
         server.reap();
         assert!(TcpStream::connect_timeout(&server.address, Duration::from_millis(100)).is_err());
+    }
+    #[test]
+    fn font_assets_keep_correct_types_and_root_traversal_and_size_guards() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let state = state();
+        for (extension, mime) in [("woff", "font/woff"), ("woff2", "font/woff2"), ("ttf", "font/ttf")] {
+            let path = root.join(format!("owned.{extension}"));
+            std::fs::write(&path, "owned font route bytes").unwrap();
+            assert!(web_asset(&path), "saved font edits must invalidate the preview");
+            let response = exchange(&root, &state, &format!("/cap/owned.{extension}"), "");
+            assert!(response.starts_with("HTTP/1.1 200"));
+            assert!(response.contains(&format!("Content-Type: {mime}")));
+            assert!(response.ends_with("owned font route bytes"));
+        }
+        let huge = root.join("oversize.woff2");
+        std::fs::File::create(&huge).unwrap().set_len(32 * 1024 * 1024 + 1).unwrap();
+        assert!(exchange(&root, &state, "/cap/oversize.woff2", "").starts_with("HTTP/1.1 413"));
+        assert!(exchange(&root, &state, "/cap/%2e%2e/owned.ttf", "").starts_with("HTTP/1.1 404"));
+        assert!(exchange(&root, &state, "/unadmitted/owned.woff2", "").starts_with("HTTP/1.1 403"));
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let secret = outside.path().join("outside.ttf");
+            std::fs::write(&secret, "must not escape canonical preview root").unwrap();
+            std::os::unix::fs::symlink(&secret, root.join("escaped.ttf")).unwrap();
+            let response = exchange(&root, &state, "/cap/escaped.ttf", "");
+            assert!(response.starts_with("HTTP/1.1 404"));
+            assert!(!response.contains("must not escape"));
+        }
     }
     #[test]
     fn markdown_http_preview_uses_renderer_and_relative_host_assets() {
