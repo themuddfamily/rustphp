@@ -392,6 +392,24 @@ fn oauth2_real_token_exchange_authorizes_resource_and_refuses_failed_or_missing_
     }
 }
 
+struct OwnedHandshake;
+impl tungstenite::handshake::server::Callback for OwnedHandshake {
+    fn on_request(
+        self,
+        request: &tungstenite::handshake::server::Request,
+        mut response: tungstenite::handshake::server::Response,
+    ) -> Result<tungstenite::handshake::server::Response, tungstenite::handshake::server::ErrorResponse> {
+        assert_eq!(request.uri().path(), "/events");
+        assert_eq!(request.headers()["x-captured"], "owned");
+        assert!(request.headers().contains_key("sec-websocket-key"));
+        response.headers_mut().insert(
+            "x-accepted",
+            tungstenite::http::HeaderValue::from_static("owned"),
+        );
+        Ok(response)
+    }
+}
+
 #[test]
 #[ignore = "explicit actual WebSocket upgrade, bidirectional frames and rejection acceptance"]
 fn websocket_real_upgrade_frames_live_queue_and_handshake_refusal() {
@@ -400,21 +418,8 @@ fn websocket_real_upgrade_frames_live_queue_and_handshake_refusal() {
         let Some(stream) = accept(&listener, &stop) else {
             return false;
         };
-        let mut socket = tungstenite::accept_hdr(
-            stream,
-            |request: &tungstenite::handshake::server::Request,
-             mut response: tungstenite::handshake::server::Response| {
-                assert_eq!(request.uri().path(), "/events");
-                assert_eq!(request.headers()["x-captured"], "owned");
-                assert!(request.headers().contains_key("sec-websocket-key"));
-                response.headers_mut().insert(
-                    "x-accepted",
-                    tungstenite::http::HeaderValue::from_static("owned"),
-                );
-                Ok(response)
-            },
-        )
-        .expect("real WebSocket server handshake");
+        let mut socket = tungstenite::accept_hdr(stream, OwnedHandshake)
+            .expect("real WebSocket server handshake");
         assert_eq!(
             socket.read().unwrap().into_text().unwrap().as_str(),
             "subscribe π"
