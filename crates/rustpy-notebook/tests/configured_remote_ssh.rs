@@ -128,13 +128,45 @@ fn configured_private_ssh_notebook_cell_host_refusal_and_physical_retirement() {
         .expect("admitted private daemon must be live");
     assert_eq!(daemon.start, receipt["daemon_start"].as_str().unwrap());
     let daemon_config = root.join("sshd_config");
+    let daemon_program = PathBuf::from(receipt["daemon_program"].as_str().unwrap());
+    assert!(daemon_program.is_absolute() && daemon_program.is_file());
+    assert_eq!(
+        receipt["daemon_argv"],
+        serde_json::json!([daemon_program, "-D", "-e", "-f", daemon_config]),
+        "root-owned provider receipt must bind the exact Popen invocation"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&daemon_config).unwrap(),
+        receipt["daemon_config_snapshot"].as_str().unwrap(),
+        "private configuration must remain the captured provider input"
+    );
+    let daemon_executable = std::fs::read_link(format!("/proc/{}/exe", daemon.pid)).unwrap();
+    assert_eq!(
+        daemon_executable,
+        std::fs::canonicalize(&daemon_program).unwrap(),
+        "live executable must match the admitted daemon"
+    );
     let command = std::fs::read(format!("/proc/{}/cmdline", daemon.pid)).unwrap();
     assert!(
-        command
-            .split(|byte| *byte == 0)
-            .any(|arg| arg == daemon_config.as_os_str().as_encoded_bytes()),
-        "daemon must actually use this private configuration"
+        command.len() <= 8192,
+        "unexpected daemon command/title size"
     );
+    let arguments: Vec<_> = command
+        .split(|byte| *byte == 0)
+        .filter(|argument| !argument.is_empty())
+        .map(|argument| String::from_utf8_lossy(argument).into_owned())
+        .collect();
+    // OpenSSH replaces argv storage with its listener title after startup.
+    // The root Popen receipt plus live PID/start/executable bind authority;
+    // /proc title is corroborating context, not an immutable argv array.
+    let title = arguments.join(" ");
+    assert!(
+        arguments.iter().any(|argument| Path::new(argument) == daemon_config)
+            || (title.contains("[listener]")
+                && title.contains(daemon_config.to_str().unwrap())),
+        "daemon title must corroborate captured private configuration; bounded actual /proc layout={arguments:?}"
+    );
+    assert!(present(&daemon), "daemon identity changed during admission");
     let ssh = selected("RUSTPY_TEST_SSH");
     let python = selected("RUSTPY_JUPYTER_TEST_PYTHON");
     assert_eq!(receipt["python"].as_str(), python.to_str());
