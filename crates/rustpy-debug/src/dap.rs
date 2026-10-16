@@ -162,6 +162,9 @@ impl DapClient {
         timeout: Duration,
         listener: Option<TcpListener>,
     ) -> anyhow::Result<Self> {
+        // Reclaim already-finished dropped clients before applying the live
+        // transport limit, including non-UI callers without a frame poll.
+        let _ = poll_retiring_transports();
         let permit = TransportPermit::acquire()?;
         let workers = Arc::new(Workers::default());
         let peer_workers = workers.clone();
@@ -302,7 +305,7 @@ impl DapClient {
         self.is_retired()
     }
     pub fn lifecycle_id(&self) -> u64 {
-        self.permit.as_ref().expect("live DAP transport permit").0
+        self.permit.as_ref().expect("live DAP transport permit").id
     }
     pub fn is_retired(&self) -> bool {
         let retired = self.workers.poll();
