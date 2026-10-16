@@ -791,14 +791,18 @@ mod tests {
         assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
         assert!(response.contains("Content-Type: text/css"));
         assert!(response.ends_with("body { color: red; }"));
-        assert!(request("/forged-capability/folder%20%CE%BB/index%20%CF%80.html")
-            .starts_with("HTTP/1.1 403"));
-        assert!(request(&format!("/{}/%2e%2e/secret", server.token))
-            .starts_with("HTTP/1.1 404"));
+        assert!(
+            request("/forged-capability/folder%20%CE%BB/index%20%CF%80.html")
+                .starts_with("HTTP/1.1 403")
+        );
+        assert!(request(&format!("/{}/%2e%2e/secret", server.token)).starts_with("HTTP/1.1 404"));
         server.cancel();
         let deadline = Instant::now() + Duration::from_secs(2);
         while server.running() {
-            assert!(Instant::now() < deadline, "owned preview host did not retire");
+            assert!(
+                Instant::now() < deadline,
+                "owned preview host did not retire"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
         server.reap();

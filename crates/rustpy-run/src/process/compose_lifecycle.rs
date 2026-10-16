@@ -962,10 +962,10 @@ mod tests {
         }
         assert_eq!(edges.get("normalized"), Some(&true));
         assert_eq!(edges.get("optional"), Some(&false));
-        assert!(
-            service_dependencies(&serde_json::json!({"volumes_from":["container:external:ro"]}))
-                .is_err()
-        );
+        assert!(service_dependencies(
+            &serde_json::json!({"volumes_from":["container:external:ro"]})
+        )
+        .is_err());
         assert!(service_dependencies(&serde_json::json!({"pid":"service:"})).is_err());
         assert!(
             service_dependencies(&serde_json::json!({"network_mode":"host","ipc":"private"}))

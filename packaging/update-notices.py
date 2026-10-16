@@ -52,18 +52,22 @@ SOURCES = [
      'packaging/LICENSE-webpki-roots.txt'),
     ('borrow-or-share 0.2.4 — MIT No Attribution',
      'packaging/LICENSE-borrow-or-share.txt'),
+    ('Native database client dependency additions',
+     'packaging/NOTICE-native-database-dependencies.txt'),
 ]
 HEADER = """RustPy — bundled third-party resource notices
 ============================================
 
 Generated from retained repository notices by packaging/update-notices.py.
 This bundle preserves the texts below verbatim; headings identify their sources.
-It covers the listed embedded resources and locally vendored GUI sources, not
+It covers the listed embedded resources, locally vendored GUI sources and native
+database client dependency additions, not
 an exhaustive Cargo dependency-license report. Dependency attribution review
 and cargo-deny remain separate release checks. The Black test corpus is not a
 runtime resource; its license/provenance remain beside the source fixtures.
-Externally installed debugpy, Python packages and database drivers are not
-bundled by this notice file.
+Externally installed debugpy, Python packages, database servers and vendor ODBC
+drivers are not bundled by this notice file. Native Rust database clients are
+covered by the retained dependency supplement below.
 """
 
 
