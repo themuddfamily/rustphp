@@ -862,7 +862,8 @@ mod tests {
                     },
                 ),
             ]
-            .into(),
+            .into_iter()
+            .collect(),
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1000., 720.),
