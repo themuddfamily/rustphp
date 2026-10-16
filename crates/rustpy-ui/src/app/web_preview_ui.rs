@@ -400,9 +400,19 @@ impl IdeApp {
         let project_safe_mode = self.project_safe_mode();
         self.web_preview.context = Some(ctx.clone());
         self.web_preview.rect = None;
-        // Keep the native child mapped while GTK dispatches its frame-clock /
-        // paint events. Current-frame layout decides hiding in finish_frame;
-        // an unconditional hide here would make every GTK pump run unmapped.
+        // Ordinary frames must pump GTK while the child remains mapped.
+        // Known modal/quit owners suppress it now: the quit guard returns
+        // before finish_frame, and native children otherwise cover that guard.
+        if project_safe_mode
+            || !matches!(self.dialog, Dialog::None)
+            || self.choice.is_some()
+            || egui::Popup::is_any_open(ctx)
+            || self.coordinated_quit_active()
+            || self.coordinated_quit_committed
+            || self.exit_requested
+        {
+            self.web_preview.host.hide();
+        }
         if self
             .web_preview
             .parent
@@ -480,7 +490,8 @@ impl IdeApp {
             && self.choice.is_none()
             && !egui::Popup::is_any_open(ctx)
             && !self.coordinated_quit_active()
-            && !self.coordinated_quit_committed;
+            && !self.coordinated_quit_committed
+            && !self.exit_requested;
         if visible {
             if let Some((viewport, rect)) = self.web_preview.rect {
                 let Some(window) = eframe::native_window::get(ctx, viewport) else {
@@ -871,6 +882,56 @@ mod tests {
             app.web_preview.host.hide_requests(),
             4,
             "safe mode still suppresses native content"
+        );
+    }
+    #[test]
+    fn quit_guard_early_return_suppresses_native_child_before_ordinary_frame_finalization() {
+        let mut app = IdeApp::new_welcome(Settings::default());
+        app.settings.confirm_exit = true;
+        let transaction = "web-preview-native-quit-consent";
+        assert!(matches!(
+            app.prepare_coordinated_quit(transaction),
+            super::super::window_lifecycle::QuitProgress::PendingProcesses { .. }
+        ));
+        let ctx = egui::Context::default();
+        let mut guard_rendered = false;
+        let mut ordinary_frame_finished = false;
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 720.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                app.web_preview_begin_frame(ui.ctx());
+                // Match the production early return, using its actual guard UI.
+                if app.coordinated_quit_active() || app.coordinated_quit_committed {
+                    app.coordinated_quit_guard_ui(ui.ctx());
+                    guard_rendered = true;
+                    return;
+                }
+                ordinary_frame_finished = true;
+                app.web_preview_finish_frame(ui.ctx());
+            },
+        );
+        assert!(guard_rendered && !ordinary_frame_finished);
+        assert_eq!(
+            app.web_preview.host.hide_requests(),
+            1,
+            "quit consent must suppress the native child despite its early return"
+        );
+        assert_eq!(
+            app.abort_coordinated_quit(transaction),
+            super::super::window_lifecycle::QuitProgress::Aborted
+        );
+        let before = app.web_preview.host.hide_requests();
+        app.web_preview_begin_frame(&ctx);
+        assert_eq!(
+            app.web_preview.host.hide_requests(),
+            before,
+            "cancelled quit restores ordinary mapped GTK dispatch"
         );
     }
     #[test]
