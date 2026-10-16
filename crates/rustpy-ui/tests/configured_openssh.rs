@@ -9,7 +9,7 @@ use rustpy_deploy::{
     SftpTransport, SshTarget, Transport,
 };
 use rustpy_project::interpreter_remote::{discover_configured, RemoteCandidate, RemoteKind};
-use rustpy_run::ProcessOwner;
+use rustpy_run::process_owner::ProcessOwner;
 
 fn executable(name: &str) -> PathBuf {
     let path = PathBuf::from(
