@@ -1195,3 +1195,7 @@ mod legacy_action_targets {
         assert_eq!(legacy_framework_target(root.path(), 9), "web2py.py");
     }
 }
+
+#[cfg(test)]
+#[path = "frameworks_ui/configured_legacy_tests.rs"]
+mod configured_legacy_tests;
