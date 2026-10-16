@@ -63,12 +63,7 @@ struct Worker {
     result: Receiver<Result<String, String>>,
 }
 impl Worker {
-    fn start(
-        root: PathBuf,
-        args: Vec<String>,
-        environment: GitEnv,
-        secrets: Vec<String>,
-    ) -> Self {
+    fn start(root: PathBuf, args: Vec<String>, environment: GitEnv, secrets: Vec<String>) -> Self {
         let (tx, result) = mpsc::channel();
         let thread = std::thread::spawn(move || {
             // This public API dispatches to the same selected built-in network
@@ -147,7 +142,10 @@ fn operation(
     let environment = GitEnv {
         vars: server.env(&root.join("not-an-askpass-executable"), job),
     };
-    let mut secrets = vec![(*passphrase).to_string(), key.to_string_lossy().into_owned()];
+    let mut secrets = vec![
+        (*passphrase).to_string(),
+        key.to_string_lossy().into_owned(),
+    ];
     if let Ok(token) = std::env::var("RUSTPY_BUILTIN_SSH_TOKEN") {
         secrets.push(token);
     }

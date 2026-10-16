@@ -47,8 +47,10 @@ impl Host {
         self.hide_requests.set(self.hide_requests.get() + 1);
         #[cfg(feature = "native-web-preview")]
         if self.visible.get()
-            && let Some(view) = &self.view
-            && view.set_visible(false).is_ok()
+            && self
+                .view
+                .as_ref()
+                .is_some_and(|view| view.set_visible(false).is_ok())
         {
             self.visible.set(false);
         }

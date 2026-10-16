@@ -301,9 +301,9 @@ mod ownership_tests {
     use windows_sys::Win32::{
         Foundation::{FILETIME, WAIT_OBJECT_0},
         System::Threading::{
-            CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess,
-            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-            WaitForSingleObject,
+            GetCurrentProcess, GetProcessTimes, OpenProcess, WaitForSingleObject,
+            CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
         },
     };
 

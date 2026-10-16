@@ -221,10 +221,17 @@ fn configured_poetry_task_locks_installs_probes_and_reuses_private_sdk() {
         std::env::var("RUSTPY_ENVIRONMENT_MANAGERS_ADMITTED").as_deref(),
         Ok("1")
     );
-    let base = PathBuf::from(std::env::var_os("RUSTPY_ENVIRONMENT_PYTHON").expect("absolute selected SDK required"));
-    let poetry = PathBuf::from(std::env::var_os("RUSTPY_POETRY_CLI").expect("absolute real Poetry CLI required"));
+    let base = PathBuf::from(
+        std::env::var_os("RUSTPY_ENVIRONMENT_PYTHON").expect("absolute selected SDK required"),
+    );
+    let poetry = PathBuf::from(
+        std::env::var_os("RUSTPY_POETRY_CLI").expect("absolute real Poetry CLI required"),
+    );
     for provider in [&base, &poetry] {
-        assert!(provider.is_absolute() && provider.is_file(), "missing admitted provider: {provider:?}");
+        assert!(
+            provider.is_absolute() && provider.is_file(),
+            "missing admitted provider: {provider:?}"
+        );
     }
     if let Some(private) = std::env::var_os("RUSTPY_POETRY_FIXTURE_CHILD") {
         let private = PathBuf::from(private);
@@ -234,14 +241,26 @@ fn configured_poetry_task_locks_installs_probes_and_reuses_private_sdk() {
             ("POETRY_CACHE_DIR", "cache"),
             ("VIRTUALENV_OVERRIDE_APP_DATA", "virtualenv"),
         ] {
-            assert_eq!(std::env::var_os(key).map(PathBuf::from), Some(private.join(leaf)));
+            assert_eq!(
+                std::env::var_os(key).map(PathBuf::from),
+                Some(private.join(leaf))
+            );
         }
-        assert_eq!(std::env::var("POETRY_VIRTUALENVS_IN_PROJECT").as_deref(), Ok("true"));
-        assert_eq!(std::env::var("POETRY_VIRTUALENVS_OPTIONS_NO_PIP").as_deref(), Ok("true"));
+        assert_eq!(
+            std::env::var("POETRY_VIRTUALENVS_IN_PROJECT").as_deref(),
+            Ok("true")
+        );
+        assert_eq!(
+            std::env::var("POETRY_VIRTUALENVS_OPTIONS_NO_PIP").as_deref(),
+            Ok("true")
+        );
         let root = private.join("Poetry project π");
         std::fs::create_dir(&root).unwrap();
         let wheel = root.join("rustpy_poetry_payload-1.0-py3-none-any.whl");
-        python(&base, &root, r#"import sys, zipfile
+        python(
+            &base,
+            &root,
+            r#"import sys, zipfile
 files = {
  'rustpy_poetry_payload.py': 'VALUE = 42\nTEXT = "π"\n',
  'rustpy_poetry_payload-1.0.dist-info/METADATA': 'Metadata-Version: 2.1\nName: rustpy-poetry-payload\nVersion: 1.0\n',
@@ -250,8 +269,12 @@ files = {
 files['rustpy_poetry_payload-1.0.dist-info/RECORD'] = ''.join(name + ',,\n' for name in files) + 'rustpy_poetry_payload-1.0.dist-info/RECORD,,\n'
 with zipfile.ZipFile(sys.argv[1], 'w') as archive:
  for name, content in files.items(): archive.writestr(name, content)
-"#, &[&wheel]);
-        std::fs::write(root.join("pyproject.toml"), r#"[tool.poetry]
+"#,
+            &[&wheel],
+        );
+        std::fs::write(
+            root.join("pyproject.toml"),
+            r#"[tool.poetry]
 name = "rustpy-poetry-project"
 version = "1.0"
 description = "Private real-provider acceptance"
@@ -260,40 +283,73 @@ package-mode = false
 [tool.poetry.dependencies]
 python = ">=3.10,<4.0"
 rustpy-poetry-payload = { path = "rustpy_poetry_payload-1.0-py3-none-any.whl" }
-"#).unwrap();
+"#,
+        )
+        .unwrap();
         let location = root.join(".venv");
         let request = Request {
-            root: root.clone(), manager: Manager::Poetry, existing: false,
-            executable: poetry.clone(), base, location: location.clone(),
-            python_version: String::new(), inherit_site_packages: false, install: true,
+            root: root.clone(),
+            manager: Manager::Poetry,
+            existing: false,
+            executable: poetry.clone(),
+            base,
+            location: location.clone(),
+            python_version: String::new(),
+            inherit_site_packages: false,
+            install: true,
         };
         assert!(Task::start(request.clone(), false).is_err());
         assert!(!location.exists());
         // Produce the genuine dependency lock without creating an environment:
         // the public Task, not preparation, must create the selected SDK.
         let mut command = Command::new(&poetry);
-        command.args(["lock", "--no-interaction"])
-            .env("POETRY_VIRTUALENVS_CREATE", "false").current_dir(&root);
-        supervised_tool(&mut command, &CancellationToken::new(), Duration::from_secs(120), 1024 * 1024)
-            .expect("real offline Poetry lock preparation failed");
-        assert!(!location.exists(), "lock preparation must not create the SDK");
-        let lock_before = std::fs::read(root.join("poetry.lock")).expect("real Poetry must produce a lockfile");
+        command
+            .args(["lock", "--no-interaction"])
+            .env("POETRY_VIRTUALENVS_CREATE", "false")
+            .current_dir(&root);
+        supervised_tool(
+            &mut command,
+            &CancellationToken::new(),
+            Duration::from_secs(120),
+            1024 * 1024,
+        )
+        .expect("real offline Poetry lock preparation failed");
+        assert!(
+            !location.exists(),
+            "lock preparation must not create the SDK"
+        );
+        let lock_before =
+            std::fs::read(root.join("poetry.lock")).expect("real Poetry must produce a lockfile");
         let mut task = OwnedTask::start(request.clone());
         let (created, progress) = complete(&mut task);
-        assert_eq!(progress.len(), 2, "public Task must execute env use and install");
+        assert_eq!(
+            progress.len(),
+            2,
+            "public Task must execute env use and install"
+        );
         assert!(created.is_venv);
         assert_eq!(created.path, location.join("bin/python"));
         assert_eq!(created.prefix, location);
-        assert_eq!(std::fs::read(root.join("poetry.lock")).unwrap(), lock_before);
+        assert_eq!(
+            std::fs::read(root.join("poetry.lock")).unwrap(),
+            lock_before
+        );
         let observed: serde_json::Value = serde_json::from_slice(&python(
             &created.path, &root,
             "import json, os, sys, rustpy_poetry_payload as p; print(json.dumps([p.VALUE, p.TEXT, sys.executable, sys.prefix, os.getcwd()]))",
             &[],
         )).unwrap();
-        assert_eq!(observed, serde_json::json!([42, "π", created.path, location, root]));
+        assert_eq!(
+            observed,
+            serde_json::json!([42, "π", created.path, location, root])
+        );
         let other = private.join("second project π");
         std::fs::create_dir(&other).unwrap();
-        let mut reuse = OwnedTask::start(Request { existing: true, root: other.clone(), ..request });
+        let mut reuse = OwnedTask::start(Request {
+            existing: true,
+            root: other.clone(),
+            ..request
+        });
         let (reused, progress) = complete(&mut reuse);
         assert!(progress.is_empty());
         assert_eq!(reused.path, created.path);
@@ -311,18 +367,32 @@ rustpy-poetry-payload = { path = "rustpy_poetry_payload-1.0-py3-none-any.whl" }
     }
     // Isolate manager variables in a genuine test-binary child: never mutate
     // process-global environment while Rust's test harness is multithreaded.
-    let temporary_root = PathBuf::from(std::env::var_os("TMPDIR").expect("private TMPDIR required"));
+    let temporary_root =
+        PathBuf::from(std::env::var_os("TMPDIR").expect("private TMPDIR required"));
     assert!(temporary_root.is_absolute() && temporary_root.is_dir());
-    let private = tempfile::Builder::new().prefix("configured-poetry-").tempdir_in(temporary_root).unwrap();
+    let private = tempfile::Builder::new()
+        .prefix("configured-poetry-")
+        .tempdir_in(temporary_root)
+        .unwrap();
     for leaf in ["config", "cache", "virtualenv", "tmp"] {
         std::fs::create_dir(private.path().join(leaf)).unwrap();
     }
     let mut child = Command::new(std::env::current_exe().unwrap());
-    child.args([SELECTOR, "--ignored", "--exact", "--nocapture", "--test-threads=1"])
+    child
+        .args([
+            SELECTOR,
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("RUSTPY_POETRY_FIXTURE_CHILD", private.path())
         .env("POETRY_CONFIG_DIR", private.path().join("config"))
         .env("POETRY_CACHE_DIR", private.path().join("cache"))
-        .env("VIRTUALENV_OVERRIDE_APP_DATA", private.path().join("virtualenv"))
+        .env(
+            "VIRTUALENV_OVERRIDE_APP_DATA",
+            private.path().join("virtualenv"),
+        )
         .env("TMPDIR", private.path().join("tmp"))
         .env("POETRY_VIRTUALENVS_IN_PROJECT", "true")
         .env("POETRY_VIRTUALENVS_CREATE", "true")
@@ -332,7 +402,9 @@ rustpy-poetry-payload = { path = "rustpy_poetry_payload-1.0-py3-none-any.whl" }
         .env("POETRY_NO_INTERACTION", "1")
         .env("POETRY_INSTALLER_PARALLEL", "false")
         .env("POETRY_INSTALLER_MAX_WORKERS", "2")
-        .env_remove("VIRTUAL_ENV").env_remove("CONDA_PREFIX").env_remove("CONDA_DEFAULT_ENV");
+        .env_remove("VIRTUAL_ENV")
+        .env_remove("CONDA_PREFIX")
+        .env_remove("CONDA_DEFAULT_ENV");
     // Nested supervised manager processes own separate process groups. Never
     // hard-kill this controller at an outer deadline while its OwnedTask is
     // draining those owners. Retain the controller and its directory until it
@@ -352,10 +424,18 @@ rustpy-poetry-payload = { path = "rustpy_poetry_payload-1.0-py3-none-any.whl" }
         }
     }
     let mut controller = OwnedController {
-        child: child.spawn().expect("start isolated actual Poetry acceptance"),
+        child: child
+            .spawn()
+            .expect("start isolated actual Poetry acceptance"),
         reaped: false,
     };
-    let status = controller.child.wait().expect("reap actual Poetry controller");
+    let status = controller
+        .child
+        .wait()
+        .expect("reap actual Poetry controller");
     controller.reaped = true;
-    assert!(status.success(), "isolated actual Poetry acceptance failed: {status}");
+    assert!(
+        status.success(),
+        "isolated actual Poetry acceptance failed: {status}"
+    );
 }

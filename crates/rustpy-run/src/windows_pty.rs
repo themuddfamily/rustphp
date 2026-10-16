@@ -415,11 +415,11 @@ mod tests {
         Foundation::FILETIME,
         System::{
             Console::{
-                CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo, GetStdHandle, ReadConsoleW,
-                STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, WriteConsoleW,
+                GetConsoleScreenBufferInfo, GetStdHandle, ReadConsoleW, WriteConsoleW,
+                CONSOLE_SCREEN_BUFFER_INFO, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
             },
             Threading::{
-                CREATE_NO_WINDOW, GetCurrentProcess, GetProcessTimes, OpenProcess,
+                GetCurrentProcess, GetProcessTimes, OpenProcess, CREATE_NO_WINDOW,
                 PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
             },
         },
