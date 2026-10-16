@@ -398,7 +398,10 @@ impl tungstenite::handshake::server::Callback for OwnedHandshake {
         self,
         request: &tungstenite::handshake::server::Request,
         mut response: tungstenite::handshake::server::Response,
-    ) -> Result<tungstenite::handshake::server::Response, tungstenite::handshake::server::ErrorResponse> {
+    ) -> Result<
+        tungstenite::handshake::server::Response,
+        tungstenite::handshake::server::ErrorResponse,
+    > {
         assert_eq!(request.uri().path(), "/events");
         assert_eq!(request.headers()["x-captured"], "owned");
         assert!(request.headers().contains_key("sec-websocket-key"));
