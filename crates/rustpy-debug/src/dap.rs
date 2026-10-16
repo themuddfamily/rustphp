@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{bounded, Receiver, Sender};
-use serde_json::{json, Value};
+use crossbeam_channel::{Receiver, Sender, bounded};
+use serde_json::{Value, json};
 
 /// An incoming protocol message.
 #[derive(Clone, Debug)]
@@ -432,7 +432,7 @@ fn read_messages(stream: TcpStream, tx: &Sender<Message>) -> std::io::Result<()>
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "Unknown DAP message type",
-                ))
+                ));
             }
         };
         tx.send_timeout(message, Duration::from_secs(2))
@@ -629,21 +629,47 @@ mod reverse_listener_ownership_tests {
     use super::*;
     #[test]
     fn dropping_pending_listener_releases_its_port_synchronously() {
-        // Keep the OS-selected listener bound throughout admission. A
-        // reserve/drop/rebind handoff lets parallel fixtures claim that port.
         let listener = DapClient::listen("127.0.0.1:0", Duration::from_secs(30)).unwrap();
-        let address = listener
-            .listener
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        // Retain the same slot, never a clone of the kernel listener. Revoking
+        // it must be synchronous even while the accepting worker owns its Arc.
+        let owned = listener.listener.clone();
+        #[cfg(target_os = "linux")]
+        fn kernel_listens(inode: u64) -> bool {
+            let inode = inode.to_string();
+            std::fs::read_to_string("/proc/net/tcp")
+                .expect("Linux kernel TCP listener inventory")
+                .lines()
+                .skip(1)
+                .any(|line| {
+                    let fields = line.split_whitespace().collect::<Vec<_>>();
+                    fields.len() > 9 && fields[3] == "0A" && fields[9] == inode
+                })
+        }
+        #[cfg(target_os = "linux")]
+        let inode = {
+            use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+            let slot = owned.lock().unwrap();
+            let fd = slot.as_ref().unwrap().as_raw_fd();
+            std::fs::metadata(format!("/proc/self/fd/{fd}"))
+                .expect("capture the owned listener socket inode")
+                .ino()
+        };
+        #[cfg(target_os = "linux")]
+        assert!(kernel_listens(inode), "owned socket must actually listen");
         drop(listener);
-        let rebound =
-            TcpListener::bind(address).expect("cancelled reverse debugger must release port");
-        drop(rebound);
+        assert!(
+            owned.lock().unwrap().is_none(),
+            "Drop must revoke the listener slot synchronously"
+        );
+        // A vacant numeric port can immediately be claimed by another test or
+        // process. Assert closure of OUR kernel socket, not continued vacancy.
+        // Other platforms retain the shared-slot/RAII ownership assertion above;
+        // this Linux kernel oracle does not claim native Windows acceptance.
+        #[cfg(target_os = "linux")]
+        assert!(
+            !kernel_listens(inode),
+            "cancelled reverse debugger socket must no longer listen"
+        );
     }
 }
 
