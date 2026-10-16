@@ -767,6 +767,8 @@ pub struct Server {
     _lock: Option<InstanceLock>,
     registration: Arc<Mutex<crate::window_registry::Registration>>,
     quit_state: Arc<Mutex<Option<QuitStateStamp>>>,
+    #[cfg(test)]
+    before_transport_shutdown: Option<(mpsc::Sender<bool>, mpsc::Receiver<()>)>,
 }
 
 impl std::fmt::Debug for Server {
@@ -845,6 +847,8 @@ impl Server {
             _lock: lock,
             registration,
             quit_state,
+            #[cfg(test)]
+            before_transport_shutdown: None,
         })
     }
 
@@ -947,13 +951,21 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::SeqCst);
         if let Ok(mut registration) = self.registration.lock() {
             // Client/accept threads may still retain this Arc after the logical
             // window closes. Release its discovery lease now, rather than leave
             // a busy, recordless registration until the last thread exits.
             let _ = registration.detach_from_discovery();
         }
+        // Revoke discovery before the accept loop can reject a challenge. If
+        // transport shutdown wins first, a concurrent observer can receive a
+        // reset while both the published record and its OS lease still say live.
+        #[cfg(test)]
+        if let Some((paused, release)) = self.before_transport_shutdown.take() {
+            let _ = paused.send(self.shutdown.load(Ordering::SeqCst));
+            let _ = release.recv();
+        }
+        self.shutdown.store(true, Ordering::SeqCst);
         // Wake the accept loop so its thread ends.
         let _ = TcpStream::connect_timeout(
             &SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)),
@@ -2215,6 +2227,64 @@ mod control_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shutdown_revokes_discovery_before_stopping_its_endpoint() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut server = Server::start_secondary(directory.path()).unwrap();
+        let info = crate::window_registry::live_windows(directory.path())
+            .unwrap()
+            .pop()
+            .unwrap();
+        let (paused_tx, paused_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        server.before_transport_shutdown = Some((paused_tx, release_rx));
+        struct PausedDrop {
+            release: Option<mpsc::Sender<()>>,
+            thread: Option<std::thread::JoinHandle<()>>,
+        }
+        impl Drop for PausedDrop {
+            fn drop(&mut self) {
+                // Assertion/error unwinding also releases and joins the owner.
+                self.release.take();
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
+            }
+        }
+        let mut dropping = PausedDrop {
+            release: Some(release_tx),
+            thread: Some(std::thread::spawn(move || drop(server))),
+        };
+        // The channel fixes the schedule at the real Drop boundary: discovery
+        // has been revoked, but the accept loop must still answer an already
+        // observed endpoint. No sleeps or repeated connection attempts.
+        let already_shutdown = paused_rx.recv().unwrap();
+        let discovery = crate::window_registry::live_windows(directory.path());
+        let proof = crate::window_registry::verify_endpoint(&info);
+        let record_absent = !directory
+            .path()
+            .join("windows")
+            .join(&info.id)
+            .join("window.json")
+            .exists();
+        dropping.release.take();
+        dropping.thread.take().unwrap().join().unwrap();
+        assert!(
+            !already_shutdown,
+            "discovery must precede transport shutdown"
+        );
+        assert!(record_absent, "the published hint must already be revoked");
+        assert!(discovery.unwrap().is_empty());
+        assert_eq!(
+            proof.unwrap().id,
+            info.id,
+            "the endpoint still answers proof"
+        );
+        assert!(crate::window_registry::live_windows(directory.path())
+            .unwrap()
+            .is_empty());
+    }
 
     #[test]
     fn incoming_busy_is_an_explicit_rejection_without_primary_retry_or_wait_ack() {
