@@ -997,24 +997,19 @@ mod configured_execution_tests {
         assert_eq!(app.tabs[index].state.doc.text(), "x");
         assert_eq!(app.tabs[index].state.language, Language::Json);
         let diagnostics = &app.tabs[index].state.plugin_diagnostics.as_ref().unwrap().1;
-        assert!(
-            diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.message.contains("Guest-produced diagnostic"))
-        );
+        assert!(diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("Guest-produced diagnostic")));
         assert!(app.open_plugin_completion(true));
-        assert!(
-            app.completion
-                .items
-                .iter()
-                .any(|item| item.label.as_str() == "guest_value")
-        );
+        assert!(app
+            .completion
+            .items
+            .iter()
+            .any(|item| item.label.as_str() == "guest_value"));
         assert!(crate::plugin_host::color_scheme("Actual Guest Theme").is_some());
-        assert!(
-            crate::plugin_host::keymap_names()
-                .iter()
-                .any(|name| name == "Actual Guest Keys")
-        );
+        assert!(crate::plugin_host::keymap_names()
+            .iter()
+            .any(|name| name == "Actual Guest Keys"));
         app.scheme = super::super::settings_ui::scheme_by_name("Actual Guest Theme").unwrap();
         app.settings.editor.color_scheme = app.scheme.name.clone();
         app.settings.keymap = "Actual Guest Keys".into();
@@ -1109,17 +1104,15 @@ mod configured_execution_tests {
         denied.capabilities.remove(&Capability::DocumentWrite);
         write_manifest(&denied);
         let denied_grant = runtime::digest(&source, &denied).unwrap();
-        assert!(
-            runtime::invoke(
-                &source,
-                &denied,
-                &denied_grant,
-                request,
-                &app.settings.plugins
-            )
-            .unwrap_err()
-            .contains("DocumentWrite")
-        );
+        assert!(runtime::invoke(
+            &source,
+            &denied,
+            &denied_grant,
+            request,
+            &app.settings.plugins
+        )
+        .unwrap_err()
+        .contains("DocumentWrite"));
         app.queue_plugin_action(ID, "actual.replace");
         app.plugin_runtime_tick(&ctx);
         assert!(app.plugin_runtime.pending.is_some());

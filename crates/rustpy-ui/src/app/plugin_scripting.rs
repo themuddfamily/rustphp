@@ -365,8 +365,8 @@ fn supervised_script(
     use std::{
         process::Stdio,
         sync::{
-            Arc,
             atomic::{AtomicBool, Ordering},
+            Arc,
         },
         time::Instant,
     };
@@ -534,34 +534,28 @@ mod admission_tests {
     #[test]
     fn supervised_scripts_bound_both_pipes_and_retire_on_timeout() {
         let token = rustpy_core::CancellationToken::new();
-        assert!(
-            supervised_script(
-                &mut fixture_command("pipes"),
-                &token,
-                Duration::from_secs(5),
-                1024
-            )
-            .is_err()
-        );
-        assert!(
-            supervised_script(
-                &mut fixture_command("timeout"),
-                &token,
-                Duration::from_millis(100),
-                1024
-            )
-            .is_err()
-        );
+        assert!(supervised_script(
+            &mut fixture_command("pipes"),
+            &token,
+            Duration::from_secs(5),
+            1024
+        )
+        .is_err());
+        assert!(supervised_script(
+            &mut fixture_command("timeout"),
+            &token,
+            Duration::from_millis(100),
+            1024
+        )
+        .is_err());
         token.cancel();
-        assert!(
-            supervised_script(
-                &mut fixture_command("timeout"),
-                &token,
-                Duration::from_secs(5),
-                1024
-            )
-            .is_err()
-        );
+        assert!(supervised_script(
+            &mut fixture_command("timeout"),
+            &token,
+            Duration::from_secs(5),
+            1024
+        )
+        .is_err());
     }
     #[cfg(target_os = "linux")]
     #[test]
@@ -686,36 +680,31 @@ print('Actual Python transcript π')
         app.run_ide_script(None);
         assert!(app.plugin_runtime.script.pending.is_some());
         finish(&mut app, &ctx);
-        assert!(
-            app.plugin_runtime
-                .script
-                .message
-                .contains("Actual Python IDE API publication")
-        );
-        assert!(
-            app.plugin_runtime
-                .script
-                .message
-                .contains("Actual Python transcript π")
-        );
+        assert!(app
+            .plugin_runtime
+            .script
+            .message
+            .contains("Actual Python IDE API publication"));
+        assert!(app
+            .plugin_runtime
+            .script
+            .message
+            .contains("Actual Python transcript π"));
         assert_eq!(app.tabs[index].state.doc.text(), "x");
-        assert!(
-            app.tabs[index]
-                .state
-                .plugin_diagnostics
-                .as_ref()
-                .unwrap()
-                .1
-                .iter()
-                .any(|diagnostic| diagnostic.message.contains("Actual Python diagnostic"))
-        );
+        assert!(app.tabs[index]
+            .state
+            .plugin_diagnostics
+            .as_ref()
+            .unwrap()
+            .1
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("Actual Python diagnostic")));
         assert!(app.open_plugin_completion(true));
-        assert!(
-            app.completion
-                .items
-                .iter()
-                .any(|item| item.label.as_str() == "actual_python_value")
-        );
+        assert!(app
+            .completion
+            .items
+            .iter()
+            .any(|item| item.label.as_str() == "actual_python_value"));
         let mut painted = Vec::new();
         for frame in 0..4 {
             // A newly opened egui window first measures its content. Give it
