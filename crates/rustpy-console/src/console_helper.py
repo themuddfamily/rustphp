@@ -348,7 +348,17 @@ def do_complete(req):
             line_start = code.rfind("\n", 0, cursor) + 1
             line_end = code.find("\n", cursor)
             line = code[line_start:line_end if line_end >= 0 else len(code)]
-            fragment, candidates = IPYTHON.complete("", line, cursor - line_start)
+            # IPython's common-fragment API deliberately excludes Jedi results,
+            # while use_jedi=True also removes its Python namespace matcher.
+            # Select the compatible Python matcher for this serialized request
+            # only; leave the user's interactive completion preference intact.
+            completer = IPYTHON.Completer
+            use_jedi = completer.use_jedi
+            try:
+                completer.use_jedi = False
+                fragment, candidates = IPYTHON.complete("", line, cursor - line_start)
+            finally:
+                completer.use_jedi = use_jedi
             head = code[line_start:cursor]
             # Our protocol replaces only the final identifier. Never widen that
             # edit for IPython path/string/magic matchers with different spans.
