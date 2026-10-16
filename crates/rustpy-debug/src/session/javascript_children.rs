@@ -46,7 +46,7 @@ struct ChildSession {
 }
 
 impl DebugSession {
-    fn start_javascript_child(&mut self, seq: u64, arguments: &Value) -> bool {
+    pub(super) fn start_javascript_child(&mut self, seq: u64, arguments: &Value) -> bool {
         if !self.is_javascript_adapter() {
             return false;
         }
@@ -143,7 +143,7 @@ impl DebugSession {
         true
     }
 
-    fn poll_javascript_children(&mut self) -> bool {
+    pub(super) fn poll_javascript_children(&mut self) -> bool {
         if self.javascript_children.passive {
             return false;
         }
@@ -302,7 +302,7 @@ impl DebugSession {
         }
     }
 
-    fn stop_javascript_children(&mut self) {
+    pub(super) fn stop_javascript_children(&mut self) {
         if self.javascript_children.stopped {
             return;
         }
