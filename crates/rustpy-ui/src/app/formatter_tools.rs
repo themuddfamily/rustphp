@@ -603,6 +603,215 @@ mod tests {
         }
     }
     #[cfg(unix)]
+    const REAL_TOOLS: [&str; 5] = ["black", "ruff", "isort", "autopep8", "yapf"];
+
+    #[cfg(unix)]
+    fn configured_executable(variable: &str) -> PathBuf {
+        let path = PathBuf::from(
+            std::env::var_os(variable)
+                .unwrap_or_else(|| panic!("configured acceptance requires {variable}")),
+        );
+        assert!(
+            path.is_absolute() && path.is_file(),
+            "{variable} must name an installed executable: {}",
+            path.display()
+        );
+        path
+    }
+
+    #[cfg(unix)]
+    fn real_fixture(
+        tool: &str,
+        module: bool,
+    ) -> (
+        tempfile::TempDir,
+        IdeApp,
+        PathBuf,
+        &'static str,
+        &'static str,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("m.py");
+        let (source, expected) = if tool == "isort" {
+            ("import sys\nimport os\n", "import os\nimport sys\n")
+        } else {
+            ("x=1\n", "x = 1\n")
+        };
+        std::fs::write(&path, source).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(directory.path());
+        let config = settings
+            .code_style
+            .external_formatters
+            .iter_mut()
+            .find(|config| config.tool == tool)
+            .unwrap();
+        config.executable = if module {
+            String::new()
+        } else {
+            configured_executable(&format!("RUSTPY_TEST_{}", tool.to_ascii_uppercase()))
+                .to_string_lossy()
+                .into_owned()
+        };
+        config.arguments = match tool {
+            "black" | "ruff" => "--line-length 88",
+            "isort" => "--profile black",
+            "autopep8" => "--max-line-length 88",
+            "yapf" => "--style pep8",
+            _ => unreachable!(),
+        }
+        .into();
+        config.on_save = true;
+        config.on_reformat = true;
+        settings.code_style.formatter = tool.into();
+        let mut app = IdeApp::new(settings, Some(directory.path().to_owned()));
+        if module {
+            let python = configured_executable("RUSTPY_TEST_FORMATTER_PYTHON");
+            app.project.as_mut().unwrap().interpreter = Some(rustpy_project::Interpreter {
+                prefix: python.parent().unwrap().parent().unwrap().to_path_buf(),
+                path: python,
+                version: String::new(),
+                sys_path: Vec::new(),
+                is_venv: true,
+                platform: std::env::consts::OS.into(),
+                kind: "configured formatter acceptance".into(),
+            });
+        }
+        app.open_file(&path);
+        (directory, app, path, source, expected)
+    }
+
+    #[cfg(unix)]
+    fn accept_real_formatters(module: bool) {
+        for tool in REAL_TOOLS {
+            let (_directory, mut app, path, source, expected) = real_fixture(tool, module);
+            let index = app.active.unwrap();
+            // Actual Reformat admission and async publication, not a direct peer invocation.
+            app.reformat_code();
+            assert!(
+                app.bg.external_formatter.is_some(),
+                "{tool}: {:?}",
+                app.status
+            );
+            finish(&mut app);
+            assert_eq!(
+                app.tabs[index].state.doc.text(),
+                expected,
+                "{tool}: {:?}",
+                app.status
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+            assert!(
+                app.tabs[index].state.undo(),
+                "{tool} must publish one undoable edit"
+            );
+            assert_eq!(app.tabs[index].state.doc.text(), source);
+            assert!(
+                !app.tabs[index].state.undo(),
+                "{tool} must not publish multiple undo units"
+            );
+            app.settings.code_style.format_on_save = true;
+            assert!(app.save_tab(index), "{tool}: {:?}", app.status);
+            assert_eq!(app.tabs[index].state.doc.text(), expected);
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                expected,
+                "{tool} save must publish actual provider output"
+            );
+            // Changing the captured source before polling must never publish old output.
+            app.start_external_formatter(tool, false);
+            assert!(app.bg.external_formatter.is_some());
+            app.tabs[index]
+                .state
+                .doc
+                .set_text("changed=2\n", &[], &[])
+                .unwrap();
+            finish(&mut app);
+            assert_eq!(app.tabs[index].state.doc.text(), "changed=2\n");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+            app.start_external_formatter(tool, false);
+            app.bg
+                .external_formatter
+                .as_ref()
+                .expect("configured provider admitted")
+                .handle
+                .cancel();
+            finish(&mut app);
+            assert_eq!(
+                app.tabs[index].state.doc.text(),
+                "changed=2\n",
+                "cancelled {tool} cannot publish"
+            );
+            app.settings
+                .code_style
+                .external_formatters
+                .iter_mut()
+                .find(|config| config.tool == tool)
+                .unwrap()
+                .file_masks = "*.txt".into();
+            app.start_external_formatter(tool, false);
+            assert!(
+                app.bg.external_formatter.is_none(),
+                "mask exclusion must refuse before launch"
+            );
+            app.safe_mode = true;
+            assert!(
+                app.external_formatter_command(index, tool, false).is_err(),
+                "{tool} requires trust even when explicitly configured"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "configured acceptance: real RUSTPY_TEST_BLACK/RUFF/ISORT/AUTOPEP8/YAPF executables required"]
+    fn installed_formatter_executables_reformat_save_undo_and_refuse_stale_results() {
+        accept_real_formatters(false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "configured acceptance: RUSTPY_TEST_FORMATTER_PYTHON must have all five real formatter modules installed"]
+    fn installed_formatter_modules_reformat_save_undo_and_refuse_stale_results() {
+        accept_real_formatters(true);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "configured acceptance: real RUSTPY_TEST_RUFF executable required"]
+    fn installed_ruff_check_imports_real_diagnostics_without_changing_source() {
+        let (_directory, mut app, path, _, _) = real_fixture("ruff", false);
+        let source = "import os\n";
+        let index = app.active.unwrap();
+        app.tabs[index]
+            .state
+            .doc
+            .set_text(source, &[], &[])
+            .unwrap();
+        app.settings
+            .code_style
+            .external_formatters
+            .iter_mut()
+            .find(|config| config.tool == "ruff")
+            .unwrap()
+            .arguments = "--select F401".into();
+        app.start_external_formatter("ruff", true);
+        assert!(app.bg.external_formatter.is_some());
+        finish(&mut app);
+        assert!(
+            app.tabs[index]
+                .state
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.code == "Ruff/F401"),
+            "{:?}",
+            app.status
+        );
+        assert_eq!(app.tabs[index].state.doc.text(), source);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "x=1\n");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn all_five_tools_apply_snapshot_once_and_undo_without_writing_disk() {
         for tool in ["black", "ruff", "isort", "autopep8", "yapf"] {
