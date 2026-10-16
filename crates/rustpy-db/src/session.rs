@@ -1244,6 +1244,111 @@ impl Backend {
         }
     }
 }
+fn ssh_forward_host(host: &str) -> Result<String> {
+    anyhow::ensure!(
+        !host.is_empty()
+            && !host.starts_with('-')
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':')),
+        "Invalid SSH forwarding host"
+    );
+    Ok(if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.into()
+    })
+}
+
+fn ssh_command_base(t: &Tunnel) -> Result<std::process::Command> {
+    anyhow::ensure!(
+        !t.destination.is_empty()
+            && !t.destination.starts_with('-')
+            && t.destination.chars().all(|c| c.is_ascii_alphanumeric()
+                || matches!(c, '.' | '-' | '_' | '@' | ':' | '[' | ']' | '+')),
+        "Invalid SSH destination"
+    );
+    let program = if t.ssh_program.as_os_str().is_empty() {
+        std::path::Path::new("ssh")
+    } else {
+        anyhow::ensure!(
+            t.ssh_program.is_absolute()
+                && t.ssh_program.is_file()
+                && t.ssh_program
+                    .to_str()
+                    .is_some_and(|s| !s.chars().any(char::is_control)),
+            "Choose an existing absolute SSH executable without control characters"
+        );
+        t.ssh_program.as_path()
+    };
+    let mut command = std::process::Command::new(program);
+    if let Some(config) = &t.config_file {
+        validate_ssh_file(config)?;
+        command.arg("-F").arg(config);
+    }
+    command.args([
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-o",
+        "ConnectTimeout=15",
+    ]);
+    if !t.identity.as_os_str().is_empty() {
+        let identity = capture_ssh_file(&t.identity)?;
+        command.arg("-i").arg(identity);
+    }
+    if !t.known_hosts.as_os_str().is_empty() {
+        let known_hosts = capture_ssh_file(&t.known_hosts)?;
+        command.arg("-o").arg(format!(
+            "UserKnownHostsFile=\"{}\"",
+            known_hosts
+                .to_string_lossy()
+                .replace('\\', "\\\\")
+                .replace('\"', "\\\"")
+        ));
+    }
+    Ok(command)
+}
+fn capture_ssh_file(path: &std::path::Path) -> Result<std::path::PathBuf> {
+    // Preserve legacy relative identity/known-hosts selections, while freezing
+    // the existing file's absolute authority before a consumer changes cwd.
+    let captured = std::fs::canonicalize(path).context("Capture selected SSH file")?;
+    validate_ssh_file(&captured)?;
+    Ok(captured)
+}
+fn validate_ssh_file(path: &std::path::Path) -> Result<()> {
+    anyhow::ensure!(
+        path.is_absolute()
+            && path.is_file()
+            && path
+                .to_str()
+                .is_some_and(|s| !s.chars().any(char::is_control)),
+        "Choose an existing absolute SSH file without control characters"
+    );
+    Ok(())
+}
+
+/// Build a strict SSH stdio-forward command without spawning it. The caller
+/// owns captured trust/configuration authority, stdio and physical retirement.
+/// Original TLS hostname/SNI stays with that caller's protocol client.
+pub(crate) fn captured_ssh_command(
+    t: &Tunnel,
+    target_host: &str,
+    target_port: u16,
+) -> Result<std::process::Command> {
+    anyhow::ensure!(target_port > 0, "Invalid SSH forwarding port");
+    let mut command = ssh_command_base(t)?;
+    command
+        .arg("-W")
+        .arg(format!("{}:{target_port}", ssh_forward_host(target_host)?))
+        .arg(&t.destination);
+    Ok(command)
+}
+
 struct TunnelProcess(Option<std::process::Child>);
 impl TunnelProcess {
     fn open(tunnel: Option<&Tunnel>) -> Result<Self> {
@@ -1257,53 +1362,13 @@ impl TunnelProcess {
         {
             bail!("Invalid SSH tunnel endpoint");
         }
-        let program = if t.ssh_program.as_os_str().is_empty() {
-            std::path::Path::new("ssh")
-        } else {
-            anyhow::ensure!(
-                t.ssh_program.is_absolute() && t.ssh_program.is_file(),
-                "Choose an existing absolute SSH executable"
-            );
-            t.ssh_program.as_path()
-        };
-        let mut command = std::process::Command::new(program);
-        if let Some(config) = &t.config_file {
-            anyhow::ensure!(
-                config.is_absolute()
-                    && config.is_file()
-                    && config
-                        .to_str()
-                        .is_some_and(|value| !value.chars().any(char::is_control)),
-                "Choose an existing absolute SSH config file without control characters"
-            );
-            command.arg("-F").arg(config);
-        }
-        command
-            .args([
-                "-N",
-                "-T",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "StrictHostKeyChecking=yes",
-                "-o",
-                "ExitOnForwardFailure=yes",
-                "-o",
-                "ConnectTimeout=15",
-                "-L",
-            ])
-            .arg(format!(
-                "127.0.0.1:{}:{}:{}",
-                t.local_port, t.remote_host, t.remote_port
-            ));
-        if !t.identity.as_os_str().is_empty() {
-            command.arg("-i").arg(&t.identity);
-        }
-        if !t.known_hosts.as_os_str().is_empty() {
-            command
-                .arg("-o")
-                .arg(format!("UserKnownHostsFile={}", t.known_hosts.display()));
-        }
+        let mut command = ssh_command_base(t)?;
+        command.args(["-N", "-L"]).arg(format!(
+            "127.0.0.1:{}:{}:{}",
+            t.local_port,
+            ssh_forward_host(&t.remote_host)?,
+            t.remote_port
+        ));
         command
             .arg(&t.destination)
             .stdin(std::process::Stdio::null())
@@ -1467,6 +1532,49 @@ fn read_only_statement(d: Dialect, enabled: bool) -> Result<&'static str> {
 #[cfg(test)]
 mod workspace_session_tests {
     use super::*;
+    #[test]
+    fn captured_ssh_stdio_command_keeps_strict_policy_and_exact_forwarding_args() {
+        let fixture = tempfile::tempdir().unwrap();
+        let config = fixture.path().join("ssh config");
+        let key = fixture.path().join("identity");
+        let hosts = fixture.path().join("known hosts");
+        for path in [&config, &key, &hosts] {
+            std::fs::write(path, "fixture").unwrap();
+        }
+        let tunnel = Tunnel {
+            destination: "owned@127.0.0.1".into(),
+            config_file: Some(config.clone()),
+            identity: key.clone(),
+            known_hosts: hosts.clone(),
+            ..Default::default()
+        };
+        let command = captured_ssh_command(&tunnel, "2001:db8::1", 6380).unwrap();
+        let args = command
+            .get_args()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(command.get_program(), "ssh");
+        assert!(args
+            .windows(2)
+            .any(|a| a == ["-F", config.to_str().unwrap()]));
+        assert!(args.windows(2).any(|a| a == ["-i", key.to_str().unwrap()]));
+        assert!(args.iter().any(|a| a == "StrictHostKeyChecking=yes"));
+        assert!(args.iter().any(|a| a == "BatchMode=yes"));
+        assert!(args
+            .iter()
+            .any(|a| a == &format!("UserKnownHostsFile=\"{}\"", hosts.display())));
+        assert!(args.windows(2).any(|a| a == ["-W", "[2001:db8::1]:6380"]));
+        assert_eq!(args.last().unwrap(), "owned@127.0.0.1");
+        assert!(!args.iter().any(|a| a == "-N" || a == "-L"));
+        assert!(captured_ssh_command(&tunnel, "host;touch owned", 6380).is_err());
+        assert!(captured_ssh_command(&tunnel, "127.0.0.1", 0).is_err());
+        let malicious = Tunnel {
+            destination: "-oStrictHostKeyChecking=no".into(),
+            ..tunnel
+        };
+        assert!(captured_ssh_command(&malicious, "127.0.0.1", 6380).is_err());
+    }
+
     #[test]
     fn oracle_anonymous_blocks_keep_declarations_and_internal_statements_together() {
         assert!(oracle_anonymous_block(
