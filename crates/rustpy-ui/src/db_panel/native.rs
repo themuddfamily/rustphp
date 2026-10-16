@@ -9,12 +9,26 @@ use rustpy_db::{
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 #[derive(Default)]
 pub(super) struct NativeWorkspace {
     owners: Vec<NativeConsole>,
+}
+#[derive(Clone, Default)]
+struct WriteOutcome(Arc<AtomicBool>);
+impl WriteOutcome {
+    fn get(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+    fn set(&self, value: bool) {
+        self.0.store(value, Ordering::Release);
+    }
 }
 struct NativeConsole {
     owner: NativeSession,
@@ -27,7 +41,8 @@ struct NativeConsole {
     pending: Option<Pending>,
     status: String,
     dirty: bool,
-    unconfirmed_write: bool,
+    unconfirmed_write: WriteOutcome,
+    outcome_checked: bool,
     scan_pattern: String,
     scan_cursor: u64,
     keys: Vec<Vec<u8>>,
@@ -100,6 +115,24 @@ impl NativeWorkspace {
             return Err("Close a database session before opening another".into());
         }
         let canonical_root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
+        let unresolved = self.owners.iter().find(|c| {
+            c.canonical_root == canonical_root
+                && c.owner.source.id == source.id
+                && c.unconfirmed_write.get()
+        });
+        let unconfirmed_write = unresolved
+            .map(|c| c.unconfirmed_write.clone())
+            .unwrap_or_default();
+        let retained_document = unresolved.map(|c| {
+            (
+                c.document.clone(),
+                c.collection.clone(),
+                c.new_document,
+                c.record.clone(),
+                c.key_hex.clone(),
+                c.value_hex.clone(),
+            )
+        });
         let owner = NativeSession::start(id, source, secret, timeout).map_err(|e| e.to_string())?;
         self.owners.push(NativeConsole {
             owner,
@@ -112,7 +145,8 @@ impl NativeWorkspace {
             pending: None,
             status: "Connecting…".into(),
             dirty: false,
-            unconfirmed_write: false,
+            unconfirmed_write,
+            outcome_checked: false,
             scan_pattern: "*".into(),
             scan_cursor: 0,
             keys: Vec::new(),
@@ -138,6 +172,18 @@ impl NativeWorkspace {
             document: "{}".into(),
             new_document: false,
         });
+        if let Some((document, collection, new_document, record, key_hex, value_hex)) =
+            retained_document
+        {
+            let c = self.owners.last_mut().unwrap();
+            c.document = document;
+            c.collection = collection;
+            c.new_document = new_document;
+            c.record = record;
+            c.key_hex = key_hex;
+            c.value_hex = value_hex;
+            c.dirty = true;
+        }
         Ok(())
     }
     pub(super) fn rows(&self) -> Vec<(u64, String, bool, bool)> {
@@ -166,7 +212,7 @@ impl NativeWorkspace {
             .iter()
             .filter(|c| {
                 c.dirty
-                    || c.unconfirmed_write
+                    || c.unconfirmed_write.get()
                     || c.pending.as_ref().is_some_and(|p| p.kind.writes())
             })
             .count()
@@ -202,8 +248,11 @@ impl NativeWorkspace {
     pub(super) fn project_changed(&mut self) {
         for c in &mut self.owners {
             c.stale = true;
+            if c.unconfirmed_write.get() {
+                c.stop();
+                continue;
+            }
             c.dirty = false;
-            c.unconfirmed_write = false;
             c.keys.clear();
             c.record = None;
             c.documents.clear();
@@ -211,7 +260,8 @@ impl NativeWorkspace {
             c.value_hex.clear();
             c.stop();
         }
-        self.owners.retain(|c| c.owner.alive());
+        self.owners
+            .retain(|c| c.owner.alive() || c.unconfirmed_write.get());
     }
     pub(super) fn poll(&mut self, root: Option<&Path>, admitted: bool, sources: &[Source]) {
         for c in &mut self.owners {
@@ -283,12 +333,17 @@ impl NativeWorkspace {
         if ui.button("Disconnect").clicked() {
             c.stop();
         }
-        if ui.button("Discard local edits").clicked() {
+        if ui.add_enabled(!c.unconfirmed_write.get(), egui::Button::new("Discard local edits")).clicked() {
             c.discard();
         }
-        if c.unconfirmed_write && c.pending.is_none() {
-            ui.label("A previous write has no confirmation and may already have applied. Reconnect and reload before retrying.");
-            if ui.button("Dismiss unconfirmed write notice").clicked(){c.unconfirmed_write=false;}
+        if c.unconfirmed_write.get() && c.pending.is_none() {
+            ui.label("A previous write has no confirmation and may already have applied. Further changes are blocked, including after reconnecting. Your local value or document and its identity have been retained.");
+            ui.checkbox(&mut c.outcome_checked, "I checked the server outcome and accept responsibility for resolving this write");
+            if ui.add_enabled(c.outcome_checked, egui::Button::new("Resolve unconfirmed write")).clicked() {
+                c.unconfirmed_write.set(false);
+                c.outcome_checked = false;
+                c.status = "Write outcome explicitly resolved. Review the server value before making further changes.".into();
+            }
         }
         let enabled = admitted
             && !c.stale
@@ -310,7 +365,7 @@ impl NativeWorkspace {
     }
     pub(super) fn close_inactive(&mut self, id: u64) -> Result<(), String> {
         if let Some(c) = self.owners.iter().find(|c| c.owner.id == id) {
-            if c.owner.alive() || c.dirty || c.unconfirmed_write {
+            if c.owner.alive() || c.dirty || c.unconfirmed_write.get() {
                 return Err("Disconnect, wait for the connection to finish closing and resolve local edits or unconfirmed writes before closing this tab".into());
             }
         }
@@ -356,6 +411,11 @@ impl NativeConsole {
             self.status = "Wait for the connection to be ready.".into();
             return;
         }
+        if kind.writes() && self.unconfirmed_write.get() {
+            self.status =
+                "Resolve the previous unconfirmed write before making another change.".into();
+            return;
+        }
         if kind.writes() && self.owner.source.read_only {
             self.status = "This data source is read-only.".into();
             return;
@@ -368,7 +428,8 @@ impl NativeConsole {
             Ok(()) => {
                 self.next_request = id;
                 if kind.writes() {
-                    self.unconfirmed_write = true;
+                    self.unconfirmed_write.set(true);
+                    self.outcome_checked = false;
                 }
                 self.pending = Some(Pending { id, kind });
                 self.status = "Operation in progress…".into();
@@ -503,15 +564,17 @@ impl NativeConsole {
                 self.documents = documents;
                 self.has_more = has_more;
                 self.selected = None;
-                self.document = "{}".into();
-                self.new_document = false;
-                self.dirty = false;
+                if !self.unconfirmed_write.get() {
+                    self.document = "{}".into();
+                    self.new_document = false;
+                    self.dirty = false;
+                }
                 self.status =
                     "Documents loaded. Extended JSON preserves BSON types and _id.".into();
             }
             NativeEvent::Mutation { affected } if affected > 0 => {
                 self.dirty = false;
-                self.unconfirmed_write = false;
+                self.unconfirmed_write.set(false);
                 self.status = format!("Saved a change to {affected} item(s).");
                 match pending.kind {
                     PendingKind::RedisWrite(key) => self.read(NativeRequest::RedisRead {
@@ -527,7 +590,7 @@ impl NativeConsole {
             }
             NativeEvent::Conflict | NativeEvent::Mutation { affected: 0 } => {
                 self.load_string_all = false;
-                self.unconfirmed_write = false;
+                self.unconfirmed_write.set(false);
                 self.status="The server value changed. Your local edits have been kept. Discard them and reload before trying again.".into();
             }
             NativeEvent::Error(error) => {
@@ -565,6 +628,12 @@ impl NativeConsole {
                 record.value = RedisValue::String(full);
                 origin = 0;
             }
+        }
+        if self.unconfirmed_write.get() {
+            self.status =
+                "Server value read. Your unconfirmed write and local edits remain unresolved."
+                    .into();
+            return;
         }
         self.record_cursor = origin;
         self.index = i64::try_from(origin).unwrap_or(i64::MAX);
@@ -765,118 +834,122 @@ impl NativeConsole {
                 }
             }
         }
-        ui.add_enabled_ui(!self.owner.source.read_only, |ui| {
-            let label = ui.label("Value / member bytes (hex)");
-            self.dirty |= ui
-                .add_enabled(
-                    !partial_string,
-                    egui::TextEdit::multiline(&mut self.value_hex).desired_rows(3),
-                )
-                .labelled_by(label.id)
-                .changed();
-            ui.horizontal(|ui| {
-                let label = ui.label("Hash field bytes (hex)");
+        ui.add_enabled_ui(
+            !self.owner.source.read_only && !self.unconfirmed_write.get(),
+            |ui| {
+                let label = ui.label("Value / member bytes (hex)");
                 self.dirty |= ui
-                    .text_edit_singleline(&mut self.field_hex)
+                    .add_enabled(
+                        !partial_string,
+                        egui::TextEdit::multiline(&mut self.value_hex).desired_rows(3),
+                    )
                     .labelled_by(label.id)
                     .changed();
-                ui.label("List index");
+                ui.horizontal(|ui| {
+                    let label = ui.label("Hash field bytes (hex)");
+                    self.dirty |= ui
+                        .text_edit_singleline(&mut self.field_hex)
+                        .labelled_by(label.id)
+                        .changed();
+                    ui.label("List index");
+                    self.dirty |= ui
+                        .add(egui::DragValue::new(&mut self.index).range(0..=i64::MAX))
+                        .changed();
+                });
+                let label = ui.label("Sorted-set score");
                 self.dirty |= ui
-                    .add(egui::DragValue::new(&mut self.index).range(0..=i64::MAX))
+                    .text_edit_singleline(&mut self.score)
+                    .labelled_by(label.id)
                     .changed();
-            });
-            let label = ui.label("Sorted-set score");
-            self.dirty |= ui
-                .text_edit_singleline(&mut self.score)
-                .labelled_by(label.id)
-                .changed();
-            ui.horizontal_wrapped(|ui| {
-                for (label, kind) in [
-                    ("Apply value", 0),
-                    ("Set hash field", 1),
-                    ("Set list item", 2),
-                    ("Add set member", 3),
-                    ("Add sorted-set member", 4),
-                    ("Delete hash field", 5),
-                    ("Prepend list item", 6),
-                    ("Append list item", 7),
-                    ("Remove set member", 8),
-                    ("Remove sorted-set member", 9),
-                ] {
-                    if ui
-                        .add_enabled(kind != 0 || !partial_string, egui::Button::new(label))
-                        .clicked()
-                    {
-                        let value = match bytes(&self.value_hex) {
-                            Ok(value) => value,
-                            Err(error) => {
-                                self.status = error;
-                                continue;
-                            }
-                        };
-                        let mutation = match kind {
-                            0 => RedisMutation::SetString(value),
-                            1 => match bytes(&self.field_hex) {
-                                Ok(field) => RedisMutation::HashSet { field, value },
-                                Err(e) => {
-                                    self.status = e;
+                ui.horizontal_wrapped(|ui| {
+                    for (label, kind) in [
+                        ("Apply value", 0),
+                        ("Set hash field", 1),
+                        ("Set list item", 2),
+                        ("Add set member", 3),
+                        ("Add sorted-set member", 4),
+                        ("Delete hash field", 5),
+                        ("Prepend list item", 6),
+                        ("Append list item", 7),
+                        ("Remove set member", 8),
+                        ("Remove sorted-set member", 9),
+                    ] {
+                        if ui
+                            .add_enabled(kind != 0 || !partial_string, egui::Button::new(label))
+                            .clicked()
+                        {
+                            let value = match bytes(&self.value_hex) {
+                                Ok(value) => value,
+                                Err(error) => {
+                                    self.status = error;
                                     continue;
                                 }
-                            },
-                            2 => RedisMutation::ListSet {
-                                index: self.index,
-                                value,
-                            },
-                            3 => RedisMutation::SetAdd(value),
-                            5 => match bytes(&self.field_hex) {
-                                Ok(field) => RedisMutation::HashDelete { field },
-                                Err(e) => {
-                                    self.status = e;
-                                    continue;
-                                }
-                            },
-                            6 | 7 => RedisMutation::ListPush {
-                                value,
-                                left: kind == 6,
-                            },
-                            8 => RedisMutation::SetRemove(value),
-                            9 => RedisMutation::SortedSetRemove(value),
-                            _ => match self.score.parse::<f64>() {
-                                Ok(score) if score.is_finite() => RedisMutation::SortedSetAdd {
-                                    member: value,
-                                    score,
+                            };
+                            let mutation = match kind {
+                                0 => RedisMutation::SetString(value),
+                                1 => match bytes(&self.field_hex) {
+                                    Ok(field) => RedisMutation::HashSet { field, value },
+                                    Err(e) => {
+                                        self.status = e;
+                                        continue;
+                                    }
                                 },
-                                _ => {
-                                    self.status = "Enter a finite sorted-set score.".into();
-                                    continue;
-                                }
-                            },
-                        };
-                        self.redis_write(mutation);
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Expiration ms");
-                ui.text_edit_singleline(&mut self.expiry);
-                if ui.button("Set expiration").clicked() {
-                    match self.expiry.parse::<i64>() {
-                        Ok(millis) if millis > 0 => {
-                            self.redis_write(RedisMutation::Expire { millis })
+                                2 => RedisMutation::ListSet {
+                                    index: self.index,
+                                    value,
+                                },
+                                3 => RedisMutation::SetAdd(value),
+                                5 => match bytes(&self.field_hex) {
+                                    Ok(field) => RedisMutation::HashDelete { field },
+                                    Err(e) => {
+                                        self.status = e;
+                                        continue;
+                                    }
+                                },
+                                6 | 7 => RedisMutation::ListPush {
+                                    value,
+                                    left: kind == 6,
+                                },
+                                8 => RedisMutation::SetRemove(value),
+                                9 => RedisMutation::SortedSetRemove(value),
+                                _ => match self.score.parse::<f64>() {
+                                    Ok(score) if score.is_finite() => RedisMutation::SortedSetAdd {
+                                        member: value,
+                                        score,
+                                    },
+                                    _ => {
+                                        self.status = "Enter a finite sorted-set score.".into();
+                                        continue;
+                                    }
+                                },
+                            };
+                            self.redis_write(mutation);
                         }
-                        _ => {
-                            self.status = "Expiration must be a positive millisecond count.".into()
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Expiration ms");
+                    ui.text_edit_singleline(&mut self.expiry);
+                    if ui.button("Set expiration").clicked() {
+                        match self.expiry.parse::<i64>() {
+                            Ok(millis) if millis > 0 => {
+                                self.redis_write(RedisMutation::Expire { millis })
+                            }
+                            _ => {
+                                self.status =
+                                    "Expiration must be a positive millisecond count.".into()
+                            }
                         }
                     }
-                }
-                if ui.button("Remove expiration").clicked() {
-                    self.redis_write(RedisMutation::Expire { millis: -1 });
-                }
-                if ui.button("Delete key").clicked() {
-                    self.redis_write(RedisMutation::Delete);
-                }
-            });
-        });
+                    if ui.button("Remove expiration").clicked() {
+                        self.redis_write(RedisMutation::Expire { millis: -1 });
+                    }
+                    if ui.button("Delete key").clicked() {
+                        self.redis_write(RedisMutation::Delete);
+                    }
+                });
+            },
+        );
         if self.owner.source.read_only {
             ui.label("This data source is read-only.");
         }
@@ -964,96 +1037,113 @@ impl NativeConsole {
                     }
                 }
             });
-        ui.add_enabled_ui(!self.owner.source.read_only, |ui| {
-            if ui.button("New document").clicked() {
-                if self.dirty {
-                    self.status = "Apply or discard the current local buffer first.".into();
-                } else {
-                    self.new_document = true;
-                    self.selected = None;
-                    self.document = "{}".into();
-                    self.dirty = true;
+        ui.add_enabled_ui(
+            !self.owner.source.read_only && !self.unconfirmed_write.get(),
+            |ui| {
+                if ui.button("New document").clicked() {
+                    if self.dirty {
+                        self.status = "Apply or discard the current local buffer first.".into();
+                    } else {
+                        self.new_document = true;
+                        self.selected = None;
+                        self.document = "{}".into();
+                        self.dirty = true;
+                    }
                 }
-            }
-            let label = ui.label("Document (canonical Extended JSON; preserve _id)");
-            self.dirty |= ui
-                .add(
-                    egui::TextEdit::multiline(&mut self.document)
-                        .desired_rows(10)
-                        .code_editor(),
-                )
-                .labelled_by(label.id)
-                .changed();
-            if ui
-                .button(if self.new_document {
-                    "Insert document"
-                } else {
-                    "Replace document"
-                })
-                .clicked()
-            {
-                if !self.new_document
-                    && self.loaded_collection.as_deref() != Some(self.collection.as_str())
+                let label = ui.label("Document (canonical Extended JSON; preserve _id)");
+                self.dirty |= ui
+                    .add(
+                        egui::TextEdit::multiline(&mut self.document)
+                            .desired_rows(10)
+                            .code_editor(),
+                    )
+                    .labelled_by(label.id)
+                    .changed();
+                if ui
+                    .button(if self.new_document {
+                        "Insert document"
+                    } else {
+                        "Replace document"
+                    })
+                    .clicked()
                 {
-                    self.status = "Load this collection before replacing a document.".into();
-                    return;
-                }
-                if self.collection.is_empty() {
-                    self.status = "Choose a collection first.".into();
-                    return;
-                }
-                let replacement = match json_object(&self.document) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        self.status = e;
+                    if !self.new_document
+                        && self.loaded_collection.as_deref() != Some(self.collection.as_str())
+                    {
+                        self.status = "Load this collection before replacing a document.".into();
                         return;
                     }
-                };
-                if self.new_document {
-                    self.send(
-                        NativeRequest::MongoInsert {
-                            collection: self.collection.clone(),
-                            document: replacement,
-                        },
-                        PendingKind::MongoWrite,
-                    );
-                } else if let Some(expected) =
-                    self.selected.and_then(|i| self.documents.get(i)).cloned()
-                {
-                    if expected.get("_id").is_none()
-                        || replacement.get("_id") != expected.get("_id")
-                    {
-                        self.status = "Replacement must preserve the original _id exactly.".into();
-                    } else {
+                    if self.collection.is_empty() {
+                        self.status = "Choose a collection first.".into();
+                        return;
+                    }
+                    let replacement = match json_object(&self.document) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            self.status = e;
+                            return;
+                        }
+                    };
+                    if self.new_document {
+                        let replacement =
+                            match rustpy_db::native::prepare_mongo_document(replacement) {
+                                Ok(value) => value,
+                                Err(error) => {
+                                    self.status = error.to_string();
+                                    return;
+                                }
+                            };
+                        self.document =
+                            serde_json::to_string_pretty(&replacement).unwrap_or_default();
                         self.send(
-                            NativeRequest::MongoReplace {
+                            NativeRequest::MongoInsert {
+                                collection: self.collection.clone(),
+                                document: replacement,
+                            },
+                            PendingKind::MongoWrite,
+                        );
+                    } else if let Some(expected) =
+                        self.selected.and_then(|i| self.documents.get(i)).cloned()
+                    {
+                        if expected.get("_id").is_none()
+                            || replacement.get("_id") != expected.get("_id")
+                        {
+                            self.status =
+                                "Replacement must preserve the original _id exactly.".into();
+                        } else {
+                            self.send(
+                                NativeRequest::MongoReplace {
+                                    collection: self.collection.clone(),
+                                    expected,
+                                    replacement,
+                                },
+                                PendingKind::MongoWrite,
+                            );
+                        }
+                    } else {
+                        self.status =
+                            "Select a loaded document or create a new document first.".into();
+                    }
+                }
+                if ui.button("Delete document").clicked() {
+                    if self.loaded_collection.as_deref() != Some(self.collection.as_str()) {
+                        self.status = "Load this collection before deleting a document.".into();
+                        return;
+                    }
+                    if let Some(expected) =
+                        self.selected.and_then(|i| self.documents.get(i)).cloned()
+                    {
+                        self.send(
+                            NativeRequest::MongoDelete {
                                 collection: self.collection.clone(),
                                 expected,
-                                replacement,
                             },
                             PendingKind::MongoWrite,
                         );
                     }
-                } else {
-                    self.status = "Select a loaded document or create a new document first.".into();
                 }
-            }
-            if ui.button("Delete document").clicked() {
-                if self.loaded_collection.as_deref() != Some(self.collection.as_str()) {
-                    self.status = "Load this collection before deleting a document.".into();
-                    return;
-                }
-                if let Some(expected) = self.selected.and_then(|i| self.documents.get(i)).cloned() {
-                    self.send(
-                        NativeRequest::MongoDelete {
-                            collection: self.collection.clone(),
-                            expected,
-                        },
-                        PendingKind::MongoWrite,
-                    );
-                }
-            }
-        });
+            },
+        );
         if self.owner.source.read_only {
             ui.label("This data source is read-only.");
             ui.code(&self.document);
@@ -1510,6 +1600,8 @@ mod configured_tests {
             .arg(&data)
             .args([
                 "--nounixsocket",
+                "--wiredTigerCacheSizeGB",
+                "0.256",
                 "--quiet",
                 "--setParameter",
                 "diagnosticDataCollectionEnabled=false",
@@ -1653,6 +1745,117 @@ mod configured_tests {
         f.activate("Delete document");
         idle(&mut f);
         assert!(active(&f).documents.is_empty());
+
+        // Actual insertion starts without _id: the consumer must retain its client-generated
+        // identity before dispatch, rather than letting a retry invent a second document.
+        f.activate("New document");
+        f.replace(
+            "Document (canonical Extended JSON; preserve _id)",
+            r#"{"label":"uncertain insert"}"#,
+        );
+        f.activate("Insert document");
+        idle(&mut f);
+        assert_eq!(active(&f).documents.len(), 1);
+        let inserted = active(&f).documents[0].clone();
+        assert!(
+            inserted.get("_id").is_some(),
+            "client-generated identity reaches the real server"
+        );
+        // Fault-inject the UI's uncertain-acknowledgement state after the genuine server write.
+        // This control tests admission, not an invented transport or a claim of network failure.
+        let id = f.panel.workspace.active.unwrap();
+        let c = f
+            .panel
+            .workspace
+            .native
+            .owners
+            .iter_mut()
+            .find(|c| c.owner.id == id)
+            .unwrap();
+        c.document = serde_json::to_string_pretty(&inserted).unwrap();
+        c.new_document = true;
+        c.dirty = true;
+        c.unconfirmed_write.set(true);
+        let retained = c.document.clone();
+        let before = c.next_request;
+        f.activate("Insert document");
+        f.activate("Discard local edits");
+        assert_eq!(
+            active(&f).next_request,
+            before,
+            "uncertain insert cannot be resent by widgets"
+        );
+        assert_eq!(
+            active(&f).document,
+            retained,
+            "discard cannot erase unresolved identity"
+        );
+        // Even a direct dispatch through the shared route must obey the same guard.
+        let c = f
+            .panel
+            .workspace
+            .native
+            .owners
+            .iter_mut()
+            .find(|c| c.owner.id == id)
+            .unwrap();
+        c.send(
+            NativeRequest::MongoInsert {
+                collection: "records".into(),
+                document: inserted.clone(),
+            },
+            PendingKind::MongoWrite,
+        );
+        assert_eq!(c.next_request, before, "all mutation dispatch is blocked");
+        f.activate("Disconnect");
+        let end = Instant::now() + Duration::from_secs(5);
+        while active(&f).owner.alive() {
+            f.frame(vec![]);
+            assert!(Instant::now() < end, "old connection physically retires");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        f.activate("Connect / New console");
+        idle(&mut f);
+        assert_ne!(active(&f).owner.id, id);
+        assert!(
+            active(&f).unconfirmed_write.get(),
+            "reconnect does not resolve a write"
+        );
+        assert_eq!(active(&f).document, retained);
+        let before = active(&f).next_request;
+        f.activate("Insert document");
+        f.activate("Resolve unconfirmed write");
+        assert!(
+            active(&f).unconfirmed_write.get(),
+            "resolution requires separate explicit confirmation"
+        );
+        assert_eq!(active(&f).next_request, before);
+        let docs = peer.event(NativeRequest::MongoFind {
+            collection: "records".into(),
+            filter: serde_json::json!({}),
+            sort: serde_json::json!({}),
+            skip: 0,
+            limit: 10,
+        });
+        assert!(
+            matches!(docs, NativeEvent::MongoDocuments {ref documents,..} if documents == &vec![inserted]),
+            "only one real document exists"
+        );
+        f.activate(
+            "I checked the server outcome and accept responsibility for resolving this write",
+        );
+        f.activate("Resolve unconfirmed write");
+        assert!(!active(&f).unconfirmed_write.get());
+        assert!(
+            f.panel
+                .workspace
+                .native
+                .owners
+                .iter()
+                .all(|c| !c.unconfirmed_write.get()),
+            "resolution is shared with the retained connection"
+        );
+        f.activate("Discard local edits");
         f.retire();
         drop(peer);
         server.stop();
