@@ -54,6 +54,7 @@ struct Fixture {
     notebook: Notebook,
     _directory: tempfile::TempDir,
     events: Vec<String>,
+    debugger_endpoints: Vec<(String, u16)>,
     owners: Vec<Identity>,
     closing: bool,
 }
@@ -129,6 +130,7 @@ impl Fixture {
             notebook: Notebook::empty(),
             _directory: directory,
             events: Vec::new(),
+            debugger_endpoints: Vec::new(),
             owners: Vec::new(),
             closing: false,
         };
@@ -156,6 +158,12 @@ impl Fixture {
         self.runner.poll(&mut self.notebook);
         for event in self.runner.take_events() {
             match event {
+                ConsoleEvent::Debugger {
+                    host, port, error, ..
+                } => {
+                    assert!(error.is_none(), "actual kernel debugger failed: {error:?}");
+                    self.debugger_endpoints.push((host, port));
+                }
                 ConsoleEvent::Failed(error) => panic!("configured transport failed: {error}"),
                 ConsoleEvent::Stderr(text) => self.events.push(text),
                 other => self.events.push(format!("{other:?}")),
@@ -323,4 +331,138 @@ fn configured_local_kernel_session_roundtrip_and_retirement() {
 #[ignore = "requires explicit admitted Python, registered kernelspec, managed-server dependencies and Linux /proc"]
 fn configured_managed_kernel_session_roundtrip_and_retirement() {
     acceptance("managed");
+}
+
+#[test]
+#[ignore = "requires explicit admitted real ipykernel/debugpy SDK and kernelspec; run alone on Linux"]
+fn configured_local_debug_cell_hits_real_breakpoint_stack_continue_and_result() {
+    use rustpy_debug::{Breakpoint, DebugOptions, DebugSession, DebugState};
+    let mut fixture = Fixture::start("local");
+    fixture.notebook.cells = vec![Cell::code(IDENTITY.into())];
+    fixture.execute(0);
+    fixture.capture(0, false);
+    fixture.notebook.cells.push(Cell::code(
+        "debug_cell_value = 41\ndebug_cell_value += 1\nprint('ACTUAL_DEBUG_CELL_RESULT', debug_cell_value)".into(),
+    ));
+    fixture.notebook.ensure_cell_ids();
+    let cell_id = fixture.notebook.cells[1].id.as_ref().unwrap().clone();
+    let source = PathBuf::from(fixture.runner.debug_source_path(&cell_id));
+    assert!(fixture.runner.debug_cell(&mut fixture.notebook, 1));
+    fixture.until(|this| !this.debugger_endpoints.is_empty());
+    assert_eq!(fixture.debugger_endpoints.len(), 1);
+    let (host, port) = fixture.debugger_endpoints.pop().unwrap();
+    let mut debug = DebugSession::attach_endpoint(
+        &host,
+        port,
+        DebugOptions {
+            just_my_code: false,
+            ..Default::default()
+        },
+        [(source.clone(), vec![Breakpoint::new(2)])].into(),
+    )
+    .expect("actual public debugger attach to the notebook kernel");
+    let deadline = Instant::now() + LIMIT;
+    let mut continued_epoch = None;
+    loop {
+        debug.poll();
+        fixture.poll();
+        assert!(
+            !matches!(
+                debug.state,
+                DebugState::Failed(_) | DebugState::Terminated(_)
+            ),
+            "debugger ended before real cell breakpoint: {:?}; {:?}",
+            debug.state,
+            fixture.events
+        );
+        if matches!(debug.state, DebugState::Stopped { .. }) && !debug.frames.is_empty() {
+            if debug
+                .frames
+                .iter()
+                .any(|frame| frame.path.as_ref() == Some(&source) && frame.line == 2)
+            {
+                break;
+            }
+            // debug_cell deliberately starts with debugpy.breakpoint() before
+            // exec(compiled cell). Continue that real bootstrap suspension;
+            // the cell-owned source/line breakpoint below remains mandatory.
+            if continued_epoch != Some(debug.stop_epoch) {
+                continued_epoch = Some(debug.stop_epoch);
+                debug.continue_();
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no actual cell breakpoint/stack: {:?}; {:?}",
+            debug.state,
+            debug.frames
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(debug.breakpoints[&source]
+        .iter()
+        .any(|breakpoint| breakpoint.line == 2 && breakpoint.verified));
+    assert!(
+        !fixture.text(1).contains("ACTUAL_DEBUG_CELL_RESULT"),
+        "cell result cannot precede Continue"
+    );
+
+    // Capture actual adapter descendants while the kernel is suspended, before
+    // they can be reparented. The retained kernel supervisor owns retirement.
+    let kernel_pid = fixture.owners[0].pid;
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Some(mut current) = entry
+            .file_name()
+            .to_str()
+            .and_then(|pid| pid.parse::<u32>().ok())
+            .and_then(identity)
+        else {
+            continue;
+        };
+        let captured = current.clone();
+        for _ in 0..32 {
+            if current.parent == kernel_pid {
+                fixture.owners.push(captured);
+                break;
+            }
+            let Some(parent) = identity(current.parent) else {
+                break;
+            };
+            if parent.pid == current.pid {
+                break;
+            }
+            current = parent;
+        }
+    }
+    debug.continue_();
+    let deadline = Instant::now() + LIMIT;
+    while fixture.runner.is_busy() {
+        debug.poll();
+        fixture.poll();
+        assert!(
+            Instant::now() < deadline,
+            "continued actual debug cell did not complete: {:?}; {:?}",
+            debug.state,
+            fixture.events
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(fixture.text(1).contains("ACTUAL_DEBUG_CELL_RESULT 42"));
+    assert!(!fixture.notebook.cells[1]
+        .outputs
+        .iter()
+        .any(|output| matches!(output, Output::Error { .. })));
+    debug.stop();
+    let deadline = Instant::now() + LIMIT;
+    while !debug.disconnect_completed() {
+        debug.poll();
+        fixture.poll();
+        assert!(
+            Instant::now() < deadline,
+            "actual debugger disconnect must finish"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(debug);
+    fixture.retire();
 }
