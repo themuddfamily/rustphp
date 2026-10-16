@@ -558,6 +558,7 @@ impl IdeApp {
                 || appearance_pending
                 || self.docker_services_pending().is_some()
                 || self.dialog_workspace_pending().is_some()
+                || !project_dialogs::abandoned_clone_cleanup_pending().is_empty()
                 || !self.remote_development_pending().is_empty()
                 || self.collaboration_running()
                 || !self.ai_worker_ids().is_empty()
@@ -803,6 +804,11 @@ impl IdeApp {
                 .into_iter()
                 .map(|(_, name, _)| name),
         );
+        labels.extend(
+            project_dialogs::abandoned_clone_cleanup_pending()
+                .into_iter()
+                .map(|(_, name)| name),
+        );
         labels.extend(self.plugin_jobs().into_iter().map(|(_, name)| name));
         labels.extend(
             self.window_operation_jobs()
@@ -915,7 +921,10 @@ impl IdeApp {
                                             self.plugin_jobs(),
                                             self.window_operation_jobs(),
                                             self.docker_services_pending(),
-                                            self.dialog_restart_stamp()
+                                            (
+                                                self.dialog_restart_stamp(),
+                                                project_dialogs::abandoned_clone_cleanup_pending()
+                                            )
                                         )
                                     )
                                 )

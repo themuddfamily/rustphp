@@ -12789,6 +12789,7 @@ impl eframe::App for IdeApp {
                 || appearance_pending
                 || self.docker_services_pending().is_some()
                 || self.dialog_workspace_pending().is_some()
+                || !project_dialogs::abandoned_clone_cleanup_pending().is_empty()
                 || !self.remote_development_pending().is_empty()
                 || self.collaboration_running()
                 || !self.ai_worker_ids().is_empty()
