@@ -1104,3 +1104,6 @@ mod configured_export_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod configured_render_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod configured_plantuml_tests;
