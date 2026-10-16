@@ -1,5 +1,7 @@
 //! Downloaded bundles are checked and staged by the worker; the UI publishes only
 //! its still-owned successful result. Cancellation drops the staged replacement.
+#[cfg(test)]
+mod configured_https_tests;
 use rustpy_core::{ProgressReporter, TaskError};
 use rustpy_index::{IndexKind, IndexStore, StagedIndex};
 use sha2::{Digest, Sha256};
