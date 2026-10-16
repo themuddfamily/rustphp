@@ -1198,10 +1198,51 @@ class SampleCase(unittest.TestCase):
         raise RuntimeError("boom")
 "#;
 
+    fn required_providers() -> bool {
+        std::env::var("RUSTPY_REQUIRE_PROVIDER_TESTS").is_ok_and(|value| value == "1")
+    }
+
     fn python() -> Option<PathBuf> {
+        if required_providers() {
+            let path = PathBuf::from(
+                std::env::var_os("RUSTPY_PROVIDER_PYTHON")
+                    .expect("required-provider mode needs RUSTPY_PROVIDER_PYTHON"),
+            );
+            assert!(
+                path.is_absolute() && path.is_file(),
+                "RUSTPY_PROVIDER_PYTHON must be an installed absolute executable: {}",
+                path.display()
+            );
+            return Some(path);
+        }
         which::which("python3")
             .ok()
             .or_else(|| which::which("python").ok())
+    }
+
+    fn provider_available(available: bool, provider: &str, python: &Path) -> bool {
+        assert!(
+            !required_providers() || available,
+            "required provider {provider} is unavailable for {}",
+            python.display()
+        );
+        available
+    }
+
+    fn require_module(python: &Path, module: &str) {
+        let output = std::process::Command::new(python)
+            .args([
+                "-c",
+                &format!("import importlib; importlib.import_module({module:?})"),
+            ])
+            .output()
+            .expect("configured Python must execute");
+        assert!(
+            output.status.success(),
+            "required module {module} for {}: {}",
+            python.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     fn run_to_end(run: &mut TestRun) -> Vec<TestEvent> {
@@ -1324,7 +1365,7 @@ class SampleCase(unittest.TestCase):
             eprintln!("python3 not found; skipping");
             return;
         };
-        if !pytest_available(&py) {
+        if !provider_available(pytest_available(&py), "pytest", &py) {
             eprintln!("pytest not installed; skipping");
             return;
         }
@@ -1419,7 +1460,7 @@ class SampleCase(unittest.TestCase):
     #[test]
     fn pytest_selects_single_test_by_node_id() {
         let Some(py) = python() else { return };
-        if !pytest_available(&py) {
+        if !provider_available(pytest_available(&py), "pytest", &py) {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -1522,7 +1563,7 @@ def test_never_runs_with_x():
     #[test]
     fn pytest_honours_run_options() {
         let Some(py) = python() else { return };
-        if !pytest_available(&py) {
+        if !provider_available(pytest_available(&py), "pytest", &py) {
             return;
         }
         let (_dir, root) = options_project();
@@ -1674,7 +1715,7 @@ class Case(unittest.TestCase):
     #[test]
     fn pytest_reports_compared_values() {
         let Some(py) = python() else { return };
-        if !pytest_available(&py) {
+        if !provider_available(pytest_available(&py), "pytest", &py) {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -1948,7 +1989,7 @@ def test_teardown_error(broken_teardown):
     #[test]
     fn pytest_comparison_belongs_to_the_failing_assert() {
         let Some(py) = python() else { return };
-        if !pytest_available(&py) {
+        if !provider_available(pytest_available(&py), "pytest", &py) {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -2171,7 +2212,7 @@ def test_teardown_error(broken_teardown):
     #[test]
     fn trial_end_to_end() {
         let Some(py) = python() else { return };
-        if !trial_available(&py) {
+        if !provider_available(trial_available(&py), "twisted.trial", &py) {
             eprintln!("twisted not installed; skipping");
             return;
         }
@@ -2250,7 +2291,7 @@ def test_teardown_error(broken_teardown):
     #[test]
     fn trial_runs_selected_tests() {
         let Some(py) = python() else { return };
-        if !trial_available(&py) {
+        if !provider_available(trial_available(&py), "twisted.trial", &py) {
             return;
         }
         let (_dir, root) = fixture_project("trial");
@@ -2318,10 +2359,14 @@ def test_teardown_error(broken_teardown):
 
     /// The interpreter for behave tests: `RUSTPY_BEHAVE_PYTHON` or python3.
     fn behave_python() -> Option<PathBuf> {
-        let py = std::env::var_os("RUSTPY_BEHAVE_PYTHON")
-            .map(PathBuf::from)
-            .or_else(python)?;
-        if behave_available(&py) {
+        let py = if required_providers() {
+            python().expect("required Python")
+        } else {
+            std::env::var_os("RUSTPY_BEHAVE_PYTHON")
+                .map(PathBuf::from)
+                .or_else(python)?
+        };
+        if provider_available(behave_available(&py), "behave", &py) {
             Some(py)
         } else {
             eprintln!(
@@ -2587,9 +2632,166 @@ def test_teardown_error(broken_teardown):
     /// answered "ERROR: not found" and the Tests window showed a green
     /// "no tests ran". The class-qualified id runs the test.
     #[test]
+    #[ignore = "requires explicit RUSTPY_REQUIRE_PROVIDER_TESTS=1 and configured pytest/xdist/pytest-cov"]
+    fn configured_pytest_xdist_and_cov_use_real_worker_protocol_and_coverage() {
+        assert!(
+            required_providers(),
+            "admit providers with RUSTPY_REQUIRE_PROVIDER_TESTS=1"
+        );
+        let py = python().unwrap();
+        for module in ["pytest", "xdist", "pytest_cov"] {
+            require_module(&py, module);
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        std::fs::write(
+            root.join("target_module.py"),
+            "def twice(value):\n    return value * 2\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("test_workers.py"),
+            r#"import logging
+import pytest
+from target_module import twice
+@pytest.fixture
+def value(request):
+    return request.param
+@pytest.mark.parametrize('value', [0, 1], indirect=True, ids=['zero', 'one'])
+def test_actual(value):
+    logging.warning('ACTUAL_WORKER_%s', value)
+    assert twice(value) == 0
+"#,
+        )
+        .unwrap();
+        let coverage = root.join("coverage.json");
+        let mut run = TestRun::start(
+            71,
+            Framework::Pytest,
+            &py,
+            &root,
+            &["test_workers.py".into()],
+            &[
+                "-n".into(),
+                "2".into(),
+                "--cov=target_module".into(),
+                format!("--cov-report=json:{}", coverage.display()),
+            ],
+            &[],
+        )
+        .unwrap();
+        let events = run_to_end(&mut run);
+        let summary = done_of(&events);
+        assert_eq!(
+            (
+                summary.passed,
+                summary.failed,
+                summary.errors,
+                summary.exit_code
+            ),
+            (1, 1, 0, Some(1)),
+            "{events:#?}"
+        );
+        for id in [
+            "test_workers.py::test_actual[zero]",
+            "test_workers.py::test_actual[one]",
+        ] {
+            assert_started_before_result(&events, id);
+            assert!(events.iter().any(|event| matches!(event, TestEvent::Metadata(metadata)
+                if metadata.id == id && metadata.worker.as_deref().is_some_and(|worker| worker.starts_with("gw"))
+                && metadata.fixtures.iter().any(|(name, _, _)| name == "value"))), "real transported worker metadata missing for {id}: {events:#?}");
+        }
+        let report: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(coverage).expect("pytest-cov must publish its real report"),
+        )
+        .unwrap();
+        assert!(
+            report["files"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .any(|(name, file)| name.ends_with("target_module.py")
+                    && file["executed_lines"]
+                        .as_array()
+                        .is_some_and(|lines| lines.contains(&serde_json::json!(2)))),
+            "{report}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires explicit RUSTPY_REQUIRE_PROVIDER_TESTS=1 and configured real tox/virtualenv"]
+    fn configured_tox_reports_real_environment_outcomes_and_metadata() {
+        assert!(
+            required_providers(),
+            "admit providers with RUSTPY_REQUIRE_PROVIDER_TESTS=1"
+        );
+        let py = python().unwrap();
+        require_module(&py, "tox");
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        std::fs::write(
+            root.join("tox.ini"),
+            format!(
+                r#"[tox]
+env_list = good,bad
+skipsdist = true
+[testenv]
+basepython = {}
+skip_install = true
+package = skip
+download = false
+[testenv:good]
+commands = python -c "print('ACTUAL_TOX_GOOD')"
+[testenv:bad]
+commands = python -c "import sys; print('ACTUAL_TOX_BAD'); sys.exit(3)"
+"#,
+                py.display()
+            ),
+        )
+        .unwrap();
+        let mut run = TestRun::start(
+            72,
+            Framework::Tox,
+            &py,
+            &root,
+            &["good".into(), "bad".into()],
+            &[],
+            &[],
+        )
+        .unwrap();
+        let events = run_to_end(&mut run);
+        assert_eq!(
+            result(&events, "tox::good").outcome,
+            Outcome::Passed,
+            "{events:#?}"
+        );
+        assert_eq!(
+            result(&events, "tox::bad").outcome,
+            Outcome::Failed,
+            "{events:#?}"
+        );
+        assert!(result(&events, "tox::good")
+            .stdout
+            .contains("ACTUAL_TOX_GOOD"));
+        assert!(result(&events, "tox::bad")
+            .stdout
+            .contains("ACTUAL_TOX_BAD"));
+        for environment in ["good", "bad"] {
+            let id = format!("tox::{environment}");
+            assert_started_before_result(&events, &id);
+            assert!(events.iter().any(|event| matches!(event, TestEvent::Metadata(metadata) if metadata.id == id && metadata.environment.as_deref() == Some(environment))), "{events:#?}");
+        }
+        let summary = done_of(&events);
+        assert_eq!(
+            (summary.passed, summary.failed, summary.exit_code),
+            (1, 1, Some(1))
+        );
+    }
+
+    #[test]
     fn pytest_target_that_is_not_found_fails_the_run() {
         let Some(py) = python() else { return };
-        if !pytest_available(&py) {
+        if !provider_available(pytest_available(&py), "pytest", &py) {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
