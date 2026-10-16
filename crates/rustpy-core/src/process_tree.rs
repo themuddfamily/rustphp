@@ -290,6 +290,225 @@ mod ownership_tests {
         assert!(child.try_wait().unwrap().is_some());
         assert!(owner.stamp().contains("stop=true:reaped=true"));
     }
+    use std::os::windows::{
+        io::{FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    };
+    use std::{
+        path::{Path, PathBuf},
+        time::{Duration, Instant},
+    };
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, WAIT_OBJECT_0},
+        System::Threading::{
+            CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess,
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            WaitForSingleObject,
+        },
+    };
+
+    fn created(handle: std::os::windows::io::RawHandle) -> u64 {
+        let mut values: [FILETIME; 4] = unsafe { std::mem::zeroed() };
+        let [created, exited, kernel, user] = &mut values;
+        assert_ne!(
+            unsafe { GetProcessTimes(handle, created, exited, kernel, user) },
+            0
+        );
+        (u64::from(values[0].dwHighDateTime) << 32) | u64::from(values[0].dwLowDateTime)
+    }
+    fn publish(path: &Path) {
+        let temporary = path.with_extension("pending");
+        std::fs::write(
+            &temporary,
+            format!(
+                "{} {}",
+                std::process::id(),
+                created(unsafe { GetCurrentProcess() })
+            ),
+        )
+        .unwrap();
+        std::fs::rename(temporary, path).unwrap();
+    }
+    fn wait_file(path: &Path) -> String {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Ok(value) = std::fs::read_to_string(path) {
+                return value;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "native child readiness missing: {}",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn pin(path: &Path) -> OwnedHandle {
+        let value = wait_file(path);
+        let fields = value.split_whitespace().collect::<Vec<_>>();
+        let pid = fields[0].parse::<u32>().unwrap();
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
+        assert!(!handle.is_null());
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        assert_eq!(
+            created(handle.as_raw_handle()),
+            fields[1].parse::<u64>().unwrap(),
+            "native PID reused before pinning"
+        );
+        handle
+    }
+    struct FixtureOwner {
+        child: Child,
+        tree: Option<ProcessTree>,
+    }
+    impl Drop for FixtureOwner {
+        fn drop(&mut self) {
+            if let Some(tree) = &self.tree {
+                tree.force(&mut self.child);
+            } else {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+    }
+    #[test]
+    fn windows_owned_process_fixture() {
+        let Some(directory) = std::env::var_os("RUSTPY_WINDOWS_JOB_CHILD") else {
+            return;
+        };
+        let directory = PathBuf::from(directory);
+        if std::env::var_os("RUSTPY_WINDOWS_JOB_GRANDCHILD").is_some() {
+            publish(&directory.join("grandchild"));
+        } else {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "process_tree::ownership_tests::windows_owned_process_fixture",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("RUSTPY_WINDOWS_JOB_GRANDCHILD", "1")
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .unwrap();
+            wait_file(&directory.join("grandchild"));
+            publish(&directory.join("leader"));
+            // The actual production Job must retire this descendant; exiting
+            // its parent or dropping std::process::Child is not cleanup.
+            let _ = child.wait();
+            panic!("owned descendant exited before its Job was stopped");
+        }
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    #[test]
+    #[ignore = "requires admitted actual Windows console supervisor and private case"]
+    fn windows_job_retires_owned_descendants_on_force_and_drop() {
+        assert_eq!(
+            std::env::var("RUSTPY_WINDOWS_ACCEPTANCE").as_deref(),
+            Ok("1")
+        );
+        let root = PathBuf::from(
+            std::env::var_os("RUSTPY_WINDOWS_CASE").expect("private Windows case required"),
+        );
+        assert!(root.is_absolute() && root.is_dir());
+        for drop_owner in [false, true] {
+            let directory = root.join(format!(
+                "job-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&directory).unwrap();
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "process_tree::ownership_tests::windows_owned_process_fixture",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("RUSTPY_WINDOWS_JOB_CHILD", &directory)
+                .env_remove("RUSTPY_WINDOWS_JOB_GRANDCHILD");
+            ProcessTree::prepare(&mut command);
+            // Preserve the production suspended/group flags while hiding the
+            // genuine console-only producer from the user's desktop.
+            command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
+            let mut child = command.spawn().unwrap();
+            let tree = match ProcessTree::new(&mut child) {
+                Ok(tree) => tree,
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("native Job attach failed: {error}");
+                }
+            };
+            let mut fixture = FixtureOwner {
+                child,
+                tree: Some(tree),
+            };
+            let leader = pin(&directory.join("leader"));
+            let descendant = pin(&directory.join("grandchild"));
+            assert_eq!(
+                created(leader.as_raw_handle()),
+                created(fixture.child.as_raw_handle())
+            );
+            for handle in [&leader, &descendant] {
+                let mut assigned = 0;
+                assert_ne!(
+                    unsafe {
+                        windows_sys::Win32::System::JobObjects::IsProcessInJob(
+                            handle.as_raw_handle(),
+                            fixture.tree.as_ref().unwrap().job_identity() as _,
+                            &mut assigned,
+                        )
+                    },
+                    0
+                );
+                assert_ne!(
+                    assigned, 0,
+                    "both native owners must belong to the production Job"
+                );
+                assert_ne!(
+                    unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) },
+                    WAIT_OBJECT_0
+                );
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            if drop_owner {
+                drop(fixture.tree.take());
+            } else {
+                let tree = fixture.tree.as_ref().unwrap();
+                let requested = Instant::now();
+                tree.request_force();
+                assert!(requested.elapsed() < Duration::from_millis(100));
+                while tree.poll(&mut fixture.child).unwrap().is_none() {
+                    assert!(Instant::now() < deadline, "native Job retirement timed out");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(
+                    tree.members_retired().unwrap(),
+                    "published exit requires an empty production Job"
+                );
+            }
+            for handle in [&leader, &descendant] {
+                assert_eq!(
+                    unsafe { WaitForSingleObject(handle.as_raw_handle(), 10_000) },
+                    WAIT_OBJECT_0,
+                    "native owned process survived Force/Drop"
+                );
+            }
+            assert!(Instant::now() < deadline);
+            fixture.child.wait().unwrap();
+            std::fs::remove_dir_all(&directory).unwrap();
+        }
+    }
 }
 #[cfg(unix)]
 mod unix {
