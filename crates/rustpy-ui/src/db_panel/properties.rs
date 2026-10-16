@@ -254,12 +254,30 @@ pub(super) mod ui_fixture {
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
+            let already_unwinding = std::thread::panicking();
             self.panel.stop_all_database();
             let until = Instant::now() + Duration::from_secs(5);
-            while self.panel.database_has_owners() && Instant::now() < until {
+            let mut overdue = false;
+            // These fixtures own local SQLite workers only. Keep the panel's
+            // JoinHandles and its TempDir alive until polling actually joins
+            // them, including when a control/assertion failed mid-request.
+            // A coordinator timeout may terminate the whole test process, but
+            // dropping a JoinHandle here must never detach a worker and remove
+            // source files underneath it.
+            while self.panel.database_has_owners() {
                 self.panel.poll_database();
-                std::thread::yield_now();
+                if !overdue && Instant::now() >= until {
+                    overdue = true;
+                    eprintln!("database fixture cleanup exceeded 5s; retaining worker and source ownership until physical retirement");
+                }
+                std::thread::sleep(Duration::from_millis(1));
             }
+            // Report a clean-path timeout only after all workers retired. An
+            // existing test failure remains the sole panic during unwinding.
+            assert!(
+                already_unwinding || !overdue,
+                "database fixture cleanup exceeded 5s; all workers have now joined"
+            );
         }
     }
     fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
