@@ -5576,6 +5576,7 @@ dependencies = [
  "log",
  "pulldown-cmark",
  "rustpy-console",
+ "rustpy-debug",
  "serde",
  "serde_json",
  "tempfile",
