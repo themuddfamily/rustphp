@@ -374,7 +374,19 @@ impl IdeApp {
         {
             return;
         }
-        let context = self.capture_scope_context();
+        let mut context = self.capture_scope_context();
+        // The exact event/save operand can precede the asynchronous file-index
+        // rebuild. Its current scope membership is already knowable without
+        // admitting excluded/ignored files or walking the whole project.
+        if self
+            .project_scope()
+            .is_some_and(|scope| scope.contains(&path))
+        {
+            let files = Arc::make_mut(&mut context.project_files);
+            if let Err(index) = files.binary_search(&path) {
+                files.insert(index, path.clone());
+            }
+        }
         for watcher in self.watcher_definitions() {
             if external && !watcher.external_changes
                 || !self.watcher_matches(&watcher, &path, &context)
@@ -918,6 +930,36 @@ mod tests {
         watcher.program = "nonexistent-test-watcher-do-not-spawn".into();
         app.settings.file_watchers.push(watcher);
         (dir, app, path)
+    }
+    #[test]
+    fn saved_project_file_before_index_publication_queues_without_admitting_exclusions() {
+        let (dir, mut app, path) = queue_fixture();
+        app.settings.file_watchers[0].scope = rustpy_settings::scopes::ScopeSelection::Predefined(
+            rustpy_settings::scopes::PredefinedScope::Project,
+        );
+        app.project_index.files.clear();
+        assert!(!app.capture_scope_context().is_project(&path));
+        app.queue_file_watchers(&path, false);
+        assert_eq!(app.file_watcher_pending_labels().len(), 1);
+        assert_eq!(
+            app.watcher_runtime.pending.values().next().unwrap().path,
+            path
+        );
+        app.stop_file_watchers();
+
+        let excluded = dir.path().join("excluded");
+        std::fs::create_dir(&excluded).unwrap();
+        let excluded_file = excluded.join("excluded.py");
+        std::fs::write(&excluded_file, "must_not_run = True\n").unwrap();
+        app.project.as_mut().unwrap().tree.excluded.insert(excluded);
+        app.queue_file_watchers(&excluded_file, false);
+        assert!(app.file_watcher_pending_labels().is_empty());
+        let ignored = dir.path().join("ignored.py");
+        std::fs::write(&ignored, "must_not_run = True\n").unwrap();
+        app.settings.editor.preferences.ignored_patterns = "ignored.py".into();
+        app.queue_file_watchers(&ignored, false);
+        assert!(app.file_watcher_pending_labels().is_empty());
+        assert!(app.run_panel.sessions.is_empty());
     }
     #[test]
     fn repeated_notifications_coalesce_and_new_source_replaces_capture_without_spawning() {
