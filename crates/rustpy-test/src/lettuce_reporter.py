@@ -170,7 +170,16 @@ def main():
                 if not matches:
                     raise ValueError('Lettuce scenario is unavailable: ' + selected)
                 chosen = ','.join(matches)
-            lettuce.Runner(path, scenarios=chosen, tags=tags, failfast=failfast, verbosity=0).run()
+            failures_before = counts['failed']
+            try:
+                lettuce.Runner(path, scenarios=chosen, tags=tags, failfast=failfast, verbosity=0).run()
+            except lettuce.LettuceRunnerError as error:
+                # Lettuce 0.2.23 rethrows its failfast stop as this sentinel
+                # after after_each_scenario has already reported the failure.
+                # Other provider/loading/hook errors remain infrastructure errors.
+                if not (failfast and text(error) == 'Test failed.'
+                        and counts['failed'] > failures_before and not active):
+                    raise
             if failfast and counts['failed']:
                 break
         if not sum(counts.values()):
