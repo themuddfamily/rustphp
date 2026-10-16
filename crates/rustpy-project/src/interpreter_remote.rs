@@ -74,6 +74,11 @@ fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+// Four literal backslashes survive shell double-quote parsing as two, so sed
+// emits the single backslash required by the remote shell's apostrophe escape.
+const REMOTE_QUOTE_FUNCTION: &str = r#"remote_quote() { printf "'"; printf '%s' "$1" | sed "s/'/'\\\\''/g"; printf "'"; }
+"#;
+
 /// A wrapper is the admitted transport adapter used by run, console and probes.
 /// No remote connection is performed while constructing it. Arguments remain
 /// arguments even when targets, project paths or Python paths contain spaces.
@@ -154,7 +159,7 @@ pub fn install_wrapper(candidate: &RemoteCandidate, directory: &Path) -> Result<
         .join(" ");
     if shell_remote {
         // sed quotes each argv word for the one remote shell command ssh accepts.
-        script.push_str("remote_quote() { printf \"'\"; printf '%s' \"$1\" | sed \"s/'/'\\\\''/g\"; printf \"'\"; }\n");
+        script.push_str(REMOTE_QUOTE_FUNCTION);
         script.push_str(&format!("remote=$(remote_quote {})\nfor arg do remote=\"$remote $(remote_quote \"$arg\")\"; done\nexec {program} \"$remote\"\n", quote(&candidate.python)));
     } else {
         script.push_str(&format!(
@@ -470,6 +475,52 @@ mod tests {
             configured_candidates(temp.path(), &temp.path().join("different-project")).is_empty()
         );
     }
+    #[cfg(unix)]
+    #[test]
+    fn generated_remote_quote_preserves_shell_argv_and_blocks_injection() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("owned 'π' argv.sh");
+        std::fs::write(&executable, "#!/bin/sh\nprintf '%s\\000' \"$@\"\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let values = [
+            "",
+            "'",
+            "O'Reilly",
+            "λ 😀",
+            "a\\b\"c",
+            "two\nlines\n",
+            "$(touch INJECTED)",
+            "`touch INJECTED`",
+            "'; touch INJECTED; '",
+            " $HOME ; * ? [x] | & < > ",
+        ];
+        // Exercise the exact helper emitted into SSH/Vagrant wrappers and the
+        // same one-command argv construction, using only an actual local shell.
+        let script = format!("{REMOTE_QUOTE_FUNCTION}remote=$(remote_quote \"$1\")\nshift\nfor arg do remote=\"$remote $(remote_quote \"$arg\")\"; done\nexec /bin/sh -c \"$remote\"\n");
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &script, "owned-quote-regression"])
+            .arg(&executable)
+            .args(values)
+            .current_dir(directory.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "actual shell failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let expected: Vec<u8> = values
+            .iter()
+            .flat_map(|value| value.bytes().chain(std::iter::once(0)))
+            .collect();
+        assert_eq!(
+            output.stdout, expected,
+            "remote shell must receive exact argv bytes"
+        );
+        assert!(!directory.path().join("INJECTED").exists());
+    }
+
     #[test]
     fn shell_quote_keeps_metacharacters_inside_one_argument() {
         assert_eq!(

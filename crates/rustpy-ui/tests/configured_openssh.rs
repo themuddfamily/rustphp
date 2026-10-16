@@ -258,7 +258,9 @@ fn configured_real_openssh_sdk_sftp_host_key_and_owned_retirement() {
         // This adapter passes arguments to REAL SSH with the private config.
         // No command is locally substituted; probe_detailed owns its child.
         let adapter = root.join("remote-python");
-        let script = format!("#!/bin/sh\nremote_quote() {{ printf \"'\"; printf '%s' \"$1\" | sed \"s/'/'\\\\''/g\"; printf \"'\"; }}\nremote=$(remote_quote {})\nfor arg do remote=\"$remote $(remote_quote \"$arg\")\"; done\nexec {} -F {} -- {} \"$remote\"\n", quote(&python.to_string_lossy()), quote(&ssh.to_string_lossy()), quote(&client_config.to_string_lossy()), quote(&target.destination()));
+        let remote_quote = r#"remote_quote() { printf "'"; printf '%s' "$1" | sed "s/'/'\\\\''/g"; printf "'"; }
+"#;
+        let script = format!("#!/bin/sh\n{remote_quote}remote=$(remote_quote {})\nfor arg do remote=\"$remote $(remote_quote \"$arg\")\"; done\nexec {} -F {} -- {} \"$remote\"\n", quote(&python.to_string_lossy()), quote(&ssh.to_string_lossy()), quote(&client_config.to_string_lossy()), quote(&target.destination()));
         std::fs::write(&adapter, script).unwrap();
         #[cfg(unix)]
         {
