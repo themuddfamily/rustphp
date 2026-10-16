@@ -438,8 +438,12 @@ fn configured_owned_postgres_ssl_and_ssh_tunnel_catalog_schema_and_session_polic
     // byte to be '/'; quoting the executable makes sshd reject the directive.
     // This provider fixture explicitly admits a plain absolute tool token.
     let cat_program = cat.to_str().expect("admitted tool requires UTF-8");
-    assert!(cat_program.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/._+-".contains(&byte)),
-        "AuthorizedKeysCommand tool must be an admitted plain absolute token");
+    assert!(
+        cat_program
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/._+-".contains(&byte)),
+        "AuthorizedKeysCommand tool must be an admitted plain absolute token"
+    );
     let user = env("RUSTPY_TEST_SSH_USER");
     assert!(
         !user.is_empty()
