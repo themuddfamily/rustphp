@@ -114,6 +114,11 @@ fn conninfo_path(path: &Path) -> String {
     assert!(!path.chars().any(char::is_control));
     format!("'{}'", path.replace('\\', "\\\\").replace('\'', "\\'"))
 }
+fn ssh_config_path(path: &Path) -> String {
+    let path = path.to_str().expect("admitted OpenSSH path requires UTF-8");
+    assert!(!path.chars().any(char::is_control));
+    format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
+}
 fn tunnel_children(program: &Path, config: &Path) -> Vec<Identity> {
     let program = std::fs::canonicalize(program).unwrap();
     let expected = config.to_string_lossy();
@@ -518,9 +523,9 @@ fn configured_owned_postgres_ssl_and_ssh_tunnel_catalog_schema_and_session_polic
     )
     .unwrap();
     let config = sshroot.join("ssh_config");
-    std::fs::write(&config,format!("Host *\n HostName 127.0.0.1\n Port {ssh_port}\n User {user}\n IdentityFile {}\n IdentitiesOnly yes\n IdentityAgent none\n UserKnownHostsFile {}\n GlobalKnownHostsFile /dev/null\n StrictHostKeyChecking yes\n ControlMaster no\n",quote(&sshroot.join("user")),quote(&known))).unwrap();
+    std::fs::write(&config,format!("Host *\n HostName 127.0.0.1\n Port {ssh_port}\n User {user}\n IdentityFile {}\n IdentitiesOnly yes\n IdentityAgent none\n UserKnownHostsFile {}\n GlobalKnownHostsFile /dev/null\n StrictHostKeyChecking yes\n ControlMaster no\n",ssh_config_path(&sshroot.join("user")),ssh_config_path(&known))).unwrap();
     let daemon_config = sshroot.join("sshd_config");
-    std::fs::write(&daemon_config,format!("Port {ssh_port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nAuthorizedKeysFile none\nAuthorizedKeysCommand {} {}\nAuthorizedKeysCommandUser {user}\nAllowUsers {user}\nAuthenticationMethods publickey\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nPermitRootLogin prohibit-password\nStrictModes yes\nAllowTcpForwarding local\nPermitOpen 127.0.0.1:{database_port}\nAllowAgentForwarding no\nX11Forwarding no\n",quote(&sshroot.join("host")),quote(&sshroot.join("sshd.pid")),quote(&cat),quote(&authorized))).unwrap();
+    std::fs::write(&daemon_config,format!("Port {ssh_port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nAuthorizedKeysFile none\nAuthorizedKeysCommand {} {}\nAuthorizedKeysCommandUser {user}\nAllowUsers {user}\nAuthenticationMethods publickey\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nPermitRootLogin prohibit-password\nStrictModes yes\nAllowTcpForwarding local\nPermitOpen 127.0.0.1:{database_port}\nAllowAgentForwarding no\nX11Forwarding no\n",ssh_config_path(&sshroot.join("host")),ssh_config_path(&sshroot.join("sshd.pid")),ssh_config_path(&cat),ssh_config_path(&authorized))).unwrap();
     let mut server = Command::new(sshd);
     server.args(["-D", "-e", "-f"]).arg(daemon_config);
     let mut ssh_server = Daemon::start(server, &sshroot.join("sshd.log"));
