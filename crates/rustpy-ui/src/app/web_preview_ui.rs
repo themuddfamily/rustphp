@@ -6,6 +6,9 @@ use crate::{
     web_preview_server::Server,
 };
 use rustpy_settings::web_browsers::{DefaultBrowser, Kind, Profile};
+#[cfg(all(test, target_os = "linux"))]
+#[path = "web_preview_browser_acceptance.rs"]
+mod browser_acceptance;
 #[derive(Default)]
 struct UrlForm {
     value: String,
