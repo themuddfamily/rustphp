@@ -57,8 +57,8 @@ impl Fixture {
             "explicitly admit real Python collector execution"
         );
         assert!(
-            cfg!(target_os = "linux"),
-            "this physical process identity acceptance requires Linux /proc"
+            std::fs::read_to_string("/proc/self/stat").is_ok(),
+            "this physical process identity acceptance requires readable Linux /proc"
         );
         let python = PathBuf::from(
             std::env::var_os("RUSTPY_PROVIDER_PYTHON")
