@@ -85,17 +85,53 @@ struct OwnedForward {
     forward: Option<Forward>,
     done: Arc<AtomicBool>,
     port: u16,
+    inode: String,
 }
 impl OwnedForward {
     fn new(client: &Client, remote: u16) -> Self {
         let forward = client
             .forward(0, remote)
             .expect("actual loopback forwarding listener");
-        Self {
+        let mut owned = Self {
             done: forward.done.clone(),
             port: forward.local,
             forward: Some(forward),
-        }
+            inode: String::new(),
+        };
+        let address = format!("0100007F:{:04X}", owned.port);
+        let table = fs::read_to_string("/proc/net/tcp").unwrap();
+        let rows = table
+            .lines()
+            .skip(1)
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .filter(|row| row[1] == address && row[3] == "0A")
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1, "actual forwarding listener must be unique");
+        owned.inode = rows[0][9].to_owned();
+        assert!(
+            owned.has_descriptor(),
+            "this process must own the captured listener inode"
+        );
+        owned
+    }
+    fn has_descriptor(&self) -> bool {
+        let expected = format!("socket:[{}]", self.inode);
+        fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|entry| fs::read_link(entry.path()).ok())
+            .any(|link| link.as_os_str() == std::ffi::OsStr::new(&expected))
+    }
+    fn assert_retired(&self) {
+        assert!(!self.has_descriptor(), "owned listener descriptor remains");
+        assert!(
+            !fs::read_to_string("/proc/net/tcp")
+                .unwrap()
+                .lines()
+                .skip(1)
+                .any(|line| line.split_whitespace().nth(9) == Some(self.inode.as_str())),
+            "exact owned listener inode remains; numeric port reuse is irrelevant"
+        );
     }
     fn drop_forward(&mut self) {
         drop(self.forward.take());
@@ -348,7 +384,7 @@ fn configured_local_gateway_server_checked_files_analysis_forward_stop_and_drop(
         || forward.done.load(Ordering::Acquire),
         "forward Stop retirement",
     );
-    assert!(TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, forward.port)).is_err());
+    forward.assert_retired();
     drop(forward);
     let mut dropped_forward = OwnedForward::new(client.get(), echo.port);
     dropped_forward.drop_forward();
@@ -356,7 +392,7 @@ fn configured_local_gateway_server_checked_files_analysis_forward_stop_and_drop(
         || dropped_forward.done.load(Ordering::Acquire),
         "forward Drop retirement",
     );
-    assert!(TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, dropped_forward.port)).is_err());
+    dropped_forward.assert_retired();
     drop(dropped_forward);
     client.get().stop();
     until(|| client.get().finished(), "actual server Stop retirement");
