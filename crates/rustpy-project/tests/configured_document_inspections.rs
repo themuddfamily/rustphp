@@ -2,7 +2,7 @@
 //! its own integration-test process with the central resource/retirement owner.
 #![cfg(target_os = "linux")]
 
-use rustpy_core::{TaskId, TaskManager};
+use rustpy_core::{tasks::TaskId, TaskManager};
 use rustpy_project::document_tools::{self, Issue};
 use std::{
     collections::HashSet,
