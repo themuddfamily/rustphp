@@ -639,13 +639,21 @@ fn configured_ipython_magic_help_and_completion_share_live_namespace() {
     );
     let request = session.exec_fragment("π_owned = 'hello'");
     assert!(wait_result(&mut session, request).1.is_none());
-    let code = "π_owned.up";
-    let request = session.complete(code, code.chars().count());
-    assert!(
-        matches!(wait_event(&mut session, |event| matches!(event, ConsoleEvent::Completions { id, .. } if *id == request)),
-        ConsoleEvent::Completions { items, prefix, .. } if prefix == "up" && items.iter().any(|item| item.name == "upper")),
-        "IPython member completion preserves Unicode code-point cursor and member-only insertion"
-    );
+    for (code, cursor) in [
+        ("π_owned.up", "π_owned.up".len()),
+        ("π_owned.up + 'trailing'", "π_owned.up".len()),
+        (
+            "π_header = 1\nπ_owned.up + 'trailing'",
+            "π_header = 1\nπ_owned.up".len(),
+        ),
+    ] {
+        let request = session.complete(code, cursor);
+        assert!(
+            matches!(wait_event(&mut session, |event| matches!(event, ConsoleEvent::Completions { id, .. } if *id == request)),
+            ConsoleEvent::Completions { items, prefix, .. } if prefix == "up" && items.iter().any(|item| item.name == "upper")),
+            "IPython member completion must honor byte cursor {cursor} in {code:?}"
+        );
+    }
     // A normal rlcompleter result cannot prove IPython's magic-name provider.
     let request = session.complete("%matplo", 7);
     assert!(
@@ -653,6 +661,29 @@ fn configured_ipython_magic_help_and_completion_share_live_namespace() {
         ConsoleEvent::Completions { items, prefix, .. } if items.iter().any(|item|
             (prefix == "%matplo" && item.name == "%matplotlib") || (prefix == "matplo" && item.name == "matplotlib"))),
         "selected IPython must supply its real magic completion"
+    );
+    let request = session.use_ipython(false);
+    let configured = wait_event(
+        &mut session,
+        |event| matches!(event, ConsoleEvent::Configured { id, .. } if *id == request),
+    );
+    assert!(
+        matches!(
+            configured,
+            ConsoleEvent::Configured {
+                ipython: false,
+                error: None,
+                ..
+            }
+        ),
+        "{configured:?}"
+    );
+    let code = "π_owned.up + 'trailing'";
+    let request = session.complete(code, "π_owned.up".len());
+    assert!(
+        matches!(wait_event(&mut session, |event| matches!(event, ConsoleEvent::Completions { id, .. } if *id == request)),
+        ConsoleEvent::Completions { items, prefix, .. } if prefix == "up" && items.iter().any(|item| item.name == "upper")),
+        "CPython fallback also honors the documented byte cursor before trailing text"
     );
     session.stop();
     assert!(!session.is_running());
