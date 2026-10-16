@@ -922,3 +922,7 @@ mod tests {
         assert_eq!(captured.preferences.remote, "git@example.com:settings.git");
     }
 }
+
+#[cfg(test)]
+#[path = "settings_sync/git_execution_tests.rs"]
+mod git_execution_tests;
