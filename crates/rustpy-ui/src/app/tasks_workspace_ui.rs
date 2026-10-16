@@ -16,17 +16,17 @@ pub(super) struct Workspace {
     pub merge: bool,
     show_closed: bool,
     pending_close: Option<(PathBuf, String, bool)>,
-    inflight: Option<(String, u64)>,
+    inflight: Option<WorklogOwner>,
     job: Option<TaskHandle<Result<Outcome, String>>>,
 }
 enum Outcome {
     Credential,
     Sent {
-        owner: Box<WorklogOwner>,
         receipt: String,
     },
 }
 struct WorklogOwner {
+    request: u64,
     root: PathBuf,
     session: u64,
     analysis: std::sync::Weak<Analysis>,
@@ -52,7 +52,7 @@ impl IdeApp {
             (
                 self.task_workspace.root.as_ref(),
                 self.task_workspace.job.as_ref().map(|job| job.id()),
-                self.task_workspace.inflight.as_ref(),
+                self.task_workspace.inflight.as_ref().map(|owner| (&owner.task, owner.item.id, owner.request)),
                 self.tasks
                     .as_ref()
                     .and_then(|store| serde_json::to_string(store).ok())
@@ -60,8 +60,12 @@ impl IdeApp {
         )
     }
     pub(super) fn stop_task_operation(&mut self) {
+        let request = self.task_workspace.job.as_ref().map(TaskHandle::id);
         if let Some(job) = self.task_workspace.job.take() {
             job.cancel();
+        }
+        if let Some(owner) = self.task_workspace.inflight.take().filter(|owner| Some(owner.request) == request) {
+            self.clear_worklog_sending(&owner);
         }
         self.task_workspace.pending_close = None;
     }
@@ -88,16 +92,7 @@ impl IdeApp {
     }
     pub(super) fn cancel_task_workspace(&mut self) {
         self.checkpoint_task_context();
-        if let Some((task, item)) = self.task_workspace.inflight.take() {
-            if let Some(work) = self
-                .tasks
-                .as_mut()
-                .and_then(|s| s.tasks.iter_mut().find(|t| t.id == task))
-                .and_then(|t| t.work_items.iter_mut().find(|w| w.id == item))
-            {
-                work.sending = false;
-            }
-        }
+        self.stop_task_operation();
         self.task_workspace = Workspace::default();
     }
     pub(super) fn task_status_controls(&mut self, ui: &mut egui::Ui) {
@@ -290,28 +285,21 @@ impl IdeApp {
         {
             self.task_workspace = Workspace::default();
         }
-        if let Some(result) = self
+        if let Some((request, result)) = self
             .task_workspace
             .job
             .as_mut()
-            .and_then(|job| job.try_result())
+            .and_then(|job| job.try_result().map(|result| (job.id(), result)))
         {
             self.task_workspace.job = None;
-            if let Some((task, item)) = self.task_workspace.inflight.take() {
-                if let Some(work) = self
-                    .tasks
-                    .as_mut()
-                    .and_then(|s| s.tasks.iter_mut().find(|t| t.id == task))
-                    .and_then(|t| t.work_items.iter_mut().find(|w| w.id == item))
-                {
-                    work.sending = false;
-                }
-            }
+            let owner = self.task_workspace.inflight.take().filter(|owner| owner.request == request);
+            let publish = owner.as_ref().is_some_and(|owner| self.worklog_owner_current(owner));
+            if let Some(owner) = &owner { self.clear_worklog_sending(owner); }
 
             match result {
                 Ok(Ok(Outcome::Credential))=>self.task_workspace.notice="Credential saved in Password Safe".into(),
-                Ok(Ok(Outcome::Sent{owner,receipt}))=>{
-                    if self.worklog_owner_current(&owner) {
+                Ok(Ok(Outcome::Sent{receipt}))=>{
+                    if let Some(owner) = owner.filter(|_| publish) {
                         if let Some(work)=self.tasks.as_mut().and_then(|s|s.tasks.iter_mut().find(|t|t.id==owner.task)).and_then(|t|t.work_items.iter_mut().find(|w|w.id==owner.item.id)){work.sent=true;work.receipt=Some(receipt);self.save_tasks();}
                         self.task_workspace.notice="Work item accepted by tracker".into();
                     } else {
@@ -439,23 +427,16 @@ if let Some(url)=&task.url{ui.hyperlink_to("Open issue",url);}});
                 .and_then(|s| s.preferences.trackers.iter().find(|s| s.id == tracker))
                 .cloned();
             if let Some(server) = server {
-                let owner = Box::new(WorklogOwner {
+                let mut owner = WorklogOwner {
+                    request: 0,
                     root: root.clone(), session: self.file_session,
                     analysis: Arc::downgrade(&self.project.as_ref().unwrap().analysis),
                     tracker: server.clone(), task: task.clone(), remote: id.clone(), item: item.clone(),
-                });
-                self.task_workspace.inflight = Some((task.clone(), item.id));
-                if let Some(work) = self
-                    .tasks
-                    .as_mut()
-                    .and_then(|s| s.tasks.iter_mut().find(|t| t.id == task))
-                    .and_then(|t| t.work_items.iter_mut().find(|w| w.id == item.id))
-                {
-                    work.sending = true;
-                }
+                };
+                owner.item.sending = false;
+                owner.item.sending_owner = None;
                 let accounts = self.settings.github.clone();
-                self.task_workspace.job =
-                    Some(TaskManager::global().task("Sending task work item").spawn(
+                let job = TaskManager::global().task("Sending task work item").spawn(
                         move |progress| {
                             Ok(crate::task_trackers::send_time(
                                 &server,
@@ -465,11 +446,18 @@ if let Some(url)=&task.url{ui.hyperlink_to("Open issue",url);}});
                                 progress.token(),
                             )
                             .map(|receipt| Outcome::Sent {
-                                owner,
                                 receipt,
                             }))
                         },
-                    ));
+                    );
+                owner.request = job.id();
+                if let Some(work) = self.tasks.as_mut().and_then(|store| store.tasks.iter_mut().find(|task| task.id == owner.task))
+                    .and_then(|task| task.work_items.iter_mut().find(|item| item.id == owner.item.id)) {
+                    work.sending = true;
+                    work.sending_owner = Some(owner.request);
+                }
+                self.task_workspace.inflight = Some(owner);
+                self.task_workspace.job = Some(job);
             }
         }
         if let Some(id) = switch {
@@ -497,9 +485,7 @@ if let Some(url)=&task.url{ui.hyperlink_to("Open issue",url);}});
     }
     fn worklog_owner_current(&self, owner: &WorklogOwner) -> bool {
         !self.project_safe_mode()
-            && self.file_session == owner.session
-            && self.project.as_ref().is_some_and(|project| project.root == owner.root
-                && std::sync::Weak::ptr_eq(&owner.analysis, &Arc::downgrade(&project.analysis)))
+            && self.worklog_request_current(owner)
             && self.tasks.as_ref().is_some_and(|store| {
                 store.preferences.trackers.contains(&owner.tracker)
                     && store.tasks.iter().find(|task| task.id == owner.task).is_some_and(|task| {
@@ -508,10 +494,31 @@ if let Some(url)=&task.url{ui.hyperlink_to("Open issue",url);}});
                             && task.work_items.iter().find(|item| item.id == owner.item.id).is_some_and(|item| {
                                 let mut current = item.clone();
                                 current.sending = false;
+                                current.sending_owner = None;
                                 current == owner.item
                             })
                     })
             })
+    }
+    fn worklog_request_current(&self, owner: &WorklogOwner) -> bool {
+        self.file_session == owner.session
+            && self.project.as_ref().is_some_and(|project| project.root == owner.root
+                && std::sync::Weak::ptr_eq(&owner.analysis, &Arc::downgrade(&project.analysis)))
+            && self.tasks.as_ref().is_some_and(|store| store.tasks.iter().find(|task| task.id == owner.task)
+                .is_some_and(|task| task.tracker.as_deref() == Some(owner.tracker.id.as_str())
+                    && task.remote_id.as_deref() == Some(owner.remote.as_str())
+                    && task.work_items.iter().any(|item| item.id == owner.item.id && item.sending_owner == Some(owner.request))))
+    }
+    fn clear_worklog_sending(&mut self, owner: &WorklogOwner) {
+        // Trust/tracker edits reject the receipt, but must still retire the
+        // original request's spinner. Reused IDs never confer request ownership.
+        if self.worklog_request_current(owner) {
+            if let Some(work) = self.tasks.as_mut().and_then(|store| store.tasks.iter_mut().find(|task| task.id == owner.task))
+                .and_then(|task| task.work_items.iter_mut().find(|item| item.id == owner.item.id)) {
+                work.sending = false;
+                work.sending_owner = None;
+            }
+        }
     }
 }
 

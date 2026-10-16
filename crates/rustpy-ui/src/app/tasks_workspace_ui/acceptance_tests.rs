@@ -198,9 +198,61 @@ fn configured_accepted_worklog_cannot_publish_after_tracker_edit_or_trust_revoca
         fixture.app.tasks.as_mut().unwrap().active = Some(replacement.clone());
         fixture.server.release.store(true, Ordering::Release);
         until(&mut fixture, |fixture| !fixture.app.task_operation_pending());
-        assert!(!work(&fixture).sent && !work(&fixture).sending && work(&fixture).receipt.is_none());
+        assert!(!work(&fixture).sent && work(&fixture).receipt.is_none());
+        assert_eq!(work(&fixture).sending, changed == 2,
+            "only the original live session may retire its request spinner");
         assert_eq!(fixture.app.tasks.as_ref().unwrap().active.as_deref(), Some(replacement.as_str()));
         assert!(fixture.app.task_workspace.notice.contains("authority changed"));
+    }
+}
+
+#[test]
+#[ignore = "requires RUSTPY_TASK_PROVIDER_ACCEPTANCE=1; actual late tracker completion and replacement-store ID collisions"]
+fn configured_late_worklog_success_error_and_cancel_cannot_clear_replacement_request_owner() {
+    let _serial = SERIAL.lock().unwrap();
+    for outcome in 0..4 {
+        let mut fixture = fixture(outcome == 1, true);
+        open_actual_issue(&mut fixture); post(&mut fixture);
+        let original = fixture.app.task_workspace.inflight.as_ref().unwrap().request;
+        assert_eq!(work(&fixture).sending_owner, Some(original));
+        let serialized = serde_json::to_string(fixture.app.tasks.as_ref().unwrap()).unwrap();
+        assert!(!serialized.contains("sending_owner"), "request identity must never be persisted");
+        let mut replacement: rustpy_settings::tasks::TaskStore = serde_json::from_str(&serialized).unwrap();
+        let item = &mut replacement.tasks.iter_mut().find(|task| task.remote_id.as_deref() == Some("ABC-7")).unwrap().work_items[0];
+        assert!(!item.sending && item.sending_owner.is_none(), "reload does not adopt a live request");
+        // The replacement deliberately has identical persisted task/item IDs
+        // and content, but its busy state belongs to a different request.
+        item.sending = true;
+        item.sending_owner = Some(original + 1);
+        let expected = item.clone();
+        fixture.app.tasks = Some(replacement);
+        match outcome {
+            2 => fixture.app.stop_task_operation(),
+            3 => fixture.app.cancel_task_workspace(),
+            _ => {},
+        }
+        assert_eq!(work(&fixture), &expected, "cancel must not clear a replacement request");
+        fixture.server.release.store(true, Ordering::Release);
+        until(&mut fixture, |fixture| !fixture.app.task_operation_pending()
+            && !TaskManager::global().running_all().iter().any(|task| task.id == original));
+        assert_eq!(work(&fixture), &expected, "late outcome {outcome} must preserve replacement busy state and receipt");
+    }
+}
+
+#[test]
+#[ignore = "requires RUSTPY_TASK_PROVIDER_ACCEPTANCE=1; actual owned worklog cancellation"]
+fn configured_cancel_retires_original_worklog_spinner_without_publishing_late_receipt() {
+    let _serial = SERIAL.lock().unwrap();
+    for close_workspace in [false, true] {
+        let mut fixture = fixture(false, true); open_actual_issue(&mut fixture); post(&mut fixture);
+        let request = fixture.app.task_workspace.inflight.as_ref().unwrap().request;
+        assert_eq!(work(&fixture).sending_owner, Some(request));
+        if close_workspace { fixture.app.cancel_task_workspace(); }
+        else { fixture.app.stop_task_operation(); }
+        assert!(!work(&fixture).sending && work(&fixture).sending_owner.is_none());
+        fixture.server.release.store(true, Ordering::Release);
+        until(&mut fixture, |_| !TaskManager::global().running_all().iter().any(|task| task.id == request));
+        assert!(!work(&fixture).sent && work(&fixture).receipt.is_none());
     }
 }
 

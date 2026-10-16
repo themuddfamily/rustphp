@@ -170,6 +170,9 @@ pub struct WorkItem {
     pub sent: bool,
     #[serde(skip)]
     pub sending: bool,
+    /// Identity of the live request; reloading a task store never adopts it.
+    #[serde(skip)]
+    pub sending_owner: Option<u64>,
     pub receipt: Option<String>,
 }
 
