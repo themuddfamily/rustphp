@@ -616,3 +616,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "interpreter_management/configured_tests.rs"]
+mod configured_tests;
