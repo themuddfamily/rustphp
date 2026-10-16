@@ -337,16 +337,37 @@ fn remove_partial_clone(target: &Path, prior: ClonePrior) {
 /// once it ended, what it left is removed (in the background). A clone
 /// already cancelled keeps its grace period to clean up (stopping it again
 /// would kill it at once).
-fn finish_abandoned_clone(mut job: rustpy_vcs::GitJob, target: PathBuf, prior: ClonePrior) {
+const CLONE_CLEANUP_TASK: &str = "Cleaning up cancelled clone";
+
+pub(super) fn abandoned_clone_cleanup_pending() -> Vec<(u64, String)> {
+    let mut owners: Vec<_> = rustpy_core::TaskManager::global()
+        .running_all()
+        .into_iter()
+        .filter(|task| task.title == CLONE_CLEANUP_TASK)
+        .map(|task| (task.id, task.title))
+        .collect();
+    owners.sort_by_key(|(id, _)| *id);
+    owners
+}
+
+fn finish_abandoned_clone(mut job: rustpy_vcs::GitJob, target: PathBuf, prior: ClonePrior) -> u64 {
     if !job.was_stopped() {
         job.stop();
     }
-    std::thread::spawn(move || {
-        job.wait(std::time::Duration::from_secs(120));
-        if !job.is_running() && !job.succeeded() {
-            remove_partial_clone(&target, prior);
-        }
-    });
+    // This is already cancellation cleanup. A timeout cannot relinquish the
+    // job or its destination: descendants and pipe readers may still own them.
+    // Keep it visible to shutdown until physical retirement and cleanup finish.
+    rustpy_core::TaskManager::global()
+        .task(CLONE_CLEANUP_TASK)
+        .cancellable(false)
+        .spawn(move |_| {
+            while !job.wait(std::time::Duration::from_secs(1)) {}
+            if !job.succeeded() {
+                remove_partial_clone(&target, prior);
+            }
+            Ok(())
+        })
+        .id()
 }
 
 /// The directory `git clone <url>` creates (`repo` for `…/repo.git`, `git@host:user/repo`).
@@ -1582,18 +1603,39 @@ mod clone_tests {
     };
     use std::time::{Duration, Instant};
 
-    /// A `GIT_SSH` that never answers: the clone waits on it.
+    /// An explicitly selected transport that never answers: the clone waits on it.
     fn slow_ssh(dir: &std::path::Path) -> rustpy_vcs::GitEnv {
         let script = dir.join("slow-ssh");
-        std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        let marker = dir.join("ssh-ready.pid");
+        let _ = std::fs::remove_file(&marker);
+        let quoted_marker = format!("'{}'", marker.to_string_lossy().replace('\'', "'\\''"));
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho $$ > {quoted_marker}\nexec sleep 30\n"),
+        )
+        .unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         rustpy_vcs::GitEnv {
-            vars: vec![("GIT_SSH".into(), script.display().to_string())],
+            // The production Git policy installs GIT_SSH_COMMAND. GIT_SSH
+            // would be ignored in its presence, accidentally contacting a real
+            // remote rather than the fixture's owned waiting transport.
+            vars: vec![
+                (
+                    "GIT_SSH_COMMAND".into(),
+                    format!("'{}'", script.to_string_lossy().replace('\'', "'\\''")),
+                ),
+                ("GIT_SSH_VARIANT".into(), "ssh".into()),
+            ],
         }
+    }
+
+    fn transport_ready(dir: &std::path::Path) -> bool {
+        std::fs::read_to_string(dir.join("ssh-ready.pid"))
+            .is_ok_and(|text| text.ends_with('\n') && text.trim().parse::<u32>().is_ok())
     }
 
     fn start_clone(dir: &std::path::Path, target: &std::path::Path) -> rustpy_vcs::GitJob {
@@ -1606,16 +1648,62 @@ mod clone_tests {
         let mut job = rustpy_vcs::GitJob::spawn(dir, &args, &slow_ssh(dir)).unwrap();
         // git creates the directory before it connects.
         let start = Instant::now();
-        while !target.join(".git").exists() && start.elapsed() < Duration::from_secs(20) {
+        while (!target.join(".git").exists() || !transport_ready(dir))
+            && start.elapsed() < Duration::from_secs(20)
+        {
             job.poll();
             std::thread::sleep(Duration::from_millis(10));
         }
+        let created = target.join(".git").exists();
+        let transport_started = transport_ready(dir);
+        if !created || !transport_started {
+            job.stop();
+            while !job.wait(Duration::from_secs(1)) {}
+        }
         assert!(
-            target.join(".git").exists(),
-            "git clone created {}",
-            target.display()
+            created,
+            "git clone created {}; actual output: {}",
+            target.display(),
+            job.output()
+        );
+        assert!(
+            transport_started,
+            "the owned waiting SSH transport actually started"
         );
         job
+    }
+
+    #[cfg(target_os = "linux")]
+    fn transport_identity(dir: &std::path::Path) -> (u32, String) {
+        let pid: u32 = std::fs::read_to_string(dir.join("ssh-ready.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        (
+            pid,
+            stat.rsplit(") ")
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(19)
+                .unwrap()
+                .into(),
+        )
+    }
+    #[cfg(target_os = "linux")]
+    fn transport_retired((pid, start): &(u32, String)) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| {
+                stat.rsplit(") ")
+                    .next()?
+                    .split_whitespace()
+                    .nth(19)
+                    .map(str::to_owned)
+            })
+            .is_none_or(|actual| &actual != start)
     }
 
     /// Review: Cancel during Get from VCS left the partial clone behind, and
@@ -1631,14 +1719,34 @@ mod clone_tests {
             return;
         }
         let dir = crate::git_jobs::TestDir::new("clone-cancel");
+        struct RetainFiles(Vec<u64>);
+        impl Drop for RetainFiles {
+            fn drop(&mut self) {
+                while self
+                    .0
+                    .iter()
+                    .any(|id| rustpy_core::TaskManager::global().is_running(*id))
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        let mut retain_files = RetainFiles(Vec::new());
         let target = dir.path().join("repo");
         assert_eq!(clone_prior(&target), ClonePrior::Missing);
         // Cancel follows the dialog's completed-job path: Git may clean up
         // itself, and the IDE removes any partial clone left after cancellation.
         let mut job = start_clone(dir.path(), &target);
+        #[cfg(target_os = "linux")]
+        let transport = transport_identity(dir.path());
         job.stop();
         assert!(job.wait(Duration::from_secs(20)));
         assert!(job.was_stopped() && !job.succeeded());
+        #[cfg(target_os = "linux")]
+        assert!(
+            transport_retired(&transport),
+            "physical transport retirement precedes destination cleanup"
+        );
         remove_partial_clone(&target, ClonePrior::Missing);
         assert!(
             !target.exists(),
@@ -1646,12 +1754,20 @@ mod clone_tests {
         );
         // Closing the dialog while cloning: the same, in the background.
         let job = start_clone(dir.path(), &target);
-        finish_abandoned_clone(job, target.clone(), ClonePrior::Missing);
+        #[cfg(target_os = "linux")]
+        let transport = transport_identity(dir.path());
+        let cleanup_id = finish_abandoned_clone(job, target.clone(), ClonePrior::Missing);
+        retain_files.0.push(cleanup_id);
         let start = Instant::now();
         while target.exists() && start.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!target.exists(), "the abandoned clone was cleaned up");
+        #[cfg(target_os = "linux")]
+        assert!(
+            transport_retired(&transport),
+            "background cleanup must not run before owned transport retirement"
+        );
     }
 
     #[test]
