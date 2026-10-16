@@ -65,6 +65,21 @@ fn prefix(text: &str, end: usize) -> (usize, &str) {
         });
     (start, &before[start..])
 }
+/// Only name leaves of tuple/list deletion targets retire the binding.
+/// Attribute and subscript deletion mutate an object without deleting its base.
+fn deletes_annotation_name(target: ast::Expr, expected: &str) -> bool {
+    let mut pending = vec![target];
+    while let Some(target) = pending.pop() {
+        match target.unparen() {
+            ast::Expr::Name(name) if name.name_text() == expected => return true,
+            ast::Expr::Tuple(tuple) => pending.extend(tuple.elements()),
+            ast::Expr::List(list) => pending.extend(list.elements()),
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Imported annotation forms are instances in typing's stub, rather than
 /// ordinary classes. Keep their resolved canonical class identity; accepting
 /// every imported value would leak functions/constants into annotation lookup.
@@ -89,14 +104,20 @@ fn imported_annotation_form(
             && db.module(name).is_some_and(|module| module.id == class.file)
     });
     canonical
-        && !file.parse.syntax_node().descendants().filter_map(ast::DelStmt::cast).any(|deleted| {
-            deleted.text_range().start() >= binding.range.end()
-                && deleted.text_range().start() < offset
-                && file.scopes.scope_at(deleted.text_range().start()) == binding.scope
-                && deleted.targets().into_iter().any(|target| {
-                    matches!(target.unparen(), ast::Expr::Name(name) if name.name_text() == binding.name.as_str())
-                })
-        })
+        && !file
+            .parse
+            .syntax_node()
+            .descendants()
+            .filter_map(ast::DelStmt::cast)
+            .any(|deleted| {
+                deleted.text_range().start() >= binding.range.end()
+                    && deleted.text_range().start() < offset
+                    && file.scopes.scope_at(deleted.text_range().start()) == binding.scope
+                    && deleted
+                        .targets()
+                        .into_iter()
+                        .any(|target| deletes_annotation_name(target, binding.name.as_str()))
+            })
 }
 
 fn scope_types(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<CompletionItem> {
@@ -954,6 +975,41 @@ mod imported_annotation_tests {
                 !completion.items.iter().any(|item| item.label == rejected),
                 "{source}"
             );
+        }
+    }
+
+    #[test]
+    fn structured_deletion_retires_alias_but_object_mutation_keeps_the_base_name() {
+        for target in [
+            "(Maybe,)",
+            "[Maybe]",
+            "(other, (Maybe,))",
+            "[other, ([Maybe],)]",
+        ] {
+            let source =
+                format!("from typing import Optional as Maybe\ndel {target}\nvalue: May$0");
+            let completion = candidates(&source);
+            assert!(
+                !completion.items.iter().any(|item| item.label == "Maybe"),
+                "{source}"
+            );
+        }
+        for target in [
+            "Maybe.value",
+            "Maybe[0]",
+            "(Maybe.value, other)",
+            "[Maybe[0], (other,)]",
+        ] {
+            let source =
+                format!("from typing import Optional as Maybe\ndel {target}\nvalue: May$0");
+            let completion = candidates(&source);
+            let index = completion
+                .items
+                .iter()
+                .position(|item| item.label == "Maybe")
+                .unwrap_or_else(|| panic!("object mutation must preserve imported base: {source}"));
+            assert!(completion.imports[index].is_none());
+            assert_eq!(completion.items[index].insert, "Maybe");
         }
     }
 }
