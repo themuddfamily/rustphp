@@ -43,18 +43,39 @@ impl Drop for Policy {
         rustpy_vcs::set_git_program(&self.git_program);
     }
 }
+// Sanitize before an error crosses the worker channel, so panic formatting
+// cannot expose the session passphrase, askpass bearer token or private key path.
+fn sanitized(mut message: String, secrets: &[String]) -> String {
+    if message.contains("PRIVATE KEY-----") {
+        return "provider error contained private-key material; detail redacted".into();
+    }
+    for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
+        message = message.replace(secret, "<redacted>");
+        let escaped = secret.escape_debug().to_string();
+        if escaped != *secret {
+            message = message.replace(&escaped, "<redacted>");
+        }
+    }
+    message
+}
 struct Worker {
     thread: Option<JoinHandle<()>>,
-    result: Receiver<bool>,
+    result: Receiver<Result<String, String>>,
 }
 impl Worker {
-    fn start(root: PathBuf, args: Vec<String>, environment: GitEnv) -> Self {
+    fn start(
+        root: PathBuf,
+        args: Vec<String>,
+        environment: GitEnv,
+        secrets: Vec<String>,
+    ) -> Self {
         let (tx, result) = mpsc::channel();
         let thread = std::thread::spawn(move || {
             // This public API dispatches to the same selected built-in network
             // planner/callbacks used by GitJob; no direct test remote callbacks.
-            let ok = GitRepo::run_git_in_with_environment(&root, &args, &environment).is_ok();
-            let _ = tx.send(ok);
+            let result = GitRepo::run_git_in_with_environment(&root, &args, &environment)
+                .map_err(|error| sanitized(format!("{error:#}"), &secrets));
+            let _ = tx.send(result);
         });
         Self {
             thread: Some(thread),
@@ -126,8 +147,19 @@ fn operation(
     let environment = GitEnv {
         vars: server.env(&root.join("not-an-askpass-executable"), job),
     };
+    let mut secrets = vec![(*passphrase).to_string(), key.to_string_lossy().into_owned()];
+    if let Ok(token) = std::env::var("RUSTPY_BUILTIN_SSH_TOKEN") {
+        secrets.push(token);
+    }
+    secrets.extend(
+        environment
+            .vars
+            .iter()
+            .filter(|(name, _)| name == rustpy_vcs::askpass::TOKEN_ENV)
+            .map(|(_, value)| value.clone()),
+    );
     let mut operation = Operation {
-        worker: Worker::start(root.to_path_buf(), args.to_vec(), environment),
+        worker: Worker::start(root.to_path_buf(), args.to_vec(), environment, secrets),
         server,
     };
     let mut observed = Prompts::default();
@@ -160,11 +192,16 @@ fn operation(
             }
         }
         match operation.worker.result.try_recv() {
-            Ok(success) => {
+            Ok(result) => {
                 operation.worker.join();
                 assert_eq!(
-                    success, expected_success,
-                    "actual built-in SSH operation result"
+                    result.is_ok(),
+                    expected_success,
+                    "actual built-in SSH job={job} operation={} hosts={} passphrase_prompts={} error={}",
+                    args.first().map(String::as_str).unwrap_or("<missing>"),
+                    observed.hosts,
+                    observed.passphrases,
+                    result.as_ref().err().map(String::as_str).unwrap_or("<none>"),
                 );
                 return observed;
             }
