@@ -174,10 +174,26 @@ impl Source {
         if !secret.is_empty() {
             pairs.insert("PWD".into(), secret.into());
         }
-        Ok(pairs
-            .into_iter()
-            .map(|(k, v)| format!("{k}={{{}}};", v.replace('}', "}}")))
-            .collect())
+        let mut connection = String::new();
+        for (key, value) in pairs {
+            // Driver names require braces, but drivers may treat braces on
+            // ordinary scalar attributes literally (notably PostgreSQL Port).
+            // The dependency's encoder also handles PostgreSQL '+' passwords.
+            // Protect surrounding whitespace and brace syntax explicitly;
+            // reject NUL without including session credentials in diagnostics.
+            anyhow::ensure!(
+                !value.contains('\0'),
+                "ODBC attribute values cannot contain NUL"
+            );
+            let encoded = if key == "Driver" || value.contains(['{', '}']) || value.trim() != value
+            {
+                format!("{{{}}}", value.replace('}', "}}"))
+            } else {
+                odbc_api::escape_attribute_value(&value).into_owned()
+            };
+            connection.push_str(&format!("{key}={encoded};"));
+        }
+        Ok(connection)
     }
 }
 fn secret_key(s: &str) -> bool {

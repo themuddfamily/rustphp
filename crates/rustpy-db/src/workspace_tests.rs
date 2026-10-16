@@ -29,6 +29,77 @@ fn named_odbc_providers_escape_connection_attributes_and_reject_persisted_secret
     assert!(source.connection_string("").is_err());
 }
 #[test]
+fn postgres_odbc_scalar_attributes_are_not_literal_braced_values() {
+    let source = Source {
+        dialect: Dialect::Postgres,
+        driver: "PostgreSQL Unicode".into(),
+        host: "127.0.0.1".into(),
+        port: 34015,
+        database: "rustpy_disposable".into(),
+        user: "rustpy_fixture".into(),
+        ..Default::default()
+    };
+    assert_eq!(source.connection_string("session-only-password").unwrap(),
+        "Database=rustpy_disposable;Driver={PostgreSQL Unicode};PWD=session-only-password;Port=34015;Server=127.0.0.1;UID=rustpy_fixture;");
+    assert!(!serde_json::to_string(&source)
+        .unwrap()
+        .contains("session-only-password"));
+}
+
+#[test]
+fn odbc_special_values_remain_single_attributes_without_losing_whitespace() {
+    let mut source = Source {
+        dialect: Dialect::Postgres,
+        driver: "installed } driver".into(),
+        host: "host;UID=intruder".into(),
+        database: "{warehouse}".into(),
+        user: " fixture user ".into(),
+        ..Default::default()
+    };
+    source
+        .options
+        .insert("ApplicationName".into(), " name;PWD=injected} ".into());
+    assert_eq!(source.connection_string("secret};UID=intruder").unwrap(),
+        "ApplicationName={ name;PWD=injected}} };Database={{warehouse}}};Driver={installed }} driver};PWD={secret}};UID=intruder};Server={host;UID=intruder};UID={ fixture user };");
+    source.options.clear();
+    source.host = "localhost".into();
+    source.database = "warehouse with spaces".into();
+    source.user = "fixture".into();
+    let connection = source.connection_string("a+b").unwrap();
+    assert!(connection.contains("PWD={a+b};"));
+    assert!(connection.contains("Database=warehouse with spaces;"));
+    source.database = " leading and trailing ".into();
+    assert!(source
+        .connection_string("")
+        .unwrap()
+        .contains("Database={ leading and trailing };"));
+}
+
+#[test]
+fn odbc_encoding_refuses_nul_and_secret_options_without_echoing_values() {
+    let mut source = Source {
+        driver: "driver".into(),
+        ..Default::default()
+    };
+    let secret = "session-only-secret";
+    for key in ["pWd", "Password", "AccessToken", "ClientSecret"] {
+        source.options.insert(key.into(), secret.into());
+        let error = source.connection_string(secret).unwrap_err().to_string();
+        assert!(!error.contains(secret));
+        source.options.clear();
+    }
+    for value in ["injected\0;UID=other", "\0"] {
+        source.database = value.into();
+        let error = source.connection_string(secret).unwrap_err().to_string();
+        assert!(error.contains("NUL"));
+        assert!(!error.contains(secret));
+        assert!(!error.contains(value));
+    }
+    source.database.clear();
+    assert!(source.connection_string("secret\0suffix").is_err());
+}
+
+#[test]
 fn parameters_respect_literals_comments_dollar_quotes_casts_unicode_and_literal_only_values() {
     let mut params = std::collections::BTreeMap::new();
     params.insert("name".into(), "'O''Reilly'".into());
