@@ -93,6 +93,12 @@ pub fn invocation_with_prefix(
         ordered.windows(2).all(|w| w[0].ordinal != w[1].ordinal),
         "Duplicate routine argument ordinal"
     );
+    if routine.kind == RoutineKind::Procedure
+        && matches!(dialect, Dialect::Mysql | Dialect::SqlServer)
+        && ordered.iter().any(|p| p.mode != ParameterMode::In)
+    {
+        return output_invocation(dialect, &target, routine, &ordered, omit_defaulted, prefix);
+    }
     let mut args = Vec::new();
     let mut parameters = Vec::new();
     let mut omitted = false;
@@ -187,6 +193,163 @@ pub fn invocation_with_prefix(
             | Dialect::DuckDb,
         ) => bail!("This dialect has no SQL procedure invocation"),
         (RoutineKind::Procedure, _) => format!("CALL {target}({arguments})"),
+    };
+    Ok(Invocation { sql, parameters })
+}
+
+// SQL Server declarations must come from understood scalar catalog types. Display
+// text is never executable SQL; in particular legacy truncated varchar metadata
+// cannot silently allocate a one-character output variable.
+fn sql_server_type(arg: &RoutineParameter) -> Result<String> {
+    ensure!(
+        arg.type_schema == "sys",
+        "Refresh a supported scalar SQL Server parameter type"
+    );
+    let ty = arg.data_type.to_ascii_lowercase();
+    let (base, suffix) = ty
+        .split_once('(')
+        .map_or((ty.as_str(), None), |(b, s)| (b, Some(s)));
+    ensure!(
+        base == arg.type_name.to_ascii_lowercase(),
+        "Inconsistent SQL Server type identity"
+    );
+    match base {
+        "bigint" | "int" | "smallint" | "tinyint" | "bit" | "real" | "float" | "money"
+        | "smallmoney" | "date" | "datetime" | "smalldatetime" | "uniqueidentifier" => {
+            ensure!(suffix.is_none(), "Unexpected scalar type modifier");
+        }
+        "varchar" | "nvarchar" | "char" | "nchar" | "binary" | "varbinary" | "decimal"
+        | "numeric" | "time" | "datetime2" | "datetimeoffset" => {
+            let modifier = suffix
+                .and_then(|s| s.strip_suffix(')'))
+                .ok_or_else(|| anyhow::anyhow!("Refresh complete SQL Server type modifiers"))?;
+            let values = modifier.split(',').collect::<Vec<_>>();
+            let number = |s: &str| s.parse::<u16>().ok();
+            let valid = match base {
+                "decimal" | "numeric" => {
+                    values.len() == 2
+                        && number(values[0]).is_some_and(|n| (1..=38).contains(&n))
+                        && number(values[1])
+                            .zip(number(values[0]))
+                            .is_some_and(|(s, p)| s <= p)
+                }
+                "time" | "datetime2" | "datetimeoffset" => {
+                    values.len() == 1 && number(values[0]).is_some_and(|n| n <= 7)
+                }
+                _ => {
+                    values.len() == 1
+                        && (number(values[0]).is_some_and(|n| {
+                            n > 0
+                                && n <= if matches!(base, "nvarchar" | "nchar") {
+                                    4000
+                                } else {
+                                    8000
+                                }
+                        }) || values[0] == "max"
+                            && matches!(base, "varchar" | "nvarchar" | "varbinary"))
+                }
+            };
+            ensure!(valid, "Unsupported SQL Server type modifier");
+        }
+        _ => bail!("Unsupported SQL Server scalar output binding type"),
+    }
+    Ok(ty)
+}
+
+fn output_invocation(
+    dialect: Dialect,
+    target: &str,
+    routine: &Routine,
+    ordered: &[&RoutineParameter],
+    omit_defaulted: bool,
+    prefix: &str,
+) -> Result<Invocation> {
+    let mut parameters = Vec::new();
+    let mut inputs = Vec::new();
+    let mut declarations = Vec::new();
+    let mut setup = Vec::new();
+    let mut args = Vec::new();
+    let mut outputs = Vec::new();
+    let mut omitted = false;
+    for arg in ordered {
+        ensure!(!arg.variadic, "Unsupported provider variadic invocation");
+        if omit_defaulted && arg.has_default && arg.mode == ParameterMode::In {
+            omitted = true;
+            continue;
+        }
+        ensure!(
+            !omitted,
+            "Cannot omit a positional default before another argument"
+        );
+        let marker = format!("arg_{}", arg.ordinal);
+        let input = if arg.mode != ParameterMode::Out {
+            parameters.push(marker.clone());
+            Some(format!("{prefix}{marker}"))
+        } else {
+            None
+        };
+        if dialect == Dialect::Mysql {
+            if arg.mode == ParameterMode::In {
+                args.push(input.unwrap());
+            } else {
+                // Quoted user-variable names cannot collide with the console's
+                // configurable literal markers, even when its prefix is @.
+                let variable = format!("@'rustpy_out_{}'", arg.ordinal);
+                setup.push(format!(
+                    "SET {variable} = {}",
+                    input.as_deref().unwrap_or("NULL")
+                ));
+                args.push(variable.clone());
+                outputs.push(format!("{variable} AS {}", dialect.quote(&marker)));
+            }
+        } else {
+            let ty = sql_server_type(arg)?;
+            let variable = format!("@rustpy_arg_{}", arg.ordinal);
+            if let Some(input) = input {
+                declarations.push(format!("{variable} {ty}"));
+                inputs.push(input);
+            } else {
+                setup.push(format!("DECLARE {variable} {ty}"));
+            }
+            args.push(format!(
+                "{variable}{}",
+                if arg.mode == ParameterMode::In {
+                    ""
+                } else {
+                    " OUTPUT"
+                }
+            ));
+            if arg.mode != ParameterMode::In {
+                outputs.push(format!("{variable} AS {}", dialect.quote(&marker)));
+            }
+        }
+    }
+    if omitted {
+        ensure!(
+            routine
+                .allowed_default_input_counts
+                .as_ref()
+                .is_some_and(|counts| counts.contains(&parameters.len())),
+            "Default omission is ambiguous or its complete overload family is unavailable"
+        );
+    }
+    let sql = if dialect == Dialect::Mysql {
+        setup.push(format!("CALL {target}({})", args.join(", ")));
+        setup.push(format!("SELECT {}", outputs.join(", ")));
+        setup.join("; ")
+    } else {
+        setup.push(format!("EXEC {target} {}", args.join(", ")));
+        setup.push(format!("SELECT {}", outputs.join(", ")));
+        let literal = |s: &str| format!("N'{}'", s.replace('\'', "''"));
+        let mut sql = format!("EXEC sys.sp_executesql {}", literal(&setup.join("; ")));
+        if !inputs.is_empty() {
+            sql.push_str(&format!(
+                ", {}, {}",
+                literal(&declarations.join(", ")),
+                inputs.join(", ")
+            ));
+        }
+        sql
     };
     Ok(Invocation { sql, parameters })
 }
@@ -379,7 +542,10 @@ pub(crate) fn metadata_query(dialect: Dialect) -> Option<&'static str> {
 SELECT DB_NAME(),s.name,o.name,CASE WHEN o.type IN ('P','PC') THEN 'p' ELSE 'f' END,
  CAST(o.object_id AS varchar(20)),CAST(COALESCE(p.parameter_id,0) AS varchar(20)),
  COALESCE(p.name,''),CASE WHEN p.is_output=1 THEN 'b' ELSE 'i' END,
- COALESCE(t.name,''),COALESCE(SCHEMA_NAME(t.schema_id),''),COALESCE(t.name,''),
+ CASE WHEN t.name IN ('varchar','char','binary','varbinary','nvarchar','nchar') THEN t.name+'('+CASE WHEN p.max_length=-1 THEN 'max' ELSE CAST(CASE WHEN t.name IN ('nvarchar','nchar') THEN p.max_length/2 ELSE p.max_length END AS varchar(10)) END+')'
+ WHEN t.name IN ('decimal','numeric') THEN t.name+'('+CAST(p.precision AS varchar(10))+','+CAST(p.scale AS varchar(10))+')'
+ WHEN t.name IN ('time','datetime2','datetimeoffset') THEN t.name+'('+CAST(p.scale AS varchar(10))+')'
+ ELSE COALESCE(t.name,'') END,COALESCE(SCHEMA_NAME(t.schema_id),''),COALESCE(t.name,''),
  'false',CAST(COUNT(p.parameter_id) OVER(PARTITION BY o.object_id) AS varchar(20)),
  CAST(COUNT(*) OVER() AS varchar(20)),
  CASE WHEN o.type IN ('IF','TF','FT') THEN 'table' WHEN o.type IN ('P','PC') THEN 'none' ELSE 'scalar' END
@@ -455,6 +621,124 @@ mod tests {
         }
     }
     #[test]
+    fn mysql_output_variables_reset_and_bind_only_actual_inputs() {
+        let p = routine(
+            RoutineKind::Procedure,
+            vec![
+                arg(1, ParameterMode::In, false),
+                arg(2, ParameterMode::Out, false),
+                arg(3, ParameterMode::InOut, false),
+            ],
+        );
+        let call =
+            invocation_with_prefix(Dialect::Mysql, "odd`schema", "p", &p, false, "@").unwrap();
+        assert_eq!(call.parameters, ["arg_1", "arg_3"]);
+        assert_eq!(call.sql, "SET @'rustpy_out_2' = NULL; SET @'rustpy_out_3' = @arg_3; CALL `odd``schema`.`p`(@arg_1, @'rustpy_out_2', @'rustpy_out_3'); SELECT @'rustpy_out_2' AS `arg_2`, @'rustpy_out_3' AS `arg_3`");
+        let values = [
+            ("arg_1".into(), "7".into()),
+            ("arg_3".into(), "'owned'".into()),
+        ]
+        .into_iter()
+        .collect();
+        let bound = crate::injection::bind_user_parameters(&call.sql, "@", &values).unwrap();
+        assert!(bound.contains("SET @'rustpy_out_3' = 'owned'"));
+        assert_eq!(crate::split_statements(&bound).len(), 4);
+        assert!(invocation(Dialect::Oracle, "s", "p", &p, false).is_err());
+    }
+
+    #[test]
+    fn sql_server_pure_output_uses_local_storage_and_preserves_default_guard() {
+        let mut output = arg(1, ParameterMode::Out, false);
+        output.type_schema = "sys".into();
+        output.type_name = "int".into();
+        output.data_type = "int".into();
+        let p = routine(RoutineKind::Procedure, vec![output.clone()]);
+        let call = invocation(Dialect::SqlServer, "dbo", "p", &p, false).unwrap();
+        assert!(call.parameters.is_empty());
+        assert_eq!(call.sql, "EXEC sys.sp_executesql N'DECLARE @rustpy_arg_1 int; EXEC [dbo].[p] @rustpy_arg_1 OUTPUT; SELECT @rustpy_arg_1 AS [arg_1]'");
+        let mut default = output.clone();
+        default.mode = ParameterMode::In;
+        default.has_default = true;
+        output.ordinal = 2;
+        let p = routine(RoutineKind::Procedure, vec![default, output]);
+        assert!(invocation(Dialect::SqlServer, "dbo", "p", &p, true).is_err());
+    }
+
+    #[test]
+    fn sql_server_catalog_types_drive_output_batch_without_marker_collision() {
+        let rows = vec![
+            vec![
+                "db",
+                "dbo",
+                "p'quoted",
+                "p",
+                "42",
+                "1",
+                "@text",
+                "b",
+                "nvarchar(120)",
+                "sys",
+                "nvarchar",
+                "false",
+                "2",
+                "2",
+                "none",
+            ],
+            vec![
+                "db",
+                "dbo",
+                "p'quoted",
+                "p",
+                "42",
+                "2",
+                "@amount",
+                "b",
+                "decimal(18,4)",
+                "sys",
+                "decimal",
+                "false",
+                "2",
+                "2",
+                "none",
+            ],
+        ];
+        let objects = signature_objects(
+            rows.into_iter()
+                .map(|r| r.into_iter().map(str::to_owned).collect())
+                .collect(),
+            &[],
+        )
+        .unwrap();
+        let p = objects[0].routine.as_ref().unwrap();
+        let call =
+            invocation_with_prefix(Dialect::SqlServer, "dbo", "p'quoted", p, false, "@").unwrap();
+        assert_eq!(call.parameters, ["arg_1", "arg_2"]);
+        assert!(call
+            .sql
+            .contains("EXEC [dbo].[p''quoted] @rustpy_arg_1 OUTPUT, @rustpy_arg_2 OUTPUT"));
+        assert!(call
+            .sql
+            .contains("N'@rustpy_arg_1 nvarchar(120), @rustpy_arg_2 decimal(18,4)'"));
+        let values = [
+            ("arg_1".into(), "'hello'".into()),
+            ("arg_2".into(), "12.5".into()),
+        ]
+        .into_iter()
+        .collect();
+        let bound = crate::injection::bind_user_parameters(&call.sql, "@", &values).unwrap();
+        assert!(bound.ends_with(", 'hello', 12.5"));
+        assert_eq!(crate::split_statements(&bound).len(), 1);
+        let mut invalid = p.clone();
+        invalid.parameters[0].data_type = "nvarchar".into();
+        assert!(invocation(Dialect::SqlServer, "dbo", "p", &invalid, false).is_err());
+        invalid.parameters[0].data_type = "nvarchar(120); DROP TABLE x".into();
+        assert!(invocation(Dialect::SqlServer, "dbo", "p", &invalid, false).is_err());
+        invalid.parameters[0].data_type = "nvarchar(120)".into();
+        invalid.parameters[0].type_schema = "custom".into();
+        assert!(invocation(Dialect::SqlServer, "dbo", "p", &invalid, false).is_err());
+    }
+
+    #[test]
     fn function_procedure_modes_defaults_and_quoted_identity_generate_distinct_calls() {
         let f = routine(
             RoutineKind::Function,
@@ -486,7 +770,12 @@ mod tests {
             "CALL \"s\".\"p\"(CAST(:arg_1 AS \"pg_catalog\".\"int4\"), NULL, CAST(:arg_3 AS \"pg_catalog\".\"int4\"))"
         );
         assert_eq!(call.parameters, ["arg_1", "arg_3"]);
-        assert!(invocation(Dialect::Mysql, "s", "p", &p, false).is_err());
+        assert_eq!(
+            invocation(Dialect::Mysql, "s", "p", &p, false)
+                .unwrap()
+                .parameters,
+            ["arg_1", "arg_3"]
+        );
         let bad = routine(
             RoutineKind::Function,
             vec![
