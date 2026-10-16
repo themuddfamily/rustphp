@@ -180,6 +180,7 @@ fn global_modal_hides_native_hosts_and_cancel_restores_levels_without_closing_to
     app.layout.tools.saved.placement_mut(&window).mode = Mode::Window;
     let saved = serde_json::to_value(&app.layout.tools.saved).unwrap();
     let ctx = context();
+    ctx.set_embed_viewports(false);
     let observe = |app: &mut IdeApp| {
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
             app.sync_native_tool_modality(ui.ctx());
@@ -187,14 +188,20 @@ fn global_modal_hides_native_hosts_and_cancel_restores_levels_without_closing_to
         let commands = output
             .viewport_output
             .iter()
-            .map(|(id, viewport)| (*id, viewport.commands.clone()))
+            .map(|(id, viewport)| (*id, (viewport.commands.clone(), viewport.builder.clone())))
             .collect::<std::collections::HashMap<_, _>>();
         output.drop_without_applying_deltas();
         commands
     };
-    let commands =
-        |output: &std::collections::HashMap<egui::ViewportId, Vec<egui::ViewportCommand>>,
-         id: &str| { output[&egui::ViewportId::from_hash_of(("native-tool", id))].clone() };
+    let commands = |output: &std::collections::HashMap<
+        egui::ViewportId,
+        (Vec<egui::ViewportCommand>, egui::ViewportBuilder),
+    >,
+                    id: &str| {
+        output[&egui::ViewportId::from_hash_of(("native-tool", id))]
+            .0
+            .clone()
+    };
     // A modal opened after the normal tool frame still suppresses both real
     // native-host destinations; no close or logical placement edit is emitted.
     app.layout.exit_prompt = Some(layout::ExitPrompt {
@@ -205,6 +212,12 @@ fn global_modal_hides_native_hosts_and_cancel_restores_levels_without_closing_to
     });
     let hidden = observe(&mut app);
     for id in [&float, &window] {
+        assert_eq!(
+            hidden[&egui::ViewportId::from_hash_of(("native-tool", id))]
+                .1
+                .visible,
+            Some(false)
+        );
         let commands = commands(&hidden, id);
         assert!(commands
             .iter()
@@ -227,6 +240,12 @@ fn global_modal_hides_native_hosts_and_cancel_restores_levels_without_closing_to
         (&float, egui::WindowLevel::AlwaysOnTop),
         (&window, egui::WindowLevel::Normal),
     ] {
+        assert_eq!(
+            restored[&egui::ViewportId::from_hash_of(("native-tool", id))]
+                .1
+                .visible,
+            Some(true)
+        );
         let commands = commands(&restored, id);
         assert!(commands
             .iter()
@@ -251,7 +270,7 @@ fn global_modal_hides_native_hosts_and_cancel_restores_levels_without_closing_to
     let after_close = observe(&mut app);
     assert!(!after_close
         .get(&egui::ViewportId::from_hash_of(("native-tool", &float)))
-        .is_some_and(|commands| commands
+        .is_some_and(|(commands, _)| commands
             .iter()
             .any(|c| matches!(c, egui::ViewportCommand::Visible(true)))));
 }

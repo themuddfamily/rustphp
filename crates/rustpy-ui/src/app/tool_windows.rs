@@ -86,6 +86,22 @@ impl IdeApp {
             || self.coordinated_quit_committed
             || self.exit_requested
     }
+    fn native_tool_builder(&self, id: &str, suppressed: bool) -> egui::ViewportBuilder {
+        let placement = self.layout.tools.saved.placement(id);
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title(format!("{} – RustPy", self.tool_display_title(id)))
+            .with_inner_size([900.0, 440.0])
+            .with_visible(!suppressed)
+            .with_window_level(if placement.mode == Mode::Float && !suppressed {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            });
+        if let Some([x, y, w, h]) = self.layout.tools.saved.window_bounds.get(id).copied() {
+            builder = builder.with_position([x, y]).with_inner_size([w, h]);
+        }
+        builder.with_maximized(self.layout.tools.saved.window_maximized.contains(id))
+    }
     /// Global egui modals belong to the root native window. An AlwaysOnTop
     /// sibling otherwise covers their buttons even while its WebView is hidden.
     /// Hide only the presentation; process owners and saved placement survive.
@@ -108,6 +124,14 @@ impl IdeApp {
         for id in native {
             let viewport = egui::ViewportId::from_hash_of(("native-tool", &id));
             if suppressed {
+                // Commands alone do not mark a viewport used. The quit guard
+                // skips ordinary tool rendering, so keep its actual native host
+                // declared (with no interactive content) instead of destroying it.
+                ctx.show_viewport_deferred(
+                    viewport,
+                    self.native_tool_builder(&id, true),
+                    |_, _| {},
+                );
                 if self.layout.tools.native_modal_hidden.insert(id) {
                     ctx.send_viewport_cmd_to(
                         viewport,
@@ -116,6 +140,11 @@ impl IdeApp {
                     ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Visible(false));
                 }
             } else if self.layout.tools.native_modal_hidden.remove(&id) {
+                ctx.show_viewport_deferred(
+                    viewport,
+                    self.native_tool_builder(&id, false),
+                    |_, _| {},
+                );
                 let level = if self.layout.tools.saved.placement(&id).mode == Mode::Float {
                     egui::WindowLevel::AlwaysOnTop
                 } else {
@@ -367,22 +396,7 @@ impl IdeApp {
                     let mut close = false;
                     let suppressed = self.native_tool_modal_suppressed();
                     let viewport = egui::ViewportId::from_hash_of(("native-tool", &id));
-                    let mut builder = egui::ViewportBuilder::default()
-                        .with_title(format!("{} – RustPy", self.tool_display_title(&id)))
-                        .with_inner_size([900.0, 440.0])
-                        .with_visible(!suppressed)
-                        .with_window_level(if placement.mode == Mode::Float && !suppressed {
-                            egui::WindowLevel::AlwaysOnTop
-                        } else {
-                            egui::WindowLevel::Normal
-                        });
-                    if let Some([x, y, w, h]) =
-                        self.layout.tools.saved.window_bounds.get(&id).copied()
-                    {
-                        builder = builder.with_position([x, y]).with_inner_size([w, h]);
-                    }
-                    builder = builder
-                        .with_maximized(self.layout.tools.saved.window_maximized.contains(&id));
+                    let builder = self.native_tool_builder(&id, suppressed);
                     ui.ctx()
                         .show_viewport_immediate(viewport, builder, |ctx, _| {
                             close = ctx.input(|input| input.viewport().close_requested());
