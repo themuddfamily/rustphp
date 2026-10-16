@@ -254,8 +254,10 @@ fn selected_plan(cwd: &Path, args: &[String]) -> anyhow::Result<Option<NetworkPl
                 })
                 .unwrap_or_else(|| repo.path().join("hooks"))
                 .join("pre-push");
-            anyhow::ensure!(args.iter().any(|arg| arg == "--no-verify") || !hook.is_file(),
-                "This repository has a pre-push hook. Select Native SSH to run it, or explicitly disable push hooks for this operation");
+            anyhow::ensure!(
+                args.iter().any(|arg| arg == "--no-verify") || !hook.is_file(),
+                "This repository has a pre-push hook. Select Native SSH to run it, or explicitly disable push hooks for this operation"
+            );
             for arg in args.iter().skip(1).filter(|s| s.starts_with('-')) {
                 anyhow::ensure!(
                     matches!(
@@ -323,7 +325,10 @@ fn selected_plan(cwd: &Path, args: &[String]) -> anyhow::Result<Option<NetworkPl
             if !remote_ssh(&remote, false)? {
                 return Ok(None);
             }
-            anyhow::ensure!(values.is_empty(),"Built-in pull currently uses the configured upstream; use Update Project or select Native SSH for explicit pull targets");
+            anyhow::ensure!(
+                values.is_empty(),
+                "Built-in pull currently uses the configured upstream; use Update Project or select Native SSH for explicit pull targets"
+            );
             let merge = config.get_string(&format!("branch.{branch}.merge"))?;
             let upstream = format!(
                 "{}/{}",
@@ -358,6 +363,88 @@ fn prompt(
         .map_err(|e| git2::Error::from_str(&e.to_string()))?
         .ok_or_else(|| git2::Error::from_str("Authentication cancelled"))
 }
+/// libssh2 extracts the public key before authenticating when no public-key
+/// file is supplied. An encrypted key without its passphrase can therefore fail
+/// with a file error, which libgit2 does not retry through its credential callback.
+/// Inspect only the bounded, non-secret envelope; libssh2 still validates the key.
+fn private_key_is_encrypted(key: &Path) -> Result<bool, git2::Error> {
+    use std::io::Read;
+    let mut prefix = Vec::new();
+    std::fs::File::open(key)
+        .and_then(|file| file.take(4096).read_to_end(&mut prefix))
+        .map_err(|_| git2::Error::from_str("Cannot read the selected SSH private key"))?;
+    encrypted_key_envelope(&prefix)
+}
+fn encrypted_key_envelope(prefix: &[u8]) -> Result<bool, git2::Error> {
+    use base64::Engine;
+    let invalid = || git2::Error::from_str("Invalid or unsupported SSH private-key envelope");
+    let text = std::str::from_utf8(prefix).map_err(|_| invalid())?;
+    let mut lines = text.lines();
+    let header = lines.next().ok_or_else(invalid)?.trim_end();
+    if header == "-----BEGIN ENCRYPTED PRIVATE KEY-----" {
+        return Ok(true);
+    }
+    if header == "-----BEGIN OPENSSH PRIVATE KEY-----" {
+        // openssh-key-v1 NUL, then an SSH length-prefixed cipher name. The
+        // cipher name is public envelope metadata, preceding all key material.
+        let encoded: Vec<u8> = lines
+            .flat_map(str::bytes)
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .take(128)
+            .collect();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&encoded[..encoded.len() / 4 * 4])
+            .map_err(|_| invalid())?;
+        let rest = decoded
+            .strip_prefix(b"openssh-key-v1\0")
+            .ok_or_else(invalid)?;
+        let length = u32::from_be_bytes(
+            rest.get(..4)
+                .ok_or_else(invalid)?
+                .try_into()
+                .map_err(|_| invalid())?,
+        ) as usize;
+        if !(1..=64).contains(&length) {
+            return Err(invalid());
+        }
+        let cipher = rest.get(4..4 + length).ok_or_else(invalid)?;
+        if !cipher.iter().all(|byte| {
+            byte.is_ascii_alphanumeric() || *byte == b'-' || *byte == b'@' || *byte == b'.'
+        }) {
+            return Err(invalid());
+        }
+        return Ok(cipher != b"none");
+    }
+    if matches!(
+        header,
+        "-----BEGIN RSA PRIVATE KEY-----"
+            | "-----BEGIN DSA PRIVATE KEY-----"
+            | "-----BEGIN EC PRIVATE KEY-----"
+            | "-----BEGIN PRIVATE KEY-----"
+    ) {
+        return Ok(lines.take_while(|line| !line.is_empty()).any(|line| {
+            line.strip_prefix("Proc-Type:")
+                .is_some_and(|value| value.trim() == "4,ENCRYPTED")
+        }));
+    }
+    Err(invalid())
+}
+fn private_key_credential(
+    username: &str,
+    key: &Path,
+    tried_plain_key: &mut bool,
+    request_passphrase: impl FnOnce() -> Result<String, git2::Error>,
+) -> Result<Cred, git2::Error> {
+    let encrypted = private_key_is_encrypted(key)?;
+    let needs_passphrase = encrypted || *tried_plain_key;
+    *tried_plain_key = true;
+    if needs_passphrase {
+        let passphrase = request_passphrase()?;
+        Cred::ssh_key(username, None, key, Some(&passphrase))
+    } else {
+        Cred::ssh_key(username, None, key, None)
+    }
+}
 fn callbacks<'a>(
     repo: Option<&'a Repository>,
     endpoint: Option<String>,
@@ -382,9 +469,9 @@ fn callbacks<'a>(
                 let home=std::env::var_os("HOME").or_else(||std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
                 ["id_ed25519","id_ecdsa","id_rsa"].into_iter().map(|name|home.join(".ssh").join(name)).find(|path|path.is_file()).ok_or_else(||git2::Error::from_str("No SSH key was found; select a private key in Git settings or load one into the SSH agent"))?
             };
-            if !tried_plain_key {tried_plain_key=true;return Cred::ssh_key(username,None,&key,None);}
-            let passphrase=prompt(env,cancel,"",&format!("Passphrase for SSH key '{}':",key.display()))?;
-            return Cred::ssh_key(username,None,&key,Some(&passphrase));
+            return private_key_credential(username, &key, &mut tried_plain_key, || {
+                prompt(env,cancel,"",&format!("Passphrase for SSH key '{}':",key.display()))
+            });
         }
         if allowed.contains(CredentialType::USER_PASS_PLAINTEXT) {
             if policy.credential_helper && !tried_helper {tried_helper=true;
@@ -878,6 +965,108 @@ pub(crate) fn run_cancellable(
 }
 #[cfg(test)]
 mod tests {
+    // Envelope-only fixtures intentionally contain no usable private key. These
+    // tests exercise the decision before Cred/libssh2 receives the key, rather
+    // than assuming libgit2 retries a failed private-key extraction.
+    fn openssh_envelope(cipher: &str) -> String {
+        use base64::Engine;
+        let mut bytes = b"openssh-key-v1\0".to_vec();
+        bytes.extend_from_slice(&(cipher.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(cipher.as_bytes());
+        bytes.resize(192, 0);
+        format!(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        )
+    }
+    #[test]
+    fn encrypted_envelopes_prompt_before_first_credential_without_public_key_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("selected-key");
+        let envelopes = [
+            "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\nopaque\n".into(),
+            "-----BEGIN EC PRIVATE KEY-----\r\nProc-Type: 4,ENCRYPTED\r\n\r\nopaque\r\n".into(),
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----\nopaque\n".into(),
+            openssh_envelope("aes256-ctr"),
+            openssh_envelope("aes256-gcm@openssh.com"),
+        ];
+        for envelope in envelopes {
+            std::fs::write(&key, envelope).unwrap();
+            let mut tried_plain = false;
+            let mut prompts = 0;
+            let credential = super::private_key_credential("git", &key, &mut tried_plain, || {
+                prompts += 1;
+                Ok("fixture-only-passphrase".into())
+            })
+            .unwrap();
+            assert_eq!(
+                prompts, 1,
+                "first credential must already carry the passphrase"
+            );
+            assert!(tried_plain);
+            assert!(credential.has_username());
+            assert!(!key.with_extension("pub").exists());
+        }
+    }
+    #[test]
+    fn unencrypted_keys_need_no_initial_prompt_and_encrypted_prompt_can_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("selected-key");
+        for envelope in [
+            "-----BEGIN RSA PRIVATE KEY-----\nopaque\n".into(),
+            "-----BEGIN PRIVATE KEY-----\nopaque\n".into(),
+            openssh_envelope("none"),
+        ] {
+            std::fs::write(&key, envelope).unwrap();
+            let mut tried_plain = false;
+            super::private_key_credential("git", &key, &mut tried_plain, || {
+                panic!("unencrypted first attempt must not prompt")
+            })
+            .unwrap();
+            let error = super::private_key_credential("git", &key, &mut tried_plain, || {
+                Err(git2::Error::from_str("Authentication cancelled"))
+            })
+            .err()
+            .unwrap();
+            assert_eq!(error.message(), "Authentication cancelled");
+        }
+        std::fs::write(&key, openssh_envelope("aes256-ctr")).unwrap();
+        let error = super::private_key_credential("git", &key, &mut false, || {
+            Err(git2::Error::from_str("Operation cancelled"))
+        })
+        .err()
+        .unwrap();
+        assert_eq!(error.message(), "Operation cancelled");
+    }
+    #[test]
+    fn key_envelope_inspection_is_bounded_and_does_not_echo_key_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("selected-key");
+        let mut envelope = openssh_envelope("none").into_bytes();
+        envelope.resize(4096, b'\n');
+        envelope.extend_from_slice(&[0xff; 4096]);
+        std::fs::write(&key, envelope).unwrap();
+        assert!(!super::private_key_is_encrypted(&key).unwrap());
+        for malformed in [
+            "private-secret-material".to_string(),
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n!!!!private-secret-material\n".into(),
+        ] {
+            std::fs::write(&key, malformed).unwrap();
+            let mut prompted = false;
+            let error = super::private_key_credential("git", &key, &mut false, || {
+                prompted = true;
+                Ok("secret".into())
+            })
+            .err()
+            .unwrap();
+            assert!(!prompted);
+            assert_eq!(
+                error.message(),
+                "Invalid or unsupported SSH private-key envelope"
+            );
+        }
+        assert!(super::private_key_is_encrypted(&dir.path().join("missing")).is_err());
+    }
     #[test]
     fn parses_real_fetch_depth_and_force_lease_push_targets() {
         let dir = tempfile::tempdir().unwrap();
