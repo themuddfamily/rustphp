@@ -185,6 +185,34 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
         "import time; print('RUSTPY_COMPOSE_READY',flush=True); time.sleep(300)"
     ]);
     let mut owned_sdk = sdk.clone();
+    owned_sdk["depends_on"] = serde_json::json!({"sdk":{"condition":"service_started"}});
+    owned_sdk["command"] = serde_json::json!([
+        nice,
+        "-n",
+        "10",
+        "--",
+        python,
+        "-c",
+        "import time; print('RUSTPY_COMPOSE_OWNED_READY',flush=True); time.sleep(300)"
+    ]);
+    let mut disabled = probe.clone();
+    disabled["profiles"] = serde_json::json!(["configured-profile"]);
+    disabled["command"] = serde_json::json!([
+        nice,
+        "-n",
+        "10",
+        "--",
+        python,
+        "-c",
+        "import os,time; print('RUSTPY_PROFILE_READY='+os.environ['RUSTPY_PROFILE_VALUE'],flush=True); time.sleep(300)"
+    ]);
+    disabled["environment"]["RUSTPY_PROFILE_VALUE"] =
+        serde_json::json!("${RUSTPY_PROFILE_VALUE:-inactive}");
+    std::fs::write(
+        root.path().join("selected.env"),
+        "RUSTPY_PROFILE_VALUE=actual-selected-env\n",
+    )
+    .unwrap();
     owned_sdk["volumes"]
         .as_array_mut()
         .unwrap()
@@ -192,7 +220,7 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
     std::fs::write(
         root.path().join("compose.yaml"),
         serde_json::to_vec_pretty(
-            &serde_json::json!({"name":project,"services":{"probe":probe,"sdk":sdk,"failed":failure,"owned-sdk":owned_sdk}}),
+            &serde_json::json!({"name":project,"services":{"probe":probe,"sdk":sdk,"failed":failure,"owned-sdk":owned_sdk,"disabled-profile":disabled}}),
         )
         .unwrap(),
     )
@@ -303,17 +331,49 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
     // Keep the user's named SDK project alive: isolated cleanup must not touch it.
     // Explicit isolated ownership uses fresh projects, leaving the user's named
     // project semantics intact. The guard below does not know these project IDs.
-    for mode in ["fast", "failure", "immediate", "running", "drop"] {
+    for mode in [
+        "fast",
+        "failure",
+        "immediate",
+        "running",
+        "multi",
+        "profile",
+        "drop",
+    ] {
         let mut owned_spec = spec.clone();
         owned_spec.compose_owned_project = true;
         owned_spec.service = match mode {
             "fast" => "probe",
             "failure" => "failed",
             "running" => "owned-sdk",
+            "multi" | "profile" => "",
             _ => "sdk",
         }
         .into();
         owned_spec.arguments = vec!["--no-build".into(), "--pull".into(), "never".into()];
+        if mode == "failure" {
+            owned_spec
+                .arguments
+                .extend(["--exit-code-from".into(), "failed".into()]);
+        }
+        if mode == "multi" {
+            owned_spec
+                .arguments
+                .extend(["--scale".into(), "sdk=2".into()]);
+        }
+        if mode == "profile" {
+            owned_spec.arguments.extend([
+                "--profile".into(),
+                "configured-profile".into(),
+                "--env-file".into(),
+                fixture
+                    .root
+                    .path()
+                    .join("selected.env")
+                    .to_string_lossy()
+                    .into_owned(),
+            ]);
+        }
         let cfg = RunConfig {
             type_options: Some(owned_spec.clone()),
             working_dir: Some(fixture.root.path().into()),
@@ -347,7 +407,11 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
                 .iter()
                 .map(|chunk| chunk.text.as_str())
                 .collect();
-            if (mode == "running" || mode == "drop") && output.contains("RUSTPY_COMPOSE_READY") {
+            if (mode == "running" && output.contains("RUSTPY_COMPOSE_OWNED_READY"))
+                || ((mode == "multi" || mode == "drop") && output.contains("RUSTPY_COMPOSE_READY"))
+                || (mode == "profile"
+                    && output.contains("RUSTPY_PROFILE_READY=actual-selected-env"))
+            {
                 break;
             }
             assert!(
@@ -367,6 +431,8 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
                 "-aq",
                 "--filter",
                 &format!("label=com.docker.compose.project={owned_project}"),
+                "--filter",
+                "label=com.docker.compose.service=owned-sdk",
             ]);
             let id = rustpy_deploy::exec::run_checked(&command, Duration::from_secs(15), |_| None)
                 .unwrap()
@@ -402,7 +468,7 @@ fn configured_compose_typed_launch_and_selected_sdk_use_actual_service() {
         } else {
             None
         };
-        if mode == "running" {
+        if mode == "running" || mode == "multi" || mode == "profile" {
             assert!(session.owns_process());
             session.stop();
             stopped = true;

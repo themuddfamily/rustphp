@@ -42,9 +42,20 @@ struct Plan {
     anonymous_volumes: Mutex<std::collections::BTreeSet<String>>,
     file: PathBuf,
     service: String,
+    services: Vec<String>,
+    options: UpOptions,
     directory: PrivateDirectory,
 }
-fn validate(cfg: &RunConfig, args: &[String]) -> Result<(), String> {
+#[derive(Clone, Default)]
+struct UpOptions {
+    global: Vec<String>,
+    create: Vec<String>,
+    exit_from: Option<String>,
+    abort_exit: bool,
+    abort_failure: bool,
+    no_build: bool,
+}
+fn validate(cfg: &RunConfig, args: &[String]) -> Result<UpOptions, String> {
     let spec = cfg
         .type_options
         .as_ref()
@@ -52,12 +63,8 @@ fn validate(cfg: &RunConfig, args: &[String]) -> Result<(), String> {
     if cfg.emulate_terminal || cfg.run_with_console || cfg.redirect_input.is_some() {
         return Err("Isolated Compose currently supports streamed output without redirected input or terminal emulation".into());
     }
-    if spec.service.is_empty() || spec.service.starts_with('-') || !cfg.parameters.trim().is_empty()
-    {
-        return Err(
-            "Isolated Compose requires one explicit service and structured supported options"
-                .into(),
-        );
+    if spec.service.starts_with('-') || !cfg.parameters.trim().is_empty() {
+        return Err("Put isolated Compose options in structured arguments".into());
     }
     let mut expected = vec![
         "compose".into(),
@@ -66,22 +73,83 @@ fn validate(cfg: &RunConfig, args: &[String]) -> Result<(), String> {
         "up".into(),
     ];
     expected.extend(spec.arguments.clone());
-    expected.push(spec.service.clone());
+    if !spec.service.is_empty() {
+        expected.push(spec.service.clone());
+    }
     if args != expected {
         return Err("Isolated Compose command changed after materialization".into());
     }
+    let mut options = UpOptions::default();
     let mut index = 0;
     while index < spec.arguments.len() {
-        match spec.arguments[index].as_str() {
-            "--no-build" | "--abort-on-container-exit" => index += 1,
-            "--pull" if spec.arguments.get(index + 1).is_some_and(|v| v == "never") => index += 2,
-            "--exit-code-from" if spec.arguments.get(index + 1) == Some(&spec.service) => {
-                index += 2
+        let flag = &spec.arguments[index];
+        match flag.as_str() {
+            "--no-build" => {
+                options.no_build = true;
+                options.create.push(flag.clone());
+                index += 1;
+            }
+            "--force-recreate" | "--no-recreate" | "--remove-orphans" | "--quiet-pull" => {
+                options.create.push(flag.clone());
+                index += 1;
+            }
+            "--abort-on-container-exit" => {
+                options.abort_exit = true;
+                index += 1;
+            }
+            "--abort-on-container-failure" => {
+                options.abort_failure = true;
+                index += 1;
+            }
+            "--pull" | "--scale" | "--exit-code-from" | "--profile" | "--env-file" => {
+                let value = spec
+                    .arguments
+                    .get(index + 1)
+                    .filter(|value| !value.is_empty() && !value.starts_with('-'))
+                    .ok_or_else(|| format!("Missing {flag} value"))?;
+                match flag.as_str() {
+                    "--pull" if !["always", "missing", "never"].contains(&value.as_str()) => {
+                        return Err("Choose pull always, missing or never".into());
+                    }
+                    "--scale" => {
+                        let (name, count) = value
+                            .split_once('=')
+                            .ok_or("Scale requires SERVICE=COUNT")?;
+                        if name.is_empty() || count.parse::<u32>().is_err() {
+                            return Err("Invalid Compose scale".into());
+                        }
+                    }
+                    "--exit-code-from" => {
+                        options.exit_from = Some(value.clone());
+                        options.abort_exit = true;
+                    }
+                    _ => {}
+                }
+                if flag == "--profile" || flag == "--env-file" {
+                    options.global.extend([flag.clone(), value.clone()]);
+                } else if flag != "--exit-code-from" {
+                    options.create.extend([flag.clone(), value.clone()]);
+                }
+                index += 2;
+            }
+            "--build" => {
+                return Err(
+                    "Isolated Compose image builds require a separately capped build configuration"
+                        .into(),
+                );
             }
             other => return Err(format!("Unsupported isolated Compose up option: {other}")),
         }
     }
-    Ok(())
+    if options.create.iter().any(|flag| flag == "--force-recreate")
+        && options.create.iter().any(|flag| flag == "--no-recreate")
+    {
+        return Err("Choose force-recreate or no-recreate".into());
+    }
+    if options.abort_exit && options.abort_failure {
+        return Err("Choose one Compose abort policy".into());
+    }
+    Ok(options)
 }
 impl Plan {
     fn spec(&self, args: &[String], compose: bool) -> Command {
@@ -89,7 +157,9 @@ impl Plan {
         command.args(["--host", &self.host]);
         if compose {
             command
-                .args(["compose", "--project-directory"])
+                .arg("compose")
+                .args(&self.options.global)
+                .arg("--project-directory")
                 .arg(&self.project_dir)
                 .args(["--project-name", &self.project, "--file"])
                 .arg(&self.file);
@@ -279,49 +349,101 @@ impl Plan {
         let services = config["services"]
             .as_object()
             .ok_or("Compose services missing")?;
-        let selected = services
-            .get(&self.service)
-            .ok_or("Selected Compose service missing")?;
-        if selected
-            .get("depends_on")
-            .is_some_and(|v| v.as_object().is_none_or(|m| !m.is_empty()))
-        {
-            return Err(
-                "Isolated Compose currently requires an independent service without dependencies"
-                    .into(),
-            );
+        let mut active_profiles = std::collections::BTreeSet::new();
+        if let Some(profiles) = self.environment.get("COMPOSE_PROFILES") {
+            active_profiles.extend(profiles.split(',').map(str::to_owned));
         }
-        if selected.get("container_name").is_some() || selected.get("build").is_some() {
-            return Err(
-                "Isolated Compose refuses explicit container names and image builds".into(),
-            );
+        for pair in self.options.global.chunks_exact(2) {
+            if pair[0] == "--profile" {
+                active_profiles.insert(pair[1].clone());
+            }
         }
-        let image = selected["image"]
-            .as_str()
-            .ok_or("Choose an existing pinned service image")?;
-        let hash = image
-            .split_once("@sha256:")
-            .map(|(_, hash)| hash)
-            .ok_or("Isolated Compose requires a pinned local image")?;
-        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("Invalid pinned image digest".into());
-        }
-        self.query(&["image".into(), "inspect".into(), image.into()], false)?;
-        for kind in ["networks", "volumes"] {
-            if let Some(entries) = config[kind].as_object() {
-                for entry in entries.values() {
-                    if entry["external"].as_bool().unwrap_or(false)
-                        || entry["name"]
-                            .as_str()
-                            .is_none_or(|name| !name.starts_with(&format!("{}_", self.project)))
-                    {
-                        return Err("Isolated Compose refuses external or explicitly shared networks/volumes".into());
+        let mut wanted = std::collections::BTreeSet::new();
+        let mut pending = if self.service.is_empty() {
+            services
+                .iter()
+                .filter(|(_, service)| {
+                    service["profiles"].as_array().is_none_or(|profiles| {
+                        profiles.is_empty()
+                            || profiles.iter().any(|profile| {
+                                profile.as_str().is_some_and(|profile| {
+                                    active_profiles.contains(profile)
+                                        || active_profiles.contains("*")
+                                })
+                            })
+                    })
+                })
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>()
+        } else {
+            vec![self.service.clone()]
+        };
+        while let Some(name) = pending.pop() {
+            if !wanted.insert(name.clone()) {
+                continue;
+            }
+            let service = services
+                .get(&name)
+                .ok_or_else(|| format!("Compose service {name} missing"))?;
+            if let Some(dependencies) = service["depends_on"].as_object() {
+                for dependency in dependencies.keys() {
+                    if services.contains_key(dependency) {
+                        pending.push(dependency.clone());
+                    } else if dependencies[dependency]["required"].as_bool() != Some(false) {
+                        return Err(format!("Required Compose dependency {dependency} missing"));
                     }
                 }
             }
         }
-        if selected.get("volumes_from").is_some() {
-            return Err("Isolated Compose cannot own inherited external anonymous mounts".into());
+        if wanted.is_empty() {
+            return Err("No active Compose services".into());
+        }
+        if self
+            .options
+            .exit_from
+            .as_ref()
+            .is_some_and(|name| !wanted.contains(name))
+        {
+            return Err("Exit-code service is outside the selected Compose workload".into());
+        }
+        for name in &wanted {
+            let service = &services[name];
+            if service.get("build").is_some() && !self.options.no_build {
+                return Err("Compose builds need a separately capped build configuration; use no-build for existing images".into());
+            }
+            let image = service["image"]
+                .as_str()
+                .filter(|image| !image.is_empty())
+                .ok_or("Select an image for each Compose service")?;
+            if self
+                .options
+                .create
+                .windows(2)
+                .any(|pair| pair == ["--pull", "never"])
+                || (self.options.create.iter().all(|arg| arg != "--pull")
+                    && service["pull_policy"] == "never")
+            {
+                self.query(&["image".into(), "inspect".into(), image.into()], false)?;
+            }
+            if service.get("volumes_from").is_some() {
+                return Err("Isolated Compose cannot establish anonymous-volume provenance for volumes_from".into());
+            }
+            if let Some(name) = service["container_name"].as_str() {
+                let listed = self.query(
+                    &[
+                        "ps".into(),
+                        "-aq".into(),
+                        "--filter".into(),
+                        format!("name=^/{}$", regex::escape(name)),
+                    ],
+                    false,
+                )?;
+                if !listed.trim().is_empty() {
+                    return Err(
+                        "Explicit Compose container name already exists; ownership refused".into(),
+                    );
+                }
+            }
         }
         if let Some(volumes) = config["volumes"].as_object() {
             for entry in volumes.values() {
@@ -330,10 +452,16 @@ impl Plan {
                 }
             }
         }
-        // The selected independent service is the complete captured workload.
-        let service = selected.clone();
-        config["services"] =
-            serde_json::Value::Object([(self.service.clone(), service)].into_iter().collect());
+        let retained = services
+            .iter()
+            .filter(|(name, _)| wanted.contains(*name))
+            .map(|(name, service)| (name.clone(), service.clone()))
+            .collect();
+        self.services = wanted.into_iter().collect();
+        config["services"] = serde_json::Value::Object(retained);
+        // Environment/profile files have already been resolved. Replaying them
+        // would reintroduce mutable authority into the captured manifest.
+        self.options.global.clear();
         escape_replay_dollars(&mut config);
         let file = self.directory.path().join("effective-compose.json");
         std::fs::write(
@@ -344,33 +472,102 @@ impl Plan {
         self.file = file;
         Ok(())
     }
+    fn states(&self) -> Result<Vec<(String, String, serde_json::Value)>, String> {
+        self.inventory("container")?.into_iter().map(|id|{
+            let value=self.query(&["container".into(),"inspect".into(),"--format".into(),"[{{json (index .Config.Labels \"com.docker.compose.service\")}},{{json .State}}]".into(),id.clone()],false)?;
+            let value:serde_json::Value=serde_json::from_str(&value).map_err(|e|e.to_string())?;
+            Ok((id,value[0].as_str().ok_or("Compose service label missing")?.into(),value[1].clone()))
+        }).collect()
+    }
     fn service_exit(&self) -> Result<Option<i32>, String> {
-        let ids = self.inventory("container")?;
-        if ids.len() != 1 {
-            return Err("Expected exactly one owned Compose container".into());
+        let mut states = self.states()?;
+        let mut finished = states
+            .iter()
+            .filter(|(_, _, state)| matches!(state["Status"].as_str(), Some("exited" | "dead")))
+            .map(|(id, service, state)| {
+                let code = state["ExitCode"]
+                    .as_i64()
+                    .and_then(|code| i32::try_from(code).ok())
+                    .ok_or("Invalid Compose service exit code")?;
+                Ok((
+                    finished_key(
+                        state["FinishedAt"]
+                            .as_str()
+                            .ok_or("Compose finish time missing")?,
+                    )?,
+                    id.clone(),
+                    service.clone(),
+                    code,
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        finished.sort();
+        let trigger = finished
+            .iter()
+            .find(|(_, _, _, code)| {
+                self.options.abort_exit || (self.options.abort_failure && *code != 0)
+            })
+            .map(|(_, _, _, code)| *code);
+        if trigger.is_some() {
+            let running = states
+                .iter()
+                .filter(|(_, _, state)| {
+                    !matches!(state["Status"].as_str(), Some("exited" | "dead"))
+                })
+                .map(|(id, _, _)| id.clone())
+                .collect::<Vec<_>>();
+            if !running.is_empty() {
+                let mut args = vec![
+                    "container".into(),
+                    "stop".into(),
+                    "--time".into(),
+                    "10".into(),
+                ];
+                args.extend(running);
+                self.query(&args, false)?;
+                states = self.states()?;
+            }
         }
-        let state = self.query(
-            &[
-                "container".into(),
-                "inspect".into(),
-                "--format".into(),
-                "{{json .State}}".into(),
-                ids[0].clone(),
-            ],
-            false,
-        )?;
-        let state: serde_json::Value = serde_json::from_str(&state).map_err(|e| e.to_string())?;
-        if state["Running"] == true {
+        if states.iter().any(|(_, _, state)| {
+            matches!(
+                state["Status"].as_str(),
+                Some("running" | "restarting" | "paused")
+            )
+        }) {
             return Ok(None);
         }
-        match state["Status"].as_str() {
-            Some("exited" | "dead") => state["ExitCode"]
-                .as_i64()
-                .and_then(|code| i32::try_from(code).ok())
-                .map(Some)
-                .ok_or("Invalid Compose service exit code".into()),
-            _ => Err("Compose start returned without starting the service".into()),
+        if states
+            .iter()
+            .any(|(_, _, state)| !matches!(state["Status"].as_str(), Some("exited" | "dead")))
+        {
+            return Err("Compose startup ended with an unstarted service".into());
         }
+        if let Some(service) = &self.options.exit_from {
+            let mut selected = states
+                .iter()
+                .filter(|(_, name, _)| name == service)
+                .map(|(id, _, state)| {
+                    Ok((
+                        finished_key(
+                            state["FinishedAt"]
+                                .as_str()
+                                .ok_or("Compose finish time missing")?,
+                        )?,
+                        id.clone(),
+                        state["ExitCode"]
+                            .as_i64()
+                            .and_then(|code| i32::try_from(code).ok())
+                            .ok_or("Invalid Compose exit code")?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            selected.sort();
+            return selected
+                .first()
+                .map(|(_, _, code)| Some(*code))
+                .ok_or("Exit-code service has no created container".into());
+        }
+        Ok(Some(trigger.unwrap_or(0)))
     }
     fn stage(
         &self,
@@ -389,6 +586,7 @@ impl Plan {
             "--file".into(),
             self.file.to_string_lossy().into_owned(),
         ];
+        command_args.splice(3..3, self.options.global.clone());
         command_args.extend_from_slice(args);
         let mut child = RunSession::spawn_command_with_environment(
             0,
@@ -459,9 +657,10 @@ pub(super) fn spawn(
     cwd: &Path,
     env: &BTreeMap<String, String>,
 ) -> RunSession {
-    if let Err(error) = validate(cfg, args) {
-        return RunSession::failed_preparation(id, &cfg.name, error);
-    }
+    let options = match validate(cfg, args) {
+        Ok(options) => options,
+        Err(error) => return RunSession::failed_preparation(id, &cfg.name, error),
+    };
     let mut session = RunSession::failed_preparation(id, &cfg.name, String::new());
     session.clear_output();
     session.status = SessionStatus::Running;
@@ -530,6 +729,8 @@ pub(super) fn spawn(
                     anonymous_volumes:Mutex::new(Default::default()),
                     file: source,
                     service: captured.3,
+                    services:Vec::new(),
+                    options,
                     directory,
                 };
                 plan.daemon=plan.raw_query(&["info".into(),"--format".into(),"{{.ID}}".into()],false)?.trim().to_owned();
@@ -552,25 +753,18 @@ pub(super) fn spawn(
                     if !stop.load(Ordering::Acquire) {
                         if let Ok(mut state) = detail.lock() { *state = format!("Compose owned project {} awaiting creation fence", plan.project); }
                         // Never interrupt create: its completion is the creation fence.
-                        let (created, launched) = plan.stage(
-                            &[
-                                "create".into(),
-                                "--pull".into(),
-                                "never".into(),
-                                "--no-build".into(),
-                                plan.service.clone(),
-                            ],
-                            &output,
-                            None,
-                        );
+                        let mut create=vec!["create".into()];create.extend(plan.options.create.clone());create.extend(plan.services.clone());
+                        let (created, launched) = plan.stage(&create,&output,None);
                         creation_fenced = creation_is_fenced(&created, launched);
                         if created == SessionStatus::Exited(0) && !stop.load(Ordering::Acquire) {
                             // `compose start` has no --attach flag. Await all
                             // startup requests, then follow logs read-only.
-                            let (started, launched) = plan.stage(&["start".into(), plan.service.clone()],&output,None);
+                            let mut start=vec!["start".into()];start.extend(plan.services.clone());
+                            let (started, launched) = plan.stage(&start,&output,None);
                             creation_fenced = creation_is_fenced(&started,launched);
                             if started==SessionStatus::Exited(0) && !stop.load(Ordering::Acquire) {
-                                final_status = plan.stage(&["logs".into(),"--follow".into(),"--no-color".into(),plan.service.clone()],&output,Some(&stop)).0;
+                                let mut logs=vec!["logs".into(),"--follow".into(),"--no-color".into()];logs.extend(plan.services.clone());
+                                final_status=plan.stage(&logs,&output,Some(&stop)).0;
                             } else if started!=SessionStatus::Exited(0) { final_status=started; }
                         } else if created != SessionStatus::Exited(0) {
                             final_status = created;
@@ -608,6 +802,19 @@ pub(super) fn spawn(
     session
 }
 
+fn finished_key(value: &str) -> Result<String, String> {
+    let value = value
+        .strip_suffix('Z')
+        .ok_or("Compose finish timestamp must be UTC")?;
+    let (seconds, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if seconds.len() != 19
+        || fraction.len() > 9
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err("Invalid Compose finish timestamp".into());
+    }
+    Ok(format!("{seconds}.{fraction:0<9}"))
+}
 fn escape_replay_dollars(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::String(text) => *text = text.replace('$', "$$"),
@@ -622,6 +829,54 @@ fn creation_is_fenced(status: &SessionStatus, launched: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn service_exit_order_normalizes_fractional_utc_precision() {
+        assert!(
+            finished_key("2026-10-16T10:20:30.1Z").unwrap()
+                < finished_key("2026-10-16T10:20:30.12Z").unwrap()
+        );
+        assert_eq!(
+            finished_key("2026-10-16T10:20:30Z").unwrap(),
+            finished_key("2026-10-16T10:20:30.000000000Z").unwrap()
+        );
+        assert!(finished_key("unrecognized time").is_err());
+    }
+    #[test]
+    fn multi_service_options_keep_scale_pull_and_captured_project_inputs() {
+        let mut spec = rustpy_project::configuration_types::ConfigurationSpec::new(
+            rustpy_project::configuration_types::ConfigurationType::DockerCompose,
+        );
+        spec.compose_owned_project = true;
+        spec.arguments = [
+            "--scale",
+            "web=2",
+            "--pull",
+            "missing",
+            "--profile",
+            "test",
+            "--env-file",
+            "selected.env",
+            "--exit-code-from",
+            "worker",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let cfg = RunConfig {
+            type_options: Some(spec.clone()),
+            ..Default::default()
+        };
+        let mut args = vec!["compose".into(), "-f".into(), spec.target, "up".into()];
+        args.extend(spec.arguments);
+        let options = validate(&cfg, &args).unwrap();
+        assert_eq!(options.create, ["--scale", "web=2", "--pull", "missing"]);
+        assert_eq!(
+            options.global,
+            ["--profile", "test", "--env-file", "selected.env"]
+        );
+        assert_eq!(options.exit_from.as_deref(), Some("worker"));
+        assert!(options.abort_exit);
+    }
     #[test]
     fn effective_manifest_escapes_values_for_exactly_one_compose_replay() {
         let mut value = serde_json::json!({"command":["echo $LITERAL $$ end"],"environment":{"TOKEN":"a${b}"},"number":2});

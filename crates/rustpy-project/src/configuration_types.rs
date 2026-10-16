@@ -184,7 +184,7 @@ pub struct ConfigurationSpec {
     pub docker_resources: Option<crate::interpreter_remote::DockerResources>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_docker_build_resources: Option<LegacyDockerBuildResources>,
-    /// Run one independent Compose service in a fresh project owned by this session.
+    /// Run selected Compose services and dependencies in a fresh owned project.
     /// Ordinary named/external projects retain their existing lifecycle when false.
     #[serde(default)]
     pub compose_owned_project: bool,
