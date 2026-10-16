@@ -239,6 +239,11 @@ pub fn capture(
                         vim_enabled: settings.plugins.vim_enabled,
                         ..Default::default()
                     })?
+                } else if field == "native_ui" {
+                    let mut portable = settings.native_ui.clone();
+                    portable.zenity_program = None;
+                    portable.kdialog_program = None;
+                    serde_json::to_value(portable)?
                 } else if field == "menus" {
                     let mut portable = settings.menus.clone();
                     portable.appearance.background.path.clear();
@@ -495,9 +500,17 @@ pub fn apply(
             );
         }
     }
+    let local_native_paths = (
+        settings.native_ui.zenity_program.clone(),
+        settings.native_ui.kdialog_program.clone(),
+    );
     let local_plugin_authority = settings.plugins.clone();
     let local_background_path = settings.menus.appearance.background.path.clone();
     settings = serde_json::from_value(object)?;
+    (
+        settings.native_ui.zenity_program,
+        settings.native_ui.kdialog_program,
+    ) = local_native_paths;
     settings.menus.appearance.background.path = local_background_path;
     let portable_plugin_preferences = settings.plugins.clone();
     settings.plugins = local_plugin_authority;
@@ -990,7 +1003,9 @@ pub fn copy_selected_preferences(
 ) {
     macro_rules! copy {($($field:ident),*)=>{$(destination.$field=source.$field.clone();)*};}
     if selection.appearance {
-        copy!(appearance, notifications, chrome, accessibility, native_ui);
+        copy!(appearance, notifications, chrome, accessibility);
+        destination.native_ui.file_chooser = source.native_ui.file_chooser;
+        destination.native_ui.linux_provider = source.native_ui.linux_provider;
         let local_background_path = destination.menus.appearance.background.path.clone();
         destination.menus = source.menus.clone();
         destination.menus.appearance.background.path = local_background_path;
@@ -1026,5 +1041,65 @@ pub fn copy_selected_preferences(
     if selection.plugins {
         destination.plugins.disabled_builtins = source.plugins.disabled_builtins.clone();
         destination.plugins.vim_enabled = source.plugins.vim_enabled;
+    }
+}
+
+#[cfg(test)]
+mod native_authority_tests {
+    use super::*;
+    #[test]
+    fn chooser_paths_stay_local_through_export_hostile_disk_import_and_live_apply() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut local = crate::Settings::default();
+        local.native_ui.zenity_program = Some("/local/approved/zenity".into());
+        local.native_ui.kdialog_program = Some("/local/approved/kdialog".into());
+        std::fs::write(
+            folder.path().join("settings.json"),
+            serde_json::to_vec(&local).unwrap(),
+        )
+        .unwrap();
+        let expected = capture(
+            &local,
+            folder.path(),
+            &Selection::default(),
+            Vec::new(),
+            &|| false,
+        )
+        .unwrap();
+        let exported: crate::native_ui::Settings =
+            serde_json::from_value(expected.entries["settings/native_ui"].clone()).unwrap();
+        assert!(exported.zenity_program.is_none() && exported.kdialog_program.is_none());
+        let mut incoming = local.clone();
+        incoming.native_ui.file_chooser = true;
+        incoming.native_ui.zenity_program = Some("/remote/unapproved/program".into());
+        incoming.native_ui.kdialog_program = None;
+        let mut hostile = expected.clone();
+        hostile.entries.insert(
+            "settings/native_ui".into(),
+            serde_json::to_value(&incoming.native_ui).unwrap(),
+        );
+        apply(folder.path(), &hostile, &expected, &|| false).unwrap();
+        let saved: crate::Settings =
+            serde_json::from_slice(&std::fs::read(folder.path().join("settings.json")).unwrap())
+                .unwrap();
+        assert!(saved.native_ui.file_chooser);
+        assert_eq!(
+            saved.native_ui.zenity_program,
+            local.native_ui.zenity_program
+        );
+        assert_eq!(
+            saved.native_ui.kdialog_program,
+            local.native_ui.kdialog_program
+        );
+        copy_selected_preferences(&mut local, &incoming, &Selection::default());
+        assert!(local.native_ui.file_chooser);
+        assert_eq!(
+            local.native_ui.zenity_program,
+            saved.native_ui.zenity_program
+        );
+        assert_eq!(
+            local.native_ui.kdialog_program,
+            saved.native_ui.kdialog_program
+        );
     }
 }
