@@ -13,6 +13,18 @@ fn item(name: &str, kind: CompletionKind, detail: &str) -> CompletionItem {
     }
 }
 
+fn unicode_docstring(doc: &ast::StringLike) -> bool {
+    match doc {
+        ast::StringLike::Single(string) => !string.is_bytes(),
+        ast::StringLike::Concat(strings) => {
+            strings.parts().next().is_some()
+                && strings
+                    .parts()
+                    .all(|part| matches!(part, ast::Expr::String(string) if !string.is_bytes()))
+        }
+    }
+}
+
 fn docstring_owner(root: &SyntaxNode, caret: TextSize) -> Option<Option<ast::FuncDef>> {
     for node in root.descendants() {
         let function = ast::FuncDef::cast(node.clone());
@@ -25,7 +37,9 @@ fn docstring_owner(root: &SyntaxNode, caret: TextSize) -> Option<Option<ast::Fun
         } else {
             None
         };
-        if doc.is_some_and(|doc| doc.syntax().text_range().contains(caret)) {
+        if doc
+            .is_some_and(|doc| unicode_docstring(&doc) && doc.syntax().text_range().contains(caret))
+        {
             return Some(function);
         }
     }
@@ -406,5 +420,63 @@ mod tests {
             "ordinary assigned string is not a docstring"
         );
         assert_eq!(app.tabs[0].state.doc.text(), source);
+    }
+
+    #[test]
+    fn first_bytes_expressions_are_not_docstrings_for_any_python_owner() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("fixture.py");
+        for (prefix, indent) in [
+            ("", ""),
+            ("class Owner:\n", "    "),
+            ("def owner(value):\n", "    "),
+        ] {
+            for (literal, expected) in [
+                ("b\"\"\"ret⟂\"\"\"", false),
+                ("b\"\"\"part\"\"\" b\"\"\"ret⟂\"\"\"", false),
+                ("\"\"\"part\"\"\" b\"\"\"ret⟂\"\"\"", false),
+                ("b\"\"\"part\"\"\" \"\"\"ret⟂\"\"\"", false),
+                ("f\"\"\"part\"\"\" \"\"\"ret⟂\"\"\"", false),
+                ("\"\"\"ret⟂\"\"\"", true),
+                ("r\"\"\"ret⟂\"\"\"", true),
+                ("\"\"\"part\"\"\" u\"\"\"ret⟂\"\"\"", true),
+            ] {
+                let marked = format!("{prefix}{indent}{literal}\n");
+                let caret = TextSize::new(marked.find('⟂').unwrap() as u32);
+                let source = marked.replace('⟂', "");
+                std::fs::write(&path, &source).unwrap();
+                let mut app = IdeApp::new_welcome(Settings::default());
+                app.open_file(&path);
+                let index = app.active.unwrap();
+                app.tabs[index]
+                    .state
+                    .set_carets(vec![crate::editor::Caret::at(caret)]);
+                let root = app.tabs[index].state.syntax().syntax_node();
+                assert_eq!(
+                    docstring_owner(&root, caret).is_some(),
+                    expected,
+                    "{marked}"
+                );
+                let identity = app.tabs[index].state.doc.identity();
+                let version = app.tabs[index].state.doc.version();
+                assert_eq!(app.open_prose_completion(true), expected, "{marked}");
+                if expected {
+                    assert!(app
+                        .completion
+                        .items
+                        .iter()
+                        .any(|item| item.label == "return"));
+                } else {
+                    assert!(
+                        !app.completion.visible,
+                        "ordinary-string provider retains ownership"
+                    );
+                }
+                assert_eq!(app.tabs[index].state.doc.identity(), identity);
+                assert_eq!(app.tabs[index].state.doc.version(), version);
+                assert_eq!(app.tabs[index].state.doc.text(), source);
+                assert!(!app.tabs[index].state.doc.can_undo());
+            }
+        }
     }
 }
