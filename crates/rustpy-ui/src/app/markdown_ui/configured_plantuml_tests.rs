@@ -492,7 +492,7 @@ fn configured_plantuml_current_buffer_renders_real_svg_and_browser_pixels() {
     );
     // Read the genuine server SVG at exactly the production-selected URL; the
     // browser's image pixels above independently establish actual display.
-    let svg_script = "import sys,urllib.request; o=urllib.request.build_opener(urllib.request.ProxyHandler({})); r=o.open(sys.argv[1],timeout=15); assert r.headers.get_content_type()=='image/svg+xml'; print(r.read(1048577).decode('utf-8'))";
+    let svg_script = "import json,sys,urllib.request; o=urllib.request.build_opener(urllib.request.ProxyHandler({})); r=o.open(sys.argv[1],timeout=15); assert r.headers.get_content_type()=='image/svg+xml'; data=r.read(1048577); assert len(data)<=1048576; print('RUSTPY_PLANTUML_SVG='+json.dumps({'svg':data.decode('utf-8')}),flush=True)";
     let svg_id = fixture.app.next_session_id;
     fixture.app.next_session_id += 1;
     let svg = RunSession::spawn_command(
@@ -526,7 +526,14 @@ fn configured_plantuml_current_buffer_renders_real_svg_and_browser_pixels() {
                 "{}",
                 session.text()
             );
-            break session.text();
+            // RunSession::text includes the command line and lifecycle System
+            // chunks. Decode only the owned reader's structured stdout record;
+            // never trim arbitrary bytes until malformed XML happens to parse.
+            let output = session.text();
+            let records = output.lines().filter_map(|line| line.strip_prefix("RUSTPY_PLANTUML_SVG=")).collect::<Vec<_>>();
+            assert_eq!(records.len(), 1, "exactly one genuine SVG response record");
+            let payload: serde_json::Value = serde_json::from_str(records[0]).expect("genuine SVG response JSON");
+            break payload["svg"].as_str().expect("genuine SVG string").to_owned();
         }
         assert!(
             Instant::now() < deadline,
@@ -534,7 +541,7 @@ fn configured_plantuml_current_buffer_renders_real_svg_and_browser_pixels() {
         );
         std::thread::sleep(Duration::from_millis(10));
     };
-    let document = roxmltree::Document::parse(svg.trim()).expect("genuine valid SVG XML");
+    let document = roxmltree::Document::parse(&svg).expect("genuine valid SVG XML");
     assert_eq!(document.root_element().tag_name().name(), "svg");
     let labels = document
         .descendants()
