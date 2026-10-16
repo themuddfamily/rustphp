@@ -7,6 +7,7 @@ struct Fixture {
     root: tempfile::TempDir,
     context: egui::Context,
     time: f64,
+    last_click: String,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -47,6 +48,7 @@ fn fixture(name: &str, source: &str) -> Fixture {
         root,
         context,
         time: 0.0,
+        last_click: String::new(),
     }
 }
 
@@ -84,14 +86,31 @@ fn click(fixture: &mut Fixture, label: &str) {
     // Allow the real dialog its initial sizing pass before targeting a button.
     frame(fixture, vec![]);
     let labels = frame(fixture, vec![]);
-    let point = labels
+    let mut bounds = labels
         .iter()
         .find(|(text, _)| text == label)
         .unwrap_or_else(|| panic!("actual Data Tools control {label:?} absent: {labels:?}"))
-        .1
-        .center();
+        .1;
+    // A real pointer enters before pressing. Reopening a resized window can
+    // reposition its controls during the hover pass; target its stable paint.
+    let mut stable = false;
+    for _ in 0..4 {
+        let labels = frame(fixture, vec![egui::Event::PointerMoved(bounds.center())]);
+        let next = labels.iter().find(|(text, _)| text == label).unwrap().1;
+        if next == bounds {
+            stable = true;
+            break;
+        }
+        bounds = next;
+    }
+    assert!(
+        stable,
+        "Data Tools control did not settle: {label} {bounds:?}"
+    );
+    let point = bounds.center();
+    fixture.last_click = format!("label={label:?}; bounds={bounds:?}");
     for pressed in [true, false] {
-        frame(
+        let labels = frame(
             fixture,
             vec![
                 egui::Event::PointerMoved(point),
@@ -103,6 +122,13 @@ fn click(fixture: &mut Fixture, label: &str) {
                 },
             ],
         );
+        fixture.last_click.push_str(&format!(
+            "; pressed={pressed} bounds={:?}",
+            labels
+                .iter()
+                .find(|(text, _)| text == label)
+                .map(|(_, bounds)| bounds)
+        ));
     }
 }
 
@@ -124,7 +150,7 @@ fn result(fixture: &mut Fixture, previous: usize) -> (rustpy_run::SessionStatus,
     assert_eq!(
         fixture.app.run_panel.sessions.len(),
         previous + 1,
-        "actual tool must launch; status={:?}; {}; current={:?}; data_dialog={}",
+        "actual tool must launch; status={:?}; {}; current={:?}; data_dialog={}; click={}",
         fixture.app.status,
         fixture.app.data_files.acceptance_details(),
         fixture.app.active.map(|index| (
@@ -133,7 +159,8 @@ fn result(fixture: &mut Fixture, previous: usize) -> (rustpy_run::SessionStatus,
             fixture.app.tabs[index].state.doc.version(),
             fixture.app.tabs[index].state.doc.is_read_only(),
         )),
-        matches!(fixture.app.dialog, Dialog::DataFiles)
+        matches!(fixture.app.dialog, Dialog::DataFiles),
+        fixture.last_click
     );
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
