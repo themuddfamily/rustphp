@@ -268,6 +268,7 @@ impl Integration {
     }
     /// Invoked only by an explicit Enable Integration action, on a worker.
     pub fn enable(&self) -> anyhow::Result<String> {
+        anyhow::ensure!(self.provider != Provider::Tfs, "Use the supervised TFVC workspace setup workflow (Initialize / MapWorkspace), not the legacy synchronous integration helper");
         let reservation = crate::RepositoryReservation::try_acquire(
             &self.root,
             "Enable version control integration",

@@ -333,6 +333,7 @@ pub enum Format {
 }
 #[derive(Clone, Debug)]
 pub struct CommandPlan {
+    pub tfs_authority: Option<tfs::Authority>,
     pub root: PathBuf,
     pub provider: Provider,
     pub operation: Operation,
@@ -478,6 +479,7 @@ pub fn plan(
         );
     }
     let mut out = CommandPlan {
+        tfs_authority: None,
         root: root.to_path_buf(),
         provider,
         operation,

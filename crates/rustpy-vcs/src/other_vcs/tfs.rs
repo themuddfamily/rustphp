@@ -9,6 +9,52 @@ use crate::provider::{Integration, Provider, SetupCommand};
 use rustpy_settings::other_vcs::RootSettings;
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
+#[derive(Clone, Debug)]
+pub struct Authority {
+    pub collection: String,
+    pub workspace: String,
+}
+
+/// Query the actual cached workspace selected by the captured local directory,
+/// deliberately without /collection (which would query the requested server
+/// instead of establishing the authority the later native command will infer).
+pub(super) fn preflight(plan: &CommandPlan) -> CommandPlan {
+    CommandPlan {
+        tfs_authority: None,
+        root: plan.root.clone(),
+        provider: Provider::Tfs,
+        operation: Operation::Info,
+        executable: plan.executable.clone(),
+        args: vec![
+            "workfold".into(),
+            plan.root.to_string_lossy().into_owned(),
+            "/noprompt".into(),
+        ],
+        stdin: None,
+        format: Format::Text,
+        timeout: plan.timeout,
+        success_codes: vec![0],
+    }
+}
+pub(super) fn validate_workspace(text: &str, expected: &Authority) -> anyhow::Result<()> {
+    let mut collections = Vec::new();
+    let mut workspaces = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("Collection:") {
+            collections.push(value.trim());
+        }
+        if let Some(value) = line.strip_prefix("Workspace:") {
+            workspaces.push(value.trim().split(" (").next().unwrap_or_default());
+        }
+    }
+    anyhow::ensure!(collections.len() == 1 && workspaces.len() == 1, "Cannot establish the native TFVC workspace authority from workfold output; expected English Collection/Workspace metadata, no operation was executed");
+    let actual = url::Url::parse(collection(collections[0])?)?;
+    let desired = url::Url::parse(collection(&expected.collection)?)?;
+    anyhow::ensure!(actual.as_str().trim_end_matches('/') == desired.as_str().trim_end_matches('/') && workspaces[0] == expected.workspace, "Native TFVC workspace collection/name differs from the captured mapping; no operation was executed");
+    Ok(())
+}
+
 fn line<'a>(value: &'a str, label: &str) -> anyhow::Result<&'a str> {
     anyhow::ensure!(
         !value.trim().is_empty() && !value.contains(['\r', '\n', '\0']),
@@ -244,6 +290,14 @@ pub fn plan(
         }
     }
     Ok(CommandPlan {
+        tfs_authority: Some(Authority {
+            collection: endpoint.into(),
+            workspace: if operation == Info && settings.client.is_empty() {
+                String::new()
+            } else {
+                workspace(&settings.client)?.into()
+            },
+        }),
         root: root.into(),
         provider: Provider::Tfs,
         operation,
@@ -391,6 +445,42 @@ mod tests {
             client: "owned-workspace".into(),
             ..Default::default()
         }
+    }
+    #[test]
+    fn workspace_preflight_requires_the_actual_selected_https_collection_and_name() {
+        let expected = Authority {
+            collection: "https://dev.azure.com/owned".into(),
+            workspace: "owned-workspace".into(),
+        };
+        assert!(validate_workspace("Workspace: owned-workspace (DOMAIN\\owner)\nCollection: https://dev.azure.com/owned/\n$/Project/Main: C:\\work\n", &expected).is_ok());
+        for actual in [
+            "Workspace: owned-workspace\nCollection: http://dev.azure.com/owned\n",
+            "Workspace: owned-workspace\nCollection: https://dev.azure.com/foreign\n",
+            "Workspace: preexisting-foreign\nCollection: https://dev.azure.com/owned\n",
+            "Workspace: owned-workspace\nCollection: https://dev.azure.com/owned\nCollection: https://dev.azure.com/foreign\n",
+            "unrecognized localized metadata\n",
+        ] { assert!(validate_workspace(actual, &expected).is_err()); }
+        let settings = settings();
+        let planned = plan(
+            &settings.root,
+            Operation::Commit,
+            &Arguments {
+                message: "owned".into(),
+                ..Default::default()
+            },
+            &settings,
+            program(),
+        )
+        .unwrap();
+        let query = preflight(&planned);
+        assert_eq!(query.root, settings.root);
+        assert_eq!(query.executable, planned.executable);
+        assert_eq!(query.args[0], "workfold");
+        assert!(
+            !query.args.iter().any(|arg| arg.starts_with("/collection:")),
+            "preflight must inspect the actual inferred workspace, not query the desired server"
+        );
+        assert_eq!(planned.tfs_authority.unwrap().workspace, expected.workspace);
     }
     #[test]
     fn setup_and_operations_capture_collection_workspace_and_each_argument() {

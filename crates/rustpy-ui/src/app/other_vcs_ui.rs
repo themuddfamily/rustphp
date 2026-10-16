@@ -76,23 +76,17 @@ impl IdeApp {
             .mappings
             .save(&self.vcs_workspace.project);
         let _ = self.settings.save();
-        for operation in [
-            Operation::Initialize,
-            Operation::MapWorkspace,
-            Operation::Update,
-        ] {
-            self.enqueue_provider_request(Request {
-                root: settings.root.clone(),
-                provider: Provider::Tfs,
-                operation,
-                args: Arguments {
-                    source: integration.depot.clone(),
-                    ..Default::default()
-                },
-                settings: settings.clone(),
-                credentials: Credentials::default(),
-            });
-        }
+        self.enqueue_provider_request(Request {
+            root: settings.root.clone(),
+            provider: Provider::Tfs,
+            operation: Operation::Initialize,
+            args: Arguments {
+                source: integration.depot.clone(),
+                ..Default::default()
+            },
+            settings: settings.clone(),
+            credentials: Credentials::default(),
+        });
         self.other_vcs_workspace
             .panel
             .select(settings.root.clone(), Provider::Tfs, settings);
@@ -363,6 +357,23 @@ impl IdeApp {
                 ),
             };
             let success = done.success;
+            if success
+                && done.provider == Provider::Tfs
+                && !self.project_safe_mode()
+                && self.builtin_plugin_enabled("tfs")
+                && self.vcs_workspace.mappings.providers.get(&done.root) == Some(&Provider::Tfs)
+            {
+                let next = match done.operation {
+                    Operation::Initialize => Some(Operation::MapWorkspace),
+                    Operation::MapWorkspace => Some(Operation::Update),
+                    _ => None,
+                };
+                if let Some(operation) = next {
+                    let mut request = running.request.clone();
+                    request.operation = operation;
+                    self.other_vcs_workspace.queue.push_front(request);
+                }
+            }
             if done.provider == Provider::Tfs
                 && !success
                 && matches!(
@@ -752,6 +763,43 @@ impl IdeApp {
 #[cfg(test)]
 mod tfs_tests {
     use super::*;
+    #[test]
+    fn tfvc_setup_prelaunch_failure_has_no_dependent_map_or_get_worker() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(directory.path());
+        settings.vcs.preferences.tf_executable.clear();
+        let mut app = IdeApp::new(settings, None);
+        app.vcs_workspace
+            .mappings
+            .register_provider(directory.path().into(), Provider::Tfs);
+        let settings = rustpy_settings::other_vcs::RootSettings {
+            root: directory.path().into(),
+            endpoint: "https://dev.azure.com/owned".into(),
+            client: "owned".into(),
+            ..Default::default()
+        };
+        app.enqueue_provider_request(Request {
+            root: settings.root.clone(),
+            provider: Provider::Tfs,
+            operation: Operation::Initialize,
+            args: Arguments {
+                source: "$/Project/Main".into(),
+                ..Default::default()
+            },
+            settings,
+            credentials: Credentials::default(),
+        });
+        assert_eq!(app.other_vcs_workspace.queue.len(), 1);
+        let first = app.other_vcs_workspace.queue.pop_front().unwrap();
+        app.start_provider_request(first);
+        assert!(app.other_vcs_workspace.running.is_none());
+        assert!(
+            app.other_vcs_workspace.queue.is_empty(),
+            "Map/Get must be created only by successful completion, never prequeued"
+        );
+        assert!(!directory.path().join("$tf").exists());
+    }
     #[test]
     fn disabled_tfvc_plugin_refuses_queue_and_enable_before_any_worker() {
         let directory = tempfile::tempdir().unwrap();

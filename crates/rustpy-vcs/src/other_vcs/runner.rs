@@ -362,6 +362,45 @@ fn run(
     tx: &SyncSender<Event>,
     started: Instant,
 ) -> anyhow::Result<Completed> {
+    if plan.provider == Provider::Tfs {
+        anyhow::ensure!(credentials.password.is_empty(), "TFVC uses the vendor's existing authenticated credential cache; passwords in command arguments/stdin are unsupported");
+        let authority = plan
+            .tfs_authority
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("TFVC request has no captured workspace authority"))?;
+        if !matches!(
+            plan.operation,
+            Operation::Initialize | Operation::MapWorkspace | Operation::Info
+        ) {
+            let (silent, receiver) = mpsc::sync_channel(1);
+            drop(receiver); // preflight output is private until authority is established
+            let result = run_process(
+                &super::tfs::preflight(plan),
+                Credentials::default(),
+                env,
+                endpoint,
+                cancel,
+                &silent,
+                started,
+            )?;
+            anyhow::ensure!(
+                result.success && !result.cancelled && !result.truncated,
+                "Cannot establish the native TFVC workspace authority; no operation was executed"
+            );
+            super::tfs::validate_workspace(&result.stdout, authority)?;
+        }
+    }
+    run_process(plan, credentials, env, endpoint, cancel, tx, started)
+}
+fn run_process(
+    plan: &CommandPlan,
+    credentials: Credentials,
+    env: &GitEnv,
+    endpoint: &str,
+    cancel: &AtomicBool,
+    tx: &SyncSender<Event>,
+    started: Instant,
+) -> anyhow::Result<Completed> {
     anyhow::ensure!(plan.provider != Provider::Tfs || credentials.password.is_empty(), "TFVC uses the vendor's existing authenticated credential cache; passwords in command arguments/stdin are unsupported");
     let mut command = Command::new(&plan.executable);
     command
@@ -629,6 +668,7 @@ mod tests {
 
     fn start(root: &Path, mode: &str) -> ProviderJob {
         let plan = CommandPlan {
+            tfs_authority: None,
             root: root.to_path_buf(),
             provider: Provider::Mercurial,
             operation: Operation::Status,
