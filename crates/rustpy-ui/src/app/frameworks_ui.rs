@@ -1141,3 +1141,7 @@ mod configured_cython_tests {
         assert_eq!(std::fs::read_to_string(dependency).unwrap(), declarations);
     }
 }
+
+#[cfg(test)]
+#[path = "frameworks_ui/configured_template_tests.rs"]
+mod configured_template_tests;
