@@ -171,9 +171,19 @@ pub fn plan(
                     && !args.message.starts_with('@'),
                 "Enter a check-in comment; @comment-file indirection is not supported"
             );
-            vec!["checkin".into(), format!("/comment:{}", args.message)]
+            vec![
+                "checkin".into(),
+                "/recursive".into(),
+                format!("/comment:{}", args.message),
+            ]
         }
-        Update => vec!["get".into(), "/recursive".into()],
+        Update => {
+            let mut result = vec!["get".into(), "/recursive".into()];
+            if args.force {
+                result.push("/force".into());
+            }
+            result
+        }
         Add => vec!["add".into(), "/recursive".into()],
         Remove => vec!["delete".into(), "/recursive".into()],
         OpenForEdit => vec!["checkout".into(), "/recursive".into()],
@@ -189,11 +199,16 @@ pub fn plan(
             );
             vec![
                 "shelve".into(),
+                "/recursive".into(),
                 workspace(&args.name)?.into(),
                 format!("/comment:{}", args.message),
             ]
         }
-        Unshelve => vec!["unshelve".into(), workspace(&args.name)?.into()],
+        Unshelve => vec![
+            "unshelve".into(),
+            "/recursive".into(),
+            workspace(&args.name)?.into(),
+        ],
         _ => unreachable!(),
     };
     if !matches!(operation, Initialize | MapWorkspace) {
@@ -204,7 +219,7 @@ pub fn plan(
         if operation == Status && !settings.client.is_empty() {
             command.push(format!("/workspace:{}", workspace(&settings.client)?));
         }
-        if !matches!(operation, Info | Unshelve) {
+        if operation != Info {
             let targets = if args.paths.is_empty() {
                 vec![root.to_path_buf()]
             } else {
@@ -425,6 +440,28 @@ mod tests {
                 .into_owned()
         ));
         assert!(!change.args.iter().any(|arg| arg.starts_with("/login:")));
+        for operation in [Operation::Shelve, Operation::Unshelve] {
+            let selected = settings.root.join("only-this-folder");
+            let request = plan(
+                &settings.root,
+                operation,
+                &Arguments {
+                    name: "owned-shelf".into(),
+                    paths: vec![selected.clone()],
+                    ..Default::default()
+                },
+                &settings,
+                program(),
+            )
+            .unwrap();
+            assert!(request.args.contains(&"/recursive".into()));
+            assert!(
+                request
+                    .args
+                    .contains(&selected.to_string_lossy().into_owned()),
+                "shelveset requests must retain selected scope"
+            );
+        }
         assert!(plan(
             &settings.root,
             Operation::Status,
