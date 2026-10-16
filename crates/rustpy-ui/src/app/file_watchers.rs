@@ -114,6 +114,22 @@ impl IdeApp {
             .cloned()
             .collect()
     }
+    fn watcher_scope_context(&self, path: &Path) -> rustpy_settings::scopes::ScopeContext {
+        let mut context = self.capture_scope_context();
+        // The exact event/save operand can precede the asynchronous file-index
+        // rebuild. Its current scope membership is already knowable without
+        // admitting excluded/ignored files or walking the whole project.
+        if self
+            .project_scope()
+            .is_some_and(|scope| scope.contains(path))
+        {
+            let files = Arc::make_mut(&mut context.project_files);
+            if let Err(index) = files.binary_search_by(|entry| entry.as_path().cmp(path)) {
+                files.insert(index, path.to_path_buf());
+            }
+        }
+        context
+    }
     fn watcher_matches(
         &self,
         w: &FileWatcher,
@@ -374,19 +390,7 @@ impl IdeApp {
         {
             return;
         }
-        let mut context = self.capture_scope_context();
-        // The exact event/save operand can precede the asynchronous file-index
-        // rebuild. Its current scope membership is already knowable without
-        // admitting excluded/ignored files or walking the whole project.
-        if self
-            .project_scope()
-            .is_some_and(|scope| scope.contains(&path))
-        {
-            let files = Arc::make_mut(&mut context.project_files);
-            if let Err(index) = files.binary_search(&path) {
-                files.insert(index, path.clone());
-            }
-        }
+        let context = self.watcher_scope_context(&path);
         for watcher in self.watcher_definitions() {
             if external && !watcher.external_changes
                 || !self.watcher_matches(&watcher, &path, &context)
@@ -564,7 +568,7 @@ impl IdeApp {
             .map(|(key, _)| key.clone());
         if let Some(key) = next {
             let job = self.watcher_runtime.pending.remove(&key).unwrap();
-            let context = self.capture_scope_context();
+            let context = self.watcher_scope_context(&job.path);
             let valid = self.project.as_ref().is_some_and(|p| p.root == job.root)
                 && self.watcher_definitions().contains(&job.watcher)
                 && self.settings.save_actions.run_file_watchers
@@ -937,6 +941,7 @@ mod tests {
         app.settings.file_watchers[0].scope = rustpy_settings::scopes::ScopeSelection::Predefined(
             rustpy_settings::scopes::PredefinedScope::Project,
         );
+        app.settings.file_watchers[0].debounce_ms = 0;
         app.project_index.files.clear();
         assert!(!app.capture_scope_context().is_project(&path));
         app.queue_file_watchers(&path, false);
@@ -945,7 +950,19 @@ mod tests {
             app.watcher_runtime.pending.values().next().unwrap().path,
             path
         );
+        app.file_watchers_tick(&egui::Context::default());
+        assert!(app.file_watcher_pending_labels().is_empty());
+        assert_eq!(
+            app.run_panel.sessions.len(),
+            1,
+            "dispatch must revalidate the same exact project file even before index publication"
+        );
+        assert!(app.run_panel.sessions[0]
+            .command_line
+            .contains("nonexistent-test-watcher-do-not-spawn"));
+        assert!(!app.run_panel.sessions[0].is_running());
         app.stop_file_watchers();
+        let dispatched = app.run_panel.sessions.len();
 
         let excluded = dir.path().join("excluded");
         std::fs::create_dir(&excluded).unwrap();
@@ -959,7 +976,7 @@ mod tests {
         app.settings.editor.preferences.ignored_patterns = "ignored.py".into();
         app.queue_file_watchers(&ignored, false);
         assert!(app.file_watcher_pending_labels().is_empty());
-        assert!(app.run_panel.sessions.is_empty());
+        assert_eq!(app.run_panel.sessions.len(), dispatched);
     }
     #[test]
     fn repeated_notifications_coalesce_and_new_source_replaces_capture_without_spawning() {

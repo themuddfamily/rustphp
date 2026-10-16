@@ -575,10 +575,29 @@ mod configured_provider_tests {
                 }
             }
             if Instant::now() >= deadline {
+                let pending = app.file_watcher_pending_labels();
                 app.stop_file_watchers();
+                let sessions = app
+                    .run_panel
+                    .sessions
+                    .iter()
+                    .map(|session| {
+                        (
+                            &session.name,
+                            &session.command_line,
+                            &session.status,
+                            session
+                                .output
+                                .iter()
+                                .map(|chunk| chunk.text.as_str())
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
                 panic!(
-                    "actual installed watcher did not finish/reconcile: {:?}",
-                    app.status
+                    "actual installed watcher did not finish/reconcile: status={:?}; pending={:?}; sessions={sessions:?}; disk={:?}; editor={:?}; modified={}",
+                    app.status, pending, std::fs::read_to_string(&watched),
+                    app.tabs[watched_tab].state.doc.text(), app.tabs[watched_tab].state.doc.is_modified()
                 );
             }
             std::thread::sleep(Duration::from_millis(5));
