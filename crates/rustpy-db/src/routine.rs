@@ -45,6 +45,10 @@ pub struct Routine {
     /// family. None (including legacy JSON) never authorizes default omission.
     #[serde(default)]
     pub allowed_default_input_counts: Option<Vec<usize>>,
+    /// Captured Oracle server version, published only after the selected live
+    /// ODBC connection actually returned the implicit-result sentinel.
+    #[serde(default)]
+    pub oracle_implicit_results: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invocation {
@@ -93,6 +97,12 @@ pub fn invocation_with_prefix(
         ordered.windows(2).all(|w| w[0].ordinal != w[1].ordinal),
         "Duplicate routine argument ordinal"
     );
+    if routine.kind == RoutineKind::Procedure
+        && dialect == Dialect::Oracle
+        && ordered.iter().any(|p| p.mode != ParameterMode::In)
+    {
+        return oracle_output_invocation(&target, routine, &ordered, omit_defaulted, prefix);
+    }
     if routine.kind == RoutineKind::Procedure
         && matches!(dialect, Dialect::Mysql | Dialect::SqlServer)
         && ordered.iter().any(|p| p.mode != ParameterMode::In)
@@ -195,6 +205,97 @@ pub fn invocation_with_prefix(
         (RoutineKind::Procedure, _) => format!("CALL {target}({arguments})"),
     };
     Ok(Invocation { sql, parameters })
+}
+
+pub(crate) const ORACLE_OUTPUT_MARKER: &str = "DECLARE /* rustpy_oracle_outputs */";
+pub(crate) const ORACLE_IMPLICIT_PROBE: &str = "DECLARE c SYS_REFCURSOR; BEGIN OPEN c FOR SELECT 'rustpy_implicit_result_v1' FROM dual; DBMS_SQL.RETURN_RESULT(c); END;";
+
+pub(crate) fn oracle_server_version_supported(version: &str) -> bool {
+    version
+        .split('.')
+        .next()
+        .and_then(|s| s.parse::<u16>().ok())
+        .is_some_and(|n| n >= 12)
+}
+
+fn oracle_scalar_type(arg: &RoutineParameter) -> Result<String> {
+    ensure!(
+        arg.type_name.is_empty() && arg.type_schema.is_empty(),
+        "Oracle object/collection output bindings require a supported native type adapter"
+    );
+    // Use wide PL/SQL scalar storage, not an interpolated catalog declaration.
+    // Unsupported LOB, collection and cursor values never become fake scalars.
+    Ok(match arg.data_type.as_str() {
+        "NUMBER" | "FLOAT" | "INTEGER" | "PLS_INTEGER" | "BINARY_INTEGER" => "NUMBER",
+        "BINARY_FLOAT" => "BINARY_FLOAT",
+        "BINARY_DOUBLE" => "BINARY_DOUBLE",
+        "DATE" => "DATE",
+        "VARCHAR2" | "VARCHAR" | "CHAR" => "VARCHAR2(32767)",
+        "NVARCHAR2" | "NCHAR" => "NVARCHAR2(16383)",
+        "RAW" => "RAW(32767)",
+        "TIMESTAMP" | "TIMESTAMP(6)" => "TIMESTAMP",
+        "TIMESTAMP WITH TIME ZONE" | "TIMESTAMP(6) WITH TIME ZONE" => "TIMESTAMP WITH TIME ZONE",
+        "TIMESTAMP WITH LOCAL TIME ZONE" | "TIMESTAMP(6) WITH LOCAL TIME ZONE" => {
+            "TIMESTAMP WITH LOCAL TIME ZONE"
+        }
+        _ => bail!("Unsupported Oracle scalar output binding type"),
+    }
+    .into())
+}
+
+fn oracle_output_invocation(
+    target: &str,
+    routine: &Routine,
+    ordered: &[&RoutineParameter],
+    omit_defaulted: bool,
+    prefix: &str,
+) -> Result<Invocation> {
+    ensure!(routine.oracle_implicit_results.as_deref().is_some_and(oracle_server_version_supported),
+        "Refresh Oracle metadata using a server and ODBC driver with verified implicit-result support");
+    let mut declarations = vec!["rustpy_cursor SYS_REFCURSOR".to_owned()];
+    let mut args = Vec::new();
+    let mut outputs = Vec::new();
+    let mut parameters = Vec::new();
+    let mut omitted = false;
+    for arg in ordered {
+        ensure!(!arg.variadic, "Unsupported Oracle variadic binding");
+        if omit_defaulted && arg.has_default && arg.mode == ParameterMode::In {
+            omitted = true;
+            continue;
+        }
+        ensure!(
+            !omitted,
+            "Cannot omit a positional default before another argument"
+        );
+        let marker = format!("arg_{}", arg.ordinal);
+        let value = if arg.mode == ParameterMode::Out {
+            "NULL".into()
+        } else {
+            parameters.push(marker.clone());
+            format!("{prefix}{marker}")
+        };
+        if arg.mode == ParameterMode::In {
+            args.push(value);
+        } else {
+            let variable = format!("rustpy_out_{}", arg.ordinal);
+            declarations.push(format!(
+                "{variable} {} := {value}",
+                oracle_scalar_type(arg)?
+            ));
+            args.push(variable.clone());
+            outputs.push(format!("{variable} AS {}", Dialect::Oracle.quote(&marker)));
+        }
+    }
+    if omitted {
+        ensure!(
+            routine
+                .allowed_default_input_counts
+                .as_ref()
+                .is_some_and(|counts| counts.contains(&parameters.len())),
+            "Default omission is ambiguous or its complete overload family is unavailable"
+        );
+    }
+    Ok(Invocation { sql: format!("{ORACLE_OUTPUT_MARKER} {}; BEGIN {target}({}); OPEN rustpy_cursor FOR SELECT {} FROM dual; DBMS_SQL.RETURN_RESULT(rustpy_cursor); END;", declarations.join("; "), args.join(", "), outputs.join(", ")), parameters })
 }
 
 // SQL Server declarations must come from understood scalar catalog types. Display
@@ -420,6 +521,7 @@ pub(crate) fn signature_objects(
                 specific_name: row[4].clone(),
                 parameters: Vec::new(),
                 allowed_default_input_counts: None,
+                oracle_implicit_results: None,
             }),
             related_ddl: Vec::new(),
             catalog: row[0].clone(),
@@ -618,8 +720,44 @@ mod tests {
             parameters,
             specific_name: "123".into(),
             allowed_default_input_counts,
+            oracle_implicit_results: None,
         }
     }
+    #[test]
+    fn oracle_outputs_require_actual_driver_capability_and_safe_scalar_types() {
+        let mut input = arg(1, ParameterMode::In, false);
+        input.data_type = "NUMBER".into();
+        input.type_schema.clear();
+        input.type_name.clear();
+        let mut output = input.clone();
+        output.ordinal = 2;
+        output.mode = ParameterMode::Out;
+        let mut inout = output.clone();
+        inout.ordinal = 3;
+        inout.mode = ParameterMode::InOut;
+        inout.data_type = "VARCHAR2".into();
+        let mut p = routine(RoutineKind::Procedure, vec![input, output, inout]);
+        assert!(invocation(Dialect::Oracle, "OWNED", "P", &p, false).is_err());
+        p.oracle_implicit_results = Some("11.2.0.4.0".into());
+        assert!(invocation(Dialect::Oracle, "OWNED", "P", &p, false).is_err());
+        p.oracle_implicit_results = Some("19.0.0.0.0".into());
+        let call = invocation_with_prefix(Dialect::Oracle, "OWNED", "P", &p, false, "@").unwrap();
+        assert_eq!(call.parameters, ["arg_1", "arg_3"]);
+        assert!(call.sql.contains("rustpy_out_2 NUMBER := NULL"));
+        assert!(call.sql.contains("rustpy_out_3 VARCHAR2(32767) := @arg_3"));
+        assert!(call.sql.contains("OPEN rustpy_cursor FOR SELECT rustpy_out_2 AS \"arg_2\", rustpy_out_3 AS \"arg_3\" FROM dual"));
+        let json = serde_json::to_value(&p).unwrap();
+        let mut legacy = json.as_object().unwrap().clone();
+        legacy.remove("oracle_implicit_results");
+        let legacy: Routine = serde_json::from_value(legacy.into()).unwrap();
+        assert!(invocation(Dialect::Oracle, "OWNED", "P", &legacy, false).is_err());
+        p.parameters[1].data_type = "NUMBER; END; DROP TABLE x".into();
+        assert!(invocation(Dialect::Oracle, "OWNED", "P", &p, false).is_err());
+        p.parameters[1].data_type = "NUMBER".into();
+        p.parameters[1].type_name = "CUSTOM_OBJECT".into();
+        assert!(invocation(Dialect::Oracle, "OWNED", "P", &p, false).is_err());
+    }
+
     #[test]
     fn mysql_output_variables_reset_and_bind_only_actual_inputs() {
         let p = routine(

@@ -203,6 +203,15 @@ enum Backend {
     Odbc(OdbcConnection),
     Ddl(Vec<Object>),
 }
+fn oracle_anonymous_block(sql: &str) -> bool {
+    let first = sql
+        .trim_start()
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or("");
+    first.eq_ignore_ascii_case("DECLARE") || first.eq_ignore_ascii_case("BEGIN")
+}
+
 // A successful explicit boundary is the only authority for enabling ODBC
 // auto-commit after manual work. Reads/metadata and failed statements may also
 // begin a transaction, so this deliberately does not classify SQL as read-only.
@@ -210,8 +219,46 @@ struct OdbcConnection {
     connection: odbc_api::Connection<'static>,
     pending: bool,
     auto_commit: bool,
+    oracle_implicit_results: Option<String>,
 }
 impl OdbcConnection {
+    fn oracle_implicit_results(&mut self, timeout: usize) -> Result<String> {
+        if let Some(version) = &self.oracle_implicit_results {
+            return Ok(version.clone());
+        }
+        let version = {
+            let cursor = self.connection.execute(
+                "SELECT VERSION FROM PRODUCT_COMPONENT_VERSION WHERE PRODUCT LIKE 'Oracle Database%'",
+                (), Some(timeout.clamp(1, 300)),
+            )?.context("Oracle server version query returned no cursor")?;
+            let rows = read_catalog(cursor)?;
+            rows.first()
+                .and_then(|row| row.first())
+                .cloned()
+                .context("Oracle server version was unavailable")?
+        };
+        anyhow::ensure!(
+            crate::routine::oracle_server_version_supported(&version),
+            "Oracle implicit results require a captured server version of at least 12"
+        );
+        // This is a real, read-only result roundtrip through the selected driver,
+        // not an inference from the server version or a driver filename.
+        let cursor = self
+            .connection
+            .execute(
+                crate::routine::ORACLE_IMPLICIT_PROBE,
+                (),
+                Some(timeout.clamp(1, 300)),
+            )?
+            .context("Selected Oracle ODBC driver did not expose an implicit result")?;
+        let rows = read_catalog(cursor)?;
+        anyhow::ensure!(
+            rows == vec![vec!["rustpy_implicit_result_v1".to_owned()]],
+            "Selected Oracle ODBC driver did not return the implicit-result sentinel"
+        );
+        self.oracle_implicit_results = Some(version.clone());
+        Ok(version)
+    }
     fn set_mode(&mut self, enabled: bool) -> Result<()> {
         if self.auto_commit == enabled {
             return Ok(());
@@ -307,6 +354,7 @@ impl Backend {
                 connection: conn,
                 pending: false,
                 auto_commit: settings.auto_commit,
+                oracle_implicit_results: None,
             }))
         }
     }
@@ -520,7 +568,22 @@ impl Backend {
         Ok(match request {
             Request::Query { sql, limit } => {
                 let mut results = vec![];
-                for (_, text) in crate::split_statements(&sql) {
+                let statements =
+                    if source.dialect == Dialect::Oracle && oracle_anonymous_block(&sql) {
+                        if sql
+                            .trim_start()
+                            .starts_with(crate::routine::ORACLE_OUTPUT_MARKER)
+                        {
+                            let Self::Odbc(connection) = self else {
+                                bail!("Oracle output bindings require a live ODBC connection");
+                            };
+                            connection.oracle_implicit_results(settings.timeout_seconds)?;
+                        }
+                        vec![(Default::default(), sql)]
+                    } else {
+                        crate::split_statements(&sql)
+                    };
+                for (_, text) in statements {
                     for result in self.query(&text, limit, settings.timeout_seconds, cancel)? {
                         results.push((text.clone(), result));
                     }
@@ -1130,7 +1193,18 @@ impl Backend {
                         crate::routine::signature_objects(read_catalog(cursor)?, &source.schemas)
                     })();
                     match signatures {
-                        Ok(signatures) => {
+                        Ok(mut signatures) => {
+                            if source.dialect == Dialect::Oracle {
+                                // Unknown/unsupported drivers retain ordinary input-only
+                                // routine metadata, but never gain output authority.
+                                let capability =
+                                    c.oracle_implicit_results(settings.timeout_seconds).ok();
+                                for object in &mut signatures {
+                                    if let Some(routine) = &mut object.routine {
+                                        routine.oracle_implicit_results = capability.clone();
+                                    }
+                                }
+                            }
                             objects.retain(|object| object.kind != "ROUTINE");
                             objects.extend(signatures);
                         }
@@ -1375,6 +1449,16 @@ fn read_only_statement(d: Dialect, enabled: bool) -> Result<&'static str> {
 #[cfg(test)]
 mod workspace_session_tests {
     use super::*;
+    #[test]
+    fn oracle_anonymous_blocks_keep_declarations_and_internal_statements_together() {
+        assert!(oracle_anonymous_block(
+            crate::routine::ORACLE_IMPLICIT_PROBE
+        ));
+        assert!(oracle_anonymous_block("  begin p(); end;"));
+        assert!(!oracle_anonymous_block("DECLARE_NOT_A_BLOCK"));
+        assert!(!oracle_anonymous_block("SELECT 'BEGIN' FROM dual"));
+    }
+
     #[test]
     fn sqlite_manual_submit_remains_rollbackable_and_binary_is_retained() {
         let source = Source {
