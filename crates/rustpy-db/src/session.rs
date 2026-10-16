@@ -1000,9 +1000,6 @@ impl Backend {
                     }
                 }
                 for (kind, sql) in crate::catalog::extras(source.dialect) {
-                    if kind == "ROUTINE" && source.dialect == Dialect::Postgres {
-                        continue; // Typed signatures below preserve overload/mode identity.
-                    }
                     if cancel.load(Ordering::Acquire) {
                         bail!("Canceled");
                     }
@@ -1042,21 +1039,37 @@ impl Backend {
                         }),
                     }
                 }
-                if source.dialect == Dialect::Postgres {
+                if let Some(signature_sql) = crate::routine::metadata_query(source.dialect) {
                     if cancel.load(Ordering::Acquire) {
                         bail!("Canceled");
                     }
-                    let cursor = c
-                        .execute(
-                            crate::routine::POSTGRES_SIGNATURES,
-                            (),
-                            Some(settings.timeout_seconds.clamp(1, 300)),
-                        )?
-                        .context("PostgreSQL routine metadata returned no result")?;
-                    objects.extend(crate::routine::postgres_objects(
-                        read_catalog(cursor)?,
-                        &source.schemas,
-                    )?);
+                    let signatures = (|| -> Result<Vec<Object>> {
+                        let cursor = c
+                            .execute(
+                                signature_sql,
+                                (),
+                                Some(settings.timeout_seconds.clamp(1, 300)),
+                            )?
+                            .context("Provider routine metadata returned no result")?;
+                        crate::routine::signature_objects(read_catalog(cursor)?, &source.schemas)
+                    })();
+                    match signatures {
+                        Ok(signatures) => {
+                            objects.retain(|object| object.kind != "ROUTINE");
+                            objects.extend(signatures);
+                        }
+                        Err(error) => objects.push(Object {
+                            routine: None,
+                            related_ddl: vec![],
+                            catalog: String::new(),
+                            schema: String::new(),
+                            name: "Routine signature introspection unavailable".into(),
+                            kind: "CAPABILITY".into(),
+                            columns: vec![],
+                            keys: vec![],
+                            ddl: format!("-- Driver/server reported: {error}"),
+                        }),
+                    }
                 }
                 Ok(objects)
             }

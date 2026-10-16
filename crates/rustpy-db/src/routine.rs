@@ -153,7 +153,7 @@ pub fn invocation_with_prefix(
             if args.is_empty() { "" } else { " " },
             arguments
         ),
-        (RoutineKind::Procedure, Dialect::Oracle) => format!("BEGIN {target}({arguments}); END;"),
+        (RoutineKind::Procedure, Dialect::Oracle) => format!("CALL {target}({arguments})"),
         (
             RoutineKind::Procedure,
             Dialect::Sqlite
@@ -188,7 +188,7 @@ WHERE p.prokind IN ('f','p') AND n.nspname NOT IN ('pg_catalog','information_sch
 ORDER BY p.oid,a.ordinality
 "#;
 
-pub(crate) fn postgres_objects(
+pub(crate) fn signature_objects(
     rows: Vec<Vec<String>>,
     schemas: &[String],
 ) -> Result<Vec<crate::workspace::Object>> {
@@ -197,10 +197,10 @@ pub(crate) fn postgres_objects(
     let mut expected = std::collections::BTreeMap::new();
     let total = rows.len();
     for row in rows {
-        ensure!(row.len() >= 14, "Incomplete PostgreSQL routine metadata");
+        ensure!(row.len() >= 14, "Incomplete provider routine metadata");
         ensure!(
             row[13].parse::<usize>()? == total,
-            "Incomplete PostgreSQL overload family (catalog row limit reached)"
+            "Incomplete provider overload family (catalog row limit reached)"
         );
         if !schemas.is_empty() && !schemas.contains(&row[1]) {
             continue;
@@ -208,11 +208,11 @@ pub(crate) fn postgres_objects(
         let kind = match row[3].as_str() {
             "f" => RoutineKind::Function,
             "p" => RoutineKind::Procedure,
-            _ => bail!("Unknown PostgreSQL routine kind"),
+            _ => bail!("Unknown provider routine kind"),
         };
         let arity: usize = row[12].parse()?;
         if let Some(prior) = expected.insert(row[4].clone(), arity) {
-            ensure!(prior == arity, "Inconsistent PostgreSQL routine signature");
+            ensure!(prior == arity, "Inconsistent provider routine signature");
         }
         let object = objects.entry(row[4].clone()).or_insert_with(|| Object {
             routine: Some(Routine {
@@ -238,7 +238,7 @@ pub(crate) fn postgres_objects(
             "i" | "v" => ParameterMode::In,
             "o" | "t" => ParameterMode::Out,
             "b" => ParameterMode::InOut,
-            _ => bail!("Unknown PostgreSQL routine parameter mode"),
+            _ => bail!("Unknown provider routine parameter mode"),
         };
         object
             .routine
@@ -259,7 +259,7 @@ pub(crate) fn postgres_objects(
     for (identity, object) in &objects {
         ensure!(
             object.routine.as_ref().unwrap().parameters.len() == expected[identity],
-            "Incomplete PostgreSQL routine signature (catalog row limit reached)"
+            "Incomplete provider routine signature (catalog row limit reached)"
         );
     }
     authorize_default_omissions(&mut objects);
@@ -323,6 +323,61 @@ fn authorize_default_omissions(
             .as_mut()
             .unwrap()
             .allowed_default_input_counts = Some(allowed);
+    }
+}
+
+/// Signature queries expose actual arity; a missing/denied metadata result never
+/// becomes a guessed zero-argument procedure. Optional/default availability is
+/// conservative where a provider does not publish the original declaration.
+pub(crate) fn metadata_query(dialect: Dialect) -> Option<&'static str> {
+    match dialect {
+        Dialect::Postgres => Some(POSTGRES_SIGNATURES),
+        Dialect::SqlServer => Some(
+            r#"
+SELECT DB_NAME(),s.name,o.name,CASE WHEN o.type IN ('P','PC') THEN 'p' ELSE 'f' END,
+ CAST(o.object_id AS varchar(20)),CAST(COALESCE(p.parameter_id,0) AS varchar(20)),
+ COALESCE(p.name,''),CASE WHEN p.is_output=1 THEN 'b' ELSE 'i' END,
+ COALESCE(t.name,''),COALESCE(SCHEMA_NAME(t.schema_id),''),COALESCE(t.name,''),
+ 'false',CAST(COUNT(p.parameter_id) OVER(PARTITION BY o.object_id) AS varchar(20)),
+ CAST(COUNT(*) OVER() AS varchar(20))
+FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id
+LEFT JOIN sys.parameters p ON p.object_id=o.object_id AND p.parameter_id>0
+LEFT JOIN sys.types t ON t.user_type_id=p.user_type_id
+WHERE o.type IN ('P','PC','FN','IF','TF','FS','FT') AND o.is_ms_shipped=0
+ORDER BY o.object_id,p.parameter_id
+"#,
+        ),
+        Dialect::Mysql => Some(
+            r#"
+SELECT r.ROUTINE_CATALOG,r.ROUTINE_SCHEMA,r.ROUTINE_NAME,
+ CASE WHEN r.ROUTINE_TYPE='FUNCTION' THEN 'f' ELSE 'p' END,
+ CONCAT(r.ROUTINE_SCHEMA,'.',r.SPECIFIC_NAME,':',r.ROUTINE_TYPE),
+ CAST(COALESCE(p.ORDINAL_POSITION,0) AS CHAR),COALESCE(p.PARAMETER_NAME,''),
+ CASE p.PARAMETER_MODE WHEN 'OUT' THEN 'o' WHEN 'INOUT' THEN 'b' ELSE 'i' END,
+ COALESCE(p.DTD_IDENTIFIER,''),'','','false',
+ CAST(COUNT(p.ORDINAL_POSITION) OVER(PARTITION BY r.ROUTINE_CATALOG,r.ROUTINE_SCHEMA,r.SPECIFIC_NAME,r.ROUTINE_TYPE) AS CHAR),
+ CAST(COUNT(*) OVER() AS CHAR)
+FROM information_schema.ROUTINES r LEFT JOIN information_schema.PARAMETERS p
+ ON p.SPECIFIC_CATALOG=r.ROUTINE_CATALOG AND p.SPECIFIC_SCHEMA=r.ROUTINE_SCHEMA
+ AND p.SPECIFIC_NAME=r.SPECIFIC_NAME AND p.ROUTINE_TYPE=r.ROUTINE_TYPE AND p.ORDINAL_POSITION>0
+ORDER BY r.ROUTINE_SCHEMA,r.SPECIFIC_NAME,p.ORDINAL_POSITION
+"#,
+        ),
+        Dialect::Oracle => Some(
+            r#"
+SELECT '',p.OWNER,p.OBJECT_NAME,CASE WHEN p.OBJECT_TYPE='FUNCTION' THEN 'f' ELSE 'p' END,
+ TO_CHAR(p.OBJECT_ID)||':'||TO_CHAR(p.SUBPROGRAM_ID),TO_CHAR(COALESCE(a.POSITION,0)),
+ COALESCE(a.ARGUMENT_NAME,''),CASE a.IN_OUT WHEN 'OUT' THEN 'o' WHEN 'IN/OUT' THEN 'b' ELSE 'i' END,
+ COALESCE(a.DATA_TYPE,''),COALESCE(a.TYPE_OWNER,''),COALESCE(a.TYPE_NAME,''),
+ CASE WHEN a.DEFAULTED='Y' THEN 'true' ELSE 'false' END,
+ TO_CHAR(COUNT(a.POSITION) OVER(PARTITION BY p.OBJECT_ID,p.SUBPROGRAM_ID)),TO_CHAR(COUNT(*) OVER())
+FROM ALL_PROCEDURES p LEFT JOIN ALL_ARGUMENTS a ON a.OBJECT_ID=p.OBJECT_ID
+ AND a.SUBPROGRAM_ID=p.SUBPROGRAM_ID AND a.DATA_LEVEL=0 AND a.POSITION>0
+WHERE p.OBJECT_TYPE IN ('FUNCTION','PROCEDURE') AND p.PROCEDURE_NAME IS NULL
+ORDER BY p.OBJECT_ID,p.SUBPROGRAM_ID,a.POSITION
+"#,
+        ),
+        _ => None,
     }
 }
 
@@ -449,7 +504,7 @@ mod tests {
                 "db", "s", "f", "f", "11", "0", "", "i", "", "", "", "false", "0", "2",
             ],
         ];
-        let objects = postgres_objects(
+        let objects = signature_objects(
             rows.into_iter()
                 .map(|r| r.into_iter().map(str::to_owned).collect())
                 .collect(),
@@ -481,7 +536,9 @@ mod tests {
             "2",
             "1",
         ];
-        assert!(postgres_objects(vec![row.into_iter().map(str::to_owned).collect()], &[]).is_err());
+        assert!(
+            signature_objects(vec![row.into_iter().map(str::to_owned).collect()], &[]).is_err()
+        );
         let f = routine(
             RoutineKind::Function,
             vec![arg(1, ParameterMode::In, false)],
@@ -548,7 +605,7 @@ mod tests {
                 "3",
             ],
         ];
-        let objects = postgres_objects(
+        let objects = signature_objects(
             rows.into_iter()
                 .map(|r| r.into_iter().map(str::to_owned).collect())
                 .collect(),
@@ -572,5 +629,33 @@ mod tests {
         let mut unknown = selected.clone();
         unknown.allowed_default_input_counts = None;
         assert!(invocation(Dialect::Postgres, "s", "f", &unknown, true).is_err());
+    }
+    #[test]
+    fn provider_zero_arity_requires_real_metadata_and_keeps_exec_route() {
+        let zero = [
+            "db", "dbo", "work", "p", "125", "0", "", "i", "", "", "", "false", "0", "1",
+        ];
+        let objects =
+            signature_objects(vec![zero.into_iter().map(str::to_owned).collect()], &[]).unwrap();
+        let routine = objects[0].routine.as_ref().unwrap();
+        assert!(routine.parameters.is_empty());
+        assert_eq!(
+            invocation(Dialect::SqlServer, "dbo", "work", routine, false)
+                .unwrap()
+                .sql,
+            "EXEC [dbo].[work]"
+        );
+        let missing = [
+            "db", "dbo", "work", "p", "125", "0", "", "i", "", "", "", "false",
+        ];
+        assert!(
+            signature_objects(vec![missing.into_iter().map(str::to_owned).collect()], &[]).is_err()
+        );
+        for provider in [Dialect::SqlServer, Dialect::Mysql, Dialect::Oracle] {
+            assert!(metadata_query(provider).is_some());
+        }
+        let call = invocation(Dialect::Oracle, "APP", "WORK", routine, false).unwrap();
+        assert_eq!(crate::split_statements(&call.sql).len(), 1);
+        assert_eq!(call.sql, "CALL \"APP\".\"WORK\"()");
     }
 }
