@@ -277,6 +277,7 @@ pub struct ProfileRun {
     runner_file: PathBuf,
     profile_lines: String,
     collecting_profile_line: bool,
+    stdout_line_start: bool,
     report: Option<ProfileReport>,
     error: Option<String>,
     exit_code: Option<i32>,
@@ -374,6 +375,7 @@ pub fn run_with_profiler_opts(
         runner_file,
         profile_lines: String::new(),
         collecting_profile_line: false,
+        stdout_line_start: true,
         report: None,
         error: None,
         exit_code: None,
@@ -386,15 +388,22 @@ impl ProfileRun {
     pub fn poll(&mut self) -> Vec<(String, bool)> {
         let mut out = Vec::new();
         for chunk in self.process.poll_chunks() {
-            if !chunk.is_stderr
+            let profile = !chunk.is_stderr
                 && (self.collecting_profile_line
-                    || chunk.text.starts_with(PROFILE_PREFIX.trim_end()))
-            {
+                    || (self.stdout_line_start
+                        && chunk.text.starts_with(PROFILE_PREFIX.trim_end())));
+            if !chunk.is_stderr {
+                // Streamed may split an ordinary physical line at 64 KiB.
+                // A prefix at the next chunk boundary is still program text.
+                // Stderr is a separate stream and cannot advance stdout state.
+                self.stdout_line_start = chunk.line_end;
+                self.collecting_profile_line = profile && !chunk.line_end;
+            }
+            if profile {
                 self.profile_lines.push_str(&chunk.text);
                 if chunk.line_end {
                     self.profile_lines.push('\n');
                 }
-                self.collecting_profile_line = !chunk.line_end;
             } else {
                 out.push((chunk.text, chunk.is_stderr));
             }
@@ -510,6 +519,24 @@ mod protocol_framing_tests {
             split -= 1;
         }
         let mut stdout = std::io::stdout().lock();
+        let ordinary_head = "A".repeat(64 * 1024);
+        let ordinary_tail = format!("{PROFILE_PREFIX}ordinary continuation π");
+        stdout.write_all(ordinary_head.as_bytes()).unwrap();
+        stdout.write_all(ordinary_tail.as_bytes()).unwrap();
+        stdout.flush().unwrap();
+        // Wait for the parent to observe the exact first bounded chunk, so
+        // scheduling cannot coalesce the continuation into a newline frame.
+        let acknowledgement = std::path::Path::new("ordinary-chunk-ack");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !acknowledgement.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            acknowledgement.exists(),
+            "parent must observe ordinary chunk"
+        );
+        eprintln!("PROFILE_STDERR_WITHIN_ORDINARY_LINE");
+        writeln!(stdout).unwrap();
         stdout.write_all(&frame.as_bytes()[..split]).unwrap();
         stdout.flush().unwrap();
         eprintln!("PROFILE_PROGRAM_STDERR_BETWEEN_CHUNKS");
@@ -559,6 +586,7 @@ mod protocol_framing_tests {
             pstat_file: root.path().join("unused.pstat"),
             profile_lines: String::new(),
             collecting_profile_line: false,
+            stdout_line_start: true,
             report: None,
             error: None,
             exit_code: None,
@@ -566,8 +594,16 @@ mod protocol_framing_tests {
         };
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut output = Vec::new();
+        let ordinary_head = "A".repeat(64 * 1024);
+        let ordinary_tail = format!("{PROFILE_PREFIX}ordinary continuation π");
         while run.is_running() && Instant::now() < deadline {
             output.extend(run.poll());
+            if output
+                .iter()
+                .any(|(line, stderr)| !stderr && line == &ordinary_head)
+            {
+                std::fs::write(root.path().join("ordinary-chunk-ack"), "observed").unwrap();
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
         if run.is_running() {
@@ -587,7 +623,24 @@ mod protocol_framing_tests {
         assert_eq!(hot.callers.len(), 1024);
         assert_eq!(hot.callers[0].name, "callerπ0");
         assert_eq!(hot.callers[1023].name, "callerπ1023");
+        assert_eq!(
+            output
+                .iter()
+                .filter(|(line, stderr)| !stderr && line == &ordinary_head)
+                .count(),
+            1,
+            "the ordinary first bounded chunk is preserved exactly once"
+        );
+        assert_eq!(
+            output
+                .iter()
+                .filter(|(line, stderr)| !stderr && line == &ordinary_tail)
+                .count(),
+            1,
+            "a profile-looking continuation remains exact program stdout"
+        );
         for (text, stderr) in [
+            ("PROFILE_STDERR_WITHIN_ORDINARY_LINE", true),
             ("PROFILE_PROGRAM_BEFORE", false),
             ("PROFILE_PROGRAM_STDERR_BETWEEN_CHUNKS", true),
             ("{\"ordinary_stdout\":true}", false),
@@ -599,10 +652,8 @@ mod protocol_framing_tests {
             );
         }
         assert!(
-            !output
-                .iter()
-                .any(|(line, _)| line.contains("callerπ")
-                    || line.contains(PROFILE_PREFIX.trim_end())),
+            !output.iter().any(|(line, _)| line != &ordinary_tail
+                && (line.contains("callerπ") || line.contains(PROFILE_PREFIX.trim_end()))),
             "no protocol chunk or continuation may leak to the console: {output:?}"
         );
     }
