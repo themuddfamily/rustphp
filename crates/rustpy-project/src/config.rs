@@ -269,7 +269,7 @@ impl RunConfig {
             }
             let lowered = |cfg: &RunConfig| {
                 let mut cfg = if let Some(spec) = &cfg.type_options {
-                    spec.materialize(cfg).ok()?
+                    spec.materialize_at(cfg, project_root).ok()?
                 } else {
                     cfg.clone()
                 };

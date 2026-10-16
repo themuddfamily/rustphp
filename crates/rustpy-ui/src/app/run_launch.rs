@@ -366,7 +366,7 @@ impl IdeApp {
             return;
         }
         let cfg = if let Some(spec) = &cfg.type_options {
-            match spec.materialize(&cfg) {
+            match spec.materialize_at(&cfg, &self.project_root()) {
                 Ok(config) => config,
                 Err(error) => {
                     self.set_status(error);
@@ -674,7 +674,7 @@ impl IdeApp {
                 };
                 let mut spec = ConfigurationSpec::new(kind);
                 spec.target = target.clone();
-                match spec.materialize(&cfg) {
+                match spec.materialize_at(&cfg, &root) {
                     Ok(mut adapted) => {
                         adapted.type_options = Some(spec);
                         self.process_test_cfg(adapted)

@@ -484,6 +484,26 @@ impl ConfigurationSpec {
     /// Compile type-specific options into the ordinary process/test transport.
     /// Additional configuration parameters stay quoted separately and are
     /// appended by the existing command builder.
+    /// Lower with the same project-relative working-directory authority as RunSession.
+    pub fn materialize_at(
+        &self,
+        cfg: &RunConfig,
+        project_root: &Path,
+    ) -> Result<RunConfig, String> {
+        if self.legacy_docker_build_resources.is_none() {
+            return self.materialize(cfg);
+        }
+        if !project_root.is_absolute() {
+            return Err("Build project root must be absolute".into());
+        }
+        let mut bound = cfg.clone();
+        bound.working_dir = Some(match cfg.working_dir.as_deref() {
+            Some(path) if path.is_absolute() => path.to_path_buf(),
+            Some(path) => project_root.join(path),
+            None => project_root.to_path_buf(),
+        });
+        self.materialize(&bound)
+    }
     pub fn materialize(&self, cfg: &RunConfig) -> Result<RunConfig, String> {
         self.validate()?;
         if self.legacy_docker_build_resources.is_some() && !cfg.parameters.trim().is_empty() {
@@ -654,13 +674,8 @@ impl ConfigurationSpec {
                 command.append(&mut args);
                 command.push(".".into());
                 if let Some(resources) = &self.legacy_docker_build_resources {
-                    let current = std::env::current_dir().map_err(|error| error.to_string())?;
-                    let working_dir = cfg.working_dir.as_deref().unwrap_or(&current);
-                    let working_dir = if working_dir.is_absolute() {
-                        working_dir.to_path_buf()
-                    } else {
-                        current.join(working_dir)
-                    };
+                    let working_dir = cfg.working_dir.as_deref().filter(|path| path.is_absolute())
+                        .ok_or("Legacy build requires a captured project root or absolute working directory")?;
                     let working_dir = working_dir
                         .canonicalize()
                         .map_err(|error| error.to_string())?;
@@ -1237,6 +1252,38 @@ mod legacy_build_policy_tests {
         }
     }
     #[test]
+    fn typed_build_uses_selected_project_for_default_and_relative_cwd() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir(project.path().join("subproject")).unwrap();
+        let mut spec = ConfigurationSpec::new(ConfigurationType::DockerImage);
+        spec.image = "owned:fixture".into();
+        spec.legacy_docker_build_resources = Some(policy());
+        for relative in [None, Some(PathBuf::from("subproject"))] {
+            let cfg = RunConfig {
+                working_dir: relative.clone(),
+                ..Default::default()
+            };
+            assert!(
+                spec.materialize(&cfg).is_err(),
+                "rootless lowering must not guess IDE cwd"
+            );
+            let lowered = spec.materialize_at(&cfg, project.path()).unwrap();
+            let expected = relative
+                .as_ref()
+                .map_or_else(
+                    || project.path().to_path_buf(),
+                    |path| project.path().join(path),
+                )
+                .canonicalize()
+                .unwrap();
+            assert_eq!(lowered.working_dir.as_ref(), Some(&expected));
+            let RunConfigKind::Program { args, .. } = lowered.kind else {
+                panic!()
+            };
+            assert_eq!(args.last().unwrap(), expected.to_str().unwrap());
+        }
+    }
+    #[test]
     fn local_context_is_verified_against_captured_directory() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("context")).unwrap();
@@ -1285,8 +1332,10 @@ mod legacy_build_policy_tests {
         spec.target = "Dockerfile".into();
         spec.image = "owned:fixture".into();
         spec.legacy_docker_build_resources = Some(policy());
+        let root = tempfile::tempdir().unwrap();
         let cfg = RunConfig {
             type_options: Some(spec.clone()),
+            working_dir: Some(root.path().into()),
             ..Default::default()
         };
         let mut override_cfg = cfg.clone();

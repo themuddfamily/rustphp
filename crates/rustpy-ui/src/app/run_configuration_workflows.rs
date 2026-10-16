@@ -401,7 +401,7 @@ impl IdeApp {
                         return Err(format!("Before-launch configuration '{}' requires an interactive or compound session; select its executable member instead",cfg.name));
                     }
                     let cfg = if let Some(spec) = &cfg.type_options {
-                        spec.materialize(&cfg)?
+                        spec.materialize_at(&cfg, root)?
                     } else {
                         cfg
                     };
