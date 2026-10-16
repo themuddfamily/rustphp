@@ -120,6 +120,131 @@ files = {
  'rustpy_acceptance_payload-1.0.dist-info/METADATA': 'Metadata-Version: 2.1\nName: rustpy-acceptance-payload\nVersion: 1.0\n',
  'rustpy_acceptance_payload-1.0.dist-info/WHEEL': 'Wheel-Version: 1.0\nGenerator: RustPy acceptance\nRoot-Is-Purelib: true\nTag: py3-none-any\n',
 }
+
+#[test]
+#[ignore = "requires explicit real Poetry CLI and selected Python; creates private Poetry config/cache and installs an owned wheel"]
+fn configured_poetry_task_locks_installs_probes_and_reuses_private_sdk() {
+    const SELECTOR: &str = "configured_poetry_task_locks_installs_probes_and_reuses_private_sdk";
+    assert_eq!(
+        std::env::var("RUSTPY_ENVIRONMENT_MANAGERS_ADMITTED").as_deref(),
+        Ok("1")
+    );
+    let base = PathBuf::from(std::env::var_os("RUSTPY_ENVIRONMENT_PYTHON").expect("absolute selected SDK required"));
+    let poetry = PathBuf::from(std::env::var_os("RUSTPY_POETRY_CLI").expect("absolute real Poetry CLI required"));
+    for provider in [&base, &poetry] {
+        assert!(provider.is_absolute() && provider.is_file(), "missing admitted provider: {provider:?}");
+    }
+    if let Some(private) = std::env::var_os("RUSTPY_POETRY_FIXTURE_CHILD") {
+        let private = PathBuf::from(private);
+        assert!(private.is_absolute() && private.is_dir());
+        for (key, leaf) in [
+            ("POETRY_CONFIG_DIR", "config"),
+            ("POETRY_CACHE_DIR", "cache"),
+            ("VIRTUALENV_OVERRIDE_APP_DATA", "virtualenv"),
+        ] {
+            assert_eq!(std::env::var_os(key).map(PathBuf::from), Some(private.join(leaf)));
+        }
+        assert_eq!(std::env::var("POETRY_VIRTUALENVS_IN_PROJECT").as_deref(), Ok("true"));
+        assert_eq!(std::env::var("POETRY_VIRTUALENVS_OPTIONS_NO_PIP").as_deref(), Ok("true"));
+        let root = private.join("Poetry project π");
+        std::fs::create_dir(&root).unwrap();
+        let wheel = root.join("rustpy_poetry_payload-1.0-py3-none-any.whl");
+        python(&base, &root, r#"import sys, zipfile
+files = {
+ 'rustpy_poetry_payload.py': 'VALUE = 42\nTEXT = "π"\n',
+ 'rustpy_poetry_payload-1.0.dist-info/METADATA': 'Metadata-Version: 2.1\nName: rustpy-poetry-payload\nVersion: 1.0\n',
+ 'rustpy_poetry_payload-1.0.dist-info/WHEEL': 'Wheel-Version: 1.0\nGenerator: RustPy acceptance\nRoot-Is-Purelib: true\nTag: py3-none-any\n',
+}
+files['rustpy_poetry_payload-1.0.dist-info/RECORD'] = ''.join(name + ',,\n' for name in files) + 'rustpy_poetry_payload-1.0.dist-info/RECORD,,\n'
+with zipfile.ZipFile(sys.argv[1], 'w') as archive:
+ for name, content in files.items(): archive.writestr(name, content)
+"#, &[&wheel]);
+        std::fs::write(root.join("pyproject.toml"), r#"[tool.poetry]
+name = "rustpy-poetry-project"
+version = "1.0"
+description = "Private real-provider acceptance"
+authors = ["RustPy acceptance"]
+package-mode = false
+[tool.poetry.dependencies]
+python = ">=3.10,<4.0"
+rustpy-poetry-payload = { path = "rustpy_poetry_payload-1.0-py3-none-any.whl" }
+"#).unwrap();
+        let location = root.join(".venv");
+        let request = Request {
+            root: root.clone(), manager: Manager::Poetry, existing: false,
+            executable: poetry.clone(), base, location: location.clone(),
+            python_version: String::new(), inherit_site_packages: false, install: true,
+        };
+        assert!(Task::start(request.clone(), false).is_err());
+        assert!(!location.exists());
+        // Produce the genuine dependency lock without creating an environment:
+        // the public Task, not preparation, must create the selected SDK.
+        let mut command = Command::new(&poetry);
+        command.args(["lock", "--no-interaction"])
+            .env("POETRY_VIRTUALENVS_CREATE", "false").current_dir(&root);
+        supervised_tool(&mut command, &CancellationToken::new(), Duration::from_secs(120), 1024 * 1024)
+            .expect("real offline Poetry lock preparation failed");
+        assert!(!location.exists(), "lock preparation must not create the SDK");
+        let lock_before = std::fs::read(root.join("poetry.lock")).expect("real Poetry must produce a lockfile");
+        let mut task = OwnedTask::start(request.clone());
+        let (created, progress) = complete(&mut task);
+        assert_eq!(progress.len(), 2, "public Task must execute env use and install");
+        assert!(created.is_venv);
+        assert_eq!(created.path, location.join("bin/python"));
+        assert_eq!(created.prefix, location);
+        assert_eq!(std::fs::read(root.join("poetry.lock")).unwrap(), lock_before);
+        let observed: serde_json::Value = serde_json::from_slice(&python(
+            &created.path, &root,
+            "import json, os, sys, rustpy_poetry_payload as p; print(json.dumps([p.VALUE, p.TEXT, sys.executable, sys.prefix, os.getcwd()]))",
+            &[],
+        )).unwrap();
+        assert_eq!(observed, serde_json::json!([42, "π", created.path, location, root]));
+        let other = private.join("second project π");
+        std::fs::create_dir(&other).unwrap();
+        let mut reuse = OwnedTask::start(Request { existing: true, root: other.clone(), ..request });
+        let (reused, progress) = complete(&mut reuse);
+        assert!(progress.is_empty());
+        assert_eq!(reused.path, created.path);
+        let mut registry = Registry::default();
+        registry.remember(created, &root, "Poetry SDK", false);
+        registry.remember(reused, &other, "Shared Poetry π", true);
+        let registry_path = private.join("registry.json");
+        registry.save(&registry_path).unwrap();
+        let loaded = Registry::load(&registry_path);
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].name, "Shared Poetry π");
+        assert!(loaded.entries[0].shared);
+        assert_eq!(loaded.entries[0].projects, vec![root, other]);
+        return;
+    }
+    // Isolate manager variables in a genuine test-binary child: never mutate
+    // process-global environment while Rust's test harness is multithreaded.
+    let temporary_root = PathBuf::from(std::env::var_os("TMPDIR").expect("private TMPDIR required"));
+    assert!(temporary_root.is_absolute() && temporary_root.is_dir());
+    let private = tempfile::Builder::new().prefix("configured-poetry-").tempdir_in(temporary_root).unwrap();
+    for leaf in ["config", "cache", "virtualenv", "tmp"] {
+        std::fs::create_dir(private.path().join(leaf)).unwrap();
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child.args([SELECTOR, "--ignored", "--exact", "--nocapture", "--test-threads=1"])
+        .env("RUSTPY_POETRY_FIXTURE_CHILD", private.path())
+        .env("POETRY_CONFIG_DIR", private.path().join("config"))
+        .env("POETRY_CACHE_DIR", private.path().join("cache"))
+        .env("VIRTUALENV_OVERRIDE_APP_DATA", private.path().join("virtualenv"))
+        .env("TMPDIR", private.path().join("tmp"))
+        .env("POETRY_VIRTUALENVS_IN_PROJECT", "true")
+        .env("POETRY_VIRTUALENVS_CREATE", "true")
+        .env("POETRY_VIRTUALENVS_OPTIONS_NO_PIP", "true")
+        .env("POETRY_VIRTUALENVS_OPTIONS_SYSTEM_SITE_PACKAGES", "false")
+        .env("POETRY_KEYRING_ENABLED", "false")
+        .env("POETRY_NO_INTERACTION", "1")
+        .env("POETRY_INSTALLER_PARALLEL", "false")
+        .env("POETRY_INSTALLER_MAX_WORKERS", "2")
+        .env_remove("VIRTUAL_ENV").env_remove("CONDA_PREFIX").env_remove("CONDA_DEFAULT_ENV");
+    let (stdout, stderr) = supervised_tool(&mut child, &CancellationToken::new(), Duration::from_secs(600), 4 * 1024 * 1024)
+        .expect("isolated actual Poetry acceptance failed");
+    eprintln!("{}{}", String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr));
+}
 files['rustpy_acceptance_payload-1.0.dist-info/RECORD'] = ''.join(name + ',,\n' for name in files) + 'rustpy_acceptance_payload-1.0.dist-info/RECORD,,\n'
 with zipfile.ZipFile(sys.argv[1], 'w') as archive:
  for name, content in files.items(): archive.writestr(name, content)
