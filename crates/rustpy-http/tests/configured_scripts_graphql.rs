@@ -10,7 +10,10 @@ use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
-    sync::{atomic::{AtomicBool, Ordering}, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -39,26 +42,40 @@ impl Endpoint {
                 match listener.accept() {
                     Ok((mut stream, address)) => {
                         assert!(address.ip().is_loopback());
-                        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-                        stream.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(3)))
+                            .unwrap();
+                        stream
+                            .set_write_timeout(Some(Duration::from_secs(3)))
+                            .unwrap();
                         let request = read_request(&mut stream);
-                        let (status, body) = if request.head.starts_with("POST /records/42 HTTP/1.1\r\n") {
-                            assert_eq!(request.body, json!({"record":"42", "value":"π🙂"}));
-                            ("201 Created", json!({"id":"42", "value":request.body["value"]}))
-                        } else if request.head.starts_with("POST /graphql HTTP/1.1\r\n") {
-                            assert_eq!(request.body, json!({"query":"{ viewer { id } }"}));
-                            ("200 OK", json!({"data":{"viewer":{"id":"π42"}}}))
-                        } else {
-                            panic!("unexpected owned endpoint request: {request:?}");
-                        };
-                        assert!(request.head.to_ascii_lowercase().contains("content-type: application/json\r\n"));
+                        let (status, body) =
+                            if request.head.starts_with("POST /records/42 HTTP/1.1\r\n") {
+                                assert_eq!(request.body, json!({"record":"42", "value":"π🙂"}));
+                                (
+                                    "201 Created",
+                                    json!({"id":"42", "value":request.body["value"]}),
+                                )
+                            } else if request.head.starts_with("POST /graphql HTTP/1.1\r\n") {
+                                assert_eq!(request.body, json!({"query":"{ viewer { id } }"}));
+                                ("200 OK", json!({"data":{"viewer":{"id":"π42"}}}))
+                            } else {
+                                panic!("unexpected owned endpoint request: {request:?}");
+                            };
+                        assert!(request
+                            .head
+                            .to_ascii_lowercase()
+                            .contains("content-type: application/json\r\n"));
                         let body = serde_json::to_vec(&body).unwrap();
                         write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nX-Record: 42\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
                         stream.write_all(&body).unwrap();
                         received.push(request);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        assert!(Instant::now() < deadline, "owned endpoint did not receive {requests} requests");
+                        assert!(
+                            Instant::now() < deadline,
+                            "owned endpoint did not receive {requests} requests"
+                        );
                         std::thread::sleep(Duration::from_millis(5));
                     }
                     Err(error) => panic!("owned loopback endpoint failed: {error}"),
@@ -66,10 +83,18 @@ impl Endpoint {
             }
             received
         });
-        Self { base, stop, worker: Some(worker) }
+        Self {
+            base,
+            stop,
+            worker: Some(worker),
+        }
     }
     fn finish(&mut self) -> Vec<Received> {
-        self.worker.take().unwrap().join().expect("actual HTTP endpoint completed")
+        self.worker
+            .take()
+            .unwrap()
+            .join()
+            .expect("actual HTTP endpoint completed")
     }
 }
 impl Drop for Endpoint {
@@ -93,10 +118,14 @@ fn read_request(stream: &mut TcpStream) -> Received {
         }
     };
     let head = String::from_utf8(bytes[..header_end].to_vec()).unwrap();
-    let length: usize = head.lines().find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse().unwrap())
-    }).expect("real POST body has a content length");
+    let length: usize = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse().unwrap())
+        })
+        .expect("real POST body has a content length");
     assert!(header_end + length <= 65536);
     while bytes.len() < header_end + length {
         let count = stream.read(&mut buffer).unwrap();
@@ -104,12 +133,20 @@ fn read_request(stream: &mut TcpStream) -> Received {
         bytes.extend_from_slice(&buffer[..count]);
         assert!(bytes.len() <= 65536);
     }
-    Received { head, body: serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap() }
+    Received {
+        head,
+        body: serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap(),
+    }
 }
 fn configured_options(root: &Path) -> Options {
-    let node = PathBuf::from(std::env::var_os("RUSTPY_HTTP_NODE")
-        .expect("set RUSTPY_HTTP_NODE to the explicitly admitted absolute Node executable"));
-    assert!(node.is_absolute() && node.is_file(), "admitted Node must exist");
+    let node = PathBuf::from(
+        std::env::var_os("RUSTPY_HTTP_NODE")
+            .expect("set RUSTPY_HTTP_NODE to the explicitly admitted absolute Node executable"),
+    );
+    assert!(
+        node.is_absolute() && node.is_file(),
+        "admitted Node must exist"
+    );
     let mut options = Options::new(root.into());
     options.node = node.to_str().expect("Node executable path is UTF-8").into();
     options.timeout = Duration::from_secs(5);
@@ -161,10 +198,23 @@ client.log('post π');
     assert_eq!(completed.response.tests.len(), 4);
     assert!(completed.response.tests.iter().all(|test| test.passed));
     assert_eq!(completed.response.logs, vec!["pre π", "post π"]);
-    assert_eq!(completed.globals.get("recordId").map(String::as_str), Some("42"));
+    assert_eq!(
+        completed.globals.get("recordId").map(String::as_str),
+        Some("42")
+    );
     assert_eq!(control.phase(), "Finished");
-    assert_eq!(std::fs::read(root.path().join("response.json")).unwrap(), completed.response.bytes);
-    append_named_history(root.path(), &completed.request, &completed.response, Some("configured JS".into()), Some(400)).unwrap();
+    assert_eq!(
+        std::fs::read(root.path().join("response.json")).unwrap(),
+        completed.response.bytes
+    );
+    append_named_history(
+        root.path(),
+        &completed.request,
+        &completed.response,
+        Some("configured JS".into()),
+        Some(400),
+    )
+    .unwrap();
     let history = load_history(root.path(), 10);
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].execution_id, Some(400));
@@ -174,22 +224,56 @@ client.log('post π');
     assert_eq!(saved.logs, completed.response.logs);
     let saved_request = history[0].request.as_ref().unwrap();
     assert!(saved_request.pre_script.is_none() && saved_request.handler.is_none());
-    assert!(!saved_request.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("authorization")));
+    assert!(!saved_request
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("authorization")));
     let failed = source.replace("response.status === 201", "response.status === 202");
     let failed = runtime::execute(request(&failed), options, &Control::default());
-    assert_eq!(failed.response.status, 201, "transport success must remain visible");
-    assert_eq!(failed.response.error.as_deref(), Some("Response handler assertions failed"));
-    assert_eq!(failed.response.tests.iter().filter(|test| !test.passed).count(), 1);
-    assert!(failed.response.tests.iter().any(|test| test.name == "created" && !test.passed));
-    append_named_history(root.path(), &failed.request, &failed.response, Some("configured JS failure".into()), Some(401)).unwrap();
+    assert_eq!(
+        failed.response.status, 201,
+        "transport success must remain visible"
+    );
+    assert_eq!(
+        failed.response.error.as_deref(),
+        Some("Response handler assertions failed")
+    );
+    assert_eq!(
+        failed
+            .response
+            .tests
+            .iter()
+            .filter(|test| !test.passed)
+            .count(),
+        1
+    );
+    assert!(failed
+        .response
+        .tests
+        .iter()
+        .any(|test| test.name == "created" && !test.passed));
+    append_named_history(
+        root.path(),
+        &failed.request,
+        &failed.response,
+        Some("configured JS failure".into()),
+        Some(401),
+    )
+    .unwrap();
     let history = load_history(root.path(), 10);
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].execution_id, Some(401));
     assert_eq!(history[0].error, failed.response.error);
-    assert_eq!(history[0].response.as_ref().unwrap().tests, failed.response.tests);
+    assert_eq!(
+        history[0].response.as_ref().unwrap().tests,
+        failed.response.tests
+    );
     let captured = endpoint.finish();
     assert_eq!(captured.len(), 2);
-    assert!(captured.iter().all(|request| request.head.to_ascii_lowercase().contains("x-trace: scripted\r\n")));
+    assert!(captured.iter().all(|request| request
+        .head
+        .to_ascii_lowercase()
+        .contains("x-trace: scripted\r\n")));
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
 }
 
@@ -207,17 +291,40 @@ client.test('graphql result', () => client.assert(response.status === 200 && res
 client.global.set('viewer', response.body.data.viewer.id);
 %}
 "#.replace("$BASE", &endpoint.base);
-    let completed = runtime::execute(request(&source), configured_options(root.path()), &Control::default());
+    let completed = runtime::execute(
+        request(&source),
+        configured_options(root.path()),
+        &Control::default(),
+    );
     assert!(completed.response.is_success(), "{:?}", completed.response);
     assert_eq!(completed.request.method, "POST");
-    assert_eq!(serde_json::from_str::<Value>(completed.request.body.as_deref().unwrap()).unwrap(), json!({"query":"{ viewer { id } }"}));
+    assert_eq!(
+        serde_json::from_str::<Value>(completed.request.body.as_deref().unwrap()).unwrap(),
+        json!({"query":"{ viewer { id } }"})
+    );
     assert_eq!(completed.response.tests.len(), 1);
     assert!(completed.response.tests[0].passed);
-    assert_eq!(completed.globals.get("viewer").map(String::as_str), Some("π42"));
-    assert_eq!(serde_json::from_str::<Value>(&completed.response.body).unwrap(), json!({"data":{"viewer":{"id":"π42"}}}));
-    append_named_history(root.path(), &completed.request, &completed.response, Some("configured GraphQL".into()), Some(411)).unwrap();
+    assert_eq!(
+        completed.globals.get("viewer").map(String::as_str),
+        Some("π42")
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&completed.response.body).unwrap(),
+        json!({"data":{"viewer":{"id":"π42"}}})
+    );
+    append_named_history(
+        root.path(),
+        &completed.request,
+        &completed.response,
+        Some("configured GraphQL".into()),
+        Some(411),
+    )
+    .unwrap();
     let saved = load_history(root.path(), 1);
     assert_eq!(saved.len(), 1);
-    assert_eq!(saved[0].response.as_ref().unwrap().tests, completed.response.tests);
+    assert_eq!(
+        saved[0].response.as_ref().unwrap().tests,
+        completed.response.tests
+    );
     assert_eq!(endpoint.finish().len(), 1);
 }
