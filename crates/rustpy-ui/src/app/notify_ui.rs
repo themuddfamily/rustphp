@@ -380,7 +380,10 @@ impl IdeApp {
                 ));
             }
             NotificationEvent::EnableGroup(g) => self.change_setting_now(|s| {
-                s.notifications.set_display(&g, NotificationDisplay::Balloon)
+                s.notifications.set_display(
+                    &g,
+                    rustpy_settings::NotificationSettings::default_group(&g).display,
+                )
             }),
         }
     }

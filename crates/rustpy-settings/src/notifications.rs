@@ -41,6 +41,10 @@ impl NotificationDisplay {
     }
 }
 
+/// Groups tied to a tool window: like PyCharm, they pop up next to its stripe
+/// button by default ("Tool window balloon").
+pub const TOOL_WINDOW_GROUPS: &[&str] = &["Git", "GitHub", "Python Interpreter", "Python Packages"];
+
 /// One row of the groups table.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -79,7 +83,7 @@ pub struct NotificationSettings {
     /// "Enable system notifications": desktop notifications while the IDE
     /// window is not focused.
     pub system_notifications: bool,
-    /// Groups whose settings differ from the default (balloon, logged).
+    /// Groups whose settings differ from their default ([`Self::default_group`]).
     pub groups: BTreeMap<String, GroupNotificationSettings>,
 }
 
@@ -137,13 +141,29 @@ impl From<StoredNotificationSettings> for NotificationSettings {
 }
 
 impl NotificationSettings {
+    /// The out-of-the-box row of `group`: a logged balloon, next to the tool
+    /// window's stripe button for [`TOOL_WINDOW_GROUPS`].
+    pub fn default_group(group: &str) -> GroupNotificationSettings {
+        GroupNotificationSettings {
+            display: if TOOL_WINDOW_GROUPS.contains(&group) {
+                NotificationDisplay::ToolWindowBalloon
+            } else {
+                NotificationDisplay::Balloon
+            },
+            log: true,
+        }
+    }
+
     pub fn group(&self, group: &str) -> GroupNotificationSettings {
-        self.groups.get(group).copied().unwrap_or_default()
+        self.groups
+            .get(group)
+            .copied()
+            .unwrap_or_else(|| Self::default_group(group))
     }
 
     /// Stores the settings of `group` (a default row is not stored).
     pub fn set_group(&mut self, group: &str, settings: GroupNotificationSettings) {
-        if settings == GroupNotificationSettings::default() {
+        if settings == Self::default_group(group) {
             self.groups.remove(group);
         } else {
             self.groups.insert(group.to_string(), settings);
@@ -225,17 +245,35 @@ mod tests {
     #[test]
     fn setting_a_row_back_to_default_removes_it() {
         let mut s = NotificationSettings::default();
-        s.set_display("Git", NotificationDisplay::ToolWindowBalloon);
-        s.set_log("Git", false);
+        s.set_display("Docker", NotificationDisplay::ToolWindowBalloon);
+        s.set_log("Docker", false);
         assert_eq!(s.groups.len(), 1);
-        s.set_display("Git", NotificationDisplay::Balloon);
-        s.set_log("Git", true);
+        s.set_display("Docker", NotificationDisplay::Balloon);
+        s.set_log("Docker", true);
         assert!(s.groups.is_empty());
+    }
+
+    #[test]
+    fn tool_window_groups_default_to_tool_window_balloons() {
+        let mut s = NotificationSettings::default();
+        for g in TOOL_WINDOW_GROUPS {
+            assert_eq!(s.group(g).display, NotificationDisplay::ToolWindowBalloon, "{g}");
+        }
+        assert_eq!(s.group("Docker").display, NotificationDisplay::Balloon);
+        assert!(s.groups.is_empty(), "defaults are not stored");
+        s.set_display("Git", NotificationDisplay::Balloon);
+        assert_eq!(s.group("Git").display, NotificationDisplay::Balloon, "an explicit choice wins");
+        let back: NotificationSettings =
+            serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.group("Git").display, NotificationDisplay::Balloon, "and is saved");
+        s.set_display("Git", NotificationDisplay::ToolWindowBalloon);
+        assert!(s.groups.is_empty(), "back at the default, the row is dropped");
     }
 
     #[test]
     fn presentation_follows_global_and_group_switches() {
         let mut s = NotificationSettings::default();
+        s.set_display("Git", NotificationDisplay::Balloon);
         let p = s.presentation("Git", true);
         assert_eq!(p, NotificationPresentation { popup: Some(NotificationDisplay::Balloon), log: true, system: false });
         assert!(s.presentation("Git", false).system, "unfocused windows get a desktop notification");
