@@ -1508,15 +1508,15 @@ impl SearchEverywhere {
     /// with unsaved editor text in place of the files on disk.
     pub fn import_fix_symbols(
         &self,
-    ) -> impl Iterator<Item = &(String, String, PathBuf, usize)> + '_ {
-        let listed: &[(String, String, PathBuf, usize)] = match &self.index.project_symbols {
-            Some(symbols) if self.index.project.is_some() => symbols,
-            _ => &self.symbols,
-        };
+    ) -> impl Iterator<Item = (String, String, PathBuf, usize)> + '_ {
+        let listed: Box<dyn Iterator<Item = (String, String, PathBuf, usize)> + '_> =
+            match self.index.project_symbol_list() {
+                Some(indexed) => Box::new(indexed),
+                None => Box::new(self.symbols.iter().cloned()),
+            };
         listed
-            .iter()
             .filter(|s| !self.unsaved_paths.contains(&s.2))
-            .chain(&self.unsaved)
+            .chain(self.unsaved.iter().cloned())
             // Nested symbols are searchable, not module-level import targets.
             .filter(|symbol| !symbol.0.contains('.'))
     }

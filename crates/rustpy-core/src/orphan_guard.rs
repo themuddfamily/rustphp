@@ -2,7 +2,9 @@
 //! (a normal exit already stops them through [`crate::process_tree`]).
 //!
 //! Three layers, all Unix-only (Windows Jobs are kill-on-close already):
-//! - a watchdog process forked on first use holds the read end of a pipe whose
+//! - a watchdog process forked on first use (or by [`start`], early, while the
+//!   process is still small: the fork keeps every page it shares with the IDE
+//!   at that moment alive until the IDE exits) holds the read end of a pipe whose
 //!   only writer is this process. Every live owned group is announced on it;
 //!   when this process dies for any reason, even SIGKILL, the pipe reaches EOF
 //!   and the watchdog sends SIGTERM to the remaining groups, then SIGKILL after
@@ -18,8 +20,12 @@
 //! withdrawn as soon as the leader is reaped, so a recycled PGID is never hit.
 
 #[cfg(unix)]
-pub use unix::{install_exit_signal_handlers, register, set_parent_death_signal, unregister};
+pub use unix::{
+    install_exit_signal_handlers, register, set_parent_death_signal, start, unregister,
+};
 
+#[cfg(not(unix))]
+pub fn start() {}
 #[cfg(not(unix))]
 pub fn register(_group: u32) {}
 #[cfg(not(unix))]
@@ -66,6 +72,16 @@ mod unix {
             let _ = slot.compare_exchange(group, 0, Ordering::AcqRel, Ordering::Acquire);
         }
         announce(b'-', group);
+    }
+    /// Forks the watchdog now rather than on the first owned group. A fork
+    /// shares the parent's memory copy-on-write, so pages the IDE frees or
+    /// rewrites later stay allocated in the watchdog: forked after indexing,
+    /// it held hundreds of megabytes of the IDE's old heap.
+    pub fn start() {
+        let mut watchdog = WATCHDOG.lock().unwrap_or_else(|error| error.into_inner());
+        if watchdog.is_none() {
+            *watchdog = Some(start_watchdog());
+        }
     }
     fn announce(sign: u8, group: i32) {
         let mut watchdog = WATCHDOG.lock().unwrap_or_else(|error| error.into_inner());
@@ -271,5 +287,28 @@ mod unix {
         }
         #[cfg(not(target_os = "linux"))]
         let _ = command;
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::os::unix::io::AsRawFd;
+
+        fn pipe_fd() -> Option<i32> {
+            let watchdog = WATCHDOG.lock().unwrap();
+            watchdog.as_ref()?.as_ref().map(|pipe| pipe.as_raw_fd())
+        }
+
+        #[test]
+        fn start_forks_one_watchdog_that_later_groups_use() {
+            start();
+            let first = pipe_fd().expect("watchdog started");
+            start();
+            assert_eq!(pipe_fd(), Some(first));
+            // Announcing goes to the same watchdog (no second fork).
+            register(i32::MAX as u32);
+            unregister(i32::MAX as u32);
+            assert_eq!(pipe_fd(), Some(first));
+        }
     }
 }

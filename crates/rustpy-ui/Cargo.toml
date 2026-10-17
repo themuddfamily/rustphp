@@ -73,6 +73,8 @@ eframe.workspace = true
 raw-window-handle = "0.6"
 anyhow.workspace = true
 log.workspace = true
+# Large font files are mapped rather than read (src/fonts.rs); already in the tree.
+memmap2 = "0.9"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

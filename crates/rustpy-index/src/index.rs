@@ -145,6 +145,11 @@ impl Strings {
         id
     }
 
+    fn shrink_to_fit(&mut self) {
+        self.arena.shrink_to_fit();
+        self.spans.shrink_to_fit();
+    }
+
     pub(crate) fn reserve(&mut self, count: usize, bytes: usize) {
         self.spans.reserve(count);
         self.arena.reserve(bytes);
@@ -635,14 +640,20 @@ impl SymbolIndex {
     /// Builds the lookup tables over decoded or assembled tables.
     pub(crate) fn from_parts(
         mut meta: IndexMeta,
-        strings: Strings,
+        mut strings: Strings,
         roots: Vec<Root>,
-        files: Vec<FileRec>,
-        all_names: Vec<u32>,
-        symbols: Vec<SymRec>,
+        mut files: Vec<FileRec>,
+        mut all_names: Vec<u32>,
+        mut symbols: Vec<SymRec>,
     ) -> SymbolIndex {
         meta.files = files.len() as u64;
         meta.symbols = symbols.len() as u64;
+        // An assembled index grew its tables by doubling: up to half of them
+        // would be spare capacity, kept for as long as the index lives.
+        strings.shrink_to_fit();
+        files.shrink_to_fit();
+        all_names.shrink_to_fit();
+        symbols.shrink_to_fit();
         let mut index = SymbolIndex {
             meta,
             strings,
@@ -722,6 +733,7 @@ impl SymbolIndex {
             });
             start = end;
         }
+        by_name.shrink_to_fit();
         self.by_name = by_name;
         // Star imports, for re-exports through `from .core import *`.
         for s in &self.symbols {
@@ -1022,6 +1034,24 @@ impl SymbolIndex {
             });
         }
         out
+    }
+
+    /// Ids of the module-level declarations of the given kinds, in file
+    /// order: what [`SymbolIndex::top_level_declarations`] returns, as four
+    /// bytes per symbol to keep and resolve with [`SymbolIndex::declaration`]
+    /// when needed.
+    pub fn top_level_declaration_ids(&self, kinds: &[SymbolKind]) -> Vec<u32> {
+        (0..self.symbols.len() as u32)
+            .filter(|&i| {
+                let s = &self.symbols[i as usize];
+                s.parent == NONE && kinds.contains(&s.kind)
+            })
+            .collect()
+    }
+
+    /// Symbol `id` as a hit with score 0 (`None` when there is no such symbol).
+    pub fn declaration(&self, id: u32) -> Option<SymbolHit> {
+        ((id as usize) < self.symbols.len()).then(|| self.hit(id, 0))
     }
 
     /// Per file, the classes with their declared bases and the module-level
@@ -2216,6 +2246,24 @@ pub(crate) mod tests {
             ]),
             filtered
         );
+    }
+
+    #[test]
+    fn top_level_declaration_ids_resolve_to_the_same_hits() {
+        let idx = index_of(&[RootKind::Project], &[(0, "app/models.py", "import os\nLIMIT = 3\nclass Order(Base):\n    def total(self): pass\ndef helper(): pass\n"), (0, "main.py", "def main(): pass\n")]);
+        let kinds = [
+            SymbolKind::Class,
+            SymbolKind::Function,
+            SymbolKind::Constant,
+        ];
+        let ids = idx.top_level_declaration_ids(&kinds);
+        let resolved: Vec<SymbolHit> = ids
+            .iter()
+            .map(|&id| idx.declaration(id).expect("listed id"))
+            .collect();
+        assert_eq!(resolved, idx.top_level_declarations(&kinds));
+        assert_eq!(resolved.len(), 4);
+        assert_eq!(idx.declaration(idx.symbol_count() as u32), None);
     }
 
     #[test]

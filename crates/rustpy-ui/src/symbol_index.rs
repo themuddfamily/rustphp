@@ -92,15 +92,17 @@ pub type ProjectSymbol = (String, String, PathBuf, usize);
 pub struct ProjectData {
     /// Absolute paths of the indexed files.
     pub files: Arc<FxHashSet<PathBuf>>,
-    /// The module-level classes, functions and constants (see [`project_symbol_list`]).
-    pub symbols: Arc<Vec<ProjectSymbol>>,
+    /// Ids, in the project index, of its module-level classes, functions
+    /// and constants (see [`project_symbol_list`]). Their strings stay in the
+    /// index: owned copies took about 80 MB for a 100k-file project.
+    pub symbols: Arc<[u32]>,
 }
 
 impl ProjectData {
     pub fn of(index: &SymbolIndex) -> ProjectData {
         ProjectData {
             files: Arc::new(index.file_paths()),
-            symbols: Arc::new(project_symbol_list(index)),
+            symbols: index.top_level_declaration_ids(PROJECT_SYMBOL_KINDS).into(),
         }
     }
 }
@@ -120,11 +122,11 @@ impl Retired {
         }
     }
 
-    /// The parts of `data` (snapshots share them, not `data` itself).
+    /// The file set of `data` (snapshots share it, not `data` itself; its
+    /// symbol ids are a single allocation).
     fn data(&mut self, data: Option<Arc<ProjectData>>) {
         if let Some(d) = data {
             self.0.push(d.files.clone());
-            self.0.push(d.symbols.clone());
         }
     }
 
@@ -141,7 +143,10 @@ impl Retired {
             // Should no thread start, they are freed here.
             let _ = std::thread::Builder::new()
                 .name("rustpy-index-free".into())
-                .spawn(move || drop(free));
+                .spawn(move || {
+                    drop(free);
+                    rustpy_core::memory::release_free_memory();
+                });
         }
     }
 }
@@ -336,10 +341,10 @@ pub struct IndexSnapshot {
     /// Files of the project index: library hits in them are duplicates (an
     /// editable install puts project sources on `sys.path`).
     pub project_files: Option<Arc<FxHashSet<PathBuf>>>,
-    /// The project index's module-level classes, functions and constants,
-    /// `(name, detail, path, line)`: what the "Import" quick fix offers from
-    /// project modules.
-    pub project_symbols: Option<Arc<Vec<ProjectSymbol>>>,
+    /// Ids of the project index's module-level classes, functions and
+    /// constants: what the "Import" quick fix offers from project modules
+    /// (see [`IndexSnapshot::project_symbol_list`]).
+    pub project_symbols: Option<Arc<[u32]>>,
     /// The interpreter's libraries are being indexed for the first time.
     pub library_pending: bool,
     /// The project is being indexed for the first time.
@@ -355,6 +360,17 @@ pub struct FoundSymbol {
 }
 
 impl IndexSnapshot {
+    /// The project index's module-level classes, functions and constants,
+    /// `(name, detail, path, line)` (see [`project_symbol_list`]), built from
+    /// the index as they are iterated; `None` without a project index.
+    pub fn project_symbol_list(&self) -> Option<impl Iterator<Item = ProjectSymbol> + '_> {
+        let (index, ids) = (self.project.as_ref()?, self.project_symbols.as_ref()?);
+        Some(ids.iter().filter_map(|&id| {
+            let d = index.declaration(id)?;
+            Some((d.name, d.detail, d.path, d.line as usize))
+        }))
+    }
+
     /// Go to Class (`classes_only`) / Go to Symbol / Search Everywhere: project
     /// symbols and, with `include_libraries`, library symbols matching `query`
     /// by `score`, best first (project symbols first among equal scores).
@@ -1303,6 +1319,9 @@ fn spawn_job(spec: JobSpec, rebuild: bool, old: Option<Arc<SymbolIndex>>) -> Job
                 Err(_) => Err("cancelled".to_string()),
             };
             let _ = tx.send(JobMsg::Done(result));
+            // The build's temporary tables are freed: give their pages back.
+            drop((old, bundles));
+            rustpy_core::memory::release_free_memory();
         });
     if let Err(e) = spawned {
         log::warn!("index: cannot start a background thread: {e}");
@@ -1337,15 +1356,18 @@ fn project_sources(root: &Path, excluded: &[PathBuf]) -> Vec<SourceFile> {
 /// produces when there is no index).
 pub fn project_symbol_list(index: &SymbolIndex) -> Vec<ProjectSymbol> {
     index
-        .top_level_declarations(&[
-            SymbolKind::Class,
-            SymbolKind::Function,
-            SymbolKind::Constant,
-        ])
+        .top_level_declarations(PROJECT_SYMBOL_KINDS)
         .into_iter()
         .map(|d| (d.name, d.detail, d.path, d.line as usize))
         .collect()
 }
+
+/// The kinds [`project_symbol_list`] lists.
+const PROJECT_SYMBOL_KINDS: &[SymbolKind] = &[
+    SymbolKind::Class,
+    SymbolKind::Function,
+    SymbolKind::Constant,
+];
 
 /// `1.2 MB`-style sizes.
 pub fn format_size(bytes: u64) -> String {
@@ -2048,11 +2070,12 @@ mod tests {
         wait(&mut idx);
         // The job sent the index together with what consumers derive from it.
         let data = idx.project.data.clone().expect("derived by the job");
-        let symbols: Vec<(String, String)> = data
-            .symbols
-            .iter()
-            .map(|(n, d, ..)| (n.clone(), d.clone()))
-            .collect();
+        assert_eq!(data.symbols.len(), 2);
+        // Kept as ids: the strings are read from the index on demand, and
+        // match the list built from the index directly.
+        let symbols: Vec<ProjectSymbol> = idx.snapshot().project_symbol_list().unwrap().collect();
+        assert_eq!(symbols, project_symbol_list(&idx.project().unwrap()));
+        let symbols: Vec<(String, String)> = symbols.into_iter().map(|(n, d, ..)| (n, d)).collect();
         assert_eq!(
             symbols,
             vec![
