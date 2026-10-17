@@ -243,6 +243,18 @@ impl Inferer<'_> {
         values.insert(key.clone(), value);
         Type::Instance(key, Vec::new())
     }
+    /// Whether `ty` is a synthetic `functools.partial`/`wraps` value: its class key is the
+    /// creating call, not a class declaration, so it has no declared member namespace.
+    pub fn is_functools_value(&self, ty: &Type) -> bool {
+        let Type::Instance(class, _) = ty else {
+            return false;
+        };
+        if self.functools_values.borrow().contains_key(class) {
+            return true;
+        }
+        matches!(class.name.as_str(), "partial" | "wraps" | "wrapped")
+            && self.class_info(class).is_none()
+    }
     fn functools_value(&self, ty: &Type) -> Option<FunctoolsValue> {
         let Type::Instance(class, _) = ty else {
             return None;
