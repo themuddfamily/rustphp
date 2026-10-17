@@ -217,6 +217,10 @@ pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, sink
                 }
             }
 
+            if route && family(&id, "fastapi") && method != "websocket" {
+                response_model(inf, file, &function, &call, sink);
+            }
+
             if family(&id, "pydantic") && matches!(method, "validator" | "field_validator") {
                 let models = rustpy_semantic::frameworks::models(file);
                 if let Some(model) = models.iter().find(|model| {
@@ -538,6 +542,135 @@ fn catalog_checks(inf: &Inferer<'_>, file: &Arc<FileInfo>, inputs: &Inputs, sink
             }
         }
     }
+}
+
+/// FastAPI `response_model=`: the value must be a type FastAPI can turn into a
+/// response field, and a Pydantic return annotation must be the same model or a
+/// subclass of it. `response_model=None` disables the check, and a non-model
+/// annotation (`dict`, `Any`, …) is the usual "filter through the model" case.
+fn response_model(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    function: &ast::FuncDef,
+    call: &ast::CallExpr,
+    sink: &mut Sink,
+) {
+    use rustpy_semantic::types::Type;
+    let Some(value) = keyword(call, "response_model") else {
+        return;
+    };
+    if value.syntax().text() == "None" {
+        return;
+    }
+    let inferred = match &value {
+        ast::Expr::Name(_) | ast::Expr::Attribute(_) | ast::Expr::Call(_) => {
+            inf.type_of_expr(file, &value)
+        }
+        _ => Type::Unknown,
+    };
+    let not_type = match &value {
+        ast::Expr::String(_)
+        | ast::Expr::ConcatString(_)
+        | ast::Expr::FString(_)
+        | ast::Expr::Literal(_)
+        | ast::Expr::Dict(_)
+        | ast::Expr::List(_)
+        | ast::Expr::Set(_)
+        | ast::Expr::Tuple(_)
+        | ast::Expr::Lambda(_)
+        | ast::Expr::ListComp(_)
+        | ast::Expr::SetComp(_)
+        | ast::Expr::DictComp(_) => true,
+        _ => match &inferred {
+            Type::Literal(_) | Type::Function(_) | Type::Module(_) | Type::Tuple(_) => true,
+            Type::Instance(class, _) => class.file == file.id || pydantic(inf, class),
+            Type::Class(class, _) => plain_class(inf, file, class),
+            _ => false,
+        },
+    };
+    if not_type {
+        warn(
+            value.syntax(),
+            "PyFastApiResponseModel",
+            "response_model must be a Pydantic model or a type",
+            vec![],
+            sink,
+        );
+        return;
+    }
+    let Type::Class(model, _) = inferred else {
+        return;
+    };
+    let Some(annotation) = function.return_annotation() else {
+        return;
+    };
+    let Type::Instance(returned, _) = inf.annotation_type(file, &annotation) else {
+        return;
+    };
+    if returned != model
+        && pydantic(inf, &model)
+        && pydantic(inf, &returned)
+        && !inf.mro(&returned).contains(&model)
+    {
+        warn(
+            annotation.syntax(),
+            "PyFastApiResponseModel",
+            format!(
+                "Return annotation '{}' conflicts with response_model '{}'",
+                returned.name, model.name
+            ),
+            vec![],
+            sink,
+        );
+    }
+}
+
+fn pydantic(inf: &Inferer<'_>, class: &rustpy_semantic::types::ClassRef) -> bool {
+    let Some(owner) = inf.db.file(class.file) else {
+        return false;
+    };
+    rustpy_semantic::frameworks::models_in_analysis(inf.db, &owner)
+        .iter()
+        .any(|model| {
+            model.family == rustpy_semantic::frameworks::Family::Pydantic
+                && model.class.range == class.range
+        })
+}
+
+/// A class of this module that only derives from other undecorated local classes:
+/// FastAPI cannot build a response field from it.
+fn plain_class(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    class: &rustpy_semantic::types::ClassRef,
+) -> bool {
+    if class.file != file.id || inf.has_unknown_base(class) {
+        return false;
+    }
+    let mro = inf.mro(class);
+    let local: Vec<_> = mro.iter().filter(|c| c.name != "object").collect();
+    if local.iter().any(|c| c.file != file.id) {
+        return false;
+    }
+    local.iter().all(|c| {
+        file.parse
+            .syntax_node()
+            .descendants()
+            .filter_map(ast::ClassDef::cast)
+            .find(|def| def.syntax().text_range() == c.range)
+            .is_some_and(|def| {
+                def.decorators().next().is_none()
+                    && def
+                        .arguments()
+                        .is_none_or(|a| a.keywords().next().is_none())
+                    && def.bases().iter().all(|base| {
+                        matches!(base, ast::Expr::Name(_))
+                            && local
+                                .iter()
+                                .any(|c| c.name == base.syntax().text().to_string())
+                    })
+            })
+    })
 }
 
 fn noncallable(inf: &Inferer<'_>, file: &Arc<FileInfo>, expr: &ast::Expr) -> bool {

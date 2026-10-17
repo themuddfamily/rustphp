@@ -1,9 +1,9 @@
-//! Endpoints tool window: Flask / FastAPI / Django routes of the project.
+//! Endpoints tool window: Flask / FastAPI / Django / Pyramid routes of the project.
 
 use std::path::PathBuf;
 
 use egui::Color32;
-use rustpy_semantic::endpoints::Endpoint;
+use rustpy_semantic::endpoints::{Endpoint, ParamLocation};
 
 use crate::theme::UiTheme;
 
@@ -35,6 +35,50 @@ pub fn base_url(framework: &str) -> &'static str {
         "Flask" => "http://127.0.0.1:5000",
         _ => "http://127.0.0.1:8000",
     }
+}
+
+/// Compact parameter summary for the Parameters column: `{id}: int`, `?q`, `body: Item`.
+pub fn params_summary(e: &Endpoint) -> String {
+    e.params
+        .iter()
+        .map(|p| {
+            let name = match p.location {
+                ParamLocation::Path => format!("{{{}}}", p.name),
+                ParamLocation::Query => format!("?{}", p.name),
+                ParamLocation::Body => format!("body {}", p.name),
+            };
+            if p.annotation.is_empty() {
+                name
+            } else {
+                format!("{name}: {}", p.annotation)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Hover details: one parameter per line, then the JSON body skeleton.
+fn params_details(e: &Endpoint) -> String {
+    let mut lines: Vec<String> = e
+        .params
+        .iter()
+        .map(|p| {
+            format!(
+                "{} ({}){}",
+                p.name,
+                p.location.as_str(),
+                if p.annotation.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", p.annotation)
+                }
+            )
+        })
+        .collect();
+    if let Some(body) = &e.body {
+        lines.push(format!("Request body:\n{body}"));
+    }
+    lines.join("\n")
 }
 
 fn method_color(m: &str, theme: &UiTheme) -> Color32 {
@@ -116,7 +160,7 @@ impl EndpointsPanel {
             }
             ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter by path, method or handler")
+                    .hint_text("Filter by path, method, parameter or handler")
                     .desired_width(260.0),
             );
             ui.label(
@@ -131,8 +175,10 @@ impl EndpointsPanel {
         ui.separator();
         if self.scanned && self.endpoints.is_empty() {
             ui.label(
-                egui::RichText::new("No Flask, FastAPI or Django routes found in this project.")
-                    .color(theme.text_dim),
+                egui::RichText::new(
+                    "No Flask, FastAPI, Django or Pyramid routes found in this project.",
+                )
+                .color(theme.text_dim),
             );
             return events;
         }
@@ -145,15 +191,24 @@ impl EndpointsPanel {
                     .striped(true)
                     .spacing([16.0, 4.0])
                     .show(ui, |ui| {
-                        for h in ["Method", "Path", "Handler", "Framework", "Location"] {
+                        for h in [
+                            "Method",
+                            "Path",
+                            "Parameters",
+                            "Handler",
+                            "Framework",
+                            "Location",
+                        ] {
                             ui.label(egui::RichText::new(h).strong());
                         }
                         ui.end_row();
                         for (i, e) in self.endpoints.iter().enumerate() {
                             let methods = e.methods.join(" ");
+                            let params = params_summary(e);
                             if !f.is_empty()
                                 && !(e.path.to_lowercase().contains(&f)
                                     || methods.to_lowercase().contains(&f)
+                                    || params.to_lowercase().contains(&f)
                                     || e.handler.to_lowercase().contains(&f))
                             {
                                 continue;
@@ -186,6 +241,14 @@ impl EndpointsPanel {
                                     },
                                 )
                                 .inner;
+                            let params_label = ui.label(
+                                egui::RichText::new(&params)
+                                    .monospace()
+                                    .color(theme.text_dim),
+                            );
+                            if !e.params.is_empty() || e.body.is_some() {
+                                params_label.on_hover_text(params_details(e));
+                            }
                             ui.label(&e.handler);
                             ui.label(egui::RichText::new(e.framework).color(theme.text_dim));
                             let rel = e
@@ -231,5 +294,30 @@ impl EndpointsPanel {
                     });
             });
         events
+    }
+}
+
+#[cfg(test)]
+mod params_column_tests {
+    use super::*;
+
+    #[test]
+    fn parameter_summary_and_details_cover_every_location() {
+        let e = rustpy_semantic::endpoints::scan_project(&[(
+            PathBuf::from("main.py"),
+            "from fastapi import FastAPI\nfrom pydantic import BaseModel\nclass Item(BaseModel):\n    name: str\napp = FastAPI()\n@app.post('/items/{item_id}')\ndef create(item_id: int, item: Item, q: str = ''):\n    pass\n"
+                .to_string(),
+        )])
+        .remove(0);
+        assert_eq!(
+            params_summary(&e),
+            "{item_id}: int, body item: Item, ?q: str"
+        );
+        let details = params_details(&e);
+        assert!(details.starts_with("item_id (path): int\nitem (body): Item\nq (query): str\n"));
+        assert!(
+            details.ends_with("Request body:\n{\n  \"name\": \"string\"\n}"),
+            "{details}"
+        );
     }
 }

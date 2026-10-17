@@ -1,5 +1,8 @@
 //! Endpoints tool window backend: HTTP routes declared with Flask, FastAPI
-//! (and Starlette-style routers) or Django URLconfs.
+//! (and Starlette-style routers), Django URLconfs or Pyramid route tables.
+
+mod params;
+mod urlconf;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,6 +21,36 @@ pub struct Endpoint {
     pub file: PathBuf,
     /// 0-based line of the handler definition / URL pattern.
     pub line: usize,
+    /// Path parameters of the route template, plus query/body parameters of
+    /// FastAPI handler signatures.
+    pub params: Vec<EndpointParam>,
+    /// JSON request body skeleton derived from the body parameter's model.
+    pub body: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamLocation {
+    Path,
+    Query,
+    Body,
+}
+
+impl ParamLocation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Query => "query",
+            Self::Body => "body",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndpointParam {
+    pub name: String,
+    pub location: ParamLocation,
+    /// Annotation / converter text as written; may be empty.
+    pub annotation: String,
 }
 
 fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
@@ -30,10 +63,39 @@ static METHODS: OnceLock<Regex> = OnceLock::new();
 static QUOTED: OnceLock<Regex> = OnceLock::new();
 static PREFIX_ARG: OnceLock<Regex> = OnceLock::new();
 static DEF: OnceLock<Regex> = OnceLock::new();
-static DJANGO: OnceLock<Regex> = OnceLock::new();
 
-/// Scans one Python source file.
+/// Scans one Python source file (Django includes and Pyramid views are
+/// resolved within this file only).
 pub fn scan_file(file: &Path, text: &str) -> Vec<Endpoint> {
+    let files = [(file, text)];
+    let models = params::Models::collect(&files);
+    let mut out = scan_routes(file, text, &models);
+    out.extend(urlconf::django(&files));
+    out.extend(urlconf::pyramid(&files));
+    finish(&mut out);
+    out
+}
+
+/// Fills path parameters not already derived from a handler signature.
+fn finish(endpoints: &mut [Endpoint]) {
+    for e in endpoints {
+        let mut path = params::path_params(&e.path);
+        for p in &mut path {
+            if let Some(known) = e.params.iter().find(|k| k.name == p.name) {
+                if !known.annotation.is_empty() {
+                    p.annotation = known.annotation.clone();
+                }
+            }
+        }
+        e.params.retain(|k| !path.iter().any(|p| p.name == k.name));
+        path.append(&mut e.params);
+        e.params = path;
+    }
+}
+
+/// Decorator and constructor routes of one file (all frameworks but the
+/// cross-file Django/Pyramid tables).
+fn scan_routes(file: &Path, text: &str, models: &params::Models) -> Vec<Endpoint> {
     let decorator = re(
         &DECORATOR,
         r#"^\s*@\s*([A-Za-z_][\w]*)\.(route|get|post|put|delete|patch|head|options|api_route|websocket)\(\s*(?:rule\s*=\s*|path\s*=\s*)?[rRbBuU]?(['"])(.*?)['"](.*)$"#,
@@ -49,10 +111,6 @@ pub fn scan_file(file: &Path, text: &str) -> Vec<Endpoint> {
         r#"(?:url_prefix|prefix)\s*=\s*['"]([^'"]*)['"]"#,
     );
     let def_re = re(&DEF, r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)");
-    let django = re(
-        &DJANGO,
-        r#"^\s*(re_path|path|url)\(\s*[rR]?(['"])(.*?)['"]\s*,\s*([\w\.]+(?:\(\))?)"#,
-    );
 
     let lines: Vec<&str> = text.lines().collect();
     // Variables bound to app/router objects: name -> (framework, prefix)
@@ -74,7 +132,6 @@ pub fn scan_file(file: &Path, text: &str) -> Vec<Endpoint> {
         }
     }
     let mut out = Vec::new();
-    let is_urls = file.file_name().is_some_and(|n| n == "urls.py");
     for (i, l) in lines.iter().enumerate() {
         if let Some(c) = decorator.captures(l) {
             let obj = c[1].to_string();
@@ -128,28 +185,42 @@ pub fn scan_file(file: &Path, text: &str) -> Vec<Endpoint> {
                 handler,
                 file: file.to_path_buf(),
                 line,
+                params: Vec::new(),
+                body: None,
             });
-        } else if is_urls {
-            if let Some(c) = django.captures(l) {
-                let route = c[3].to_string();
-                let path = if &c[1] == "path" {
-                    format!("/{}", route.trim_start_matches('/'))
-                } else {
-                    route
-                };
-                out.push(Endpoint {
-                    framework: "Django",
-                    methods: vec!["ANY".into()],
-                    path,
-                    handler: c[4].to_string(),
-                    file: file.to_path_buf(),
-                    line: i,
-                });
-            }
         }
     }
+    signatures(text, &mut out, models);
     out.extend(additional_routes(file, text));
     out
+}
+
+/// Path/query/body parameters from FastAPI handler signatures.
+fn signatures(text: &str, endpoints: &mut [Endpoint], models: &params::Models) {
+    use rustpy_syntax::ast::{self, AstNode};
+    if text.len() > 2 * 1024 * 1024 || !endpoints.iter().any(|e| e.framework == "FastAPI") {
+        return;
+    }
+    let parse = rustpy_syntax::parse(text);
+    let functions: Vec<(usize, ast::FuncDef)> = parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::FuncDef::cast)
+        .take(8192)
+        .filter_map(|f| {
+            let start = usize::from(f.name()?.text_range().start()).min(text.len());
+            Some((text[..start].bytes().filter(|b| *b == b'\n').count(), f))
+        })
+        .collect();
+    for e in endpoints.iter_mut().filter(|e| e.framework == "FastAPI") {
+        if let Some((_, function)) = functions
+            .iter()
+            .find(|(line, f)| *line == e.line && f.name_text() == e.handler)
+        {
+            e.params = params::path_params(&e.path);
+            params::fastapi_signature(function, e, models);
+        }
+    }
 }
 
 fn join_route(prefix: &str, route: &str) -> String {
@@ -168,6 +239,11 @@ fn join_route(prefix: &str, route: &str) -> String {
 
 /// Scans all files, applying `include_router(x, prefix=…)` / `register_blueprint(x, url_prefix=…)` prefixes by variable name.
 pub fn scan_project(files: &[(PathBuf, String)]) -> Vec<Endpoint> {
+    let sources: Vec<(&Path, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_path(), text.as_str()))
+        .collect();
+    let models = params::Models::collect(&sources);
     static INCLUDE: OnceLock<Regex> = OnceLock::new();
     let include = re(
         &INCLUDE,
@@ -181,7 +257,7 @@ pub fn scan_project(files: &[(PathBuf, String)]) -> Vec<Endpoint> {
     }
     let mut out = Vec::new();
     for (path, text) in files {
-        let mut eps = scan_file(path, text);
+        let mut eps = scan_routes(path, text, &models);
         if !mount.is_empty() {
             // Re-derive the router variable of each decorator to apply its mount prefix.
             let decorator = re(
@@ -206,6 +282,9 @@ pub fn scan_project(files: &[(PathBuf, String)]) -> Vec<Endpoint> {
         }
         out.extend(eps);
     }
+    out.extend(urlconf::django(&sources));
+    out.extend(urlconf::pyramid(&sources));
+    finish(&mut out);
     out.sort_by(|a, b| a.path.cmp(&b.path).then(a.methods.cmp(&b.methods)));
     out
 }
@@ -234,6 +313,17 @@ pub fn http_request(e: &Endpoint, base_url: &str) -> String {
             c => path.push(c),
         }
     }
+    let query = e
+        .params
+        .iter()
+        .filter(|p| p.location == ParamLocation::Query)
+        .map(|p| format!("{0}={{{{{0}}}}}", p.name))
+        .collect::<Vec<_>>()
+        .join("&");
+    if !query.is_empty() {
+        path.push('?');
+        path.push_str(&query);
+    }
     let mut req = format!(
         "### {} {}\n{} {}{}\n",
         e.handler,
@@ -242,8 +332,11 @@ pub fn http_request(e: &Endpoint, base_url: &str) -> String {
         base_url.trim_end_matches('/'),
         path
     );
-    if matches!(method, "POST" | "PUT" | "PATCH") {
-        req.push_str("Content-Type: application/json\n\n{}\n");
+    if matches!(method, "POST" | "PUT" | "PATCH") || e.body.is_some() {
+        req.push_str(&format!(
+            "Content-Type: application/json\n\n{}\n",
+            e.body.as_deref().unwrap_or("{}")
+        ));
     }
     req
 }
@@ -332,6 +425,8 @@ mod tests {
             handler: "item".into(),
             file: PathBuf::new(),
             line: 0,
+            params: Vec::new(),
+            body: None,
         };
         assert_eq!(http_request(&e, "http://127.0.0.1:5000/"), "### item /items/<int:item_id>\nPOST http://127.0.0.1:5000/items/{{item_id}}\nContent-Type: application/json\n\n{}\n");
         let f = Endpoint {
@@ -341,6 +436,8 @@ mod tests {
             handler: "get_user".into(),
             file: PathBuf::new(),
             line: 0,
+            params: Vec::new(),
+            body: None,
         };
         assert!(http_request(&f, "http://localhost:8000")
             .contains("GET http://localhost:8000/users/{{user_id}}\n"));
@@ -433,6 +530,8 @@ fn additional_routes(file: &Path, text: &str) -> Vec<Endpoint> {
                 handler: handler.syntax().text().to_string(),
                 file: file.into(),
                 line,
+                params: Vec::new(),
+                body: None,
             });
         }
         if active == "Tornado" && name == "Application" {
@@ -454,6 +553,8 @@ fn additional_routes(file: &Path, text: &str) -> Vec<Endpoint> {
                     handler: handler.syntax().text().to_string(),
                     file: file.into(),
                     line,
+                    params: Vec::new(),
+                    body: None,
                 });
             }
         }
@@ -470,5 +571,140 @@ mod additional_framework_fixtures {
         assert_eq!(routes[0].methods, vec!["POST"]);
         let routes=scan_file(Path::new("app.py"),"from aiohttp import web\nroutes=web.RouteTableDef()\n@routes.get('/items')\nasync def items(request):pass\n");
         assert_eq!(routes[0].framework, "aiohttp");
+    }
+}
+
+#[cfg(test)]
+mod project_route_tables {
+    use super::*;
+
+    fn project(files: &[(&str, &str)]) -> Vec<Endpoint> {
+        let files: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|(p, t)| (PathBuf::from(p), t.to_string()))
+            .collect();
+        scan_project(&files)
+    }
+
+    #[test]
+    fn django_includes_expand_recursively_with_joined_prefixes() {
+        let root = "from django.urls import include, path\nfrom blog import urls as blog_urls\nfrom . import views\n\nextra = [\n    path('reports/', views.report),\n]\nurlpatterns = [\n    path('', views.home),\n    path('api/', include('api.urls')),\n    path('blog/', include(blog_urls)),\n    path('extra/', include(extra)),\n    path('inline/', include([path('x/<slug:s>/', views.x)])),\n    path('ns/', include(('shop.urls', 'shop'), namespace='shop')),\n    path('admin/', include('django.contrib.admin.urls')),\n]\n";
+        let api = "from django.urls import include, path\nfrom . import views\nurlpatterns = [\n    path('v1/', include('api.v1_urls')),\n]\n";
+        let v1 = "from django.urls import include, path\nfrom . import views\nurlpatterns = [\n    path('items/<int:pk>/', views.item),\n    path('loop/', include('api.urls')),\n]\n";
+        let blog = "from django.urls import path, re_path\nfrom . import views\nurlpatterns = [\n    re_path(r'^(?P<year>[0-9]{4})/$', views.year),\n]\n";
+        let shop = "from django.urls import path\nfrom . import views\napp_name = 'shop'\nurlpatterns = [path('cart/', views.cart)]\n";
+        let eps = project(&[
+            ("proj/proj/urls.py", root),
+            ("proj/api/urls.py", api),
+            ("proj/api/v1_urls.py", v1),
+            ("proj/blog/urls.py", blog),
+            ("proj/shop/urls.py", shop),
+        ]);
+        let got: Vec<(String, String)> = eps
+            .iter()
+            .map(|e| (e.path.clone(), e.handler.clone()))
+            .collect();
+        let want = [
+            ("/", "views.home"),
+            ("/admin/", "include('django.contrib.admin.urls')"),
+            ("/api/v1/items/<int:pk>/", "views.item"),
+            ("/blog/(?P<year>[0-9]{4})/$", "views.year"),
+            ("/extra/reports/", "views.report"),
+            ("/inline/x/<slug:s>/", "views.x"),
+            ("/ns/cart/", "views.cart"),
+        ];
+        assert_eq!(
+            got,
+            want.iter()
+                .map(|(p, h)| (p.to_string(), h.to_string()))
+                .collect::<Vec<_>>()
+        );
+        let item = eps.iter().find(|e| e.handler == "views.item").unwrap();
+        assert_eq!(item.file, PathBuf::from("proj/api/v1_urls.py"));
+        assert_eq!(item.line, 3);
+        assert_eq!(
+            (
+                item.params[0].name.as_str(),
+                item.params[0].annotation.as_str()
+            ),
+            ("pk", "int")
+        );
+        assert_eq!(
+            eps.iter()
+                .find(|e| e.handler == "views.year")
+                .unwrap()
+                .params[0]
+                .name,
+            "year"
+        );
+    }
+
+    #[test]
+    fn fastapi_signature_parameters_and_body_skeleton() {
+        let models = "from pydantic import BaseModel\nclass Owner(BaseModel):\n    email: str\nclass Item(BaseModel):\n    name: str\n    price: float\n    owner: Owner | None = None\n";
+        let main = "from typing import Annotated\nfrom fastapi import FastAPI, Depends, Query, Request\nfrom .models import Item\napp = FastAPI()\n\n@app.put('/items/{item_id}')\nasync def update(item_id: int, item: Item, request: Request, q: str | None = None, db=Depends(get_db), limit: Annotated[int, Query()] = 10):\n    ...\n\n@app.post('/pair')\ndef pair(a: Item, b: Item):\n    ...\n";
+        let eps = project(&[("app/models.py", models), ("app/main.py", main)]);
+        let update = eps.iter().find(|e| e.handler == "update").unwrap();
+        let params: Vec<String> = update
+            .params
+            .iter()
+            .map(|p| format!("{}:{}:{}", p.name, p.location.as_str(), p.annotation))
+            .collect();
+        assert_eq!(
+            params,
+            [
+                "item_id:path:int",
+                "item:body:Item",
+                "q:query:str | None",
+                "limit:query:int"
+            ]
+        );
+        assert_eq!(
+            http_request(update, "http://127.0.0.1:8000"),
+            "### update /items/{item_id}\nPUT http://127.0.0.1:8000/items/{{item_id}}?q={{q}}&limit={{limit}}\nContent-Type: application/json\n\n{\n  \"name\": \"string\",\n  \"price\": 0.0,\n  \"owner\": {\n    \"email\": \"string\"\n  }\n}\n"
+        );
+        let pair = eps.iter().find(|e| e.handler == "pair").unwrap();
+        assert!(
+            pair.body
+                .as_deref()
+                .unwrap()
+                .starts_with("{\n  \"a\": {\n    \"name\": \"string\""),
+            "{:?}",
+            pair.body
+        );
+        // Flask converters become typed path parameters.
+        let flask = scan_file(
+            Path::new("app.py"),
+            "from flask import Flask\napp = Flask(__name__)\n@app.route('/u/<int:uid>')\ndef u(uid):\n    pass\n",
+        );
+        assert_eq!(flask[0].params[0].annotation, "int");
+        assert_eq!(flask[0].params[0].location, ParamLocation::Path);
+    }
+
+    #[test]
+    fn pyramid_routes_join_view_config_and_add_view() {
+        let init = "from pyramid.config import Configurator\ndef main(global_config, **settings):\n    with Configurator(settings=settings) as config:\n        config.add_route('home', '/')\n        config.add_route('item', '/items/{id}')\n        config.add_route('orphan', 'orphan', request_method='POST')\n        config.add_view(home_view, route_name='home')\n        config.scan()\n";
+        let views = "from pyramid.view import view_config\n\n@view_config(route_name='item', request_method='GET', renderer='json')\ndef item_get(request):\n    pass\n\n@view_config(route_name='item', request_method=('PUT', 'PATCH'))\ndef item_put(request):\n    pass\n";
+        let eps = project(&[("app/__init__.py", init), ("app/views.py", views)]);
+        let got: Vec<(String, String, String)> = eps
+            .iter()
+            .map(|e| (e.methods.join(","), e.path.clone(), e.handler.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("ANY".to_string(), "/".to_string(), "home_view".to_string()),
+                ("GET".into(), "/items/{id}".into(), "item_get".into()),
+                ("PUT,PATCH".into(), "/items/{id}".into(), "item_put".into()),
+                ("POST".into(), "/orphan".into(), "route 'orphan'".into()),
+            ]
+        );
+        assert!(eps.iter().all(|e| e.framework == "Pyramid"));
+        let get = &eps[1];
+        assert_eq!(
+            (get.file.as_path(), get.line),
+            (Path::new("app/views.py"), 3)
+        );
+        assert_eq!(get.params[0].name, "id");
     }
 }
