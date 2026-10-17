@@ -12,6 +12,7 @@ impl IdeApp {
     #[cfg(test)]
     pub(crate) fn testing_handle_action(&mut self, action: crate::actions::Action) {
         self.handle_action(action, &egui::Context::default());
+        self.testing_skip_quit_capture();
     }
     /// Closes the project-trust (or any other) question opened at startup.
     #[cfg(test)]
@@ -44,7 +45,19 @@ impl IdeApp {
         self.shell_managed_window = true;
     }
     pub(crate) fn take_global_quit_request(&mut self) -> bool {
+        if self
+            .shell_quit_after_frame
+            .is_some_and(|frame| self.frame_count <= frame)
+        {
+            return false;
+        }
+        self.shell_quit_after_frame = None;
         std::mem::take(&mut self.shell_global_quit_requested)
+    }
+    /// Unit tests run no frames: skip waiting for the backdrop frame.
+    #[cfg(test)]
+    pub(crate) fn testing_skip_quit_capture(&mut self) {
+        self.shell_quit_after_frame = None;
     }
     pub(crate) fn defer_coordinated_close(&mut self, defer: bool) {
         self.shell_defer_committed_close = defer;
@@ -66,6 +79,11 @@ mod tests {
         app.manage_shell_lifecycle();
         let ctx = egui::Context::default();
         app.handle_action(Action::Exit, &ctx);
+        assert!(
+            !app.take_global_quit_request(),
+            "waits for the backdrop frame"
+        );
+        app.frame_count += 2;
         assert!(app.take_global_quit_request());
         assert!(!app.take_global_quit_request());
         assert!(!app.exit_requested);

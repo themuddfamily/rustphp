@@ -69,6 +69,11 @@ pub(super) struct GlobalQuit {
     committed: bool,
     delivered: bool,
     deliveries: Vec<ipc::ControlDelivery>,
+    /// A first Prepare waits one frame so the window captures its ordinary
+    /// contents as the backdrop of the Quit prompt.
+    deferred: Vec<ipc::IncomingControl>,
+    deferred_frames: u8,
+    backdrop_for: Option<String>,
 }
 impl Default for GlobalQuit {
     fn default() -> Self {
@@ -81,6 +86,9 @@ impl Default for GlobalQuit {
             committed: false,
             delivered: false,
             deliveries: Vec::new(),
+            deferred: Vec::new(),
+            deferred_frames: 0,
+            backdrop_for: None,
         }
     }
 }
@@ -238,7 +246,31 @@ impl GlobalQuit {
                     false
                 }
             });
+        // The capture shows the frame after the request; it arrives a frame
+        // later still. Hold the Prepare until then (bounded).
+        let mut queue = Vec::new();
+        if !self.deferred.is_empty() {
+            self.deferred_frames = self.deferred_frames.saturating_sub(1);
+            if app.has_quit_backdrop() || self.deferred_frames == 0 {
+                queue = std::mem::take(&mut self.deferred);
+            }
+        }
         while let Some(incoming) = server.try_recv_control() {
+            let transaction = &incoming.request.transaction_id;
+            if matches!(incoming.request.quit_control, ipc::QuitControl::Prepare)
+                && !app.coordinated_quit_active()
+                && !app.has_quit_backdrop()
+                && self.backdrop_for.as_ref() != Some(transaction)
+            {
+                self.backdrop_for = Some(transaction.clone());
+                app.request_quit_backdrop();
+                self.deferred.push(incoming);
+                self.deferred_frames = 3;
+                continue;
+            }
+            queue.push(incoming);
+        }
+        for incoming in queue {
             let status = self.control(app, server, own_token, &incoming);
             let committed = matches!(status, ipc::ControlStatus::Committed { .. });
             if committed {
