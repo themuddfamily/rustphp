@@ -325,6 +325,12 @@ impl IdeShell {
 
 impl eframe::App for IdeShell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // `RUSTPY_DEBUG_REPAINT=1`: log why each frame was painted (the
+        // `request_repaint*` call sites), to find what keeps an idle IDE busy.
+        static DEBUG_REPAINT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *DEBUG_REPAINT.get_or_init(|| std::env::var_os("RUSTPY_DEBUG_REPAINT").is_some()) {
+            log::info!("repaint causes: {:?}", ctx.repaint_causes());
+        }
         self.serve(ctx);
         self.request_global_quit();
     }
