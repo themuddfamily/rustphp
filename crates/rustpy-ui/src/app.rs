@@ -12987,8 +12987,18 @@ impl eframe::App for IdeApp {
                 .and_then(|value| value.parse::<f64>().ok())
                 .filter(|delay| delay.is_finite() && (0.0..=90.0).contains(delay))
                 .unwrap_or(2.5);
-            let screenshot_deadline = 20.0_f64.max(screenshot_delay + 15.0);
+            // Performance runs opt in to an adaptive capture: wait for the
+            // whole input script (a slow UI takes longer to replay it) up to
+            // an explicit deadline under the wrapper's own timeout.
+            let await_script = std::env::var_os("RUSTPY_SMOKE_AWAIT_SCRIPT").is_some();
+            let screenshot_deadline = std::env::var("RUSTPY_SMOKE_DEADLINE")
+                .ok()
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|deadline| deadline.is_finite() && *deadline > 0.0)
+                .unwrap_or(0.0)
+                .max(20.0_f64.max(screenshot_delay + 15.0));
             if elapsed > screenshot_delay
+                && (!await_script || self.input_player.as_ref().is_none_or(|p| p.is_finished()))
                 && self.actions_on_start.is_empty()
                 && self.frame_count.is_multiple_of(7)
                 && !self.screenshot_requested

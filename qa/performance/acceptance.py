@@ -23,9 +23,22 @@ def evaluate(rows, run):
         checks.append(dict(name=name, passed=bool(ok), observed=observed, required=required))
     valid = [r for r in rows if r.get("schema") == 1 and r.get("pid") == run.get("app_pid")]
     check("trace_identity", len(valid) == len(rows) and bool(valid))
-    check("bounded_trace", len(rows) < 100_000)
     def data(kind):
         return [r["data"] for r in valid if r.get("kind") == kind]
+    max_rows = run.get("trace_max_rows", 100_000)
+    truncated = bool(data("trace_truncated"))
+    check("bounded_trace", not truncated and len(rows) < max_rows, {"rows":len(rows),"truncated":truncated}, f"<{max_rows} rows, no trace_truncated row")
+    # `mark` steps of the input script: a step that never ran is "not
+    # reached" and fails, instead of being silently absent evidence.
+    reached = {v.get("label") for v in data("script_step")}
+    expected_steps = run.get("script_steps", [])
+    missing = [step for step in expected_steps if step not in reached]
+    check("script_steps_reached", not missing, {"not reached":missing} if missing else "all reached", expected_steps)
+    def gated(step, ok, observed=None):
+        """A check whose script step never ran reports "not reached"."""
+        if step in expected_steps and step not in reached:
+            return False, "not reached"
+        return ok, observed
     check("app_process_identity", run.get("app_pid_verified") and run.get("app_executable_sha256") == run.get("binary_sha256") and bool(run.get("binary_sha256")))
     first = next((r["epoch_ns"] for r in valid if r.get("kind") == "first_frame"), None)
     cold = (first-run["app_start_epoch_ns"])/1e6 if first is not None and run.get("app_start_epoch_ns") is not None else None
@@ -45,9 +58,19 @@ def evaluate(rows, run):
         check("full_project_index", any(not v["busy"] and v["files"] >= expected for v in indexes), max((v["files"] for v in indexes), default=0), expected)
         pending = False
         frames_during_index = 0
+        counted_during_index = 0
+        busy_frames = None
         for row in valid:
-            if row.get("kind") == "index": pending = row["data"]["busy"]
+            if row.get("kind") == "index":
+                # Index rows carry the total completed frames, so busy
+                # intervals stay measurable when `frame` rows are count-only.
+                frames = row["data"].get("frames")
+                if pending and busy_frames is not None and frames is not None:
+                    counted_during_index += max(0, frames-busy_frames)
+                pending = row["data"]["busy"]
+                busy_frames = frames if pending else None
             elif pending and row.get("kind") == "frame": frames_during_index += 1
+        frames_during_index = max(frames_during_index, counted_during_index)
         check("background_indexing", frames_during_index > 0, frames_during_index, "completed native UI frames while index busy")
         modes = [r for r in valid if r.get("kind") == "mode"]
         power = False
@@ -60,13 +83,15 @@ def evaluate(rows, run):
             elif power and row.get("kind") == "analysis_start" and not row["data"].get("cancelled",False): power_violation = True
         first_power = next((i for i,r in enumerate(modes) if r["data"]["power_save"]), None)
         resumed = first_power is not None and any(not r["data"]["power_save"] for r in modes[first_power+1:])
-        check("power_save_suppresses_analysis", saw_power and resumed and not power_violation)
-        check("invalidate_caches", bool(data("caches_invalidated")))
+        ok, observed = gated("power-save-off", saw_power and resumed and not power_violation)
+        ok, observed = gated("power-save-on", ok, observed)
+        check("power_save_suppresses_analysis", ok, observed)
+        check("invalidate_caches", *gated("invalidate-caches", bool(data("caches_invalidated"))))
         check("watcher_coverage", bool(data("watcher_ready")) and not data("watcher_unavailable"))
         for kind, name, limit in (("typing_frame","typing_p95_ms",16),("completion_popup","completion_p95_ms",100)):
             values = [v["ms"] for v in data(kind)]
             p95 = percentile(values) if values else None
-            check(name, len(values) >= 20 and p95 < limit, {"samples":len(values),"p95":p95}, f">=20 samples, p95<{limit}")
+            check(name, *gated("typing", len(values) >= 20 and p95 < limit, {"samples":len(values),"p95":p95}), f">=20 samples, p95<{limit}")
         check("typing_document", bool(data("typing_frame")) and all(v.get("document_lines",0) >= 5000 and not v.get("large_file",True) for v in data("typing_frame")), None, "focused non-large 5k-line editor; excludes modal typing and plain-text fallback")
         check("peak_app_tree_rss_bytes", 0 < run.get("peak_app_rss_bytes",0) <= run.get("peak_app_tree_rss_bytes",0) < LIMITS["peak_tree_rss_bytes"], {"app":run.get("peak_app_rss_bytes"),"app_tree":run.get("peak_app_tree_rss_bytes"),"owned_tree_safety":run.get("peak_tree_rss_bytes")}, "<1000000000; verified RustPy plus descendants, excluding wrapper/Xvfb")
         sent = run.get("watcher_write_epoch_ns")

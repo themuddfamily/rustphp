@@ -18,7 +18,11 @@
 //! type hello               # text input, one character per frame
 //! typefast hello           # the whole string in one event
 //! paste echo a\necho b     # clipboard paste (\n = newline)
+//! mark power-save          # records that the script reached this point
 //! ```
+//!
+//! `mark` emits a `script_step` row into the opt-in performance trace, so an
+//! acceptance driver can tell a step that ran from one that was never reached.
 
 use std::collections::VecDeque;
 
@@ -44,6 +48,8 @@ pub enum Step {
     Paste(String),
     /// Sets the held modifiers without other input.
     Mods(Modifiers),
+    /// A named progress marker for the performance trace; no input.
+    Mark(String),
 }
 
 fn parse_mods(words: &[&str]) -> Modifiers {
@@ -164,6 +170,13 @@ pub fn parse(src: &str) -> Result<VecDeque<Step>, String> {
                     .trim_start()
                     .replace("\\n", "\n"),
             )),
+            "mark" => {
+                let label = line.trim_start_matches("mark").trim();
+                if label.is_empty() {
+                    return Err(format!("line {}: mark label missing", n + 1));
+                }
+                out.push_back(Step::Mark(label.to_string()));
+            }
             other => return Err(format!("line {}: unknown command `{other}`", n + 1)),
         }
     }
@@ -310,6 +323,9 @@ impl InputPlayer {
             Step::Text(t) => raw.events.push(Event::Text(t)),
             Step::Paste(t) => raw.events.push(Event::Paste(t)),
             Step::Mods(m) => self.set_mods(raw, m),
+            Step::Mark(label) => {
+                crate::performance_trace::event("script_step", serde_json::json!({"label":label}))
+            }
         }
         !self.steps.is_empty() || now < self.wait_until
     }
@@ -486,5 +502,19 @@ mod tests {
         };
         assert!(!p.feed(&mut raw));
         assert_eq!(raw.events, vec![Event::PointerMoved(Pos2::new(6.0, 6.0))]);
+    }
+
+    #[test]
+    fn marks_are_named_steps_without_input() {
+        let steps = parse("mark power save on\nkey Escape").unwrap();
+        assert_eq!(steps[0], Step::Mark("power save on".into()));
+        assert!(parse("mark").is_err(), "a mark needs a label");
+        let mut p = InputPlayer::new(steps);
+        let mut raw = RawInput {
+            time: Some(0.0),
+            ..Default::default()
+        };
+        assert!(p.feed(&mut raw), "the key step remains");
+        assert!(raw.events.is_empty(), "a mark sends no input");
     }
 }
