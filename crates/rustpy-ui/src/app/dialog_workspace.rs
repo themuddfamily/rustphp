@@ -360,6 +360,7 @@ impl IdeApp {
         {
             return Err("Code Style quote style must be preserve, single or double".into());
         }
+        self.settings.path_variables.validate()?;
         Ok(())
     }
     fn rebuild_dialog_caches(&mut self) {

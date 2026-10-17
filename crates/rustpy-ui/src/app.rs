@@ -259,6 +259,7 @@ mod services_workspace;
 mod session_ui;
 mod settings_sync;
 mod settings_ui;
+mod path_variables_ui;
 mod shared_index_workspace;
 mod shell_lifecycle;
 mod signature_ui;
@@ -4214,8 +4215,12 @@ impl IdeApp {
 
     /// Values of the `$FilePath$`-style macros of External Tools / File Watchers.
     /// Expands `$FilePath$`-style macros (run configuration parameters and working directory).
+    /// Path variables (`$USER_HOME$`, `$PROJECT_DIR$`, Settings › Path Variables) expand too.
     fn expand_macros(&self, text: &str, file: Option<&Path>) -> String {
-        crate::plugin_host::expand_macros_verbatim(text, &self.macro_values(file))
+        // Path variables first, so file names containing `$…$` are not expanded again.
+        let text = rustpy_settings::path_variables::active()
+            .expand(text, self.project.as_ref().map(|p| p.root.as_path()));
+        crate::plugin_host::expand_macros_verbatim(&text, &self.macro_values(file))
     }
 
     fn macro_values(&self, file: Option<&Path>) -> Vec<(&'static str, String)> {

@@ -458,8 +458,12 @@ impl ProjectModel {
             .or(self.language_level)
     }
 
-    /// Absolute paths for a model read from disk.
+    /// Absolute paths for a model read from disk. Paths written with a path
+    /// variable (`$NAME$/rest`) use the IDE's current definition; one that is
+    /// not defined stays as written (see [`undefined_path_variables`]).
     fn resolved(mut self, project: &Path) -> ProjectModel {
+        let vars = rustpy_settings::path_variables::active();
+        let resolve = |project: &Path, stored: &Path| resolve_stored(&vars, project, stored);
         if let Some(sdk) = &mut self.sdk {
             *sdk = resolve(project, sdk);
         }
@@ -480,8 +484,11 @@ impl ProjectModel {
     }
 
     /// Paths as written to disk: relative to the project when they are inside it or
-    /// share a parent directory with it, else absolute; `/` separators.
+    /// share a parent directory with it below any path variable's folder, else
+    /// `$NAME$/rest` under a path variable, else absolute; `/` separators.
     fn relative_to(&self, project: &Path) -> ProjectModel {
+        let vars = rustpy_settings::path_variables::active();
+        let relativize = |project: &Path, path: &Path| store_path(&vars, project, path);
         let mut m = self.clone();
         if let Some(sdk) = &mut m.sdk {
             *sdk = relativize(project, sdk);
@@ -542,6 +549,70 @@ pub fn content_root_problem(project: &Path, root: &Path, others: &[PathBuf]) -> 
                 && (inside(root, o, &root_real, &real(o)) || inside(o, root, &real(o), &root_real))
         })
         .map(|o| format!("it overlaps the content root {}", o.display()))
+}
+
+/// [`resolve`], first replacing a leading defined `$NAME$`. A path that
+/// starts with an undefined variable is kept verbatim, so saving the project
+/// again does not lose it.
+fn resolve_stored(
+    vars: &rustpy_settings::path_variables::PathVariables,
+    project: &Path,
+    stored: &Path,
+) -> PathBuf {
+    let text = stored.to_string_lossy();
+    if rustpy_settings::path_variables::leading_variable(&text).is_some() {
+        return match vars.expand_path(&text, Some(project)) {
+            Some(path) => resolve(project, &path),
+            None => stored.to_path_buf(),
+        };
+    }
+    resolve(project, stored)
+}
+
+/// How `path` is written to `project.json`: relative inside the project; for
+/// a path outside it, a path variable whose folder is at least as deep as the
+/// folder the path shares with the project (`$USER_HOME$/.pyenv/…` rather
+/// than `../../.pyenv/…`), else [`relativize`].
+fn store_path(
+    vars: &rustpy_settings::path_variables::PathVariables,
+    project: &Path,
+    path: &Path,
+) -> PathBuf {
+    if path.starts_with(project) || rustpy_settings::path_variables::leading_variable(&path.to_string_lossy()).is_some() {
+        return relativize(project, path);
+    }
+    if let Some((collapsed, depth)) = vars.collapse(path, None) {
+        let shared = project
+            .components()
+            .zip(path.components())
+            .take_while(|(a, b)| a == b)
+            .filter(|(a, _)| matches!(a, Component::Normal(_)))
+            .count();
+        if depth >= shared {
+            return PathBuf::from(collapsed);
+        }
+    }
+    relativize(project, path)
+}
+
+/// Path variables (`$NAME$`) that `.rustpy/project.json` and the shared run
+/// configurations use but the IDE does not define (nor ignores); `other_macro`
+/// names `$…$` macros of run configurations that are not path variables.
+/// Sorted, without duplicates; unreadable files contribute nothing.
+pub fn undefined_path_variables(project: &Path, other_macro: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let vars = rustpy_settings::path_variables::active();
+    let mut out = Vec::new();
+    for file in [
+        ProjectModel::path_for(project),
+        crate::config::RunConfigStore::path_for(project),
+    ] {
+        let Ok(bytes) = std::fs::read(&file) else { continue };
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
+        out.extend(vars.undefined_in_json(&value, other_macro));
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// `stored` (relative to `project`, or absolute) as an absolute, lexically
@@ -963,5 +1034,65 @@ mod checked_workspace_migration_tests {
         assert!(error.contains("workspace.json"));
         assert_eq!(std::fs::read(&path).unwrap(), b"broken legacy roots");
         assert!(!ProjectModel::path_for(dir.path()).exists());
+    }
+}
+
+#[cfg(test)]
+mod path_variable_tests {
+    use super::*;
+    use rustpy_settings::path_variables::{PathVariable, PathVariables};
+
+    #[test]
+    fn paths_outside_the_project_round_trip_through_path_variables() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let project = base.join("work").join("app");
+        let vars = PathVariables {
+            variables: vec![PathVariable {
+                name: "PV_SDKS".into(),
+                path: base.join("sdks"),
+            }],
+            ignored: Vec::new(),
+        };
+        let interpreter = base.join("sdks").join("py311").join("bin").join("python");
+        let stored = store_path(&vars, &project, &interpreter);
+        assert_eq!(stored, PathBuf::from("$PV_SDKS$/py311/bin/python"));
+        assert_eq!(resolve_stored(&vars, &project, &stored), interpreter);
+        // A sibling below the variable's folder level stays relative.
+        let sibling = base.join("work").join("lib");
+        assert_eq!(store_path(&vars, &project, &sibling), PathBuf::from("../lib"));
+        // Inside the project: relative as before.
+        assert_eq!(
+            store_path(&vars, &project, &project.join("src")),
+            PathBuf::from("src")
+        );
+        // Undefined: kept verbatim in both directions.
+        let undefined = PathBuf::from("$PV_UNDEFINED$/x");
+        assert_eq!(resolve_stored(&vars, &project, &undefined), undefined);
+        assert_eq!(store_path(&vars, &project, &undefined), undefined);
+    }
+
+    #[test]
+    fn undefined_path_variables_survive_load_and_save_and_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("app");
+        std::fs::create_dir_all(project.join(PROJECT_DIR_NAME)).unwrap();
+        std::fs::write(
+            ProjectModel::path_for(&project),
+            r#"{"sdk":"$PV_NOT_DEFINED$/bin/python","source_roots":["src"]}"#,
+        )
+        .unwrap();
+        let mut model = ProjectModel::try_load(&project).unwrap();
+        assert_eq!(model.sdk, Some(PathBuf::from("$PV_NOT_DEFINED$/bin/python")));
+        assert_eq!(model.source_roots, vec![project.join("src")]);
+        model.test_roots.push(project.join("tests"));
+        model.save(&project).unwrap();
+        let text = std::fs::read_to_string(ProjectModel::path_for(&project)).unwrap();
+        assert!(text.contains("$PV_NOT_DEFINED$/bin/python"), "{text}");
+        assert_eq!(
+            undefined_path_variables(&project, &|_| false),
+            vec!["PV_NOT_DEFINED".to_string()]
+        );
+        assert!(undefined_path_variables(&project, &|name| name == "PV_NOT_DEFINED").is_empty());
     }
 }

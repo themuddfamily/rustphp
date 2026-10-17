@@ -190,7 +190,12 @@ fn macro_value(name: &str, ctx: &MacroContext) -> Option<String> {
         }
         .to_string(),
         "TempDir" => path_text(&std::env::temp_dir()),
-        _ => return None,
+        // Settings › Path Variables (`$USER_HOME$`, user-defined folders).
+        _ => {
+            return rustpy_settings::path_variables::active()
+                .value(name, root)
+                .map(|p| path_text(&p))
+        }
     })
 }
 
@@ -208,7 +213,7 @@ pub fn expand_macros(text: &str, ctx: &MacroContext) -> String {
             continue;
         }
         let name_len = after
-            .find(|c: char| !c.is_ascii_alphanumeric())
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
             .unwrap_or(after.len());
         if name_len > 0 && after[name_len..].starts_with('$') {
             if let Some(v) = macro_value(&after[..name_len], ctx) {
@@ -638,6 +643,30 @@ mod tests {
         c: &MacroContext,
     ) -> Result<Invocation, InvocationError> {
         build_invocation(program, args, dir, c, |_| false)
+    }
+
+    #[test]
+    fn path_variables_expand_like_macros() {
+        use rustpy_settings::path_variables::{install, PathVariable, PathVariables};
+        // A name no other test uses: the definitions are process-wide.
+        install(&PathVariables {
+            variables: vec![PathVariable {
+                name: "PV_TOOLS_SDK".into(),
+                path: PathBuf::from("/opt/pv-tools-sdk"),
+            }],
+            ignored: Vec::new(),
+        });
+        let ctx = MacroContext {
+            project_root: Some(PathBuf::from("/actual")),
+            ..Default::default()
+        };
+        assert_eq!(
+            expand_macros("$PV_TOOLS_SDK$/bin --root=$PROJECT_DIR$ $PV_UNDEFINED$", &ctx),
+            "/opt/pv-tools-sdk/bin --root=/actual $PV_UNDEFINED$"
+        );
+        let inv = build("$PV_TOOLS_SDK$/bin/tool", "$FilePath$", "$PV_TOOLS_SDK$", &ctx).unwrap();
+        assert_eq!(inv.program, PathBuf::from("/opt/pv-tools-sdk/bin/tool"));
+        assert_eq!(inv.working_dir, Some(PathBuf::from("/opt/pv-tools-sdk")));
     }
 
     #[test]
