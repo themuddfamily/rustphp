@@ -261,3 +261,108 @@ fn html_tag_attribute_and_explicit_selection_completion_remain_available() {
         "explicit selected Enter is distinct from ordinary punctuation"
     );
 }
+
+fn ctrl_space() -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: Some(egui::Key::Space),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    }
+}
+
+fn lookup_labels(app: &IdeApp) -> Vec<String> {
+    app.completion
+        .items
+        .iter()
+        .map(|item| item.label.to_string())
+        .collect()
+}
+
+#[test]
+fn ctrl_space_shows_drawn_lookups_through_real_action_dispatch() {
+    for (name, source, expected) in [
+        ("Dockerfile", "", "FROM"),
+        ("Dockerfile", "FROM python:3.12\nEXP", "EXPOSE"),
+        (".dockerignore", "ven", "venv"),
+        (".dockerignore", "Dock", "Dockerfile"),
+        (".dockerignore", ".py", ".pytest_cache"),
+        (".gitignore", ".py", ".pytest_cache/"),
+        ("pyproject.toml", "[tool", "[tool.ruff]"),
+        // The shared lookup path also serves Python and web documents.
+        ("index.html", "<scr", "script"),
+        (
+            "views.py",
+            "def reverse_url(name):\n    return name\n\n\nx = rev",
+            "reverse_url",
+        ),
+    ] {
+        let (_root, mut app, ctx) = document(name, source);
+        assert!(!app.completion.visible);
+        // The real keymap → global shortcut → action dispatch → provider →
+        // editor frame that draws the lookup.
+        frame(&mut app, &ctx, 0.04, vec![ctrl_space()]);
+        frame(&mut app, &ctx, 0.08, vec![]);
+        frame(&mut app, &ctx, 0.5, vec![]);
+        let index = app.active.unwrap();
+        assert_eq!(
+            app.tabs[index].state.doc.text(),
+            source,
+            "{name}: Ctrl+Space must not edit the document"
+        );
+        assert!(
+            app.completion.visible && app.completion.explicit,
+            "{name} {source:?}: explicit lookup open"
+        );
+        assert!(
+            app.completion.rect.is_some(),
+            "{name} {source:?}: lookup drawn on screen"
+        );
+        assert!(
+            lookup_labels(&app).iter().any(|label| label == expected),
+            "{name} {source:?}: {:?}",
+            lookup_labels(&app)
+        );
+    }
+}
+
+#[test]
+fn typing_auto_pops_drawn_lookups_in_non_python_documents() {
+    for (name, before, typed, expected) in [
+        ("Dockerfile", "FROM python\n", "RU", "RUN"),
+        (".dockerignore", "", "ven", "venv"),
+        (".gitignore", "", "__py", "__pycache__/"),
+        ("pyproject.toml", "[project]\n", "requ", "requires-python"),
+        ("docker-compose.yml", "", "serv", "services:"),
+        ("index.html", "", "<scr", "script"),
+        ("style.css", "a { ", "backg", "background"),
+    ] {
+        let (_root, mut app, ctx) = document(name, before);
+        let mut time = 0.04;
+        for character in typed.chars() {
+            frame(
+                &mut app,
+                &ctx,
+                time,
+                vec![egui::Event::Text(character.to_string())],
+            );
+            // Let the auto-popup timer fire between keystrokes.
+            frame(&mut app, &ctx, time + 0.02, vec![]);
+            time += 0.04;
+        }
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.doc.text(),
+            format!("{before}{typed}")
+        );
+        assert!(
+            app.completion.visible && app.completion.rect.is_some(),
+            "{name} {typed:?}: automatic lookup drawn"
+        );
+        assert!(
+            lookup_labels(&app).iter().any(|label| label == expected),
+            "{name} {typed:?}: {:?}",
+            lookup_labels(&app)
+        );
+    }
+}
