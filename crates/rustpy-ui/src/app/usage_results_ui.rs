@@ -1,6 +1,18 @@
 //! Find Usages sessions: independently pinned results, options, preview and rerun.
 use super::*;
 use rustpy_search::usages::results::{Group, Hit, Options, Scope, Session, View};
+use rustpy_settings::scopes::ScopeSelection;
+
+/// Scope chooser rows; the last one defers to the shared Settings → Scopes model.
+const SCOPE_LABELS: [&str; 6] = [
+    "Project",
+    "Current file",
+    "Directory",
+    "Open files",
+    "Custom paths",
+    "Named scope",
+];
+const NAMED_SCOPE: usize = 5;
 
 #[derive(Clone, Debug)]
 pub(super) struct Target {
@@ -18,6 +30,7 @@ struct Saved {
     options: Options,
     scope_choice: usize,
     scope_paths: String,
+    scope_selection: ScopeSelection,
 }
 pub(super) struct UsageUi {
     pub options: Options,
@@ -44,6 +57,7 @@ pub(super) struct UsageUi {
     pub(super) settings: bool,
     scope_choice: usize,
     scope_paths: String,
+    scope_selection: ScopeSelection,
     export_path: String,
 }
 impl Default for UsageUi {
@@ -73,6 +87,7 @@ impl Default for UsageUi {
             settings: false,
             scope_choice: 0,
             scope_paths: String::new(),
+            scope_selection: ScopeSelection::default(),
             export_path: "usages.tsv".into(),
         }
     }
@@ -93,6 +108,7 @@ impl UsageUi {
                     options: self.options.clone(),
                     scope_choice: self.scope_choice,
                     scope_paths: self.scope_paths.clone(),
+                    scope_selection: self.scope_selection.clone(),
                 };
             }
         }
@@ -125,6 +141,7 @@ impl UsageUi {
             options: self.options.clone(),
             scope_choice: self.scope_choice,
             scope_paths: self.scope_paths.clone(),
+            scope_selection: self.scope_selection.clone(),
             ..Default::default()
         });
         self.active_pin = Some(self.pinned.len() - 1);
@@ -174,9 +191,38 @@ impl IdeApp {
                     .collect(),
             ),
             4 => Scope::Custom(paths()),
+            NAMED_SCOPE => self.usage_named_scope(),
             _ => Scope::Project,
         };
         options
+    }
+    /// Resolves the chosen Settings → Scopes selection with the same compiler and
+    /// captured context as Find in Files and Rename; an invalid scope admits nothing.
+    fn usage_named_scope(&self) -> Scope {
+        let selection = &self.usage_ui.scope_selection;
+        let label = self.settings.scopes.label(selection);
+        let Ok(compiled) = self.settings.scopes.compile(selection) else {
+            return Scope::Named(label, Default::default());
+        };
+        let mut files = self.project_files();
+        files.extend(self.tabs.iter().filter_map(|tab| tab.state.path.clone()));
+        let mut context = self.capture_scope_context();
+        if context.project_files.is_empty() {
+            let scope = self.project_scope();
+            let mut project: Vec<_> = files
+                .iter()
+                .filter(|path| scope.as_ref().is_some_and(|scope| scope.contains(path)))
+                .cloned()
+                .collect();
+            project.sort();
+            project.dedup();
+            context.project_files = std::sync::Arc::new(project);
+        }
+        let admitted = files
+            .into_iter()
+            .filter(|path| compiled.matches(path, &context))
+            .collect();
+        Scope::Named(label, std::sync::Arc::new(admitted))
     }
     pub(super) fn rerun_usages(&mut self) {
         let Some(target) = self.usage_ui.target.clone() else {
@@ -314,6 +360,7 @@ impl IdeApp {
             state.options = saved.options;
             state.scope_choice = saved.scope_choice;
             state.scope_paths = saved.scope_paths;
+            state.scope_selection = saved.scope_selection;
             state.selected = None;
             state.row_focus = None;
             state.active_pin = Some(index);
@@ -349,9 +396,13 @@ impl IdeApp {
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut state.options.strings, "Strings"); ui.checkbox(&mut state.options.comments, "Comments"); ui.checkbox(&mut state.options.text_occurrences, "All text occurrences");
-                    egui::ComboBox::from_id_salt("usage_scope").selected_text(["Project", "Current file", "Directory", "Open files", "Custom paths"][state.scope_choice]).show_ui(ui, |ui| {
-                        for (index, label) in ["Project", "Current file", "Directory", "Open files", "Custom paths"].iter().enumerate() { ui.selectable_value(&mut state.scope_choice, index, *label); }
+                    egui::ComboBox::from_id_salt("usage_scope").selected_text(SCOPE_LABELS[state.scope_choice]).show_ui(ui, |ui| {
+                        for (index, label) in SCOPE_LABELS.iter().enumerate() { ui.selectable_value(&mut state.scope_choice, index, *label); }
                     });
+                    if state.scope_choice == NAMED_SCOPE {
+                        let names = self.scope_names();
+                        super::scope_ui::scope_selector(ui, &mut state.scope_selection, &names, "usage_named_scope");
+                    }
                 });
                 if matches!(state.scope_choice, 2 | 4) { ui.label("Directory / custom files or directories, separated by semicolons (relative to project):"); ui.text_edit_singleline(&mut state.scope_paths); }
                 ui.small("Dynamic and text occurrences are candidates, not proof that two symbols have the same owner.");
@@ -853,6 +904,62 @@ mod tests {
         assert_eq!(
             app.usage_options(Path::new("/source.py")).scope,
             Scope::OpenFiles(Vec::new())
+        );
+    }
+    #[test]
+    fn named_scope_choice_filters_usages_and_is_remembered_by_pins() {
+        use rustpy_settings::scopes::NamedScope;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let source = root.join("a.py");
+        let inside = root.join("uses.py");
+        let outside = root.join("other.py");
+        std::fs::write(&source, "value = 1\n").unwrap();
+        std::fs::write(&inside, "from a import value\nprint(value)\n").unwrap();
+        std::fs::write(&outside, "from a import value\nprint(value)\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(&root);
+        settings.scopes.named.push(NamedScope {
+            name: "Uses only".into(),
+            pattern: "file:uses.py".into(),
+            color: None,
+        });
+        let mut app = IdeApp::new(settings, Some(root.clone()));
+        app.open_file(&source);
+        let search = |app: &mut IdeApp| {
+            let options = app.usage_options(&source);
+            app.sync_analysis_now();
+            let (analysis, file) = app.analysis_file(app.active.unwrap()).unwrap();
+            rustpy_search::usages::results::search(
+                &analysis,
+                &file,
+                TextSize::new(0),
+                &app.project_files(),
+                &options,
+                &rustpy_core::ProgressReporter::new(),
+            )
+            .unwrap()
+        };
+        let project = search(&mut app);
+        assert!(project.iter().any(|hit| hit.usage.path == outside));
+        app.usage_ui.scope_choice = NAMED_SCOPE;
+        app.usage_ui.scope_selection = ScopeSelection::Named("Uses only".into());
+        let options = app.usage_options(&source);
+        assert!(options.scope.contains(&inside));
+        assert!(!options.scope.contains(&outside));
+        let scoped = search(&mut app);
+        assert!(!scoped.is_empty());
+        assert!(scoped.iter().all(|hit| hit.usage.path == inside));
+        // An unknown scope admits nothing rather than silently widening to Project.
+        app.usage_ui.scope_selection = ScopeSelection::Named("Missing".into());
+        assert!(search(&mut app).is_empty());
+        app.usage_ui.scope_selection = ScopeSelection::Named("Uses only".into());
+        deliver(&mut app, "scoped", vec![hit("print(value)", false)]);
+        app.usage_ui.pin();
+        assert_eq!(app.usage_ui.pinned[0].scope_choice, NAMED_SCOPE);
+        assert_eq!(
+            app.usage_ui.pinned[0].scope_selection,
+            ScopeSelection::Named("Uses only".into())
         );
     }
 }
