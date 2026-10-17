@@ -202,7 +202,7 @@ fn actual_global_task_retirement_during_project_tab_traversal() {
             .nodes
             .iter()
             .any(|(_, node)| node.role() == egui::accesskit::Role::Button
-                && node.label() == Some("×")),
+                && node.label() == Some("Cancel owned V7 traversal inventory discriminator")),
         "actual visible task cancel Button was painted"
     );
     eprintln!(

@@ -1141,5 +1141,22 @@
   "Balloon": "Bulle",
   "Sticky balloon": "Bulle persistante",
   "Tool window balloon": "Bulle de fenêtre d’outils",
-  "No popup": "Pas de fenêtre contextuelle"
+  "No popup": "Pas de fenêtre contextuelle",
+  "Save Current Layout As…": "Enregistrer la disposition actuelle sous…",
+  "Store Current Layout as Default": "Enregistrer la disposition actuelle par défaut",
+  "Restore Default Layout": "Rétablir la disposition par défaut",
+  "Restore Factory Default Layout": "Rétablir la disposition d'usine",
+  "Restore Layout…": "Rétablir une disposition…",
+  "Delete Layout…": "Supprimer une disposition…",
+  "Save Current Layout As": "Enregistrer la disposition actuelle sous",
+  "Layout name": "Nom de la disposition",
+  "Restore Layout": "Rétablir une disposition",
+  "Delete Layout": "Supprimer une disposition",
+  "Apply / Restore {name}": "Appliquer / rétablir {name}",
+  "Delete layout {name}": "Supprimer la disposition {name}",
+  "Layout '{name}' saved": "Disposition « {name} » enregistrée",
+  "Layout '{name}' deleted": "Disposition « {name} » supprimée",
+  "Current layout stored as the default layout": "Disposition actuelle enregistrée comme disposition par défaut",
+  "No saved layouts (Window › Layouts › Save Current Layout As…)": "Aucune disposition enregistrée (Fenêtre › Dispositions › Enregistrer la disposition actuelle sous…)",
+  "Cancel {task}": "Annuler {task}"
 }

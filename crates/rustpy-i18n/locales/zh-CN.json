@@ -1113,5 +1113,22 @@
   "Balloon": "气泡",
   "Sticky balloon": "粘滞气泡",
   "Tool window balloon": "工具窗口气泡",
-  "No popup": "无弹出窗口"
+  "No popup": "无弹出窗口",
+  "Save Current Layout As…": "将当前布局另存为…",
+  "Store Current Layout as Default": "将当前布局存储为默认布局",
+  "Restore Default Layout": "恢复默认布局",
+  "Restore Factory Default Layout": "恢复出厂默认布局",
+  "Restore Layout…": "恢复布局…",
+  "Delete Layout…": "删除布局…",
+  "Save Current Layout As": "将当前布局另存为",
+  "Layout name": "布局名称",
+  "Restore Layout": "恢复布局",
+  "Delete Layout": "删除布局",
+  "Apply / Restore {name}": "应用 / 恢复 {name}",
+  "Delete layout {name}": "删除布局 {name}",
+  "Layout '{name}' saved": "布局“{name}”已保存",
+  "Layout '{name}' deleted": "布局“{name}”已删除",
+  "Current layout stored as the default layout": "当前布局已存储为默认布局",
+  "No saved layouts (Window › Layouts › Save Current Layout As…)": "没有已保存的布局（窗口 › 布局 › 将当前布局另存为…）",
+  "Cancel {task}": "取消 {task}"
 }

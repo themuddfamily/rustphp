@@ -1141,5 +1141,22 @@
   "Balloon": "Globo",
   "Sticky balloon": "Globo fijo",
   "Tool window balloon": "Globo de ventana de herramientas",
-  "No popup": "Sin ventana emergente"
+  "No popup": "Sin ventana emergente",
+  "Save Current Layout As…": "Guardar el diseño actual como…",
+  "Store Current Layout as Default": "Guardar el diseño actual como predeterminado",
+  "Restore Default Layout": "Restaurar el diseño predeterminado",
+  "Restore Factory Default Layout": "Restaurar el diseño predeterminado de fábrica",
+  "Restore Layout…": "Restaurar diseño…",
+  "Delete Layout…": "Eliminar diseño…",
+  "Save Current Layout As": "Guardar el diseño actual como",
+  "Layout name": "Nombre del diseño",
+  "Restore Layout": "Restaurar diseño",
+  "Delete Layout": "Eliminar diseño",
+  "Apply / Restore {name}": "Aplicar / restaurar {name}",
+  "Delete layout {name}": "Eliminar el diseño {name}",
+  "Layout '{name}' saved": "Diseño «{name}» guardado",
+  "Layout '{name}' deleted": "Diseño «{name}» eliminado",
+  "Current layout stored as the default layout": "Diseño actual guardado como diseño predeterminado",
+  "No saved layouts (Window › Layouts › Save Current Layout As…)": "No hay diseños guardados (Ventana › Diseños › Guardar el diseño actual como…)",
+  "Cancel {task}": "Cancelar {task}"
 }

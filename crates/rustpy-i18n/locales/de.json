@@ -1127,5 +1127,22 @@
   "Balloon": "Benachrichtigungsblase",
   "Sticky balloon": "Dauerhafte Benachrichtigungsblase",
   "Tool window balloon": "Toolfenster-Benachrichtigungsblase",
-  "No popup": "Kein Popup"
+  "No popup": "Kein Popup",
+  "Save Current Layout As…": "Aktuelles Layout speichern unter…",
+  "Store Current Layout as Default": "Aktuelles Layout als Standard speichern",
+  "Restore Default Layout": "Standard-Layout wiederherstellen",
+  "Restore Factory Default Layout": "Werkseitiges Standard-Layout wiederherstellen",
+  "Restore Layout…": "Layout wiederherstellen…",
+  "Delete Layout…": "Layout löschen…",
+  "Save Current Layout As": "Aktuelles Layout speichern unter",
+  "Layout name": "Layoutname",
+  "Restore Layout": "Layout wiederherstellen",
+  "Delete Layout": "Layout löschen",
+  "Apply / Restore {name}": "{name} anwenden / wiederherstellen",
+  "Delete layout {name}": "Layout {name} löschen",
+  "Layout '{name}' saved": "Layout „{name}“ gespeichert",
+  "Layout '{name}' deleted": "Layout „{name}“ gelöscht",
+  "Current layout stored as the default layout": "Aktuelles Layout als Standard-Layout gespeichert",
+  "No saved layouts (Window › Layouts › Save Current Layout As…)": "Keine gespeicherten Layouts (Fenster › Layouts › Aktuelles Layout speichern unter…)",
+  "Cancel {task}": "{task} abbrechen"
 }
