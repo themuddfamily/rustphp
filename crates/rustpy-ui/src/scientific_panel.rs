@@ -473,9 +473,11 @@ impl Workspace {
         } else if plot.payload.mime == "text/html" {
             ui.label("Interactive Plotly/Bokeh output runs in the system browser web view. Open it to pan, zoom and use its controls.");
         } else if let Ok(source) = std::str::from_utf8(&plot.payload.data) {
-            egui::ScrollArea::both().max_height(400.0).show(ui, |ui| {
-                ui.monospace(source.chars().take(65536).collect::<String>());
-            });
+            egui::ScrollArea::both()
+                .max_height(ui.available_height().clamp(60.0, 400.0))
+                .show(ui, |ui| {
+                    ui.monospace(source.chars().take(65536).collect::<String>());
+                });
         }
     }
     pub fn interactive(&self, index: usize) -> Option<&PlotPayload> {
@@ -719,7 +721,8 @@ fn data_ui(ui: &mut egui::Ui, tab: &mut DataTab, index: usize) -> Vec<Event> {
             let high = numbers.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             egui::ScrollArea::both()
                 .id_salt(("scientific_data", index))
-                .max_height(500.0)
+                // Stay inside the containing split/window rather than a fixed height.
+                .max_height(ui.available_height().clamp(60.0, 500.0))
                 .show(ui, |ui| {
                     egui::Grid::new(("scientific_grid", index))
                         .striped(true)

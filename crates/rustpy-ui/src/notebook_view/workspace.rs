@@ -9,6 +9,8 @@ pub(super) struct Workspace {
     pub connection: rustpy_notebook::Connection,
     pub show_server: bool,
     pub variables: Vec<rustpy_console::VarInfo>,
+    /// Lists IPython-injected names (`In`, `Out`, `_ih`, …) in Jupyter Variables.
+    pub show_special_variables: bool,
     pub logs: String,
     pub table: Option<rustpy_console::DataPage>,
     pub table_filter: String,
@@ -37,6 +39,10 @@ pub(super) struct Workspace {
     pub console_seen: HashMap<String, usize>,
     pub pending_events: Vec<NotebookEvent>,
     pub trust_cache: Option<(u64, u64, String)>,
+    /// Digest the app last confirmed as trusted and the model revision it covered.
+    pub signed: Option<(String, u64)>,
+    /// A re-signed digest still has to be persisted once execution is idle.
+    pub resign_unsaved: bool,
     pub svg_jobs: HashMap<
         String,
         crossbeam_channel::Receiver<
@@ -45,6 +51,17 @@ pub(super) struct Workspace {
     >,
     pub svg_cache: HashMap<String, crate::editor::svg_preview::SvgTexture>,
     pub svg_errors: std::collections::HashSet<String>,
+}
+impl Workspace {
+    /// Jupyter Variables rows; IPython internals stay hidden unless
+    /// "Show special variables" is on.
+    pub(crate) fn visible_variables(&self) -> Vec<rustpy_console::VarInfo> {
+        self.variables
+            .iter()
+            .filter(|variable| self.show_special_variables || !variable.is_special())
+            .cloned()
+            .collect()
+    }
 }
 impl NotebookTab {
     pub(crate) fn trust_digest(&self) -> String {
@@ -65,6 +82,60 @@ impl NotebookTab {
         let digest = blake3::hash(text.as_bytes()).to_hex().to_string();
         data.workspace.trust_cache = Some((data.revision, data.output_revision, digest.clone()));
         digest
+    }
+    /// Checks the notebook against its `stored` trust signature. Returns whether
+    /// it is trusted and, when this session's own outputs were re-signed, the
+    /// new digest to store in place of `stored`.
+    pub(crate) fn trust_against(&self, stored: Option<&str>) -> (bool, Option<String>) {
+        let digest = self.trust_digest();
+        let resigned = if stored == Some(digest.as_str()) {
+            None
+        } else if self.resign_own_outputs(stored) {
+            Some(digest.clone())
+        } else {
+            return (false, None);
+        };
+        self.note_trusted(&digest);
+        (true, resigned)
+    }
+    /// Records that `digest` is the notebook's trusted signature right now.
+    fn note_trusted(&self, digest: &str) {
+        let mut data = self.data.lock().expect("notebook authority poisoned");
+        let revision = data.revision;
+        if data
+            .workspace
+            .signed
+            .as_ref()
+            .is_none_or(|(signed, at)| signed != digest || *at != revision)
+        {
+            data.workspace.signed = Some((digest.to_owned(), revision));
+        }
+    }
+    /// Jupyter's model: outputs produced by this session's own kernel while the
+    /// notebook was trusted are re-signed, so running cells keeps it trusted.
+    /// True only when the stored signature is the one this session confirmed and
+    /// nothing but kernel outputs changed since (no edit, reload or JSON draft);
+    /// outputs that arrive from disk always need explicit trust.
+    fn resign_own_outputs(&self, stored: Option<&str>) -> bool {
+        let mut data = self.data.lock().expect("notebook authority poisoned");
+        let resign = !(data.workspace.json_mode && data.workspace.json_text.is_some())
+            && data
+                .workspace
+                .signed
+                .as_ref()
+                .is_some_and(|(signed, revision)| {
+                    Some(signed.as_str()) == stored && *revision == data.revision
+                });
+        data.workspace.resign_unsaved |= resign;
+        resign
+    }
+    /// Takes the "re-signed but not yet persisted" flag once execution is idle.
+    pub(crate) fn take_resign_unsaved(&self) -> bool {
+        let mut data = self.data.lock().expect("notebook authority poisoned");
+        if data.is_busy() {
+            return false;
+        }
+        std::mem::take(&mut data.workspace.resign_unsaved)
     }
     pub(crate) fn clear_outputs_for_commit(&mut self) -> Result<(), String> {
         let mut data = self.data.lock().expect("notebook authority poisoned");
@@ -776,12 +847,18 @@ if ui.button("Cancel installation").clicked(){self.workspace.install_prompt=fals
         egui::CollapsingHeader::new("Jupyter Variables / DataFrame and array viewers").show(
             ui,
             |ui| {
-                if ui.button("Refresh variables").clicked() {
-                    if let Some(kernel) = &mut self.kernel {
-                        kernel.request_vars();
+                ui.horizontal(|ui| {
+                    if ui.button("Refresh variables").clicked() {
+                        if let Some(kernel) = &mut self.kernel {
+                            kernel.request_vars();
+                        }
                     }
-                }
-                for variable in self.workspace.variables.clone() {
+                    ui.checkbox(
+                        &mut self.workspace.show_special_variables,
+                        "Show special variables",
+                    );
+                });
+                for variable in self.workspace.visible_variables() {
                     ui.horizontal(|ui| {
                         ui.label(format!(
                             "{}: {} = {}",
@@ -1236,6 +1313,82 @@ pub(super) fn markdown_web(source: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn own_execution_outputs_keep_trust_but_external_outputs_revoke_it() {
+        let stream = |text: &str| Output::Stream {
+            name: "stdout".into(),
+            text: text.into(),
+            extra: Default::default(),
+        };
+        let mut tab = NotebookTab::from_notebook(rustpy_notebook::new_notebook());
+        let signed = tab.trust_digest();
+        assert_eq!(tab.trust_against(None), (false, None));
+        assert_eq!(tab.trust_against(Some(&signed)), (true, None));
+        {
+            let mut data = tab.data.lock().unwrap();
+            data.nb.cells[0].outputs.push(stream("own execution\n"));
+            data.note_output_changes(&[0]);
+        }
+        let (trusted, resigned) = tab.trust_against(Some(&signed));
+        assert!(
+            trusted,
+            "own kernel outputs keep a trusted notebook trusted"
+        );
+        let resigned = resigned.expect("own outputs are re-signed");
+        assert_ne!(resigned, signed);
+        assert!(tab.take_resign_unsaved());
+        assert!(!tab.take_resign_unsaved());
+        assert_eq!(tab.trust_against(Some(&resigned)), (true, None));
+        assert_eq!(tab.trust_against(Some("unrelated")), (false, None));
+        // Outputs changed on disk (reloaded model) need explicit trust again,
+        // including for later kernel outputs on top of them.
+        let mut external = tab.model();
+        external.cells[0]
+            .outputs
+            .push(stream("<script>external</script>"));
+        tab.replace_model(external.clone());
+        assert_eq!(tab.trust_against(Some(&resigned)), (false, None));
+        {
+            let mut data = tab.data.lock().unwrap();
+            data.nb.cells[0].outputs.push(stream("own execution\n"));
+            data.note_output_changes(&[0]);
+        }
+        assert_eq!(tab.trust_against(Some(&resigned)), (false, None));
+        let reopened = NotebookTab::from_notebook(external);
+        assert_eq!(reopened.trust_against(Some(&resigned)), (false, None));
+    }
+    #[test]
+    fn jupyter_variables_hide_ipython_internals_unless_special_variables_are_shown() {
+        let mut workspace = Workspace::default();
+        for (name, type_name) in [
+            ("In", "list"),
+            ("Out", "dict"),
+            ("quit", "ExitAutocall"),
+            ("_oh", "dict"),
+            ("_i2", "str"),
+            ("frame", "DataFrame"),
+        ] {
+            workspace.variables.push(rustpy_console::VarInfo {
+                name: name.into(),
+                expr: name.into(),
+                type_name: type_name.into(),
+                value: String::new(),
+                is_callable: name == "quit",
+                is_module: false,
+                has_children: false,
+            });
+        }
+        let names = |workspace: &Workspace| {
+            workspace
+                .visible_variables()
+                .into_iter()
+                .map(|variable| variable.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&workspace), ["frame"]);
+        workspace.show_special_variables = true;
+        assert_eq!(names(&workspace).len(), 6);
+    }
     #[test]
     fn split_merge_and_undo_preserve_shared_cell_authority_without_kernel() {
         let mut data = NotebookData::from_notebook(rustpy_notebook::new_notebook());
