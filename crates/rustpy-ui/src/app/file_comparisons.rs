@@ -205,7 +205,7 @@ impl IdeApp {
             return self.compare_clipboard_with(|| value);
         }
         self.compare_clipboard_with(|| {
-            arboard::Clipboard::new()
+            crate::system_clipboard::open()
                 .and_then(|mut clipboard| clipboard.get_text())
                 .map_err(|error| format!("Cannot read clipboard: {error}"))
         })

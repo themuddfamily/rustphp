@@ -1103,7 +1103,7 @@ impl TerminalPanel {
             && self.preferences.paste_on_middle
             && resp.clicked_by(PointerButton::Middle)
         {
-            if let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+            if let Ok(text) = crate::system_clipboard::open().and_then(|mut c| c.get_text()) {
                 if text.contains('\n') && !tab.terminal.bracketed_paste_enabled() {
                     self.pending_paste = Some(text);
                     self.pending_paste_tab = Some(tab.id);
@@ -1476,7 +1476,7 @@ impl TerminalPanel {
                 .add(egui::Button::new("Paste").shortcut_text("Ctrl+Shift+V"))
                 .clicked()
             {
-                match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                match crate::system_clipboard::open().and_then(|mut c| c.get_text()) {
                     Ok(t)
                         if t.trim_end_matches('\n').contains('\n')
                             && !tab.terminal.bracketed_paste_enabled() =>

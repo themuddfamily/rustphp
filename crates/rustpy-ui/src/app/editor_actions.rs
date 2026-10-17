@@ -9,7 +9,7 @@ use super::*;
 
 /// Text on the system clipboard (`None` when it is empty or unavailable).
 fn read_system_clipboard() -> Option<String> {
-    let mut cb = arboard::Clipboard::new().ok()?;
+    let mut cb = crate::system_clipboard::open().ok()?;
     cb.get_text()
         .ok()
         .map(|t| t.replace("\r\n", "\n"))
