@@ -74,6 +74,24 @@ impl BlinkState {
         Some(Duration::from_secs_f64(remaining.max(0.001)))
     }
 
+    /// The delay to pass to `request_repaint_after` for the next phase
+    /// boundary. egui wakes `predicted_dt` (one frame time) before the delay
+    /// it is given: without adding it back, the frame came ~17 ms before the
+    /// boundary, drew the unchanged caret and asked for another frame at the
+    /// boundary, so an idle editor painted twice per blink. A few more
+    /// milliseconds absorb early timer wake-ups.
+    pub fn repaint_delay(
+        &self,
+        now: f64,
+        settings: &EditorSettings,
+        predicted_dt: f32,
+    ) -> Option<Duration> {
+        const MARGIN: Duration = Duration::from_millis(4);
+        let lead = Duration::try_from_secs_f32(predicted_dt).unwrap_or_default();
+        self.next_repaint(now, settings)
+            .map(|delay| delay + lead.min(Duration::from_millis(250)) + MARGIN)
+    }
+
     fn period(&self, settings: &EditorSettings) -> f64 {
         settings.caret_blink_period_ms.clamp(100, 2000) as f64 / 1000.0
     }
@@ -199,6 +217,42 @@ mod tests {
         blink.reset(10.75);
         assert!(blink.visible(10.75, &settings));
         assert!(!blink.visible(11.25, &settings));
+    }
+
+    #[test]
+    fn blink_repaints_land_after_the_boundary_once_egui_subtracts_a_frame() {
+        let settings = EditorSettings::default();
+        let mut blink = BlinkState::default();
+        blink.reset(0.0);
+        let dt = 1.0 / 60.0;
+        // Idle blinking: each wake-up is the requested delay minus the
+        // predicted frame time (as egui schedules it).
+        let mut now = 0.0;
+        let mut frames = 0;
+        let mut shown = blink.visible(now, &settings);
+        while now < 10.0 {
+            let delay = blink.repaint_delay(now, &settings, dt).unwrap();
+            now += (delay.as_secs_f64() - dt as f64).max(0.0);
+            frames += 1;
+            let visible = blink.visible(now, &settings);
+            assert_ne!(
+                visible, shown,
+                "frame at {now:.3} s did not change the caret"
+            );
+            shown = visible;
+        }
+        // One frame per half period (500 ms): 2 frames a second, no extras.
+        assert!((19..=21).contains(&frames), "{frames} frames in 10 s");
+        // No predicted frame time: the delay is the boundary plus the margin.
+        assert_eq!(
+            blink.repaint_delay(0.25, &settings, 0.0),
+            Some(Duration::from_millis(254))
+        );
+        let disabled = EditorSettings {
+            caret_blinking: false,
+            ..EditorSettings::default()
+        };
+        assert_eq!(blink.repaint_delay(0.25, &disabled, dt), None);
     }
 
     #[test]

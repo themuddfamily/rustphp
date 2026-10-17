@@ -194,6 +194,8 @@ mod other_vcs_ui;
 mod paragraph_ui;
 mod param_info;
 #[cfg(test)]
+mod idle_repaint_tests;
+#[cfg(test)]
 mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod plugin_runtime;

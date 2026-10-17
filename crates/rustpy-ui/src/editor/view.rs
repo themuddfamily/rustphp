@@ -1661,7 +1661,8 @@ pub fn show(
             }
         }
         if focused {
-            if let Some(delay) = view.blink.next_repaint(time, cfg.settings) {
+            let predicted_dt = ui.input(|i| i.predicted_dt);
+            if let Some(delay) = view.blink.repaint_delay(time, cfg.settings, predicted_dt) {
                 ui.ctx().request_repaint_after(delay);
             }
         }
