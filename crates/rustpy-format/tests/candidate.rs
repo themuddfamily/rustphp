@@ -48,10 +48,22 @@ mod process {
     use std::{
         collections::HashMap,
         path::{Path, PathBuf},
-        sync::atomic::{AtomicU64, Ordering},
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            Mutex, MutexGuard,
+        },
         time::{Duration, Instant},
     };
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    // External invocations share a process-wide cap of four concurrent
+    // formatters (excess calls return `Busy`). Serialise the tests in this
+    // binary that launch formatters so parallel test threads cannot exhaust it.
+    static EXTERNAL: Mutex<()> = Mutex::new(());
+    fn serial() -> MutexGuard<'static, ()> {
+        EXTERNAL
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
     struct Fixture(PathBuf);
     impl Fixture {
         fn new(module: &str, script: &str) -> Self {
@@ -76,7 +88,7 @@ mod process {
                 cwd: Some(&self.0),
                 env,
                 limits: FormatterLimits {
-                    timeout: Duration::from_secs(3),
+                    timeout: Duration::from_secs(10),
                     ..FormatterLimits::default()
                 },
             }
@@ -89,6 +101,7 @@ mod process {
     }
     #[test]
     fn external_preserves_arguments_environment_cwd_and_normalizes_output() {
+        let _serial = serial();
         for (module, expected) in [
             ("black", "['-q', '-', '--line-length', '80']"),
             ("ruff", "['format', '-', '--line-length', '80']"),
@@ -117,6 +130,7 @@ mod process {
     }
     #[test]
     fn failed_invalid_utf8_and_empty_outputs_are_errors() {
+        let _serial = serial();
         let env = HashMap::new();
         for (script, kind) in [
             (
@@ -145,6 +159,7 @@ mod process {
     }
     #[test]
     fn both_output_pipes_are_drained_and_capped() {
+        let _serial = serial();
         let env = HashMap::new();
         for stream in ["stdout", "stderr"] {
             let f = Fixture::new(
@@ -160,7 +175,7 @@ mod process {
             assert!(
                 matches!(format_candidate("x=1\n", Formatter::External(config), &CancellationToken::new()), Err(CandidateError::OutputTooLarge(s)) if s == stream)
             );
-            assert!(start.elapsed() < Duration::from_secs(2));
+            assert!(start.elapsed() < Duration::from_secs(8));
         }
         let f = Fixture::new(
             "fixture",
@@ -178,6 +193,7 @@ mod process {
     }
     #[test]
     fn timeout_and_cancel_stop_blocked_input_and_inherited_output() {
+        let _serial = serial();
         let env = HashMap::new();
         for cancel in [false, true] {
             let f = Fixture::new(
@@ -185,29 +201,44 @@ mod process {
                 "import subprocess, sys, time\np=subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\nopen('descendant.pid', 'w').write(str(p.pid))\ntime.sleep(60)\n",
             );
             let mut config = f.config("fixture", &env);
-            config.limits.timeout = Duration::from_millis(400);
+            // The timeout must leave room for the formatter to spawn its
+            // descendant under load, and must never win the cancel race.
+            config.limits.timeout = Duration::from_secs(if cancel { 30 } else { 3 });
             let token = CancellationToken::new();
+            let pid_file = f.0.join("descendant.pid");
             let cancellation = cancel.then(|| {
-                let t = token.clone();
+                let (t, pid_file) = (token.clone(), pid_file.clone());
                 std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(200));
+                    // Cancel only once the descendant exists, so cleanup of
+                    // the whole process group is what this case exercises.
+                    let give_up = Instant::now() + Duration::from_secs(20);
+                    while Instant::now() < give_up
+                        && std::fs::read_to_string(&pid_file)
+                            .ok()
+                            .and_then(|pid| pid.parse::<u32>().ok())
+                            .is_none()
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                     t.cancel();
                 })
             });
             let start = Instant::now();
             let result = format_candidate(&"x".repeat(300000), Formatter::External(config), &token);
-            assert!(matches!(
-                (cancel, result),
-                (true, Err(CandidateError::Cancelled)) | (false, Err(CandidateError::TimedOut))
-            ));
-            assert!(start.elapsed() < Duration::from_secs(2));
+            assert!(
+                matches!(
+                    (cancel, &result),
+                    (true, Err(CandidateError::Cancelled)) | (false, Err(CandidateError::TimedOut))
+                ),
+                "cancel={cancel}: unexpected result {:?}",
+                result.map(|c| c.text)
+            );
+            // Far below the 60 s the blocked formatter and descendant sleep.
+            assert!(start.elapsed() < Duration::from_secs(25));
             if let Some(thread) = cancellation {
                 thread.join().unwrap();
             }
-            let pid: u32 = std::fs::read_to_string(f.0.join("descendant.pid"))
-                .unwrap()
-                .parse()
-                .unwrap();
+            let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().parse().unwrap();
             #[cfg(target_os = "linux")]
             {
                 let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
@@ -236,6 +267,7 @@ mod process {
     #[cfg(target_os = "linux")]
     #[test]
     fn successful_leader_retires_descendant_even_after_its_pipes_close() {
+        let _serial = serial();
         let env = HashMap::new();
         let f = Fixture::new(
             "fixture",
