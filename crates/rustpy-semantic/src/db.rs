@@ -50,6 +50,9 @@ impl DiskStamp {
 /// Module lookups made during inference trust a disk file for this long
 /// before comparing its stamp again (explicit path lookups always compare).
 const RECHECK_MS: u64 = 1000;
+/// Modification times this recent may hide a same-size write made within the
+/// file system's timestamp granularity; such stamps are always confirmed by content.
+const RACY_STAMP: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Import edges are keyed by immutable source versions and resolution generation.
 #[derive(Clone)]
@@ -84,6 +87,9 @@ pub struct FileInfo {
     pub disk_revision: Option<ContentRevision>,
     /// When the stamp was last compared with the disk (database clock, ms).
     checked_ms: AtomicU64,
+    /// A full content comparison matched while the disk stamp was already older
+    /// than the racy window: later comparisons may trust an unchanged stamp.
+    stable_stamp: AtomicBool,
     /// Flow analysis of this version's scopes, computed on demand.
     pub(crate) flow: crate::flow::FlowCache,
     /// Names of this version's `@deprecated` definitions, computed on demand
@@ -139,6 +145,7 @@ impl FileInfo {
             disk_stamp: None,
             disk_revision: None,
             checked_ms: AtomicU64::new(0),
+            stable_stamp: AtomicBool::new(false),
             last_used: AtomicU64::new(0),
             flow: Default::default(),
             deprecated_names: std::sync::OnceLock::new(),
@@ -180,6 +187,7 @@ impl FileInfo {
             disk_stamp: None,
             disk_revision: None,
             checked_ms: AtomicU64::new(0),
+            stable_stamp: AtomicBool::new(false),
             last_used: AtomicU64::new(0),
             flow: Default::default(),
             deprecated_names: std::sync::OnceLock::new(),
@@ -374,6 +382,8 @@ pub struct Analysis {
     pub(crate) persisted_bases: RwLock<Option<Arc<crate::hierarchy::PersistedBases>>>,
     /// Framework model discovery over project sources, per source generation.
     pub(crate) framework_models: parking_lot::Mutex<crate::frameworks::ModelCache>,
+    /// Inferred library function return types shared by every inference session.
+    pub(crate) library_returns: parking_lot::Mutex<crate::infer::LibraryReturns>,
 }
 
 impl Analysis {
@@ -396,6 +406,7 @@ impl Analysis {
             hierarchy_index: RwLock::new(None),
             persisted_bases: RwLock::new(None),
             framework_models: parking_lot::Mutex::new(Default::default()),
+            library_returns: parking_lot::Mutex::new(Default::default()),
             import_graph: RwLock::new(None),
             runtime_docs: RwLock::new(Arc::default()),
             analyze_doc_comments: AtomicBool::new(true),
@@ -529,6 +540,24 @@ impl Analysis {
 
     fn world_changed(&self) {
         self.revisions.lock().changed_by(None);
+        self.library_returns.lock().clear();
+    }
+
+    /// A world change confined to `paths`: shared library inference survives
+    /// unless one of them is a library source.
+    fn world_changed_at<'p>(&self, paths: impl IntoIterator<Item = &'p Path>) {
+        self.revisions.lock().changed_by(None);
+        if paths
+            .into_iter()
+            .any(|path| crate::infer::library_path(self, path))
+        {
+            self.library_returns.lock().clear();
+        }
+    }
+
+    /// `(hits, stores, retained entries)` of the shared library return-type cache.
+    pub fn library_return_cache_stats(&self) -> (u64, u64, usize) {
+        self.library_returns.lock().stats()
     }
 
     /// Whether structured DOC comments supply types and inspection contracts.
@@ -665,6 +694,9 @@ impl Analysis {
             .is_none_or(|old| &*old.text != text || !old.is_open)
         {
             self.revisions.lock().changed_by(Some(&path));
+            if crate::infer::library_path(self, &path) {
+                self.library_returns.lock().clear();
+            }
         }
         let module_name = self.resolver.module_name_of(&path);
         // Browsing/editing a runtime source must not replace the selected
@@ -721,7 +753,7 @@ impl Analysis {
         assert!(!self.frozen, "cannot mutate an analysis snapshot");
         let path = normalize_path(path);
         let path = path.as_path();
-        self.world_changed();
+        self.world_changed_at([path]);
         let mut files = self.files.write();
         if let Some(id) = files.by_path.get(path).copied() {
             files.evicted.insert(id, (path.to_path_buf(), None, None));
@@ -764,7 +796,7 @@ impl Analysis {
         if touched.is_empty() {
             return;
         }
-        self.world_changed();
+        self.world_changed_at(touched.iter().map(|(path, _)| *path));
         // Directories, and deleted paths that may have been directories.
         let dirs: FxHashSet<&Path> = touched
             .iter()
@@ -873,7 +905,7 @@ impl Analysis {
         // Dropped from the cache: read it again under the same id.
         let f = self.load(&path, Some(id))?;
         if f.disk_stamp != stamp || f.disk_revision != revision {
-            self.world_changed();
+            self.world_changed_at([path.as_path()]);
         }
         Some(f)
     }
@@ -984,13 +1016,36 @@ impl Analysis {
         if !force && now.saturating_sub(f.checked_ms.load(Ordering::Relaxed)) < RECHECK_MS {
             return Some(f);
         }
+        // Installed library sources are treated as immutable between project
+        // edits: a stamp (size, mtime) that matched a full comparison after
+        // leaving the racy window answers without reading and hashing the whole
+        // file again. Project files keep the content comparison, which also
+        // detects rewrites that restore the previous metadata.
+        let library = crate::infer::library_path(self, &f.path);
+        let stamp = if library {
+            DiskStamp::of(&f.path)
+        } else {
+            None
+        };
+        let settled = stamp.as_ref().and_then(|stamp| stamp.mtime).is_some_and(|mtime| {
+            SystemTime::now()
+                .duration_since(mtime)
+                .is_ok_and(|age| age > RACY_STAMP)
+        });
+        if library && settled && stamp == f.disk_stamp && f.stable_stamp.load(Ordering::Relaxed) {
+            f.checked_ms.store(now, Ordering::Relaxed);
+            return Some(f);
+        }
         match self.vfs.read(&f.path, self.read_limits()) {
             Ok(snapshot) if Some(snapshot.revision) == f.disk_revision => {
                 f.checked_ms.store(now, Ordering::Relaxed);
+                if library && settled && stamp == f.disk_stamp {
+                    f.stable_stamp.store(true, Ordering::Relaxed);
+                }
                 Some(f)
             }
             Ok(_) => {
-                self.world_changed();
+                self.world_changed_at([f.path.as_path()]);
                 self.load(&f.path, Some(f.id))
             }
             Err(_) => {
@@ -1219,7 +1274,9 @@ impl Analysis {
             if self.frozen || path.starts_with("<typeshed>") {
                 path
             } else {
-                normalize_path(&path)
+                // Memoized until the resolver is invalidated (structural or
+                // module-lookup changes), like the resolution itself.
+                self.resolver.normalized(&path)
             }
         });
         let hit = self.files.read().by_module.get(name).copied();
@@ -2365,6 +2422,40 @@ mod tests {
         assert!(db.file(id0).is_none());
         assert!(db.file_for_path(&dir.path().join("d0.py")).is_none());
         assert!(db.module("d0").is_none());
+    }
+
+    #[test]
+    fn library_sources_skip_rereads_only_after_a_settled_content_match() {
+        let dir = tempfile::TempDir::with_prefix("library-stamp").unwrap();
+        let site = dir.path().join("site-packages");
+        std::fs::create_dir_all(&site).unwrap();
+        let path = site.join("lib.py");
+        std::fs::write(&path, "x = 1\n").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let set_old = || {
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(old))
+                .unwrap();
+        };
+        set_old();
+        let db = Analysis::new(ModuleResolver::new(
+            vec![dir.path().join("project")],
+            vec![site.clone()],
+            (3, 12),
+        ));
+        let file = db.file_for_path(&path).unwrap();
+        // The first settled comparison reads the content; later ones trust the stamp.
+        assert!(!file.stable_stamp.load(Ordering::Relaxed));
+        assert!(Arc::ptr_eq(&db.file(file.id).unwrap(), &file));
+        assert!(file.stable_stamp.load(Ordering::Relaxed));
+        assert!(Arc::ptr_eq(&db.file(file.id).unwrap(), &file));
+        // A changed size is still seen at once.
+        std::fs::write(&path, "x = 22\n").unwrap();
+        set_old();
+        assert_eq!(&*db.file(file.id).unwrap().text, "x = 22\n");
     }
 
     #[test]

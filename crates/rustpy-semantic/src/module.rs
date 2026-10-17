@@ -86,6 +86,9 @@ pub struct ModuleResolver {
     missing_dependency: std::sync::atomic::AtomicBool,
     /// Compiled extension modules per directory: module name → file.
     binaries: RwLock<FxHashMap<PathBuf, std::sync::Arc<FxHashMap<String, PathBuf>>>>,
+    /// Memoized `normalize_path` answers for exclusion checks (hot in module lookups);
+    /// dropped with the resolution cache on every invalidation.
+    normalized: RwLock<FxHashMap<PathBuf, PathBuf>>,
 }
 
 impl ModuleResolver {
@@ -108,6 +111,7 @@ impl ModuleResolver {
             frozen_sources: FxHashMap::default(),
             missing_dependency: std::sync::atomic::AtomicBool::new(false),
             binaries: RwLock::new(FxHashMap::default()),
+            normalized: RwLock::new(FxHashMap::default()),
         }
     }
 
@@ -260,7 +264,7 @@ impl ModuleResolver {
                 .chain(&resolver.stub_roots)
                 .any(|root| {
                     path.starts_with(root)
-                        || !self.frozen && path.starts_with(rustpy_core::vfs::normalize_path(root))
+                        || !self.frozen && path.starts_with(resolver.normalized(root))
                 })
         })
     }
@@ -291,13 +295,30 @@ impl ModuleResolver {
         &self.excluded
     }
 
+    /// `normalize_path`, memoized until the next invalidation.
+    pub(crate) fn normalized(&self, path: &Path) -> PathBuf {
+        if let Some(known) = self.normalized.read().get(path) {
+            return known.clone();
+        }
+        let normalized = rustpy_core::vfs::normalize_path(path);
+        let mut memo = self.normalized.write();
+        if memo.len() >= 65_536 {
+            memo.clear();
+        }
+        memo.insert(path.to_path_buf(), normalized.clone());
+        normalized
+    }
+
     pub fn is_excluded(&self, path: &Path) -> bool {
         // Frozen inputs and exclusions were normalized during capture. Do not
         // let later filesystem/symlink changes alter that captured authority.
+        if self.excluded.is_empty() {
+            return false;
+        }
         let path = if self.frozen {
             path.to_path_buf()
         } else {
-            rustpy_core::vfs::normalize_path(path)
+            self.normalized(path)
         };
         self.excluded.iter().any(|excluded| {
             path.starts_with(excluded)
@@ -319,6 +340,7 @@ impl ModuleResolver {
         }
         self.cache.write().clear();
         self.binaries.write().clear();
+        self.normalized.write().clear();
         for (_, resolver) in &self.scoped {
             resolver.invalidate();
         }
