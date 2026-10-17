@@ -793,10 +793,19 @@ impl Inferer<'_> {
             {
                 continue;
             }
+            if source.is_stub
+                && source.path == std::path::Path::new("<typeshed>/typing.pyi")
+                && owner.name == "NamedTuple"
+                && self.is_class_namedtuple(class)
+            {
+                // The special form behind a class-form NamedTuple; the rest of
+                // the MRO is typeshed's `tuple`.
+                break;
+            }
             if !proof.stable_member(&source, &owner.name) {
                 return None;
             }
-            if !info.decorators.is_empty()
+            if !(info.decorators.is_empty() || self.synthesized_match_authority(owner, &info))
                 || !info.keywords.is_empty()
                 || info.members.contains_key("__getattribute__")
                 || info.members.contains_key("__getattr__")
@@ -1178,6 +1187,13 @@ impl Inferer<'_> {
             proof.step(0)?;
             let info = self.class_info(owner)?;
             let Some(member) = info.members.get("__match_args__") else {
+                // dataclass / attrs / class-form NamedTuple generate it.
+                if let Some(names) = self.synthesized_match_args(owner) {
+                    if names.len() > 32 || !proof.stable_member(caller, "__match_args__") {
+                        return None;
+                    }
+                    return names.get(index).map(|name| name.to_string());
+                }
                 continue;
             };
             let source = self.db.file(member.file)?;

@@ -45,6 +45,12 @@ pub struct SynthSpec {
     /// Subclasses are generated the same way (TypedDict, `dataclass_transform`
     /// through a base class or metaclass), unlike decorator-based forms.
     pub inheritable: bool,
+    /// A generated `__match_args__` (dataclass/attrs `match_args=True`, the
+    /// default, and class-form `NamedTuple`).
+    pub match_args: bool,
+    /// Generated `__lt__`/`__le__`/`__gt__`/`__ge__` (`@dataclass(order=True)`,
+    /// attrs `order`).
+    pub order: bool,
 }
 
 /// One generated `__init__` parameter.
@@ -182,7 +188,7 @@ impl<'a> Inferer<'a> {
         }
     }
 
-    fn class_node(&self, c: &ClassRef) -> Option<(Arc<FileInfo>, ast::ClassDef)> {
+    pub(super) fn class_node(&self, c: &ClassRef) -> Option<(Arc<FileInfo>, ast::ClassDef)> {
         let file = self.db.file(c.file)?;
         let node = node_with_range(&file.parse.syntax_node(), c.range, |n| {
             n.kind() == SyntaxKind::CLASS_DEF
@@ -244,6 +250,8 @@ impl<'a> Inferer<'a> {
             slots: kind == SynthKind::NamedTuple
                 || bool_kwarg(class_args.as_ref(), "slots").unwrap_or(false),
             inheritable: kind == SynthKind::Transform,
+            match_args: kind == SynthKind::NamedTuple,
+            order: false,
         };
         // Decorators: @dataclass, attrs, or a dataclass_transform decorator function.
         for d in class.decorators() {
@@ -266,6 +274,14 @@ impl<'a> Inferer<'a> {
                 result.slots = bool_kwarg(args.as_ref(), "slots").unwrap_or(
                     is_attrs_module && matches!(name.as_str(), "define" | "frozen" | "mutable"),
                 );
+                result.match_args = matches!(kind, SynthKind::Dataclass | SynthKind::Attrs { .. })
+                    && bool_kwarg(args.as_ref(), "match_args").unwrap_or(true);
+                // dataclasses and `attrs.define` default to `order=False`; classic
+                // `@attr.s` orders whenever it compares (`order=None` follows `eq`).
+                let eq = bool_kwarg(args.as_ref(), "eq").unwrap_or(true);
+                let order_default = matches!(kind, SynthKind::Attrs { classic: true, .. }) && eq;
+                result.order =
+                    eq && bool_kwarg(args.as_ref(), "order").unwrap_or(order_default);
                 result
             };
             match (module.as_str(), name.as_str()) {
@@ -361,6 +377,8 @@ impl<'a> Inferer<'a> {
                         frozen: false,
                         slots: false,
                         inheritable: true,
+                        match_args: false,
+                        order: false,
                     })
                 }
                 _ => {}
@@ -380,6 +398,8 @@ impl<'a> Inferer<'a> {
                     frozen: false,
                     slots: false,
                     inheritable: true,
+                    match_args: false,
+                    order: false,
                 });
             }
         }
@@ -494,6 +514,30 @@ impl<'a> Inferer<'a> {
 
     /// The `__init__` generated for `c` from its fields (and its bases' fields).
     pub fn synthesized_init(&self, c: &ClassRef, spec: &SynthSpec) -> Arc<Signature> {
+        let fields = self.synthesized_fields(c, spec);
+        let mut params: Vec<Param> = fields
+            .iter()
+            .filter(|f| !f.kw_only)
+            .map(|f| f.param.clone())
+            .collect();
+        params.extend(fields.into_iter().filter(|f| f.kw_only).map(|f| Param {
+            kind: ParamKind::KeywordOnly,
+            ..f.param
+        }));
+        let docstring = self.class_info(c).and_then(|i| i.docstring.clone());
+        Arc::new(Signature {
+            params,
+            ret: Type::None,
+            is_async: false,
+            def: None,
+            docstring,
+            ret_inferred: false,
+        })
+    }
+
+    /// The `__init__` fields of `c` (with its same-family bases' fields), in
+    /// declaration order.
+    fn synthesized_fields(&self, c: &ClassRef, spec: &SynthSpec) -> Vec<Field> {
         let same_family =
             |a: SynthKind, b: SynthKind| std::mem::discriminant(&a) == std::mem::discriminant(&b);
         let mut fields: Vec<Field> = Vec::new();
@@ -523,24 +567,177 @@ impl<'a> Inferer<'a> {
                 }
             }
         }
-        let mut params: Vec<Param> = fields
-            .iter()
-            .filter(|f| !f.kw_only)
-            .map(|f| f.param.clone())
-            .collect();
-        params.extend(fields.into_iter().filter(|f| f.kw_only).map(|f| Param {
-            kind: ParamKind::KeywordOnly,
-            ..f.param
-        }));
-        let docstring = self.class_info(c).and_then(|i| i.docstring.clone());
-        Arc::new(Signature {
-            params,
-            ret: Type::None,
-            is_async: false,
-            def: None,
-            docstring,
-            ret_inferred: false,
+        fields
+    }
+
+    /// The generated `__match_args__` of `c` itself: positional `__init__`
+    /// fields of a dataclass/attrs class (keyword-only fields and `KW_ONLY`
+    /// sections excluded), or every class-form `NamedTuple` field.
+    pub fn synthesized_match_args(&self, c: &ClassRef) -> Option<Vec<SmolStr>> {
+        let spec = self.synth_spec(c).filter(|s| s.match_args)?;
+        if !matches!(
+            spec.kind,
+            SynthKind::Dataclass | SynthKind::Attrs { .. } | SynthKind::NamedTuple
+        ) {
+            return None;
+        }
+        if self.class_node(c).is_none() {
+            return None;
+        }
+        Some(
+            self.synthesized_fields(c, &spec)
+                .into_iter()
+                .filter(|f| !f.kw_only)
+                .map(|f| f.name)
+                .collect(),
+        )
+    }
+
+    /// Whether `class` is (a subclass of) a class-form `NamedTuple`.
+    pub(crate) fn is_class_namedtuple(&self, class: &ClassRef) -> bool {
+        self.mro(class).iter().take(32).any(|owner| {
+            self.synth_spec(owner)
+                .is_some_and(|s| s.kind == SynthKind::NamedTuple)
+                && self.class_node(owner).is_some()
         })
+    }
+
+    /// Whether `info`'s only decorator is the dataclass/attrs decorator that
+    /// generates its members, which keeps class patterns over it predictable.
+    pub(crate) fn synthesized_match_authority(&self, class: &ClassRef, info: &ClassInfo) -> bool {
+        info.decorators.len() == 1
+            && self
+                .synth_spec(class)
+                .is_some_and(|s| matches!(s.kind, SynthKind::Dataclass | SynthKind::Attrs { .. }))
+    }
+
+    /// Field types of a class-form `NamedTuple` instance (or of a subclass of
+    /// one), in tuple order, with the class's type arguments substituted.
+    pub(super) fn class_namedtuple_fields(&self, value: &Type) -> Option<Vec<Type>> {
+        let Type::Instance(class, args) = value else {
+            return None;
+        };
+        let (owner, spec) = self.mro(class).iter().take(32).find_map(|owner| {
+            Some((owner.clone(), self.synth_spec(owner)?))
+        })?;
+        // Functional forms (no class statement) have their own model.
+        if spec.kind != SynthKind::NamedTuple || self.class_node(&owner).is_none() {
+            return None;
+        }
+        let owner_args = self
+            .mro_with_args(class, args)
+            .into_iter()
+            .find(|(cls, _)| *cls == owner)
+            .map(|(_, args)| args)
+            .unwrap_or_default();
+        let subst = |name: &str| self.class_substitution(&owner, &owner_args, name);
+        Some(
+            self.own_fields(&owner, &spec)
+                .into_iter()
+                .map(|f| f.param.ty.substitute(&subst))
+                .collect(),
+        )
+    }
+
+    /// Ordering dunders a class gets without defining them:
+    /// `@dataclass(order=True)` / attrs `order`, and `functools.total_ordering`
+    /// (which derives the rest from one defined ordering method). The value is
+    /// bound like a method: a function on the class, a bound method on an
+    /// instance.
+    pub fn synthesized_ordering_member(&self, ty: &Type, name: &str) -> Option<Type> {
+        const ORDERING: [&str; 4] = ["__lt__", "__le__", "__gt__", "__ge__"];
+        if !ORDERING.contains(&name) {
+            return None;
+        }
+        let (class, is_instance) = match ty {
+            Type::Instance(c, _) | Type::SelfType(c) => (c, true),
+            Type::Class(c, _) => (c, false),
+            _ => return None,
+        };
+        let object_file = self.builtin_class("object").map(|o| o.file);
+        let owners = self.mro(class);
+        let defines = |owner: &ClassRef, member: &str| {
+            self.class_info(owner)
+                .is_some_and(|info| info.members.contains_key(member))
+        };
+        for owner in owners.iter().take(32) {
+            if owner.name == "object" && Some(owner.file) == object_file {
+                break;
+            }
+            if defines(owner, name) {
+                return None;
+            }
+            if self.synth_spec(owner).is_some_and(|s| s.order) {
+                let other = Type::Instance(owner.clone(), vec![]);
+                let receiver = Type::Instance(owner.clone(), vec![]);
+                let param = |name: &str, ty: Type| Param {
+                    name: name.into(),
+                    kind: ParamKind::Normal,
+                    ty,
+                    has_default: false,
+                    default_text: None,
+                };
+                let mut params = vec![param("other", other)];
+                if !is_instance {
+                    params.insert(0, param("self", receiver));
+                }
+                let sig = Arc::new(Signature {
+                    params,
+                    ret: self.instance_of("bool"),
+                    is_async: false,
+                    def: None,
+                    docstring: None,
+                    ret_inferred: false,
+                });
+                return Some(if is_instance {
+                    Type::BoundMethod(sig, Box::new(ty.clone()))
+                } else {
+                    Type::Function(sig)
+                });
+            }
+            if self.has_total_ordering(owner) {
+                // The root is any ordering method the decorated class has
+                // (inherited ones count, `object`'s do not).
+                let inherited = |member: &str| {
+                    owners
+                        .iter()
+                        .skip_while(|o| *o != owner)
+                        .take_while(|o| !(o.name == "object" && Some(o.file) == object_file))
+                        .any(|o| defines(o, member))
+                };
+                if inherited(name) {
+                    return None;
+                }
+                let root = ORDERING.iter().find(|root| inherited(root))?;
+                return self.lookup_member(ty, root);
+            }
+        }
+        None
+    }
+
+    /// Whether `class` is decorated with `functools.total_ordering`.
+    fn has_total_ordering(&self, class: &ClassRef) -> bool {
+        let Some(info) = self.class_info(class) else {
+            return false;
+        };
+        if !info
+            .decorators
+            .iter()
+            .any(|d| d.rsplit('.').next() == Some("total_ordering"))
+        {
+            return false;
+        }
+        let Some((file, node)) = self.class_node(class) else {
+            return false;
+        };
+        node.decorators()
+            .any(|d| d.expr().is_some_and(|e| self.total_ordering_decorator(&file, &e)))
+    }
+
+    /// `@functools.total_ordering`: returns the class it decorates, adding
+    /// the missing ordering methods.
+    pub(super) fn total_ordering_decorator(&self, file: &Arc<FileInfo>, e: &ast::Expr) -> bool {
+        matches!(self.symbol_origin(file, e), Some((m, n)) if (m == "functools" || m.is_empty()) && n == "total_ordering")
     }
 
     /// What `value` (the right-hand side of a field declaration) says about the field.

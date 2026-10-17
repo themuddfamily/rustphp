@@ -463,7 +463,36 @@ impl Inferer<'_> {
             .map(|_| Type::Instance(class.clone(), vec![]))
     }
     pub(super) fn type_factory_member(&self, value: &Type, name: &str) -> Option<Type> {
+        if let Some(ordering) = self.synthesized_ordering_member(value, name) {
+            return Some(ordering);
+        }
         let class = value.class_ref()?;
+        if matches!(name, "_fields" | "__match_args__") && self.class_node(class).is_some() {
+            // Class-form NamedTuple / dataclass / attrs metadata, unless a class
+            // in the MRO spells it out.
+            for owner in self.mro(class).iter().take(32) {
+                if self
+                    .class_info(owner)
+                    .is_some_and(|info| info.members.contains_key(name))
+                {
+                    return None;
+                }
+                let Some(spec) = self.synth_spec(owner) else {
+                    continue;
+                };
+                if name == "_fields" && spec.kind != SynthKind::NamedTuple {
+                    return None;
+                }
+                let names = self.synthesized_match_args(owner)?;
+                return Some(Type::Tuple(
+                    names
+                        .into_iter()
+                        .map(|name| Type::Literal(LiteralValue::Str(name)))
+                        .collect(),
+                ));
+            }
+            return None;
+        }
         let model = self.factory_model(class)?;
         if model.kind == FactoryKind::NewType {
             return (name == "__supertype__" && matches!(value, Type::Class(..)))
@@ -583,13 +612,18 @@ impl Inferer<'_> {
             inheritable: false,
             frozen: true,
             slots: true,
+            match_args: true,
+            order: false,
         })
     }
     fn factory_tuple(&self, value: &Type) -> Option<Vec<Type>> {
         let Type::Instance(class, _) = value else {
             return None;
         };
-        let model = self.factory_model(class)?;
+        let Some(model) = self.factory_model(class) else {
+            // `class P(NamedTuple)`: a tuple of its field types too.
+            return self.class_namedtuple_fields(value);
+        };
         (model.kind != FactoryKind::NewType).then(|| {
             model
                 .fields
