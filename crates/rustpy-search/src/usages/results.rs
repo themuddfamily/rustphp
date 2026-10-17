@@ -2,7 +2,7 @@
 use super::*;
 use rustpy_semantic::features;
 use rustpy_syntax::SyntaxKind;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum Scope {
@@ -12,6 +12,9 @@ pub enum Scope {
     Directory(PathBuf),
     OpenFiles(Vec<PathBuf>),
     Custom(Vec<PathBuf>),
+    /// A Settings → Scopes selection (predefined or named pattern scope), resolved
+    /// by the shared scope compiler into the exact files it admits.
+    Named(String, Arc<BTreeSet<PathBuf>>),
 }
 impl Scope {
     pub fn contains(&self, path: &Path) -> bool {
@@ -23,6 +26,7 @@ impl Scope {
             Self::Custom(roots) => roots
                 .iter()
                 .any(|root| path == root || path.starts_with(root)),
+            Self::Named(_, files) => files.contains(path),
         }
     }
 }

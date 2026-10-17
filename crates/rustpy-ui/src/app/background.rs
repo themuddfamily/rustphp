@@ -678,6 +678,7 @@ impl IdeApp {
             let mut files = match &worker_options.scope {
                 Scope::File(path) => vec![path.clone()],
                 Scope::OpenFiles(paths) => paths.clone(),
+                Scope::Named(_, paths) => paths.iter().cloned().collect(),
                 Scope::Directory(directory) => {
                     rustpy_search::project_files_with_progress(directory, &excluded, progress)
                 }
