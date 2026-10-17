@@ -308,6 +308,94 @@ pub fn resource_directories(root: &Path, configured: &[PathBuf], folder: &str) -
     }
     directories
 }
+/// Project-relative `TEMPLATES[...]["DIRS"]` entries of a Django settings
+/// module, read statically: each entry's string literals are joined as path
+/// segments (`BASE_DIR / "templates"`, `os.path.join(BASE_DIR, "a", "b")`).
+pub fn settings_template_dirs(root: &Path, module: &str) -> Vec<PathBuf> {
+    use std::io::Read;
+    if module.is_empty()
+        || !module
+            .split('.')
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    {
+        return Vec::new();
+    }
+    let base = root.join(module.replace('.', "/"));
+    let Some(source) = [base.with_extension("py"), base.join("__init__.py")]
+        .iter()
+        .find_map(|path| {
+            let mut source = String::new();
+            std::fs::File::open(path)
+                .ok()?
+                .take(262145)
+                .read_to_string(&mut source)
+                .ok()?;
+            (source.len() <= 262144).then_some(source)
+        })
+    else {
+        return Vec::new();
+    };
+    let mut directories = Vec::new();
+    let mut rest = source.as_str();
+    while let Some(at) = rest.find("DIRS") {
+        let before = &rest[..at];
+        let after = &rest[at + 4..];
+        rest = after;
+        // `STATICFILES_DIRS` and other settings are not template roots.
+        if before.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+            && !before.ends_with("TEMPLATE_")
+        {
+            continue;
+        }
+        let after = after.trim_start_matches(['\'', '"']).trim_start();
+        let Some(after) = after.strip_prefix(':').or_else(|| after.strip_prefix('=')) else {
+            continue;
+        };
+        let Some(list) = after.trim_start().strip_prefix(['[', '(']) else {
+            continue;
+        };
+        let (mut depth, mut quote, mut literal, mut segments) = (0usize, None, String::new(), Vec::new());
+        for ch in list.chars().take(4096) {
+            if let Some(open) = quote {
+                if ch == open {
+                    segments.push(std::mem::take(&mut literal));
+                    quote = None;
+                } else {
+                    literal.push(ch);
+                }
+                continue;
+            }
+            match ch {
+                '\'' | '"' => quote = Some(ch),
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' if depth == 0 => break,
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    directories.push(std::mem::take(&mut segments));
+                }
+                _ => {}
+            }
+        }
+        directories.push(segments);
+    }
+    directories
+        .into_iter()
+        .filter(|segments| !segments.is_empty())
+        .map(|segments| {
+            let path = PathBuf::from(segments.join("/"));
+            if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            }
+        })
+        .filter(|path| {
+            path.components()
+                .all(|part| !matches!(part, std::path::Component::ParentDir))
+        })
+        .take(64)
+        .collect()
+}
 /// Template names (forward-slash paths relative to a template root) that
 /// [`resource`] resolves, bounded for interactive completion.
 pub fn template_names(root: &Path, configured: &[PathBuf]) -> Vec<String> {
@@ -351,6 +439,23 @@ pub fn template_names(root: &Path, configured: &[PathBuf]) -> Vec<String> {
 #[cfg(test)]
 mod template_name_fixtures {
     use super::*;
+    #[test]
+    fn settings_template_dirs_read_django_dirs_entries_only() {
+        let dir = tempfile::TempDir::with_prefix("rustpy-settings-dirs").unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("site")).unwrap();
+        std::fs::write(
+            root.join("site/settings.py"),
+            "import os\nfrom pathlib import Path\nBASE_DIR = Path(__file__).resolve().parent.parent\nSTATICFILES_DIRS = [BASE_DIR / 'static']\nTEMPLATES = [{\n    'BACKEND': 'django.template.backends.django.DjangoTemplates',\n    'DIRS': [BASE_DIR / 'frontend' / 'html', os.path.join(BASE_DIR, \"mail\")],\n    'APP_DIRS': True,\n}]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            settings_template_dirs(root, "site.settings"),
+            [root.join("frontend/html"), root.join("mail")]
+        );
+        assert!(settings_template_dirs(root, "missing.settings").is_empty());
+        assert!(settings_template_dirs(root, "../site").is_empty());
+    }
     #[test]
     fn template_names_are_relative_to_every_resolvable_template_root() {
         let dir = tempfile::TempDir::with_prefix("rustpy-template-names").unwrap();

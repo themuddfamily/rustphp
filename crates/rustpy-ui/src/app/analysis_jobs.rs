@@ -629,6 +629,83 @@ impl IdeApp {
     /// Inputs of the active editor's analysis from the settings.
     pub(super) fn analysis_inputs(&self) -> AnalysisInputs {
         let project_safe_mode = self.project_safe_mode();
+        let (framework, policy) = self.framework_inputs();
+        let s = &self.settings;
+        let inspections = InspectionOptions {
+            framework,
+            policy,
+            max_line_length: s.editor.right_margin,
+            editorconfig_enabled: s.editor.editorconfig_enabled,
+            style: {
+                let mut style = s.inspections.style.clone();
+                if style.quote_style == "code_style" {
+                    style.quote_style = s.code_style.quote_style.clone()
+                }
+                if project_safe_mode {
+                    style.interpreter = None;
+                    style.pep8_backend = "builtin".into()
+                } else if style.interpreter.is_none() {
+                    style.interpreter = self
+                        .project
+                        .as_ref()
+                        .and_then(|project| project.interpreter.as_ref())
+                        .map(|interpreter| interpreter.path.clone())
+                }
+                style
+            },
+            structural_rules: Arc::new(
+                rustpy_search::structural::load_library(
+                    &super::structural_ui::structural_library_path(),
+                )
+                .unwrap_or_default(),
+            ),
+            pep8: s.inspections.pep8,
+            unused_imports: s.inspections.unused_imports,
+            unused_variables: s.inspections.unused_variables,
+            type_checker: s.inspections.type_checker,
+            security: s.inspections.security,
+            compatibility: s.inspections.compatibility,
+            code_smells: s.inspections.code_smells,
+            naming: s.inspections.naming,
+            missing_docstrings: s.inspections.missing_docstrings,
+            python_version: self
+                .project
+                .as_ref()
+                .map(|project| {
+                    self.active
+                        .and_then(|index| self.tabs.get(index))
+                        .and_then(|tab| tab.state.path.as_deref())
+                        .map(|path| project.analysis.resolver.for_path(path).python_version)
+                        .unwrap_or(project.analysis.resolver.python_version)
+                })
+                .unwrap_or((3, 12)),
+            project_symbols: self.bg.project_symbols.clone(),
+            probable_bugs: s.inspections.probable_bugs,
+            ..InspectionOptions::default()
+        };
+        AnalysisInputs {
+            inspections,
+            disabled_inspections: s.inspections.disabled_inspections.clone(),
+            grammar: s.inspections.grammar
+                && super::grammar_policy::configured(&s.inspections).is_ok(),
+            grammar_policy: super::grammar_policy::configured(&s.inspections).ok(),
+            dictionary: s.inspections.spelling.then(|| {
+                spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path()))
+            }),
+            parameter_hints: s.editor.inlay_parameter_hints,
+            type_hints: s.editor.inlay_type_hints,
+            index: self.everywhere.index.clone(),
+        }
+    }
+
+    /// Framework/tool inputs shared by Python analysis and document inspections.
+    fn framework_inputs(
+        &self,
+    ) -> (
+        Arc<rustpy_analysis::inspections::framework_tools::Inputs>,
+        Option<rustpy_analysis::inspections::infrastructure::Policy>,
+    ) {
+        let project_safe_mode = self.project_safe_mode();
         self.apply_documentation_policy();
         let s = &self.settings;
         let interpreter = self
@@ -778,72 +855,7 @@ impl IdeApp {
                 apply_framework_catalog(&mut framework, catalog);
             }
         }
-        let framework = Arc::new(framework);
-        let inspections = InspectionOptions {
-            framework,
-            policy,
-            max_line_length: s.editor.right_margin,
-            editorconfig_enabled: s.editor.editorconfig_enabled,
-            style: {
-                let mut style = s.inspections.style.clone();
-                if style.quote_style == "code_style" {
-                    style.quote_style = s.code_style.quote_style.clone()
-                }
-                if project_safe_mode {
-                    style.interpreter = None;
-                    style.pep8_backend = "builtin".into()
-                } else if style.interpreter.is_none() {
-                    style.interpreter = self
-                        .project
-                        .as_ref()
-                        .and_then(|project| project.interpreter.as_ref())
-                        .map(|interpreter| interpreter.path.clone())
-                }
-                style
-            },
-            structural_rules: Arc::new(
-                rustpy_search::structural::load_library(
-                    &super::structural_ui::structural_library_path(),
-                )
-                .unwrap_or_default(),
-            ),
-            pep8: s.inspections.pep8,
-            unused_imports: s.inspections.unused_imports,
-            unused_variables: s.inspections.unused_variables,
-            type_checker: s.inspections.type_checker,
-            security: s.inspections.security,
-            compatibility: s.inspections.compatibility,
-            code_smells: s.inspections.code_smells,
-            naming: s.inspections.naming,
-            missing_docstrings: s.inspections.missing_docstrings,
-            python_version: self
-                .project
-                .as_ref()
-                .map(|project| {
-                    self.active
-                        .and_then(|index| self.tabs.get(index))
-                        .and_then(|tab| tab.state.path.as_deref())
-                        .map(|path| project.analysis.resolver.for_path(path).python_version)
-                        .unwrap_or(project.analysis.resolver.python_version)
-                })
-                .unwrap_or((3, 12)),
-            project_symbols: self.bg.project_symbols.clone(),
-            probable_bugs: s.inspections.probable_bugs,
-            ..InspectionOptions::default()
-        };
-        AnalysisInputs {
-            inspections,
-            disabled_inspections: s.inspections.disabled_inspections.clone(),
-            grammar: s.inspections.grammar
-                && super::grammar_policy::configured(&s.inspections).is_ok(),
-            grammar_policy: super::grammar_policy::configured(&s.inspections).ok(),
-            dictionary: s.inspections.spelling.then(|| {
-                spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path()))
-            }),
-            parameter_hints: s.editor.inlay_parameter_hints,
-            type_hints: s.editor.inlay_type_hints,
-            index: self.everywhere.index.clone(),
-        }
+        (Arc::new(framework), policy)
     }
 
     /// Whether editor `i` gets the background analysis: a Python file, not
@@ -863,17 +875,23 @@ impl IdeApp {
             })
     }
 
+    /// Project inputs (root, template folders, engine, catalogue) of the
+    /// document inspections run by a non-Python editor `i`, such as Jinja2
+    /// and Django templates (called by `sync_analysis` every frame).
+    pub(super) fn refresh_document_inputs(&mut self, i: usize) {
+        if self.tabs.get(i).is_some_and(|t| t.state.has_data_syntax()) {
+            let (inputs, _) = self.framework_inputs();
+            if let Some(tab) = self.tabs.get_mut(i) {
+                tab.state.framework_inputs = inputs;
+            }
+        }
+    }
+
     /// Analysis of the active Python editor `i` (called by `sync_analysis`
     /// every frame): a cached result when the file is in an analysed state,
     /// else a background run once the typing pauses. Nothing runs in Power
     /// Save Mode or for a file in large-file mode.
     pub(super) fn schedule_analysis(&mut self, i: usize, analysis: &Arc<Analysis>, now: f64) {
-        if self.tabs.get(i).is_some_and(|t| t.state.has_data_syntax()) {
-            let inputs = self.analysis_inputs().inspections.framework;
-            if let Some(tab) = self.tabs.get_mut(i) {
-                tab.state.framework_inputs = inputs;
-            }
-        }
         if !self.analyzed_in_background(i) {
             return;
         }

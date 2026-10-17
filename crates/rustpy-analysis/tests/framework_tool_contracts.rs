@@ -589,6 +589,106 @@ fn fastapi_response_model_must_be_a_type_compatible_with_the_return_annotation()
         0
     );
 }
+/// The installed packages' real layout: FastAPI re-exported from a large
+/// documented `applications` module that delegates to `APIRouter.api_route`,
+/// pydantic's lazy `__init__` re-exporting a metaclass-built `BaseModel`, all
+/// inside the project's `.venv`.
+#[test]
+fn fastapi_response_model_resolves_real_package_layout_inside_project_venv() {
+    let tmp = tempfile::TempDir::with_prefix("fastapi-real-layout").unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let project = base.join("proj");
+    let site = project.join(".venv/lib/python3.12/site-packages");
+    // Documented parameters make the module far larger than a naive bounded walk.
+    let documented = (0..80)
+        .map(|n| {
+            let params = (0..30)
+                .map(|p| format!("        p{p}: Annotated[Optional[str], Doc(\"\"\"Parameter {p}.\"\"\")] = None,\n"))
+                .collect::<String>();
+            format!("    def helper{n}(\n        self,\n{params}    ) -> None:\n        self.extra = p0\n")
+        })
+        .collect::<String>();
+    let verbs = ["get", "post", "put", "delete"]
+        .iter()
+        .map(|verb| {
+            format!("    def {verb}(\n        self,\n        path: Annotated[str, Doc(\"\"\"The URL path.\"\"\")],\n        *,\n        response_model: Annotated[Any, Doc(\"\"\"The response model.\"\"\")] = Default(None),\n    ) -> Callable[[DecoratedCallable], DecoratedCallable]:\n        return self.router.{verb}(path, response_model=response_model)\n")
+        })
+        .collect::<String>();
+    let router_verbs = ["get", "post", "put", "delete"]
+        .iter()
+        .map(|verb| {
+            format!("    def {verb}(self, path: str, *, response_model: Any = Default(None)) -> Callable[[DecoratedCallable], DecoratedCallable]:\n        return self.api_route(path, response_model=response_model, methods=['{}'])\n", verb.to_uppercase())
+        })
+        .collect::<String>();
+    for (path, text) in [
+        (".venv/pyvenv.cfg".to_string(), "home = /usr/bin\n".to_string()),
+        (
+            "fastapi/__init__.py".into(),
+            "from .applications import FastAPI as FastAPI\nfrom .routing import APIRouter as APIRouter\n".into(),
+        ),
+        (
+            "fastapi/datastructures.py".into(),
+            "class DefaultPlaceholder:\n    def __init__(self, value): self.value = value\ndef Default(value): return DefaultPlaceholder(value)\n".into(),
+        ),
+        (
+            "fastapi/routing.py".into(),
+            format!("from typing import Any, Callable, TypeVar\nfrom fastapi.datastructures import Default\nDecoratedCallable = TypeVar('DecoratedCallable', bound=Callable[..., Any])\nclass APIRouter:\n    def api_route(self, path: str, *, response_model: Any = Default(None), methods=None) -> Callable[[DecoratedCallable], DecoratedCallable]:\n        def decorator(func: DecoratedCallable) -> DecoratedCallable:\n            return func\n        return decorator\n{router_verbs}"),
+        ),
+        (
+            "fastapi/applications.py".into(),
+            format!("from typing import Any, Callable, Optional, TypeVar\nfrom typing_extensions import Annotated, Doc\nfrom starlette.applications import Starlette\nfrom fastapi.datastructures import Default\nfrom fastapi.routing import APIRouter\nDecoratedCallable = TypeVar('DecoratedCallable', bound=Callable[..., Any])\nclass FastAPI(Starlette):\n    def __init__(self, *, debug: Annotated[bool, Doc(\"\"\"Debug.\"\"\")] = False) -> None:\n        self.router: APIRouter = APIRouter()\n{documented}{verbs}"),
+        ),
+        (
+            "starlette/applications.py".into(),
+            "class Starlette:\n    def __init__(self, debug: bool = False) -> None: ...\n".into(),
+        ),
+        ("starlette/__init__.py".into(), String::new()),
+        (
+            "pydantic/__init__.py".into(),
+            "import typing\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .main import *\n__all__ = ('BaseModel',)\n_dynamic_imports = {'BaseModel': (__spec__.parent, '.main')}\ndef __getattr__(attr_name: str) -> object:\n    from importlib import import_module\n    package, module_name = _dynamic_imports[attr_name]\n    return getattr(import_module(module_name, package=package), attr_name)\n".into(),
+        ),
+        (
+            "pydantic/main.py".into(),
+            "import typing\nfrom ._internal import _model_construction\n__all__ = 'BaseModel', 'create_model'\nclass BaseModel(metaclass=_model_construction.ModelMetaclass):\n    model_config: typing.ClassVar[dict] = {}\n    def __init__(self, /, **data: typing.Any) -> None: ...\n".into(),
+        ),
+        ("pydantic/_internal/__init__.py".into(), String::new()),
+        (
+            "pydantic/_internal/_model_construction.py".into(),
+            "from abc import ABCMeta\nclass ModelMetaclass(ABCMeta):\n    def __new__(mcs, cls_name, bases, namespace, **kwargs): return super().__new__(mcs, cls_name, bases, namespace)\n".into(),
+        ),
+    ] {
+        let target = if path.starts_with(".venv") {
+            project.join(&path)
+        } else {
+            site.join(&path)
+        };
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, text).unwrap();
+    }
+    let header = "from fastapi import APIRouter, FastAPI\nfrom pydantic import BaseModel\napi = FastAPI()\nrouter = APIRouter()\nclass Item(BaseModel):\n    name: str\nclass Other(BaseModel):\n    x: int\n";
+    let problems = |body: &str| {
+        let db = Analysis::new(rustpy_semantic::module::ModuleResolver::new(
+            vec![project.clone()],
+            vec![site.clone()],
+            (3, 12),
+        ));
+        let id = db.set_file_text(&project.join("main.py"), &format!("{header}{body}"));
+        let p = inspections::inspect(&db, &db.file(id).unwrap(), &InspectionOptions::default());
+        p.into_iter()
+            .filter(|p| p.diagnostic.code == "PyFastApiResponseModel")
+            .map(|p| p.diagnostic.message)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        problems("@api.get('/x', response_model=Other)\ndef f() -> Item:\n    pass\n"),
+        ["Return annotation 'Item' conflicts with response_model 'Other'"]
+    );
+    assert_eq!(
+        problems("@router.post('/x', response_model=Other)\nasync def f() -> Item:\n    pass\n"),
+        ["Return annotation 'Item' conflicts with response_model 'Other'"]
+    );
+    assert!(problems("@api.get('/x', response_model=Item)\ndef f() -> Item:\n    pass\n").is_empty());
+}
 #[test]
 fn django_orm_lookups_report_unknown_fields_on_fully_declared_models() {
     let models = "from django.db import models\nclass Author(models.Model):\n    name = models.CharField(max_length=50)\nclass Book(models.Model):\n    title = models.CharField(max_length=90)\n    author = models.ForeignKey(Author, on_delete=models.CASCADE)\n";
