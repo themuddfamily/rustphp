@@ -8,6 +8,10 @@ enum FactoryKind {
     NewType,
     NamedTuple,
     CollectionsTuple,
+    /// `Enum("Color", "RED GREEN")`; members come from enum authority.
+    Enum,
+    /// `TypedDict("TD", {"key": int}, total=False)`.
+    TypedDict,
 }
 struct FactoryField {
     name: SmolStr,
@@ -19,9 +23,11 @@ struct FactoryModel {
     file: Arc<FileInfo>,
     class: ClassRef,
     kind: FactoryKind,
+    /// The NewType supertype, or the enum base class.
     base: Option<Type>,
     fields: Vec<FactoryField>,
     scope: crate::scope::ScopeId,
+    total: bool,
 }
 
 fn factory_string(expression: &ast::Expr) -> Option<String> {
@@ -84,7 +90,14 @@ impl Inferer<'_> {
         if file.text.len() > 4 * 1024 * 1024 || file.scopes.bindings.len() > 16_384 {
             return None;
         }
+        let typed_dict = call
+            .callee()
+            .and_then(|callee| self.symbol_origin(file, &callee))
+            .is_some_and(|(module, name)| {
+                name == "TypedDict" && matches!(module.as_str(), "typing" | "typing_extensions")
+            });
         let (owner, name) = match callee {
+            _ if typed_dict => (self.db.module("typing")?, "TypedDict"),
             Type::Class(class, _) => (self.db.file(class.file)?, class.name.as_str()),
             Type::Function(signature) | Type::Callable(signature) => {
                 let definition = signature.def.as_ref()?;
@@ -103,6 +116,12 @@ impl Inferer<'_> {
             }
             ("<typeshed>/collections.pyi", Some("collections"), "namedtuple") => {
                 FactoryKind::CollectionsTuple
+            }
+            ("<typeshed>/enum.pyi", Some("enum"), "Enum" | "IntEnum" | "StrEnum" | "Flag" | "IntFlag") => {
+                FactoryKind::Enum
+            }
+            ("<typeshed>/typing.pyi", Some("typing"), "TypedDict") if typed_dict => {
+                FactoryKind::TypedDict
             }
             _ => return None,
         };
@@ -176,10 +195,75 @@ impl Inferer<'_> {
                 base: Some(base),
                 fields: Vec::new(),
                 scope,
+                total: true,
+            });
+        }
+        if kind == FactoryKind::Enum {
+            let imports = |from: &FileInfo, id: crate::scope::BindingId| {
+                let BindingKind::Import(import) = &from.scopes.binding(id).kind else {
+                    return None;
+                };
+                self.db
+                    .module_relative(from, import.level, import.module.trim_start_matches('.'))
+            };
+            let model = crate::enum_authority::scan(file, &class, &imports)?;
+            let base = match self.type_of_expr(file, &call.callee()?) {
+                Type::Class(base, _) => Type::Instance(base, Vec::new()),
+                _ => return None,
+            };
+            let range = positional.get(1).map_or(call.text_range(), |names| names.text_range());
+            return Some(FactoryModel {
+                file: file.clone(),
+                class,
+                kind,
+                base: Some(base),
+                fields: model
+                    .names()
+                    .into_iter()
+                    .map(|name| FactoryField {
+                        name,
+                        range,
+                        annotation: None,
+                        default: None,
+                    })
+                    .collect(),
+                scope,
+                total: true,
             });
         }
         let mut fields = Vec::new();
-        if kind == FactoryKind::NamedTuple {
+        let mut total = true;
+        if kind == FactoryKind::TypedDict {
+            let ast::Expr::Dict(schema) = positional.get(1)?.clone().unparen() else {
+                return None;
+            };
+            if positional.len() != 2 || schema.unpacks().next().is_some() {
+                return None;
+            }
+            for keyword in args.keywords() {
+                let value = keyword.value()?.unparen();
+                match (keyword.name_text().as_str(), &value) {
+                    ("total", ast::Expr::Literal(literal))
+                        if matches!(
+                            literal.kind(),
+                            Some(SyntaxKind::TRUE_KW | SyntaxKind::FALSE_KW)
+                        ) =>
+                    {
+                        total = literal.kind() == Some(SyntaxKind::TRUE_KW);
+                    }
+                    _ => return None,
+                }
+            }
+            for item in schema.items().take(129) {
+                let key = item.key()?;
+                fields.push(FactoryField {
+                    name: factory_string(&key)?.into(),
+                    range: key.text_range(),
+                    annotation: Some(item.value()?.text_range()),
+                    default: None,
+                });
+            }
+        } else if kind == FactoryKind::NamedTuple {
             if positional.len() == 2 {
                 if args.keywords().next().is_some() {
                     return None;
@@ -324,6 +408,7 @@ impl Inferer<'_> {
             base: None,
             fields,
             scope,
+            total,
         })
     }
 
@@ -334,6 +419,10 @@ impl Inferer<'_> {
             .unwrap_or(Type::Unknown)
     }
 
+    pub(super) fn is_typed_dict_factory(&self, class: &ClassRef) -> bool {
+        self.factory_model(class)
+            .is_some_and(|model| model.kind == FactoryKind::TypedDict)
+    }
     fn factory_model(&self, class: &ClassRef) -> Option<FactoryModel> {
         let file = self.db.file(class.file)?;
         let call = node_with_range(&file.parse.syntax_node(), class.range, |node| {
@@ -365,11 +454,12 @@ impl Inferer<'_> {
         callee: &Type,
     ) -> Option<Type> {
         let kind = self.factory_kind(file, call, callee)?;
-        Some(
-            self.factory_model_at(file, call, kind)
-                .map(|model| Type::Class(model.class, vec![]))
-                .unwrap_or(Type::Unknown),
-        )
+        match self.factory_model_at(file, call, kind) {
+            Some(model) => Some(Type::Class(model.class, vec![])),
+            // Other enum calls (`Enum(value)`) keep their stub signature.
+            None if matches!(kind, FactoryKind::Enum | FactoryKind::TypedDict) => None,
+            None => Some(Type::Unknown),
+        }
     }
     pub(super) fn type_factory_class_info(&self, class: &ClassRef) -> Option<Arc<ClassInfo>> {
         let model = self.factory_model(class)?;
@@ -381,7 +471,11 @@ impl Inferer<'_> {
                     field.name.clone(),
                     Member {
                         name: field.name.clone(),
-                        kind: MemberKind::InstanceVar,
+                        kind: if model.kind == FactoryKind::Enum {
+                            MemberKind::ClassVar
+                        } else {
+                            MemberKind::InstanceVar
+                        },
                         file: class.file,
                         range: field.range,
                         binding: None,
@@ -402,7 +496,7 @@ impl Inferer<'_> {
             docstring: None,
             members,
             is_protocol: false,
-            is_enum_like: false,
+            is_enum_like: model.kind == FactoryKind::Enum,
             is_dataclass: false,
         }))
     }
@@ -413,6 +507,17 @@ impl Inferer<'_> {
         let model = self.factory_model(class)?;
         if let Some(Type::Instance(class, args)) = &model.base {
             Some(vec![(class.clone(), args.clone())])
+        } else if model.kind == FactoryKind::TypedDict {
+            // The typeshed fallback the class form's mapping methods come from.
+            let fallback = self
+                .db
+                .module("typing")
+                .and_then(|typing| self.resolve_in_module(&typing, "_TypedDict", 0))
+                .map(|definition| self.type_of_binding(&definition.file, definition.binding));
+            Some(match fallback {
+                Some(Type::Class(base, _)) => vec![(base, Vec::new())],
+                _ => Vec::new(),
+            })
         } else {
             Some(vec![(
                 self.builtin_class("tuple")?,
@@ -428,7 +533,27 @@ impl Inferer<'_> {
     }
     pub(super) fn type_factory_constructor(&self, class: &ClassRef) -> Option<Type> {
         let model = self.factory_model(class)?;
-        let params = if let Some(base) = &model.base {
+        let params = if model.kind == FactoryKind::Enum {
+            vec![Param {
+                name: "value".into(),
+                kind: ParamKind::PositionalOnly,
+                ty: Type::Unknown,
+                has_default: false,
+                default_text: None,
+            }]
+        } else if model.kind == FactoryKind::TypedDict {
+            model
+                .fields
+                .iter()
+                .map(|field| Param {
+                    name: field.name.clone(),
+                    kind: ParamKind::KeywordOnly,
+                    ty: self.factory_field_type(&model, field),
+                    has_default: !model.total,
+                    default_text: (!model.total).then(|| "...".into()),
+                })
+                .collect()
+        } else if let Some(base) = &model.base {
             vec![Param {
                 name: "x".into(),
                 kind: ParamKind::PositionalOnly,
@@ -458,9 +583,17 @@ impl Inferer<'_> {
             ret_inferred: false,
         })))
     }
+    /// Generated `__init__` parameters of NamedTuple / TypedDict factories.
+    pub(super) fn type_factory_init_params(&self, class: &ClassRef) -> Option<Vec<Param>> {
+        let model = self.factory_model(class)?;
+        if matches!(model.kind, FactoryKind::NewType | FactoryKind::Enum) {
+            return None;
+        }
+        Some(self.type_factory_constructor(class)?.signature()?.params.clone())
+    }
     pub(super) fn type_factory_construct(&self, class: &ClassRef) -> Option<Type> {
-        self.factory_model(class)
-            .map(|_| Type::Instance(class.clone(), vec![]))
+        (self.factory_model(class).is_some() || self.is_enum_class(class))
+            .then(|| Type::Instance(class.clone(), vec![]))
     }
     pub(super) fn type_factory_member(&self, value: &Type, name: &str) -> Option<Type> {
         if let Some(ordering) = self.synthesized_ordering_member(value, name) {
@@ -494,6 +627,11 @@ impl Inferer<'_> {
             return None;
         }
         let model = self.factory_model(class)?;
+        if matches!(model.kind, FactoryKind::Enum | FactoryKind::TypedDict) {
+            // Enum members resolve through enum authority; TypedDict keys are
+            // items, not attributes.
+            return None;
+        }
         if model.kind == FactoryKind::NewType {
             return (name == "__supertype__" && matches!(value, Type::Class(..)))
                 .then(|| match model.base? {
@@ -604,7 +742,24 @@ impl Inferer<'_> {
     }
     pub(super) fn type_factory_synth_spec(&self, class: &ClassRef) -> Option<SynthSpec> {
         let model = self.factory_model(class)?;
-        (model.kind != FactoryKind::NewType).then_some(SynthSpec {
+        if model.kind == FactoryKind::TypedDict {
+            return Some(SynthSpec {
+                kind: SynthKind::TypedDict,
+                init: true,
+                kw_only: true,
+                total: model.total,
+                frozen: false,
+                slots: false,
+                inheritable: true,
+                match_args: false,
+                order: false,
+            });
+        }
+        matches!(
+            model.kind,
+            FactoryKind::NamedTuple | FactoryKind::CollectionsTuple
+        )
+        .then_some(SynthSpec {
             kind: SynthKind::NamedTuple,
             init: true,
             kw_only: false,
@@ -624,7 +779,11 @@ impl Inferer<'_> {
             // `class P(NamedTuple)`: a tuple of its field types too.
             return self.class_namedtuple_fields(value);
         };
-        (model.kind != FactoryKind::NewType).then(|| {
+        matches!(
+            model.kind,
+            FactoryKind::NamedTuple | FactoryKind::CollectionsTuple
+        )
+        .then(|| {
             model
                 .fields
                 .iter()
@@ -636,6 +795,12 @@ impl Inferer<'_> {
         Some(Type::Tuple(self.factory_tuple(value)?))
     }
     pub(super) fn type_factory_iter(&self, value: &Type) -> Option<Type> {
+        if let Type::Class(class, _) = value {
+            // Iterating an enum class yields its members.
+            return self
+                .is_enum_class(class)
+                .then(|| Type::Instance(class.clone(), Vec::new()));
+        }
         Some(Type::union(self.factory_tuple(value)?))
     }
     pub(super) fn type_factory_compatible(&self, actual: &Type, expected: &Type) -> Option<bool> {
@@ -644,6 +809,15 @@ impl Inferer<'_> {
             Type::Union(_) | Type::Unknown | Type::Any | Type::Never
         ) || matches!(expected, Type::Union(_) | Type::Unknown | Type::Any)
         {
+            return None;
+        }
+        if [actual, expected].into_iter().any(|value| {
+            value
+                .class_ref()
+                .and_then(|class| self.factory_model(class))
+                .is_some_and(|model| model.kind == FactoryKind::TypedDict)
+        }) {
+            // Structural TypedDict rules apply, not nominal factory identity.
             return None;
         }
         if let Type::Instance(class, expected_arguments) = expected {

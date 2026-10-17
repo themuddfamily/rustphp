@@ -146,7 +146,7 @@ impl ClassInfo {
         let is_enum_like = base_texts.iter().any(|b| {
             matches!(
                 b.rsplit('.').next().unwrap_or(""),
-                "Enum" | "IntEnum" | "StrEnum" | "Flag" | "IntFlag"
+                "Enum" | "IntEnum" | "StrEnum" | "Flag" | "IntFlag" | "ReprEnum"
             )
         });
         let is_dataclass = decorators.iter().any(|d| {

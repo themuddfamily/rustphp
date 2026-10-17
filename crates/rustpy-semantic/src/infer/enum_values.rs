@@ -1,9 +1,39 @@
 //! Enum providers share the pure captured model with control-flow matching.
 use super::*;
-use crate::enum_authority::{self, EnumModel};
+use crate::enum_authority::{self, EnumModel, MemberValue};
 
 impl Inferer<'_> {
+    /// Cheap filter before any source scan: an `enum.Enum` MRO or an explicit
+    /// metaclass (which may be `EnumMeta` without an enum base).
+    fn enum_candidate(&self, class: &ClassRef) -> bool {
+        self.mro(class).iter().take(64).any(|owner| {
+            owner.name == "Enum"
+                && self.db.file(owner.file).is_some_and(|file| {
+                    file.is_stub && file.path == std::path::Path::new("<typeshed>/enum.pyi")
+                })
+        }) || self
+            .class_info(class)
+            .is_some_and(|info| info.keywords.iter().any(|(key, _)| key == "metaclass"))
+    }
+    /// A user enum class (class statement or functional call), whose
+    /// iteration, `C["NAME"]` and `C(value)` produce members.
+    pub(super) fn is_enum_class(&self, class: &ClassRef) -> bool {
+        self.enum_candidate(class)
+            && self.db.file(class.file).is_some_and(|file| {
+                enum_authority::scan(&file, class, &|from, id| {
+                    let BindingKind::Import(import) = &from.scopes.binding(id).kind else {
+                        return None;
+                    };
+                    self.db
+                        .module_relative(from, import.level, import.module.trim_start_matches('.'))
+                })
+                .is_some()
+            })
+    }
     fn captured_enum_model(&self, class: &ClassRef) -> Option<EnumModel> {
+        if !self.enum_candidate(class) {
+            return None;
+        }
         let root = self.db.file(class.file)?;
         let captures = RefCell::new(vec![root.clone()]);
         let bytes = std::cell::Cell::new(root.text.len());
@@ -68,8 +98,30 @@ impl Inferer<'_> {
     ) -> Option<Type> {
         let model = self.captured_enum_model(class)?;
         match name {
-            "value" => model.underlying(member).map(Type::Literal),
-            "name" => Some(Type::Literal(LiteralValue::Str(member.into()))),
+            "value" | "_value_" => match model.value(member)? {
+                MemberValue::Literal(value) => Some(Type::Literal(value)),
+                MemberValue::Expression(range) => {
+                    let file = self.db.file(class.file)?;
+                    let expression = node_with_range(&file.parse.syntax_node(), range, |node| {
+                        ast::Expr::can_cast(node.kind())
+                    })
+                    .and_then(ast::Expr::cast)?;
+                    let value = self.type_of_expr(&file, &expression);
+                    // A data type mixin converts the initializer.
+                    Some(match model.value_class() {
+                        Some(builtin)
+                            if !self.is_compatible(&value, &self.instance_of(builtin)) =>
+                        {
+                            self.instance_of(builtin)
+                        }
+                        _ => value,
+                    })
+                }
+                MemberValue::Int => Some(self.instance_of("int")),
+                MemberValue::Str => Some(self.instance_of("str")),
+                MemberValue::Unknown => None,
+            },
+            "name" | "_name_" => Some(Type::Literal(LiteralValue::Str(member.into()))),
             _ => None,
         }
     }
@@ -97,57 +149,33 @@ impl Inferer<'_> {
             self.captured_enum_model(class)
         })
     }
+    /// Class attribute `name` of an enum class: members are the enum type
+    /// (a literal member while the layout is authoritative), `nonmember()`
+    /// values their wrapped type, and every other name a plain attribute.
     pub(super) fn enum_attribute(&self, class: &ClassRef, name: &str) -> Option<Type> {
+        if !self.enum_candidate(class) {
+            return None;
+        }
         let file = self.db.file(class.file)?;
-        let declaration = file
-            .parse
-            .syntax_node()
-            .token_at_offset(class.range.start())
-            .right_biased()?
-            .parent_ancestors()
-            .take(64)
-            .find_map(ast::ClassDef::cast)?;
-        if declaration.text_range() != class.range || declaration.name_text() != class.name.as_str()
-        {
-            return None;
-        }
-        let bases = declaration.bases();
-        if bases.len() != 1 {
-            return None;
-        }
-        let (owner, base) = enum_authority::resolve_class(&file, &bases[0], &|from, id| {
+        let scan = enum_authority::scan(&file, class, &|from, id| {
             let BindingKind::Import(import) = &from.scopes.binding(id).kind else {
                 return None;
             };
             self.db
                 .module_relative(from, import.level, import.module.trim_start_matches('.'))
         })?;
-        let owner = owner.as_deref().unwrap_or(&file);
-        if !owner.is_stub
-            || owner.path != std::path::Path::new("<typeshed>/enum.pyi")
-            || !matches!(
-                base.name.as_str(),
-                "Enum" | "IntEnum" | "StrEnum" | "Flag" | "IntFlag"
-            )
-        {
-            return None;
+        if scan.is_member(name) {
+            return Some(
+                self.enum_member_value(class, name)
+                    .unwrap_or_else(|| Type::Instance(class.clone(), Vec::new())),
+            );
         }
-        let body = declaration.body()?;
-        let mut count = 0;
-        for statement in body.statements().take(257) {
-            count += 1;
-            if let ast::Stmt::Assign(assign) = statement {
-                if assign.targets().iter().any(
-                    |target| matches!(target,ast::Expr::Name(value) if value.name_text()==name),
-                ) {
-                    return Some(self.enum_member_value(class, name).unwrap_or(Type::Unknown));
-                }
-            }
-        }
-        if count > 256 {
-            return Some(Type::Unknown);
-        }
-        None
+        let range = scan.nonmember(name)??;
+        let expression = node_with_range(&file.parse.syntax_node(), range, |node| {
+            ast::Expr::can_cast(node.kind())
+        })
+        .and_then(ast::Expr::cast)?;
+        Some(self.type_of_expr(&file, &expression))
     }
     pub(super) fn flag_binary_result(
         &self,

@@ -497,6 +497,9 @@ impl Inferer<'_> {
             return false;
         }
         owners.iter().any(|owner| {
+            if self.is_typed_dict_factory(owner) {
+                return true;
+            }
             let Some(file) = self.db.file(owner.file) else {
                 return false;
             };
@@ -562,21 +565,25 @@ impl Inferer<'_> {
                 return None;
             }
             // Incomplete call sites elsewhere must not erase a valid schema.
-            // Only syntax errors intersecting this class declaration retire it.
+            // Only syntax errors intersecting this declaration retire it.
             let root = file.parse.syntax_node();
-            let declaration = root
-                .token_at_offset(owner.range.start())
-                .right_biased()?
-                .parent_ancestors()
-                .take(64)
-                .filter_map(ast::ClassDef::cast)
-                .find(|declaration| {
-                    declaration.name_text() == owner.name
-                        && declaration.text_range().contains_range(owner.range)
-                })?;
+            let declaration = if self.is_typed_dict_factory(owner) {
+                owner.range
+            } else {
+                root.token_at_offset(owner.range.start())
+                    .right_biased()?
+                    .parent_ancestors()
+                    .take(64)
+                    .filter_map(ast::ClassDef::cast)
+                    .find(|declaration| {
+                        declaration.name_text() == owner.name
+                            && declaration.text_range().contains_range(owner.range)
+                    })?
+                    .text_range()
+            };
             if file.parse.errors().iter().any(|error| {
-                declaration.text_range().contains(error.range.start())
-                    || declaration.text_range().intersect(error.range).is_some()
+                declaration.contains(error.range.start())
+                    || declaration.intersect(error.range).is_some()
             }) {
                 return None;
             }

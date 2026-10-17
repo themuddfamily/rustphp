@@ -799,6 +799,16 @@ impl<'a> Inferer<'a> {
         spec: &SynthSpec,
         include_non_init: bool,
     ) -> Vec<Field> {
+        if let Some(params) = self.type_factory_init_params(c) {
+            return params
+                .into_iter()
+                .map(|param| Field {
+                    name: param.name.clone(),
+                    kw_only: param.kind == ParamKind::KeywordOnly,
+                    param,
+                })
+                .collect();
+        }
         let Some((file, class)) = self.class_node(c) else {
             return Vec::new();
         };
