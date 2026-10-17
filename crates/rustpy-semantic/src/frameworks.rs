@@ -1205,8 +1205,62 @@ const CONTRIB_LOOKUPS: &[&str] = &[
     "lower",
     "upper",
 ];
+/// Keyword paths of `Q(...)` objects in a lookup argument, through `|`/`&`/`^`/`~`
+/// combinations and nested `Q` positionals. Any other expression (subqueries,
+/// helper calls) belongs to a different model and is never entered.
+fn q_paths(
+    file: &FileInfo,
+    expr: ast::Expr,
+    out: &mut Vec<(usize, String)>,
+    budget: &mut usize,
+) {
+    use rustpy_syntax::SyntaxKind;
+    if *budget == 0 {
+        return;
+    }
+    *budget -= 1;
+    match expr.unparen() {
+        ast::Expr::Binary(binary) => {
+            if binary.op().is_some_and(|op| {
+                matches!(op.kind(), SyntaxKind::PIPE | SyntaxKind::AMP | SyntaxKind::CARET)
+            }) {
+                for side in [binary.lhs(), binary.rhs()].into_iter().flatten() {
+                    q_paths(file, side, out, budget);
+                }
+            }
+        }
+        ast::Expr::Unary(unary) => {
+            if unary.op().is_some_and(|op| op.kind() == SyntaxKind::TILDE) {
+                if let Some(operand) = unary.operand() {
+                    q_paths(file, operand, out, budget);
+                }
+            }
+        }
+        ast::Expr::Call(call) => {
+            let is_q = call
+                .callee()
+                .and_then(|callee| origin(file, &callee))
+                .is_some_and(|identity| {
+                    identity.starts_with("django.db.models.") && identity.ends_with(".Q")
+                });
+            let Some(args) = call.arg_list().filter(|_| is_q) else {
+                return;
+            };
+            for keyword in args.keywords() {
+                if let Some(name) = keyword.name() {
+                    out.push((usize::from(name.text_range().start()), name.text().to_owned()));
+                }
+            }
+            for positional in args.positional() {
+                q_paths(file, positional, out, budget);
+            }
+        }
+        _ => {}
+    }
+}
 /// Unknown field names and lookups in Django queryset calls whose model fields are
-/// fully known: `filter/exclude/get` keywords and literal path strings of
+/// fully known: `filter/exclude/get` keywords (directly and inside `Q` objects),
+/// many-valued relations in `select_related`, and literal path strings of
 /// `order_by/values/values_list/only/defer/select_related/prefetch_related`.
 /// Conservative: models with inherited, abstract, third-party or dynamically added
 /// members, unresolved relation targets and annotated names are never reported.
@@ -1297,6 +1351,10 @@ pub fn orm_problems(db: &Analysis, file: &Arc<FileInfo>) -> Vec<OrmProblem> {
                     paths.push((usize::from(name.text_range().start()), name.text().to_owned()));
                 }
             }
+            let mut budget = 256;
+            for expr in args.positional() {
+                q_paths(file, expr, &mut paths, &mut budget);
+            }
         } else {
             for expr in args.positional() {
                 let ast::Expr::String(string) = expr else {
@@ -1368,6 +1426,23 @@ pub fn orm_problems(db: &Analysis, file: &Arc<FileInfo>) -> Vec<OrmProblem> {
                                     message: format!(
                                         "'{segment}' is not a relation of '{}'",
                                         member.owner.class.name
+                                    ),
+                                });
+                                break;
+                            }
+                            // Django rejects many-valued relations (many-to-many and
+                            // reverse foreign keys) in `select_related`.
+                            let many = member.kind == "ManyToManyField"
+                                || (member.kind == "reverse"
+                                    && matches!(
+                                        member.field.kind.as_str(),
+                                        "ForeignKey" | "ManyToManyField"
+                                    ));
+                            if mode == PathMode::Select && member.target.is_some() && many {
+                                out.push(OrmProblem {
+                                    range,
+                                    message: format!(
+                                        "'{segment}' is a many-valued relation and cannot be used in select_related(); use prefetch_related()"
                                     ),
                                 });
                                 break;
@@ -1610,6 +1685,53 @@ mod orm_path_fixtures {
     fn valid_orm_paths_and_annotations_are_not_reported() {
         let found = problems(
             "Book.objects.filter(pk=1, id=2, author_id=3, author_id__in=[], author__name__icontains='x', published__year__gte=2000, published__date__lt=1, review__stars=3, tags__label='a', author__in=[], meta__any__key__has_key='k', title__unaccent='x')\nBook.objects.annotate(n=F('price')).filter(n__gt=1).order_by('-n', '?', 'author_id', 'pk')\nBook.objects.alias(m=F('price')).filter(m=1).values('m', 'title', 'author__born')\nBook.objects.annotate(F('price')).filter(price__count=1)\nBook.objects.select_related('author').prefetch_related('review_set', 'tags', 'author__books').values_list('title', flat=True)\nAuthor.objects.filter(books__title='x', books__review__stars=1).only('name').defer('born')\nTag.objects.filter(book__title='x')\nd = {}\nd.get(x=1)\nBook.objects.filter(**{'bad': 1}).order_by(f'{d}')",
+        );
+        assert!(found.is_empty(), "{found:?}");
+    }
+    #[test]
+    fn q_keywords_use_the_enclosing_queryset_model() {
+        // `|` is the fixture cursor marker, so `&`/`^` stand in for it here.
+        let found = problems(
+            "Book.objects.filter(Q(titel='x') & ~Q(author__nam='y'))\nBook.objects.exclude(Q(Q(price__foo=1), pricee=2) & Q(title='ok'))\nAuthor.objects.get(Q(books__title='x'), Q(nme='z'))\nqs = Book.objects.annotate(n=F('price'))\nqs.filter(Q(n__gt=1) ^ Q(bogus=2))",
+        );
+        assert_eq!(
+            found,
+            [
+                "titel: Cannot resolve 'titel' into a field of 'Book'",
+                "nam: Cannot resolve 'nam' into a field of 'Author'",
+                "pricee: Cannot resolve 'pricee' into a field of 'Book'",
+                "foo: Unsupported lookup 'foo' for IntegerField",
+                "nme: Cannot resolve 'nme' into a field of 'Author'",
+                "bogus: Cannot resolve 'bogus' into a field of 'Book'",
+            ]
+        );
+        // Q objects outside a queryset call, in subqueries or helper calls, and
+        // valid Q paths are never reported against the outer model.
+        let found = problems(
+            "q = Q(anything=1)\nBook.objects.filter(Q(author__name='x') & ~Q(review__stars=1), Q(tags__label='a'))\nBook.objects.filter(author__in=Author.objects.filter(Q(name='x')))\nBook.objects.filter(helper(Q(zzz=1)))\nBook.objects.annotate(c=Count('tags', filter=Q(tags__label='x')))",
+        );
+        assert!(found.is_empty(), "{found:?}");
+    }
+    #[test]
+    fn many_valued_relations_in_select_related_are_reported() {
+        let found = problems(
+            "Book.objects.select_related('tags', 'review', 'author__books', 'author')\nAuthor.objects.select_related('books')\nTag.objects.select_related('book')",
+        );
+        let message = |name: &str| {
+            format!("{name}: '{name}' is a many-valued relation and cannot be used in select_related(); use prefetch_related()")
+        };
+        assert_eq!(
+            found,
+            [
+                message("tags"),
+                message("review"),
+                message("books"),
+                message("books"),
+                message("book"),
+            ]
+        );
+        let found = problems(
+            "class Profile(models.Model):\n    author = models.OneToOneField(Author, on_delete=models.CASCADE)\nAuthor.objects.select_related('profile')\nProfile.objects.select_related('author', 'author__profile')\nReview.objects.select_related('book__author')",
         );
         assert!(found.is_empty(), "{found:?}");
     }

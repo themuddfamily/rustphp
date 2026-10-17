@@ -611,3 +611,25 @@ fn django_orm_lookups_report_unknown_fields_on_fully_declared_models() {
     );
     assert!(rustpy_analysis::inspections::infrastructure::inspection("PyDjangoOrmLookup").is_some());
 }
+#[test]
+fn django_orm_lookups_check_q_keywords_and_select_related_cardinality() {
+    let models = "from django.db import models\nfrom django.db.models import Q\nclass Author(models.Model):\n    name = models.CharField(max_length=50)\nclass Tag(models.Model):\n    label = models.CharField(max_length=20)\nclass Book(models.Model):\n    title = models.CharField(max_length=90)\n    author = models.ForeignKey(Author, on_delete=models.CASCADE)\n    tags = models.ManyToManyField(Tag)\n";
+    let p = inspect(
+        &format!("{models}Book.objects.filter(Q(titel='x') | ~Q(author__name='y'))\nBook.objects.select_related('author', 'tags')\nAuthor.objects.select_related('book')\nAuthor.objects.prefetch_related('book_set')\n"),
+        Inputs::default(),
+    );
+    let found: Vec<_> = p
+        .iter()
+        .filter(|p| p.diagnostic.code == "PyDjangoOrmLookup")
+        .map(|p| p.diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "Cannot resolve 'titel' into a field of 'Book'",
+            "'tags' is a many-valued relation and cannot be used in select_related(); use prefetch_related()",
+            "'book' is a many-valued relation and cannot be used in select_related(); use prefetch_related()",
+        ],
+        "{p:?}"
+    );
+}
