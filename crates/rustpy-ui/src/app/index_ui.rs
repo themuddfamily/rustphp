@@ -998,6 +998,27 @@ mod tests {
     }
 
     #[test]
+    fn code_vision_find_usages_waits_at_its_declaration() {
+        let mut app = dumb_app(SOURCE);
+        let ctx = egui::Context::default();
+        let start = SOURCE.find("Base").unwrap() as u32;
+        let target = crate::editor::code_vision_view::FindUsagesTarget {
+            document: app.tabs[0].state.doc.identity(),
+            version: app.tabs[0].state.doc.version(),
+            path: "/p/main.py".into(),
+            range: rustpy_core::TextRange::new(TextSize::new(start), TextSize::new(start + 4)),
+            name: "Base".into(),
+        };
+        app.code_vision_editor_event(0, &crate::editor::view::ViewEvent::CodeVisionFindUsages(target));
+        assert_eq!(app.dumb_mode.notice(), Some(Action::FindUsages));
+        app.dumb_mode.queue_notice();
+        app.dumb_mode.forced = Some(false);
+        app.index_tick(&ctx);
+        assert!(!app.dumb_mode.has_queued());
+        assert_eq!(head(&app), TextSize::new(start), "replayed at the declaration");
+    }
+
+    #[test]
     fn project_tree_refactorings_are_gated_with_their_paths() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gone.py");

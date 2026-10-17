@@ -8834,6 +8834,13 @@ impl IdeApp {
                 if self.tabs[i].state.doc.identity() != target.document {
                     return;
                 }
+                // Needs complete indexes; queued as Find Usages at the lens's declaration.
+                let at = target.range.start();
+                if !self.dumb_mode_admits_with(Action::FindUsages, |app| {
+                    app.dumb_editor_target(i, Some(at))
+                }) {
+                    return;
+                }
                 let mut runtime = std::mem::take(&mut self.code_vision);
                 self.code_vision_find_usages(&mut runtime, target.clone());
                 self.code_vision = runtime;

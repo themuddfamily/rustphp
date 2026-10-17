@@ -3,8 +3,30 @@
 use super::*;
 use rustpy_analysis::intentions::definition_actions::{self, ParameterChange, RequestAction};
 use rustpy_refactor::change_signature::{ParamKind, SigParam};
+/// The refactoring action a definition intention opens, when it needs complete indexes.
+fn definition_request_action(request: &RequestAction) -> Option<crate::actions::Action> {
+    match request {
+        RequestAction::ChangeSignature => Some(crate::actions::Action::ChangeSignature),
+        RequestAction::Rename(_) => Some(crate::actions::Action::Rename),
+        RequestAction::SafeDelete => Some(crate::actions::Action::SafeDelete),
+        RequestAction::Parameter { change, .. } => Some(if matches!(change, ParameterChange::Rename) {
+            crate::actions::Action::Rename
+        } else {
+            crate::actions::Action::ChangeSignature
+        }),
+        _ => None,
+    }
+}
+
 impl IdeApp {
     pub(super) fn apply_definition_request(&mut self, request: RequestAction) {
+        // Project-wide refactorings wait for indexing (queued at the caret as
+        // the plain refactoring action; a rename seed or parameter edit is not kept).
+        if let Some(action) = definition_request_action(&request) {
+            if !self.dumb_mode_admits(action) {
+                return;
+            }
+        }
         match request {
             RequestAction::ChangeSignature => self.open_change_signature(),
             RequestAction::Rename(seed) => self.open_rename(true, seed),
@@ -65,6 +87,9 @@ impl IdeApp {
                 self.tabs[index]
                     .state
                     .set_carets(vec![crate::editor::Caret::at(offset)]);
+                if !self.dumb_mode_admits(crate::actions::Action::ChangeSignature) {
+                    return;
+                }
                 self.open_change_signature();
                 if let Dialog::ChangeSignature(state) = &mut self.dialog {
                     if !state
@@ -129,6 +154,39 @@ mod tests {
             panic!("signature dialog missing")
         };
         assert_eq!(state.model.params[0].kind, ParamKind::KeywordOnly);
+        assert_eq!(app.tabs[index].state.doc.text(), source);
+    }
+    #[test]
+    fn definition_refactorings_wait_for_indexing_at_the_caret() {
+        let source = "def f(value):\n    return value\nf(1)\n";
+        let (mut app, _root) = app(source);
+        let index = app.active.unwrap();
+        let caret = TextSize::new(6);
+        app.tabs[index]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(caret)]);
+        app.dumb_mode.forced = Some(true);
+        app.apply_definition_request(RequestAction::Parameter {
+            name: "value".into(),
+            change: ParameterChange::KeywordOnly,
+        });
+        assert!(!matches!(app.dialog, Dialog::ChangeSignature(_)));
+        assert_eq!(
+            app.dumb_mode.notice(),
+            Some(crate::actions::Action::ChangeSignature)
+        );
+        app.dumb_mode.queue_notice();
+        app.apply_definition_request(RequestAction::Rename(None));
+        assert_eq!(app.dumb_mode.notice(), Some(crate::actions::Action::Rename));
+        app.dumb_mode.dismiss();
+        // Indexing finished: Change Signature opens for the definition at the caret.
+        app.tabs[index]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(0))]);
+        app.dumb_mode.forced = Some(false);
+        app.index_tick(&egui::Context::default());
+        assert_eq!(app.tabs[index].state.primary().head(), caret);
+        assert!(matches!(app.dialog, Dialog::ChangeSignature(_)));
         assert_eq!(app.tabs[index].state.doc.text(), source);
     }
     #[test]
