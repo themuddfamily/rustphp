@@ -95,7 +95,7 @@ _rustpy() {
             COMPREPLY=($(compgen -W "$commands" -- "$cur")) ;;
         *)
             if [[ $cur == -* ]]; then
-                COMPREPLY=($(compgen -W "--line --column --wait --new-window $global" -- "$cur"))
+                COMPREPLY=($(compgen -W "--line --column --wait --new-window --software-rendering $global" -- "$cur"))
             elif [[ -z $cmd ]]; then
                 COMPREPLY=($(compgen -W "$commands" -- "$cur") $(compgen -f -- "$cur"))
             else
@@ -142,6 +142,7 @@ _rustpy() {
     '(-c --column)'{-c+,--column=}'[caret column in the next file]:column number:' \
     '(-w --wait)'{-w,--wait}'[return when the files are closed]' \
     '--new-window[start a separate window]' \
+    '--software-rendering[draw with software OpenGL]' \
     '(- *)'{-h,--help}'[show help]' \
     '(- *)'{-V,--version}'[print the version]' \
     '1: :->first' \
@@ -254,6 +255,7 @@ complete -c rustpy -n "not __fish_seen_subcommand_from $commands" -s l -l line -
 complete -c rustpy -n "not __fish_seen_subcommand_from $commands" -s c -l column -x -d 'Caret column in the next file'
 complete -c rustpy -n "not __fish_seen_subcommand_from $commands" -s w -l wait -d 'Return when the files are closed'
 complete -c rustpy -n "not __fish_seen_subcommand_from $commands" -l new-window -d 'Start a separate window'
+complete -c rustpy -n "not __fish_seen_subcommand_from $commands" -l software-rendering -d 'Draw with software OpenGL'
 complete -c rustpy -n "__fish_seen_subcommand_from diff merge" -F
 complete -c rustpy -n "__fish_seen_subcommand_from format" -F
 complete -c rustpy -n "__fish_seen_subcommand_from format" -o s -o settings -r -F -d 'Code style file'
@@ -316,7 +318,7 @@ Register-ArgumentCompleter -Native -CommandName rustpy, rustpy.exe, rustpy.cmd -
     } elseif ($null -ne $command -and $values.ContainsKey($command)) {
         $candidates = $values[$command]
     } elseif ($wordToComplete.StartsWith('-')) {
-        if ($null -eq $command) { $candidates = $global + @('--line', '--column', '--wait', '--new-window') }
+        if ($null -eq $command) { $candidates = $global + @('--line', '--column', '--wait', '--new-window', '--software-rendering') }
         elseif ($options.ContainsKey($command)) { $candidates = $options[$command] + $global }
     } elseif ($null -eq $command) {
         $candidates = @($commands | Where-Object { $_ -like "$wordToComplete*" })
@@ -360,6 +362,7 @@ mod tests {
                 "system-dir",
                 "log-dir",
                 "disable-plugins",
+                "software-rendering",
                 "allowDefaults",
                 "changes",
                 "sarif",

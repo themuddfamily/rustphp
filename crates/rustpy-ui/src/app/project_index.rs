@@ -239,7 +239,7 @@ impl IdeApp {
         }
         let first = self.project_index.unwatched.is_empty();
         self.project_index.unwatched.push(dir.to_path_buf());
-        if first {
+        if first && self.settings.platform.warn_inotify_limit {
             let body = format!(
                 "{} cannot be watched ({error}). Search, navigation and refactorings read the project from disk each time; File › Reload All from Disk refreshes the Project view and open editors.",
                 dir.display()
@@ -249,7 +249,7 @@ impl IdeApp {
                 "File Watcher",
                 "Changes made outside RustPy may be missed",
                 body,
-                Vec::new(),
+                Self::inotify_limit_actions(),
             );
         }
     }

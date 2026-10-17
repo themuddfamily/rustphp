@@ -1020,6 +1020,7 @@ pub struct Settings {
     pub tool_window_layouts: tool_windows::Layouts,
     pub scientific: scientific::ScientificSettings,
     pub shared_indexes: shared_indexes::SharedIndexesSettings,
+    pub platform: platform::PlatformSettings,
     pub data_files: data_files::DataFileSettings,
     pub vcs_operations: vcs_operations::Settings,
     pub appearance: AppearanceSettings,
@@ -2628,6 +2629,7 @@ pub mod data_files;
 #[path = "keymap_workspace_fixtures.rs"]
 mod keymap_workspace_fixtures;
 pub mod scientific;
+pub mod platform;
 pub mod shared_indexes;
 
 pub mod web_development;

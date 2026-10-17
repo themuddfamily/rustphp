@@ -18,6 +18,8 @@ use crate::app::IdeApp;
 
 mod global_quit;
 pub(crate) mod native_project_windows;
+mod render_fallback;
+pub(crate) use render_fallback::SoftwareReason;
 mod startup;
 mod window_owner;
 use global_quit::GlobalQuit;
@@ -424,7 +426,13 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
     crate::netsec::configure(&mut settings, &config_dir);
     #[cfg(target_os = "macos")]
     let native_host_enabled = native_project_windows::Host::enabled(&args);
-    let options = eframe::NativeOptions {
+    let render_mode = render_fallback::RenderMode::select(
+        args.software_rendering,
+        settings.platform.software_rendering,
+        |name| std::env::var_os(name),
+    );
+    let software_reason = render_mode.software_reason().cloned();
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("RustPy")
             .with_inner_size([1400.0, 900.0])
@@ -435,6 +443,7 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
         persistence_path: Some(config_dir.join("ui_state")),
         ..Default::default()
     };
+    render_mode.apply(&mut options);
     #[cfg(target_os = "macos")]
     let options = if native_host_enabled {
         eframe::NativeOptions {
@@ -452,10 +461,14 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
     let project_dir = startup_project(&args.targets);
     // Finder's "open documents" events (Open With RustPy); does nothing outside macOS.
     crate::macos_open::install();
-    eframe::run_native(
+    // Set once the IDE window exists: a later failure must not start a second IDE.
+    let app_started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let started = app_started.clone();
+    let result = eframe::run_native(
         "RustPy",
         options,
         Box::new(move |cc| {
+            started.store(true, std::sync::atomic::Ordering::SeqCst);
             crate::performance_trace::record_creation_context(cc);
             // Bundled fonts at once, then the installed ones (editor and UI families,
             // fallbacks); the i18n plugin adds CJK fonts for the UI language on top.
@@ -504,6 +517,9 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
             )
             .map_err(std::io::Error::other)?;
             configure_startup_app(&mut app, &args);
+            if let Some(reason) = software_reason {
+                app.note_software_rendering(reason);
+            }
             let ctx = cc.egui_ctx.clone();
             server.set_waker(move || ctx.request_repaint());
             let mut shell = IdeShell {
@@ -530,8 +546,13 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
             Ok(Box::new(shell))
         }),
     )
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(0)
+    .map_err(|e| render_fallback::StartFailure::classify(&e));
+    render_fallback::run_with_fallback(
+        &render_mode,
+        || app_started.load(std::sync::atomic::Ordering::SeqCst),
+        || result,
+        render_fallback::restart_with_software_rendering,
+    )
 }
 
 /// Explicit CLI/startup actions belong to each independent app, including

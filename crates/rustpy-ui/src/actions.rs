@@ -181,6 +181,8 @@ actions! {
     RunManageTask => ("Django.RunManageTask", "Run manage.py Task…", []),
     ToggleSemanticHighlighting => ("ToggleSemanticHighlighting", "Semantic Highlighting (rainbow variables)", []),
     TrustProject => ("TrustProject", "Trust Project", []),
+    ShowInotifyLimitInstructions => ("ShowInotifyLimitInstructions", "Inotify Watches Limit Instructions…", []),
+    HideInotifyLimitWarning => ("HideInotifyLimitWarning", "Don't Show File Watcher Limit Warning", []),
     AddRemoteInterpreter => ("AddRemoteInterpreter", "Add Remote Interpreter…", []),
     QuickList => ("QuickList", "Quick List", ["Ctrl+Alt+Shift+Q"]),
     CreateLauncherScript => ("CreateLauncherScript", "Create Command-line Launcher…", []),

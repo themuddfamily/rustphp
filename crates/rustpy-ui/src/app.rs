@@ -303,6 +303,7 @@ mod editor_settings_workspace;
 mod external_tool_sessions;
 mod file_watchers;
 mod help_workspace;
+mod platform_notices;
 #[cfg(test)]
 mod live_templates_connected_tests;
 mod remote_development;
@@ -983,6 +984,7 @@ pub struct IdeApp {
     /// Help › Check for Updates…, the daily update check and What's New.
     updates: updates_ui::UpdatesUi,
     help_workspace: help_workspace::State,
+    platform_notices: platform_notices::State,
     settings_sync: settings_sync::State,
     remote_development: remote_development::State,
     endpoints_panel: crate::endpoints_panel::EndpointsPanel,
@@ -1326,6 +1328,7 @@ impl IdeApp {
             symbol_indexes: Default::default(),
             updates: Default::default(),
             help_workspace: Default::default(),
+            platform_notices: Default::default(),
             settings_sync: Default::default(),
             remote_development: Default::default(),
             docs: Default::default(),
@@ -6562,6 +6565,8 @@ impl IdeApp {
                 }
             }
             TrustProject => self.trust_current_project(),
+            ShowInotifyLimitInstructions => self.show_inotify_instructions(),
+            HideInotifyLimitWarning => self.hide_inotify_limit_warning(),
             ToggleSemanticHighlighting => {
                 self.settings.semantic_highlighting = !self.settings.semantic_highlighting;
                 let _ = self.settings.save();
@@ -12526,6 +12531,7 @@ impl eframe::App for IdeApp {
         self.draw_notifications(&ctx);
         self.layout_frame_end(&ctx);
         self.help_workspace_tick(&ctx);
+        self.platform_notices_tick(&ctx);
         self.remote_development_tick(&ctx);
         if !self.exit_requested {
             self.dialog_workspace_tick(&ctx);

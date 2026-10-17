@@ -496,6 +496,7 @@ impl IdeApp {
             }
         });
         self.native_ui_settings(ui);
+        self.platform_settings(ui);
         if ui.button(tr("Customize menus and toolbars…")).clicked() {
             self.settings_ui.page = settings_ui::SettingsPage::MenusToolbars;
         }
