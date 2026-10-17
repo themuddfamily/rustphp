@@ -230,6 +230,29 @@ fn exec_complete_vars_inspect_roundtrip() {
 }
 
 #[test]
+fn ended_session_removes_its_helper_dir_and_writes_no_bytecode_there() {
+    let Some(py) = python() else {
+        eprintln!("python3 not found; skipping");
+        return;
+    };
+    let cwd = tempfile::tempdir().unwrap();
+    let mut s = ConsoleSession::start(&py, cwd.path(), &[], "").unwrap();
+    let dir = s.helper_dir().unwrap().to_path_buf();
+    assert!(dir.starts_with(std::env::temp_dir()), "{}", dir.display());
+    let id = s.exec("import sys; sys.dont_write_bytecode");
+    let (value, error, ..) = wait_result(&mut s, id);
+    assert_eq!(error, None);
+    // The helper's own imports do not change the setting for user code.
+    assert_eq!(value.as_deref(), Some("False"));
+    assert!(!dir.join("__pycache__").exists());
+    // Bytecode written there anyway (user imports of the helper modules) goes too.
+    std::fs::create_dir_all(dir.join("__pycache__")).unwrap();
+    std::fs::write(dir.join("__pycache__/console_values.pyc"), b"").unwrap();
+    drop(s);
+    assert!(!dir.exists(), "{} was left behind", dir.display());
+}
+
+#[test]
 fn interrupt_and_restart() {
     let Some(py) = python() else {
         eprintln!("python3 not found; skipping");

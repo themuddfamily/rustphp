@@ -2723,7 +2723,7 @@ impl IdeApp {
         let text = self.tabs[i].state.doc.text();
         let parse = self.tabs[i].state.syntax().clone();
         let node = parse.syntax_node();
-        let tok = node.token_at_offset(caret).right_biased()?;
+        let tok = crate::editor::syntax_support::token_at(&node, caret).right_biased()?;
         let def = tok.parent_ancestors().find(|n| {
             matches!(
                 n.kind(),
@@ -4856,10 +4856,8 @@ impl IdeApp {
         };
         let caret = tab.state.primary().head();
         let root = tab.state.syntax().syntax_node();
-        let Some(tok) = root
-            .token_at_offset(caret)
-            .left_biased()
-            .or_else(|| root.token_at_offset(caret).right_biased())
+        let at = crate::editor::syntax_support::token_at(&root, caret);
+        let Some(tok) = at.clone().left_biased().or_else(|| at.right_biased())
         else {
             return;
         };
