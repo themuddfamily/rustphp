@@ -852,6 +852,9 @@ impl<'a> Inferer<'a> {
                 _ => t,
             };
         }
+        if let Some(t) = self.contextual_lambda_parameter(file, b) {
+            return t;
+        }
         let scope = file.scopes.scope(b.scope);
         let function = file
             .parse
@@ -1057,6 +1060,26 @@ impl<'a> Inferer<'a> {
                 ScopeKind::TypeParams => parent = s.parent,
                 _ => return None,
             }
+        }
+        None
+    }
+
+    /// The implicit `__class__` cell seen from `scope`: the class whose body
+    /// directly defines the innermost enclosing method (`type[C]`).
+    pub(crate) fn implicit_class_cell(&self, file: &Arc<FileInfo>, scope: ScopeId) -> Option<Type> {
+        let mut current = Some(scope);
+        while let Some(id) = current {
+            let s = file.scopes.scope(id);
+            match s.kind {
+                ScopeKind::Function => {
+                    if let Some(class) = self.enclosing_class(file, id) {
+                        return Some(Type::Class(class, Vec::new()));
+                    }
+                }
+                ScopeKind::Lambda | ScopeKind::Comprehension | ScopeKind::TypeParams => {}
+                ScopeKind::Class | ScopeKind::Module => return None,
+            }
+            current = s.parent;
         }
         None
     }

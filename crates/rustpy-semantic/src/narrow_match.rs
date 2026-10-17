@@ -876,7 +876,8 @@ impl Inferer<'_> {
         let Some(subject) = statement.subject() else {
             return Type::Unknown;
         };
-        if !matches!(subject.clone().unparen(), ast::Expr::Name(_)) {
+        // A name or a member/subscript reference (`match self.node:`).
+        if crate::flow::reference_key(&subject).is_none() {
             return Type::Unknown;
         }
         let mut proof = MatchProof::new();
@@ -916,12 +917,33 @@ impl Inferer<'_> {
                 return None;
             }
             let mut captures = Vec::new();
+            let mut none_excluded = None;
             for arm in arms {
                 if self
                     .match_value(file, arm, pattern, true, proof, depth + 1)
                     .is_some_and(|matched| matches!(matched, Type::Never))
                 {
                     continue;
+                }
+                // A class pattern never matches `None` (in `Foo | None`) unless it
+                // names `object`/`NoneType`; that arm contributes no capture.
+                // The class is resolved once, on its own budget: the capture
+                // below resolves it again on the shared one.
+                if matches!(arm, Type::None) {
+                    if none_excluded.is_none() {
+                        none_excluded = Some(
+                            pattern.kind() == SyntaxKind::MATCH_CLASS_PATTERN
+                                && self
+                                    .match_class(file, pattern, &mut MatchProof::new())
+                                    .is_some_and(|expected| {
+                                        matches!(&expected, Type::Instance(class, _)
+                                            if !matches!(class.name.as_str(), "object" | "NoneType"))
+                                    }),
+                        );
+                    }
+                    if none_excluded == Some(true) {
+                        continue;
+                    }
                 }
                 let capture = self.match_capture(file, arm, pattern, target, proof, depth + 1)?;
                 captures.push(capture);

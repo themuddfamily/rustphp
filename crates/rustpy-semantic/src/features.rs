@@ -1478,9 +1478,12 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
     let mut cur = Some(scope);
     let mut depth = 0u8;
     let mut first = true;
+    // PEP 695 annotation scopes see a directly enclosing class (as in `resolve`).
+    let mut annotation_only = true;
     while let Some(s) = cur {
         let sc = file.scopes.scope(s);
-        let skip_class = sc.kind == ScopeKind::Class && !first;
+        let skip_class = sc.kind == ScopeKind::Class && !first && !annotation_only;
+        annotation_only &= sc.kind == ScopeKind::TypeParams;
         if !skip_class {
             for (name, ids) in &sc.bindings {
                 if seen.contains(name) {

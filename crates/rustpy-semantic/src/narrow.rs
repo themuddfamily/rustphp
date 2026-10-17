@@ -181,6 +181,9 @@ impl Inferer<'_> {
         };
         let ty = reached.unwrap_or_else(|| match self.resolve_name(file, scope, &name) {
             Some(def) => self.type_of_binding(&def.file, def.binding),
+            None if name == "__class__" => self
+                .implicit_class_cell(file, scope)
+                .unwrap_or(Type::Unknown),
             None => Type::Unknown,
         });
         self.narrow_by_context(file, n.syntax(), &name, ty)
