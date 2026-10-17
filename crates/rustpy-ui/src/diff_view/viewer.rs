@@ -43,6 +43,20 @@ fn segment(
         },
     );
 }
+/// Translucency applied to diff line/fragment backgrounds so text stays legible.
+const DIFF_ALPHA: u8 = 85;
+/// Deleted (left) and inserted (right) backgrounds, taken from the active color
+/// scheme's `diff.deleted` / `diff.inserted` overrides when present.
+fn diff_backgrounds(theme: &UiTheme) -> (Color32, Color32) {
+    let tint = |key: &str, fallback: Color32| {
+        let [r, g, b, _] = theme.scheme_color(key, fallback).to_array();
+        Color32::from_rgba_unmultiplied(r, g, b, DIFF_ALPHA)
+    };
+    (
+        tint("diff.deleted", Color32::from_rgb(170, 40, 40)),
+        tint("diff.inserted", Color32::from_rgb(30, 130, 60)),
+    )
+}
 fn layout(
     text: &str,
     other: Option<&str>,
@@ -56,10 +70,13 @@ fn layout(
     job.wrap.max_width = f32::INFINITY;
     let background = if !changed || options.highlight == Highlight::None {
         Color32::TRANSPARENT
-    } else if right {
-        Color32::from_rgba_unmultiplied(30, 130, 60, 85)
     } else {
-        Color32::from_rgba_unmultiplied(170, 40, 40, 85)
+        let (deleted, inserted) = diff_backgrounds(theme);
+        if right {
+            inserted
+        } else {
+            deleted
+        }
     };
     if let Some(other) = other
         .filter(|_| changed && matches!(options.highlight, Highlight::Word | Highlight::Character))
@@ -456,4 +473,52 @@ fn paint_row(
             }),
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustpy_highlight::{ColorScheme, Rgb};
+
+    fn background(job: &LayoutJob) -> Color32 {
+        job.sections[0].format.background
+    }
+
+    #[test]
+    fn scheme_diff_overrides_drive_viewer_backgrounds() {
+        let options = DiffMergeSettings {
+            highlight: Highlight::Line,
+            ..Default::default()
+        };
+        let mono = FontId::monospace(12.0);
+        let mut theme = UiTheme::dark();
+        let defaults = (
+            background(&layout("a", None, false, &options, &theme, &mono, true)),
+            background(&layout("b", None, true, &options, &theme, &mono, true)),
+        );
+        assert_eq!(defaults.0, Color32::from_rgba_unmultiplied(170, 40, 40, 85));
+        assert_eq!(defaults.1, Color32::from_rgba_unmultiplied(30, 130, 60, 85));
+
+        let mut scheme = ColorScheme::by_name("Darcula").unwrap();
+        scheme
+            .context_colors
+            .insert("diff.inserted".into(), Rgb(0, 0, 255));
+        scheme
+            .context_colors
+            .insert("diff.deleted".into(), Rgb(255, 255, 0));
+        theme.bind_editor_scheme(&scheme);
+        assert_eq!(
+            background(&layout("a", None, false, &options, &theme, &mono, true)),
+            Color32::from_rgba_unmultiplied(255, 255, 0, 85)
+        );
+        assert_eq!(
+            background(&layout("b", Some("a"), true, &options, &theme, &mono, true)),
+            Color32::from_rgba_unmultiplied(0, 0, 255, 85)
+        );
+        // Unchanged rows stay transparent regardless of the scheme.
+        assert_eq!(
+            background(&layout("b", None, true, &options, &theme, &mono, false)),
+            Color32::TRANSPARENT
+        );
+    }
 }
