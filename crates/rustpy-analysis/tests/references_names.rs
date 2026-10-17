@@ -281,3 +281,96 @@ fn overwrite_checks_use_statement_owners_and_preserve_conditional_reads() {
         "{conditional:?}"
     );
 }
+fn write_tree(root: &Path, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+}
+fn inspect_on_disk(db: &Analysis, path: &Path) -> Vec<Problem> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let id = db.set_file_text(path, &text);
+    inspections::inspect(db, &db.file(id).unwrap(), &InspectionOptions::default())
+}
+#[test]
+fn imports_found_only_relative_to_a_file_outside_project_roots_are_reported() {
+    let tmp = tempfile::TempDir::with_prefix("module-not-on-path").unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &base,
+        &[
+            ("proj/pkg/__init__.py", ""),
+            (
+                "proj/pkg/a.py",
+                "from . import b\nfrom .b import value\nimport os\nimport pkg.b\n",
+            ),
+            ("proj/pkg/b.py", "value = 1\n"),
+            ("outside/main.py", "from .helper import value\nimport os\n"),
+            ("outside/helper.py", "value = 1\n"),
+        ],
+    );
+    let db = Analysis::for_project(&base.join("proj"));
+    let outside = inspect_on_disk(&db, &base.join("outside/main.py"));
+    let hits = code(&outside, "PyModuleNotOnPath");
+    assert_eq!(hits.len(), 1, "{outside:?}");
+    assert!(hits[0].diagnostic.message.contains("'helper'"), "{hits:?}");
+    assert!(hits[0]
+        .fixes
+        .iter()
+        .any(|fix| fix.title.starts_with("Suppress")));
+    let inside = inspect_on_disk(&db, &base.join("proj/pkg/a.py"));
+    assert!(code(&inside, "PyModuleNotOnPath").is_empty(), "{inside:?}");
+    // Without any configured roots nothing can be judged outside the project.
+    let unconfigured = Analysis::new(rustpy_semantic::module::ModuleResolver::new(
+        Vec::new(),
+        Vec::new(),
+        (3, 12),
+    ));
+    let bare = inspect_on_disk(&unconfigured, &base.join("outside/main.py"));
+    assert!(code(&bare, "PyModuleNotOnPath").is_empty(), "{bare:?}");
+}
+#[test]
+fn project_files_shadowing_library_modules_and_init_submodule_rebinds_are_reported() {
+    let tmp = tempfile::TempDir::with_prefix("import-shadows-module").unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &base,
+        &[
+            ("proj/random.py", "def shuffle(x):\n    return x\n"),
+            ("proj/main.py", "import random\nimport os\nfrom random import shuffle\nimport pkg\nprint(random, os, shuffle, pkg)\n"),
+            ("proj/pkg/__init__.py", "from .impl import config\nfrom . import helpers\nfrom .version import version\nimport json\nfrom .impl import other as renamed\n"),
+            ("proj/pkg/impl.py", "config = 1\nother = 2\n"),
+            ("proj/pkg/config.py", ""),
+            ("proj/pkg/helpers.py", ""),
+            ("proj/pkg/version.py", "version = '1'\n"),
+            ("proj/pkg/json.py", ""),
+        ],
+    );
+    let db = Analysis::for_project(&base.join("proj"));
+    let main = inspect_on_disk(&db, &base.join("proj/main.py"));
+    let hits = code(&main, "PyImportShadowsModule");
+    assert_eq!(hits.len(), 2, "{main:?}");
+    assert!(hits.iter().all(|p| p
+        .diagnostic
+        .message
+        .contains("standard library module 'random'")));
+    assert!(code(&main, "PyImportShadowed").is_empty(), "{main:?}");
+    let shadowing_file = inspect_on_disk(&db, &base.join("proj/random.py"));
+    assert!(code(&shadowing_file, "PyImportShadowsModule").is_empty());
+    let init = inspect_on_disk(&db, &base.join("proj/pkg/__init__.py"));
+    let mut names: Vec<_> = code(&init, "PyImportShadowsModule")
+        .iter()
+        .map(|p| p.diagnostic.message.clone())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 2, "{init:?}");
+    assert!(
+        names[0].contains("'config'") && names[0].contains("'pkg.config'"),
+        "{names:?}"
+    );
+    assert!(
+        names[1].contains("'json'") && names[1].contains("'pkg.json'"),
+        "{names:?}"
+    );
+}

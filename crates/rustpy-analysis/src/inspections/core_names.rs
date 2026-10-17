@@ -1,7 +1,8 @@
 //! Probable bugs from PyCharm's core "Python" inspections (roadmap §2.5
 //! "References & names"): locals that might be read before assignment
 //! (`PyUnboundLocalVariable`), names shadowing an outer scope
-//! (`PyShadowingNames`), access to protected members (`PyProtectedMember`),
+//! (`PyShadowingNames`), access to protected members (`PyProtectedMember`) and name-mangled
+//! private members (`PyPrivateMember`),
 //! instance attributes defined outside `__init__` (`PyAttributeOutsideInit`),
 //! abstract classes that are subclassed without implementing everything or
 //! instantiated (`PyAbstractClass`), and coroutines that are called but not
@@ -32,6 +33,7 @@ pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
     unbound_locals(inf, file, &root, sink);
     shadowing_names(file, sink);
     protected_members(inf, file, &root, sink);
+    private_members(inf, file, &root, sink);
     attributes_outside_init(inf, file, &root, sink);
     abstract_classes(db, inf, file, &root, sink);
     async_calls(inf, file, &root, sink);
@@ -2484,6 +2486,70 @@ fn protected_members(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode,
 }
 
 // ---------------------------------------------------------------------------
+// PyPrivateMember
+
+/// `__name` (not dunder): mangled to `_Class__name` inside class `Class`.
+fn is_private(name: &str) -> bool {
+    name.len() > 2 && name.starts_with("__") && !name.ends_with("__")
+}
+
+/// `obj.__member` where name mangling does not reach the class declaring
+/// `__member`: outside every class body, or inside an unrelated class (which
+/// mangles the name to its own `_Other__member`, a subclass included).
+fn private_members(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode, sink: &mut Sink) {
+    for node in root.descendants() {
+        let Some(a) = ast::AttributeExpr::cast(node.clone()) else {
+            continue;
+        };
+        let (Some(obj), Some(tok)) = (a.object(), a.attr()) else {
+            continue;
+        };
+        let name = tok.text();
+        if !is_private(name) {
+            continue;
+        }
+        let enclosing = enclosing_classes(file, &node);
+        let base = inf.type_of_expr(file, &obj);
+        let owner = match &base {
+            // Module globals are never mangled; `module.__x` is a plain lookup.
+            Type::Module(_) => continue,
+            Type::Instance(c, _) | Type::Class(c, _) | Type::SelfType(c) => {
+                declaring_class(inf, c, name)
+            }
+            _ => None,
+        };
+        let what = match owner {
+            // Mangling uses the name of the class whose body contains the access.
+            Some(owner) => {
+                if enclosing.iter().any(|e| e.name == owner.name) {
+                    continue;
+                }
+                format!("class {}", owner.name)
+            }
+            // Unknown owner: inside a class the access may be the class's own.
+            None if !enclosing.is_empty() => continue,
+            // Outside every class body nothing is mangled; only report receivers
+            // known to be classes or instances (not untyped or imported names).
+            None if matches!(
+                base,
+                Type::Instance(..) | Type::Class(..) | Type::SelfType(_)
+            ) =>
+            {
+                "class".to_string()
+            }
+            None => continue,
+        };
+        sink.push(
+            tok.text_range(),
+            Severity::WeakWarning,
+            "PyPrivateMember",
+            format!("Access to a private member {name} of a {what}"),
+            Vec::new(),
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // PyAttributeOutsideInit
 
 /// Methods that initialize instances (and test fixtures).
@@ -3364,6 +3430,30 @@ mod tests {
         );
         // Tests may poke at internals.
         assert!(found(src, &run_in("/proj/test_m.py", src), "PyProtectedMember").is_empty());
+    }
+
+    #[test]
+    fn private_member_access_outside_the_declaring_class() {
+        let src = "import os\n\n\nclass Vault:\n    __secret = 1\n\n    def __init__(self):\n        self.__key = 2\n\n    def own(self, other: 'Vault'):\n        return self.__secret, other.__secret, Vault.__secret, self.__dict__\n\n\nclass Child(Vault):\n    def peek(self):\n        return self.__secret\n\n\nclass Other:\n    def peek(self, v: Vault):\n        return v.__secret\n\n\ndef outside(v: Vault, anything):\n    os.__name__\n    anything.__hidden\n    return v.__secret, Vault.__secret, v._Vault__secret\n";
+        let p = run(src);
+        let hits = found(src, &p, "PyPrivateMember");
+        let msgs: Vec<&str> = hits.iter().map(|(_, m)| m.as_str()).collect();
+        assert_eq!(
+            msgs,
+            vec![
+                "Access to a private member __secret of a class Vault",
+                "Access to a private member __secret of a class Vault",
+                "Access to a private member __secret of a class Vault",
+                "Access to a private member __secret of a class Vault",
+            ],
+            "{hits:?}"
+        );
+        // Protected-member reporting stays independent of name-mangled members.
+        assert!(found(src, &p, "PyProtectedMember")
+            .iter()
+            .all(|(t, _)| t == "_Vault__secret"));
+        let suppressed = "class Vault:\n    __secret = 1\n\n\ndef outside(v: Vault):\n    # noinspection PyPrivateMember\n    return v.__secret\n";
+        assert!(found(suppressed, &run(suppressed), "PyPrivateMember").is_empty());
     }
 
     #[test]
