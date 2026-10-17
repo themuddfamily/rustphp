@@ -419,6 +419,8 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
             None => Server::start_secondary(&config_dir)?,
         },
     };
+    // Owned run/terminal process groups must not survive a killed IDE.
+    rustpy_core::orphan_guard::install_exit_signal_handlers();
     let startup_lease = startup_lease.expect("new native window retains startup admission");
     let global = global.clone();
     let mut settings = rustpy_settings::Settings::load();
@@ -536,7 +538,17 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
                 startup: restore,
                 startup_warning: None,
             };
-            shell.sync_project_registration_with_lease(&startup_lease);
+            if shell.sync_project_registration_with_lease(&startup_lease) {
+                // Owners left by killed/crashed windows would otherwise block
+                // every later Quit; probing endpoints stays off the UI thread.
+                let config = config_dir.clone();
+                std::thread::spawn(move || {
+                    let _ = global_quit::prune_dead_owners(
+                        &config,
+                        Instant::now() + Duration::from_secs(3),
+                    );
+                });
+            }
             drop(startup_lease);
             #[cfg(target_os = "macos")]
             if let Some(mut host) = native_host.take() {
@@ -624,6 +636,95 @@ mod tests {
         );
         drop(startup_lease);
         shell
+    }
+
+    /// Frames of the real shell until `done` holds (drive_quit is what
+    /// `ui()` runs first in every frame).
+    fn drive_until(
+        shell: &mut IdeShell,
+        what: &str,
+        frame: Duration,
+        mut done: impl FnMut(&mut IdeShell) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done(shell) {
+            assert!(
+                Instant::now() < deadline,
+                "{what}: quit error {:?}, progress {:?}",
+                shell.quit.error(),
+                shell.quit.progress()
+            );
+            shell.drive_quit();
+            std::thread::sleep(frame);
+        }
+    }
+
+    const FRAME: Duration = Duration::from_millis(5);
+    #[cfg(unix)]
+    #[test]
+    fn file_exit_with_running_process_prompts_and_cancel_or_terminate_work() {
+        use crate::actions::Action;
+        use crate::app::window_lifecycle::{QuitAnswer, QuitProgress};
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(project.join(".rustpy")).unwrap();
+        let mut shell = registered_shell(&config, &project);
+        shell.app.testing_dismiss_dialog();
+        let session = rustpy_run::RunSession::spawn_command(
+            1,
+            "long",
+            Path::new("/bin/sh"),
+            &["-c".into(), "sleep 300 & wait".into()],
+            &project,
+            &Default::default(),
+        );
+        shell.app.testing_run_sessions().push(session);
+        let pending = |shell: &mut IdeShell| {
+            shell.app.coordinated_quit_active() && {
+                let tx = shell.app.testing_coordinated_quit_transaction().unwrap();
+                matches!(
+                    shell.app.poll_coordinated_quit(&tx),
+                    QuitProgress::PendingProcesses { ref processes }
+                        if processes == &["Run 'long'".to_string()]
+                )
+            }
+        };
+        // File > Exit through the real action dispatch and shell frame.
+        shell.app.testing_handle_action(Action::Exit);
+        shell.request_global_quit();
+        assert!(shell.quit.active(), "{:?}", shell.quit_failure);
+        // Busy UI: frames slower than a second must not expire the Prepare.
+        drive_until(
+            &mut shell,
+            "running-process prompt",
+            Duration::from_millis(1200),
+            pending,
+        );
+        // Cancel: the Quit is aborted and the process keeps running.
+        let tx = shell.app.testing_coordinated_quit_transaction().unwrap();
+        shell.app.answer_coordinated_quit(&tx, QuitAnswer::Cancel);
+        drive_until(&mut shell, "cancelled quit", FRAME, |shell| {
+            !shell.quit.active() && !shell.app.coordinated_quit_active()
+        });
+        assert!(!shell.quit.committed());
+        assert!(shell.app.testing_run_sessions()[0].is_running());
+        // Exit again, then Terminate: the Quit commits and stops the process.
+        shell.app.testing_handle_action(Action::Exit);
+        shell.request_global_quit();
+        drive_until(&mut shell, "second running-process prompt", FRAME, pending);
+        let tx = shell.app.testing_coordinated_quit_transaction().unwrap();
+        shell.app.answer_coordinated_quit(&tx, QuitAnswer::Continue);
+        drive_until(&mut shell, "committed quit", FRAME, |shell| {
+            shell.quit.ready_to_close()
+        });
+        let session = &mut shell.app.testing_run_sessions()[0];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while session.is_running() && Instant::now() < deadline {
+            session.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!session.is_running(), "Terminate must stop the run");
     }
 
     #[test]

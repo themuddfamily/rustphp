@@ -64,6 +64,12 @@ pub(crate) fn next_process_owner() -> u64 {
 static NEXT_GUARD: AtomicU64 = AtomicU64::new(1);
 
 impl IdeApp {
+    #[cfg(test)]
+    pub(crate) fn testing_coordinated_quit_transaction(&self) -> Option<String> {
+        self.coordinated_quit
+            .as_ref()
+            .map(|quit| quit.transaction.clone())
+    }
     pub fn coordinated_quit_active(&self) -> bool {
         self.coordinated_quit.is_some()
     }
@@ -611,11 +617,16 @@ impl IdeApp {
                     ctx.request_repaint_after(std::time::Duration::from_millis(25));
                 }
                 QuitProgress::PendingProcesses { processes } => {
-                    ui.label("These processes will stop after all windows are ready:");
+                    ui.label(if processes.len() == 1 {
+                        "A process is still running:".to_string()
+                    } else {
+                        format!("{} processes are still running:", processes.len())
+                    });
                     for process in processes {
-                        ui.label(process);
+                        ui.label(format!("  • {process}"));
                     }
-                    if ui.button("Continue").clicked() {
+                    ui.label("Terminate them and exit?");
+                    if ui.button("Terminate").clicked() {
                         answer = Some(QuitAnswer::Continue);
                     }
                 }
