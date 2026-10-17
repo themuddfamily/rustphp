@@ -17,11 +17,12 @@ pub const PROJECT_FILE: &str = "project.json";
 
 /// The files of `.rustpy` meant to be shared through version control: the
 /// project structure, run configurations and data sources.
-pub const SHARED_FILES: [&str; 8] = [
+pub const SHARED_FILES: [&str; 9] = [
     PROJECT_FILE,
     "runConfigurations.json",
     "dataSources.json",
     "code-style.json",
+    "scopes.json",
     "inspectionProfiles/",
     "codeStyles/",
     "runConfigurations/",
@@ -32,7 +33,7 @@ pub const SHARED_FILES: [&str; 8] = [
 /// in `.rustpy` is per-user (window layout, histories, coverage data, tasks)
 /// or may hold secrets (deployment passwords), including files added by later
 /// versions, so only the shared files are let through.
-const DIR_GITIGNORE: &str = "# RustPy: workspace.json, .name, layout, histories, coverage and secrets stay local.\n# Project structure, profiles, styles, shared run configurations and dictionaries can be committed.\n*\n!.gitignore\n!project.json\n!runConfigurations.json\n!dataSources.json\n!code-style.json\n!inspectionProfiles/\n!inspectionProfiles/**\n!codeStyles/\n!codeStyles/**\n!runConfigurations/\n!runConfigurations/**\n!dictionaries/\n!dictionaries/**\n";
+const DIR_GITIGNORE: &str = "# RustPy: workspace.json, .name, layout, histories, coverage and secrets stay local.\n# Project structure, profiles, styles, shared run configurations and dictionaries can be committed.\n*\n!.gitignore\n!project.json\n!runConfigurations.json\n!dataSources.json\n!code-style.json\n!scopes.json\n!inspectionProfiles/\n!inspectionProfiles/**\n!codeStyles/\n!codeStyles/**\n!runConfigurations/\n!runConfigurations/**\n!dictionaries/\n!dictionaries/**\n";
 
 /// What a directory is marked as (Project view › Mark Directory as).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

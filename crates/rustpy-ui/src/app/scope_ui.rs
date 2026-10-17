@@ -1,9 +1,13 @@
 //! Shared captured scope inputs and the Scopes settings page.
 use super::*;
 use rustpy_settings::scopes::{
-    NamedScope, PredefinedScope, ScopeContext, ScopeSelection, ScopeSettings,
+    apply_tree_action, NamedScope, PredefinedScope, ScopeContext, ScopeSelection, ScopeSettings,
+    TreeAction,
 };
 use std::collections::BTreeSet;
+use std::ops::Range;
+/// Project files shown in the scope editor tree.
+const TREE_FILE_LIMIT: usize = 20_000;
 #[derive(Default)]
 pub(super) struct ScopeUi {
     editing: Option<usize>,
@@ -11,7 +15,106 @@ pub(super) struct ScopeUi {
     pattern: String,
     color: bool,
     rgb: [u8; 3],
+    shared: bool,
     message: String,
+    /// Selected tree node: project-relative path and whether it is a directory.
+    selected: Option<(String, bool)>,
+    expanded: BTreeSet<String>,
+    only_matching: bool,
+    preview: Option<ScopePreview>,
+}
+/// Tree and match state for one pattern over one captured file catalogue,
+/// recomputed only when either changes.
+struct ScopePreview {
+    pattern: String,
+    catalogue: Arc<Vec<PathBuf>>,
+    rows: Vec<TreeRow>,
+    files: usize,
+    matched: usize,
+    error: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TreeRow {
+    depth: usize,
+    name: String,
+    /// Project-relative, `/`-separated; empty for the project root.
+    relative: String,
+    directory: bool,
+    /// Range of the row's files in the root-relative file list.
+    files: Range<usize>,
+    matched: usize,
+}
+/// Directory rows (preceded by the project root) and file rows in tree order
+/// for the sorted catalogue; files outside `root` are left out. Sorted paths
+/// keep each directory's files contiguous.
+fn tree_rows(root: &Path, catalogue: &[PathBuf]) -> (Vec<TreeRow>, Vec<PathBuf>) {
+    let mut rows = vec![TreeRow {
+        depth: 0,
+        name: root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Project".into()),
+        relative: String::new(),
+        directory: true,
+        files: 0..0,
+        matched: 0,
+    }];
+    let mut files = Vec::new();
+    let mut open: Vec<(String, usize)> = Vec::new();
+    for path in catalogue {
+        if files.len() >= TREE_FILE_LIMIT {
+            break;
+        }
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let parts: Vec<String> = relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let Some((name, directories)) = parts.split_last() else {
+            continue;
+        };
+        let index = files.len();
+        let common = open
+            .iter()
+            .zip(directories)
+            .take_while(|((open, _), directory)| open == *directory)
+            .count();
+        for (_, row) in open.drain(common..) {
+            rows[row].files.end = index;
+        }
+        for directory in &directories[common..] {
+            rows.push(TreeRow {
+                depth: open.len() + 1,
+                name: directory.clone(),
+                relative: open
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .chain([directory.as_str()])
+                    .collect::<Vec<_>>()
+                    .join("/"),
+                directory: true,
+                files: index..index,
+                matched: 0,
+            });
+            open.push((directory.clone(), rows.len() - 1));
+        }
+        rows.push(TreeRow {
+            depth: open.len() + 1,
+            name: name.clone(),
+            relative: parts.join("/"),
+            directory: false,
+            files: index..index + 1,
+            matched: 0,
+        });
+        files.push(path.clone());
+    }
+    for (_, row) in open {
+        rows[row].files.end = files.len();
+    }
+    rows[0].files = 0..files.len();
+    (rows, files)
 }
 /// One selector, shared by consumers rather than separate scope parsers.
 pub(super) fn scope_selector(
@@ -172,6 +275,11 @@ impl IdeApp {
                 {
                     choose = Some(index);
                 }
+                ui.label(
+                    egui::RichText::new(if scope.shared { "Shared" } else { "Local" })
+                        .small()
+                        .color(self.theme.text_dim),
+                );
                 ui.label(&scope.pattern);
                 if ui.small_button("↑").clicked() && index > 0 {
                     swap = Some((index, index - 1));
@@ -196,6 +304,7 @@ impl IdeApp {
             self.scope_ui.pattern = scope.pattern.clone();
             self.scope_ui.color = scope.color.is_some();
             self.scope_ui.rgb = scope.color.unwrap_or([80, 100, 140]);
+            self.scope_ui.shared = scope.shared;
         }
         if let Some(index) = remove {
             let mut candidate = self.settings.scopes.clone();
@@ -218,15 +327,27 @@ impl IdeApp {
                 .desired_rows(3)
                 .hint_text("file:src//*&&!file:*test*"),
         );
+        self.scope_preview_tree(ui);
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.scope_ui.color, "File color");
             if self.scope_ui.color {
                 ui.color_edit_button_srgb(&mut self.scope_ui.rgb);
             }
+            ui.add_enabled(
+                self.project.is_some(),
+                egui::Checkbox::new(&mut self.scope_ui.shared, "Share through VCS"),
+            )
+            .on_hover_text(
+                "Shared scopes are stored in the project's .rustpy/scopes.json; \
+                 local ones in the IDE settings",
+            );
         });
         ui.horizontal(|ui| {
             if ui.button("New scope").clicked() {
-                self.scope_ui = ScopeUi::default();
+                self.scope_ui = ScopeUi {
+                    expanded: std::mem::take(&mut self.scope_ui.expanded),
+                    ..ScopeUi::default()
+                };
             }
             if ui.button("Save scope").clicked() {
                 let name = self.scope_ui.name.trim().to_string();
@@ -235,6 +356,7 @@ impl IdeApp {
                     name: name.clone(),
                     pattern: self.scope_ui.pattern.clone(),
                     color: self.scope_ui.color.then_some(self.scope_ui.rgb),
+                    shared: self.scope_ui.shared && self.project.is_some(),
                 };
                 if let Some(index) = self.scope_ui.editing {
                     if index < candidate.named.len() {
@@ -242,6 +364,7 @@ impl IdeApp {
                     }
                 } else {
                     candidate.named.push(scope);
+                    self.scope_ui.editing = Some(candidate.named.len() - 1);
                 }
                 match validate(&candidate) {
                     Ok(()) => {
@@ -255,29 +378,165 @@ impl IdeApp {
         if !self.scope_ui.message.is_empty() {
             ui.label(&self.scope_ui.message);
         }
-        if !self.scope_ui.pattern.trim().is_empty() {
+    }
+    /// Shared scopes go to the open project's `.rustpy/scopes.json` on Apply.
+    pub(super) fn save_project_scopes(&self) -> Result<(), String> {
+        match &self.project {
+            Some(project) => self
+                .settings
+                .scopes
+                .save_project(&project.root)
+                .map_err(|error| format!("Cannot save shared scopes: {error}")),
+            None => Ok(()),
+        }
+    }
+    fn refresh_scope_preview(&mut self) {
+        let context = self.capture_scope_context();
+        let pattern = self.scope_ui.pattern.clone();
+        if self.scope_ui.preview.as_ref().is_some_and(|preview| {
+            preview.pattern == pattern && Arc::ptr_eq(&preview.catalogue, &context.project_files)
+        }) {
+            return;
+        }
+        let (mut rows, files) = tree_rows(&context.root, &context.project_files);
+        let (matched, error) = if pattern.trim().is_empty() {
+            (vec![false; files.len()], None)
+        } else {
             match self
                 .settings
                 .scopes
-                .compile(&ScopeSelection::Custom(self.scope_ui.pattern.clone()))
+                .compile(&ScopeSelection::Custom(pattern.clone()))
             {
-                Ok(scope) => {
-                    let context = self.capture_scope_context();
-                    let count = context
-                        .project_files
+                Ok(scope) => (
+                    files
                         .iter()
-                        .take(500)
-                        .filter(|path| scope.matches(path, &context))
-                        .count();
-                    ui.label(format!(
-                        "Preview: {count} matches among first {} indexed project files",
-                        context.project_files.len().min(500)
-                    ));
-                }
-                Err(error) => {
-                    ui.colored_label(egui::Color32::RED, error);
+                        .map(|path| scope.matches(path, &context))
+                        .collect(),
+                    None,
+                ),
+                Err(error) => (vec![false; files.len()], Some(error)),
+            }
+        };
+        for row in &mut rows {
+            row.matched = matched[row.files.clone()]
+                .iter()
+                .filter(|hit| **hit)
+                .count();
+        }
+        self.scope_ui.preview = Some(ScopePreview {
+            pattern,
+            catalogue: context.project_files.clone(),
+            matched: rows[0].matched,
+            files: files.len(),
+            rows,
+            error,
+        });
+    }
+    /// PyCharm's scope editor tree: files colored by whether the pattern being
+    /// edited matches them, with buttons that edit the pattern for the
+    /// selected node, and inline pattern errors.
+    fn scope_preview_tree(&mut self, ui: &mut egui::Ui) {
+        self.refresh_scope_preview();
+        let Some(preview) = self.scope_ui.preview.take() else {
+            return;
+        };
+        if let Some(error) = &preview.error {
+            ui.colored_label(self.theme.error, format!("Pattern error: {error}"));
+        } else if !preview.pattern.trim().is_empty() {
+            ui.label(format!(
+                "Preview: {} of {} project files match",
+                preview.matched, preview.files
+            ));
+        }
+        let mut action = None;
+        ui.horizontal(|ui| {
+            for tree_action in TreeAction::ALL {
+                if ui
+                    .add_enabled(
+                        self.scope_ui.selected.is_some(),
+                        egui::Button::new(tree_action.label()),
+                    )
+                    .clicked()
+                {
+                    action = Some(tree_action);
                 }
             }
+            ui.checkbox(&mut self.scope_ui.only_matching, "Show only matching");
+        });
+        let mut toggle = None;
+        let mut select = None;
+        egui::ScrollArea::vertical()
+            .id_salt("scope-editor-tree")
+            .max_height(260.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let mut hidden_below: Option<usize> = None;
+                for row in &preview.rows {
+                    if let Some(depth) = hidden_below {
+                        if row.depth > depth {
+                            continue;
+                        }
+                        hidden_below = None;
+                    }
+                    let total = row.files.len();
+                    if self.scope_ui.only_matching && row.matched == 0 {
+                        if row.directory {
+                            hidden_below = Some(row.depth);
+                        }
+                        continue;
+                    }
+                    let expanded = row.directory
+                        && (row.relative.is_empty()
+                            || self.scope_ui.expanded.contains(&row.relative));
+                    if row.directory && !expanded {
+                        hidden_below = Some(row.depth);
+                    }
+                    let color = if total > 0 && row.matched == total {
+                        self.theme.success
+                    } else if row.matched > 0 {
+                        self.theme.warning
+                    } else {
+                        self.theme.text_dim
+                    };
+                    let label = if row.directory {
+                        format!("{}  ({}/{total})", row.name, row.matched)
+                    } else {
+                        row.name.clone()
+                    };
+                    let node = (row.relative.clone(), row.directory);
+                    ui.horizontal(|ui| {
+                        ui.add_space(row.depth as f32 * 14.0);
+                        if row.directory && !row.relative.is_empty() {
+                            if ui.small_button(if expanded { "▾" } else { "▸" }).clicked() {
+                                toggle = Some(row.relative.clone());
+                            }
+                        } else {
+                            ui.add_space(18.0);
+                        }
+                        if ui
+                            .selectable_label(
+                                self.scope_ui.selected.as_ref() == Some(&node),
+                                egui::RichText::new(label).color(color),
+                            )
+                            .clicked()
+                        {
+                            select = Some(node.clone());
+                        }
+                    });
+                }
+            });
+        self.scope_ui.preview = Some(preview);
+        if let Some(relative) = toggle {
+            if !self.scope_ui.expanded.remove(&relative) {
+                self.scope_ui.expanded.insert(relative);
+            }
+        }
+        if select.is_some() {
+            self.scope_ui.selected = select;
+        }
+        if let (Some(action), Some((relative, directory))) = (action, &self.scope_ui.selected) {
+            self.scope_ui.pattern =
+                apply_tree_action(&self.scope_ui.pattern, action, relative, *directory);
         }
     }
 }
@@ -318,6 +577,7 @@ mod tests {
             name: "Production Python".into(),
             pattern: "file:src//*.py&&!file:*test*".into(),
             color: Some([20, 40, 60]),
+            shared: false,
         });
         app.settings.scopes.todo = ScopeSelection::Named("Production Python".into());
         assert!(validate(&app.settings.scopes).is_ok());
@@ -365,6 +625,7 @@ mod tests {
             name: "Current".into(),
             pattern: "$Current File".into(),
             color: Some([12, 34, 56]),
+            shared: false,
         });
         assert_eq!(
             app.tab_scope_color(index),
@@ -396,5 +657,84 @@ mod tests {
             );
         }
         output.drop_without_applying_deltas();
+    }
+    #[test]
+    fn scope_editor_tree_groups_sorted_files_and_counts_pattern_matches() {
+        let mut files = vec![
+            PathBuf::from("/p/src/pkg/a.py"),
+            PathBuf::from("/p/src/pkg/sub/b.py"),
+            PathBuf::from("/p/src/top.py"),
+            PathBuf::from("/p/readme.md"),
+            PathBuf::from("/elsewhere/lib.py"),
+        ];
+        files.sort();
+        let (rows, kept) = tree_rows(Path::new("/p"), &files);
+        assert_eq!(kept.len(), 4, "files outside the project root are left out");
+        let shape: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.depth,
+                    row.relative.as_str(),
+                    row.directory,
+                    row.files.len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (0, "", true, 4),
+                (1, "readme.md", false, 1),
+                (1, "src", true, 3),
+                (2, "src/pkg", true, 2),
+                (3, "src/pkg/a.py", false, 1),
+                (3, "src/pkg/sub", true, 1),
+                (4, "src/pkg/sub/b.py", false, 1),
+                (2, "src/top.py", false, 1),
+            ]
+        );
+        let mut app = IdeApp::new_welcome(Settings::default());
+        app.scope_ui.pattern = apply_tree_action("", TreeAction::IncludeRecursively, "src", true);
+        app.scope_ui.pattern =
+            apply_tree_action(&app.scope_ui.pattern, TreeAction::Exclude, "src/pkg", true);
+        assert_eq!(app.scope_ui.pattern, "file:src//*&&!file:src/pkg/*");
+        let scope = app
+            .settings
+            .scopes
+            .compile(&ScopeSelection::Custom(app.scope_ui.pattern.clone()))
+            .unwrap();
+        let context = ScopeContext {
+            root: "/p".into(),
+            ..Default::default()
+        };
+        let hits: Vec<_> = kept
+            .iter()
+            .map(|path| scope.matches(path, &context))
+            .collect();
+        assert_eq!(hits, vec![false, false, true, true]);
+    }
+    #[test]
+    fn shared_scopes_are_listed_by_selectors_and_saved_with_the_project_on_apply() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = IdeApp::new_welcome(Settings::default());
+        app.settings.scopes.named.push(NamedScope {
+            name: "Team".into(),
+            pattern: "file:src//*".into(),
+            color: None,
+            shared: true,
+        });
+        assert!(app.scope_names().contains(&"Team".to_string()));
+        app.settings.scopes.save_project(root.path()).unwrap();
+        let encoded = serde_json::to_string(&app.settings).unwrap();
+        let mut loaded: Settings = serde_json::from_str(&encoded).unwrap();
+        assert!(
+            loaded.scopes.named.is_empty(),
+            "shared scopes stay out of IDE settings"
+        );
+        loaded.scopes.load_project(root.path()).unwrap();
+        assert_eq!(loaded.scopes.named, app.settings.scopes.named);
+        // Without an open project there is nowhere to share to.
+        assert!(app.save_project_scopes().is_ok());
     }
 }

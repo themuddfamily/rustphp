@@ -730,6 +730,7 @@ mod selected_inspection_tests {
             name: "One source".into(),
             pattern: "file:included.py".into(),
             color: None,
+            shared: false,
         });
         settings.scopes.inspections = ScopeSelection::Named("One source".into());
         let mut app = IdeApp::new(settings, Some(root.path().to_owned()));
