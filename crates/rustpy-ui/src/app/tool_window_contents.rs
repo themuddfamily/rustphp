@@ -133,6 +133,7 @@ impl IdeApp {
             Some(TreeAction::NewFromTemplate(dir, name)) => self.project_new_template(dir, name),
             Some(TreeAction::EditFileTemplates) => self.project_edit_templates(),
             Some(TreeAction::NewDataSource(dir)) => self.project_new_data_source(&dir),
+            Some(TreeAction::NewGitignore(dir)) => self.open_gitignore_templates(dir),
             Some(TreeAction::NewFile(dir, kind)) => {
                 self.dialog = Dialog::NewFileKind {
                     dir,

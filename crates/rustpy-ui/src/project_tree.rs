@@ -38,6 +38,8 @@ pub enum TreeAction {
     NewFromTemplate(PathBuf, String),
     EditFileTemplates,
     NewDataSource(PathBuf),
+    /// New › .gitignore File: the template picker for this folder.
+    NewGitignore(PathBuf),
     NewDirectory(PathBuf),
     NewPackage(PathBuf),
     Rename(PathBuf),
@@ -1917,6 +1919,10 @@ impl ProjectTree {
                 }
                 if ui.button("Directory").clicked() {
                     *action = Some(TreeAction::NewDirectory(dir_for_new.clone()));
+                    ui.close();
+                }
+                if ui.button(".gitignore File").clicked() {
+                    *action = Some(TreeAction::NewGitignore(dir_for_new.clone()));
                     ui.close();
                 }
                 if ui.button("Data Source (SQLite)").clicked() {

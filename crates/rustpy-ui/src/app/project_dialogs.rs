@@ -193,12 +193,14 @@ impl FileBrowser {
     }
 }
 
-/// `.gitignore` of a new project with Git: the environment, caches and the
-/// per-user RustPy files. The shared ones stay committable (as the
-/// `.rustpy/.gitignore` RustPy writes keeps them): `project.json` (content
-/// roots and folder marks, so teammates who clone get the same layout), the
-/// run configurations and the data sources.
-pub(super) const NEW_PROJECT_GITIGNORE: &str = ".venv/\n__pycache__/\n*.pyc\nnode_modules/\ndist/\n# RustPy: shared project settings\n.rustpy/*\n!.rustpy/project.json\n!.rustpy/runConfigurations.json\n!.rustpy/dataSources.json\n!.rustpy/code-style.json\n!.rustpy/inspectionProfiles/\n!.rustpy/inspectionProfiles/**\n!.rustpy/codeStyles/\n!.rustpy/codeStyles/**\n!.rustpy/runConfigurations/\n!.rustpy/runConfigurations/**\n!.rustpy/dictionaries/\n!.rustpy/dictionaries/**\n";
+/// `.gitignore` of a new project with Git: the bundled Python, VirtualEnv
+/// and Node templates and the per-user RustPy files. The shared ones stay
+/// committable (as the `.rustpy/.gitignore` RustPy writes keeps them):
+/// `project.json` (content roots and folder marks, so teammates who clone get
+/// the same layout), the run configurations and the data sources.
+pub(super) fn new_project_gitignore(existing: &str) -> String {
+    rustpy_vcs::gitignore_templates::new_project_gitignore(existing)
+}
 
 fn dirs_home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
@@ -1021,11 +1023,11 @@ impl IdeApp {
                 .iter_mut()
                 .find(|file| file.path == Path::new(".gitignore"))
             {
-                file.contents.push_str(NEW_PROJECT_GITIGNORE);
+                file.contents = new_project_gitignore(&file.contents);
             } else {
                 template.files.push(TemplateFile {
                     path: ".gitignore".into(),
-                    contents: NEW_PROJECT_GITIGNORE.into(),
+                    contents: new_project_gitignore(""),
                 });
             }
         }
@@ -1452,7 +1454,7 @@ mod tests {
     #[test]
     fn new_project_gitignore_keeps_the_project_structure_shareable() {
         let mut builder = ignore::gitignore::GitignoreBuilder::new("/p");
-        for line in NEW_PROJECT_GITIGNORE.lines() {
+        for line in new_project_gitignore("").lines() {
             builder.add_line(None, line).unwrap();
         }
         let gitignore = builder.build().unwrap();

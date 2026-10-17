@@ -116,6 +116,7 @@ mod file_permissions_tests;
 mod file_results_ui;
 mod file_sync;
 mod file_templates_ui;
+mod gitignore_templates_ui;
 mod find_bar;
 mod font_ui;
 mod formatter_tools;
@@ -785,6 +786,8 @@ enum Dialog {
     NewFromTemplate(Box<file_templates_ui::NewFromTemplateState>),
     /// New Scratch File language picker: (filter, selected row).
     NewScratch(String, usize),
+    /// Generate .gitignore from bundled templates.
+    GitignoreTemplates(Box<gitignore_templates_ui::GitignoreTemplatesState>),
 }
 
 struct StartupTerminalDispatch {
@@ -9547,6 +9550,7 @@ impl IdeApp {
                             let _ = self.settings.save();
                         }
                         GitEvent::OpenFile(p) => self.open_file(&p),
+                        GitEvent::GitignoreTemplates(dir) => self.open_gitignore_templates(dir),
                         GitEvent::ApplyDiff(edit) => {
                             let path = edit.path.clone();
                             let text = edit.replacement.clone();
@@ -11680,6 +11684,7 @@ impl IdeApp {
             }
             Dialog::OpenPath(b) => self.open_path_dialog(ctx, b),
             Dialog::NewScratch(query, selected) => self.new_scratch_dialog(ctx, query, selected),
+            Dialog::GitignoreTemplates(st) => self.gitignore_templates_dialog(ctx, st),
             Dialog::LocalHistory(st) => self.local_history_dialog(ctx, st),
             Dialog::UndoHistory(st) => self.undo_history_dialog(ctx, st),
             Dialog::ConfirmRefactoringUndo(request) => self.refactoring_undo_dialog(ctx, request),
