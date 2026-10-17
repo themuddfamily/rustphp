@@ -43,6 +43,9 @@ pub(super) struct State {
     cache: HelpCache,
     popup: Option<(usize, Vec<Candidate>)>,
     selected: usize,
+    /// The popup was invoked (Ctrl+Space) or navigated (Up/Down): only then
+    /// does Enter accept its selection instead of running the typed command.
+    popup_focused: bool,
     tx: Sender<Reply>,
     rx: Receiver<Reply>,
     pending: usize,
@@ -68,6 +71,7 @@ impl Default for State {
             cache: HelpCache::default(),
             popup: None,
             selected: 0,
+            popup_focused: false,
             tx,
             rx,
             pending: 0,
@@ -97,6 +101,7 @@ impl State {
         let word_empty = start == self.input.len();
         if items.is_empty() || (word_empty && !force && self.popup.is_none()) {
             self.popup = None;
+            self.popup_focused = false;
         } else {
             self.selected = self.selected.min(items.len() - 1);
             self.popup = Some((start, items));
@@ -110,6 +115,7 @@ impl State {
         self.input.push(' ');
         self.popup = None;
         self.selected = 0;
+        self.popup_focused = false;
         set_cursor_end(ctx, &self.input);
     }
 }
@@ -143,6 +149,20 @@ impl IdeApp {
         self.load_manage_py_console(false);
         self.manage_py.focus = true;
         self.bottom = Some(BottomTool::ManagePy);
+    }
+
+    /// Code completion while the manage.py command line has the keyboard
+    /// completes that line (never the editor behind it).
+    pub(super) fn manage_py_claims(&mut self, ctx: &egui::Context, action: Action) -> bool {
+        if self.bottom != Some(BottomTool::ManagePy)
+            || !matches!(action, Action::CodeCompletion | Action::SmartTypeCompletion)
+            || !ctx.memory(|m| m.has_focus(egui::Id::new(INPUT_ID)))
+        {
+            return false;
+        }
+        self.manage_py.update_popup(true);
+        self.manage_py.popup_focused = self.manage_py.popup.is_some();
+        true
     }
 
     /// The project interpreter when it is a local executable.
@@ -551,14 +571,26 @@ impl IdeApp {
         };
         let mut accept = None;
         let mut submit = false;
-        if let Some((_, items)) = &self.manage_py.popup {
+        if let Some((start, items)) = &self.manage_py.popup {
             let last = items.len().saturating_sub(1);
             if down {
                 self.manage_py.selected = (self.manage_py.selected + 1).min(last);
+                self.manage_py.popup_focused = true;
             } else if up {
                 self.manage_py.selected = self.manage_py.selected.saturating_sub(1);
-            } else if enter || tab {
+                self.manage_py.popup_focused = true;
+            } else if tab {
                 accept = items.get(self.manage_py.selected).map(|c| c.text.clone());
+            } else if enter {
+                // As in PyCharm's manage.py console, Enter runs the typed line
+                // unless the user invoked or navigated the lookup; a selection
+                // that is already typed also just runs.
+                let word = self.manage_py.input.get(*start..).unwrap_or("");
+                accept = items
+                    .get(self.manage_py.selected)
+                    .filter(|c| self.manage_py.popup_focused && c.text != word)
+                    .map(|c| c.text.clone());
+                submit = accept.is_none();
             } else if esc {
                 self.manage_py.popup = None;
             }
@@ -590,6 +622,10 @@ impl IdeApp {
         if let Some(text) = accept {
             self.manage_py.accept(ui.ctx(), &text);
         }
+        if submit {
+            self.manage_py.popup = None;
+            self.manage_py.popup_focused = false;
+        }
         let mut changed = false;
         let response = ui
             .horizontal(|ui| {
@@ -616,11 +652,14 @@ impl IdeApp {
         }
         if changed {
             self.manage_py.cursor = None;
-            // Typing a word shows the list (like PyCharm's console).
+            // Typing a word shows the list (like PyCharm's console), without
+            // focusing it: Enter still runs what was typed.
+            self.manage_py.popup_focused = false;
             self.manage_py.update_popup(false);
         }
         if ctrl_space {
             self.manage_py.update_popup(true);
+            self.manage_py.popup_focused = self.manage_py.popup.is_some();
         }
         // Lazily parse `help <command>` when options are being completed.
         if let Some((start, items)) = &self.manage_py.popup {
@@ -728,6 +767,97 @@ mod tests {
         assert_eq!(state.popup.as_ref().unwrap().1[0].text, "blog");
         state.accept(&ctx, "blog");
         assert_eq!(state.input, "makemigrations blog ");
+    }
+
+    fn console_frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
+        ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                events,
+                focused: true,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                ..Default::default()
+            },
+            |ui| {
+                app.global_shortcuts(ui);
+                egui::Panel::bottom("manage_py_test")
+                    .exact_size(300.0)
+                    .show(ui, |ui| app.manage_py_console_view(ui));
+                egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// A project with an open Python editor and the focused manage.py console.
+    fn console() -> (tempfile::TempDir, IdeApp, egui::Context) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("views.py");
+        std::fs::write(&path, "import os\nos.pa").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().into()));
+        app.open_file(&path);
+        app.focus_editor = false;
+        app.open_manage_py_console();
+        app.manage_py.source.commands = manage_py::merged_commands(&[], &[]);
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        console_frame(&mut app, &ctx, 0.0, vec![]);
+        console_frame(&mut app, &ctx, 0.02, vec![]);
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new(INPUT_ID))));
+        (root, app, ctx)
+    }
+
+    #[test]
+    fn ctrl_space_in_the_console_completes_the_console_not_the_editor() {
+        let (_root, mut app, ctx) = console();
+        app.manage_py.input = "makemig".into();
+        console_frame(&mut app, &ctx, 0.04, vec![key(egui::Key::Space, egui::Modifiers::COMMAND)]);
+        console_frame(&mut app, &ctx, 0.08, vec![]);
+        assert!(
+            !app.completion.visible,
+            "the editor behind the console must not run Basic Completion"
+        );
+        let (_, items) = app.manage_py.popup.as_ref().expect("console lookup");
+        assert_eq!(items[0].text, "makemigrations");
+        // Ctrl+Space focused the lookup: Enter accepts its selection.
+        console_frame(&mut app, &ctx, 0.12, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        assert_eq!(app.manage_py.input, "makemigrations ");
+        assert!(app.manage_py.history.entries.is_empty());
+    }
+
+    #[test]
+    fn enter_with_an_unnavigated_typing_popup_runs_and_tab_accepts() {
+        let (_root, mut app, ctx) = console();
+        console_frame(&mut app, &ctx, 0.04, vec![egui::Event::Text("check".into())]);
+        assert!(app.manage_py.popup.is_some(), "typing shows the lookup");
+        console_frame(&mut app, &ctx, 0.08, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        assert_eq!(app.manage_py.history.entries, vec!["check".to_string()]);
+        assert!(app.manage_py.input.is_empty() && app.manage_py.popup.is_none());
+        // Tab still accepts the unnavigated selection.
+        console_frame(&mut app, &ctx, 0.12, vec![egui::Event::Text("makemig".into())]);
+        console_frame(&mut app, &ctx, 0.16, vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
+        assert_eq!(app.manage_py.input, "makemigrations ");
+        // A navigated selection is accepted by Enter rather than run.
+        app.manage_py.input.clear();
+        console_frame(&mut app, &ctx, 0.20, vec![egui::Event::Text("mi".into())]);
+        console_frame(&mut app, &ctx, 0.24, vec![key(egui::Key::ArrowDown, egui::Modifiers::NONE)]);
+        let (_, items) = app.manage_py.popup.as_ref().expect("command lookup");
+        let chosen = items[app.manage_py.selected].text.clone();
+        console_frame(&mut app, &ctx, 0.28, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        assert_eq!(app.manage_py.input, format!("{chosen} "));
+        assert_eq!(app.manage_py.history.entries, vec!["check".to_string()]);
     }
 
     #[test]

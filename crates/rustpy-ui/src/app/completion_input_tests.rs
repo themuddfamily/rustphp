@@ -496,3 +496,91 @@ fn markdown_link_targets_and_fence_languages_use_the_shared_lookup() {
         );
     }
 }
+
+/// Types `text` one character per frame, letting the real auto-popup timer
+/// run between characters as it does at human typing speed.
+fn type_slowly(app: &mut IdeApp, ctx: &egui::Context, time: &mut f64, text: &str) {
+    for character in text.chars() {
+        frame(app, ctx, *time, vec![egui::Event::Text(character.to_string())]);
+        *time += 0.04;
+        frame(app, ctx, *time, vec![]);
+        *time += 0.04;
+    }
+}
+
+fn key_event(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn template_space_after_open_delimiter_never_commits_an_empty_prefix_lookup() {
+    for (name, source, typed) in [
+        ("page.jinja2", "<p>", "{% url"),
+        ("page.jinja2", "<p>", "{{ but"),
+        ("page.jinja2", "<p>", "{%- if x"),
+    ] {
+        let (_root, mut app, ctx) = document(name, source);
+        let mut time = 0.04;
+        // The lookup may pop up right after `{%`/`{{` with an empty prefix.
+        type_slowly(&mut app, &ctx, &mut time, &typed[..2]);
+        assert!(
+            app.completion.visible && app.completion.prefix_start == app.completion.caret,
+            "{name}: the empty-prefix lookup after {:?} is what the space must not commit",
+            &typed[..2]
+        );
+        type_slowly(&mut app, &ctx, &mut time, &typed[2..]);
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.doc.text(),
+            format!("{source}{typed}"),
+            "{name}: a space typed into an unnavigated empty-prefix lookup is text"
+        );
+    }
+}
+
+#[test]
+fn python_spaces_only_commit_unique_or_navigated_auto_popup_selections() {
+    // Several candidates share the prefix: the auto-popup is not focused.
+    let source = "xa = 1\nxb = 2\n";
+    let (_root, mut app, ctx) = document("spaces.py", source);
+    let mut time = 0.04;
+    type_slowly(&mut app, &ctx, &mut time, "x = 1 ");
+    assert_eq!(
+        app.tabs[app.active.unwrap()].state.doc.text(),
+        format!("{source}x = 1 ")
+    );
+    // Moving the selection focuses the lookup: the space inserts that item.
+    assert!(!app.completion.visible);
+    frame(&mut app, &ctx, time, vec![key_event(egui::Key::Enter)]);
+    time += 0.04;
+    type_slowly(&mut app, &ctx, &mut time, "x");
+    assert!(app.completion.visible, "auto-popup for the `x` prefix");
+    let index = app.active.unwrap();
+    let before = app.tabs[index].state.doc.text();
+    frame(&mut app, &ctx, time, vec![key_event(egui::Key::ArrowDown)]);
+    time += 0.04;
+    let chosen = app.completion.items[app.completion.selected].insert.clone();
+    frame(&mut app, &ctx, time, vec![egui::Event::Text(" ".into())]);
+    assert_eq!(
+        app.tabs[index].state.doc.text(),
+        format!("{}{chosen} ", &before[..before.len() - 1])
+    );
+}
+
+#[test]
+fn explicit_lookup_with_typed_prefix_still_commits_on_context_character() {
+    let (_root, mut app, ctx) = document("explicit.py", "xa = 1\nxb = 2\nx");
+    app.open_completion(true);
+    assert!(app.completion.visible && app.completion.explicit);
+    let chosen = app.completion.items[app.completion.selected].insert.clone();
+    frame(&mut app, &ctx, 0.04, vec![egui::Event::Text(" ".into())]);
+    assert_eq!(
+        app.tabs[app.active.unwrap()].state.doc.text(),
+        format!("xa = 1\nxb = 2\n{chosen} ")
+    );
+}

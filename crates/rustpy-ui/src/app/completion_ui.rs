@@ -24,6 +24,10 @@ pub(super) struct CompletionUiState {
     help_key: Option<CompletionHelpKey>,
     help: Option<HoverInfo>,
     definition: Option<(PathBuf, usize, String)>,
+    /// `(prefix start, label)` of the item the user moved the selection to
+    /// with the keyboard. It focuses that lookup for context-character commits
+    /// for as long as the same item stays selected in the same lookup.
+    navigated: Option<(TextSize, String)>,
 }
 
 impl CompletionUiState {
@@ -527,6 +531,42 @@ impl IdeApp {
                 }),
         );
     }
+    /// Records a keyboard move of the lookup selection (Up/Down/PageUp/PageDown).
+    pub(super) fn completion_navigated(&mut self) {
+        self.completion_ui.navigated = self
+            .completion
+            .items
+            .get(self.completion.selected)
+            .map(|item| (self.completion.prefix_start, item.label.to_string()));
+    }
+    /// Whether a context character (space, dot, `(`, `=`) may insert the
+    /// selected item, as PyCharm's lookup focus rules: an item the user moved
+    /// to always may; otherwise the typed prefix must be non-empty, and an
+    /// automatically shown lookup additionally needs the prefix to match the
+    /// selected item uniquely. So the lookup shown right after `{%`, `{{` or
+    /// any other empty prefix never turns `{% url` into `{%autoescape url`.
+    fn context_commit_allowed(&self, item: &CompletionItem, prefix: &str) -> bool {
+        if self.completion_ui.navigated.as_ref().is_some_and(|(start, label)| {
+            *start == self.completion.prefix_start && label.as_str() == item.label.as_str()
+        }) {
+            return true;
+        }
+        if prefix.is_empty() {
+            return false;
+        }
+        if self.completion.explicit {
+            return true;
+        }
+        item.label.starts_with(prefix)
+            && self
+                .completion
+                .items
+                .iter()
+                .filter(|candidate| candidate.label.starts_with(prefix))
+                .take(2)
+                .count()
+                == 1
+    }
     pub(super) fn completion_context_keys(&mut self, ui: &mut egui::Ui) {
         if !self.editor_keyboard() {
             return;
@@ -616,6 +656,20 @@ impl IdeApp {
         let Some(commit) = commit else {
             return;
         };
+        let prefix = self
+            .active
+            .and_then(|index| self.tabs.get(index))
+            .filter(|_| self.completion.prefix_start <= self.completion.caret)
+            .map(|tab| {
+                tab.state.doc.slice(TextRange::new(
+                    self.completion.prefix_start,
+                    self.completion.caret,
+                ))
+            })
+            .unwrap_or_default();
+        if !self.context_commit_allowed(item, &prefix) {
+            return;
+        }
         let mut html_attribute = false;
         if let Some(tab) = self
             .active
