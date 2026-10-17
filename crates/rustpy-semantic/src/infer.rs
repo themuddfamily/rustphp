@@ -2854,9 +2854,15 @@ impl<'a> Inferer<'a> {
                     _ => None,
                 }
             }
-            Type::Instance(c, args) => self.instance_attribute(c, args, ty, name),
-            Type::SelfType(c) => self.instance_attribute(c, &[], ty, name),
-            Type::Class(c, args) => self.class_attribute(c, args, ty, name),
+            Type::Instance(c, args) => self
+                .instance_attribute(c, args, ty, name)
+                .or_else(|| crate::frameworks::model_member(self, c, name)),
+            Type::SelfType(c) => self
+                .instance_attribute(c, &[], ty, name)
+                .or_else(|| crate::frameworks::model_member(self, c, name)),
+            Type::Class(c, args) => self
+                .class_attribute(c, args, ty, name)
+                .or_else(|| crate::frameworks::model_member(self, c, name)),
             Type::Tuple(_) => self.lookup_member(
                 &Type::Instance(self.builtin_class("tuple")?, vec![Type::Unknown]),
                 name,

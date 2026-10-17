@@ -87,7 +87,11 @@ fn class(inf: &Inferer<'_>, ty: &Type) -> Option<ClassRef> {
     }
 }
 fn closed(inf: &Inferer<'_>, ty: &Type) -> bool {
-    known(ty) && class(inf, ty).is_some_and(|c| !inf.has_unknown_base(&c))
+    // Synthetic functools values (`partial(f, ...)`) are callable wrappers without a
+    // declared class namespace; their call contract is checked by inference.
+    known(ty)
+        && !inf.is_functools_value(ty)
+        && class(inf, ty).is_some_and(|c| !inf.has_unknown_base(&c))
 }
 /// Type namespace lookup for implicit protocols; instance __getattribute__ is
 /// deliberately irrelevant. Only presence is used when no public bound-slot API exists.

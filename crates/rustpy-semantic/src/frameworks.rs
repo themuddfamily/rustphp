@@ -139,25 +139,29 @@ fn family(file: &FileInfo, class: &ast::ClassDef) -> Option<Family> {
     None
 }
 pub fn models(file: &Arc<FileInfo>) -> Vec<Model> {
+    // Keyed by file id; an entry answers only for the exact `FileInfo` it was computed
+    // from. Sized for installed frameworks (thousands of library modules).
     type Entry = (std::sync::Weak<FileInfo>, Vec<Model>);
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<Entry>>> = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<rustc_hash::FxHashMap<rustpy_core::FileId, Entry>>,
+    > = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Ok(values) = cache.try_lock() {
-        if let Some((_, models)) = values.iter().find(|(owner, _)| {
-            owner
-                .upgrade()
-                .is_some_and(|owner| Arc::ptr_eq(&owner, file))
-        }) {
-            return models.clone();
+        if let Some((owner, models)) = values.get(&file.id) {
+            if std::ptr::eq(owner.as_ptr(), Arc::as_ptr(file)) && owner.strong_count() > 0 {
+                return models.clone();
+            }
         }
     }
     let models = models_uncached(file);
     if let Ok(mut values) = cache.try_lock() {
-        values.retain(|(owner, _)| owner.strong_count() > 0);
-        if values.len() >= 256 {
-            values.remove(0);
+        if values.len() >= 16384 {
+            values.retain(|_, (owner, _)| owner.strong_count() > 0);
+            if values.len() >= 16384 {
+                values.clear();
+            }
         }
-        values.push((Arc::downgrade(file), models.clone()));
+        values.insert(file.id, (Arc::downgrade(file), models.clone()));
     }
     models
 }
@@ -352,27 +356,15 @@ fn models_with_classifier(
     }
     out
 }
-fn known(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Model> {
-    let mut files = db
-        .files_with_limit(256)
-        .unwrap_or_else(|| vec![file.clone()]);
-    if !files.iter().any(|other| other.id == file.id) {
-        files.push(file.clone());
-    }
-    for binding in file.scopes.bindings.iter().take(2048) {
-        if let BindingKind::Import(info) = &binding.kind {
-            if let Some(imported) = db.module_from(file, &info.module) {
-                if !files.iter().any(|file| file.id == imported.id) && files.len() < 256 {
-                    files.push(imported);
-                }
-            }
-        }
-    }
-    files
-        .iter()
-        .flat_map(|file| models_in_analysis(db, file))
-        .take(2048)
-        .collect()
+mod model_cache;
+pub(crate) use model_cache::ModelCache;
+/// Loaded project sources (no library or stub files); empty when too many to scan.
+fn project_sources(db: &Analysis) -> Vec<Arc<FileInfo>> {
+    model_cache::project(db).files.clone().unwrap_or_default()
+}
+/// Models visible from `file`, cached per source generation (see `model_cache`).
+fn known(db: &Analysis, file: &Arc<FileInfo>) -> Arc<Vec<Model>> {
+    model_cache::known(db, file)
 }
 fn model_for_type<'a>(models: &'a [Model], ty: &Type) -> Option<&'a Model> {
     let class = match ty {
@@ -381,12 +373,8 @@ fn model_for_type<'a>(models: &'a [Model], ty: &Type) -> Option<&'a Model> {
     };
     models.iter().find(|model| &model.class == class)
 }
-pub fn field_type(
-    inf: &Inferer<'_>,
-    file: &Arc<FileInfo>,
-    class: &ClassRef,
-    name: &str,
-) -> Option<Type> {
+/// The model `class` declares directly, or the nearest model among its ancestors.
+fn model_of(inf: &Inferer<'_>, file: &Arc<FileInfo>, class: &ClassRef) -> Option<Model> {
     let mut model = models(file).into_iter().find(|model| &model.class == class);
     if model.is_none() {
         for base in inf.mro(class).iter().skip(1) {
@@ -400,17 +388,68 @@ pub fn field_type(
             }
         }
     }
-    let model = model?;
+    model
+}
+/// Members Django's model metaclass adds to every concrete model: the default manager,
+/// the per-model exceptions and the implicit primary key. Used only after the regular
+/// lookup failed (real Django sources declare none of them on `Model`).
+pub fn model_member(inf: &Inferer<'_>, class: &ClassRef, name: &str) -> Option<Type> {
+    if !matches!(
+        name,
+        "objects" | "_default_manager" | "_base_manager" | "DoesNotExist" | "MultipleObjectsReturned" | "pk" | "id"
+    ) {
+        return None;
+    }
+    let file = inf.db.file(class.file)?;
+    if file.is_stub {
+        return None;
+    }
+    let model = model_of(inf, &file, class)?;
+    if model.family != Family::Django {
+        return None;
+    }
+    let resolve = |module: &str, name: &str| {
+        let source = inf.db.module(module)?;
+        let ids = source.scopes.resolve(source.scopes.module_scope(), name)?;
+        Some(inf.type_of_binding(&source, *ids.last()?))
+    };
+    Some(match name {
+        "objects" | "_default_manager" | "_base_manager" => {
+            match resolve("django.db.models.manager", "Manager") {
+                Some(Type::Class(manager, _)) => Type::Instance(manager, Vec::new()),
+                _ => Type::Unknown,
+            }
+        }
+        "DoesNotExist" => resolve("django.core.exceptions", "ObjectDoesNotExist")
+            .filter(|ty| matches!(ty, Type::Class(..)))
+            .unwrap_or(Type::Unknown),
+        "MultipleObjectsReturned" => resolve("django.core.exceptions", "MultipleObjectsReturned")
+            .filter(|ty| matches!(ty, Type::Class(..)))
+            .unwrap_or(Type::Unknown),
+        // An explicit `primary_key=True` field replaces `id`; its type is not tracked.
+        "id" if model.fields.is_empty() || !file.text.contains("primary_key") => {
+            inf.instance_of("int")
+        }
+        _ => Type::Unknown,
+    })
+}
+pub fn field_type(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    class: &ClassRef,
+    name: &str,
+) -> Option<Type> {
+    let model = model_of(inf, file, class)?;
     let field = model.fields.iter().find(|field| field.name == name)?;
     if let Some(target) = &field.related {
         if target == "self" {
             return Some(Type::Instance(model.class.clone(), Vec::new()));
         }
         if let Some(related) = known(inf.db, file)
-            .into_iter()
+            .iter()
             .find(|model| model.class.name.as_str() == target.rsplit('.').next().unwrap_or(target))
         {
-            return Some(Type::Instance(related.class, vec![]));
+            return Some(Type::Instance(related.class.clone(), vec![]));
         }
     }
     let scalar = field
@@ -430,7 +469,7 @@ fn query_model<'a>(
     models: &'a [Model],
     depth: usize,
 ) -> Option<&'a Model> {
-    if depth > 12 {
+    if depth > 12 || models.is_empty() {
         return None;
     }
     let inf = Inferer::new(db);
@@ -1277,18 +1316,15 @@ pub fn orm_problems(db: &Analysis, file: &Arc<FileInfo>) -> Vec<OrmProblem> {
         return out;
     }
     // Reverse relation names are only complete when every project model is visible.
-    let Some(sources) = db.files_with_limit(256) else {
-        return out;
-    };
-    if sources.iter().any(|source| {
-        !source.is_stub
-            && (source.text.contains("add_to_class") || source.text.contains("contribute_to_class"))
-    }) {
+    // Library sources (Django itself adds members dynamically) do not count.
+    if model_cache::is_library(db, file) {
         return out;
     }
-    let custom_lookups = sources
-        .iter()
-        .any(|source| !source.is_stub && source.text.contains("register_lookup"));
+    let project = model_cache::project(db);
+    if project.files.is_none() || project.dynamic {
+        return out;
+    }
+    let custom_lookups = project.custom_lookups;
     let models = known(db, file);
     let shapes = std::cell::RefCell::new(vec![None; models.len()]);
     let shape = |model: &Model| -> ModelShape {
@@ -1798,6 +1834,9 @@ pub fn complete(
         return None;
     }
     let models = known(db, file);
+    // Completion runs on the UI thread: candidate scans stop once the budget is spent.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(150);
+    let expired = || std::time::Instant::now() > deadline;
     // Django lookup paths: relation traversal at every `__` segment, then field-typed lookups.
     if let Some(completion) = site
         .as_ref()
@@ -1812,8 +1851,11 @@ pub fn complete(
         .descendants()
         .filter_map(ast::CallExpr::cast)
         .filter(|call| call.syntax().text_range().contains_inclusive(offset))
-        .take(128)
+        .take(if models.is_empty() { 0 } else { 128 })
     {
+        if expired() {
+            break;
+        }
         let Some(ast::Expr::Attribute(attr)) = call.callee() else {
             continue;
         };
@@ -1846,7 +1888,7 @@ pub fn complete(
                 &format!("{:?} field: {}", model.family, field.scalar),
             ));
         }
-        for other in &models {
+        for other in models.iter() {
             for field in &other.fields {
                 if field.related.as_ref().is_some_and(|target| {
                     target.rsplit('.').next() == Some(model.class.name.as_str())
@@ -1874,13 +1916,14 @@ pub fn complete(
             .filter(|attribute| attribute.syntax().text_range().contains_inclusive(offset))
             .take(128)
         {
+            if expired() {
+                break;
+            }
             let Some(object) = attribute.object() else {
                 continue;
             };
             if origin(file, &object).as_deref() == Some("django.conf.settings") {
-                for source in db
-                    .files_with_limit(256)
-                    .unwrap_or_default()
+                for source in project_sources(db)
                     .into_iter()
                     .filter(|source| {
                         source
@@ -1935,8 +1978,9 @@ pub fn complete(
                         &format!("{:?} query for {}", model.family, model.class.name),
                     ));
                 }
-            } else if let Some(model) =
-                model_for_type(&models, &Inferer::new(db).type_of_expr(file, &object))
+            } else if let Some(model) = (!models.is_empty())
+                .then(|| Inferer::new(db).type_of_expr(file, &object))
+                .and_then(|ty| model_for_type(&models, &ty))
             {
                 if model.family == Family::Django {
                     items.push(completion("objects", "Django model manager"));
@@ -1996,9 +2040,7 @@ pub fn definition(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<
             .as_deref()
             == Some("django.conf.settings")
         {
-            for source in db
-                .files_with_limit(256)
-                .unwrap_or_default()
+            for source in project_sources(db)
                 .into_iter()
                 .filter(|source| {
                     source
@@ -2118,7 +2160,7 @@ pub fn call_result(inf: &Inferer<'_>, file: &Arc<FileInfo>, call: &ast::CallExpr
         == Some("django.contrib.auth.get_user_model")
     {
         let mut selected = "auth.User".to_owned();
-        for source in inf.db.files_with_limit(256).unwrap_or_default() {
+        for source in project_sources(inf.db) {
             if let Some(binding) = source
                 .scopes
                 .bindings

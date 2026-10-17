@@ -372,6 +372,8 @@ pub struct Analysis {
     import_graph: RwLock<Option<Arc<ImportGraph>>>,
     pub(crate) hierarchy_index: RwLock<Option<Arc<crate::hierarchy::HierarchyIndex>>>,
     pub(crate) persisted_bases: RwLock<Option<Arc<crate::hierarchy::PersistedBases>>>,
+    /// Framework model discovery over project sources, per source generation.
+    pub(crate) framework_models: parking_lot::Mutex<crate::frameworks::ModelCache>,
 }
 
 impl Analysis {
@@ -393,6 +395,7 @@ impl Analysis {
             snapshot_next_id: AtomicU32::new(0),
             hierarchy_index: RwLock::new(None),
             persisted_bases: RwLock::new(None),
+            framework_models: parking_lot::Mutex::new(Default::default()),
             import_graph: RwLock::new(None),
             runtime_docs: RwLock::new(Arc::default()),
             analyze_doc_comments: AtomicBool::new(true),
