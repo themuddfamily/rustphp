@@ -713,9 +713,15 @@ impl RunConfigStore {
         } else {
             project.join(".rustpy/runConfigurations.json")
         };
+        // Shared configurations write paths with path variables (`$PROJECT_DIR$/main.py`).
+        let vars = rustpy_settings::path_variables::active();
         let mut store: Self = std::fs::read_to_string(path)
             .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|mut value| {
+                vars.expand_json(&mut value, Some(project));
+                serde_json::from_value(value).ok()
+            })
             .unwrap_or_default();
         if let Ok(snapshot) = rustpy_settings::WorkspaceStore::new(project).load() {
             if let Some(value) = snapshot.run_configurations() {
@@ -779,7 +785,12 @@ impl RunConfigStore {
             ..Default::default()
         };
         let stage = path.with_extension("json.tmp");
-        std::fs::write(&stage, serde_json::to_string_pretty(&persistent)?)?;
+        // The shared file is committed: paths under the project or a path
+        // variable's folder are written with the variable, so they work on
+        // other machines. Private ones (workspace.json) stay as they are.
+        let mut shared = serde_json::to_value(&persistent)?;
+        rustpy_settings::path_variables::active().collapse_json(&mut shared, Some(project));
+        std::fs::write(&stage, serde_json::to_string_pretty(&shared)?)?;
         std::fs::rename(stage, &path)?;
         workspace_store.commit(&workspace_baseline, &workspace_patch, None)?;
         Ok(())
@@ -975,6 +986,37 @@ mod tests {
                 .shared
         );
         assert_eq!(restored.selected, store.selected);
+    }
+
+    #[test]
+    fn shared_run_configurations_store_paths_with_path_variables() {
+        use rustpy_settings::path_variables::{install, PathVariable, PathVariables};
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path().join("app");
+        std::fs::create_dir_all(&project).unwrap();
+        // Unique folder: the definitions are process-wide.
+        let sdks = directory.path().join("pv-config-sdks");
+        install(&PathVariables {
+            variables: vec![PathVariable {
+                name: "PV_CONFIG_SDKS".into(),
+                path: sdks.clone(),
+            }],
+            ignored: Vec::new(),
+        });
+        let mut config = RunConfig::for_script(&project.join("main.py"));
+        config.temporary = false;
+        config.interpreter = Some(sdks.join("py311").join("python"));
+        let store = RunConfigStore {
+            configs: vec![config.clone()],
+            selected: None,
+        };
+        store.save(&project).unwrap();
+        let committed = std::fs::read_to_string(RunConfigStore::path_for(&project)).unwrap();
+        assert!(committed.contains("$PROJECT_DIR$/main.py"), "{committed}");
+        assert!(committed.contains("$PV_CONFIG_SDKS$/py311/python"), "{committed}");
+        assert!(!committed.contains(&*project.to_string_lossy()), "{committed}");
+        let loaded = RunConfigStore::load(&project);
+        assert_eq!(loaded.configs, vec![config]);
     }
 
     #[test]

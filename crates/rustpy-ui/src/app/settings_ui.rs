@@ -96,6 +96,7 @@ pub(super) enum SettingsPage {
     DiagnosticTools,
     WindowChrome,
     DataSharing,
+    PathVariables,
 }
 
 impl SettingsPage {
@@ -188,6 +189,7 @@ impl SettingsPage {
             SettingsPage::DiagnosticTools => "Tools › Diagnostic Tools",
             SettingsPage::WindowChrome => "Appearance & Behavior › Menus, Toolbars and Window",
             SettingsPage::DataSharing => "Appearance & Behavior › System Settings › Data Sharing",
+            SettingsPage::PathVariables => "Appearance & Behavior › Path Variables",
         })
     }
 }
@@ -207,6 +209,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("Notifications", SettingsPage::Notifications),
             ("Accessibility", SettingsPage::Accessibility),
             ("Menus and Toolbars", SettingsPage::MenusToolbars),
+            ("Path Variables", SettingsPage::PathVariables),
         ],
     ),
     ("Keymap", &[("Keymap", SettingsPage::Keymap)]),
@@ -417,6 +420,8 @@ pub(super) struct SettingsUi {
     /// HTTP Proxy, Server Certificates and Passwords pages, certificate and
     /// master-password prompts, password-safe worker.
     pub netsec: super::netsec_ui::NetsecUi,
+    /// Appearance & Behavior › Path Variables.
+    pub path_variables: super::path_variables_ui::PathVariablesPage,
 }
 
 /// What the Settings dialog can change in place: restored on Cancel.
@@ -786,6 +791,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::DataSharing => {
             old.diagnostics.collect_usage_statistics != new.diagnostics.collect_usage_statistics
         }
+        SettingsPage::PathVariables => old.path_variables != new.path_variables,
         SettingsPage::WindowChrome => {
             old.chrome != new.chrome
                 || old.native_ui != new.native_ui
@@ -1665,6 +1671,7 @@ impl IdeApp {
                     SettingsPage::DiagnosticTools => self.diagnostics_settings_page(ui),
                     SettingsPage::WindowChrome => self.window_chrome_settings(ui),
                     SettingsPage::DataSharing => self.data_sharing_settings_page(ui),
+                    SettingsPage::PathVariables => self.page_path_variables(ui),
                 }
             });
         });
@@ -1723,6 +1730,10 @@ impl IdeApp {
                 self.apply_netsec_settings(&old);
                 if old.python_stub_roots != self.settings.python_stub_roots {
                     self.apply_interpreter_paths();
+                }
+                if old.path_variables != self.settings.path_variables {
+                    // Paths written with a newly defined variable resolve now.
+                    self.reload_project_structure();
                 }
             }
             self.settings_ui.ui_theme_entries = None;

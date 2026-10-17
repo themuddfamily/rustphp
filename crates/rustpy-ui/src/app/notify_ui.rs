@@ -258,6 +258,7 @@ impl IdeApp {
             "notifications" => settings_ui::SettingsPage::Notifications,
             "todo" => settings_ui::SettingsPage::Todo,
             "accessibility" => settings_ui::SettingsPage::Accessibility,
+            "path-variables" => settings_ui::SettingsPage::PathVariables,
             _ => settings_ui::SettingsPage::Appearance,
         };
         self.dialog = Dialog::Settings;

@@ -199,6 +199,7 @@ impl IdeApp {
     ) {
         self.project_index.structure_error = None;
         self.notify_ignored_content_roots(root, ignored);
+        self.notify_undefined_path_variables(root);
         if let Some(project) = &mut self.project {
             project.tree.set_model(&model);
         }
@@ -209,6 +210,7 @@ impl IdeApp {
             Ok((model, ignored)) => {
                 self.project_index.structure_error = None;
                 self.notify_ignored_content_roots(root, &ignored);
+                self.notify_undefined_path_variables(root);
                 model
             }
             Err(e) => {

@@ -34,6 +34,7 @@ pub mod navigation_history;
 pub mod navigation_search;
 pub mod network;
 pub mod other_vcs;
+pub mod path_variables;
 pub mod persist;
 pub mod plugins;
 pub mod profiler;
@@ -1129,6 +1130,8 @@ pub struct Settings {
     /// popup while typing, no semantic highlighting.
     pub power_save_mode: bool,
     pub notifications: NotificationSettings,
+    /// Appearance & Behavior › Path Variables.
+    pub path_variables: path_variables::PathVariables,
 }
 
 /// Appearance & Behavior › Notifications.
@@ -1186,7 +1189,9 @@ impl Settings {
     /// A file that cannot be parsed is first copied to `settings.json.invalid-<time>`;
     /// [`Settings::take_load_error`] then reports it so the UI can tell the user.
     pub fn load() -> Settings {
-        persist::load_global(&Self::settings_path())
+        let settings: Settings = persist::load_global(&Self::settings_path());
+        path_variables::install(&settings.path_variables);
+        settings
     }
 
     /// The problem found by the last [`Settings::load`], once (`None` when the file was fine).
@@ -1214,7 +1219,9 @@ impl Settings {
     /// process changed win, every other value keeps the file's version, and the
     /// recent and trusted project lists are combined (see [`persist`]).
     pub fn save(&self) -> anyhow::Result<()> {
-        persist::save_global(&Self::settings_path(), self)
+        persist::save_global(&Self::settings_path(), self)?;
+        path_variables::install(&self.path_variables);
+        Ok(())
     }
 
     pub fn add_recent_project(&mut self, path: &Path) {
