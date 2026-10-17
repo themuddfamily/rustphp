@@ -405,6 +405,40 @@ pub fn presence_until(config: &Path, deadline: std::time::Instant) -> io::Result
     result.live.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(result)
 }
+/// Registry directories not proved free by the OS: held leases plus starting
+/// directories that have no lease yet. Filesystem-only (no endpoint I/O), so
+/// it is cheap enough to recheck under another lock; never prunes anything.
+pub fn occupied_ids(config: &Path) -> io::Result<std::collections::BTreeSet<String>> {
+    let mut result = std::collections::BTreeSet::new();
+    let entries = match std::fs::read_dir(config.join(DIRECTORY)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(result),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().to_string();
+        if id.len() != 64 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        match ipc::try_existing_lock_file(&entry.path().join("lease")) {
+            Ok(Some(_free_lease)) => {}
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound && !entry.path().try_exists()? => {}
+            _ => {
+                result.insert(id);
+            }
+        }
+    }
+    Ok(result)
+}
 fn proof_budget(deadline: std::time::Instant) -> io::Result<Duration> {
     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
     if remaining.is_zero() {

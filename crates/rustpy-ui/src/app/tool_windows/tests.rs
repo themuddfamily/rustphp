@@ -274,3 +274,73 @@ fn global_modal_hides_native_hosts_and_cancel_restores_levels_without_closing_to
             .iter()
             .any(|c| matches!(c, egui::ViewportCommand::Visible(true)))));
 }
+#[test]
+fn layout_actions_are_find_action_entries_and_keymap_assignable() {
+    let layout_actions = [
+        (Action::StoreNewLayout, "StoreNewLayout"),
+        (Action::StoreDefaultLayout, "StoreDefaultLayout"),
+        (Action::RestoreDefaultLayout, "RestoreDefaultLayout"),
+        (
+            Action::RestoreFactoryDefaultLayout,
+            "RestoreFactoryDefaultLayout",
+        ),
+        (Action::RestoreNamedLayout, "RestoreNamedLayout"),
+        (Action::DeleteNamedLayout, "DeleteNamedLayout"),
+    ];
+    for (action, id) in layout_actions {
+        // Find Action / Search Everywhere › Actions lists `Action::ALL` by text.
+        assert!(Action::ALL.contains(&action));
+        assert!(action.english_text().to_lowercase().contains("layout"));
+        assert_eq!(Keymap::action_by_id(id), Some(action));
+    }
+    let mut keymap = Keymap::default_keymap();
+    let chord = crate::actions::KeyChord::parse("Ctrl+Alt+Shift+L").unwrap();
+    keymap.set_shortcut(Action::RestoreNamedLayout, chord);
+    assert_eq!(
+        keymap.shortcut_text(Action::RestoreNamedLayout),
+        "Ctrl+Alt+Shift+L"
+    );
+}
+#[test]
+fn layout_actions_save_restore_and_delete_named_layouts() {
+    let mut app = fixture();
+    let ctx = context();
+    let problems = tool_ref_id(ToolRef::Bottom(BottomTool::Problems));
+    // Save Current Layout As… asks for the name, then stores the current layout.
+    app.handle_action(Action::StoreNewLayout, &ctx);
+    assert!(matches!(app.dialog, Dialog::SaveLayout(ref name) if name.is_empty()));
+    app.dialog = Dialog::None;
+    app.save_named_tool_window_layout("  Review  ");
+    let review = app.tool_window_layout();
+    assert_eq!(
+        app.settings.tool_window_layouts.named.get("Review"),
+        Some(&review)
+    );
+    // Store Current Layout as Default / Restore Default Layout.
+    app.handle_action(Action::StoreDefaultLayout, &ctx);
+    assert_eq!(
+        app.settings.tool_window_layouts.default_layout,
+        Some(review.clone())
+    );
+    app.hide_all_tool_windows();
+    assert!(!app.framework_visible().contains(&problems));
+    app.handle_action(Action::RestoreDefaultLayout, &ctx);
+    assert_eq!(app.tool_window_layout(), review);
+    // Restore Layout… opens a chooser of the named layouts; picking one restores it.
+    app.handle_action(Action::RestoreFactoryDefaultLayout, &ctx);
+    assert_ne!(app.tool_window_layout(), review);
+    app.handle_action(Action::RestoreNamedLayout, &ctx);
+    let choice = app.choice.as_ref().expect("Restore Layout chooser");
+    assert!(choice.kind == ChoiceKind::RestoreLayout);
+    assert_eq!(choice.items, vec![("Review".to_string(), String::new())]);
+    app.apply_choice(0);
+    assert!(app.choice.is_none());
+    assert_eq!(app.tool_window_layout(), review);
+    // Delete Layout… removes the picked layout; with none left there is no chooser.
+    app.handle_action(Action::DeleteNamedLayout, &ctx);
+    assert!(app.choice.as_ref().unwrap().kind == ChoiceKind::DeleteLayout);
+    app.apply_choice(0);
+    assert!(app.settings.tool_window_layouts.named.is_empty());
+    app.handle_action(Action::RestoreNamedLayout, &ctx);
+    assert!(app.choice.is_none());
+}

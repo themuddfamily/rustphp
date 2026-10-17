@@ -32,6 +32,7 @@ impl ProcessTree {
         {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
+            crate::orphan_guard::set_parent_death_signal(command);
         }
         #[cfg(windows)]
         {
@@ -48,6 +49,7 @@ impl ProcessTree {
     pub fn new(child: &mut Child) -> io::Result<Self> {
         #[cfg(unix)]
         unix::verify_group(child.id())?;
+        crate::orphan_guard::register(child.id());
         #[cfg(windows)]
         let job = {
             use std::os::windows::io::AsRawHandle;
@@ -72,6 +74,7 @@ impl ProcessTree {
             .ok_or_else(|| io::Error::other("PTY did not expose its process identity"))?;
         #[cfg(unix)]
         unix::verify_group(pid)?;
+        crate::orphan_guard::register(pid);
         #[cfg(windows)]
         let job = windows::Job::attach_suspended(
             pid,
@@ -118,6 +121,12 @@ impl ProcessTree {
     pub fn pid(&self) -> u32 {
         self.pid
     }
+    /// The leader no longer pins the group: withdraw it from orphan cleanup.
+    fn mark_reaped(&self) {
+        if !self.reaped.swap(true, Ordering::AcqRel) {
+            crate::orphan_guard::unregister(self.pid);
+        }
+    }
     fn terminate_tree(&self) {
         if self.reaped.load(Ordering::Acquire) {
             return;
@@ -138,7 +147,7 @@ impl ProcessTree {
             Ok(true) => {}
             Err(error) => {
                 if error.raw_os_error() == Some(libc::ECHILD) {
-                    self.reaped.store(true, Ordering::Release);
+                    self.mark_reaped();
                 }
                 return Err(error);
             }
@@ -157,7 +166,7 @@ impl ProcessTree {
         }
         let status = child.try_wait()?;
         if status.is_some() {
-            self.reaped.store(true, Ordering::Release);
+            self.mark_reaped();
         }
         Ok(status)
     }
@@ -174,7 +183,7 @@ impl ProcessTree {
             Ok(true) => {}
             Err(error) => {
                 if error.raw_os_error() == Some(libc::ECHILD) {
-                    self.reaped.store(true, Ordering::Release);
+                    self.mark_reaped();
                 }
                 return Err(error);
             }
@@ -191,7 +200,7 @@ impl ProcessTree {
         }
         let status = child.try_wait()?;
         if status.is_some() {
-            self.reaped.store(true, Ordering::Release);
+            self.mark_reaped();
         }
         Ok(status)
     }
@@ -264,6 +273,9 @@ impl ProcessTree {
 impl Drop for ProcessTree {
     fn drop(&mut self) {
         self.terminate_tree();
+        if !self.reaped.load(Ordering::Acquire) {
+            crate::orphan_guard::unregister(self.pid);
+        }
     }
 }
 #[cfg(all(test, windows))]

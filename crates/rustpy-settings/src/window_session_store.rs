@@ -516,6 +516,46 @@ impl WindowSessionStore {
             Ok(())
         })
     }
+    /// Tombstone accepted owners not kept by `keep`: windows whose process died
+    /// (killed or crashed) without retiring its owner. `confirm` runs while
+    /// the store lock excludes new acceptance; it must re-prove that `keep`
+    /// still covers every live endpoint (acceptance always follows endpoint
+    /// registration), otherwise nothing is retired. Returns retired owners.
+    pub fn retire_unowned(
+        &self,
+        keep: impl Fn(&WindowOwnerId) -> bool,
+        confirm: impl FnOnce() -> bool,
+    ) -> Result<Vec<WindowOwnerId>, WindowSessionError> {
+        let mut retired = Vec::new();
+        self.mutate_mode(
+            |current| {
+                let stale: Vec<_> = current
+                    .state
+                    .live
+                    .iter()
+                    .filter(|(owner, record)| !record.closed && !keep(owner))
+                    .map(|(owner, _)| owner.clone())
+                    .collect();
+                if stale.is_empty() || !confirm() {
+                    return Ok(false);
+                }
+                for owner in &stale {
+                    let record = current.state.live.get_mut(owner).unwrap();
+                    record.revision = record
+                        .revision
+                        .checked_add(1)
+                        .ok_or(WindowSessionError::Exhausted)?;
+                    record.closed = true;
+                }
+                retired = stale;
+                Ok(true)
+            },
+            |_| Ok(()),
+            false,
+            &|_| Ok(()),
+        )?;
+        Ok(retired)
+    }
     pub fn prepare_quit(
         &self,
         snapshot: &WindowSessionSnapshot,

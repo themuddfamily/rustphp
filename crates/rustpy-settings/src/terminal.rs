@@ -72,6 +72,9 @@ pub struct Preferences {
     pub smart_commands: bool,
     pub restore_sessions: bool,
     pub override_shortcuts: Vec<String>,
+    /// Escape moves the keyboard from the terminal to the editor instead of
+    /// being sent to the shell (PyCharm's "Move focus to the editor with Escape").
+    pub escape_focuses_editor: bool,
     pub profiles: Vec<Profile>,
     pub selected_profile: String,
     pub sessions: Vec<ProjectSessions>,
@@ -108,6 +111,7 @@ impl Default for Preferences {
                 "Ctrl+L".into(),
                 "Ctrl+R".into(),
             ],
+            escape_focuses_editor: true,
             profiles: vec![Profile::default()],
             selected_profile: "Local".into(),
             sessions: Vec::new(),

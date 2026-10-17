@@ -228,6 +228,9 @@ impl InputPlayer {
         // later must still see focus-bound popups (completion lookups close
         // when the window loses focus), not a window the user left.
         raw.focused = true;
+        // Window-level shortcuts read the viewport's focus, not `raw.focused`.
+        let viewport = raw.viewport_id;
+        raw.viewports.entry(viewport).or_default().focused = Some(true);
         if self.finished || (self.steps.is_empty() && now >= self.wait_until) {
             self.finished = true;
             return false;
@@ -381,6 +384,9 @@ mod tests {
                 ..Default::default()
             };
             let more = p.feed(&mut raw);
+            // Global shortcuts check the viewport's focus too.
+            let viewport = raw.viewports.get(&raw.viewport_id).and_then(|v| v.focused);
+            assert_eq!(viewport == Some(true), raw.focused);
             (more, raw.focused)
         };
         assert_eq!(feed(0.0), (true, true), "the key");

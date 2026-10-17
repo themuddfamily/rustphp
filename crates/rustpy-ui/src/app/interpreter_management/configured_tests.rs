@@ -114,9 +114,20 @@ fn configured_add_interpreter_widget_publishes_real_sdk_and_preserves_project_au
         python.starts_with(&sdk_root) && sdk_root.join("pyvenv.cfg").is_file(),
         "admit a genuine existing private venv, never a generated interpreter shim"
     );
-    let phase = Path::new("/tmp/rustpy-tab-policy-source-preparation-20261013/row163")
-        .canonicalize()
-        .unwrap();
+    // Admitted roots come from the environment (default: beneath TMPDIR), so
+    // the case needs no new top-level /tmp folders.
+    let admitted_root = |variable: &str, default: &str| {
+        std::env::var_os(variable)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join(default))
+    };
+    let phase = admitted_root(
+        "RUSTPY_APP_INTERPRETER_PHASE_ROOT",
+        "rustpy-tab-policy-source-preparation/row163",
+    )
+    .canonicalize()
+    .unwrap();
+    let cleanup = admitted_root("RUSTPY_APP_INTERPRETER_CLEANUP_ROOT", "rustpy-cleanup");
     assert!(
         sdk_root.canonicalize().unwrap().starts_with(&phase),
         "SDK must be explicitly owned beneath row163"
@@ -129,7 +140,7 @@ fn configured_add_interpreter_widget_publishes_real_sdk_and_preserves_project_au
         config
             .canonicalize()
             .unwrap()
-            .starts_with(Path::new("/tmp/rustpy-cleanup-20261013"))
+            .starts_with(cleanup.canonicalize().unwrap_or(cleanup))
             || config.canonicalize().unwrap().starts_with(&phase)
     );
     assert!(
