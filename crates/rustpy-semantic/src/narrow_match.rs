@@ -10,6 +10,12 @@ struct MatchProof {
     sources: Vec<Arc<FileInfo>>,
     source_bytes: usize,
     source_scans: usize,
+    /// Source-stability scans already performed, by (file, name, owned declaration):
+    /// the files are immutable snapshots, so repeating a scan (once per union arm,
+    /// per capture or per authority pass) never re-charges `source_scans`.
+    scanned: Vec<(usize, Box<str>, Option<Option<TextRange>>, bool)>,
+    /// Classes whose match authority was already proved for a caller file.
+    authorities: Vec<(usize, crate::types::ClassRef)>,
 }
 impl MatchProof {
     fn new() -> Self {
@@ -20,6 +26,8 @@ impl MatchProof {
             sources: Vec::new(),
             source_bytes: 0,
             source_scans: 32,
+            scanned: Vec::new(),
+            authorities: Vec::new(),
         }
     }
     fn step(&mut self, depth: usize) -> Option<()> {
@@ -240,11 +248,9 @@ impl MatchProof {
         Some(())
     }
     fn stable_member(&mut self, file: &FileInfo, name: &str) -> bool {
-        if self.source_scans == 0 {
-            return false;
-        }
-        self.source_scans -= 1;
-        crate::match_support::member_source_stable(file, name)
+        self.scan(file, name, None, || {
+            crate::match_support::member_source_stable(file, name)
+        })
     }
     fn stable_owned_member(
         &mut self,
@@ -252,11 +258,32 @@ impl MatchProof {
         name: &str,
         declaration: Option<TextRange>,
     ) -> bool {
+        self.scan(file, name, Some(declaration), || {
+            crate::match_support::member_source_stable_except(file, name, declaration)
+        })
+    }
+    fn scan(
+        &mut self,
+        file: &FileInfo,
+        name: &str,
+        owned: Option<Option<TextRange>>,
+        check: impl FnOnce() -> bool,
+    ) -> bool {
+        let key = std::ptr::from_ref(file) as usize;
+        if let Some(&(_, _, _, stable)) =
+            self.scanned.iter().find(|(file, scanned, declaration, _)| {
+                *file == key && &**scanned == name && *declaration == owned
+            })
+        {
+            return stable;
+        }
         if self.source_scans == 0 {
             return false;
         }
         self.source_scans -= 1;
-        crate::match_support::member_source_stable_except(file, name, declaration)
+        let stable = check();
+        self.scanned.push((key, name.into(), owned, stable));
+        stable
     }
     fn current(&self, inf: &Inferer<'_>) -> bool {
         self.sources.iter().all(|source| {
@@ -775,6 +802,14 @@ impl Inferer<'_> {
         class: &crate::types::ClassRef,
         proof: &mut MatchProof,
     ) -> Option<()> {
+        let key = std::ptr::from_ref::<FileInfo>(caller) as usize;
+        if proof
+            .authorities
+            .iter()
+            .any(|(file, proved)| *file == key && proved == class)
+        {
+            return Some(());
+        }
         let owners = self.mro(class);
         if owners.is_empty() || owners.len() > 32 {
             return None;
@@ -835,6 +870,7 @@ impl Inferer<'_> {
                 return None;
             }
         }
+        proof.authorities.push((key, class.clone()));
         Some(())
     }
     fn match_builtin_container<'a>(&self, ty: &'a Type, name: &str) -> Option<&'a [Type]> {
