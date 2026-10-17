@@ -8736,6 +8736,9 @@ impl IdeApp {
                     // A context menu belongs to this rendered editor, including an inactive split.
                     if a == Action::Paste {
                         self.paste_for_rendered_tab(i);
+                    } else if !self.dumb_mode_admits_with(a, |app| app.dumb_editor_target(i, None))
+                    {
+                        // Refused while indexing, remembered at this editor's carets.
                     } else if !self.copy_action_for_tab(a, i) {
                         self.handle_action(a, &ctx);
                     }

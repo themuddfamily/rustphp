@@ -142,6 +142,14 @@ impl IdeApp {
         if intent.offset > tab.state.doc.len() {
             return;
         }
+        // Implementations need complete indexes; queued as Go to Implementation at the marker.
+        if intent.kind == Kind::Implementations
+            && !self.dumb_mode_admits_with(crate::actions::Action::GotoImplementation, |app| {
+                app.dumb_editor_target(index, Some(intent.offset))
+            })
+        {
+            return;
+        }
         let scope = self.project_scope();
         let buffers = self
             .tabs

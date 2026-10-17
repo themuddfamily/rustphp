@@ -450,6 +450,9 @@ impl IdeApp {
         action: Action,
         ctx: &egui::Context,
     ) {
+        if !self.dumb_mode_admits_with(action, |_| crate::dumb_mode::Target::Path(path.clone())) {
+            return;
+        }
         if action == Action::ShowFileHistory {
             self.show_operation_history(path);
             return;
