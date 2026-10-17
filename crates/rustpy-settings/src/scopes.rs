@@ -214,11 +214,15 @@ impl TreeAction {
 }
 /// `file:` clause for a project-relative tree node (`""` is the project
 /// root): a file, `dir/*` for a directory's own files, `dir//*` for its
-/// whole subtree. Operands with operator characters are quoted.
+/// whole subtree. A root-level file is anchored (`/name`) because a
+/// slash-free pattern matches the file name in every directory. Operands
+/// with operator characters are quoted.
 pub fn tree_clause(relative: &str, directory: bool, recursive: bool) -> String {
     let relative = relative.trim_matches('/');
     let body = if relative.is_empty() {
         "*".to_string()
+    } else if !directory && !relative.contains('/') {
+        format!("/{relative}")
     } else if !directory {
         relative.to_string()
     } else if recursive {
@@ -297,7 +301,11 @@ pub fn apply_tree_action(
             for part in &mut disjuncts {
                 part.retain(|term| *term != negated);
             }
-            disjuncts.retain(|part| !part.is_empty());
+            // A disjunct that was only `!clause` ("everything but this")
+            // becomes "everything" once the node is included again.
+            if disjuncts.iter().any(|part| part.is_empty()) {
+                return tree_clause("", true, true);
+            }
             if !disjuncts.iter().any(is_clause) {
                 disjuncts.push(vec![clause.clone()]);
             }
@@ -657,6 +665,12 @@ impl CompiledScope {
                         .unwrap_or(path)
                         .to_string_lossy()
                         .replace('\\', "/");
+                    // A leading `/` anchors the pattern at the root, so
+                    // `file:/setup.py` names only the root file whereas
+                    // `file:setup.py` matches that file name anywhere.
+                    if let Some(anchored) = pattern.strip_prefix('/') {
+                        return glob(anchored, &relative);
+                    }
                     let value = if pattern.contains('/') {
                         relative.as_str()
                     } else {
@@ -933,10 +947,34 @@ mod tests {
             ),
             "file:src//*"
         );
+        // Root-level files are anchored so a nested file of the same name
+        // is unaffected; slash-free patterns still match names anywhere.
+        let excluded = apply_tree_action("", TreeAction::Exclude, "readme.md", false);
+        assert_eq!(excluded, "!file:/readme.md");
+        assert!(!matches(&excluded, "/p/readme.md"));
+        assert!(matches(&excluded, "/p/src/readme.md"));
+        let included = apply_tree_action("", TreeAction::Include, "readme.md", false);
+        assert_eq!(included, "file:/readme.md");
+        assert!(matches(&included, "/p/readme.md"));
+        assert!(!matches(&included, "/p/src/readme.md"));
+        assert!(!matches(&included, "/elsewhere/readme.md"));
+        assert!(matches("file:readme.md", "/p/src/readme.md"));
+        // Including the node of a lone exclusion ("everything but it") yields
+        // everything, not just that node.
         assert_eq!(
-            apply_tree_action("", TreeAction::Exclude, "readme.md", false),
-            "!file:readme.md"
+            apply_tree_action(&excluded, TreeAction::Include, "readme.md", false),
+            "file:*"
         );
+        assert_eq!(
+            apply_tree_action(
+                "file:src//*||!file:/readme.md",
+                TreeAction::Include,
+                "readme.md",
+                false
+            ),
+            "file:*"
+        );
+        assert!(matches("file:*", "/p/src/pkg/sub/b.py"));
         assert_eq!(tree_clause("", true, true), "file:*");
         let odd = tree_clause("src/a&b (1).py", false, false);
         assert_eq!(odd, "\"file:src/a&b (1).py\"");
