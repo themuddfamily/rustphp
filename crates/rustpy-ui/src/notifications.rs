@@ -438,12 +438,18 @@ impl NotificationCenter {
             .partition(|b| b.tool_window && anchor.is_some());
         let stacks: [(Vec<Notification>, &str, Option<Pos2>); 2] = [
             (
-                regular.iter().filter_map(|b| self.get(b.id).cloned()).collect(),
+                regular
+                    .iter()
+                    .filter_map(|b| self.get(b.id).cloned())
+                    .collect(),
                 "notification_balloons",
                 None,
             ),
             (
-                anchored.iter().filter_map(|b| self.get(b.id).cloned()).collect(),
+                anchored
+                    .iter()
+                    .filter_map(|b| self.get(b.id).cloned())
+                    .collect(),
                 "notification_tool_window_balloons",
                 anchor,
             ),
@@ -458,7 +464,15 @@ impl NotificationCenter {
             } else {
                 area.anchor(Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -34.0))
             };
-            Self::balloon_stack(area, ctx, theme, shown, &mut events, &mut close, &mut hovered);
+            Self::balloon_stack(
+                area,
+                ctx,
+                theme,
+                shown,
+                &mut events,
+                &mut close,
+                &mut hovered,
+            );
         }
         for b in &mut self.balloons {
             if hovered.contains(&b.id) {
@@ -885,13 +899,23 @@ mod display_type_fixtures {
         assert_eq!(c.balloon_ids(), vec![sticky]);
         assert!(!c.balloon_ids().contains(&plain));
         assert_eq!(c.next_expiry(1000.0), None);
-        assert!(!c.get(sticky).unwrap().sticky, "the timeline entry is not marked important");
+        assert!(
+            !c.get(sticky).unwrap().sticky,
+            "the timeline entry is not marked important"
+        );
     }
 
     #[test]
     fn tool_window_balloons_are_told_apart_and_fall_back_to_the_stack() {
         let mut c = center("Git", NotificationDisplay::ToolWindowBalloon, true);
-        let git = c.notify(0.0, NotificationKind::Error, "Git", "Push failed", "", vec![]);
+        let git = c.notify(
+            0.0,
+            NotificationKind::Error,
+            "Git",
+            "Push failed",
+            "",
+            vec![],
+        );
         let other = c.notify(0.0, NotificationKind::Error, "Docker", "Failed", "", vec![]);
         assert_eq!(c.balloon_ids(), vec![git, other]);
         assert_eq!(c.tool_window_balloon_ids(), vec![git]);
@@ -907,7 +931,14 @@ mod display_type_fixtures {
     #[test]
     fn no_popup_logs_only_and_log_off_records_nothing() {
         let mut c = center("Git", NotificationDisplay::NoPopup, true);
-        let id = c.notify(0.0, NotificationKind::Error, "Git", "Push failed", "", vec![]);
+        let id = c.notify(
+            0.0,
+            NotificationKind::Error,
+            "Git",
+            "Push failed",
+            "",
+            vec![],
+        );
         assert!(c.balloon_ids().is_empty());
         assert_eq!(c.logged().map(|n| n.id).collect::<Vec<_>>(), vec![id]);
         assert_eq!(c.unread_errors(), 1);
@@ -918,27 +949,52 @@ mod display_type_fixtures {
         assert_eq!(c.logged().count(), 0, "but nothing is recorded");
         assert_eq!(c.unread(), 0);
         c.expire(INFO_BALLOON_SECS + 1.0);
-        assert!(c.items().is_empty(), "an unlogged notification goes with its balloon");
+        assert!(
+            c.items().is_empty(),
+            "an unlogged notification goes with its balloon"
+        );
 
         let mut c = center("Git", NotificationDisplay::NoPopup, false);
-        c.notify(0.0, NotificationKind::Error, "Git", "Push failed", "", vec![]);
+        c.notify(
+            0.0,
+            NotificationKind::Error,
+            "Git",
+            "Push failed",
+            "",
+            vec![],
+        );
         assert!(c.items().is_empty() && c.balloon_ids().is_empty());
     }
 
     #[test]
     fn global_switches_hide_balloons_and_gate_system_notifications() {
-        let mut settings = NotificationSettings::default();
-        settings.display_balloons = false;
+        let mut settings = NotificationSettings {
+            display_balloons: false,
+            ..Default::default()
+        };
         let mut c = NotificationCenter::default();
         c.set_settings(&settings);
-        let id = c.notify(0.0, NotificationKind::Error, "Git", "Push failed", "", vec![]);
+        let id = c.notify(
+            0.0,
+            NotificationKind::Error,
+            "Git",
+            "Push failed",
+            "",
+            vec![],
+        );
         assert!(c.balloon_ids().is_empty());
         assert_eq!(c.logged().next().map(|n| n.id), Some(id));
-        assert!(!c.wants_system_notification("Git"), "unknown focus counts as focused");
+        assert!(
+            !c.wants_system_notification("Git"),
+            "unknown focus counts as focused"
+        );
         c.window_focused = Some(false);
         assert!(c.wants_system_notification("Git"));
         c.disable_group("Git");
-        assert!(!c.wants_system_notification("Git"), "no popup sends nothing to the desktop");
+        assert!(
+            !c.wants_system_notification("Git"),
+            "no popup sends nothing to the desktop"
+        );
         settings.system_notifications = false;
         c.set_settings(&settings);
         assert!(!c.wants_system_notification("Docker"));
@@ -947,18 +1003,43 @@ mod display_type_fixtures {
     #[test]
     fn tool_window_groups_anchor_by_default_unless_the_user_chose_otherwise() {
         let mut c = NotificationCenter::default();
-        let git = c.notify(0.0, NotificationKind::Error, "Git", "Push failed", "", vec![]);
+        let git = c.notify(
+            0.0,
+            NotificationKind::Error,
+            "Git",
+            "Push failed",
+            "",
+            vec![],
+        );
         let docker = c.notify(0.0, NotificationKind::Error, "Docker", "Failed", "", vec![]);
         assert_eq!(c.balloon_ids(), vec![git, docker]);
-        assert_eq!(c.tool_window_balloon_ids(), vec![git], "as before: Git is stripe-anchored");
+        assert_eq!(
+            c.tool_window_balloon_ids(),
+            vec![git],
+            "as before: Git is stripe-anchored"
+        );
         c.disable_group("Git");
         c.enable_group("Git");
-        let again = c.notify(1.0, NotificationKind::Error, "Git", "Pull failed", "", vec![]);
-        assert_eq!(c.tool_window_balloon_ids(), vec![again], "re-enabling restores the default");
+        let again = c.notify(
+            1.0,
+            NotificationKind::Error,
+            "Git",
+            "Pull failed",
+            "",
+            vec![],
+        );
+        assert_eq!(
+            c.tool_window_balloon_ids(),
+            vec![again],
+            "re-enabling restores the default"
+        );
         let mut settings = NotificationSettings::default();
         settings.set_display("Git", NotificationDisplay::Balloon);
         c.set_settings(&settings);
-        assert!(c.tool_window_balloon_ids().is_empty(), "an explicit Balloon wins");
+        assert!(
+            c.tool_window_balloon_ids().is_empty(),
+            "an explicit Balloon wins"
+        );
     }
 
     #[test]

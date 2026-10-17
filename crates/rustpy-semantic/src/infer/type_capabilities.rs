@@ -670,7 +670,11 @@ impl Inferer<'_> {
         self.typed_dict_item_type(receiver, &key, 0)
     }
     /// `td.get("key"[, default])`: the item type, or the default when absent.
-    pub(super) fn typed_dict_get(&self, file: &Arc<FileInfo>, call: &ast::CallExpr) -> Option<Type> {
+    pub(super) fn typed_dict_get(
+        &self,
+        file: &Arc<FileInfo>,
+        call: &ast::CallExpr,
+    ) -> Option<Type> {
         let ast::Expr::Attribute(attribute) = call.callee()?.unparen() else {
             return None;
         };

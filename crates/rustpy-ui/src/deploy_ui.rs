@@ -1187,7 +1187,9 @@ if ui.button("File Transfer console").clicked(){self.console_open=true;}
                         ("Upload only", SyncDirection::Upload),
                         ("Download only", SyncDirection::Download),
                     ] {
-                        if ui.selectable_label(st.direction == d, crate::i18n::tr_static(label)).clicked()
+                        if ui
+                            .selectable_label(st.direction == d, crate::i18n::tr_static(label))
+                            .clicked()
                             && st.direction != d
                         {
                             st.direction = d;

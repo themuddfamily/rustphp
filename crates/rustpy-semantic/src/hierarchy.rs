@@ -254,6 +254,9 @@ impl BaseKeys {
     }
 }
 
+/// Resolved `(base, subclass)` edges declared in one file.
+type FileEdges = Arc<Vec<(ClassRef, ClassRef)>>;
+
 /// Lazily resolved edges and override declarations for one captured project
 /// catalogue. Candidate files come from base names (the persisted project
 /// index, or the file text when it changed since indexing); only their bases
@@ -266,7 +269,7 @@ pub(crate) struct HierarchyIndex {
     /// Base names that denote only the class(es) of that name.
     known: rustc_hash::FxHashSet<String>,
     /// Per file: resolved `(base, subclass)` edges in declaration order.
-    edges: parking_lot::Mutex<rustc_hash::FxHashMap<usize, Arc<Vec<(ClassRef, ClassRef)>>>>,
+    edges: parking_lot::Mutex<rustc_hash::FxHashMap<usize, FileEdges>>,
 }
 
 impl HierarchyIndex {
@@ -281,7 +284,7 @@ impl HierarchyIndex {
     }
 
     /// The resolved base edges declared in `files[at]`.
-    fn edges_of(&self, db: &Analysis, file: &Arc<FileInfo>, at: usize) -> Arc<Vec<(ClassRef, ClassRef)>> {
+    fn edges_of(&self, db: &Analysis, file: &Arc<FileInfo>, at: usize) -> FileEdges {
         if let Some(edges) = self.edges.lock().get(&at) {
             return edges.clone();
         }

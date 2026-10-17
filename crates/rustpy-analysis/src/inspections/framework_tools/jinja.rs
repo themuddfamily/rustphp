@@ -54,13 +54,20 @@ fn identifier(text: &str) -> Option<&str> {
         .find(|c: char| !rustpy_core::is_ident_continue(c))
         .unwrap_or(text.len());
     let name = &text[..end];
-    name.starts_with(rustpy_core::is_ident_start).then_some(name)
+    name.starts_with(rustpy_core::is_ident_start)
+        .then_some(name)
 }
 impl Registry {
     pub(super) fn scan_source(&mut self, source: &str) {
-        if ["jinja2", "from flask", "import flask", "from quart", "Jinja2Templates"]
-            .iter()
-            .any(|needle| source.contains(needle))
+        if [
+            "jinja2",
+            "from flask",
+            "import flask",
+            "from quart",
+            "Jinja2Templates",
+        ]
+        .iter()
+        .any(|needle| source.contains(needle))
         {
             self.jinja = true;
         }
@@ -102,9 +109,10 @@ impl Registry {
                     self.dynamic_tests = true;
                 }
             }
-            for (filter, plural, singular) in
-                [(true, "filters", "template_filter"), (false, "tests", "template_test")]
-            {
+            for (filter, plural, singular) in [
+                (true, "filters", "template_filter"),
+                (false, "tests", "template_test"),
+            ] {
                 let mut rest = line;
                 while let Some(at) = rest.find(plural) {
                     let after = &rest[at + plural.len()..];
@@ -201,7 +209,12 @@ fn registry(root: &Path, revision: u64) -> std::sync::Arc<Registry> {
                 if !name.starts_with('.')
                     && !matches!(
                         name.as_ref(),
-                        "node_modules" | "site-packages" | "venv" | "__pycache__" | "build" | "dist"
+                        "node_modules"
+                            | "site-packages"
+                            | "venv"
+                            | "__pycache__"
+                            | "build"
+                            | "dist"
                     )
                 {
                     pending.push(path);
@@ -326,9 +339,10 @@ pub(super) fn inspect(source: &str, path: &Path, inputs: &Inputs, out: &mut Vec<
             .map(|(_, t)| *t);
         for (index, (_, token)) in tokens.iter().enumerate() {
             let next = tokens.get(index + 1);
-            let filter = if *token == "|" {
-                next
-            } else if statement && tag == Some("filter") && Some(*token) == tag && index <= 1 {
+            // A filter name follows `|`, or the `filter` tag of a filter block.
+            let filter_tag =
+                statement && tag == Some("filter") && Some(*token) == tag && index <= 1;
+            let filter = if *token == "|" || filter_tag {
                 next
             } else {
                 None
@@ -468,7 +482,9 @@ app.add_template_filter(reverse_words)\napp.add_template_test(check, 'palindrome
             assert!(registry.tests.contains(name), "{name}: {registry:?}");
         }
         let mut dynamic = Registry::default();
-        dynamic.scan_source("import jinja2\nenv = jinja2.Environment()\nenv.filters.update(FILTERS)\n");
+        dynamic.scan_source(
+            "import jinja2\nenv = jinja2.Environment()\nenv.filters.update(FILTERS)\n",
+        );
         assert!(dynamic.dynamic_filters && !dynamic.dynamic_tests);
         let mut extension = Registry::default();
         extension.scan_source("from flask_babel import Babel\n");
@@ -497,7 +513,8 @@ app.add_template_filter(reverse_words)\napp.add_template_test(check, 'palindrome
             project_revision: 7,
             ..Default::default()
         };
-        let source = "{% import 'forms.html' as forms %}{% from 'forms.html' import input, missing %}\
+        let source =
+            "{% import 'forms.html' as forms %}{% from 'forms.html' import input, missing %}\
 {{ forms.input('a') }}{{ forms.version }}{{ forms.absent() }}\
 {{ price|money|upper }}{{ name | shout }}{% filter bogus %}x{% endfilter %}\
 {% if n is odd %}{% endif %}{% if n is not prime %}{% endif %}{{ 'a|fake is weird' }}";

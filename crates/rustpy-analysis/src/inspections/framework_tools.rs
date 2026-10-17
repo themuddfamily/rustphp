@@ -11,8 +11,8 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-pub mod documents;
 mod django_orm;
+pub mod documents;
 mod embedded;
 mod jinja;
 mod packages;

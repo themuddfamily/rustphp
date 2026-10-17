@@ -8,6 +8,9 @@ use rustpy_syntax::ast::{self, AstNode};
 
 use super::{Endpoint, EndpointParam, ParamLocation};
 
+/// One scanned class: base names and own `(name, annotation)` fields.
+type RawClass = (Vec<String>, Vec<(String, String)>);
+
 /// Pydantic-style models of the scanned sources: class name -> fields
 /// (name, annotation text), inherited fields first.
 #[derive(Default)]
@@ -16,7 +19,7 @@ pub(super) struct Models(HashMap<String, Vec<(String, String)>>);
 impl Models {
     pub(super) fn collect(files: &[(&Path, &str)]) -> Self {
         // Raw classes of every file: name -> (base names, own fields).
-        let mut raw: HashMap<String, (Vec<String>, Vec<(String, String)>)> = HashMap::new();
+        let mut raw: HashMap<String, RawClass> = HashMap::new();
         for (_, text) in files {
             if text.len() > 2 * 1024 * 1024
                 || !(text.contains("pydantic")

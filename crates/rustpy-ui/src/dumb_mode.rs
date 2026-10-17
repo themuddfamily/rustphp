@@ -238,7 +238,12 @@ mod tests {
     #[test]
     fn smart_mode_runs_everything() {
         let mut dumb = DumbMode::default();
-        for action in [Action::FindUsages, Action::GoToClass, Action::Rename, Action::Save] {
+        for action in [
+            Action::FindUsages,
+            Action::GoToClass,
+            Action::Rename,
+            Action::Save,
+        ] {
             assert_eq!(dumb.gate(action, false, || unreachable!()), Gate::Run);
         }
         assert_eq!(dumb.notice(), None);
@@ -339,7 +344,12 @@ mod tests {
         let other = rustpy_text::Document::new("x").identity();
         assert!(!target.still_valid(other, 3, text));
         // A selection must read the same; a caret in whitespace needs the same version.
-        let selection = EditorTarget::capture(id, 3, vec![Caret::new(TextSize::new(22), TextSize::new(28))], text);
+        let selection = EditorTarget::capture(
+            id,
+            3,
+            vec![Caret::new(TextSize::new(22), TextSize::new(28))],
+            text,
+        );
         assert!(selection.still_valid(id, 9, "def total(order):\n    return order.max\n"));
         let blank = EditorTarget::capture(id, 3, vec![Caret::at(TextSize::new(19))], text);
         assert!(!blank.still_valid(id, 4, text));

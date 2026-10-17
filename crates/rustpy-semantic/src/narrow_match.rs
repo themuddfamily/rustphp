@@ -3,6 +3,9 @@ use super::*;
 use crate::classes::MemberKind;
 use crate::infer::SynthKind;
 
+/// A memoized source-stability scan: (file, name, owned declaration, stable).
+type SourceScan = (usize, Box<str>, Option<Option<TextRange>>, bool);
+
 struct MatchProof {
     steps: usize,
     type_nodes: usize,
@@ -13,7 +16,7 @@ struct MatchProof {
     /// Source-stability scans already performed, by (file, name, owned declaration):
     /// the files are immutable snapshots, so repeating a scan (once per union arm,
     /// per capture or per authority pass) never re-charges `source_scans`.
-    scanned: Vec<(usize, Box<str>, Option<Option<TextRange>>, bool)>,
+    scanned: Vec<SourceScan>,
     /// Classes whose match authority was already proved for a caller file.
     authorities: Vec<(usize, crate::types::ClassRef)>,
 }

@@ -217,9 +217,15 @@ mod tests {
         assert_eq!(s.group("Git").display, NotificationDisplay::NoPopup);
         assert!(s.group("Git").log, "migrated groups are still logged");
         assert_eq!(s.group("Safe Mode"), GroupNotificationSettings::default());
-        assert_eq!(s.silenced_groups(), vec!["Docker".to_string(), "Git".to_string()]);
+        assert_eq!(
+            s.silenced_groups(),
+            vec!["Docker".to_string(), "Git".to_string()]
+        );
         let json = serde_json::to_string(&s).unwrap();
-        assert!(!json.contains("disabled_groups"), "the legacy key is not written back: {json}");
+        assert!(
+            !json.contains("disabled_groups"),
+            "the legacy key is not written back: {json}"
+        );
         let back: NotificationSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, s);
     }
@@ -236,10 +242,19 @@ mod tests {
         assert!(!s.display_balloons && !s.system_notifications);
         assert_eq!(
             s.group("Git"),
-            GroupNotificationSettings { display: NotificationDisplay::StickyBalloon, log: false }
+            GroupNotificationSettings {
+                display: NotificationDisplay::StickyBalloon,
+                log: false
+            }
         );
-        assert!(!s.groups.contains_key("Docker"), "default rows are not kept");
-        assert_eq!(serde_json::from_str::<NotificationSettings>("{}").unwrap(), NotificationSettings::default());
+        assert!(
+            !s.groups.contains_key("Docker"),
+            "default rows are not kept"
+        );
+        assert_eq!(
+            serde_json::from_str::<NotificationSettings>("{}").unwrap(),
+            NotificationSettings::default()
+        );
     }
 
     #[test]
@@ -257,17 +272,32 @@ mod tests {
     fn tool_window_groups_default_to_tool_window_balloons() {
         let mut s = NotificationSettings::default();
         for g in TOOL_WINDOW_GROUPS {
-            assert_eq!(s.group(g).display, NotificationDisplay::ToolWindowBalloon, "{g}");
+            assert_eq!(
+                s.group(g).display,
+                NotificationDisplay::ToolWindowBalloon,
+                "{g}"
+            );
         }
         assert_eq!(s.group("Docker").display, NotificationDisplay::Balloon);
         assert!(s.groups.is_empty(), "defaults are not stored");
         s.set_display("Git", NotificationDisplay::Balloon);
-        assert_eq!(s.group("Git").display, NotificationDisplay::Balloon, "an explicit choice wins");
+        assert_eq!(
+            s.group("Git").display,
+            NotificationDisplay::Balloon,
+            "an explicit choice wins"
+        );
         let back: NotificationSettings =
             serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
-        assert_eq!(back.group("Git").display, NotificationDisplay::Balloon, "and is saved");
+        assert_eq!(
+            back.group("Git").display,
+            NotificationDisplay::Balloon,
+            "and is saved"
+        );
         s.set_display("Git", NotificationDisplay::ToolWindowBalloon);
-        assert!(s.groups.is_empty(), "back at the default, the row is dropped");
+        assert!(
+            s.groups.is_empty(),
+            "back at the default, the row is dropped"
+        );
     }
 
     #[test]
@@ -275,13 +305,30 @@ mod tests {
         let mut s = NotificationSettings::default();
         s.set_display("Git", NotificationDisplay::Balloon);
         let p = s.presentation("Git", true);
-        assert_eq!(p, NotificationPresentation { popup: Some(NotificationDisplay::Balloon), log: true, system: false });
-        assert!(s.presentation("Git", false).system, "unfocused windows get a desktop notification");
+        assert_eq!(
+            p,
+            NotificationPresentation {
+                popup: Some(NotificationDisplay::Balloon),
+                log: true,
+                system: false
+            }
+        );
+        assert!(
+            s.presentation("Git", false).system,
+            "unfocused windows get a desktop notification"
+        );
         s.set_display("Git", NotificationDisplay::StickyBalloon);
-        assert_eq!(s.presentation("Git", true).popup, Some(NotificationDisplay::StickyBalloon));
+        assert_eq!(
+            s.presentation("Git", true).popup,
+            Some(NotificationDisplay::StickyBalloon)
+        );
         s.set_display("Git", NotificationDisplay::NoPopup);
         let p = s.presentation("Git", false);
-        assert_eq!((p.popup, p.log, p.system), (None, true, false), "no popup = log only");
+        assert_eq!(
+            (p.popup, p.log, p.system),
+            (None, true, false),
+            "no popup = log only"
+        );
         s.set_log("Git", false);
         assert!(!s.presentation("Git", true).log);
         s.display_balloons = false;

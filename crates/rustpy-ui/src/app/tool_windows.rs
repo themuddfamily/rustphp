@@ -1317,20 +1317,19 @@ impl IdeApp {
                     self.restore_tool_window_layout(&saved);
                 }
             }
-            ChoiceKind::DeleteLayout => {
+            ChoiceKind::DeleteLayout
                 if self
                     .settings
                     .tool_window_layouts
                     .named
                     .remove(name)
-                    .is_some()
-                {
-                    let _ = self.settings.save();
-                    self.set_status(crate::i18n::tr_fmt(
-                        "Layout '{name}' deleted",
-                        &[("name", &name)],
-                    ));
-                }
+                    .is_some() =>
+            {
+                let _ = self.settings.save();
+                self.set_status(crate::i18n::tr_fmt(
+                    "Layout '{name}' deleted",
+                    &[("name", &name)],
+                ));
             }
             _ => {}
         }

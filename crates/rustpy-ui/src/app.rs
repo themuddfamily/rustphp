@@ -37,7 +37,6 @@ mod accessibility_workspace;
 mod analysis_jobs;
 mod background;
 mod basic_completion_ui;
-mod template_catalog_ui;
 #[cfg(test)]
 mod binary_view_connected_tests;
 mod bookmark_lists_ui;
@@ -71,6 +70,7 @@ mod csv_table_ui;
 mod data_file_completion;
 mod data_files_ui;
 mod database_workspace;
+mod debug_log_ui;
 mod debug_sessions;
 #[cfg(test)]
 mod debug_tree_accessibility_tests;
@@ -80,7 +80,6 @@ mod declaration_navigation_tests;
 mod deployment_host;
 mod diagnostics;
 mod diagnostics_workspace;
-mod debug_log_ui;
 mod diagrams_workspace;
 mod dialog_workspace;
 mod diff_assets;
@@ -119,7 +118,6 @@ mod file_permissions_tests;
 mod file_results_ui;
 mod file_sync;
 mod file_templates_ui;
-mod gitignore_templates_ui;
 mod find_bar;
 mod font_ui;
 mod formatter_tools;
@@ -128,13 +126,13 @@ mod framework_shell_acceptance_tests;
 #[cfg(test)]
 mod frameworks_connected_tests;
 mod frameworks_ui;
-mod manage_py_console;
 mod generate_methods_ui;
 #[cfg(test)]
 mod git_accessibility_tests;
 mod git_ops;
 mod git_workflows;
 mod github_ui;
+mod gitignore_templates_ui;
 mod grammar_policy;
 mod gutter_actions;
 mod gutter_actions_ui;
@@ -170,6 +168,7 @@ mod layout;
 mod local_history;
 mod local_history_workflows;
 mod macro_ui;
+mod manage_py_console;
 #[cfg(test)]
 mod markdown_preview_connected_tests;
 mod markdown_ui;
@@ -198,6 +197,7 @@ mod idle_repaint_tests;
 #[cfg(test)]
 mod parameter_info_connected_tests;
 mod parameter_info_ui;
+mod path_variables_ui;
 mod plugin_runtime;
 mod plugin_scripting;
 mod plugin_vim;
@@ -264,7 +264,6 @@ mod services_workspace;
 mod session_ui;
 mod settings_sync;
 mod settings_ui;
-mod path_variables_ui;
 mod shared_index_workspace;
 mod shell_lifecycle;
 mod signature_ui;
@@ -283,6 +282,7 @@ mod stub_edit_connected_tests;
 #[cfg(test)]
 mod svg_preview_connected_tests;
 mod svg_preview_ui;
+mod template_catalog_ui;
 #[cfg(test)]
 mod terminal_accessibility_tests;
 mod terminal_workspace;
@@ -310,9 +310,9 @@ mod editor_settings_workspace;
 mod external_tool_sessions;
 mod file_watchers;
 mod help_workspace;
-mod platform_notices;
 #[cfg(test)]
 mod live_templates_connected_tests;
+mod platform_notices;
 mod remote_development;
 #[cfg(test)]
 mod source_inspection;
@@ -6800,7 +6800,10 @@ impl IdeApp {
             Frameworks => self.open_frameworks(),
             RunManageTask => {
                 // Ctrl+Alt+R also runs the request at the caret in .http files.
-                match self.active.filter(|i| self.tabs[*i].state.language == Language::Http) {
+                match self
+                    .active
+                    .filter(|i| self.tabs[*i].state.language == Language::Http)
+                {
                     Some(i) => {
                         let line = self.tabs[i]
                             .state

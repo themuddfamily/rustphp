@@ -83,7 +83,9 @@ impl PathVariables {
                 ));
             }
             if RESERVED.contains(&name) {
-                return Err(format!("${name}$ is defined by the IDE and cannot be redefined"));
+                return Err(format!(
+                    "${name}$ is defined by the IDE and cannot be redefined"
+                ));
             }
             if self.variables[..i].iter().any(|other| other.name == name) {
                 return Err(format!("Path variable ${name}$ is defined twice"));
@@ -360,10 +362,7 @@ mod tests {
         assert_eq!(collapsed, "$PY311$/bin/python");
         assert_eq!(depth, 3);
         assert_eq!(v.expand_path(&collapsed, None), Some(interp));
-        assert_eq!(
-            v.collapse(&abs("/opt/sdks"), None).unwrap().0,
-            "$SDKS$"
-        );
+        assert_eq!(v.collapse(&abs("/opt/sdks"), None).unwrap().0, "$SDKS$");
         assert_eq!(v.expand_path("$SDKS$", None), Some(abs("/opt/sdks")));
         assert_eq!(v.collapse(&abs("/usr/bin/python"), None), None);
         assert_eq!(v.collapse(Path::new("relative/x"), None), None);
@@ -374,7 +373,9 @@ mod tests {
         let v = PathVariables::default();
         let project = abs("/work/app");
         assert_eq!(
-            v.collapse(&abs("/work/app/src/main.py"), Some(&project)).unwrap().0,
+            v.collapse(&abs("/work/app/src/main.py"), Some(&project))
+                .unwrap()
+                .0,
             "$PROJECT_DIR$/src/main.py"
         );
         assert_eq!(
@@ -384,7 +385,10 @@ mod tests {
         assert_eq!(v.expand_path("$PROJECT_DIR$/x", None), None);
         if let Some(home) = user_home().filter(|h| depth(h) > 0) {
             let path = home.join(".pyenv").join("python");
-            assert_eq!(v.collapse(&path, None).unwrap().0, "$USER_HOME$/.pyenv/python");
+            assert_eq!(
+                v.collapse(&path, None).unwrap().0,
+                "$USER_HOME$/.pyenv/python"
+            );
             assert_eq!(v.expand_path("$USER_HOME$/.pyenv/python", None), Some(path));
         }
     }
@@ -443,7 +447,10 @@ mod tests {
             project.display()
         );
         assert_eq!(
-            v.expand("--sdk=$SDKS$ --out=$PROJECT_DIR$/out $Unknown$ $$", Some(&project)),
+            v.expand(
+                "--sdk=$SDKS$ --out=$PROJECT_DIR$/out $Unknown$ $$",
+                Some(&project)
+            ),
             expected
         );
     }

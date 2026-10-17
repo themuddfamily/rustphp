@@ -275,20 +275,33 @@ fn template_member_completion_infers_render_context_values_and_loop_elements() {
     let files = ["app.py", "views.py"].map(|name| root.path().join(name));
     let list = root.path().join("templates/shop/list.html");
     let labels = |items: Vec<rustpy_semantic::features::CompletionItem>| {
-        items.into_iter().map(|item| (item.label.to_string(), item.insert)).collect::<Vec<_>>()
+        items
+            .into_iter()
+            .map(|item| (item.label.to_string(), item.insert))
+            .collect::<Vec<_>>()
     };
     let found = labels(members(&db, &files, &list, "featured", &[]));
     assert!(found.iter().any(|(label, _)| label == "title"));
-    assert!(found.iter().any(|(label, insert)| label == "summary" && insert == "summary()"));
+    assert!(found
+        .iter()
+        .any(|(label, insert)| label == "summary" && insert == "summary()"));
     assert!(!found.iter().any(|(label, _)| label.starts_with('_')));
-    let found = labels(members(&db, &files, &list, "featured", &[Step::Attribute("author".into())]));
+    let found = labels(members(
+        &db,
+        &files,
+        &list,
+        "featured",
+        &[Step::Attribute("author".into())],
+    ));
     assert!(found.iter().any(|(label, _)| label == "name"));
     let found = labels(members(&db, &files, &list, "books", &[Step::Iterate]));
     assert!(found.iter().any(|(label, _)| label == "title"));
     // Django renders call methods without parentheses.
     let detail = root.path().join("templates/shop/detail.html");
     let found = labels(members(&db, &files, &detail, "book", &[]));
-    assert!(found.iter().any(|(label, insert)| label == "summary" && insert == "summary"));
+    assert!(found
+        .iter()
+        .any(|(label, insert)| label == "summary" && insert == "summary"));
     assert!(members(&db, &files, &detail, "missing", &[]).is_empty());
 
     let text = "{% for b in books %}{% for a in b.authors %}{{ a.na";
@@ -297,13 +310,20 @@ fn template_member_completion_infers_render_context_values_and_loop_elements() {
     assert_eq!(root_name, "books");
     assert_eq!(
         steps,
-        [Step::Iterate, Step::Attribute("authors".into()), Step::Iterate]
+        [
+            Step::Iterate,
+            Step::Attribute("authors".into()),
+            Step::Iterate
+        ]
     );
     let text = "{% for b in books %}{% endfor %}{{ b.";
     assert_eq!(member_path(text, text.len()).unwrap().1, "b");
     let text = "{{ featured.author.";
     let (_, root_name, steps) = member_path(text, text.len()).unwrap();
-    assert_eq!((root_name.as_str(), steps), ("featured", vec![Step::Attribute("author".into())]));
+    assert_eq!(
+        (root_name.as_str(), steps),
+        ("featured", vec![Step::Attribute("author".into())])
+    );
     assert!(member_path("{{ call().", 10).is_none());
     assert!(member_path("{{ loop.", 8).is_none());
     assert!(member_path("{{ featured }}", 12).is_none());

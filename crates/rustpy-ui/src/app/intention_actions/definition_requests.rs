@@ -9,11 +9,13 @@ fn definition_request_action(request: &RequestAction) -> Option<crate::actions::
         RequestAction::ChangeSignature => Some(crate::actions::Action::ChangeSignature),
         RequestAction::Rename(_) => Some(crate::actions::Action::Rename),
         RequestAction::SafeDelete => Some(crate::actions::Action::SafeDelete),
-        RequestAction::Parameter { change, .. } => Some(if matches!(change, ParameterChange::Rename) {
-            crate::actions::Action::Rename
-        } else {
-            crate::actions::Action::ChangeSignature
-        }),
+        RequestAction::Parameter { change, .. } => {
+            Some(if matches!(change, ParameterChange::Rename) {
+                crate::actions::Action::Rename
+            } else {
+                crate::actions::Action::ChangeSignature
+            })
+        }
         _ => None,
     }
 }

@@ -354,7 +354,11 @@ impl DiagramPanel {
                 ("Circle", Layout::Circle),
             ] {
                 if ui
-                    .selectable_value(&mut self.workspace.preferences.layout, layout, crate::i18n::tr_static(label))
+                    .selectable_value(
+                        &mut self.workspace.preferences.layout,
+                        layout,
+                        crate::i18n::tr_static(label),
+                    )
                     .clicked()
                 {
                     self.apply_layout();

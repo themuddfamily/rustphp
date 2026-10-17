@@ -24,8 +24,11 @@ impl Inferer<'_> {
                     let BindingKind::Import(import) = &from.scopes.binding(id).kind else {
                         return None;
                     };
-                    self.db
-                        .module_relative(from, import.level, import.module.trim_start_matches('.'))
+                    self.db.module_relative(
+                        from,
+                        import.level,
+                        import.module.trim_start_matches('.'),
+                    )
                 })
                 .is_some()
             })

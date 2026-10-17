@@ -505,7 +505,10 @@ mod tests {
                 .map(|c| (c.name.as_str(), c.bases.clone()))
                 .collect::<Vec<_>>(),
             [
-                ("Child", vec!["Parent".to_string(), "base.Mixin".to_string()]),
+                (
+                    "Child",
+                    vec!["Parent".to_string(), "base.Mixin".to_string()]
+                ),
                 ("Inner", vec!["Child".to_string()]),
             ]
         );

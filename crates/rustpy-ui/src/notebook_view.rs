@@ -1011,7 +1011,10 @@ impl NotebookData {
                         ("Markdown", CellKind::Markdown),
                         ("Raw", CellKind::Raw),
                     ] {
-                        if ui.selectable_label(cur == k, crate::i18n::tr_static(label)).clicked() {
+                        if ui
+                            .selectable_label(cur == k, crate::i18n::tr_static(label))
+                            .clicked()
+                        {
                             self.set_kind(k);
                         }
                     }

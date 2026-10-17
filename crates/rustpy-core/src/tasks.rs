@@ -644,7 +644,18 @@ impl TaskManager {
 
     fn finish(&self, task: &Arc<TaskShared>, outcome: TaskOutcome) {
         let elapsed = task.started.elapsed();
-        self.inner.running.lock().retain(|t| !Arc::ptr_eq(t, task));
+        if task.hidden {
+            self.inner.running.lock().retain(|t| !Arc::ptr_eq(t, task));
+        } else {
+            // Record the outcome before leaving the running list, holding the
+            // finished lock across both, so no observer sees the task in
+            // neither list. Lock order is finished -> running; every other
+            // path takes at most one of the two locks at a time.
+            let mut finished = self.inner.finished.lock();
+            finished.push_front(task.info(Some(outcome.clone()), elapsed));
+            finished.truncate(MAX_FINISHED);
+            self.inner.running.lock().retain(|t| !Arc::ptr_eq(t, task));
+        }
         match &outcome {
             TaskOutcome::Failed(m) => log::warn!(
                 "background task '{}' failed after {} ms: {m}",
@@ -657,11 +668,6 @@ impl TaskManager {
                 outcome,
                 elapsed.as_millis()
             ),
-        }
-        if !task.hidden {
-            let mut finished = self.inner.finished.lock();
-            finished.push_front(task.info(Some(outcome.clone()), elapsed));
-            finished.truncate(MAX_FINISHED);
         }
         self.inner.events.publish(TaskEvent::Finished {
             id: task.id,
@@ -855,11 +861,32 @@ mod tests {
         assert!(tm.cancel(h.id()));
         assert_eq!(h.wait_timeout(LONG), Some(Err(TaskError::Cancelled)));
         assert_eq!(h.try_result(), None, "a result is handed out once");
+        // The outcome is recorded before the task leaves the running list, so
+        // a task that is no longer running is always in the finished list.
         let deadline = Instant::now() + LONG;
         while tm.is_running(h.id()) && Instant::now() < deadline {
             std::thread::yield_now();
         }
+        assert!(!tm.is_running(h.id()));
         assert_eq!(tm.finished()[0].outcome, Some(TaskOutcome::Cancelled));
+    }
+
+    #[test]
+    fn a_task_that_stopped_running_is_already_in_the_finished_list() {
+        let tm = TaskManager::new();
+        for round in 0..16 {
+            let h = tm.spawn(format!("Quick {round}"), |_| -> TaskResult<()> { Ok(()) });
+            let id = h.id();
+            // Poll without waiting on the handle so the check races `finish`.
+            let deadline = Instant::now() + LONG;
+            while tm.is_running(id) && Instant::now() < deadline {
+                std::hint::spin_loop();
+            }
+            assert!(
+                tm.finished().iter().any(|t| t.id == id),
+                "task {id} left the running list before its outcome was recorded"
+            );
+        }
     }
 
     #[test]

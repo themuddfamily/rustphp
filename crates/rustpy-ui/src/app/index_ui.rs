@@ -954,7 +954,11 @@ mod tests {
             },
         );
         assert_eq!(app.dumb_mode.notice(), Some(Action::GotoImplementation));
-        assert!(status(&app).contains("not available while indexing"), "{}", status(&app));
+        assert!(
+            status(&app).contains("not available while indexing"),
+            "{}",
+            status(&app)
+        );
         app.dumb_mode.queue_notice();
         // The caret moves on meanwhile; the replay goes back to the marker.
         app.tabs[0]
@@ -1012,13 +1016,20 @@ mod tests {
             range: rustpy_core::TextRange::new(TextSize::new(start), TextSize::new(start + 4)),
             name: "Base".into(),
         };
-        app.code_vision_editor_event(0, &crate::editor::view::ViewEvent::CodeVisionFindUsages(target));
+        app.code_vision_editor_event(
+            0,
+            &crate::editor::view::ViewEvent::CodeVisionFindUsages(target),
+        );
         assert_eq!(app.dumb_mode.notice(), Some(Action::FindUsages));
         app.dumb_mode.queue_notice();
         app.dumb_mode.forced = Some(false);
         app.index_tick(&ctx);
         assert!(!app.dumb_mode.has_queued());
-        assert_eq!(head(&app), TextSize::new(start), "replayed at the declaration");
+        assert_eq!(
+            head(&app),
+            TextSize::new(start),
+            "replayed at the declaration"
+        );
     }
 
     #[test]

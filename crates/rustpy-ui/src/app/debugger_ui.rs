@@ -849,7 +849,11 @@ impl IdeApp {
                 .selected_text(&workspace.qt_support)
                 .show_ui(ui, |ui| {
                     for value in ["none", "auto", "pyqt5", "pyqt6", "pyside2", "pyside6"] {
-                        ui.selectable_value(&mut workspace.qt_support, value.into(), crate::i18n::tr_static(value));
+                        ui.selectable_value(
+                            &mut workspace.qt_support,
+                            value.into(),
+                            crate::i18n::tr_static(value),
+                        );
                     }
                 });
         });

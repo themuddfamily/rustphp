@@ -433,9 +433,7 @@ pub fn app_configs(source: &str) -> Vec<AppConfigInfo> {
             match (target.name_text().as_str(), value) {
                 ("name", ast::Expr::String(s)) => info.name = Some(s.value()),
                 ("label", ast::Expr::String(s)) => info.label = Some(s.value()),
-                ("default", ast::Expr::Literal(l)) => {
-                    info.default = l.syntax().text().to_string() == "True"
-                }
+                ("default", ast::Expr::Literal(l)) => info.default = l.syntax().text() == "True",
                 ("default", ast::Expr::Name(n)) => info.default = n.name_text() == "True",
                 _ => {}
             }

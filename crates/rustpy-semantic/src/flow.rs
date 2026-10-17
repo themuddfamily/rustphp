@@ -3229,7 +3229,7 @@ fn collect_subjects(
             }
         }
         ast::Expr::Attribute(attribute) => {
-            push_reference_subject(&expression, out);
+            push_reference_subject(expression, out);
             if let Some(owner) = attribute.object() {
                 if !collect_subjects(&owner, out, depth + 1, remaining) {
                     return false;
@@ -3239,7 +3239,7 @@ fn collect_subjects(
         ast::Expr::Subscript(subscript) => {
             // Owners carry member/key predicates. A dynamic index is not itself
             // the tested container and receives no invented type refinement.
-            push_reference_subject(&expression, out);
+            push_reference_subject(expression, out);
             if let Some(owner) = subscript.object() {
                 if !collect_subjects(&owner, out, depth + 1, remaining) {
                     return false;

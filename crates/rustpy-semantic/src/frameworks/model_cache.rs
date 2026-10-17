@@ -60,9 +60,10 @@ fn environment(db: &Analysis) -> Vec<PathBuf> {
 }
 
 fn classify(cache: &mut ModelCache, db: &Analysis, file: &FileInfo) -> bool {
-    *cache.library.entry(file.id).or_insert_with(|| {
-        file.is_stub || crate::usages::is_library_file(db, file)
-    })
+    *cache
+        .library
+        .entry(file.id)
+        .or_insert_with(|| file.is_stub || crate::usages::is_library_file(db, file))
 }
 
 fn sync_environment(cache: &mut ModelCache, db: &Analysis) {
@@ -254,9 +255,8 @@ pub(crate) fn known(db: &Analysis, file: &Arc<FileInfo>) -> Arc<Vec<Model>> {
             }
         }
     }
-    let scanned = |id: FileId| {
-        project.files.is_some() && project.ids.iter().any(|(other, _)| *other == id)
-    };
+    let scanned =
+        |id: FileId| project.files.is_some() && project.ids.iter().any(|(other, _)| *other == id);
     let mut out = project.models.clone();
     let mut extra = Vec::new();
     if !project

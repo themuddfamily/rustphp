@@ -4,8 +4,8 @@
 //! Changes and from Project View › New › .gitignore File.
 
 use super::*;
-use std::collections::BTreeSet;
 use rustpy_vcs::gitignore_templates::{self, TEMPLATES};
+use std::collections::BTreeSet;
 
 pub(super) struct GitignoreTemplatesState {
     /// Folder whose `.gitignore` is created or extended.
@@ -52,7 +52,9 @@ impl IdeApp {
         let chosen = st.chosen();
         let preview = gitignore_templates::merge_templates(
             &existing,
-            chosen.iter().filter_map(|n| gitignore_templates::template(n)),
+            chosen
+                .iter()
+                .filter_map(|n| gitignore_templates::template(n)),
         );
         let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let mut open = !esc;

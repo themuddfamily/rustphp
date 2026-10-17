@@ -286,8 +286,7 @@ impl<'a> Inferer<'a> {
                 // `@attr.s` orders whenever it compares (`order=None` follows `eq`).
                 let eq = bool_kwarg(args.as_ref(), "eq").unwrap_or(true);
                 let order_default = matches!(kind, SynthKind::Attrs { classic: true, .. }) && eq;
-                result.order =
-                    eq && bool_kwarg(args.as_ref(), "order").unwrap_or(order_default);
+                result.order = eq && bool_kwarg(args.as_ref(), "order").unwrap_or(order_default);
                 result
             };
             match (module.as_str(), name.as_str()) {
@@ -591,9 +590,7 @@ impl<'a> Inferer<'a> {
         ) {
             return None;
         }
-        if self.class_node(c).is_none() {
-            return None;
-        }
+        self.class_node(c)?;
         Some(
             self.synthesized_fields(c, &spec)
                 .into_iter()
@@ -635,9 +632,11 @@ impl<'a> Inferer<'a> {
         let Type::Instance(class, args) = value else {
             return None;
         };
-        let (owner, spec) = self.mro(class).iter().take(32).find_map(|owner| {
-            Some((owner.clone(), self.synth_spec(owner)?))
-        })?;
+        let (owner, spec) = self
+            .mro(class)
+            .iter()
+            .take(32)
+            .find_map(|owner| Some((owner.clone(), self.synth_spec(owner)?)))?;
         // Functional forms (no class statement) have their own model.
         if spec.kind != SynthKind::NamedTuple || self.class_node(&owner).is_none() {
             return None;
@@ -748,8 +747,10 @@ impl<'a> Inferer<'a> {
         let Some((file, node)) = self.class_node(class) else {
             return false;
         };
-        node.decorators()
-            .any(|d| d.expr().is_some_and(|e| self.total_ordering_decorator(&file, &e)))
+        node.decorators().any(|d| {
+            d.expr()
+                .is_some_and(|e| self.total_ordering_decorator(&file, &e))
+        })
     }
 
     /// `@functools.total_ordering`: returns the class it decorates, adding

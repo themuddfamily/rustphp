@@ -126,8 +126,14 @@ fn no_install_fix_for_stdlib_relative_or_partial_imports() {
         "import pkg.missing\nfrom . import nothing_here\nfrom .gone import x\nimport distutils\n";
     let got = missing_modules(&db, &root.join("m.py"), src);
     let messages: Vec<&str> = got.iter().map(|(m, _)| m.as_str()).collect();
-    assert!(messages.contains(&"No module named 'pkg.missing'"), "{got:?}");
-    assert!(!messages.contains(&"No module named 'distutils'"), "{got:?}");
+    assert!(
+        messages.contains(&"No module named 'pkg.missing'"),
+        "{got:?}"
+    );
+    assert!(
+        !messages.contains(&"No module named 'distutils'"),
+        "{got:?}"
+    );
     assert!(got.iter().all(|(_, titles)| titles.is_empty()), "{got:?}");
 }
 

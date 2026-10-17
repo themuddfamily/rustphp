@@ -148,7 +148,11 @@ fn views_calling_render_finish_and_report_orm_lookups_without_false_positives() 
         .filter(|p| p.diagnostic.code == "PyDjangoOrmLookup")
         .map(|p| p.diagnostic.message.as_str())
         .collect();
-    assert_eq!(orm, ["Cannot resolve 'titel' into a field of 'Book'"], "{problems:?}");
+    assert_eq!(
+        orm,
+        ["Cannot resolve 'titel' into a field of 'Book'"],
+        "{problems:?}"
+    );
     let unresolved: Vec<_> = problems
         .iter()
         .filter(|p| {
@@ -159,7 +163,10 @@ fn views_calling_render_finish_and_report_orm_lookups_without_false_positives() 
     assert!(unresolved.is_empty(), "{unresolved:?}");
     // The analysis cache answers repeated inspections without rescanning.
     let (_, again) = inspect(&project, "app/views.py", VIEWS);
-    assert!(again < Duration::from_secs(20), "second inspection took {again:?}");
+    assert!(
+        again < Duration::from_secs(20),
+        "second inspection took {again:?}"
+    );
 }
 
 #[test]
@@ -196,7 +203,10 @@ fn queryset_keyword_completion_is_fast_with_installed_django() {
         })
         .unwrap_or_default();
     assert!(labels.iter().any(|label| label == "title"), "{labels:?}");
-    assert!(elapsed < Duration::from_secs(3), "completion took {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "completion took {elapsed:?}"
+    );
 }
 
 #[test]
@@ -207,7 +217,10 @@ fn repeated_inspections_reuse_library_return_types() {
     assert!(stores > 0, "library returns were not cached");
     let (_, second) = inspect(&project, "app/views.py", VIEWS);
     let (hits_again, stores_again, _) = project.db.library_return_cache_stats();
-    assert!(hits_again > hits, "second run did not reuse library returns");
+    assert!(
+        hits_again > hits,
+        "second run did not reuse library returns"
+    );
     assert!(
         stores_again - stores <= stores / 10 + 1,
         "second run re-inferred library bodies: {stores} then {stores_again}"
@@ -216,7 +229,10 @@ fn repeated_inspections_reuse_library_return_types() {
     let edited = VIEWS.replace("pk=1", "pk=3");
     inspect(&project, "app/views.py", &edited);
     let (_, kept, _) = project.db.library_return_cache_stats();
-    assert!(kept - stores_again <= stores / 10 + 1, "{first:?} {second:?}");
+    assert!(
+        kept - stores_again <= stores / 10 + 1,
+        "{first:?} {second:?}"
+    );
     project.db.set_file_text(
         &project
             .root

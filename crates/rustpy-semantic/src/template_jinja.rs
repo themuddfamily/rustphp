@@ -355,8 +355,7 @@ pub enum MacroTarget {
 /// `{{ alias.m() }}`, a `from` import name or its local alias. Definitions
 /// themselves are not references.
 pub fn reference_at(source: &str, offset: usize) -> Option<MacroTarget> {
-    if source.len() > 2 * 1024 * 1024 || offset > source.len() || !source.is_char_boundary(offset)
-    {
+    if source.len() > 2 * 1024 * 1024 || offset > source.len() || !source.is_char_boundary(offset) {
         return None;
     }
     let doc = template::parse(source, Dialect::Jinja);
@@ -382,11 +381,10 @@ pub fn reference_at(source: &str, offset: usize) -> Option<MacroTarget> {
     }
     let imports = imports(source);
     let word_range = range(start, end);
-    if let Some(import) = imports.iter().find(|import| {
-        import
-            .statement
-            .contains_range(word_range)
-    }) {
+    if let Some(import) = imports
+        .iter()
+        .find(|import| import.statement.contains_range(word_range))
+    {
         // Inside an import statement: only the imported names navigate.
         return import
             .names
@@ -477,10 +475,7 @@ pub fn scope_items(source: &str, load: &mut dyn FnMut(&str) -> Option<String>) -
             let detail = loaded
                 .as_ref()
                 .and_then(|macros| macros.iter().find(|m| m.name == name.name))
-                .map_or_else(
-                    || format!("from '{}'", import.template),
-                    |m| m.signature(),
-                );
+                .map_or_else(|| format!("from '{}'", import.template), |m| m.signature());
             if !out.iter().any(|item| item.label == name.local) {
                 out.push(Item {
                     label: name.local,
@@ -572,9 +567,15 @@ mod tests {
             &source[usize::from(macros[0].range.start())..usize::from(macros[0].range.end())],
             "field"
         );
-        assert_eq!(macros[0].signature(), "macro field(name, value='', type='text')");
+        assert_eq!(
+            macros[0].signature(),
+            "macro field(name, value='', type='text')"
+        );
         assert!(macros[1].params.is_empty());
-        assert_eq!(exports("{% set title = 'x' %}{% macro m() %}{% endmacro %}"), ["m", "title"]);
+        assert_eq!(
+            exports("{% set title = 'x' %}{% macro m() %}{% endmacro %}"),
+            ["m", "title"]
+        );
     }
     #[test]
     fn imports_and_references_resolve_local_alias_and_from_names() {
@@ -625,16 +626,24 @@ mod tests {
         assert_eq!(reference_at(source, at(source, "macro local") + 6), None);
         assert_eq!(reference_at("{{ missing() }}", 4), None);
         let range = definition(source, "local").unwrap();
-        assert_eq!(&source[usize::from(range.start())..usize::from(range.end())], "local");
+        assert_eq!(
+            &source[usize::from(range.start())..usize::from(range.end())],
+            "local"
+        );
     }
     #[test]
     fn completion_items_cover_scope_alias_and_from_import() {
-        let library = "{% macro input(name, value='') %}{% endmacro %}{% macro label(text) %}{% endmacro %}";
+        let library =
+            "{% macro input(name, value='') %}{% endmacro %}{% macro label(text) %}{% endmacro %}";
         let mut load = |name: &str| (name == "forms.html").then(|| library.to_string());
         let source = "{% import 'forms.html' as f %}{% from 'forms.html' import label %}{% macro own() %}{% endmacro %}";
         let scope = scope_items(source, &mut load);
-        assert!(scope.iter().any(|i| i.label == "own" && i.detail == "macro own()"));
-        assert!(scope.iter().any(|i| i.label == "label" && i.detail == "macro label(text)"));
+        assert!(scope
+            .iter()
+            .any(|i| i.label == "own" && i.detail == "macro own()"));
+        assert!(scope
+            .iter()
+            .any(|i| i.label == "label" && i.detail == "macro label(text)"));
         let alias = alias_items(source, "f", &mut load).unwrap();
         assert_eq!(
             alias.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),

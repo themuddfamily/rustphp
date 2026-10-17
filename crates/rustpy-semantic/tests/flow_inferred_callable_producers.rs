@@ -70,11 +70,33 @@ fn boolean_alternative_callable_results() {
 }
 #[test]
 fn boolean_alternative_callable_truthiness_matches_inferer() {
-    let call = |expression: &str| format!("from typing import Never,Callable\ndef stop()->Never:raise RuntimeError\ndef normal()->int:return 1\ndef f():\n    marker=1\n    {expression}\n    return marker\n");
+    let call = |expression: &str| {
+        format!("from typing import Never,Callable\ndef stop()->Never:raise RuntimeError\ndef normal()->int:return 1\ndef f():\n    marker=1\n    {expression}\n    return marker\n")
+    };
     // `and` skips always-truthy functions: the last operand is the result.
-    check(&call("(normal and stop)()"), "(normal and stop)()", Some(true), true);
-    check(&call("(stop and normal)()"), "(stop and normal)()", Some(false), false);
+    check(
+        &call("(normal and stop)()"),
+        "(normal and stop)()",
+        Some(true),
+        true,
+    );
+    check(
+        &call("(stop and normal)()"),
+        "(stop and normal)()",
+        Some(false),
+        false,
+    );
     // `or` stops at the first function, whatever follows.
-    check(&call("(normal or stop)()"), "(normal or stop)()", Some(false), false);
-    check(&call("(stop or normal or normal)()"), "(stop or normal or normal)()", Some(true), true);
+    check(
+        &call("(normal or stop)()"),
+        "(normal or stop)()",
+        Some(false),
+        false,
+    );
+    check(
+        &call("(stop or normal or normal)()"),
+        "(stop or normal or normal)()",
+        Some(true),
+        true,
+    );
 }

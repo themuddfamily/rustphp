@@ -251,7 +251,10 @@ impl IdeApp {
                 ("In main toolbar", NavigationLocation::Toolbar),
             ] {
                 if ui
-                    .selectable_label(visible && settings.navigation_location == location, crate::i18n::tr_static(label))
+                    .selectable_label(
+                        visible && settings.navigation_location == location,
+                        crate::i18n::tr_static(label),
+                    )
                     .clicked()
                 {
                     settings.navigation_location = location;

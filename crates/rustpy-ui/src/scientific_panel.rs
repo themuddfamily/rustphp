@@ -634,7 +634,11 @@ fn data_ui(ui: &mut egui::Ui, tab: &mut DataTab, index: usize) -> Vec<Event> {
             .selected_text(&tab.color_map)
             .show_ui(ui, |ui| {
                 for map in ["Viridis", "Blue–Red", "Grayscale"] {
-                    ui.selectable_value(&mut tab.color_map, map.into(), crate::i18n::tr_static(map));
+                    ui.selectable_value(
+                        &mut tab.color_map,
+                        map.into(),
+                        crate::i18n::tr_static(map),
+                    );
                 }
             });
     });

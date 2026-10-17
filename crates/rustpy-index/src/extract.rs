@@ -782,7 +782,11 @@ pub(crate) mod tests {
         );
         assert_eq!(find(&fs, "fetch").flags & FLAG_ASYNC, FLAG_ASYNC);
         assert_eq!(find(&fs, "Widget").detail, "(Base, metaclass=Meta)");
-        assert_eq!(find(&fs, "Widget").bases, ["Base"], "keywords are not bases");
+        assert_eq!(
+            find(&fs, "Widget").bases,
+            ["Base"],
+            "keywords are not bases"
+        );
         assert!(find(&fs, "Inner").bases.is_empty());
         assert!(find(&fs, "compute").bases.is_empty());
         assert_eq!(find(&fs, "area").flags & FLAG_PROPERTY, FLAG_PROPERTY);

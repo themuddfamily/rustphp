@@ -4,10 +4,7 @@ use std::path::Path;
 
 fn problems(source: &str) -> Vec<String> {
     let db = Analysis::for_project(Path::new("/enum-generalisation-inspections"));
-    let id = db.set_file_text(
-        Path::new("/enum-generalisation-inspections/m.py"),
-        source,
-    );
+    let id = db.set_file_text(Path::new("/enum-generalisation-inspections/m.py"), source);
     let file = db.file(id).unwrap();
     assert!(file.parse.errors().is_empty(), "{source}");
     inspections::inspect(&db, &file, &InspectionOptions::default())

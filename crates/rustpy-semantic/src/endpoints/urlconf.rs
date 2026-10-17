@@ -358,7 +358,7 @@ fn joined(pieces: &[Piece<'_>]) -> String {
     }
 }
 
-fn find_conf<'a>(confs: &'a [UrlConf], module: &[String]) -> Option<usize> {
+fn find_conf(confs: &[UrlConf], module: &[String]) -> Option<usize> {
     if module.is_empty() {
         return None;
     }

@@ -354,7 +354,8 @@ pub fn settings_template_dirs(root: &Path, module: &str) -> Vec<PathBuf> {
         let Some(list) = after.trim_start().strip_prefix(['[', '(']) else {
             continue;
         };
-        let (mut depth, mut quote, mut literal, mut segments) = (0usize, None, String::new(), Vec::new());
+        let (mut depth, mut quote, mut literal, mut segments) =
+            (0usize, None, String::new(), Vec::new());
         for ch in list.chars().take(4096) {
             if let Some(open) = quote {
                 if ch == open {
