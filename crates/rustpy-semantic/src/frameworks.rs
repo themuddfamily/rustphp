@@ -25,6 +25,8 @@ pub struct Field {
     pub scalar: String,
     pub related: Option<String>,
     pub reverse: Option<String>,
+    /// Declaring field class name (`CharField`, `ForeignKey`, ...); empty for annotations.
+    pub kind: String,
 }
 #[derive(Clone, Debug)]
 pub struct Model {
@@ -256,11 +258,15 @@ fn models_with_classifier(
                     .unwrap_or_default();
                 let mut related = None;
                 let mut reverse = None;
+                let mut kind = String::new();
                 if let Some(ast::Expr::Call(call)) = value {
                     if let Some(head) = call.callee().and_then(|expr| origin(file, &expr)) {
                         let last = head.rsplit('.').next().unwrap_or("");
                         let valid = match family {
-                            Family::Django => head.starts_with("django.db.models."),
+                            Family::Django => {
+                                head.starts_with("django.db.models.")
+                                    || head.starts_with("django.contrib.postgres.fields.")
+                            }
                             Family::SqlAlchemy => {
                                 head.starts_with("sqlalchemy.")
                                     || head.starts_with("flask_sqlalchemy.")
@@ -272,6 +278,7 @@ fn models_with_classifier(
                         if !valid && scalar.is_empty() {
                             continue;
                         }
+                        kind = last.to_owned();
                         if scalar.is_empty() && matches!(last, "Column" | "mapped_column") {
                             if let Some(first) = positional(&call).first() {
                                 let ty = origin(file, first)
@@ -323,6 +330,7 @@ fn models_with_classifier(
                         scalar,
                         related,
                         reverse,
+                        kind,
                     });
                 }
             }
@@ -446,6 +454,13 @@ fn query_model<'a>(
                         | "prefetch_related"
                         | "annotate"
                         | "values"
+                        | "values_list"
+                        | "only"
+                        | "defer"
+                        | "none"
+                        | "using"
+                        | "reverse"
+                        | "select_for_update"
                         | "distinct"
                         | "query"
                         | "where"
@@ -503,6 +518,689 @@ fn completion(name: &str, detail: &str) -> CompletionItem {
         priority: 0,
     }
 }
+/// Django lookup/transform names; validity per field class is decided by [`lookups`].
+const COMPARISON: &[&str] = &["exact", "in", "gt", "gte", "lt", "lte", "range", "isnull"];
+const TEXT_LOOKUPS: &[&str] = &[
+    "iexact",
+    "contains",
+    "icontains",
+    "startswith",
+    "istartswith",
+    "endswith",
+    "iendswith",
+    "regex",
+    "iregex",
+];
+const DATE_PARTS: &[&str] = &[
+    "year",
+    "iso_year",
+    "month",
+    "day",
+    "week",
+    "week_day",
+    "iso_week_day",
+    "quarter",
+];
+const TIME_PARTS: &[&str] = &["hour", "minute", "second"];
+fn lookups(kind: &str) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    match kind {
+        "BooleanField" | "NullBooleanField" => out.extend(["exact", "in", "isnull"]),
+        "JSONField" | "HStoreField" => {
+            out.extend(["exact", "in", "isnull", "contains", "contained_by"]);
+            out.extend(["has_key", "has_keys", "has_any_keys"]);
+            if kind == "HStoreField" {
+                out.extend(["keys", "values"]);
+            }
+        }
+        "ArrayField" => out.extend([
+            "exact",
+            "in",
+            "isnull",
+            "contains",
+            "contained_by",
+            "overlap",
+            "len",
+        ]),
+        "CharField"
+        | "TextField"
+        | "EmailField"
+        | "SlugField"
+        | "URLField"
+        | "UUIDField"
+        | "FilePathField"
+        | "FileField"
+        | "ImageField"
+        | "GenericIPAddressField"
+        | "IPAddressField" => {
+            out.extend(COMPARISON);
+            out.extend(TEXT_LOOKUPS);
+        }
+        "IntegerField"
+        | "BigIntegerField"
+        | "SmallIntegerField"
+        | "PositiveIntegerField"
+        | "PositiveSmallIntegerField"
+        | "PositiveBigIntegerField"
+        | "AutoField"
+        | "BigAutoField"
+        | "SmallAutoField"
+        | "FloatField"
+        | "DecimalField"
+        | "DurationField"
+        | "ForeignKey"
+        | "OneToOneField"
+        | "ManyToManyField"
+        | "reverse" => out.extend(COMPARISON),
+        "DateField" | "DateTimeField" | "TimeField" => {
+            out.extend(COMPARISON);
+            if kind != "TimeField" {
+                out.extend(DATE_PARTS);
+            }
+            if kind == "DateTimeField" {
+                out.extend(["date", "time"]);
+            }
+            if kind != "DateField" {
+                out.extend(TIME_PARTS);
+            }
+        }
+        // Unknown/custom field class: every generic lookup and transform.
+        _ => {
+            out.extend(COMPARISON);
+            out.extend(TEXT_LOOKUPS);
+            out.extend(DATE_PARTS);
+            out.extend(["date", "time"]);
+            out.extend(TIME_PARTS);
+        }
+    }
+    out
+}
+/// Field class produced by a transform; `None` for terminal lookups.
+fn transform(segment: &str) -> Option<&'static str> {
+    match segment {
+        "date" => Some("DateField"),
+        "time" => Some("TimeField"),
+        "keys" | "values" => Some("ArrayField"),
+        "len" => Some("IntegerField"),
+        _ if DATE_PARTS.contains(&segment) || TIME_PARTS.contains(&segment) => Some("IntegerField"),
+        _ => None,
+    }
+}
+/// How a Django ORM path is interpreted at its call site.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathMode {
+    /// `filter`/`exclude`/`get`/`Q` keywords: relations, then lookups and transforms.
+    Lookup,
+    /// `order_by`/`values`/`only`/`defer`/`F` strings: field paths across relations.
+    Field,
+    /// `select_related`: single-valued relations only.
+    Select,
+    /// `prefetch_related`: any relation, reverse relations by accessor name.
+    Prefetch,
+}
+/// A queryable model member: declared field or reverse relation (declared on `owner`).
+struct Member<'a> {
+    name: String,
+    owner: &'a Model,
+    field: &'a Field,
+    kind: &'a str,
+    target: Option<&'a Model>,
+    single: bool,
+}
+fn related_model<'a>(models: &'a [Model], owner: &'a Model, target: &str) -> Option<&'a Model> {
+    if target == "self" {
+        return Some(owner);
+    }
+    let name = target.rsplit('.').next().unwrap_or(target);
+    models
+        .iter()
+        .filter(|model| model.family == Family::Django && model.class.name.as_str() == name)
+        .min_by_key(|model| model.class.file != owner.class.file)
+}
+fn members<'a>(models: &'a [Model], model: &'a Model, accessor: bool) -> Vec<Member<'a>> {
+    let mut out = Vec::new();
+    for field in &model.fields {
+        out.push(Member {
+            name: field.name.clone(),
+            owner: model,
+            field,
+            kind: &field.kind,
+            target: field
+                .related
+                .as_deref()
+                .and_then(|target| related_model(models, model, target)),
+            single: matches!(field.kind.as_str(), "ForeignKey" | "OneToOneField"),
+        });
+    }
+    for other in models.iter().filter(|other| other.family == Family::Django) {
+        for field in &other.fields {
+            let Some(target) = field.related.as_deref() else {
+                continue;
+            };
+            let short = target.rsplit('.').next().unwrap_or(target);
+            if (short != model.class.name.as_str()
+                && !(target == "self" && other.class == model.class))
+                || related_model(models, other, target)
+                    .is_none_or(|found| found.class != model.class)
+            {
+                continue;
+            }
+            let one = field.kind == "OneToOneField";
+            let lower = other.class.name.to_lowercase();
+            out.push(Member {
+                name: field.reverse.clone().unwrap_or_else(|| {
+                    if accessor && !one {
+                        format!("{lower}_set")
+                    } else {
+                        lower
+                    }
+                }),
+                owner: other,
+                field,
+                kind: "reverse",
+                target: Some(other),
+                single: one,
+            });
+        }
+    }
+    out
+}
+#[derive(Clone)]
+enum PathState<'a> {
+    /// At a model; `true` when reached through a relation (relation lookups apply).
+    Model(&'a Model, bool),
+    Scalar(String),
+    Done,
+}
+fn path_step<'a>(
+    models: &'a [Model],
+    state: &PathState<'a>,
+    mode: PathMode,
+    segment: &str,
+) -> Option<(PathState<'a>, Option<Member<'a>>)> {
+    match state {
+        PathState::Model(model, via) => {
+            if let Some(member) = members(models, model, mode == PathMode::Prefetch)
+                .into_iter()
+                .find(|member| member.name == segment)
+            {
+                let next = match member.target {
+                    Some(target) => PathState::Model(target, true),
+                    None => PathState::Scalar(member.kind.to_owned()),
+                };
+                return Some((next, Some(member)));
+            }
+            if segment == "pk" && matches!(mode, PathMode::Lookup | PathMode::Field) {
+                return Some((PathState::Scalar("AutoField".into()), None));
+            }
+            (mode == PathMode::Lookup && *via && COMPARISON.contains(&segment))
+                .then_some((PathState::Done, None))
+        }
+        PathState::Scalar(kind) if mode == PathMode::Lookup => {
+            if lookups(kind).contains(&segment) {
+                let next = transform(segment)
+                    .map_or(PathState::Done, |kind| PathState::Scalar(kind.into()));
+                return Some((next, None));
+            }
+            // JSON key transforms accept any key and keep JSON lookups.
+            matches!(kind.as_str(), "JSONField" | "HStoreField")
+                .then(|| (PathState::Scalar("JSONField".into()), None))
+        }
+        _ => None,
+    }
+}
+fn path_candidates(
+    models: &[Model],
+    state: &PathState<'_>,
+    mode: PathMode,
+    base: &str,
+) -> Vec<CompletionItem> {
+    let mut out = Vec::new();
+    let lookup = |name: &str| {
+        completion(
+            &format!("{base}{name}"),
+            if transform(name).is_some() {
+                "Django ORM transform"
+            } else {
+                "Django ORM lookup"
+            },
+        )
+    };
+    match state {
+        PathState::Model(model, via) => {
+            for member in members(models, model, mode == PathMode::Prefetch) {
+                match mode {
+                    PathMode::Select if member.target.is_none() || !member.single => continue,
+                    PathMode::Prefetch if member.target.is_none() => continue,
+                    _ => {}
+                }
+                let detail = if member.kind == "reverse" {
+                    format!("Reverse relation from {}", member.owner.class.name)
+                } else {
+                    format!("Django field: {}", member.kind)
+                };
+                out.push(completion(&format!("{base}{}", member.name), &detail));
+                if mode == PathMode::Lookup && member.target.is_none() {
+                    for name in lookups(member.kind) {
+                        out.push(lookup(&format!("{}__{name}", member.name)));
+                    }
+                }
+            }
+            if matches!(mode, PathMode::Lookup | PathMode::Field) {
+                out.push(completion(&format!("{base}pk"), "Django primary key"));
+            }
+            if mode == PathMode::Lookup && *via {
+                out.extend(COMPARISON.iter().map(|name| lookup(name)));
+            }
+        }
+        PathState::Scalar(kind) if mode == PathMode::Lookup => {
+            out.extend(lookups(kind).into_iter().map(lookup));
+        }
+        _ => {}
+    }
+    out
+}
+/// Syntactic ORM path site: keyword name / bare positional name, or positional string,
+/// inside `call`; `start`/`text` cover the path (after quotes and an `order_by` `-`).
+struct OrmSite {
+    call: ast::CallExpr,
+    string: bool,
+    start: usize,
+    text: String,
+}
+fn orm_site(file: &FileInfo, offset: TextSize) -> Option<OrmSite> {
+    use rustpy_syntax::SyntaxKind;
+    let root = file.parse.syntax_node();
+    let at = root.token_at_offset(offset);
+    let call_of = |list: Option<rustpy_syntax::SyntaxNode>| {
+        list.filter(|list| list.kind() == SyntaxKind::ARG_LIST)
+            .and_then(|list| list.parent())
+            .and_then(ast::CallExpr::cast)
+    };
+    for token in [at.clone().left_biased(), at.clone().right_biased()]
+        .into_iter()
+        .flatten()
+    {
+        let Some(parent) = token.parent() else {
+            continue;
+        };
+        if token.kind() == SyntaxKind::IDENT {
+            let list = match parent.kind() {
+                SyntaxKind::KEYWORD_ARG => parent.parent(),
+                SyntaxKind::NAME_EXPR => parent
+                    .parent()
+                    .filter(|arg| arg.kind() == SyntaxKind::ARG)
+                    .and_then(|arg| arg.parent()),
+                _ => None,
+            };
+            if let Some(call) = call_of(list) {
+                return Some(OrmSite {
+                    call,
+                    string: false,
+                    start: usize::from(token.text_range().start()),
+                    text: token.text().to_owned(),
+                });
+            }
+        } else if token.kind() == SyntaxKind::STRING {
+            let Some(string) = ast::StringExpr::cast(parent.clone()) else {
+                continue;
+            };
+            let content = string.content_range();
+            if !content.contains_inclusive(offset) {
+                continue;
+            }
+            let arg = parent.parent().filter(|arg| arg.kind() == SyntaxKind::ARG);
+            if let Some(call) = call_of(arg.and_then(|arg| arg.parent())) {
+                let mut start = usize::from(content.start());
+                let mut text = file.text[start..usize::from(content.end())].to_owned();
+                if text.starts_with('-') && usize::from(offset) > start {
+                    text.remove(0);
+                    start += 1;
+                }
+                return Some(OrmSite {
+                    call,
+                    string: true,
+                    start,
+                    text,
+                });
+            }
+        }
+    }
+    // Empty argument slot: `filter(|` / `filter(a=1, |`.
+    let end = usize::from(offset).min(file.text.len());
+    if file.text[..end].trim_end().ends_with(['(', ',']) {
+        let list = at
+            .left_biased()?
+            .parent_ancestors()
+            .find(|node| node.kind() == SyntaxKind::ARG_LIST)?;
+        if list.text_range().start() < offset {
+            return Some(OrmSite {
+                call: call_of(Some(list))?,
+                string: false,
+                start: end,
+                text: String::new(),
+            });
+        }
+    }
+    None
+}
+/// Model and interpretation for an ORM site: queryset methods directly, `Q`/`F` through
+/// the enclosing queryset call. Annotate/aggregate keywords are user names, never paths.
+fn orm_path<'a>(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    site: &OrmSite,
+    models: &'a [Model],
+) -> Option<(&'a Model, PathMode)> {
+    let callee = site.call.callee()?;
+    let identity = origin(file, &callee).unwrap_or_default();
+    let enclosing = || {
+        site.call
+            .syntax()
+            .ancestors()
+            .skip(1)
+            .filter_map(ast::CallExpr::cast)
+            .take(32)
+            .find_map(|call| match call.callee()? {
+                ast::Expr::Attribute(attr) => query_model(db, file, &attr.object()?, models, 0),
+                _ => None,
+            })
+    };
+    let django = identity.starts_with("django.db.models.");
+    let (model, mode) = if django && identity.ends_with(".Q") && !site.string {
+        (enclosing()?, PathMode::Lookup)
+    } else if django && identity.ends_with(".F") && site.string {
+        (enclosing()?, PathMode::Field)
+    } else {
+        let ast::Expr::Attribute(attr) = callee else {
+            return None;
+        };
+        let mode = match (attr.attr_text().as_str(), site.string) {
+            ("filter" | "exclude" | "get", false) => PathMode::Lookup,
+            ("order_by" | "values" | "values_list" | "only" | "defer" | "distinct", true) => {
+                PathMode::Field
+            }
+            ("select_related", true) => PathMode::Select,
+            ("prefetch_related", true) => PathMode::Prefetch,
+            _ => return None,
+        };
+        (query_model(db, file, &attr.object()?, models, 0)?, mode)
+    };
+    (model.family == Family::Django).then_some((model, mode))
+}
+fn orm_complete(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    site: &OrmSite,
+    models: &[Model],
+) -> Option<crate::basic_completion::BasicCompletion> {
+    let (model, mode) = orm_path(db, file, site, models)?;
+    let typed = file.text.get(site.start..usize::from(offset))?;
+    let mut state = PathState::Model(model, false);
+    let base = match typed.rsplit_once("__") {
+        Some((done, _)) => {
+            for segment in done.split("__").take(32) {
+                state = path_step(models, &state, mode, segment)?.0;
+            }
+            format!("{done}__")
+        }
+        None => String::new(),
+    };
+    let mut items = path_candidates(models, &state, mode, &base);
+    items.retain(|item| crate::features::matches_prefix(&item.label, &typed.to_lowercase()));
+    items.sort_by(|a, b| a.label.cmp(&b.label));
+    items.dedup_by(|a, b| a.label == b.label);
+    if items.is_empty() {
+        return None;
+    }
+    let count = items.len();
+    Some(crate::basic_completion::BasicCompletion {
+        items,
+        imports: vec![None; count],
+        prefix_start: TextSize::new(site.start as u32),
+        replace_segment: false,
+        import_classes: false,
+    })
+}
+/// Navigation for the `__` segment under `offset` of a Django ORM path.
+fn orm_definition(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    models: &[Model],
+) -> Option<Vec<Location>> {
+    let site = orm_site(file, offset)?;
+    let (model, mode) = orm_path(db, file, &site, models)?;
+    let at = usize::from(offset);
+    let mut state = PathState::Model(model, false);
+    let mut start = site.start;
+    // A resolved Django path never falls back to first-segment navigation.
+    for segment in site.text.split("__").take(32) {
+        let Some((next, member)) = path_step(models, &state, mode, segment) else {
+            break;
+        };
+        if at <= start + segment.len() {
+            let source = member.as_ref().and_then(|m| db.file(m.owner.class.file));
+            return Some(
+                member
+                    .zip(source)
+                    .map(|(member, source)| Location {
+                        path: source.path.clone(),
+                        range: member.field.range,
+                        is_stub: source.is_stub,
+                    })
+                    .into_iter()
+                    .collect(),
+            );
+        }
+        state = next;
+        start += segment.len() + 2;
+    }
+    Some(Vec::new())
+}
+#[cfg(test)]
+mod orm_path_fixtures {
+    use super::*;
+    use crate::module::ModuleResolver;
+    const MODELS: &str = "from django.db import models\nfrom django.db.models import Q, F\nclass Author(models.Model):\n    name = models.CharField(max_length=50)\n    born = models.DateField()\nclass Tag(models.Model):\n    label = models.CharField(max_length=20)\nclass Book(models.Model):\n    title = models.CharField(max_length=90)\n    price = models.IntegerField()\n    published = models.DateTimeField()\n    meta = models.JSONField()\n    author = models.ForeignKey(Author, related_name='books', on_delete=models.CASCADE)\n    tags = models.ManyToManyField('Tag')\nclass Review(models.Model):\n    book = models.ForeignKey(Book, on_delete=models.CASCADE)\n    stars = models.IntegerField()\n";
+    fn analysis(line: &str) -> (Analysis, Arc<FileInfo>, String, TextSize) {
+        let source = format!("{MODELS}{}\n", line.replace('|', ""));
+        let offset = TextSize::new((MODELS.len() + line.find('|').unwrap_or(0)) as u32);
+        let db = Analysis::new(ModuleResolver::new(vec![], vec![], (3, 13)));
+        let id = db.set_file_text(std::path::Path::new("/project/models.py"), &source);
+        let file = db.file(id).unwrap();
+        (db, file, source, offset)
+    }
+    fn labels(line: &str) -> Vec<String> {
+        let (db, file, _, offset) = analysis(line);
+        complete(&db, &file, offset)
+            .map(|completion| {
+                completion
+                    .items
+                    .into_iter()
+                    .map(|item| item.label.to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    fn has(line: &str, present: &[&str], absent: &[&str]) {
+        let labels = labels(line);
+        for label in present {
+            assert!(
+                labels.iter().any(|l| l == label),
+                "{line}: missing {label} in {labels:?}"
+            );
+        }
+        for label in absent {
+            assert!(
+                !labels.iter().any(|l| l == label),
+                "{line}: unexpected {label}"
+            );
+        }
+    }
+    #[test]
+    fn lookup_keywords_traverse_relations_and_offer_typed_lookups() {
+        has(
+            "Book.objects.filter(author__na|)",
+            &["author__name", "author__name__icontains"],
+            &["title", "author__title", "author__born"],
+        );
+        has(
+            "Book.objects.exclude(author__name__|)",
+            &[
+                "author__name__iexact",
+                "author__name__iregex",
+                "author__name__range",
+            ],
+            &["author__name__year", "author__name__has_key"],
+        );
+        has(
+            "Book.objects.get(published__|)",
+            &[
+                "published__date",
+                "published__iso_week_day",
+                "published__hour",
+            ],
+            &["published__icontains", "published__overlap"],
+        );
+        has(
+            "Book.objects.filter(published__year__|)",
+            &["published__year__gte", "published__year__in"],
+            &["published__year__month"],
+        );
+        has(
+            "Book.objects.filter(author__born__|)",
+            &["author__born__quarter", "author__born__week_day"],
+            &["author__born__hour", "author__born__time"],
+        );
+        has(
+            "Book.objects.filter(price__|)",
+            &["price__range", "price__isnull"],
+            &["price__icontains", "price__year"],
+        );
+        has(
+            "Book.objects.filter(meta__|)",
+            &["meta__has_key", "meta__contains", "meta__contained_by"],
+            &["meta__year", "meta__icontains"],
+        );
+        has(
+            "Book.objects.filter(tags__|)",
+            &["tags__label", "tags__in", "tags__isnull"],
+            &["tags__title"],
+        );
+        has(
+            "Book.objects.filter(|)",
+            &["title", "author", "review", "pk", "title__startswith"],
+            &["review_set", "books"],
+        );
+        // Reverse relations: related_name, then the default query name.
+        has("Author.objects.filter(books__ti|)", &["books__title"], &[]);
+        has(
+            "Book.objects.filter(review__|)",
+            &["review__stars", "review__book"],
+            &[],
+        );
+        has(
+            "Author.objects.filter(books__review__stars__|)",
+            &["books__review__stars__lte"],
+            &["books__review__stars__icontains"],
+        );
+        // annotate/aggregate keywords are user names.
+        has("Book.objects.annotate(ti|=F('price'))", &[], &["title"]);
+    }
+    #[test]
+    fn q_and_f_use_the_enclosing_queryset_model() {
+        has(
+            "Book.objects.filter(Q(author__na|) | Q(price=1))",
+            &["author__name", "author__name__exact"],
+            &[],
+        );
+        has(
+            "Book.objects.filter(price__gt=F('au|'))",
+            &["author"],
+            &["author__in"],
+        );
+        has(
+            "Book.objects.annotate(total=F('author__|'))",
+            &["author__name", "author__books"],
+            &["author__name__icontains"],
+        );
+        has("q = Q(ti|)", &[], &["title"]);
+    }
+    #[test]
+    fn string_paths_respect_method_relation_rules() {
+        has(
+            "Book.objects.order_by('-author__|')",
+            &["author__name", "author__born"],
+            &["author__name__icontains"],
+        );
+        has("Book.objects.values('ti|')", &["title"], &[]);
+        has(
+            "Book.objects.values_list('author__n|', flat=True)",
+            &["author__name"],
+            &[],
+        );
+        has("Book.objects.only('pri|')", &["price"], &[]);
+        has("Book.objects.defer('me|')", &["meta"], &[]);
+        has(
+            "Book.objects.select_related('|')",
+            &["author"],
+            &["tags", "title", "review", "review_set"],
+        );
+        has(
+            "Book.objects.prefetch_related('|')",
+            &["author", "tags", "review_set"],
+            &["title", "review"],
+        );
+        has(
+            "Author.objects.prefetch_related('books__|')",
+            &["books__tags", "books__review_set"],
+            &["books__title"],
+        );
+        has(
+            "Book.objects.filter(price=1).order_by('author__|')",
+            &["author__name"],
+            &[],
+        );
+    }
+    #[test]
+    fn every_path_segment_navigates_to_its_declaration() {
+        let target = |line: &str, needle: &str| {
+            let (db, file, source, _) = analysis(line);
+            let at = MODELS.len() + line.find(needle).unwrap() + 1;
+            let found = definition(&db, &file, TextSize::new(at as u32));
+            found.first().map(|location| {
+                let (start, end) = (location.range.start(), location.range.end());
+                let (start, end) = (usize::from(start), usize::from(end));
+                format!("{}@{start}", &source[start..end])
+            })
+        };
+        let field = |decl: &str| {
+            let at = MODELS.find(decl).unwrap();
+            Some(format!("{}@{at}", decl.split(' ').next().unwrap()))
+        };
+        let line = "Book.objects.filter(author__name__icontains='x')";
+        assert_eq!(target(line, "author"), field("author = models.ForeignKey"));
+        assert_eq!(target(line, "name"), field("name = models.CharField"));
+        assert_eq!(target(line, "icontains"), None);
+        let line = "Author.objects.filter(books__review__stars=3)";
+        assert_eq!(target(line, "books"), field("author = models.ForeignKey"));
+        assert_eq!(target(line, "review"), field("book = models.ForeignKey"));
+        assert_eq!(target(line, "stars"), field("stars = models.IntegerField"));
+        let line = "Book.objects.prefetch_related('review_set')";
+        assert_eq!(
+            target(line, "review_set"),
+            field("book = models.ForeignKey")
+        );
+        let line = "Book.objects.order_by('-author__born')";
+        assert_eq!(target(line, "born"), field("born = models.DateField"));
+        let line = "Book.objects.filter(Q(tags__label='x'))";
+        assert_eq!(target(line, "label"), field("label = models.CharField"));
+        let line = "Book.objects.update(price=F('author__name'))";
+        assert_eq!(target(line, "name"), field("name = models.CharField"));
+    }
+}
 pub fn complete(
     db: &Analysis,
     file: &Arc<FileInfo>,
@@ -517,10 +1215,18 @@ pub fn complete(
         });
     let mut prefix = &file.text[start..end];
     let line = before.rsplit('\n').next().unwrap_or_default();
-    if !line.contains(['.', '(', '\'', '"']) {
+    let site = orm_site(file, offset);
+    if site.is_none() && !line.contains(['.', '(', '\'', '"']) {
         return None;
     }
     let models = known(db, file);
+    // Django lookup paths: relation traversal at every `__` segment, then field-typed lookups.
+    if let Some(completion) = site
+        .as_ref()
+        .and_then(|site| orm_complete(db, file, offset, site, &models))
+    {
+        return Some(completion);
+    }
     let root = file.parse.syntax_node();
     let mut items = Vec::new();
     // ORM keyword/string lookup arguments retain the model receiver, including chained queries.
@@ -539,6 +1245,10 @@ pub fn complete(
         else {
             continue;
         };
+        // Django paths are handled by `orm_complete`; other argument positions get nothing.
+        if model.family == Family::Django {
+            break;
+        }
         if !matches!(
             attr.attr_text().as_str(),
             "filter"
@@ -557,29 +1267,6 @@ pub fn complete(
                 &field.name,
                 &format!("{:?} field: {}", model.family, field.scalar),
             ));
-            if model.family == Family::Django
-                && matches!(attr.attr_text().as_str(), "filter" | "exclude" | "get")
-            {
-                for lookup in [
-                    "exact",
-                    "iexact",
-                    "contains",
-                    "icontains",
-                    "in",
-                    "isnull",
-                    "gt",
-                    "gte",
-                    "lt",
-                    "lte",
-                    "startswith",
-                    "endswith",
-                ] {
-                    items.push(completion(
-                        &format!("{}__{lookup}", field.name),
-                        "Django ORM lookup",
-                    ));
-                }
-            }
         }
         for other in &models {
             for field in &other.fields {
@@ -837,6 +1524,9 @@ pub fn definition(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<
                 }
             }
         }
+    }
+    if let Some(locations) = orm_definition(db, file, offset, &model_list) {
+        return locations;
     }
 
     for call in root
