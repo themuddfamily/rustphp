@@ -1911,6 +1911,9 @@ impl SearchEverywhere {
                 }
                 if self.include_non_project && self.index.library_pending && self.tab != EverywhereTab::Actions {
                     ui.label(egui::RichText::new("Indexing the interpreter's libraries… non-project results are incomplete").color(theme.text_dim).small());
+                } else if self.index.project_pending && self.tab != EverywhereTab::Actions {
+                    // Dumb mode: Go to Class / Symbol run on partial indexes.
+                    ui.label(egui::RichText::new("Indexing the project… results may be incomplete").color(theme.text_dim).small());
                 }
                 if !close && resp.has_focus() {
                     let selected = self.items.get(self.selected).map(|item| format!(

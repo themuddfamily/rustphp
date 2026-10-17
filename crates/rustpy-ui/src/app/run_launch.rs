@@ -194,6 +194,7 @@ impl IdeApp {
         }
         TestRunOptions {
             env,
+            collect_runtime_types: self.settings.collect_runtime_types,
             ..Default::default()
         }
     }
@@ -587,6 +588,7 @@ impl IdeApp {
             env: env.into_iter().collect(),
             cwd: launch.working_dir.clone(),
             interpreter_options: RunConfig::split_args(&launch.interpreter_options),
+            collect_runtime_types: self.settings.collect_runtime_types,
         };
         self.configure_test_tools(framework, &targets, &mut args, &mut options);
         self.apply_test_preferences(framework, &mut args, &mut options);

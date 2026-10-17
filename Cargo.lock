@@ -6150,6 +6150,7 @@ dependencies = [
  "regex",
  "rustc-hash 2.1.3",
  "rustpy-core",
+ "rustpy-index",
  "rustpy-syntax",
  "rustpy-text",
  "serde",

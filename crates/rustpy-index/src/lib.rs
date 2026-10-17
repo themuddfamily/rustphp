@@ -26,9 +26,9 @@ pub mod store;
 pub use build::{
     refresh, walk_library_roots, BuildOptions, Progress, RefreshStats, RootSpec, SourceFile,
 };
-pub use extract::{extract, DunderAll, FileSymbols, Symbol, SymbolKind};
+pub use extract::{declared_bases, extract, DunderAll, FileSymbols, Symbol, SymbolKind};
 pub use hash::ContentHash;
 pub use index::{
-    ImportCandidate, IndexKind, IndexMeta, RootKind, SearchOptions, SymbolHit, SymbolIndex,
+    ClassBases, FileBases, ImportCandidate, IndexKind, IndexMeta, RootKind, SearchOptions, SymbolHit, SymbolIndex,
 };
 pub use store::{IndexError, IndexStore, StagedIndex, StoredIndex};

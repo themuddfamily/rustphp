@@ -342,6 +342,8 @@ pub struct IndexSnapshot {
     pub project_symbols: Option<Arc<Vec<ProjectSymbol>>>,
     /// The interpreter's libraries are being indexed for the first time.
     pub library_pending: bool,
+    /// The project is being indexed for the first time.
+    pub project_pending: bool,
 }
 
 /// A symbol found by [`IndexSnapshot::search`].
@@ -625,7 +627,11 @@ impl SymbolIndexes {
     /// what is derived from the indexes was computed by their jobs.
     pub fn snapshot(&mut self) -> IndexSnapshot {
         let pending = self.library.index.is_none() && self.library.job.is_some();
-        if self.snapshot.generation != self.generation || self.snapshot.library_pending != pending {
+        let project_pending = self.project.index.is_none() && self.project.job.is_some();
+        if self.snapshot.generation != self.generation
+            || self.snapshot.library_pending != pending
+            || self.snapshot.project_pending != project_pending
+        {
             let data = self.project.index.as_ref().and(self.project.data.as_ref());
             self.snapshot = IndexSnapshot {
                 generation: self.generation,
@@ -634,6 +640,7 @@ impl SymbolIndexes {
                 project_files: data.map(|d| d.files.clone()),
                 project_symbols: data.map(|d| d.symbols.clone()),
                 library_pending: pending,
+                project_pending,
             };
         }
         self.snapshot.clone()
@@ -1035,6 +1042,14 @@ impl SymbolIndexes {
         self.library.job.is_some() || self.project.job.is_some() || !self.tasks.is_empty()
     }
 
+    /// Dumb mode: an index is being built and the status bar shows it (a
+    /// job running for more than a moment, or a rebuild). Features needing
+    /// complete indexes wait or flag partial results meanwhile
+    /// ([`crate::dumb_mode`]); a quick incremental refresh does not count.
+    pub fn is_dumb(&self) -> bool {
+        self.status().is_some()
+    }
+
     /// The running job worth showing (one running for more than a moment).
     pub fn status(&self) -> Option<IndexStatus> {
         let describe = |job: &Job, what: String| {
@@ -1417,6 +1432,23 @@ mod tests {
     }
 
     #[test]
+    fn rebuilding_an_index_is_dumb_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("main.py"), "class Main:\n    pass\n").unwrap();
+        let mut idx = SymbolIndexes::new(IndexStore::new(dir.path().join("index")));
+        idx.sync(Some(&proj), None);
+        wait(&mut idx);
+        assert!(!idx.is_dumb());
+        idx.rebuild_project();
+        assert!(idx.is_dumb(), "a rebuild shows in the status bar at once");
+        assert!(idx.snapshot().project_pending);
+        wait(&mut idx);
+        assert!(!idx.is_dumb() && !idx.snapshot().project_pending);
+    }
+
+    #[test]
     fn indexes_follow_the_project_and_interpreter_and_persist() {
         let dir = tempfile::tempdir().unwrap();
         let proj = dir.path().join("proj");
@@ -1435,11 +1467,11 @@ mod tests {
         let mut idx = SymbolIndexes::new(store.clone());
         let interp = interpreter(vec![site.clone(), dir.path().join("missing")]);
         idx.sync(Some(&proj), Some(&interp));
-        assert!(
-            idx.snapshot().library_pending,
-            "the library is being indexed"
-        );
+        let first = idx.snapshot();
+        assert!(first.library_pending, "the library is being indexed");
+        assert!(first.project_pending, "the project is being indexed");
         wait(&mut idx);
+        assert!(!idx.is_dumb(), "dumb mode ends with indexing");
         let project = idx.project().expect("project index");
         assert_eq!(project.file_count(), 2);
         // Module-level classes, functions and constants (importable), not methods or plain variables.
@@ -1462,6 +1494,7 @@ mod tests {
         assert_eq!(idx.listing().len(), 2);
         let snap = idx.snapshot();
         assert!(!snap.library_pending && snap.project.is_some() && snap.library.is_some());
+        assert!(!snap.project_pending);
         assert_eq!(snap.project_files.as_ref().map(|f| f.len()), Some(2));
         // Following the same project and interpreter again changes nothing.
         let generation = idx.generation();

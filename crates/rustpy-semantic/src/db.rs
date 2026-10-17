@@ -371,6 +371,7 @@ pub struct Analysis {
     snapshot_next_id: AtomicU32,
     import_graph: RwLock<Option<Arc<ImportGraph>>>,
     pub(crate) hierarchy_index: RwLock<Option<Arc<crate::hierarchy::HierarchyIndex>>>,
+    pub(crate) persisted_bases: RwLock<Option<Arc<crate::hierarchy::PersistedBases>>>,
 }
 
 impl Analysis {
@@ -391,6 +392,7 @@ impl Analysis {
             missing_dependency: AtomicBool::new(false),
             snapshot_next_id: AtomicU32::new(0),
             hierarchy_index: RwLock::new(None),
+            persisted_bases: RwLock::new(None),
             import_graph: RwLock::new(None),
             runtime_docs: RwLock::new(Arc::default()),
             analyze_doc_comments: AtomicBool::new(true),
@@ -480,6 +482,7 @@ impl Analysis {
         *frozen.runtime_types.write() = self.runtime_types();
         *frozen.native_state.write() = self.native_state.read().clone();
         *frozen.runtime_docs.write() = self.runtime_docs();
+        *frozen.persisted_bases.write() = self.persisted_bases.read().clone();
         frozen
             .analyze_doc_comments
             .store(self.analyze_doc_comments(), Ordering::Relaxed);
@@ -564,6 +567,27 @@ impl Analysis {
             Vec::new(),
             (3, 12),
         ))
+    }
+
+    /// Publishes the class bases recorded by the persisted project index
+    /// (`None` withdraws them). Hierarchy queries (subclasses, Go to
+    /// Implementation, overriding markers) then resolve only the bases of
+    /// classes whose recorded base names can denote the class asked about;
+    /// files whose text differs from the indexed content are read directly.
+    /// Answers do not change, so no analysis cache is invalidated.
+    pub fn set_project_index(&self, index: Option<Arc<rustpy_index::SymbolIndex>>) {
+        assert!(!self.frozen, "cannot mutate an analysis snapshot");
+        let same = match (&*self.persisted_bases.read(), &index) {
+            (Some(current), Some(index)) => current.is_for(index),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        *self.persisted_bases.write() =
+            index.map(|index| Arc::new(crate::hierarchy::PersistedBases::new(index)));
+        *self.hierarchy_index.write() = None;
     }
 
     /// Replaces the collected run-time types (see `runtime_types`).

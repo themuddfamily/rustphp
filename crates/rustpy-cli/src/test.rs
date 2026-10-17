@@ -234,6 +234,7 @@ fn preferences(
         env: Vec::new(),
         cwd: args.cwd.clone(),
         interpreter_options: args.interpreter_options.clone(),
+        collect_runtime_types: false,
     };
     if framework == Framework::Pytest {
         // Same argument lexer used by External Tools, including quoted spaces.
