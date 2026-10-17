@@ -98,6 +98,34 @@ pub(super) fn catalog_template_names(
     out
 }
 
+/// Completions for a name before `from` in `{% load names from library %}`:
+/// that library's tags and filters, or nothing while the library is unknown.
+pub(super) fn loaded_library_names(
+    text: &str,
+    caret: usize,
+    catalog: &Catalog,
+) -> Vec<(String, &'static str, CompletionKind)> {
+    let Some(library) = rustpy_semantic::framework_templates::load_from_library(text, caret)
+    else {
+        return Vec::new();
+    };
+    let Some((_, tags, filters)) = catalog
+        .libraries
+        .iter()
+        .find(|(name, _, _)| *name == library)
+    else {
+        return Vec::new();
+    };
+    tags.iter()
+        .map(|tag| (tag.clone(), "template tag", CompletionKind::Keyword))
+        .chain(
+            filters
+                .iter()
+                .map(|filter| (filter.clone(), "template filter", CompletionKind::Function)),
+        )
+        .collect()
+}
+
 impl IdeApp {
     /// Project sources whose text mentions `marker`, loaded so route
     /// declarations in files no editor has opened are still found.
@@ -157,6 +185,9 @@ impl IdeApp {
                 .into_iter()
                 .map(|(name, _, _)| (name, "template library", CompletionKind::Module))
                 .collect(),
+            Slot::LoadedName => {
+                loaded_library_names(text, caret, &self.framework_catalog_snapshot())
+            }
             Slot::TemplateName => self
                 .template_name_list()
                 .into_iter()
@@ -322,6 +353,40 @@ mod tests {
         assert_eq!(names("{% load humanize %}{{ n|na"), ["naturaltime"]);
         // Arguments of a tag are neither tag names nor filters.
         assert!(names("{% load custom %}{% if sh").is_empty());
+    }
+
+    #[test]
+    fn load_names_before_from_offer_the_library_tags_and_filters() {
+        let names = |marked: &str| {
+            let caret = marked.find('|').unwrap();
+            let text = marked.replace('|', "");
+            let (slot, _) = rustpy_semantic::framework_templates::slot(&text, caret).unwrap();
+            let mut names: Vec<_> = match slot {
+                Slot::LoadedName => loaded_library_names(&text, caret, &catalog())
+                    .into_iter()
+                    .map(|(name, _, _)| name)
+                    .collect(),
+                Slot::Library => catalog()
+                    .libraries
+                    .into_iter()
+                    .map(|(name, _, _)| name)
+                    .collect(),
+                other => panic!("{marked}: {other:?}"),
+            };
+            names.sort();
+            names
+        };
+        assert_eq!(
+            names("{% load show_menu | from custom %}"),
+            ["shout", "show_menu", "show_tree"]
+        );
+        assert_eq!(names("{% load | from humanize %}"), ["intcomma", "naturaltime"]);
+        // Unknown or not yet typed library: no names, and never library names.
+        assert!(names("{% load | from missing %}").is_empty());
+        assert!(names("{% load a| from %}").is_empty());
+        // The library word and a `{% load %}` without `from` offer libraries.
+        assert_eq!(names("{% load a from | %}"), ["custom", "humanize"]);
+        assert_eq!(names("{% load humanize | %}"), ["custom", "humanize"]);
     }
 
     #[test]

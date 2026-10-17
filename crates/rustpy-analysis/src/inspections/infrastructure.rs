@@ -360,6 +360,15 @@ pub static REGISTRY: &[Inspection] = &[
         options: &[],
     },
     Inspection {
+        id: "PyDjangoOrmLookup",
+        name: "Py Django Orm Lookup",
+        group: "Frameworks and tools",
+        default_severity: Severity::Warning,
+        description_html: "<p>Reports unknown field names, relations and lookups in Django queryset <code>filter/exclude/get</code> keywords and <code>order_by/values/only/defer/select_related/prefetch_related</code> paths. Only models whose fields are fully declared in the project are checked; inherited, abstract, third-party or dynamically added fields and names introduced by <code>annotate()</code>/<code>alias()</code> are never reported.</p>",
+        cleanup: false,
+        options: &[],
+    },
+    Inspection {
         id: "PyFastApiDependency",
         name: "Py Fast Api Dependency",
         group: "Frameworks and tools",

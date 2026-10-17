@@ -12,6 +12,7 @@ use std::{
     sync::Arc,
 };
 pub mod documents;
+mod django_orm;
 mod embedded;
 mod jinja;
 mod packages;
@@ -156,6 +157,7 @@ pub(super) fn run(
     }
 
     web::run(inf, file, &inputs, sink);
+    django_orm::run(inf, file, sink);
 }
 fn identity(inf: &Inferer<'_>, file: &Arc<FileInfo>, expr: &ast::Expr) -> Option<String> {
     super::security::authority::identity(inf, file, expr)
