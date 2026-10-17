@@ -1162,7 +1162,7 @@ impl Analysis {
             || resolver
                 .stub_roots
                 .iter()
-                .any(|root| path.starts_with(root))
+                .any(|root| resolver.root_containing(path, root).is_some())
             || matches!(
                 name.split('.').next(),
                 Some(
@@ -1180,13 +1180,13 @@ impl Analysis {
         let project = resolver
             .roots
             .iter()
-            .filter(|root| path.starts_with(root))
+            .filter_map(|root| resolver.root_containing(path, root))
             .map(|root| root.components().count())
             .max();
         let library = resolver
             .search_paths
             .iter()
-            .filter(|root| path.starts_with(root))
+            .filter_map(|root| resolver.root_containing(path, root))
             .map(|root| root.components().count())
             .max();
         // A search path equal to the project root remains project source;
@@ -1203,7 +1203,7 @@ impl Analysis {
             || resolver
                 .stub_roots
                 .iter()
-                .any(|root| path.starts_with(root))
+                .any(|root| resolver.root_containing(path, root).is_some())
             || self.project_buffer_has_import_authority(path, name)
     }
 
@@ -1353,11 +1353,11 @@ impl Analysis {
                 if resolver
                     .search_paths
                     .iter()
-                    .any(|root| path.starts_with(root))
+                    .any(|root| resolver.root_containing(&path, root).is_some())
                     || resolver
                         .stub_roots
                         .iter()
-                        .any(|root| path.starts_with(root))
+                        .any(|root| resolver.root_containing(&path, root).is_some())
                 {
                     self.contextual_module(&original, origin, resolver, Some(name.into()))
                 } else {
@@ -1593,11 +1593,11 @@ impl Analysis {
                     && (resolver
                         .search_paths
                         .iter()
-                        .any(|root| path.starts_with(root))
+                        .any(|root| resolver.root_containing(&path, root).is_some())
                         || resolver
                             .stub_roots
                             .iter()
-                            .any(|root| path.starts_with(root)))
+                            .any(|root| resolver.root_containing(&path, root).is_some()))
                 {
                     self.contextual_module(
                         &original,

@@ -123,17 +123,31 @@ impl IdeApp {
             });
         } else {
             items = rank_by_usage(items, prefix, &self.completion_stats);
-            // Keep exact prefix and semantic/local/type relevance ahead of
-            // learning. Recency breaks equal relevance, frequency is stable.
+            // Like PyCharm: prefix match quality first (an exact-case prefix
+            // before a case-insensitive one, humps, then fuzzy subsequences),
+            // then semantic/local/type relevance ahead of learning. Recency
+            // breaks equal relevance and frequency is stable. Remaining ties
+            // prefer keyword arguments, then submodules (`os.pa` → `path`
+            // before `pardir`), then the shorter, closer name.
             items.sort_by_key(|item| {
                 (
-                    !item.label.starts_with(prefix),
+                    prefix_match_tier(&item.label, prefix),
                     item.priority,
                     self.completion_ui
                         .recent
                         .iter()
                         .position(|name| name == item.label.as_str())
                         .unwrap_or(usize::MAX),
+                    std::cmp::Reverse(
+                        self.completion_stats
+                            .get(item.label.as_str())
+                            .copied()
+                            .filter(|_| item.label.starts_with(prefix))
+                            .unwrap_or(0),
+                    ),
+                    !features::is_keyword_argument(item),
+                    item.kind != CompletionKind::Module,
+                    item.label.chars().count(),
                 )
             });
         }
@@ -545,11 +559,17 @@ impl IdeApp {
     /// commits once a prefix is typed, but a lookup with an EMPTY prefix (right
     /// after `{%`, `{{` or `.`) commits only an item the user moved to. So
     /// `{% url` never turns into `{%autoescape url`.
+    ///
+    /// A preselected item commits only when its lookup string really begins
+    /// with the typed prefix (case-insensitively after an exact first letter,
+    /// or as camel humps: `gV` → `getValue`). A fuzzy subsequence such as
+    /// `anext` for `x`, or `ValueError` for `value`, is text: typing `x = 1`
+    /// must never become `anext = 1`.
     fn context_commit_allowed(&self, item: &CompletionItem, prefix: &str) -> bool {
-        !prefix.is_empty()
-            || self.completion_ui.navigated.as_ref().is_some_and(|(start, label)| {
-                *start == self.completion.prefix_start && label.as_str() == item.label.as_str()
-            })
+        let navigated = self.completion_ui.navigated.as_ref().is_some_and(|(start, label)| {
+            *start == self.completion.prefix_start && label.as_str() == item.label.as_str()
+        });
+        navigated || !prefix.is_empty() && context_commit_matches(&item.label, prefix)
     }
     pub(super) fn completion_context_keys(&mut self, ui: &mut egui::Ui) {
         if !self.editor_keyboard() {
@@ -722,6 +742,27 @@ impl IdeApp {
     }
 }
 
+/// Prefix match quality of `label` for `prefix` (lower is better): 0 exact-case
+/// prefix, 1 case-insensitive prefix, 2 camel humps, 3 any other (fuzzy) match.
+fn prefix_match_tier(label: &str, prefix: &str) -> u8 {
+    if label.starts_with(prefix) {
+        0
+    } else if label.to_lowercase().starts_with(&prefix.to_lowercase()) {
+        1
+    } else if rustpy_semantic::completion2::camel_hump_match(label, prefix) {
+        2
+    } else {
+        3
+    }
+}
+
+/// Whether a context character may commit `label` for the typed `prefix`: the
+/// first letter matches exactly (PyCharm's default first-letter case match)
+/// and the rest is a case-insensitive prefix or camel-hump match.
+fn context_commit_matches(label: &str, prefix: &str) -> bool {
+    label.chars().next() == prefix.chars().next() && prefix_match_tier(label, prefix) < 3
+}
+
 fn path_insert(name: &str, delimiter: char, raw: bool) -> Option<String> {
     if raw {
         // A raw literal cannot represent its delimiter or an odd trailing slash.
@@ -845,6 +886,33 @@ mod tests {
                 .filter(|section| section.format.color == Color32::YELLOW)
                 .count(),
             2
+        );
+    }
+    #[test]
+    fn context_commit_needs_a_real_prefix_and_ranking_prefers_prefix_matches() {
+        for (label, prefix, commits) in [
+            ("path", "pa", true),
+            ("value", "val", true),
+            ("ValueError", "Value", true),
+            ("ValueError", "VE", true),
+            ("getValue", "gV", true),
+            ("get_value", "gv", true),
+            ("anext", "x", false),
+            ("ValueError", "value", false),
+            ("pardir", "pth", false),
+        ] {
+            assert_eq!(context_commit_matches(label, prefix), commits, "{label} / {prefix}");
+        }
+        let (_root, app) = app("import os\n");
+        let mut module = item("path");
+        module.kind = CompletionKind::Module;
+        let ordered = app.order_completion_items(
+            vec![item("anext"), item("pardir"), item("pathsep"), module, item("Pa")],
+            "pa",
+        );
+        assert_eq!(
+            ordered.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+            vec!["path", "pardir", "pathsep", "Pa", "anext"]
         );
     }
     #[test]

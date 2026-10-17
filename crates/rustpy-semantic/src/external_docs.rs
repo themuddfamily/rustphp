@@ -397,8 +397,12 @@ pub fn origin_of(db: &Analysis, file: &FileInfo, module: &str) -> Origin {
         .resolver
         .search_paths
         .iter()
-        .any(|p| file.path.starts_with(p))
-        && !db.resolver.roots.iter().any(|r| file.path.starts_with(r))
+        .any(|p| db.resolver.root_containing(&file.path, p).is_some())
+        && !db
+            .resolver
+            .roots
+            .iter()
+            .any(|r| db.resolver.root_containing(&file.path, r).is_some())
     {
         // The interpreter's own library directory holds the standard library sources.
         return if crate::typeshed::is_stdlib(top(module)) {
