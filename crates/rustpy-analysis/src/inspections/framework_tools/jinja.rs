@@ -339,9 +339,10 @@ pub(super) fn inspect(source: &str, path: &Path, inputs: &Inputs, out: &mut Vec<
             .map(|(_, t)| *t);
         for (index, (_, token)) in tokens.iter().enumerate() {
             let next = tokens.get(index + 1);
-            let filter = if *token == "|" {
-                next
-            } else if statement && tag == Some("filter") && Some(*token) == tag && index <= 1 {
+            // A filter name follows `|`, or the `filter` tag of a filter block.
+            let filter_tag =
+                statement && tag == Some("filter") && Some(*token) == tag && index <= 1;
+            let filter = if *token == "|" || filter_tag {
                 next
             } else {
                 None

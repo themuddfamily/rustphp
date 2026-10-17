@@ -590,9 +590,7 @@ impl<'a> Inferer<'a> {
         ) {
             return None;
         }
-        if self.class_node(c).is_none() {
-            return None;
-        }
+        self.class_node(c)?;
         Some(
             self.synthesized_fields(c, &spec)
                 .into_iter()

@@ -991,21 +991,23 @@ mod tests {
     #[test]
     fn shared_scopes_roundtrip_through_project_file_and_stay_out_of_ide_settings() {
         let root = tempfile::tempdir().unwrap();
-        let mut settings = ScopeSettings::default();
-        settings.named = vec![
-            NamedScope {
-                name: "Local".into(),
-                pattern: "file:*.py".into(),
-                color: None,
-                shared: false,
-            },
-            NamedScope {
-                name: "Team".into(),
-                pattern: "file:src//*".into(),
-                color: Some([1, 2, 3]),
-                shared: true,
-            },
-        ];
+        let mut settings = ScopeSettings {
+            named: vec![
+                NamedScope {
+                    name: "Local".into(),
+                    pattern: "file:*.py".into(),
+                    color: None,
+                    shared: false,
+                },
+                NamedScope {
+                    name: "Team".into(),
+                    pattern: "file:src//*".into(),
+                    color: Some([1, 2, 3]),
+                    shared: true,
+                },
+            ],
+            ..ScopeSettings::default()
+        };
         // IDE settings keep only local scopes, and old configs without the
         // flag still load as local scopes.
         let encoded = serde_json::to_value(&settings).unwrap();

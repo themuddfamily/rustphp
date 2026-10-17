@@ -706,13 +706,15 @@ mod tests {
 
     #[test]
     fn popup_follows_typed_words_and_accept_replaces_the_word() {
-        let mut state = State::default();
-        state.source = CompletionSource {
-            commands: manage_py::merged_commands(&[], &[]),
-            app_labels: vec!["blog".into()],
+        let mut state = State {
+            source: CompletionSource {
+                commands: manage_py::merged_commands(&[], &[]),
+                app_labels: vec!["blog".into()],
+                ..Default::default()
+            },
+            input: "makemig".into(),
             ..Default::default()
         };
-        state.input = "makemig".into();
         state.update_popup(true);
         let (start, items) = state.popup.clone().unwrap();
         assert_eq!(start, 0);
@@ -732,12 +734,14 @@ mod tests {
 
     #[test]
     fn custom_command_options_complete_before_help_is_known() {
-        let mut state = State::default();
-        state.custom = vec![manage_py::CustomCommand {
-            name: "import_feeds".into(),
-            path: PathBuf::from("blog/management/commands/import_feeds.py"),
-            options: vec!["--since".into()],
-        }];
+        let mut state = State {
+            custom: vec![manage_py::CustomCommand {
+                name: "import_feeds".into(),
+                path: PathBuf::from("blog/management/commands/import_feeds.py"),
+                options: vec!["--since".into()],
+            }],
+            ..Default::default()
+        };
         state.rebuild_commands();
         assert!(state.source.commands.contains(&"import_feeds".to_string()));
         state.input = "import_feeds --si".into();

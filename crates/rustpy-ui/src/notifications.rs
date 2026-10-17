@@ -968,8 +968,10 @@ mod display_type_fixtures {
 
     #[test]
     fn global_switches_hide_balloons_and_gate_system_notifications() {
-        let mut settings = NotificationSettings::default();
-        settings.display_balloons = false;
+        let mut settings = NotificationSettings {
+            display_balloons: false,
+            ..Default::default()
+        };
         let mut c = NotificationCenter::default();
         c.set_settings(&settings);
         let id = c.notify(

@@ -103,7 +103,7 @@ mod unix {
             rlim_max: 0,
         };
         let max_fd = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 {
-            (limit.rlim_cur as u64).clamp(256, 65536) as i32
+            limit.rlim_cur.clamp(256, 65536) as i32
         } else {
             4096
         };
