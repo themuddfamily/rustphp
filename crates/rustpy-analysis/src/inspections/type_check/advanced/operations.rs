@@ -453,6 +453,11 @@ fn call_check(inf: &Inferer<'_>, file: &Arc<FileInfo>, call: &ast::CallExpr, sin
     if closed(inf, &ty)
         && !matches!(ty, Type::Class(..))
         && slot(inf, &ty, "__call__") == Some(false)
+        // Special-form factories (`TypedDict("TD", {...})`) produce classes.
+        && !matches!(
+            inf.type_of_expr(file, &ast::Expr::Call(call.clone())),
+            Type::Class(..)
+        )
     {
         warn(
             callee.syntax(),

@@ -1461,6 +1461,7 @@ impl<'a> Inferer<'a> {
                 let base = self.type_of_expr(file, &obj);
                 let base = self.type_factory_tuple_value(&base).unwrap_or(base);
                 match base {
+                    Type::Class(c, _) if self.is_enum_class(&c) => Type::Instance(c, Vec::new()),
                     Type::Class(c, _) => {
                         // Generic specialization in expression context: list[int]
                         let args = self.subscript_args(file, s);
