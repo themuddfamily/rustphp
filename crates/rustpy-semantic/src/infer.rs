@@ -2452,6 +2452,26 @@ impl<'a> Inferer<'a> {
     }
 
     /// Loose assignability used for overload selection.
+    /// The numeric tower: `actual` is accepted where `expected` is declared
+    /// (`int` → `float`/`complex`, `float` → `complex`, `bool` → all three).
+    fn numeric_promotion(&self, actual: &ClassRef, expected: &ClassRef) -> bool {
+        [
+            ("int", "float"),
+            ("int", "complex"),
+            ("float", "complex"),
+            ("bool", "int"),
+            ("bool", "float"),
+            ("bool", "complex"),
+        ]
+        .iter()
+        .any(|(from, to)| {
+            self.builtin_class(to).as_ref() == Some(expected)
+                && self
+                    .builtin_class(from)
+                    .is_some_and(|builtin| self.mro(actual).contains(&builtin))
+        })
+    }
+
     pub fn is_compatible(&self, arg: &Type, param: &Type) -> bool {
         if let Some(result) = self.literal_string_compatibility(arg, param) {
             return result;
@@ -2555,22 +2575,7 @@ impl<'a> Inferer<'a> {
                 if ac == pc {
                     return self.generic_arguments_compatible(pc, actual, expected);
                 }
-                // Numeric tower.
-                if [
-                    ("int", "float"),
-                    ("int", "complex"),
-                    ("float", "complex"),
-                    ("bool", "int"),
-                    ("bool", "float"),
-                    ("bool", "complex"),
-                ]
-                .iter()
-                .any(|(actual, expected)| {
-                    self.builtin_class(expected).as_ref() == Some(pc)
-                        && self
-                            .builtin_class(actual)
-                            .is_some_and(|builtin| self.mro(ac).contains(&builtin))
-                }) {
+                if self.numeric_promotion(ac, pc) {
                     return true;
                 }
                 if let Some((_, arguments)) = self
@@ -2598,6 +2603,9 @@ impl<'a> Inferer<'a> {
             (Type::Class(ac, actual), Type::Class(pc, expected)) => {
                 if ac == pc {
                     self.generic_arguments_compatible(pc, actual, expected)
+                } else if self.numeric_promotion(ac, pc) {
+                    // `type[float]` accepts `int`, as `float` accepts an int.
+                    true
                 } else {
                     self.mro_with_args(ac, actual)
                         .into_iter()
