@@ -7543,6 +7543,7 @@ impl IdeApp {
                 } else {
                     0
                 };
+                self.completion_navigated();
             }
             if consume(ui, egui::Key::ArrowUp) && n > 0 {
                 self.completion.selected = if self.completion.selected < n {
@@ -7550,9 +7551,11 @@ impl IdeApp {
                 } else {
                     n - 1
                 };
+                self.completion_navigated();
             }
             if consume(ui, egui::Key::PageDown) && n > 0 {
                 self.completion.selected = self.completion.selected.saturating_add(8).min(n - 1);
+                self.completion_navigated();
             }
             if consume(ui, egui::Key::PageUp) {
                 self.completion.selected = if self.completion.selected < n {
@@ -7560,6 +7563,7 @@ impl IdeApp {
                 } else {
                     0
                 };
+                self.completion_navigated();
             }
             if self.completion.selected < n && consume(ui, egui::Key::Enter) {
                 self.accept_completion(false);
@@ -7762,6 +7766,10 @@ impl IdeApp {
                     || self.debug_panel.claims_tree_menu(ui.ctx(), key, mods))
             {
                 continue; // The Debug window owns row edits/menus and console completion.
+            }
+            if self.manage_py_claims(ui.ctx(), action) {
+                ui.input_mut(|i| i.consume_key(mods, key));
+                continue; // the focused manage.py console completes its own command line
             }
             if terminal_focused
                 && self.bottom == Some(BottomTool::Terminal)
