@@ -267,10 +267,7 @@ impl ModuleResolver {
                 .iter()
                 .chain(&resolver.search_paths)
                 .chain(&resolver.stub_roots)
-                .any(|root| {
-                    path.starts_with(root)
-                        || !self.frozen && path.starts_with(resolver.normalized(root))
-                })
+                .any(|root| resolver.root_containing(path, root).is_some())
         })
     }
 
@@ -450,7 +447,10 @@ impl ModuleResolver {
         let Some(path) = source.path() else {
             return selected;
         };
-        if self.stub_roots.iter().any(|root| path.starts_with(root))
+        if self
+            .stub_roots
+            .iter()
+            .any(|root| self.root_containing(path, root).is_some())
             || path.extension().is_some_and(|extension| extension == "pyi")
         {
             return selected;
@@ -460,17 +460,18 @@ impl ModuleResolver {
         let project = self
             .roots
             .iter()
-            .filter(|root| path.starts_with(root))
+            .filter_map(|root| self.root_containing(path, root))
             .map(|root| root.components().count())
             .max();
         let library = self
             .search_paths
             .iter()
-            .filter(|root| path.starts_with(root))
+            .filter_map(|root| self.root_containing(path, root))
             .max_by_key(|root| root.components().count());
         let Some(root) = library else {
             return selected;
         };
+        let root = root.as_path();
         if project.is_some_and(|depth| depth >= root.components().count()) {
             return selected;
         }
@@ -765,7 +766,12 @@ impl ModuleResolver {
             .chain(self.roots.iter())
             .chain(self.search_paths.iter())
         {
-            let Ok(rel) = file.strip_prefix(root) else {
+            // Library files are keyed by canonical path while search paths
+            // may be spelled through a symlinked project virtualenv.
+            let Some(root) = self.root_containing(file, root) else {
+                continue;
+            };
+            let Ok(rel) = file.strip_prefix(&root) else {
                 continue;
             };
             let mut parts: Vec<String> = rel

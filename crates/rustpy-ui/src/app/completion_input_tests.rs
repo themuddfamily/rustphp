@@ -621,3 +621,68 @@ fn explicit_lookup_with_typed_prefix_still_commits_on_context_character() {
         format!("xa = 1\nxb = 2\n{chosen} ")
     );
 }
+
+/// Types each chunk within ONE frame (fast typing coalesces several
+/// characters per frame), then lets the real auto-popup and the completion
+/// worker settle before the next chunk.
+fn type_fast(app: &mut IdeApp, ctx: &egui::Context, time: &mut f64, chunks: &[&str]) {
+    for chunk in chunks {
+        let events = chunk
+            .chars()
+            .map(|character| egui::Event::Text(character.to_string()))
+            .collect();
+        frame(app, ctx, *time, events);
+        *time += 0.04;
+        for _ in 0..500 {
+            frame(app, ctx, *time, vec![]);
+            *time += 0.04;
+            if !app.completion_loading() && !app.completion_worker.pending() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn fast_python_typing_never_context_commits_a_fuzzy_non_prefix_match() {
+    let source = "import os\n";
+    let (_root, mut app, ctx) = document("fast.py", source);
+    let mut time = 0.04;
+    type_fast(&mut app, &ctx, &mut time, &["x"]);
+    // The auto-popup may offer fuzzy matches (`anext` for `x`), but none of
+    // them begins with the typed prefix, so the space is plain text.
+    assert!(app
+        .completion
+        .items
+        .iter()
+        .all(|item| !item.label.starts_with('x')));
+    type_fast(&mut app, &ctx, &mut time, &[" = 1"]);
+    assert_eq!(
+        app.tabs[app.active.unwrap()].state.doc.text(),
+        format!("{source}x = 1")
+    );
+}
+
+#[test]
+fn fast_python_typing_commits_only_real_prefix_matches_and_prefers_the_submodule() {
+    let source = "import os\n";
+    let (_root, mut app, ctx) = document("fast.py", source);
+    let mut time = 0.04;
+    // `ValueError` matches `value` only case-insensitively: the space after
+    // the new name `value` must not turn it into `ValueError`.
+    type_fast(&mut app, &ctx, &mut time, &["va", "lue"]);
+    type_fast(&mut app, &ctx, &mut time, &[" = o", "s", ".", "pa"]);
+    assert!(app.completion.visible, "member lookup for `os.pa`");
+    assert_eq!(
+        app.completion.items[app.completion.selected].label.as_str(),
+        "path",
+        "`path` ranks before `pardir`: {:?}",
+        lookup_labels(&app)
+    );
+    type_fast(&mut app, &ctx, &mut time, &["."]);
+    assert_eq!(
+        app.tabs[app.active.unwrap()].state.doc.text(),
+        format!("{source}value = os.path.")
+    );
+}

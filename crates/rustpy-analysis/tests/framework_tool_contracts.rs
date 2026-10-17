@@ -598,7 +598,68 @@ fn fastapi_response_model_resolves_real_package_layout_inside_project_venv() {
     let tmp = tempfile::TempDir::with_prefix("fastapi-real-layout").unwrap();
     let base = tmp.path().canonicalize().unwrap();
     let project = base.join("proj");
+    write_real_web_layout(&project.join(".venv"));
+    assert_real_fastapi_routes(&project, &project.join(".venv/lib/python3.12/site-packages"));
+}
+/// A project `.venv` that is a symlink to an environment elsewhere: library
+/// files are keyed by canonical path while the interpreter reports search
+/// paths through the link, so module names (and with them the FastAPI and
+/// Flask route identities) must match either spelling.
+#[cfg(unix)]
+#[test]
+fn web_routes_resolve_real_package_layout_in_symlinked_project_venv() {
+    let tmp = tempfile::TempDir::with_prefix("fastapi-symlinked-venv").unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let project = base.join("proj");
+    write_real_web_layout(&base.join("venv"));
+    std::fs::create_dir_all(&project).unwrap();
+    std::os::unix::fs::symlink("../venv", project.join(".venv")).unwrap();
     let site = project.join(".venv/lib/python3.12/site-packages");
+    let resolver = rustpy_semantic::module::ModuleResolver::new(
+        vec![project.clone()],
+        vec![site.clone()],
+        (3, 12),
+    );
+    let canonical = base.join("venv/lib/python3.12/site-packages");
+    assert_eq!(
+        resolver
+            .module_name_of(&canonical.join("fastapi/applications.py"))
+            .as_deref(),
+        Some("fastapi.applications")
+    );
+    assert_eq!(
+        resolver
+            .module_name_of(&canonical.join("flask/sansio/scaffold.py"))
+            .as_deref(),
+        Some("flask.sansio.scaffold")
+    );
+    assert_real_fastapi_routes(&project, &site);
+    let db = Analysis::new(rustpy_semantic::module::ModuleResolver::new(
+        vec![project.clone()],
+        vec![site.clone()],
+        (3, 12),
+    ));
+    let flask_routes = |body: &str| {
+        let id = db.set_file_text(
+            &project.join("app.py"),
+            &format!("from flask import Flask\napp = Flask(__name__)\n{body}"),
+        );
+        let p = inspections::inspect(&db, &db.file(id).unwrap(), &InspectionOptions::default());
+        p.into_iter()
+            .filter(|p| p.diagnostic.code == "PyRoute")
+            .map(|p| p.diagnostic.message)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        flask_routes("@app.route(\"bad\")\ndef index():\n    return ''\n"),
+        ["Route paths must begin with '/'"]
+    );
+    assert!(flask_routes("@app.route(\"/good\")\ndef index():\n    return ''\n").is_empty());
+}
+/// Writes FastAPI, Starlette, pydantic and Flask shaped like the installed
+/// packages into the virtual environment `venv`.
+fn write_real_web_layout(venv: &Path) {
+    let site = venv.join("lib/python3.12/site-packages");
     // Documented parameters make the module far larger than a naive bounded walk.
     let documented = (0..80)
         .map(|n| {
@@ -621,7 +682,7 @@ fn fastapi_response_model_resolves_real_package_layout_inside_project_venv() {
         })
         .collect::<String>();
     for (path, text) in [
-        (".venv/pyvenv.cfg".to_string(), "home = /usr/bin\n".to_string()),
+        ("pyvenv.cfg".to_string(), "home = /usr/bin\n".to_string()),
         (
             "fastapi/__init__.py".into(),
             "from .applications import FastAPI as FastAPI\nfrom .routing import APIRouter as APIRouter\n".into(),
@@ -656,20 +717,48 @@ fn fastapi_response_model_resolves_real_package_layout_inside_project_venv() {
             "pydantic/_internal/_model_construction.py".into(),
             "from abc import ABCMeta\nclass ModelMetaclass(ABCMeta):\n    def __new__(mcs, cls_name, bases, namespace, **kwargs): return super().__new__(mcs, cls_name, bases, namespace)\n".into(),
         ),
+        (
+            "flask/__init__.py".into(),
+            "from .app import Flask as Flask\nfrom .blueprints import Blueprint as Blueprint\n".into(),
+        ),
+        (
+            "flask/app.py".into(),
+            "import typing as t\nfrom .sansio.app import App\nclass Flask(App):\n    def __init__(self, import_name: str, static_url_path: t.Optional[str] = None) -> None:\n        super().__init__(import_name)\n".into(),
+        ),
+        (
+            "flask/blueprints.py".into(),
+            "from .sansio.blueprints import Blueprint as SansioBlueprint\nclass Blueprint(SansioBlueprint):\n    pass\n".into(),
+        ),
+        ("flask/sansio/__init__.py".into(), String::new()),
+        (
+            "flask/sansio/app.py".into(),
+            "from .scaffold import Scaffold\nclass App(Scaffold):\n    def __init__(self, import_name: str) -> None:\n        super().__init__(import_name)\n".into(),
+        ),
+        (
+            "flask/sansio/blueprints.py".into(),
+            "from .scaffold import Scaffold\nclass Blueprint(Scaffold):\n    pass\n".into(),
+        ),
+        (
+            "flask/sansio/scaffold.py".into(),
+            "import typing as t\nT_route = t.TypeVar('T_route', bound=t.Callable[..., t.Any])\nF = t.TypeVar('F', bound=t.Callable[..., t.Any])\ndef setupmethod(f: F) -> F:\n    return f\nclass Scaffold:\n    def __init__(self, import_name: str) -> None:\n        self.import_name = import_name\n    @setupmethod\n    def route(self, rule: str, **options: t.Any) -> t.Callable[[T_route], T_route]:\n        def decorator(f: T_route) -> T_route:\n            return f\n        return decorator\n".into(),
+        ),
     ] {
-        let target = if path.starts_with(".venv") {
-            project.join(&path)
+        let target = if path == "pyvenv.cfg" {
+            venv.join(&path)
         } else {
             site.join(&path)
         };
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(target, text).unwrap();
     }
+}
+/// FastAPI `response_model` conflicts through the real package layout.
+fn assert_real_fastapi_routes(project: &Path, site: &Path) {
     let header = "from fastapi import APIRouter, FastAPI\nfrom pydantic import BaseModel\napi = FastAPI()\nrouter = APIRouter()\nclass Item(BaseModel):\n    name: str\nclass Other(BaseModel):\n    x: int\n";
     let problems = |body: &str| {
         let db = Analysis::new(rustpy_semantic::module::ModuleResolver::new(
-            vec![project.clone()],
-            vec![site.clone()],
+            vec![project.to_path_buf()],
+            vec![site.to_path_buf()],
             (3, 12),
         ));
         let id = db.set_file_text(&project.join("main.py"), &format!("{header}{body}"));
@@ -688,6 +777,10 @@ fn fastapi_response_model_resolves_real_package_layout_inside_project_venv() {
         ["Return annotation 'Item' conflicts with response_model 'Other'"]
     );
     assert!(problems("@api.get('/x', response_model=Item)\ndef f() -> Item:\n    pass\n").is_empty());
+    assert_eq!(
+        problems("@api.get('/x', response_model='Item')\ndef f():\n    pass\n"),
+        ["response_model must be a Pydantic model or a type"]
+    );
 }
 #[test]
 fn django_orm_lookups_report_unknown_fields_on_fully_declared_models() {
