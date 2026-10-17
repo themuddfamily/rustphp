@@ -169,6 +169,7 @@ pub(super) const BOTTOM_TOOLS: &[BottomTool] = &[
     BottomTool::Find,
     BottomTool::Notifications,
     BottomTool::Documentation,
+    BottomTool::ManagePy,
     BottomTool::SciView,
 ];
 
