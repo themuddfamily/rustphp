@@ -141,6 +141,9 @@ pub fn extract_from(root: &SyntaxNode, text: &str) -> FileSymbols {
         ex.block(module.statements(), None, 0);
     }
     ex.out.dunder_all = rustpy_syntax::exports::evaluate(root);
+    // An index build keeps the symbols of every file it parsed until it
+    // assembles the index: no spare capacity from growing the list.
+    ex.out.symbols.shrink_to_fit();
     ex.out
 }
 

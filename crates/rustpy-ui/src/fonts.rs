@@ -385,7 +385,45 @@ pub fn without_ligatures(font: &[u8], index: u32) -> Option<Vec<u8>> {
 /// often the fonts change, so the memory is bounded by the fonts used.
 static LOADED: Mutex<Option<HashMap<String, &'static [u8]>>> = Mutex::new(None);
 
-fn cached(key: String, make: impl FnOnce() -> Option<Vec<u8>>) -> Option<&'static [u8]> {
+/// Font files at least this large are mapped rather than read: a CJK
+/// fallback is 15–25 MB, of which only the tables and glyphs drawn are ever
+/// paged in (and those pages stay reclaimable by the system).
+const MAP_FONT_BYTES: u64 = 1024 * 1024;
+
+/// The content of a font file or a variant made from one.
+enum FontBytes {
+    Read(Vec<u8>),
+    Mapped(memmap2::Mmap),
+}
+
+impl FontBytes {
+    /// Kept for the rest of the session.
+    fn leak(self) -> &'static [u8] {
+        match self {
+            FontBytes::Read(bytes) => Box::leak(bytes.into_boxed_slice()),
+            FontBytes::Mapped(map) => &Box::leak(Box::new(map))[..],
+        }
+    }
+}
+
+/// Reads font file `path`, mapping it when it is large.
+fn read_font_file(path: &Path) -> Option<FontBytes> {
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if meta.is_file() && meta.len() >= MAP_FONT_BYTES {
+        // SAFETY: the map is read-only and kept for the session. Font files
+        // are replaced (a new inode), not rewritten in place, when packages
+        // are updated, so the mapped content does not change underneath.
+        if let Ok(map) = unsafe { memmap2::Mmap::map(&file) } {
+            return Some(FontBytes::Mapped(map));
+        }
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    std::io::Read::read_to_end(&mut &file, &mut bytes).ok()?;
+    Some(FontBytes::Read(bytes))
+}
+
+fn cached(key: String, make: impl FnOnce() -> Option<FontBytes>) -> Option<&'static [u8]> {
     if let Some(bytes) = LOADED
         .lock()
         .ok()?
@@ -401,20 +439,20 @@ fn cached(key: String, make: impl FnOnce() -> Option<Vec<u8>>) -> Option<&'stati
     if let Some(bytes) = map.get(&key) {
         return Some(bytes); // another thread was quicker
     }
-    let bytes: &'static [u8] = Box::leak(made.into_boxed_slice());
+    let bytes = made.leak();
     map.insert(key, bytes);
     Some(bytes)
 }
 
 /// The bytes of a font file (read once).
 fn font_bytes(path: &Path) -> Option<&'static [u8]> {
-    cached(path.display().to_string(), || std::fs::read(path).ok())
+    cached(path.display().to_string(), || read_font_file(path))
 }
 
 /// `bytes` (known as `key`) without ligatures; `bytes` itself when it has none.
 fn no_ligatures(key: &str, bytes: &'static [u8], index: u32) -> &'static [u8] {
     cached(format!("{key}#{index}#no-ligatures"), || {
-        without_ligatures(bytes, index)
+        without_ligatures(bytes, index).map(FontBytes::Read)
     })
     .unwrap_or(bytes)
 }
@@ -788,6 +826,24 @@ mod tests {
             weight,
             italic,
         }
+    }
+
+    #[test]
+    fn large_font_files_are_mapped_with_the_same_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let (small, large) = (dir.path().join("small.ttf"), dir.path().join("large.ttc"));
+        let big: Vec<u8> = (0..MAP_FONT_BYTES as usize + 7).map(|i| i as u8).collect();
+        std::fs::write(&small, b"tiny font").unwrap();
+        std::fs::write(&large, &big).unwrap();
+        assert!(matches!(read_font_file(&small), Some(FontBytes::Read(b)) if b == b"tiny font"));
+        let mapped = read_font_file(&large).unwrap();
+        assert!(matches!(mapped, FontBytes::Mapped(_)));
+        assert_eq!(mapped.leak(), &big[..]);
+        assert!(read_font_file(&dir.path().join("missing.ttf")).is_none());
+        // Cached once per file, whichever way it was loaded.
+        let first = font_bytes(&large).unwrap();
+        assert!(std::ptr::eq(first, font_bytes(&large).unwrap()));
+        assert_eq!(first, &big[..]);
     }
 
     fn fonts() -> SystemFonts {

@@ -407,6 +407,8 @@ impl eframe::App for IdeShell {
 /// Runs the IDE for `args` (forwarding to a running one when possible) and
 /// returns the exit status.
 pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
+    // Before the IDE's threads allocate (see `rustpy_core::memory`).
+    rustpy_core::memory::tune_allocator();
     for w in &args.warnings {
         eprintln!("rustpy: {w}");
     }
@@ -422,8 +424,10 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
             None => Server::start_secondary(&config_dir)?,
         },
     };
-    // Owned run/terminal process groups must not survive a killed IDE.
+    // Owned run/terminal process groups must not survive a killed IDE. The
+    // watchdog is forked now, while this process is small.
     rustpy_core::orphan_guard::install_exit_signal_handlers();
+    rustpy_core::orphan_guard::start();
     let startup_lease = startup_lease.expect("new native window retains startup admission");
     let global = global.clone();
     let mut settings = rustpy_settings::Settings::load();
