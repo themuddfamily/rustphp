@@ -161,7 +161,9 @@ pub(super) fn show(
             "diff.inserted",
             "diff.deleted",
         ] {
-            let mut value = scheme.context_color(key, scheme.editor.foreground);
+            let fallback = crate::diff_view::diff_color_default(key)
+                .map_or(scheme.editor.foreground, |[r, g, b]| Rgb(r, g, b));
+            let mut value = scheme.context_color(key, fallback);
             let old = value;
             color(ui, key, &mut value);
             if old != value {
@@ -337,6 +339,16 @@ fn install_import(mut scheme: ColorScheme) -> Result<ColorScheme, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unset_diff_keys_fall_back_to_viewer_defaults() {
+        use crate::diff_view::{diff_color_default, DIFF_DELETED, DIFF_INSERTED};
+        assert_eq!(diff_color_default("diff.inserted"), Some(DIFF_INSERTED.1));
+        assert_eq!(diff_color_default("diff.deleted"), Some(DIFF_DELETED.1));
+        assert_eq!(diff_color_default("vcs.added"), None);
+        let scheme = ColorScheme::darcula();
+        let [r, g, b] = DIFF_INSERTED.1;
+        assert_eq!(scheme.context_color("diff.inserted", Rgb(r, g, b)), Rgb(r, g, b));
+    }
     #[test]
     fn actual_json_files_roundtrip_all_effects_inheritance_and_context_colors() {
         let directory = tempfile::tempdir().unwrap();

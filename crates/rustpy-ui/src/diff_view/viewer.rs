@@ -48,14 +48,13 @@ const DIFF_ALPHA: u8 = 85;
 /// Deleted (left) and inserted (right) backgrounds, taken from the active color
 /// scheme's `diff.deleted` / `diff.inserted` overrides when present.
 fn diff_backgrounds(theme: &UiTheme) -> (Color32, Color32) {
-    let tint = |key: &str, fallback: Color32| {
-        let [r, g, b, _] = theme.scheme_color(key, fallback).to_array();
+    let tint = |(key, [r, g, b]): (&str, [u8; 3])| {
+        let [r, g, b, _] = theme
+            .scheme_color(key, Color32::from_rgb(r, g, b))
+            .to_array();
         Color32::from_rgba_unmultiplied(r, g, b, DIFF_ALPHA)
     };
-    (
-        tint("diff.deleted", Color32::from_rgb(170, 40, 40)),
-        tint("diff.inserted", Color32::from_rgb(30, 130, 60)),
-    )
+    (tint(super::DIFF_DELETED), tint(super::DIFF_INSERTED))
 }
 fn layout(
     text: &str,
