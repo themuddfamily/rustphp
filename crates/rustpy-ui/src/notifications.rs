@@ -361,10 +361,10 @@ impl NotificationCenter {
         self.set_settings(&settings);
     }
 
-    /// `group` pops up as a regular balloon again.
+    /// `group` pops up again, in its default style.
     pub fn enable_group(&mut self, group: &str) {
         let mut settings = self.settings.clone();
-        settings.set_display(group, NotificationDisplay::Balloon);
+        settings.set_display(group, NotificationSettings::default_group(group).display);
         self.set_settings(&settings);
     }
 
@@ -941,6 +941,23 @@ mod display_type_fixtures {
         settings.system_notifications = false;
         c.set_settings(&settings);
         assert!(!c.wants_system_notification("Docker"));
+    }
+
+    #[test]
+    fn tool_window_groups_anchor_by_default_unless_the_user_chose_otherwise() {
+        let mut c = NotificationCenter::default();
+        let git = c.notify(0.0, NotificationKind::Error, "Git", "Push failed", "", vec![]);
+        let docker = c.notify(0.0, NotificationKind::Error, "Docker", "Failed", "", vec![]);
+        assert_eq!(c.balloon_ids(), vec![git, docker]);
+        assert_eq!(c.tool_window_balloon_ids(), vec![git], "as before: Git is stripe-anchored");
+        c.disable_group("Git");
+        c.enable_group("Git");
+        let again = c.notify(1.0, NotificationKind::Error, "Git", "Pull failed", "", vec![]);
+        assert_eq!(c.tool_window_balloon_ids(), vec![again], "re-enabling restores the default");
+        let mut settings = NotificationSettings::default();
+        settings.set_display("Git", NotificationDisplay::Balloon);
+        c.set_settings(&settings);
+        assert!(c.tool_window_balloon_ids().is_empty(), "an explicit Balloon wins");
     }
 
     #[test]
