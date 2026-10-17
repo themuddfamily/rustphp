@@ -141,6 +141,8 @@ mod hidden_source_actions;
 mod hierarchy_ui;
 mod http_workspace;
 mod i18n_workspace;
+#[cfg(test)]
+mod idle_repaint_tests;
 mod image_grid;
 #[cfg(test)]
 mod implementation_navigation_tests;
@@ -192,8 +194,6 @@ mod ordinary_controls_accessibility_tests;
 mod other_vcs_ui;
 mod paragraph_ui;
 mod param_info;
-#[cfg(test)]
-mod idle_repaint_tests;
 #[cfg(test)]
 mod parameter_info_connected_tests;
 mod parameter_info_ui;
@@ -2398,7 +2398,11 @@ impl IdeApp {
                 t.state.path.as_deref() == Some(path.as_path())
                     && t.state.doc.identity() == document
             }) {
-                if tab.state.synced_version.is_some_and(|synced| synced > version) {
+                if tab
+                    .state
+                    .synced_version
+                    .is_some_and(|synced| synced > version)
+                {
                     // Newer text was pushed synchronously meanwhile and the
                     // older push overwrote it: push the current text again.
                     tab.state.synced_version = None;
@@ -3376,9 +3380,8 @@ impl IdeApp {
             }
         };
         // Live/postfix templates and the import lookup apply in code only.
-        let in_code =
-            !before[prefix_start..].is_empty()
-                && self.tabs[i].state.completion_context_at(caret).is_code();
+        let in_code = !before[prefix_start..].is_empty()
+            && self.tabs[i].state.completion_context_at(caret).is_code();
         let tab = &self.tabs[i];
         let prefix = &before[prefix_start..];
         // Live and postfix templates only apply in code (not comments, strings or new names).
@@ -3464,8 +3467,7 @@ impl IdeApp {
             rect: None,
             explicit,
         };
-        if let (Some(with_project), Some((analysis, file))) =
-            (import_scope, analysis_file.clone())
+        if let (Some(with_project), Some((analysis, file))) = (import_scope, analysis_file.clone())
         {
             self.start_import_completion(analysis, file, caret, with_project, false);
         } else if import_scope.is_none()
@@ -3528,9 +3530,15 @@ impl IdeApp {
                     .unwrap_or(1)
             })
             .unwrap_or(0);
-        let Some(items) =
-            self.python_completion_candidates(&analysis, &file, caret, prefix_start, true, false, true)
-        else {
+        let Some(items) = self.python_completion_candidates(
+            &analysis,
+            &file,
+            caret,
+            prefix_start,
+            true,
+            false,
+            true,
+        ) else {
             self.show_loading_lookup(TextSize::new(prefix_start as u32), true);
             return;
         };
@@ -4954,8 +4962,7 @@ impl IdeApp {
         let caret = tab.state.primary().head();
         let root = tab.state.syntax().syntax_node();
         let at = crate::editor::syntax_support::token_at(&root, caret);
-        let Some(tok) = at.clone().left_biased().or_else(|| at.right_biased())
-        else {
+        let Some(tok) = at.clone().left_biased().or_else(|| at.right_biased()) else {
             return;
         };
         let Some(stmt) = tok.parent_ancestors().find(|n| {

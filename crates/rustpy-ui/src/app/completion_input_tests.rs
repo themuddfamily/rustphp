@@ -501,7 +501,12 @@ fn markdown_link_targets_and_fence_languages_use_the_shared_lookup() {
 /// run between characters as it does at human typing speed.
 fn type_slowly(app: &mut IdeApp, ctx: &egui::Context, time: &mut f64, text: &str) {
     for character in text.chars() {
-        frame(app, ctx, *time, vec![egui::Event::Text(character.to_string())]);
+        frame(
+            app,
+            ctx,
+            *time,
+            vec![egui::Event::Text(character.to_string())],
+        );
         *time += 0.04;
         frame(app, ctx, *time, vec![]);
         *time += 0.04;
@@ -555,7 +560,10 @@ fn python_context_characters_follow_the_insert_by_context_characters_setting() {
     let chosen = app.completion.items[app.completion.selected].insert.clone();
     type_slowly(&mut app, &ctx, &mut time, " ");
     let index = app.active.unwrap();
-    assert_eq!(app.tabs[index].state.doc.text(), format!("{source}{chosen} "));
+    assert_eq!(
+        app.tabs[index].state.doc.text(),
+        format!("{source}{chosen} ")
+    );
     // Setting off: context characters never commit.
     let (_root, mut app, ctx) = document("spaces.py", source);
     app.settings.completion.insert_by_context_characters = false;

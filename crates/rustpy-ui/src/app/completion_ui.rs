@@ -578,9 +578,13 @@ impl IdeApp {
     /// `anext` for `x`, or `ValueError` for `value`, is text: typing `x = 1`
     /// must never become `anext = 1`.
     fn context_commit_allowed(&self, item: &CompletionItem, prefix: &str) -> bool {
-        let navigated = self.completion_ui.navigated.as_ref().is_some_and(|(start, label)| {
-            *start == self.completion.prefix_start && label.as_str() == item.label.as_str()
-        });
+        let navigated = self
+            .completion_ui
+            .navigated
+            .as_ref()
+            .is_some_and(|(start, label)| {
+                *start == self.completion.prefix_start && label.as_str() == item.label.as_str()
+            });
         navigated || !prefix.is_empty() && context_commit_matches(&item.label, prefix)
     }
     pub(super) fn completion_context_keys(&mut self, ui: &mut egui::Ui) {
@@ -913,13 +917,23 @@ mod tests {
             ("ValueError", "value", false),
             ("pardir", "pth", false),
         ] {
-            assert_eq!(context_commit_matches(label, prefix), commits, "{label} / {prefix}");
+            assert_eq!(
+                context_commit_matches(label, prefix),
+                commits,
+                "{label} / {prefix}"
+            );
         }
         let (_root, app) = app("import os\n");
         let mut module = item("path");
         module.kind = CompletionKind::Module;
         let ordered = app.order_completion_items(
-            vec![item("anext"), item("pardir"), item("pathsep"), module, item("Pa")],
+            vec![
+                item("anext"),
+                item("pardir"),
+                item("pathsep"),
+                module,
+                item("Pa"),
+            ],
             "pa",
         );
         assert_eq!(

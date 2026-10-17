@@ -1861,7 +1861,13 @@ mod tests {
         let token = rustpy_core::CancellationToken::new();
         token.cancel();
         let started = std::time::Instant::now();
-        let bounded = complete_bounded(&db, &f, end, std::time::Duration::from_secs(60), Some(token));
+        let bounded = complete_bounded(
+            &db,
+            &f,
+            end,
+            std::time::Duration::from_secs(60),
+            Some(token),
+        );
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         let labels = |items: &[CompletionItem]| -> Vec<String> {
             items.iter().map(|i| i.label.to_string()).collect()

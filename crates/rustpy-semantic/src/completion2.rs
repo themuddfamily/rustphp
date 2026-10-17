@@ -909,7 +909,12 @@ pub fn smart_complete_bounded(
     budget: std::time::Duration,
     token: Option<rustpy_core::CancellationToken>,
 ) -> Vec<CompletionItem> {
-    smart_complete_with(db, file, offset, Some((std::time::Instant::now() + budget, token)))
+    smart_complete_with(
+        db,
+        file,
+        offset,
+        Some((std::time::Instant::now() + budget, token)),
+    )
 }
 
 fn smart_complete_with(

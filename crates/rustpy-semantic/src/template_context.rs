@@ -505,7 +505,14 @@ pub fn members(
     root: &str,
     steps: &[Step],
 ) -> Vec<crate::features::CompletionItem> {
-    members_with(db, files, template, root, steps, crate::infer::Inferer::new(db))
+    members_with(
+        db,
+        files,
+        template,
+        root,
+        steps,
+        crate::infer::Inferer::new(db),
+    )
 }
 
 /// [`members`] for interactive lookups: inference stops after `budget` or once

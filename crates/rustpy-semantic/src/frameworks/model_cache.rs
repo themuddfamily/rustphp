@@ -382,7 +382,11 @@ mod tests {
             let hidden = db
                 .file_for_path(&linked_site.join("lib_models/__init__.py"))
                 .unwrap();
-            assert!(crate::usages::is_library_file(&db, &hidden), "{}", hidden.path.display());
+            assert!(
+                crate::usages::is_library_file(&db, &hidden),
+                "{}",
+                hidden.path.display()
+            );
             assert_eq!(db.resolver.project_root_of(&hidden.path), None);
             assert!(known(&db, &hidden).is_empty());
             let id = db.set_file_text(
@@ -391,7 +395,10 @@ mod tests {
             );
             let app = db.file(id).unwrap();
             assert!(!crate::usages::is_library_file(&db, &app));
-            let names: Vec<_> = known(&db, &app).iter().map(|m| m.class.name.to_string()).collect();
+            let names: Vec<_> = known(&db, &app)
+                .iter()
+                .map(|m| m.class.name.to_string())
+                .collect();
             assert_eq!(names, ["Book"]);
         }
     }

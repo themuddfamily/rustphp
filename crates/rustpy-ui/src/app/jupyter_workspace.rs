@@ -325,10 +325,10 @@ impl IdeApp {
                     super::completion_worker::INFERENCE_BUDGET,
                     None,
                 )
-                    .into_iter()
-                    .take(200)
-                    .map(|item| item.insert)
-                    .collect();
+                .into_iter()
+                .take(200)
+                .map(|item| item.insert)
+                .collect();
             }
             "inspect" => {
                 for diagnostic in rustpy_semantic::features::diagnostics(&analysis, &file)

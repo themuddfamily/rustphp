@@ -100,9 +100,8 @@ pub struct FileInfo {
     pub(crate) member_retirements:
         parking_lot::Mutex<FxHashMap<smol_str::SmolStr, Option<rustpy_core::TextSize>>>,
     /// `(member, excepted declaration)` → `match_support::member_source_stable_except`.
-    pub(crate) member_stability: parking_lot::Mutex<
-        FxHashMap<(smol_str::SmolStr, Option<rustpy_core::TextRange>), bool>,
-    >,
+    pub(crate) member_stability:
+        parking_lot::Mutex<FxHashMap<(smol_str::SmolStr, Option<rustpy_core::TextRange>), bool>>,
     /// Content-derived declarations, shared by hierarchy and navigation queries.
     /// Lives on the immutable source version, so edits cannot reuse stale ranges.
     class_declarations: std::sync::OnceLock<Vec<crate::types::ClassRef>>,

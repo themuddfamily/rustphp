@@ -1031,7 +1031,9 @@ impl IdeApp {
             // View render-context names, inferred off the UI thread.
             let name_start = before
                 .rfind(|character: char| !rustpy_core::is_ident_continue(character))
-                .map_or(0, |at| at + before[at..].chars().next().map_or(0, char::len_utf8));
+                .map_or(0, |at| {
+                    at + before[at..].chars().next().map_or(0, char::len_utf8)
+                });
             match self.template_context_candidates(
                 &path,
                 name_start,
@@ -1039,7 +1041,10 @@ impl IdeApp {
                 super::completion_worker::TemplateQuery::Names,
             ) {
                 Some(names) => {
-                    for mut item in names.into_iter().filter(|item| item.label.starts_with(prefix)) {
+                    for mut item in names
+                        .into_iter()
+                        .filter(|item| item.label.starts_with(prefix))
+                    {
                         item.detail = "View render context".into();
                         items.push(item);
                     }

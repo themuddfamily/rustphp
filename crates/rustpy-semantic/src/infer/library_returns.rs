@@ -157,9 +157,9 @@ impl Inferer<'_> {
             }
             Type::Overloaded(all) => all.iter().all(|s| signature(s, budget)),
             Type::Super { receiver, .. } => self.session_independent(receiver, budget),
-            Type::ParameterList(params) => {
-                params.iter().all(|p| self.session_independent(&p.ty, budget))
-            }
+            Type::ParameterList(params) => params
+                .iter()
+                .all(|p| self.session_independent(&p.ty, budget)),
             Type::Concatenate(items, _) => {
                 items.iter().all(|t| self.session_independent(t, budget))
             }

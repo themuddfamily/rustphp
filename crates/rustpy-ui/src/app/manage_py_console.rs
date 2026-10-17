@@ -825,7 +825,12 @@ mod tests {
     fn ctrl_space_in_the_console_completes_the_console_not_the_editor() {
         let (_root, mut app, ctx) = console();
         app.manage_py.input = "makemig".into();
-        console_frame(&mut app, &ctx, 0.04, vec![key(egui::Key::Space, egui::Modifiers::COMMAND)]);
+        console_frame(
+            &mut app,
+            &ctx,
+            0.04,
+            vec![key(egui::Key::Space, egui::Modifiers::COMMAND)],
+        );
         console_frame(&mut app, &ctx, 0.08, vec![]);
         assert!(
             !app.completion.visible,
@@ -834,7 +839,12 @@ mod tests {
         let (_, items) = app.manage_py.popup.as_ref().expect("console lookup");
         assert_eq!(items[0].text, "makemigrations");
         // Ctrl+Space focused the lookup: Enter accepts its selection.
-        console_frame(&mut app, &ctx, 0.12, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        console_frame(
+            &mut app,
+            &ctx,
+            0.12,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
         assert_eq!(app.manage_py.input, "makemigrations ");
         assert!(app.manage_py.history.entries.is_empty());
     }
@@ -842,22 +852,52 @@ mod tests {
     #[test]
     fn enter_with_an_unnavigated_typing_popup_runs_and_tab_accepts() {
         let (_root, mut app, ctx) = console();
-        console_frame(&mut app, &ctx, 0.04, vec![egui::Event::Text("check".into())]);
+        console_frame(
+            &mut app,
+            &ctx,
+            0.04,
+            vec![egui::Event::Text("check".into())],
+        );
         assert!(app.manage_py.popup.is_some(), "typing shows the lookup");
-        console_frame(&mut app, &ctx, 0.08, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        console_frame(
+            &mut app,
+            &ctx,
+            0.08,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
         assert_eq!(app.manage_py.history.entries, vec!["check".to_string()]);
         assert!(app.manage_py.input.is_empty() && app.manage_py.popup.is_none());
         // Tab still accepts the unnavigated selection.
-        console_frame(&mut app, &ctx, 0.12, vec![egui::Event::Text("makemig".into())]);
-        console_frame(&mut app, &ctx, 0.16, vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
+        console_frame(
+            &mut app,
+            &ctx,
+            0.12,
+            vec![egui::Event::Text("makemig".into())],
+        );
+        console_frame(
+            &mut app,
+            &ctx,
+            0.16,
+            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+        );
         assert_eq!(app.manage_py.input, "makemigrations ");
         // A navigated selection is accepted by Enter rather than run.
         app.manage_py.input.clear();
         console_frame(&mut app, &ctx, 0.20, vec![egui::Event::Text("mi".into())]);
-        console_frame(&mut app, &ctx, 0.24, vec![key(egui::Key::ArrowDown, egui::Modifiers::NONE)]);
+        console_frame(
+            &mut app,
+            &ctx,
+            0.24,
+            vec![key(egui::Key::ArrowDown, egui::Modifiers::NONE)],
+        );
         let (_, items) = app.manage_py.popup.as_ref().expect("command lookup");
         let chosen = items[app.manage_py.selected].text.clone();
-        console_frame(&mut app, &ctx, 0.28, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        console_frame(
+            &mut app,
+            &ctx,
+            0.28,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
         assert_eq!(app.manage_py.input, format!("{chosen} "));
         assert_eq!(app.manage_py.history.entries, vec!["check".to_string()]);
     }

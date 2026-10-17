@@ -194,7 +194,12 @@ impl ModuleResolver {
         *frozen.cache.write() = answers;
         // Capture the canonical spelling of every root for `root_containing`;
         // a frozen resolver never consults the filesystem afterwards.
-        for root in frozen.roots.iter().chain(&frozen.search_paths).chain(&frozen.stub_roots) {
+        for root in frozen
+            .roots
+            .iter()
+            .chain(&frozen.search_paths)
+            .chain(&frozen.stub_roots)
+        {
             frozen.normalized(root);
         }
         frozen.frozen = true;

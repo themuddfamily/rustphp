@@ -59,7 +59,13 @@ pub(super) struct LargeLookup {
 }
 
 impl Origin {
-    fn serves(&self, document: rustpy_text::DocumentId, text: &str, caret: usize, world: Option<usize>) -> bool {
+    fn serves(
+        &self,
+        document: rustpy_text::DocumentId,
+        text: &str,
+        caret: usize,
+        world: Option<usize>,
+    ) -> bool {
         self.document == document
             && self.world == world
             && extends(&self.text, self.start, self.caret, text, caret)
@@ -68,11 +74,18 @@ impl Origin {
 
 /// Whether the identifier `old[start..old_caret]` grew into `new[start..new_caret]`
 /// with the text before it unchanged.
-pub(super) fn extends(old: &str, start: usize, old_caret: usize, new: &str, new_caret: usize) -> bool {
+pub(super) fn extends(
+    old: &str,
+    start: usize,
+    old_caret: usize,
+    new: &str,
+    new_caret: usize,
+) -> bool {
     let (Some(old_head), Some(new_head)) = (old.get(..start), new.get(..start)) else {
         return false;
     };
-    let (Some(typed_before), Some(typed)) = (old.get(start..old_caret), new.get(start..new_caret)) else {
+    let (Some(typed_before), Some(typed)) = (old.get(start..old_caret), new.get(start..new_caret))
+    else {
         return false;
     };
     old_head == new_head
@@ -415,7 +428,11 @@ impl IdeApp {
                 return Some(Some(items.clone()));
             }
         }
-        if worker.python.as_ref().is_some_and(|job| serves(&job.origin)) {
+        if worker
+            .python
+            .as_ref()
+            .is_some_and(|job| serves(&job.origin))
+        {
             return Some(None);
         }
         None
@@ -606,7 +623,11 @@ impl IdeApp {
             } else if let Some(result) = job.handle.try_result() {
                 let job = self.completion_worker.python.take().unwrap();
                 if let Ok(items) = result {
-                    reopen = Some((job.explicit, Some(job.second_press), job.origin.mode == Mode::Smart));
+                    reopen = Some((
+                        job.explicit,
+                        Some(job.second_press),
+                        job.origin.mode == Mode::Smart,
+                    ));
                     self.completion_worker.python_done = Some((job.origin.clone(), items));
                 }
             }

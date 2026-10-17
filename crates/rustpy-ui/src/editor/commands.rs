@@ -1382,15 +1382,14 @@ impl EditorState {
                     Some(parse) => parse,
                     None => self.syntax(),
                 };
-                super::syntax_support::token_at(&parse.syntax_node(), caret.head())
-                    .any(|token| {
-                        matches!(
-                            token.kind(),
-                            rustpy_syntax::SyntaxKind::STRING
-                                | rustpy_syntax::SyntaxKind::FSTRING_MIDDLE
-                                | rustpy_syntax::SyntaxKind::TSTRING_MIDDLE
-                        )
-                    })
+                super::syntax_support::token_at(&parse.syntax_node(), caret.head()).any(|token| {
+                    matches!(
+                        token.kind(),
+                        rustpy_syntax::SyntaxKind::STRING
+                            | rustpy_syntax::SyntaxKind::FSTRING_MIDDLE
+                            | rustpy_syntax::SyntaxKind::TSTRING_MIDDLE
+                    )
+                })
             });
         let mut format_options = opts.paste_format_options.clone();
         format_options.indent = opts.indent_size.max(1);

@@ -27,7 +27,10 @@ fn slow_python(source: &str, delay: Duration) -> (tempfile::TempDir, IdeApp, egu
 }
 
 /// Project files (the last one opened, caret at its end) with a slow provider.
-fn slow_document(files: &[(&str, &str)], delay: Duration) -> (tempfile::TempDir, IdeApp, egui::Context) {
+fn slow_document(
+    files: &[(&str, &str)],
+    delay: Duration,
+) -> (tempfile::TempDir, IdeApp, egui::Context) {
     let root = tempfile::tempdir().unwrap();
     for (name, source) in files {
         let file = root.path().join(name);
@@ -60,7 +63,10 @@ fn slow_document(files: &[(&str, &str)], delay: Duration) -> (tempfile::TempDir,
 fn settle(app: &mut IdeApp) {
     let until = Instant::now() + Duration::from_secs(60);
     while app.poll_completion_worker() {
-        assert!(Instant::now() < until, "background completion never finished");
+        assert!(
+            Instant::now() < until,
+            "background completion never finished"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -163,7 +169,10 @@ fn leaving_the_identifier_cancels_the_request() {
         }],
     );
     assert!(!app.completion.visible);
-    assert!(!app.poll_completion_worker(), "closing the lookup cancels its request");
+    assert!(
+        !app.poll_completion_worker(),
+        "closing the lookup cancels its request"
+    );
 }
 
 #[test]
@@ -171,8 +180,14 @@ fn identifier_extension_rules() {
     use super::extends;
     assert!(extends("x = ha", 4, 6, "x = han", 7));
     assert!(extends("x = ha", 4, 6, "x = ha", 6));
-    assert!(!extends("x = ha", 4, 6, "x = h", 5), "deleting leaves the candidates incomplete");
-    assert!(!extends("x = ha", 4, 6, "y = ha", 6), "text before the identifier changed");
+    assert!(
+        !extends("x = ha", 4, 6, "x = h", 5),
+        "deleting leaves the candidates incomplete"
+    );
+    assert!(
+        !extends("x = ha", 4, 6, "y = ha", 6),
+        "text before the identifier changed"
+    );
     assert!(!extends("x = ha", 4, 6, "x = ha(", 7));
 }
 
@@ -194,7 +209,10 @@ fn commit_keys_do_not_commit_from_the_loading_row() {
         assert!(app.completion_loading());
         frame(&mut app, &ctx, 0.04, vec![key(commit)]);
         let text = app.tabs[app.active.unwrap()].state.doc.text();
-        assert!(!text.contains("\nhandler") && !text.contains("\nhammer"), "{commit:?}: {text}");
+        assert!(
+            !text.contains("\nhandler") && !text.contains("\nhammer"),
+            "{commit:?}: {text}"
+        );
         app.completion_worker.cancel();
     }
 }
@@ -209,7 +227,11 @@ fn smart_completion_runs_in_the_background() {
     assert!(app.completion_loading());
     settle(&mut app);
     assert!(app.completion.visible && app.completion.explicit);
-    assert!(labels(&app).contains(&"number".to_string()), "{:?}", labels(&app));
+    assert!(
+        labels(&app).contains(&"number".to_string()),
+        "{:?}",
+        labels(&app)
+    );
 }
 
 #[test]
@@ -229,7 +251,11 @@ fn template_members_arrive_from_the_background() {
     assert!(started.elapsed() < Duration::from_millis(300));
     assert!(app.completion_loading(), "{:?}", labels(&app));
     settle(&mut app);
-    assert!(labels(&app).contains(&"email".to_string()), "{:?}", labels(&app));
+    assert!(
+        labels(&app).contains(&"email".to_string()),
+        "{:?}",
+        labels(&app)
+    );
 }
 
 #[test]
@@ -249,7 +275,11 @@ fn chameleon_render_context_names_arrive_from_the_background() {
     assert!(started.elapsed() < Duration::from_millis(300));
     assert!(app.completion_loading(), "{:?}", labels(&app));
     settle(&mut app);
-    assert!(labels(&app).contains(&"headline".to_string()), "{:?}", labels(&app));
+    assert!(
+        labels(&app).contains(&"headline".to_string()),
+        "{:?}",
+        labels(&app)
+    );
 }
 
 #[test]
@@ -266,5 +296,9 @@ fn doctest_prompt_completion_runs_in_the_background() {
     assert!(started.elapsed() < Duration::from_millis(300));
     assert!(app.completion_loading(), "{:?}", labels(&app));
     settle(&mut app);
-    assert!(labels(&app).contains(&"helper".to_string()), "{:?}", labels(&app));
+    assert!(
+        labels(&app).contains(&"helper".to_string()),
+        "{:?}",
+        labels(&app)
+    );
 }

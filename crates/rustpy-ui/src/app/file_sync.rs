@@ -457,13 +457,19 @@ mod tests {
             AccessKind::Close(AccessMode::Write),
             AccessKind::Any,
         ] {
-            assert!(!forwards_watcher_event(&event(notify::EventKind::Access(access))));
+            assert!(!forwards_watcher_event(&event(notify::EventKind::Access(
+                access
+            ))));
         }
-        assert!(forwards_watcher_event(&event(notify::EventKind::Create(CreateKind::File))));
+        assert!(forwards_watcher_event(&event(notify::EventKind::Create(
+            CreateKind::File
+        ))));
         assert!(forwards_watcher_event(&event(notify::EventKind::Modify(
             ModifyKind::Data(DataChange::Content)
         ))));
-        assert!(forwards_watcher_event(&Err(notify::Error::generic("overflow"))));
+        assert!(forwards_watcher_event(&Err(notify::Error::generic(
+            "overflow"
+        ))));
     }
 
     #[test]
