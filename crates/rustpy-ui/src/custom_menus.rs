@@ -641,6 +641,7 @@ pub fn defaults(location: &str) -> Vec<Entry> {
             Action::DumpIdeThreads,
             Action::ProfileIdeCpu,
             Action::AnalyzeStackTrace,
+            Action::DebugLogSettings,
             Action::ReportIdeIssue,
             Action::WelcomeGuide,
             Action::GettingStarted,

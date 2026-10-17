@@ -78,6 +78,7 @@ mod declaration_navigation_tests;
 mod deployment_host;
 mod diagnostics;
 mod diagnostics_workspace;
+mod debug_log_ui;
 mod diagrams_workspace;
 mod dialog_workspace;
 mod diff_assets;
@@ -1074,6 +1075,7 @@ pub struct IdeApp {
     bg: background::BackgroundState,
     diagnostic_export: diagnostics::DiagnosticExport,
     diagnostics_workspace: diagnostics_workspace::State,
+    debug_log_settings: debug_log_ui::State,
     /// Balloons and the Notifications tool window.
     notifications: crate::notifications::NotificationCenter,
     /// Tool-window layout, view modes and the exit question.
@@ -1101,6 +1103,7 @@ impl IdeApp {
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme)
             .unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
+        debug_log_ui::apply_saved(&settings);
         let mut documentation = quick_documentation_ui::DocumentationUi::default();
         documentation.font_size = f32::from(settings.documentation.font_size.clamp(10, 24));
         documentation.auto_update = settings.documentation.auto_update;
@@ -1332,6 +1335,7 @@ impl IdeApp {
             bg: Default::default(),
             diagnostic_export: Default::default(),
             diagnostics_workspace: Default::default(),
+            debug_log_settings: Default::default(),
             notifications: Default::default(),
             layout: Default::default(),
             project_index: Default::default(),
@@ -6997,6 +7001,7 @@ impl IdeApp {
             NextBookmark | PreviousBookmark => self.cycle_bookmark(action == NextBookmark),
             Generate => self.open_generate(),
             AnalyzeStackTrace => self.open_stack_trace_analysis(None, None, false),
+            DebugLogSettings => self.open_debug_log_settings(),
             Run => self.run_action(false),
             CoverageContext => self.focused_context_action(
                 ctx,
@@ -7245,6 +7250,7 @@ impl IdeApp {
         crate::plugin_host::reload();
         let old_stub_roots = self.settings.python_stub_roots.clone();
         self.settings = Settings::load();
+        debug_log_ui::apply_saved(&self.settings);
         if old_stub_roots != self.settings.python_stub_roots {
             self.apply_interpreter_paths();
         }
@@ -8024,7 +8030,7 @@ impl IdeApp {
             ui.menu_button("Help", |ui| {
                 if crate::custom_menus::render(ui,"main.help",|ui,a|item(ui,&mut pending,a)){return;}
                 ui.menu_button("Diagnostic Tools", |ui| {
-                    for a in [Action::CollectDiagnostics, Action::IdeActivityMonitor, Action::DumpIdeThreads, Action::ProfileIdeCpu, Action::AnalyzeStackTrace] { item(ui, &mut pending, a); }
+                    for a in [Action::CollectDiagnostics, Action::IdeActivityMonitor, Action::DumpIdeThreads, Action::ProfileIdeCpu, Action::AnalyzeStackTrace, Action::DebugLogSettings] { item(ui, &mut pending, a); }
                 });
                 for a in [Action::ReportIdeIssue, Action::WelcomeGuide, Action::GettingStarted, Action::StartGuidedTour, Action::HelpTopics, Action::OnlineHelp, Action::FindAction, Action::LearnIdeFeatures, Action::KeymapReference, Action::TipOfTheDay, Action::ProductivityGuide, Action::AccessibilityGuide, Action::ContactSupport, Action::SubmitFeedback, Action::ShowLogInFiles, Action::CollectDiagnostics, Action::ShowBackgroundTasks, Action::EditCustomProperties, Action::WhatsNew, Action::CheckForUpdates, Action::About] {
                     item(ui, &mut pending, a);
@@ -12528,6 +12534,7 @@ impl eframe::App for IdeApp {
             self.dialog_workspace_tick(&ctx);
         }
         self.diagnostics_workspace_ui(&ctx);
+        self.debug_log_settings_ui(&ctx);
         self.frame_count += 1;
         if self.run_on_start && self.frame_count == 3 {
             self.run_on_start = false;

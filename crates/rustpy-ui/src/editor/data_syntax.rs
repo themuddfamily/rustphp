@@ -33,6 +33,7 @@ pub(super) fn supports(language: Language) -> bool {
             | Language::Dockerfile
             | Language::Markdown
             | Language::GitIgnore
+            | Language::DockerIgnore
             | Language::DotEnv
             | Language::Shell
             | Language::Html

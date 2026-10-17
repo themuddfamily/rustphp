@@ -3,6 +3,16 @@ use crate::common::{comment_tag, finish, lines, Sink};
 use crate::{HighlightTag as T, Span};
 
 pub fn highlight_ignore(src: &str) -> Vec<Span> {
+    ignore_patterns(src, false)
+}
+
+/// `.dockerignore`: like `.gitignore`, but Docker trims each line before it
+/// looks for the `!` exception marker (`#` still only comments in column 1).
+pub fn highlight_dockerignore(src: &str) -> Vec<Span> {
+    ignore_patterns(src, true)
+}
+
+fn ignore_patterns(src: &str, trim_leading: bool) -> Vec<Span> {
     let mut out = Sink::default();
     for (start, end) in lines(src) {
         let text = &src[start..end];
@@ -10,6 +20,11 @@ pub fn highlight_ignore(src: &str) -> Vec<Span> {
             out.push(start, end, comment_tag(text));
             continue;
         }
+        let start = if trim_leading {
+            end - text.trim_start().len()
+        } else {
+            start
+        };
         let mut i = start;
         while i < end {
             match src.as_bytes()[i] {
@@ -299,4 +314,30 @@ pub fn highlight_properties(src: &str) -> Vec<Span> {
             == 1;
     }
     finish(src, out.spans)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tagged(src: &str, spans: &[Span], tag: T) -> Vec<String> {
+        spans
+            .iter()
+            .filter(|s| s.tag == tag)
+            .map(|s| src[usize::from(s.range.start())..usize::from(s.range.end())].to_string())
+            .collect()
+    }
+
+    #[test]
+    fn dockerignore_colours_comments_negation_and_globs() {
+        let src = "# context\n**/__pycache__\n  !keep/*.py[co]\nlogs/?.txt\n";
+        let spans = highlight_dockerignore(src);
+        assert_eq!(tagged(src, &spans, T::Comment), ["# context"]);
+        let ops = tagged(src, &spans, T::Operator);
+        assert_eq!(ops, ["*", "*", "!", "*", "[", "]", "?"]);
+        assert_eq!(tagged(src, &spans, T::Punctuation), ["/", "/", "/"]);
+        // .gitignore keeps `!` significant only in column 1.
+        let git = highlight_ignore("  !keep\n");
+        assert!(git.iter().all(|s| s.tag != T::Operator));
+    }
 }

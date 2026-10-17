@@ -666,6 +666,27 @@ impl IdeApp {
                     "node_modules/",
                     ".env",
                 ],
+                Language::DockerIgnore => &[
+                    ".git",
+                    ".gitignore",
+                    ".dockerignore",
+                    "Dockerfile",
+                    "**/__pycache__",
+                    "**/*.py[cod]",
+                    ".venv",
+                    "venv",
+                    ".pytest_cache",
+                    ".mypy_cache",
+                    ".ruff_cache",
+                    ".idea",
+                    "*.md",
+                    "!README.md",
+                    "build",
+                    "dist",
+                    "*.egg-info",
+                    "node_modules",
+                    ".env",
+                ],
                 _ => return false,
             };
             for word in words {
@@ -679,7 +700,10 @@ impl IdeApp {
                     "Data-document keyword",
                 ));
             }
-            if matches!(language, Language::GitIgnore | Language::Shell) {
+            if matches!(
+                language,
+                Language::GitIgnore | Language::DockerIgnore | Language::Shell
+            ) {
                 let fragment = line.trim_start().trim_start_matches('!');
                 let relative = Path::new(fragment);
                 let directory = relative.parent().unwrap_or(Path::new(""));

@@ -315,6 +315,7 @@ impl IdeApp {
                         "Makefile",
                         "requirements.txt",
                         ".gitignore",
+                        ".dockerignore",
                         ".env",
                     ] {
                         ui.label(format!(

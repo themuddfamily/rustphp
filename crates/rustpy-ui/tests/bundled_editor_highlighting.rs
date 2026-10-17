@@ -6,6 +6,8 @@ use std::path::Path;
 fn bundled_language_paths_reach_actual_editor_highlighting() {
     for (path, language, source) in [
         (".gitignore", Language::GitIgnore, "# note\n*.pyc\n"),
+        (".dockerignore", Language::DockerIgnore, "# note\n**/*.pyc\n!keep.pyc\n"),
+        ("Dockerfile.dockerignore", Language::DockerIgnore, ".git\n"),
         (".env.local", Language::DotEnv, "VALUE='text'\n"),
         ("Makefile", Language::Makefile, "all: input\n\techo ready\n"),
         ("pattern.regex", Language::Regex, "[a-z]+"),

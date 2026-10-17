@@ -524,6 +524,7 @@
   "Profile IDE CPU": "Profile IDE CPU",
   "Report a RustPy Issue": "Report a RustPy Issue",
   "Analyze Stack Trace or Thread Dump…": "Analyze Stack Trace or Thread Dump…",
+  "Debug Log Settings…": "Debug Log Settings…",
   "Generate stub for native module": "Generate stub for native module",
   "Show Django Model Diagram": "Show Django Model Diagram",
   "Show Database ER Diagram": "Show Database ER Diagram",

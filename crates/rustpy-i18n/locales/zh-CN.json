@@ -510,6 +510,7 @@
   "Profile IDE CPU": "分析 IDE CPU 性能",
   "Report a RustPy Issue": "报告 RustPy 问题",
   "Analyze Stack Trace or Thread Dump…": "分析堆栈跟踪或线程转储…",
+  "Debug Log Settings…": "调试日志设置…",
   "Generate stub for native module": "为原生模块生成存根",
   "Show Django Model Diagram": "显示 Django 模型图",
   "Show Database ER Diagram": "显示数据库 ER 图",
