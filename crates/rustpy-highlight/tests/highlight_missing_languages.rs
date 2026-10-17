@@ -8,7 +8,7 @@ fn remaining_bundled_formats_have_distinct_lexical_roles() {
         (
             "gitignore",
             "# note\n!important/**\n",
-            vec![("# note", T::Comment), ("!", T::Operator)],
+            vec![("# note", T::Comment), ("!", T::Keyword), ("**", T::Number)],
         ),
         (
             "makefile",
