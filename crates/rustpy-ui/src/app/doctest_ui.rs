@@ -33,39 +33,47 @@ impl IdeApp {
             }
             return true;
         };
-        let Some((analysis, file)) = self.analysis_file(index) else {
-            return true;
-        };
-        let resolver = rustpy_semantic::module::ModuleResolver::new(
-            analysis.resolver.roots.clone(),
-            analysis.resolver.search_paths.clone(),
-            analysis.resolver.python_version,
-        )
-        .with_stub_roots(analysis.resolver.stub_roots.iter().cloned())
-        .with_platform(&analysis.resolver.platform)
-        .with_excluded(analysis.resolver.excluded_paths().iter().cloned());
-        let query = Analysis::new(resolver);
-        query.set_runtime_types((*analysis.runtime_types()).clone());
-        let mut bytes = virtual_source.len();
-        for tab in self.tabs.iter().filter(|tab| tab.state.doc.is_modified()) {
-            if let Some(path) = tab.state.path.as_ref().filter(|path| **path != file.path) {
-                let text = tab.state.doc.text();
-                bytes += text.len();
-                if bytes > 8 * 1024 * 1024 {
-                    return true;
-                }
-                query.set_file_text(path, &text);
-            }
-        }
-        let id = query.set_file_text(&file.path, &virtual_source);
-        let Some(target) = query.file(id) else {
-            return true;
-        };
         let before = &source[usize::from(line.start())..usize::from(caret)];
         let relative = before
             .rfind(|c: char| !rustpy_core::is_ident_continue(c))
             .map_or(0, |at| at + before[at..].chars().next().unwrap().len_utf8());
         let prefix = &before[relative..];
+        // The isolated world is built, and completed off the UI thread, only
+        // when no current result serves this prompt.
+        let prefix_start = usize::from(line.start()) + relative;
+        let found = self.doctest_completion_candidates(prefix_start, explicit, |app| {
+            let (analysis, file) = app.analysis_file(index)?;
+            let resolver = rustpy_semantic::module::ModuleResolver::new(
+                analysis.resolver.roots.clone(),
+                analysis.resolver.search_paths.clone(),
+                analysis.resolver.python_version,
+            )
+            .with_stub_roots(analysis.resolver.stub_roots.iter().cloned())
+            .with_platform(&analysis.resolver.platform)
+            .with_excluded(analysis.resolver.excluded_paths().iter().cloned());
+            let query = Analysis::new(resolver);
+            query.set_runtime_types((*analysis.runtime_types()).clone());
+            let mut bytes = virtual_source.len();
+            for tab in app.tabs.iter().filter(|tab| tab.state.doc.is_modified()) {
+                if let Some(path) = tab.state.path.as_ref().filter(|path| **path != file.path) {
+                    let text = tab.state.doc.text();
+                    bytes += text.len();
+                    if bytes > 8 * 1024 * 1024 {
+                        return None;
+                    }
+                    query.set_file_text(path, &text);
+                }
+            }
+            let id = query.set_file_text(&file.path, &virtual_source);
+            let target = query.file(id)?;
+            Some((query, target, virtual_caret))
+        });
+        let Some(items) = found else {
+            if self.completion_worker.pending() {
+                self.show_loading_lookup(TextSize::new(prefix_start as u32), explicit);
+            }
+            return true;
+        };
         let prefs = &self.settings.completion;
         let settings = rustpy_semantic::completion2::CompletionSettings {
             show_as_you_type: prefs.show_as_you_type,
@@ -73,7 +81,7 @@ impl IdeApp {
             match_middle: prefs.match_middle,
             hide_used: prefs.hide_used,
         };
-        let items = features::complete(&query, &target, virtual_caret)
+        let items = items
             .into_iter()
             .filter(|item| {
                 !item.insert.contains(['\n', '\r', '\\'])

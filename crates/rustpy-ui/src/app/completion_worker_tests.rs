@@ -231,3 +231,40 @@ fn template_members_arrive_from_the_background() {
     settle(&mut app);
     assert!(labels(&app).contains(&"email".to_string()), "{:?}", labels(&app));
 }
+
+#[test]
+fn chameleon_render_context_names_arrive_from_the_background() {
+    let (_root, mut app, _ctx) = slow_document(
+        &[
+            (
+                "views.py",
+                "from flask import render_template\n\n\ndef view():\n    return render_template('page.pt', headline='x')\n",
+            ),
+            ("page.pt", "<p>${head"),
+        ],
+        Duration::from_millis(400),
+    );
+    let started = Instant::now();
+    app.open_completion(true);
+    assert!(started.elapsed() < Duration::from_millis(300));
+    assert!(app.completion_loading(), "{:?}", labels(&app));
+    settle(&mut app);
+    assert!(labels(&app).contains(&"headline".to_string()), "{:?}", labels(&app));
+}
+
+#[test]
+fn doctest_prompt_completion_runs_in_the_background() {
+    let source = "def helper():\n    return 1\n\n\ndef documented():\n    \"\"\"Examples.\n    >>> hel\n    \"\"\"\n";
+    let (_root, mut app, _ctx) = slow_python(source, Duration::from_millis(400));
+    let index = app.active.unwrap();
+    let caret = TextSize::new((source.find(">>> hel").unwrap() + 7) as u32);
+    app.tabs[index]
+        .state
+        .set_carets(vec![crate::editor::Caret::at(caret)]);
+    let started = Instant::now();
+    app.open_completion(true);
+    assert!(started.elapsed() < Duration::from_millis(300));
+    assert!(app.completion_loading(), "{:?}", labels(&app));
+    settle(&mut app);
+    assert!(labels(&app).contains(&"helper".to_string()), "{:?}", labels(&app));
+}

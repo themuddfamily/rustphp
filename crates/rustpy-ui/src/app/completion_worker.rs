@@ -1,5 +1,6 @@
-//! Lookup candidates computed off the UI thread: Python basic completion and
-//! the render-context names of Django/Jinja templates, as PyCharm computes
+//! Lookup candidates computed off the UI thread: Python basic, smart and
+//! docstring prompt completion, and the render-context names and members of
+//! Django/Jinja/Chameleon templates, as PyCharm computes
 //! completion off the event thread. A request returns to the UI at once (after
 //! a short grace in which fast lookups still open in the same frame); its
 //! result is applied when ready and refiltered by whatever was typed in the
@@ -9,7 +10,7 @@ use rustpy_core::{CancellationToken, TaskHandle, TaskManager};
 use std::time::Duration;
 
 /// Inference time one Python lookup may spend on candidate types.
-const INFERENCE_BUDGET: Duration = Duration::from_millis(400);
+pub(super) const INFERENCE_BUDGET: Duration = Duration::from_millis(400);
 
 /// Where a request was made: the candidates computed for it serve the editor
 /// while the text before the identifier is unchanged and the identifier was
@@ -22,8 +23,17 @@ struct Origin {
     caret: usize,
     /// The analysis the candidates came from.
     world: Option<usize>,
-    /// Smart (expected-type) rather than basic completion.
-    smart: bool,
+    mode: Mode,
+}
+
+/// Which Python lookup a request computes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Basic,
+    /// Smart (expected-type) completion.
+    Smart,
+    /// Code in a docstring prompt, completed in an isolated analysis world.
+    Doctest,
 }
 
 impl Origin {
@@ -175,42 +185,19 @@ impl IdeApp {
         smart: bool,
     ) -> Option<Vec<CompletionItem>> {
         let i = self.active?;
-        let document = self.tabs[i].state.doc.identity();
-        let caret_at = usize::from(caret).min(file.text.len());
-        let world = world(analysis);
-        let worker = &mut self.completion_worker;
-        if let Some(job) = worker.python.as_mut() {
-            if let Some(result) = job.handle.try_result() {
-                let job = worker.python.take().unwrap();
-                if let Ok(items) = result {
-                    worker.python_done = Some((job.origin.clone(), items));
-                }
-            }
-        }
-        let serves = |origin: &Origin| {
-            origin.start == prefix_start
-                && origin.smart == smart
-                && origin.serves(document, &file.text, caret_at, world)
-        };
-        if let Some((origin, items)) = &worker.python_done {
-            if serves(origin) {
-                return Some(items.clone());
-            }
-        }
-        if worker.python.as_ref().is_some_and(|job| serves(&job.origin)) {
-            return None;
-        }
-        worker.python = None;
         let origin = Origin {
-            document,
+            document: self.tabs[i].state.doc.identity(),
             text: file.text.clone(),
             start: prefix_start,
-            caret: caret_at,
-            world,
-            smart,
+            caret: usize::from(caret).min(file.text.len()),
+            world: world(analysis),
+            mode: if smart { Mode::Smart } else { Mode::Basic },
         };
+        if let Some(found) = self.python_lookup(&origin) {
+            return found;
+        }
         let (db, source) = (analysis.clone(), file.clone());
-        let mut handle = worker.spawn("Completing", move |token| {
+        self.python_request(origin, explicit, second_press, move |token| {
             let token = Some(token.clone());
             if smart {
                 rustpy_semantic::completion2::smart_complete_bounded(
@@ -223,7 +210,79 @@ impl IdeApp {
             } else {
                 features::complete_bounded(&db, &source, caret, INFERENCE_BUDGET, token)
             }
-        });
+        })
+    }
+
+    /// Candidates for docstring prompt code at `prefix_start..caret` of the
+    /// active editor: `build` makes the isolated analysis world, the virtual
+    /// file and caret only when no current result serves the editor. `None`
+    /// while a request runs (or when `build` finds nothing to complete).
+    pub(super) fn doctest_completion_candidates(
+        &mut self,
+        prefix_start: usize,
+        explicit: bool,
+        build: impl FnOnce(&Self) -> Option<(Analysis, Arc<rustpy_semantic::FileInfo>, TextSize)>,
+    ) -> Option<Vec<CompletionItem>> {
+        let i = self.active?;
+        let tab = &self.tabs[i];
+        let text: Arc<str> = tab.state.doc.text().into();
+        let origin = Origin {
+            document: tab.state.doc.identity(),
+            caret: usize::from(tab.state.primary().head()).min(text.len()),
+            text,
+            start: prefix_start,
+            world: self.project.as_ref().and_then(|p| world(&p.analysis)),
+            mode: Mode::Doctest,
+        };
+        if let Some(found) = self.python_lookup(&origin) {
+            return found;
+        }
+        let (query, target, at) = build(self)?;
+        self.python_request(origin, explicit, false, move |token| {
+            features::complete_bounded(&query, &target, at, INFERENCE_BUDGET, Some(token.clone()))
+        })
+    }
+
+    /// `Some(Some(items))` when the latest result serves `origin`,
+    /// `Some(None)` while a request for it runs, `None` when neither does.
+    fn python_lookup(&mut self, origin: &Origin) -> Option<Option<Vec<CompletionItem>>> {
+        let worker = &mut self.completion_worker;
+        if let Some(job) = worker.python.as_mut() {
+            if let Some(result) = job.handle.try_result() {
+                let job = worker.python.take().unwrap();
+                if let Ok(items) = result {
+                    worker.python_done = Some((job.origin.clone(), items));
+                }
+            }
+        }
+        let serves = |known: &Origin| {
+            known.start == origin.start
+                && known.mode == origin.mode
+                && known.serves(origin.document, &origin.text, origin.caret, origin.world)
+        };
+        if let Some((known, items)) = &worker.python_done {
+            if serves(known) {
+                return Some(Some(items.clone()));
+            }
+        }
+        if worker.python.as_ref().is_some_and(|job| serves(&job.origin)) {
+            return Some(None);
+        }
+        None
+    }
+
+    /// Starts `work` for `origin` (replacing any running request) and waits
+    /// the short grace for it.
+    fn python_request(
+        &mut self,
+        origin: Origin,
+        explicit: bool,
+        second_press: bool,
+        work: impl FnOnce(&CancellationToken) -> Vec<CompletionItem> + Send + 'static,
+    ) -> Option<Vec<CompletionItem>> {
+        let worker = &mut self.completion_worker;
+        worker.python = None;
+        let mut handle = worker.spawn("Completing", work);
         if let Some(Ok(items)) = handle.wait_timeout(worker.grace) {
             worker.python_done = Some((origin, items.clone()));
             return Some(items);
@@ -327,7 +386,7 @@ impl IdeApp {
             start,
             caret,
             world: None,
-            smart: false,
+            mode: Mode::Basic,
         };
         worker.template = Some((
             key,
@@ -397,7 +456,7 @@ impl IdeApp {
             } else if let Some(result) = job.handle.try_result() {
                 let job = self.completion_worker.python.take().unwrap();
                 if let Ok(items) = result {
-                    reopen = Some((job.explicit, Some(job.second_press), job.origin.smart));
+                    reopen = Some((job.explicit, Some(job.second_press), job.origin.mode == Mode::Smart));
                     self.completion_worker.python_done = Some((job.origin.clone(), items));
                 }
             }
