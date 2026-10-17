@@ -325,6 +325,18 @@ fn pyproject_items(text: &str, caret: usize) -> Option<(usize, Vec<CompletionIte
             .collect(),
     ))
 }
+/// True inside `{{ … }}` or after a statement's tag name, where a macro call fits.
+fn template_expression_position(text: &str, start: usize) -> bool {
+    let before = &text[..start];
+    match (before.rfind("{{"), before.rfind("{%")) {
+        (Some(a), b) if b.is_none_or(|b| a > b) => true,
+        (_, Some(b)) => !before[b + 2..]
+            .trim_start_matches(['-', '+'])
+            .trim()
+            .is_empty(),
+        _ => false,
+    }
+}
 fn template_items(text: &str, caret: usize) -> Option<(usize, Vec<CompletionItem>)> {
     let before = text.get(..caret)?;
     let (open, statement) = match (before.rfind("{{"), before.rfind("{%")) {
@@ -349,6 +361,14 @@ fn template_items(text: &str, caret: usize) -> Option<(usize, Vec<CompletionItem
             at + before[at..].chars().next().map_or(0, char::len_utf8)
         });
     let prefix = &before[start..];
+    if rustpy_semantic::template_jinja::test_position(&before[open + 2..start]) {
+        let items = rustpy_semantic::template_jinja::TESTS
+            .iter()
+            .filter(|name| name.starts_with(prefix))
+            .map(|name| lookup_item(name, "Jinja test"))
+            .collect();
+        return Some((start, items));
+    }
     let names: &[&str] = if statement {
         &[
             "autoescape",
@@ -666,87 +686,51 @@ impl IdeApp {
             None
         };
         let in_slot = slot.is_some();
+        // Jinja2 macro imports, `alias.` macros and render-context members.
+        let jinja = if template && !in_slot {
+            self.jinja_template_items(index, &text, end)
+        } else {
+            None
+        };
+        let member = jinja.is_some();
         let found = if pyproject {
             pyproject_items(&text, end)
         } else if slot.is_some() {
             slot
+        } else if jinja.is_some() {
+            jinja
         } else {
             template_items(&text, end)
         };
         let Some((start, mut items)) = found else {
             return false;
         };
-        if template && !in_slot {
+        if template && !in_slot && !member {
             self.merge_catalog_template_items(&text, end, &mut items);
-            if let (Some(project), Some(path), Some(scope)) =
-                (&self.project, tab.state.path.as_ref(), self.project_scope())
-            {
-                let analysis = &project.analysis;
-                let resolver = rustpy_semantic::module::ModuleResolver::new(
-                    analysis.resolver.roots.clone(),
-                    analysis.resolver.search_paths.clone(),
-                    analysis.resolver.python_version,
-                )
-                .with_stub_roots(analysis.resolver.stub_roots.iter().cloned())
-                .with_excluded(analysis.resolver.excluded_paths().iter().cloned());
-                let query = Analysis::new(resolver);
-                let mut files = Vec::new();
-                let mut pending = scope.walk_roots();
-                let mut entries = 0usize;
-                while let Some(directory) = pending.pop() {
-                    if entries >= 4096 || files.len() >= 256 {
-                        break;
-                    }
-                    let Ok(children) = std::fs::read_dir(directory) else {
-                        continue;
-                    };
-                    for entry in children.take(4096 - entries).flatten() {
-                        entries += 1;
-                        let path = entry.path();
-                        if !scope.contains(&path) {
-                            continue;
-                        }
-                        let Ok(kind) = entry.file_type() else {
-                            continue;
-                        };
-                        if kind.is_dir() {
-                            pending.push(path)
-                        } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "py")
-                        {
-                            files.push(path);
-                            if files.len() == 256 {
-                                break;
-                            }
-                        }
-                    }
-                }
-                let mut bytes = 0usize;
-                for buffer in self
-                    .tabs
-                    .iter()
-                    .filter(|buffer| buffer.state.language == Language::Python)
-                {
-                    if let Some(path) = buffer
-                        .state
-                        .path
-                        .as_ref()
-                        .filter(|path| scope.contains(path))
-                    {
-                        let source = buffer.state.doc.text();
-                        bytes += source.len();
-                        if bytes > 8 * 1024 * 1024 {
-                            break;
-                        }
-                        query.set_file_text(path, &source);
-                        if !files.contains(path) && files.len() < 256 {
-                            files.push(path.clone());
-                        }
-                    }
-                }
+            if let Some(path) = tab.state.path.as_ref() {
                 let prefix = &text[start..end];
-                for name in rustpy_semantic::template_context::names(&query, &files, path) {
-                    if name.starts_with(prefix) && !items.iter().any(|item| item.label == name) {
-                        items.push(lookup_item(&name, "view context"));
+                if let Some((query, files)) = self.template_context_analysis() {
+                    for name in rustpy_semantic::template_context::names(&query, &files, path) {
+                        if name.starts_with(prefix) && !items.iter().any(|item| item.label == name)
+                        {
+                            items.push(lookup_item(&name, "view context"));
+                        }
+                    }
+                }
+            }
+            if template_expression_position(&text, start) {
+                let prefix = &text[start..end];
+                let mut load = |name: &str| {
+                    self.template_path(name)
+                        .and_then(|path| self.template_text(&path))
+                };
+                for item in rustpy_semantic::template_jinja::scope_items(&text, &mut load) {
+                    if item.label.starts_with(prefix)
+                        && !items.iter().any(|known| known.label == item.label)
+                    {
+                        let mut entry = lookup_item(&item.label, &item.detail);
+                        entry.kind = CompletionKind::Function;
+                        items.push(entry);
                     }
                 }
             }
@@ -768,6 +752,122 @@ impl IdeApp {
         };
         self.refresh_completion_order();
         true
+    }
+    /// Python sources (with unsaved buffers) for static render-context inference.
+    fn template_context_analysis(&self) -> Option<(Analysis, Vec<PathBuf>)> {
+        let project = self.project.as_ref()?;
+        let scope = self.project_scope()?;
+        let analysis = &project.analysis;
+        let resolver = rustpy_semantic::module::ModuleResolver::new(
+            analysis.resolver.roots.clone(),
+            analysis.resolver.search_paths.clone(),
+            analysis.resolver.python_version,
+        )
+        .with_stub_roots(analysis.resolver.stub_roots.iter().cloned())
+        .with_excluded(analysis.resolver.excluded_paths().iter().cloned());
+        let query = Analysis::new(resolver);
+        let mut files = Vec::new();
+        let mut pending = scope.walk_roots();
+        let mut entries = 0usize;
+        while let Some(directory) = pending.pop() {
+            if entries >= 4096 || files.len() >= 256 {
+                break;
+            }
+            let Ok(children) = std::fs::read_dir(directory) else {
+                continue;
+            };
+            for entry in children.take(4096 - entries).flatten() {
+                entries += 1;
+                let path = entry.path();
+                if !scope.contains(&path) {
+                    continue;
+                }
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    pending.push(path)
+                } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "py")
+                {
+                    files.push(path);
+                    if files.len() == 256 {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut bytes = 0usize;
+        for buffer in self
+            .tabs
+            .iter()
+            .filter(|buffer| buffer.state.language == Language::Python)
+        {
+            if let Some(path) = buffer
+                .state
+                .path
+                .as_ref()
+                .filter(|path| scope.contains(path))
+            {
+                let source = buffer.state.doc.text();
+                bytes += source.len();
+                if bytes > 8 * 1024 * 1024 {
+                    break;
+                }
+                query.set_file_text(path, &source);
+                if !files.contains(path) && files.len() < 256 {
+                    files.push(path.clone());
+                }
+            }
+        }
+        Some((query, files))
+    }
+    /// Jinja2 macro imports, `alias.` macros and render-context members.
+    fn jinja_template_items(
+        &self,
+        index: usize,
+        text: &str,
+        end: usize,
+    ) -> Option<(usize, Vec<CompletionItem>)> {
+        let mut load = |name: &str| {
+            self.template_path(name)
+                .and_then(|path| self.template_text(&path))
+        };
+        let macro_entry = |item: rustpy_semantic::template_jinja::Item| {
+            let mut entry = lookup_item(&item.label, &item.detail);
+            entry.kind = CompletionKind::Function;
+            entry
+        };
+        if let Some((start, found)) =
+            rustpy_semantic::template_jinja::from_import_items(text, end, &mut load)
+        {
+            let prefix = &text[start..end];
+            let items = found
+                .into_iter()
+                .filter(|item| item.label.starts_with(prefix))
+                .map(macro_entry)
+                .collect();
+            return Some((start, items));
+        }
+        let (start, root, steps) = rustpy_semantic::template_context::member_path(text, end)?;
+        let prefix = &text[start..end];
+        if steps.is_empty() {
+            if let Some(found) = rustpy_semantic::template_jinja::alias_items(text, &root, &mut load)
+            {
+                let items = found
+                    .into_iter()
+                    .filter(|item| item.label.starts_with(prefix))
+                    .map(macro_entry)
+                    .collect();
+                return Some((start, items));
+            }
+        }
+        let path = self.tabs[index].state.path.as_ref()?;
+        let (query, files) = self.template_context_analysis()?;
+        let items = rustpy_semantic::template_context::members(&query, &files, path, &root, &steps)
+            .into_iter()
+            .filter(|item| item.label.starts_with(prefix))
+            .collect();
+        Some((start, items))
     }
     pub(super) fn poll_basic_completion(&mut self, ctx: &egui::Context) {
         let Some(job) = self.basic_completion_ui.packages.as_ref() else {
@@ -912,5 +1012,26 @@ mod basic_document_tests {
         let (_, items) = template_items(text, text.len()).expect("template expression");
         assert!(items.iter().any(|item| item.label == "customer"));
         assert!(template_items("ordinary prose", 14).is_none());
+    }
+    #[test]
+    fn jinja_tests_follow_is_and_macros_fit_expression_positions() {
+        let text = "{% if loop.index is not div";
+        let (start, items) = template_items(text, text.len()).expect("test names");
+        assert_eq!(&text[start..], "div");
+        assert_eq!(
+            items.iter().map(|item| item.label.as_str()).collect::<Vec<_>>(),
+            ["divisibleby"]
+        );
+        let text = "{{ value is ";
+        let (_, items) = template_items(text, text.len()).expect("test names");
+        assert!(items.iter().any(|item| item.label == "defined"));
+        assert!(items.iter().all(|item| item.detail == "Jinja test"));
+        let text = "{{ this";
+        let (_, items) = template_items(text, text.len()).unwrap();
+        assert!(!items.iter().any(|item| item.detail == "Jinja test"));
+        assert!(template_expression_position("{{ fo", 3));
+        assert!(template_expression_position("{% call fo", 8));
+        assert!(!template_expression_position("{%- ca", 4));
+        assert!(!template_expression_position("plain", 2));
     }
 }

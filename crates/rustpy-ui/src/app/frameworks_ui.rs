@@ -692,12 +692,115 @@ impl IdeApp {
 }
 
 impl IdeApp {
+    /// A literal template name resolved like `{% import %}`/`{% include %}`:
+    /// configured template folders first, then any `templates` folder.
+    pub(super) fn template_path(&self, name: &str) -> Option<PathBuf> {
+        if !rustpy_semantic::framework_templates::safe(name) {
+            return None;
+        }
+        let project = self.project.as_ref()?;
+        let mut directories = project
+            .tree
+            .template_dirs
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        directories.push(project.root.join("templates"));
+        let paths = self.project_files();
+        let link = rustpy_semantic::framework_templates::Link {
+            kind: "import".into(),
+            name: name.into(),
+            range: TextRange::empty(TextSize::new(0)),
+        };
+        let depth = Path::new(name).components().count();
+        rustpy_semantic::framework_templates::target(&link, &paths, &directories)
+            .cloned()
+            .or_else(|| {
+                paths
+                    .iter()
+                    .find(|path| {
+                        path.ends_with(name)
+                            && path
+                                .ancestors()
+                                .nth(depth)
+                                .and_then(Path::file_name)
+                                .is_some_and(|folder| folder == "templates")
+                    })
+                    .cloned()
+            })
+    }
+    /// Current text of a template: the open buffer, else the bounded file.
+    pub(super) fn template_text(&self, path: &Path) -> Option<String> {
+        if let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.state.path.as_deref() == Some(path))
+        {
+            return Some(tab.state.doc.text());
+        }
+        std::fs::metadata(path)
+            .ok()
+            .filter(|meta| meta.len() <= 2 * 1024 * 1024)?;
+        std::fs::read_to_string(path).ok()
+    }
+    /// Go to the definition of the Jinja2 macro referenced at `offset`
+    /// (same-file call, `alias.name()` or a `from ... import` name).
+    pub(super) fn jinja_macro_navigation(&mut self, offset: TextSize) -> bool {
+        let Some(index) = self.active else {
+            return false;
+        };
+        if self.tabs[index].state.language != Language::Template {
+            return false;
+        }
+        let text = self.tabs[index].state.doc.text();
+        let Some(target) =
+            rustpy_semantic::template_jinja::reference_at(&text, usize::from(offset))
+        else {
+            return false;
+        };
+        let location = match target {
+            rustpy_semantic::template_jinja::MacroTarget::Local(name) => self.tabs[index]
+                .state
+                .path
+                .clone()
+                .zip(rustpy_semantic::template_jinja::definition(&text, &name)),
+            rustpy_semantic::template_jinja::MacroTarget::Imported { template, name } => {
+                self.template_path(&template).map(|path| {
+                    let range = self
+                        .template_text(&path)
+                        .and_then(|source| {
+                            rustpy_semantic::template_jinja::definition(&source, &name)
+                        })
+                        .unwrap_or(TextRange::empty(TextSize::new(0)));
+                    (path, range)
+                })
+            }
+        };
+        let Some((path, range)) = location else {
+            self.set_status("Cannot find macro definition");
+            return true;
+        };
+        self.navigate_locations(
+            vec![features::Location {
+                path,
+                range,
+                is_stub: false,
+            }],
+            "Cannot find macro definition",
+        );
+        true
+    }
     pub(super) fn framework_template_related(&mut self) -> bool {
         let Some(index) = self.active else {
             return false;
         };
         let head = self.tabs[index].state.primary().head();
         if self.template_url_declaration(head) {
+            return true;
+        }
+        if self.tabs[index].state.language == Language::Template
+            && self.jinja_macro_navigation(head)
+        {
             return true;
         }
         let Some(_path) = self.tabs[index].state.path.clone() else {

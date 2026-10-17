@@ -3128,6 +3128,9 @@ impl IdeApp {
         if self.template_url_declaration(offset) {
             return;
         }
+        if self.jinja_macro_navigation(offset) {
+            return;
+        }
         if self.web_navigation(offset) {
             return;
         }

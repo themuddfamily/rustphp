@@ -263,3 +263,48 @@ fn static_framework_render_contexts_follow_real_imports_and_unsaved_sources() {
             .any(|name| name == "retired")
     );
 }
+
+#[test]
+fn template_member_completion_infers_render_context_values_and_loop_elements() {
+    use rustpy_semantic::template_context::{member_path, members, Step};
+    let (root,db,_file,_at)=project("value=1\n$0","main.py",&[
+        ("models.py","class Author:\n    name: str = ''\nclass Book:\n    title: str = ''\n    author: Author = Author()\n    def summary(self) -> str: return ''\n"),
+        ("app.py","from flask import render_template\nfrom models import Book\ndef view():\n    books: list[Book] = []\n    return render_template('shop/list.html', featured=Book(), books=books)\n"),
+        ("views.py","from django.shortcuts import render\nfrom models import Book\ndef view(request):\n    return render(request, 'shop/detail.html', {'book': Book()})\n"),
+    ]);
+    let files = ["app.py", "views.py"].map(|name| root.path().join(name));
+    let list = root.path().join("templates/shop/list.html");
+    let labels = |items: Vec<rustpy_semantic::features::CompletionItem>| {
+        items.into_iter().map(|item| (item.label.to_string(), item.insert)).collect::<Vec<_>>()
+    };
+    let found = labels(members(&db, &files, &list, "featured", &[]));
+    assert!(found.iter().any(|(label, _)| label == "title"));
+    assert!(found.iter().any(|(label, insert)| label == "summary" && insert == "summary()"));
+    assert!(!found.iter().any(|(label, _)| label.starts_with('_')));
+    let found = labels(members(&db, &files, &list, "featured", &[Step::Attribute("author".into())]));
+    assert!(found.iter().any(|(label, _)| label == "name"));
+    let found = labels(members(&db, &files, &list, "books", &[Step::Iterate]));
+    assert!(found.iter().any(|(label, _)| label == "title"));
+    // Django renders call methods without parentheses.
+    let detail = root.path().join("templates/shop/detail.html");
+    let found = labels(members(&db, &files, &detail, "book", &[]));
+    assert!(found.iter().any(|(label, insert)| label == "summary" && insert == "summary"));
+    assert!(members(&db, &files, &detail, "missing", &[]).is_empty());
+
+    let text = "{% for b in books %}{% for a in b.authors %}{{ a.na";
+    let (start, root_name, steps) = member_path(text, text.len()).unwrap();
+    assert_eq!(&text[start..], "na");
+    assert_eq!(root_name, "books");
+    assert_eq!(
+        steps,
+        [Step::Iterate, Step::Attribute("authors".into()), Step::Iterate]
+    );
+    let text = "{% for b in books %}{% endfor %}{{ b.";
+    assert_eq!(member_path(text, text.len()).unwrap().1, "b");
+    let text = "{{ featured.author.";
+    let (_, root_name, steps) = member_path(text, text.len()).unwrap();
+    assert_eq!((root_name.as_str(), steps), ("featured", vec![Step::Attribute("author".into())]));
+    assert!(member_path("{{ call().", 10).is_none());
+    assert!(member_path("{{ loop.", 8).is_none());
+    assert!(member_path("{{ featured }}", 12).is_none());
+}
