@@ -7,11 +7,14 @@ from acceptance import evaluate, percentile
 def native_trace():
     run = dict(app_pid=40,app_pid_verified=True,app_executable_sha256="frozen-sha",binary_sha256="frozen-sha",app_start_epoch_ns=1_000_000_000,start_epoch_ns=500_000_000,returncode=0,timed_out=False,gui_route="scripts/smoke.sh",
                renderer="software",stage="native10k",peak_app_rss_bytes=800_000_000,peak_app_tree_rss_bytes=900_000_000,peak_tree_rss_bytes=950_000_000,
-               watcher_path="/fixture/external.py",watcher_write_epoch_ns=5_000_000_000)
+               watcher_path="/fixture/external.py",watcher_write_epoch_ns=5_000_000_000,
+               script_steps=["start","typing","power-save-on","power-save-off","invalidate-caches","end"])
     rows = []
     def add(kind,data,ns=2_000_000_000):
         rows.append(dict(schema=1,pid=40,epoch_ns=ns,kind=kind,data=data))
     add("first_frame",{})
+    for label in run["script_steps"]:
+        add("script_step",dict(label=label))
     add("renderer",dict(renderer="llvmpipe (LLVM 18.1)",vendor="Mesa"))
     add("index",dict(busy=True,files=0,generation=0))
     add("frame",dict(ms=5,input=False))
@@ -103,4 +106,36 @@ class NativeAcceptanceContracts(unittest.TestCase):
     def test_cold_start_uses_application_birth_while_retaining_wrapper_start(self):
         rows,run=native_trace()
         run["start_epoch_ns"] = 1
+        self.assertEqual(evaluate(rows,run)["status"],"pass")
+
+    def test_unreached_script_steps_fail_explicitly(self):
+        rows,run=native_trace()
+        rows=[r for r in rows if not (r["kind"]=="script_step" and r["data"]["label"] in ("invalidate-caches","end"))]
+        result=evaluate(rows,run)
+        self.assertEqual(result["status"],"fail")
+        checks={c["name"]:c for c in result["checks"]}
+        self.assertEqual(checks["script_steps_reached"]["observed"],{"not reached":["invalidate-caches","end"]})
+        self.assertEqual(checks["invalidate_caches"]["observed"],"not reached")
+        self.assertFalse(checks["invalidate_caches"]["passed"])
+        self.assertTrue(checks["power_save_suppresses_analysis"]["passed"])
+
+    def test_truncated_trace_fails_and_cap_is_configurable(self):
+        rows,run=native_trace()
+        run["trace_max_rows"]=len(rows)
+        self.assertEqual(evaluate(rows,run)["status"],"fail")
+        run["trace_max_rows"]=len(rows)+1
+        self.assertEqual(evaluate(rows,run)["status"],"pass")
+        rows.append(dict(schema=1,pid=40,epoch_ns=7_000_000_000,kind="trace_truncated",data={"max_rows":10}))
+        run["trace_max_rows"]=1_000_000
+        self.assertEqual(evaluate(rows,run)["status"],"fail")
+
+    def test_count_only_frames_still_measure_background_indexing(self):
+        rows,run=native_trace()
+        rows=[r for r in rows if r["kind"]!="frame"]
+        checks=lambda: {c["name"]:c for c in evaluate(rows,run)["checks"]}
+        self.assertFalse(checks()["background_indexing"]["passed"])
+        indexes=[r for r in rows if r["kind"]=="index"]
+        indexes[0]["data"]["frames"]=3
+        indexes[1]["data"]["frames"]=40
+        self.assertEqual(checks()["background_indexing"]["observed"],37)
         self.assertEqual(evaluate(rows,run)["status"],"pass")

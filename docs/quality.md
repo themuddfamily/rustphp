@@ -98,17 +98,51 @@ regression threshold without a measured baseline.
 
 ## Native and integration gates
 
-Headless egui is not a native-window test. Linux GUI acceptance uses the **unchanged**
-`scripts/smoke.sh`: it creates a private Xvfb, launches exactly
-`./target/debug/rustpy` and forces `LIBGL_ALWAYS_SOFTWARE=1`. Do not edit its binary
-path, use an external/real `DISPLAY`, or bypass the wrapper with the shared-target
-binary. Set isolated config/temp directories inside the existing RustPy temporary
+Headless egui is not a native-window test. Linux GUI acceptance uses
+`scripts/smoke.sh`: it creates a private Xvfb, launches `./target/debug/rustpy`
+(or `./target/release/rustpy` with `RUSTPY_SMOKE_PROFILE=release`) and forces
+`LIBGL_ALWAYS_SOFTWARE=1`. Do not use an external/real `DISPLAY` or bypass the
+wrapper with the shared-target binary. Its defaults (debug binary, 120 s timeout,
+fixed capture delay) are unchanged; `RUSTPY_SMOKE_TIMEOUT`, `RUSTPY_SMOKE_AWAIT_SCRIPT`
+and `RUSTPY_SMOKE_DEADLINE` are opt-in for long scripted measurements.
+Set isolated config/temp directories inside the existing RustPy temporary
 root and remove inherited `DISPLAY` and `WAYLAND_DISPLAY` from the child environment;
 the wrapper creates its own display. Before capture, the actual fixed-path binary's
 SHA must match the centrally verified build/`--binary` identity; the performance
 driver additionally checks the traced process executable SHA. A missing fixed-path
 binary or SHA mismatch makes this gate unavailable until centrally prepared, not a
 reason to change the wrapper or claim another binary was measured.
+
+### Performance driver
+
+`qa/performance/driver.py` (plan by default, `--execute` only at the final stage):
+
+- **Cores and workers.** `--cores` is the CPU-affinity cap of the driver and all
+  children (default 10, the shared PC's current cap); `--workers` sets the
+  background analysis pool via `RUSTPY_BACKGROUND_THREADS` (default cores − 1, the
+  IDE's own reservation of one core for the UI thread). The roadmap asks for
+  "parallel analysis across cores" without naming a core count, so the million-line
+  target is measured with the multi-core default; a 2-core run leaves one worker
+  and is diagnostic only. Both values are recorded in `run.json`/`acceptance.json`.
+- **Million.** The release test binary is built first with
+  `cargo test --no-run --message-format=json` outside the 1 GB whole-tree watchdog
+  (or supplied as `--test-binary`), then only that binary runs under the watchdog
+  and the `--seconds` limit (default 300). `--memory-limit-bytes` adjusts the watchdog.
+- **Build profiles.** `--profile debug|release|both` (`--binary` for debug,
+  `--release-binary` for release). The roadmap latency/memory targets apply to the
+  **release** build, which is what users run; with `both`, the debug result is
+  reported alongside and labelled as not carrying the target.
+- **Script steps.** The input script records `mark` steps in the trace; the capture
+  waits for the whole script up to `--seconds` (60..900) and `--step-scale` stretches
+  its waits. A step that never ran is reported as "not reached" and fails, as do the
+  checks that depend on it (typing/completion, Power Save, Invalidate Caches).
+- **Trace volume.** `--trace-max-rows` (default 1,000,000) caps the trace, and a
+  capped trace ends with an explicit `trace_truncated` row that fails acceptance.
+  Kinds in `--trace-count-only` (default `frame`) are only counted
+  (`suppressed_counts` rows); `index` rows carry the frame total, so background
+  indexing stays measurable.
+- `cargo bench --locked` for `qa/` needs the refreshed `qa/Cargo.lock` from the
+  quality-gates branch; this driver does not use those lockfiles.
 
 A scripted capture can use `--input-script qa/ui-smoke.txt --screenshot <capture.png>`
 through that wrapper; the authored script opens Find Action and Settings without

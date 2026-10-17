@@ -10,7 +10,9 @@
 //! usage search returned only when a 45 s project inspection had ended.
 //!
 //! The pool has one thread fewer than the machine has cores (at least
-//! one), so the UI thread always has a core to itself.
+//! one), so the UI thread always has a core to itself. Measurements and
+//! headless workloads can set `RUSTPY_BACKGROUND_THREADS` to an explicit
+//! worker count instead.
 
 use std::sync::OnceLock;
 
@@ -22,7 +24,8 @@ pub const THREAD_NAME: &str = "bg-scan";
 pub fn background_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
     POOL.get_or_init(|| {
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).saturating_sub(1).max(1);
+        let available = std::thread::available_parallelism().map_or(2, |n| n.get());
+        let threads = background_threads(std::env::var("RUSTPY_BACKGROUND_THREADS").ok().as_deref(), available);
         match rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("{THREAD_NAME}-{i}")).build() {
             Ok(pool) => Some(pool),
             Err(e) => {
@@ -32,6 +35,15 @@ pub fn background_pool() -> Option<&'static rayon::ThreadPool> {
         }
     })
     .as_ref()
+}
+
+/// Worker count: an explicit positive `RUSTPY_BACKGROUND_THREADS`, else one
+/// fewer than the `available` cores (at least one).
+fn background_threads(explicit: Option<&str>, available: usize) -> usize {
+    explicit
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|threads| *threads > 0)
+        .unwrap_or_else(|| available.saturating_sub(1).max(1))
 }
 
 /// Runs `op` in the [`background_pool`], so the parallel iterators it uses
@@ -51,6 +63,16 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn worker_count_is_explicit_or_reserves_a_core_for_the_ui() {
+        assert_eq!(background_threads(None, 10), 9);
+        assert_eq!(background_threads(None, 1), 1);
+        assert_eq!(background_threads(Some("10"), 2), 10);
+        for invalid in ["0", "", "many"] {
+            assert_eq!(background_threads(Some(invalid), 4), 3, "{invalid:?}");
+        }
+    }
 
     /// Blocks every worker of a pool until dropped (to show what does not need it).
     struct Saturated {
