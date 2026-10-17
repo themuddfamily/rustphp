@@ -385,10 +385,13 @@ fn text_line(t: &TextShape) -> Option<String> {
     if galley.text().is_empty() || t.opacity_factor <= 0.0 {
         return None;
     }
+    // An elided galley's width depends on the text it cut, which for paths
+    // includes the machine-specific part later replaced by placeholders.
+    let width = if galley.elided { "~".to_string() } else { num(galley.size().x) };
     let mut line = format!(
         "text {} {}x{} {:?}",
         pos(t.pos),
-        num(galley.size().x),
+        width,
         num(galley.size().y),
         galley.text()
     );
