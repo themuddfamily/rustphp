@@ -234,6 +234,15 @@ pub static REGISTRY: &[Inspection] = &[
         options: &[],
     },
     Inspection {
+        id: "JinjaTemplate",
+        name: "Jinja2 template",
+        group: "Frameworks and tools",
+        default_severity: Severity::Warning,
+        description_html: "<p>Reports Jinja2 filters and tests that are neither builtin nor statically registered by the project, and macros imported from a template that does not define them. Projects with dynamic registrations are not judged.</p>",
+        cleanup: false,
+        options: &[],
+    },
+    Inspection {
         id: "PytestUnknownFixture",
         name: "Unknown pytest fixture",
         group: "Frameworks and tools",

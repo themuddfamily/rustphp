@@ -35,6 +35,7 @@ pub mod static_cond;
 mod stub_annotations;
 pub mod stub_docs;
 pub mod template_context;
+pub mod template_jinja;
 pub mod types;
 pub mod typeshed;
 pub mod usages;

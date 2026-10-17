@@ -1621,7 +1621,7 @@ fn relative_package_dir(
     }
 }
 
-fn member_item(inf: &Inferer<'_>, base: &Type, name: &SmolStr, ty: &Type) -> CompletionItem {
+pub(crate) fn member_item(inf: &Inferer<'_>, base: &Type, name: &SmolStr, ty: &Type) -> CompletionItem {
     let kind = match ty {
         Type::Class(..) => CompletionKind::Class,
         Type::Module(_) => CompletionKind::Module,

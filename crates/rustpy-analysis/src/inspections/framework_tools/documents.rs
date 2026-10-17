@@ -203,6 +203,7 @@ pub fn inspect_with_inputs(source: &str, path: &Path, inputs: &Inputs) -> Vec<Pr
     {
         django_template(source, inputs, &mut out);
     }
+    super::jinja::inspect(source, path, inputs, &mut out);
     if matches!(
         ext,
         "json" | "json5" | "jsonc" | "jsonl" | "ndjson" | "yaml" | "yml" | "toml"

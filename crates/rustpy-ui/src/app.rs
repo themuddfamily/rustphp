@@ -3119,6 +3119,9 @@ impl IdeApp {
     }
 
     fn go_to_declaration(&mut self, offset: TextSize) {
+        if self.jinja_macro_navigation(offset) {
+            return;
+        }
         if self.web_navigation(offset) {
             return;
         }

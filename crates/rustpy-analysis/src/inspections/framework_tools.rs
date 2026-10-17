@@ -13,6 +13,7 @@ use std::{
 };
 pub mod documents;
 mod embedded;
+mod jinja;
 mod packages;
 mod pytest;
 mod schema_engine;
