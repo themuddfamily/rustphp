@@ -283,6 +283,9 @@ impl IdeShell {
     fn waiting_ui(&mut self, ui: &mut egui::Ui) {
         ui.ctx()
             .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if self.quit.active() {
+            self.app.paint_quit_backdrop(ui.ctx());
+        }
         ui.vertical_centered(|ui| {
             crate::a11y::spinner(ui);
             if self.quit.active() {

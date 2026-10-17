@@ -978,6 +978,12 @@ pub struct IdeApp {
     workspace_client: Option<workspace_ui::WorkspaceClient>,
     coordinated_quit: Option<window_lifecycle::WindowQuit>,
     coordinated_quit_committed: bool,
+    /// Image of the last ordinary frame, painted behind the Quit prompt.
+    quit_backdrop: Option<egui::TextureHandle>,
+    quit_backdrop_wanted: bool,
+    /// File > Exit waits for this frame to pass so the frame after it, still
+    /// ordinary, is captured as the Quit backdrop.
+    shell_quit_after_frame: Option<u64>,
     shell_managed_window: bool,
     shell_global_quit_requested: bool,
     shell_defer_committed_close: bool,
@@ -1271,6 +1277,9 @@ impl IdeApp {
             workspace_client: None,
             coordinated_quit: None,
             coordinated_quit_committed: false,
+            quit_backdrop: None,
+            quit_backdrop_wanted: false,
+            shell_quit_after_frame: None,
             shell_managed_window: false,
             shell_global_quit_requested: false,
             shell_defer_committed_close: false,
@@ -6078,6 +6087,9 @@ impl IdeApp {
             Exit => {
                 if self.shell_managed_window {
                     self.shell_global_quit_requested = true;
+                    // eframe captures the frame after this one: keep it ordinary.
+                    Self::send_quit_backdrop_capture(ctx);
+                    self.shell_quit_after_frame = Some(self.frame_count + 1);
                 } else {
                     self.request_exit();
                 }
@@ -12098,6 +12110,7 @@ impl eframe::App for IdeApp {
             self.coordinated_quit_guard_ui(ui.ctx());
             return;
         }
+        self.capture_quit_backdrop(ui.ctx());
         self.reconcile_document_markers();
         crate::i18n::sync_language(ui.ctx(), &self.settings.appearance.language);
         rustpy_i18n::regional::configure(
@@ -12852,7 +12865,9 @@ impl eframe::App for IdeApp {
             }
             let shot = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
-                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    egui::Event::Screenshot {
+                        image, user_data, ..
+                    } if !window_lifecycle::is_quit_backdrop(user_data) => Some(image.clone()),
                     _ => None,
                 })
             });
