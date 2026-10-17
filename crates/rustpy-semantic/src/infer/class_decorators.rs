@@ -36,7 +36,8 @@ impl Inferer<'_> {
             }
             let identity = metadata == Some(true)
                 || dataclass
-                || self.unresolved_attrs_synthesis_decorator(file, &class, &expression);
+                || self.unresolved_attrs_synthesis_decorator(file, &class, &expression)
+                || self.total_ordering_decorator(file, &expression);
             // Identity metadata is handled before signature inference: intrinsic
             // builtins.type/object themselves carry @disjoint_base, and querying
             // its type-bound signature here would re-enter those same classes.

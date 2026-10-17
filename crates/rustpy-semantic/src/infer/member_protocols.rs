@@ -784,6 +784,12 @@ impl Inferer<'_> {
                 return Some(value);
             }
         }
+        if matches!(receiver, Type::Instance(..) | Type::SelfType(_)) {
+            // `@dataclass(order=True)`, attrs ordering, `functools.total_ordering`.
+            if let Some(value) = self.synthesized_ordering_member(receiver, name) {
+                return Some(value);
+            }
+        }
         let (class, arguments) = match receiver {
             Type::Instance(class, arguments) => (class.clone(), arguments.clone()),
             Type::SelfType(class) | Type::Literal(LiteralValue::EnumMember { class, .. }) => {

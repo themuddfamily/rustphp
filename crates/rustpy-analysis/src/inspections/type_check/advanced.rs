@@ -119,6 +119,13 @@ fn slot(inf: &Inferer<'_>, ty: &Type, name: &str) -> Option<bool> {
             }
         }
     }
+    // `@dataclass(order=True)`, attrs ordering, `functools.total_ordering`.
+    if inf
+        .synthesized_ordering_member(&Type::Class(c.clone(), Vec::new()), name)
+        .is_some()
+    {
+        return Some(true);
+    }
     if inf
         .synth_spec(&c)
         .is_some_and(|s| s.kind == rustpy_semantic::infer::SynthKind::NamedTuple)
