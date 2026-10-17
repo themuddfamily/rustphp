@@ -1,6 +1,7 @@
 //! Type inference (roadmap §2.2 "Type inference", "Narrowing" basics).
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
@@ -136,8 +137,9 @@ pub struct Inferer<'a> {
     member_protocol_depth: std::cell::Cell<usize>,
     functools_values: RefCell<FxHashMap<ClassRef, partial_helpers::FunctoolsValue>>,
     /// Per-consumer captured source/epoch identity, never mixed into FileInfo.
-    pub(crate) scope_flow_cache: RefCell<ScopeFlowCache>,
-    pub(crate) terminal_authority_cache: RefCell<Vec<Arc<crate::flow::CapturedAuthority>>>,
+    /// Shared with [`Inferer::flow_session`] sessions (flow never infers).
+    pub(crate) scope_flow_cache: Rc<RefCell<ScopeFlowCache>>,
+    pub(crate) terminal_authority_cache: Rc<RefCell<Vec<Arc<crate::flow::CapturedAuthority>>>>,
     /// Interactive work (completion) stops inferring once this passes or the
     /// token is cancelled: see [`Inferer::with_budget`].
     budget: Option<(std::time::Instant, Option<rustpy_core::CancellationToken>)>,
@@ -181,6 +183,17 @@ const BUILTIN_SPECIAL: &[&str] = &[
 ];
 
 impl<'a> Inferer<'a> {
+    /// A fresh inference session (no type caches, overrides or budget) that
+    /// shares this Inferer's flow caches. Flow results never depend on
+    /// inference state; without sharing, every isolated expected-type query
+    /// re-walked its whole scope, which is quadratic in module size.
+    pub(crate) fn flow_session(&self) -> Inferer<'a> {
+        let mut session = Inferer::new(self.db);
+        session.scope_flow_cache = Rc::clone(&self.scope_flow_cache);
+        session.terminal_authority_cache = Rc::clone(&self.terminal_authority_cache);
+        session
+    }
+
     pub fn new(db: &'a Analysis) -> Self {
         Self {
             db,
@@ -200,8 +213,8 @@ impl<'a> Inferer<'a> {
             enum_query_file: RefCell::new(None),
             member_protocol_depth: std::cell::Cell::new(0),
             functools_values: RefCell::new(FxHashMap::default()),
-            scope_flow_cache: RefCell::new(FxHashMap::default()),
-            terminal_authority_cache: RefCell::new(Vec::new()),
+            scope_flow_cache: Rc::new(RefCell::new(FxHashMap::default())),
+            terminal_authority_cache: Rc::new(RefCell::new(Vec::new())),
             budget: None,
             spent: std::cell::Cell::new(false),
         }

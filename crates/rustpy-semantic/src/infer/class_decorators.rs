@@ -328,14 +328,29 @@ impl Inferer<'_> {
         {
             return false;
         }
+        // The bounded scan below answers `true` at the first node that
+        // retires the member (or exhausts a budget), whatever `before` is:
+        // remember that point once per source version instead of rescanning
+        // the file prefix for every decorator/factory query.
+        if let Some(point) = file.member_retirements.lock().get(member) {
+            return point.is_some_and(|point| point < before);
+        }
+        let point = Self::member_retirement_point(file, member);
+        file.member_retirements
+            .lock()
+            .insert(SmolStr::new(member), point);
+        point.is_some_and(|point| point < before)
+    }
+
+    /// Start of the first node (in preorder) at which an earlier write may
+    /// have replaced `member`, or at which the scan budget runs out.
+    fn member_retirement_point(file: &Arc<FileInfo>, member: &str) -> Option<TextSize> {
         let mut nodes = 16_384usize;
         let mut targets = 4_096usize;
         for node in file.parse.syntax_node().descendants() {
-            if node.text_range().start() >= before {
-                break;
-            }
+            let point = node.text_range().start();
             if nodes == 0 {
-                return true;
+                return Some(point);
             }
             nodes -= 1;
             let written = if let Some(assignment) = ast::AssignStmt::cast(node.clone()) {
@@ -346,7 +361,7 @@ impl Inferer<'_> {
                     .take(targets + 2)
                     .collect();
                 if expressions.len() > targets + 1 {
-                    return true;
+                    return Some(point);
                 }
                 expressions.pop();
                 expressions
@@ -366,11 +381,11 @@ impl Inferer<'_> {
             };
             for target in written {
                 if Self::target_retires_member(target, member, &mut targets, 0) {
-                    return true;
+                    return Some(point);
                 }
             }
         }
-        false
+        None
     }
 
     fn target_retires_member(

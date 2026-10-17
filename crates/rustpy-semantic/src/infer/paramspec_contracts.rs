@@ -75,27 +75,54 @@ impl Inferer<'_> {
         wanted: &str,
         seen: &mut FxHashSet<(FileId, BindingId)>,
     ) -> bool {
-        if seen.len() >= 16 || !self.parameter_namespace_admitted(file, expression, wanted) {
+        if seen.len() >= 16 {
             return false;
         }
-        match expression.clone().unparen() {
-            ast::Expr::Name(name) => {
-                let scope = self.scope_of(file, name.syntax());
-                if let Some(flow_scope) = (!file.is_stub)
-                    .then(|| crate::flow::flow_scope(file, scope))
-                    .flatten()
-                {
-                    let flow = self.scope_flow(file, flow_scope);
-                    if let Some(reaches) = flow.refs.get(&name.text_range().start()) {
-                        return !reaches.is_empty()
-                            && reaches.iter().all(|reach| {
-                                reach.binding.is_some_and(|id| {
-                                    self.parameter_symbol_binding(file, id, wanted, seen)
-                                })
-                            });
+        // The namespace scan visits up to 4096 nodes of the file. Answer the
+        // (pure) symbol question first: almost every callee is not a symbol.
+        let symbol = 'symbol: {
+            match expression.clone().unparen() {
+                ast::Expr::Name(name) => {
+                    let scope = self.scope_of(file, name.syntax());
+                    if let Some(flow_scope) = (!file.is_stub)
+                        .then(|| crate::flow::flow_scope(file, scope))
+                        .flatten()
+                    {
+                        let flow = self.scope_flow(file, flow_scope);
+                        if let Some(reaches) = flow.refs.get(&name.text_range().start()) {
+                            break 'symbol !reaches.is_empty()
+                                && reaches.iter().all(|reach| {
+                                    reach.binding.is_some_and(|id| {
+                                        self.parameter_symbol_binding(file, id, wanted, seen)
+                                    })
+                                });
+                        }
                     }
+                    self.resolve_name(file, scope, &name.name_text())
+                        .is_some_and(|definition| {
+                            self.parameter_symbol_binding(
+                                &definition.file,
+                                definition.binding,
+                                wanted,
+                                seen,
+                            )
+                        })
                 }
-                self.resolve_name(file, scope, &name.name_text())
+                ast::Expr::Attribute(attribute) => {
+                    let Some(object) = attribute.object() else {
+                        return false;
+                    };
+                    let Type::Module(id) = self.type_of_expr(file, &object) else {
+                        return false;
+                    };
+                    let Some(module) = self.db.file(id) else {
+                        return false;
+                    };
+                    self.resolve_name(
+                        &module,
+                        module.scopes.module_scope(),
+                        &attribute.attr_text(),
+                    )
                     .is_some_and(|definition| {
                         self.parameter_symbol_binding(
                             &definition.file,
@@ -104,33 +131,11 @@ impl Inferer<'_> {
                             seen,
                         )
                     })
+                }
+                _ => false,
             }
-            ast::Expr::Attribute(attribute) => {
-                let Some(object) = attribute.object() else {
-                    return false;
-                };
-                let Type::Module(id) = self.type_of_expr(file, &object) else {
-                    return false;
-                };
-                let Some(module) = self.db.file(id) else {
-                    return false;
-                };
-                self.resolve_name(
-                    &module,
-                    module.scopes.module_scope(),
-                    &attribute.attr_text(),
-                )
-                .is_some_and(|definition| {
-                    self.parameter_symbol_binding(
-                        &definition.file,
-                        definition.binding,
-                        wanted,
-                        seen,
-                    )
-                })
-            }
-            _ => false,
-        }
+        };
+        symbol && self.parameter_namespace_admitted(file, expression, wanted)
     }
     fn parameter_symbol_binding(
         &self,

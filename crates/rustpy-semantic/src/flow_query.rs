@@ -23,12 +23,12 @@ impl CapturedAuthority {
         self.epoch == epoch && Arc::ptr_eq(&self.file, file) && self.current(db)
     }
     fn current(&self, db: &Analysis) -> bool {
-        db.revision_excluding(&self.file.path) == self.epoch
+        db.revision_excluding_file(&self.file) == self.epoch
             && db
-                .file(self.file.id)
+                .file_recently_checked(self.file.id)
                 .is_some_and(|current| Arc::ptr_eq(&current, &self.file))
             && self.authority.is_current(db)
-            && db.revision_excluding(&self.file.path) == self.epoch
+            && db.revision_excluding_file(&self.file) == self.epoch
     }
 }
 
@@ -36,9 +36,9 @@ pub(crate) fn capture_authority(
     db: &Analysis,
     file: &Arc<FileInfo>,
 ) -> Option<Arc<CapturedAuthority>> {
-    let epoch = db.revision_excluding(&file.path);
+    let epoch = db.revision_excluding_file(file);
     if !db
-        .file(file.id)
+        .file_recently_checked(file.id)
         .is_some_and(|current| Arc::ptr_eq(&current, file))
     {
         return None;

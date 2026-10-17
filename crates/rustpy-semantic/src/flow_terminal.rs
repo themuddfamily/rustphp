@@ -398,12 +398,7 @@ impl Walker<'_> {
             }
         }
         if matches!(binding.kind, BindingKind::Assignment) {
-            let range = binding.value?;
-            let expression = root
-                .descendants()
-                .filter_map(ast::Expr::cast)
-                .find(|expr| expr.syntax().text_range() == range)?
-                .unparen();
+            let expression = self.expression_at(file, binding.value?)?;
             if let ast::Expr::Call(call) = &expression {
                 if member.is_none() {
                     return self.declared_instance_contract(file, id, call, seen);

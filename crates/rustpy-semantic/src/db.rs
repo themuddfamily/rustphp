@@ -95,6 +95,10 @@ pub struct FileInfo {
     /// Names of this version's `@deprecated` definitions, computed on demand
     /// (`PyDeprecation` consults every loaded file on each inspection).
     pub(crate) deprecated_names: std::sync::OnceLock<Vec<smol_str::SmolStr>>,
+    /// Member name → first offset from which an earlier write may have
+    /// replaced that namespace member (see `namespace_member_retired`).
+    pub(crate) member_retirements:
+        parking_lot::Mutex<FxHashMap<smol_str::SmolStr, Option<rustpy_core::TextSize>>>,
     /// Content-derived declarations, shared by hierarchy and navigation queries.
     /// Lives on the immutable source version, so edits cannot reuse stale ranges.
     class_declarations: std::sync::OnceLock<Vec<crate::types::ClassRef>>,
@@ -149,6 +153,7 @@ impl FileInfo {
             last_used: AtomicU64::new(0),
             flow: Default::default(),
             deprecated_names: std::sync::OnceLock::new(),
+            member_retirements: Default::default(),
             class_declarations: std::sync::OnceLock::new(),
         }
     }
@@ -191,6 +196,7 @@ impl FileInfo {
             last_used: AtomicU64::new(0),
             flow: Default::default(),
             deprecated_names: std::sync::OnceLock::new(),
+            member_retirements: Default::default(),
             class_declarations: std::sync::OnceLock::new(),
         }
     }
@@ -361,6 +367,14 @@ pub enum SnapshotError {
 }
 
 /// Thread-safe analysis world.
+/// See [`Analysis::batch_reads`].
+pub struct BatchReads<'a>(&'a Analysis);
+impl Drop for BatchReads<'_> {
+    fn drop(&mut self) {
+        self.0.batch_reads.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 pub struct Analysis {
     pub resolver: ModuleResolver,
     files: RwLock<Files>,
@@ -369,6 +383,8 @@ pub struct Analysis {
     native_state: RwLock<Arc<crate::native_state::NativeState>>,
     runtime_docs: RwLock<Arc<crate::runtime_docs::RuntimeDocs>>,
     analyze_doc_comments: AtomicBool,
+    /// Live [`BatchReads`] guards.
+    batch_reads: AtomicUsize,
     clock: Instant,
     max_files: AtomicUsize,
     max_bytes: AtomicUsize,
@@ -410,7 +426,19 @@ impl Analysis {
             import_graph: RwLock::new(None),
             runtime_docs: RwLock::new(Arc::default()),
             analyze_doc_comments: AtomicBool::new(true),
+            batch_reads: AtomicUsize::new(0),
         }
+    }
+
+    /// While the returned guard lives, explicit accesses of a disk file
+    /// ([`Analysis::file`], [`Analysis::file_for_path`]) trust a copy whose
+    /// content was verified within the last recheck interval, as module
+    /// lookups always do, instead of reading and hashing the whole file again.
+    /// Batch passes (project inspection) query the same files thousands of
+    /// times; re-reading each time made them quadratic in the file size.
+    pub fn batch_reads(&self) -> BatchReads<'_> {
+        self.batch_reads.fetch_add(1, Ordering::Relaxed);
+        BatchReads(self)
     }
 
     /// Configure explicit user stub roots before sharing this database. Resolver
@@ -886,6 +914,25 @@ impl Analysis {
         self.world_changed();
     }
 
+    /// Like [`Analysis::file`], but a disk file verified within the last
+    /// recheck interval is returned without reading and hashing it again
+    /// (the policy module lookups already use). Flow-cache currency checks
+    /// run several times per query; forcing a full re-read for each one made
+    /// inspection quadratic in the file size.
+    pub(crate) fn file_recently_checked(&self, id: FileId) -> Option<Arc<FileInfo>> {
+        let cached = self.files.read().by_id.get(&id).cloned();
+        match cached {
+            Some(file) => self.fresh(file, false),
+            None => self.file(id),
+        }
+    }
+
+    /// [`Analysis::revision_excluding`] for the path of a database-owned
+    /// [`FileInfo`], which is already normalized: no filesystem calls.
+    pub(crate) fn revision_excluding_file(&self, file: &FileInfo) -> u64 {
+        self.revisions.lock().excluding(&file.path)
+    }
+
     pub fn file(&self, id: FileId) -> Option<Arc<FileInfo>> {
         let (cached, evicted) = {
             let files = self.files.read();
@@ -1013,6 +1060,7 @@ impl Analysis {
         if f.last_used.load(Ordering::Relaxed) != now {
             f.last_used.store(now, Ordering::Relaxed);
         }
+        let force = force && self.batch_reads.load(Ordering::Relaxed) == 0;
         if !force && now.saturating_sub(f.checked_ms.load(Ordering::Relaxed)) < RECHECK_MS {
             return Some(f);
         }
@@ -1027,11 +1075,14 @@ impl Analysis {
         } else {
             None
         };
-        let settled = stamp.as_ref().and_then(|stamp| stamp.mtime).is_some_and(|mtime| {
-            SystemTime::now()
-                .duration_since(mtime)
-                .is_ok_and(|age| age > RACY_STAMP)
-        });
+        let settled = stamp
+            .as_ref()
+            .and_then(|stamp| stamp.mtime)
+            .is_some_and(|mtime| {
+                SystemTime::now()
+                    .duration_since(mtime)
+                    .is_ok_and(|age| age > RACY_STAMP)
+            });
         if library && settled && stamp == f.disk_stamp && f.stable_stamp.load(Ordering::Relaxed) {
             f.checked_ms.store(now, Ordering::Relaxed);
             return Some(f);
@@ -2091,6 +2142,24 @@ mod tests {
             .current_text(&package.join("uncaptured.py"))
             .is_none());
         assert!(!frozen.complete());
+    }
+
+    #[test]
+    fn batch_reads_trust_a_recent_content_check_until_the_guard_drops() {
+        let dir = tempfile::TempDir::with_prefix("rustpy-batch-reads").unwrap();
+        let path = dir.path().join("m.py");
+        std::fs::write(&path, "x=1\n").unwrap();
+        let db = Analysis::for_project(dir.path());
+        let id = db.file_for_path(&path).unwrap().id;
+        let first = db.file(id).unwrap();
+        std::fs::write(&path, "x=2\n").unwrap();
+        {
+            let _batch = db.batch_reads();
+            // Verified moments ago: no re-read while the batch pass runs.
+            assert!(Arc::ptr_eq(&first, &db.file(id).unwrap()));
+            assert!(Arc::ptr_eq(&first, &db.file_for_path(&path).unwrap()));
+        }
+        assert_eq!(&*db.file(id).unwrap().text, "x=2\n");
     }
 
     #[test]

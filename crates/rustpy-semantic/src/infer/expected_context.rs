@@ -40,7 +40,7 @@ impl Inferer<'_> {
         {
             return Type::Unknown;
         }
-        let session = Inferer::new(self.db);
+        let session = self.flow_session();
         session.expected_context.active.set(true);
         session.expected_context.queries.set(512);
         session.expected_context.overrides.borrow_mut().extend(
@@ -271,7 +271,7 @@ impl Inferer<'_> {
             return None;
         }
         let scope = file.scopes.scope_for_node(lambda.text_range())?;
-        let session = Inferer::new(self.db);
+        let session = self.flow_session();
         session.expected_context.active.set(true);
         session
             .expected_context
