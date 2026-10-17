@@ -108,7 +108,7 @@ impl IdeApp {
                     ui.selectable_value(
                         &mut self.settings.native_ui.linux_provider,
                         provider,
-                        label,
+                        crate::i18n::tr_static(label),
                     );
                 }
             });
@@ -123,7 +123,7 @@ impl IdeApp {
                 &mut self.settings.native_ui.kdialog_program,
             ),
         ] {
-            ui.label(label);
+            ui.label(crate::i18n::tr_static(label));
             let mut text = selected
                 .as_ref()
                 .map(|path| path.to_string_lossy().into_owned())

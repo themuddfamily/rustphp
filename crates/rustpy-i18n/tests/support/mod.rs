@@ -622,6 +622,130 @@ pub fn tr_calls(toks: &[Tok]) -> Vec<String> {
     out
 }
 
+/// Widget calls that show a label, with the index of the label argument.
+const LABEL_WIDGETS: &[(&str, usize)] = &[
+    ("checkbox", 1),
+    ("label", 0),
+    ("button", 0),
+    ("small_button", 0),
+    ("heading", 0),
+    ("strong", 0),
+    ("small", 0),
+    ("weak", 0),
+    ("selectable_label", 1),
+    ("selectable_value", 2),
+    ("radio", 1),
+    ("radio_value", 2),
+    ("toggle_value", 1),
+    ("collapsing", 0),
+    ("on_hover_text", 0),
+];
+
+/// Labels written as a list a loop renders, e.g.
+///
+/// ```ignore
+/// for (label, value) in [("Shell integration", &mut p.shell_integration), …] {
+///     ui.checkbox(value, crate::i18n::tr_static(label));
+/// }
+/// ```
+///
+/// The literals at the tuple position (or the plain array elements) whose
+/// binding the loop body gives a widget as its label, or to `tr`/`tr_static`.
+/// Returns the translated labels and, separately, those a widget shows as
+/// they are (without a translation call).
+pub fn label_list_strings(toks: &[Tok]) -> (Vec<String>, Vec<String>) {
+    let (mut translated, mut untranslated) = (Vec::new(), Vec::new());
+    for i in 0..toks.len() {
+        if !is_ident(toks.get(i), "for") {
+            continue;
+        }
+        let Some(in_at) = first_from(toks, i + 1, i + 40, |j| is_ident(toks.get(j), "in")) else {
+            continue;
+        };
+        if !is_punct(toks.get(in_at + 1), '[') {
+            continue;
+        }
+        let array_end = closing(toks, in_at + 1);
+        if !is_punct(toks.get(array_end + 1), '{') {
+            continue;
+        }
+        let body_end = closing(toks, array_end + 1);
+        // Pattern bindings: per tuple position, or a single binding.
+        let names_of = |range: Range<usize>| -> Vec<String> {
+            toks[range]
+                .iter()
+                .filter_map(|t| match t {
+                    Tok::Ident(n) if n != "mut" && n != "ref" => Some(n.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let tuple = is_punct(toks.get(i + 1), '(') && closing(toks, i + 1) + 1 == in_at;
+        let positions: Vec<Vec<String>> = if tuple {
+            call_args(toks, i + 1).into_iter().map(names_of).collect()
+        } else {
+            vec![names_of(i + 1..in_at)]
+        };
+        // How the body uses each binding: (translated, shown as is).
+        let mut uses: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+        for j in array_end + 2..body_end {
+            let Some(Tok::Ident(f)) = toks.get(j) else {
+                continue;
+            };
+            if !is_punct(toks.get(j + 1), '(') || is_ident(toks.get(j.wrapping_sub(1)), "fn") {
+                continue;
+            }
+            let (index, is_tr) = if TR_FNS[..2].contains(&f.as_str()) {
+                (0, true)
+            } else if let Some((_, n)) = LABEL_WIDGETS.iter().find(|(w, _)| w == f) {
+                (*n, false)
+            } else {
+                continue;
+            };
+            let args = call_args(toks, j + 1);
+            let Some(arg) = args.get(index) else { continue };
+            let arg: Vec<&Tok> = toks[arg.clone()]
+                .iter()
+                .filter(|t| **t != Tok::Punct('&'))
+                .collect();
+            if let [Tok::Ident(name)] = arg.as_slice() {
+                let entry = uses.entry(name.clone()).or_default();
+                if is_tr {
+                    entry.0 = true;
+                } else {
+                    entry.1 = true;
+                }
+            }
+        }
+        if uses.is_empty() {
+            continue;
+        }
+        for element in call_args(toks, in_at + 1) {
+            let parts: Vec<Range<usize>> = if tuple {
+                if !is_punct(toks.get(element.start), '(') {
+                    continue;
+                }
+                call_args(toks, element.start)
+            } else {
+                vec![element]
+            };
+            for (names, part) in positions.iter().zip(parts) {
+                let Some(&(tr, shown)) = names.iter().find_map(|n| uses.get(n)) else {
+                    continue;
+                };
+                if let [Tok::Str(label)] = &toks[part] {
+                    if shown && !tr {
+                        untranslated.push(label.clone());
+                    } else {
+                        translated.push(label.clone());
+                    }
+                }
+            }
+        }
+    }
+    (translated, untranslated)
+}
+
 /// The `.rs` files under `dir`, recursively, sorted.
 fn rust_files(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = walkdir::WalkDir::new(dir)
@@ -662,6 +786,11 @@ pub struct UiStrings {
     pub tr_calls: Vec<String>,
     /// Ordinary central dialog labels/hints, including rich text.
     pub dialogs: Vec<String>,
+    /// Every `src/**/*.rs`: labels of lists rendered by a loop (see
+    /// [`label_list_strings`]).
+    pub label_lists: Vec<String>,
+    /// Label list entries a widget shows without a translation call.
+    pub untranslated_label_lists: Vec<String>,
     /// Dynamic Tip-of-the-Day catalog keys.
     pub tips: Vec<String>,
     /// Ordinary dialog literals rendered without a translation call.
@@ -687,8 +816,13 @@ impl UiStrings {
         let settings = tokenize(&read(&dir.join("src/app/settings_ui.rs"))?);
         let view = tokenize(&read(&dir.join("src/editor/view.rs"))?);
         let mut tr = Vec::new();
+        let (mut lists, mut untranslated_lists) = (Vec::new(), Vec::new());
         for file in rust_files(&dir.join("src")) {
-            tr.extend(tr_calls(&tokenize(&read(&file)?)));
+            let toks = tokenize(&read(&file)?);
+            tr.extend(tr_calls(&toks));
+            let (translated, shown) = label_list_strings(&toks);
+            lists.extend(translated);
+            untranslated_lists.extend(shown);
         }
         let menu = menu_strings(&app);
         let dialogs = dialog_strings(&app);
@@ -705,6 +839,8 @@ impl UiStrings {
             settings_tree: const_strings(&settings, "TREE"),
             tr_calls: dedup(tr),
             dialogs: dialogs.labels,
+            label_lists: dedup(lists.iter().chain(&untranslated_lists).cloned().collect()),
+            untranslated_label_lists: dedup(untranslated_lists),
             tips: const_strings(&app, "TIPS"),
             untranslated_dialogs: dialogs.untranslated,
             untranslated: menu.untranslated,
@@ -729,6 +865,7 @@ impl UiStrings {
                 &self.dialogs,
             ),
             ("Tip of the Day (app.rs TIPS)", &self.tips),
+            ("label lists (for … in [ … ] loops)", &self.label_lists),
         ]
     }
 

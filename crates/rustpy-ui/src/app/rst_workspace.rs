@@ -26,7 +26,7 @@ impl IdeApp {
                         ("Subsection ^", '^'),
                         ("Subsection \"", '"'),
                     ] {
-                        if ui.button(name).clicked() {
+                        if ui.button(crate::i18n::tr_static(name)).clicked() {
                             helper = Some(Helper::Section(character, false));
                             ui.close();
                         }
@@ -48,7 +48,7 @@ impl IdeApp {
                         ("Run Docutils", Action::RunDocutilsTask),
                         ("Open generated HTML", Action::OpenDocumentationPreview),
                     ] {
-                        if ui.button(name).clicked() {
+                        if ui.button(crate::i18n::tr_static(name)).clicked() {
                             action = Some(command);
                             ui.close();
                         }

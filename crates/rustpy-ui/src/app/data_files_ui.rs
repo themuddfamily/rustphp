@@ -235,7 +235,7 @@ impl IdeApp {
                 } else {
                     ui.horizontal_wrapped(|ui| {
                         for(label,value)in [("Format",Command::Format),("Validate",Command::Validate),("Copy JSON path",Command::JsonPath),("Show as table",Command::Table),("Schema mappings…",Command::Schema),("Open preview",Command::Preview)] {
-                            if ui.button(label).clicked(){command=Some(value);}
+                            if ui.button(crate::i18n::tr_static(label)).clicked(){command=Some(value);}
                         }
                     });
                     ui.horizontal_wrapped(|ui| {
@@ -255,7 +255,7 @@ impl IdeApp {
                             ui.label("XSD path / schema");ui.text_edit_singleline(&mut self.data_files.schema);
                             ui.horizontal_wrapped(|ui| {
                                 for(label,value)in [("Validate XSD",Command::XmlSchema),("Validate DTD",Command::Dtd),("Generate XML from XSD",Command::GenerateXml),("ShellCheck",Command::ShellCheck),("shfmt",Command::Shfmt),("Format TOML",Command::Taplo),("Prettier",Command::Prettier),("Apply patch…",Command::Patch),("Run file",Command::Run)] {
-                                    if ui.button(label).clicked(){command=Some(value);}
+                                    if ui.button(crate::i18n::tr_static(label)).clicked(){command=Some(value);}
                                 }
                             });
                             ui.horizontal(|ui|{ui.label("XPath");ui.text_edit_singleline(&mut self.data_files.xpath);if ui.button("Evaluate XPath").clicked(){command=Some(Command::XPath);}});
@@ -263,7 +263,7 @@ impl IdeApp {
                         }
                         3=> {
                             ui.label("Optional providers are installed and managed by the existing plugin marketplace.");
-                            for(label,key)in [("Ansible / Helm","Ansible Helm"),("Makefile","Makefile"),("Log / Ideolog","Ideolog"),("PDF viewer","PDF"),("Binary / hex viewer","Hex editor"),("Advanced JS/TS language service","TypeScript")]{if ui.button(label).clicked(){command=Some(Command::Plugin(key));}}
+                            for(label,key)in [("Ansible / Helm","Ansible Helm"),("Makefile","Makefile"),("Log / Ideolog","Ideolog"),("PDF viewer","PDF"),("Binary / hex viewer","Hex editor"),("Advanced JS/TS language service","TypeScript")]{if ui.button(crate::i18n::tr_static(label)).clicked(){command=Some(Command::Plugin(key));}}
                             ui.label("Properties use plain text. Images, SVG and notebooks retain their existing native viewer routes.");
                         }
                         _=>{}
@@ -857,7 +857,7 @@ impl IdeApp {
             ("TOML formatter (taplo)", &mut settings.toml_formatter),
         ] {
             ui.horizontal(|ui| {
-                ui.label(label);
+                ui.label(crate::i18n::tr_static(label));
                 ui.text_edit_singleline(value);
             });
         }

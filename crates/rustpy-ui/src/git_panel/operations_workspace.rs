@@ -202,7 +202,7 @@ impl Workspace {
                 ui.horizontal(|ui| {
                     for (label, rebase) in [("Merge and retry", false), ("Rebase and retry", true)]
                     {
-                        if ui.button(label).clicked() {
+                        if ui.button(crate::i18n::tr_static(label)).clicked() {
                             match Request::pull(&Pull {
                                 remote: request.remote.clone(),
                                 branch: request.remote_branch.clone(),
@@ -238,7 +238,7 @@ impl Workspace {
                 ("Remotes…", Action::ManageRemotes),
                 ("Get from VCS…", Action::GetFromVcs),
             ] {
-                if ui.button(label).clicked() {
+                if ui.button(crate::i18n::tr_static(label)).clicked() {
                     events.push(GitEvent::Invoke {
                         root: self.root.clone(),
                         action,
@@ -282,7 +282,7 @@ impl Workspace {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(theme.warning, format!("{operation} in progress"));
                 for action in ["continue", "skip", "abort"] {
-                    if ui.button(action).clicked() {
+                    if ui.button(crate::i18n::tr_static(action)).clicked() {
                         self.request(Request::continuation(&operation.to_lowercase(), action));
                     }
                 }
@@ -467,7 +467,7 @@ impl Workspace {
             ("Branch (empty = current)", &mut self.rebase.branch),
         ] {
             ui.horizontal(|ui| {
-                ui.label(label);
+                ui.label(crate::i18n::tr_static(label));
                 ui.text_edit_singleline(value);
             });
         }
@@ -536,7 +536,7 @@ impl Workspace {
             ui.horizontal(|ui| {
                 ui.label(format!("stash@{{{}}}: {}", stash.index, stash.message));
                 for action in ["apply", "pop", "drop", "branch"] {
-                    if ui.button(action).clicked() {
+                    if ui.button(crate::i18n::tr_static(action)).clicked() {
                         self.request(Request::stash_action(
                             action,
                             stash.index,
@@ -892,7 +892,7 @@ impl Workspace {
                     self.open = false;
                 }
                 for (label, theirs) in [("Accept Yours", false), ("Accept Theirs", true)] {
-                    if ui.button(label).clicked() {
+                    if ui.button(crate::i18n::tr_static(label)).clicked() {
                         snapshot_working_tree(
                             repo,
                             repo.root(),
@@ -975,7 +975,7 @@ impl Workspace {
             ("Remove from Git…", "rm"),
             ("Discard local changes…", "restore"),
         ] {
-            if ui.button(label).clicked() {
+            if ui.button(crate::i18n::tr_static(label)).clicked() {
                 self.request(Request::paths(repo, command, std::slice::from_ref(&path)));
             }
         }
@@ -1024,19 +1024,19 @@ impl Workspace {
                 "Mark annotated editor in window title",
             ),
         ] {
-            ui.checkbox(value, label);
+            ui.checkbox(value, crate::i18n::tr_static(label));
         }
         for (label, value) in [
             ("When files are created", &mut self.preferences.created),
             ("When files are deleted", &mut self.preferences.removed),
         ] {
-            ui.label(label);
+            ui.label(crate::i18n::tr_static(label));
             for (mode, label) in [
                 (FilePolicy::Add, "Add / stage removal automatically"),
                 (FilePolicy::Ask, "Ask"),
                 (FilePolicy::DoNotAdd, "Do not stage"),
             ] {
-                ui.radio_value(value, mode, label);
+                ui.radio_value(value, mode, crate::i18n::tr_static(label));
             }
         }
         ui.checkbox(

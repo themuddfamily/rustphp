@@ -1950,7 +1950,7 @@ impl GitPanel {
                                     ("Mixed (keep changes)", rustpy_vcs::ResetMode::Mixed),
                                     ("Hard (discard changes)…", rustpy_vcs::ResetMode::Hard),
                                 ] {
-                                    if ui.button(label).clicked() {
+                                    if ui.button(crate::i18n::tr_static(label)).clicked() {
                                         op = Some((c.id.clone(), LogOp::Reset(mode)));
                                         ui.close();
                                     }

@@ -1387,7 +1387,7 @@ impl DebugPanel {
                     ("Object source", "source"),
                     ("Type source", "type_source"),
                 ] {
-                    if ui.button(label).clicked() {
+                    if ui.button(crate::i18n::tr_static(label)).clicked() {
                         session.inspect_value(&expr, kind);
                         ui.close();
                     }

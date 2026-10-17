@@ -87,7 +87,7 @@ impl IdeApp {
             .selected_text(&settings.connection_kind)
             .show_ui(ui, |ui| {
                 for kind in ["embedded", "local", "managed", "remote", "ssh", "docker"] {
-                    ui.selectable_value(&mut settings.connection_kind, kind.into(), kind);
+                    ui.selectable_value(&mut settings.connection_kind, kind.into(), crate::i18n::tr_static(kind));
                 }
             });
         for (label, value) in [
@@ -101,7 +101,7 @@ impl IdeApp {
             ("Debugger bind address", &mut settings.debug_bind),
         ] {
             ui.horizontal(|ui| {
-                ui.label(label);
+                ui.label(crate::i18n::tr_static(label));
                 ui.text_edit_singleline(value);
             });
         }

@@ -286,7 +286,7 @@ impl TestPanel {
                         ("alphabetical", "Alphabetically"),
                         ("duration", "Duration (slowest first)"),
                     ] {
-                        ui.selectable_value(&mut self.view.sort, value.into(), label);
+                        ui.selectable_value(&mut self.view.sort, value.into(), crate::i18n::tr_static(label));
                     }
                 });
             if ui.small_button("Expand all").clicked() {

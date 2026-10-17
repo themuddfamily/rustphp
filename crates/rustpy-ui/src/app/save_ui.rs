@@ -140,7 +140,7 @@ impl IdeApp {
                     ui.label("Sets end_of_line in the project's .editorconfig for future saves.");
                     ui.label("Nested .editorconfig files retain precedence. Existing files are not rewritten now.");
                     for (label,value) in [("LF",LineEnding::Lf),("CRLF",LineEnding::CrLf),("CR",LineEnding::Cr)] {
-                        if ui.button(label).clicked() { project_chosen=Some(value); ui.close(); }
+                        if ui.button(crate::i18n::tr_static(label)).clicked() { project_chosen=Some(value); ui.close(); }
                     }
                 });
                 ui.separator();
@@ -155,7 +155,7 @@ impl IdeApp {
                 ("CRLF - Windows (\\r\\n)", LineEnding::CrLf),
                 ("CR - Classic Mac OS (\\r)", LineEnding::Cr),
             ] {
-                if ui.selectable_label(le == v && !mixed, label).clicked() {
+                if ui.selectable_label(le == v && !mixed, crate::i18n::tr_static(label)).clicked() {
                     chosen = Some(v);
                     ui.close();
                 }

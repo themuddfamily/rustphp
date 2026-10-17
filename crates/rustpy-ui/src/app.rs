@@ -8064,7 +8064,7 @@ impl IdeApp {
                 item(ui, &mut pending, Action::AnalyzeStackTrace);
                 ui.menu_button("Python formatters", |ui| {
                     for (label, tool) in [("Black", "black"), ("Ruff", "ruff"), ("isort", "isort"), ("autopep8", "autopep8"), ("yapf", "yapf")] {
-                        if ui.button(label).clicked() { self.start_external_formatter(tool, false); ui.close(); }
+                        if ui.button(crate::i18n::tr_static(label)).clicked() { self.start_external_formatter(tool, false); ui.close(); }
                     }
                     ui.separator();
                     if ui.button(crate::i18n::tr_static("Import Ruff diagnostics")).clicked() { self.start_external_formatter("ruff", true); ui.close(); }
@@ -11473,7 +11473,7 @@ impl IdeApp {
                 egui::Window::new(crate::i18n::tr_static("Add Remote Interpreter")).collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         for (label, k) in [("SSH", "ssh"), ("Docker", "docker"), ("Compose", "compose"), ("WSL", "wsl"), ("Vagrant", "vagrant")] {
-                            if ui.selectable_label(kind == k, label).clicked() {
+                            if ui.selectable_label(kind == k, crate::i18n::tr_static(label)).clicked() {
                                 kind = k.into();
                             }
                         }

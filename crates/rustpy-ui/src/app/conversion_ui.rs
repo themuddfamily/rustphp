@@ -46,7 +46,7 @@ impl IdeApp {
                 ConversionKind::FunctionMethod=>{ui.label("Destination class in this file (the first function parameter becomes the receiver)");ui.text_edit_singleline(&mut state.options.target_class);},
                 ConversionKind::ExplicitArgs=>{ui.label("Comma-separated explicit parameter names (blank generates names from the observed arity)");ui.text_edit_singleline(&mut state.options.name);},
                 ConversionKind::MigrateApi=>{ui.label("One fully-qualified old=new API mapping per line");ui.text_edit_multiline(&mut state.options.migration);},
-                ConversionKind::Comprehension=>{egui::ComboBox::from_id_salt("conversion-collection").selected_text(&state.options.collection).show_ui(ui,|ui|{for name in ["tuple","list","set","dict"]{ui.selectable_value(&mut state.options.collection,name.into(),name);}});},
+                ConversionKind::Comprehension=>{egui::ComboBox::from_id_salt("conversion-collection").selected_text(&state.options.collection).show_ui(ui,|ui|{for name in ["tuple","list","set","dict"]{ui.selectable_value(&mut state.options.collection,name.into(),crate::i18n::tr_static(name));}});},
                 _=>{}
             }
             ui.label("Preview includes affected usages. Unsafe binding or evaluation changes are reported as conflicts.");

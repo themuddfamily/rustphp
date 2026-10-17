@@ -568,7 +568,7 @@ fn form(
                 changed |= ui.checkbox(&mut cfg.show_console_on_stderr, "Show console on stderr").changed();
                 ui.horizontal(|ui| {
                     ui.label("Output encoding:");
-                    egui::ComboBox::from_id_salt("console_encoding").selected_text(&cfg.console_encoding).show_ui(ui,|ui|{ for encoding in ["utf-8","ascii","latin-1","windows-1252","utf-16le","utf-16be"] {changed |= ui.selectable_value(&mut cfg.console_encoding,encoding.into(),encoding).changed();} });
+                    egui::ComboBox::from_id_salt("console_encoding").selected_text(&cfg.console_encoding).show_ui(ui,|ui|{ for encoding in ["utf-8","ascii","latin-1","windows-1252","utf-16le","utf-16be"] {changed |= ui.selectable_value(&mut cfg.console_encoding,encoding.into(),crate::i18n::tr_static(encoding)).changed();} });
                     let mut override_buffer=cfg.console_buffer_kib.is_some();
                     if ui.checkbox(&mut override_buffer,"Override buffer (KiB)").changed(){cfg.console_buffer_kib=override_buffer.then_some(1024);changed=true;}
                     if let Some(buffer)=&mut cfg.console_buffer_kib {changed |= ui.add(egui::DragValue::new(buffer).range(1..=1_048_576)).changed();}

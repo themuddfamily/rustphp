@@ -140,7 +140,7 @@ impl IdeApp {
                             .selectable_value(
                                 &mut self.settings.editor.project_view.view,
                                 name.into(),
-                                name,
+                                crate::i18n::tr_static(name),
                             )
                             .changed();
                     }
@@ -172,7 +172,7 @@ impl IdeApp {
                     ),
                     ("Focus Editor on Esc", &mut options.focus_editor_on_escape),
                 ] {
-                    changed |= ui.checkbox(value, label).changed();
+                    changed |= ui.checkbox(value, crate::i18n::tr_static(label)).changed();
                 }
                 changed |= ui
                     .checkbox(

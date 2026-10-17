@@ -616,7 +616,7 @@ impl IdeApp {
                 }
             });
             let groups=store.all().into_iter().map(|(_,_,bp)|bp.metadata.group).filter(|group|!group.is_empty()).collect::<std::collections::BTreeSet<_>>();
-            ui.horizontal_wrapped(|ui|{for group in groups {ui.menu_button(&group,|ui|{for(label,enabled)in [("Enable group",true),("Disable group",false)]{if ui.button(label).clicked(){for(path,line,mut bp)in store.all(){if bp.metadata.group==group{bp.enabled=enabled;store.set(&path,line,bp);}}ui.close();}}if ui.button("Remove group breakpoints").clicked(){for(path,line,bp)in store.all(){if bp.metadata.group==group{store.remove(&path,line);}}ui.close();}});}});
+            ui.horizontal_wrapped(|ui|{for group in groups {ui.menu_button(&group,|ui|{for(label,enabled)in [("Enable group",true),("Disable group",false)]{if ui.button(crate::i18n::tr_static(label)).clicked(){for(path,line,mut bp)in store.all(){if bp.metadata.group==group{bp.enabled=enabled;store.set(&path,line,bp);}}ui.close();}}if ui.button("Remove group breakpoints").clicked(){for(path,line,bp)in store.all(){if bp.metadata.group==group{store.remove(&path,line);}}ui.close();}});}});
             ui.separator();
             egui::Panel::left("breakpoints_list").resizable(true).default_size(340.0).min_size(220.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("breakpoints_list_scroll").auto_shrink([false, false]).show(ui, |ui| {
@@ -849,7 +849,7 @@ impl IdeApp {
                 .selected_text(&workspace.qt_support)
                 .show_ui(ui, |ui| {
                     for value in ["none", "auto", "pyqt5", "pyqt6", "pyside2", "pyside6"] {
-                        ui.selectable_value(&mut workspace.qt_support, value.into(), value);
+                        ui.selectable_value(&mut workspace.qt_support, value.into(), crate::i18n::tr_static(value));
                     }
                 });
         });

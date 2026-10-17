@@ -196,7 +196,7 @@ impl IdeApp {
                 draft.variables.retain(|v|names.contains(&v.name));
                 for name in names { if !draft.variables.iter().any(|v|v.name==name){draft.variables.push(TemplateVariable::new(&name,"",""));} }
                 egui::Grid::new("live-template-variables").striped(true).show(ui,|ui| {
-                    for heading in ["Name","Expression","Default value","Always stop"]{ui.label(heading);}ui.end_row();
+                    for heading in ["Name","Expression","Default value","Always stop"]{ui.label(crate::i18n::tr_static(heading));}ui.end_row();
                     for variable in &mut draft.variables {ui.label(&variable.name);ui.text_edit_singleline(&mut variable.expression);ui.text_edit_singleline(&mut variable.default);ui.checkbox(&mut variable.always_stop_at,"");ui.end_row();}
                 });
                 ui.small("Functions include complete(), enum(\"first\", \"second\"), regularExpression(TEXT, \"pattern\", \"replacement\"), pyIterableVariable(), suggestVariableName(), fileName(), className(), date(), time(), user() and clipboard().");

@@ -233,6 +233,34 @@ fn menu_bar_literals_are_translated() {
 }
 
 #[test]
+#[ignore = "coverage: list labels without tr_static() show in English (run with --ignored)"]
+fn label_list_literals_are_translated() {
+    let ui = ui();
+    assert!(
+        ui.untranslated_label_lists.is_empty(),
+        "pass these looped list labels through crate::i18n::tr_static(…): {:?}",
+        ui.untranslated_label_lists
+    );
+}
+
+#[test]
+fn label_lists_rendered_by_loops_are_extracted() {
+    let src = r#"
+        for (label, value) in [("Shell integration", &mut a), ("Cursor blink", &mut b)] {
+            ui.checkbox(value, crate::i18n::tr_static(label));
+        }
+        for (id, name) in [("bash", "Bash shell"), ("zsh", "Z shell")] {
+            ui.selectable_value(&mut shell, id, name);
+        }
+        for title in ["Plain", "Bold"] { ui.label(title); }
+        for (key, value) in [("A", 1), ("B", 2)] { map.insert(key, value); }
+    "#;
+    let (translated, shown) = support::label_list_strings(&support::tokenize(src));
+    assert_eq!(translated, ["Shell integration", "Cursor blink"]);
+    assert_eq!(shown, ["Bash shell", "Z shell", "Plain", "Bold"]);
+}
+
+#[test]
 fn ordinary_central_dialog_literals_are_translated() {
     let ui = ui();
     assert!(
@@ -483,12 +511,147 @@ fn cjk_locales_are_not_left_in_english() {
         "SciView",
         "×",
     ];
+    // Tool, format, encoding and language names, commands and code identifiers
+    // shown in settings lists, plus the B / I / H1 / H2 formatting buttons.
+    const TECHNICAL: &[&str] = &[
+        "+ FTP",
+        "+ FTPS",
+        "+ SFTP",
+        "+ rsync",
+        "Ansible / Helm",
+        "B",
+        "Black",
+        "Buildout",
+        "CR",
+        "CRLF",
+        "CRLF - Windows (\\r\\n)",
+        "CSS",
+        "CSV",
+        "Chameleon",
+        "Code With Me",
+        "Compose",
+        "Compose down",
+        "Compose up",
+        "Deutsch",
+        "Django",
+        "Docker",
+        "Docker Compose",
+        "Epytext",
+        "Español",
+        "Fixup…",
+        "Français",
+        "Google",
+        "GraphQL",
+        "H1",
+        "H2",
+        "HTML",
+        "I",
+        "ISO-8859-1",
+        "JSON",
+        "JavaScript",
+        "Jinja2",
+        "KDialog",
+        "LF",
+        "Makefile",
+        "Mako",
+        "NumPy",
+        "PEP 8",
+        "Prettier",
+        "Pyramid pserve",
+        "Python",
+        "READ COMMITTED",
+        "READ UNCOMMITTED",
+        "REPEATABLE READ",
+        "Ruff",
+        "SARIF",
+        "SERIALIZABLE",
+        "SQL",
+        "SSH",
+        "ShellCheck",
+        "Stderr",
+        "TSV",
+        "UTF-16 BE",
+        "UTF-16 LE",
+        "UTF-8",
+        "UTF-8 BOM",
+        "Vagrant",
+        "Viridis",
+        "WSL",
+        "WebSocket",
+        "XML",
+        "YAML",
+        "Zenity",
+        "ascii",
+        "autopep8",
+        "aws",
+        "basic",
+        "bearer",
+        "behave",
+        "check --deploy",
+        "code_style",
+        "compose",
+        "config",
+        "curl",
+        "dict",
+        "digest",
+        "docker",
+        "doctest",
+        "epytext",
+        "gRPC",
+        "google",
+        "gtr",
+        "html",
+        "ipynb",
+        "isort",
+        "latin-1",
+        "lettuce",
+        "list",
+        "makemigrations",
+        "migrate",
+        "mptr",
+        "nose",
+        "nose2",
+        "npm install",
+        "numpy",
+        "oauth2",
+        "pdf",
+        "ptr",
+        "py",
+        "pyqt5",
+        "pyqt6",
+        "pyside2",
+        "pyside6",
+        "pytest",
+        "reStructuredText",
+        "rest",
+        "rsync",
+        "scp",
+        "set",
+        "shfmt",
+        "showmigrations --plan",
+        "ssh",
+        "tox",
+        "trial",
+        "tuple",
+        "unittest",
+        "utf-16be",
+        "utf-16le",
+        "utf-8",
+        "vagrant",
+        "windows-1252",
+        "wsl",
+        "yapf",
+        "💡",
+    ];
     let is_cjk = |c: char| matches!(c, '\u{3000}'..='\u{30FF}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{AC00}'..='\u{D7AF}' | '\u{1100}'..='\u{11FF}' | '\u{FF00}'..='\u{FFEF}');
     let mut problems = Vec::new();
     for code in ["zh-CN", "ja", "ko"] {
         for (key, entry) in catalog(code) {
             for form in entry.forms() {
-                if !VERBATIM.contains(&key.as_str()) && !form.chars().any(is_cjk) {
+                if !VERBATIM.contains(&key.as_str())
+                    && !TECHNICAL.contains(&key.as_str())
+                    && !form.chars().any(is_cjk)
+                {
                     problems.push(format!("{code}: {key:?} → {form:?}"));
                 }
             }

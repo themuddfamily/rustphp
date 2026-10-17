@@ -613,7 +613,7 @@ impl NotificationCenter {
         });
         ui.horizontal_wrapped(|ui| {
             for (category, label) in [(0, "Timeline"), (1, "Important"), (2, "Suggestions")] {
-                ui.selectable_value(&mut self.category, category, label);
+                ui.selectable_value(&mut self.category, category, crate::i18n::tr_static(label));
             }
             ui.add(
                 egui::TextEdit::singleline(&mut self.query).hint_text("Speed search notifications"),

@@ -531,7 +531,7 @@ impl GitPanel {
                 Event::Repository(entry.path.clone(), "HEAD".into()),
             ),
         ] {
-            if ui.button(label).clicked() {
+            if ui.button(crate::i18n::tr_static(label)).clicked() {
                 events.push(GitEvent::CommitWorkspace(event));
                 ui.close();
             }
@@ -1433,7 +1433,7 @@ if ui.button("Exclude / unstage hunk").clicked(){match prepare_patch(patch,0,tru
                 ("Analyze code", CheckKind::Analyze),
                 ("Run tests", CheckKind::Tests),
             ] {
-                if ui.button(label).clicked() {
+                if ui.button(crate::i18n::tr_static(label)).clicked() {
                     events.push(GitEvent::CommitWorkspace(Event::CheckFiles(kind)));
                 }
             }

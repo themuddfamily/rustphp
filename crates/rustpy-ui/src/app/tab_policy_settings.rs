@@ -10,7 +10,7 @@ pub(super) fn show(ui: &mut egui::Ui, settings: &mut TabPolicySettings) {
             (TabPlacement::Right, "Right"),
             (TabPlacement::None, "None"),
         ] {
-            ui.selectable_value(&mut settings.placement, value, name);
+            ui.selectable_value(&mut settings.placement, value, crate::i18n::tr_static(name));
         }
     });
     ui.checkbox(&mut settings.multiple_rows, "Show tabs in multiple rows");
@@ -24,7 +24,7 @@ pub(super) fn show(ui: &mut egui::Ui, settings: &mut TabPolicySettings) {
             (TabOpeningOrder::AfterCurrent, "After current tab"),
             (TabOpeningOrder::Alphabetical, "In alphabetical order"),
         ] {
-            ui.selectable_value(&mut settings.opening_order, value, name);
+            ui.selectable_value(&mut settings.opening_order, value, crate::i18n::tr_static(name));
         }
     });
     ui.checkbox(

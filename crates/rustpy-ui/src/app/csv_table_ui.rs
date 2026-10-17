@@ -122,7 +122,7 @@ impl IdeApp {
                         ("Pipe", '|'),
                     ] {
                         if ui
-                            .selectable_label(cache.delimiter == Some(delimiter), label)
+                            .selectable_label(cache.delimiter == Some(delimiter), crate::i18n::tr_static(label))
                             .clicked()
                         {
                             cache.delimiter = Some(delimiter);

@@ -1277,7 +1277,7 @@ impl ProjectTree {
         }
         invoke(ui, "Find Usages", Action::FindUsages, action);
         for (label, replace) in [("Find in Files…", false), ("Replace in Files…", true)] {
-            if ui.button(label).clicked() {
+            if ui.button(crate::i18n::tr_static(label)).clicked() {
                 *action = Some(TreeAction::FindInDirectory(
                     if entry.is_dir {
                         entry.path.clone()
@@ -1310,7 +1310,7 @@ impl ProjectTree {
                 "Data Flow",
                 "Locate Duplicates",
             ] {
-                if ui.button(kind).clicked() {
+                if ui.button(crate::i18n::tr_static(kind)).clicked() {
                     *action = Some(TreeAction::Analyze(entry.path.clone(), kind));
                     ui.close();
                 }
@@ -1356,7 +1356,7 @@ impl ProjectTree {
         if !entry.is_dir {
             ui.menu_button("Convert Line Separators", |ui| {
                 for ending in ["LF", "CRLF", "CR"] {
-                    if ui.button(ending).clicked() {
+                    if ui.button(crate::i18n::tr_static(ending)).clicked() {
                         *action = Some(TreeAction::LineEndings(entry.path.clone(), ending));
                         ui.close();
                     }
@@ -1364,7 +1364,7 @@ impl ProjectTree {
             });
             ui.menu_button("File Encoding", |ui| {
                 for encoding in ["UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE", "ISO-8859-1"] {
-                    if ui.button(encoding).clicked() {
+                    if ui.button(crate::i18n::tr_static(encoding)).clicked() {
                         *action = Some(TreeAction::Encoding(entry.path.clone(), encoding));
                         ui.close();
                     }

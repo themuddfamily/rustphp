@@ -125,7 +125,7 @@ impl ProfilerPanel {
                         .striped(true)
                         .show(ui, |ui| {
                             for title in ["Function", "Count Δ", "Own time Δ", "Total time Δ"] {
-                                ui.label(title);
+                                ui.label(crate::i18n::tr_static(title));
                             }
                             ui.end_row();
                             for delta in rustpy_run::profile_tools::compare(report, baseline) {

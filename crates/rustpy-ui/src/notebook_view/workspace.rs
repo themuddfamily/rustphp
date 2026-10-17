@@ -528,7 +528,7 @@ impl NotebookData {
                     ("inspect", "Inspections"),
                     ("definition", "Go to definition"),
                 ] {
-                    if ui.button(label).clicked() {
+                    if ui.button(crate::i18n::tr_static(label)).clicked() {
                         events.push(NotebookEvent::Semantic {
                             kind: kind.into(),
                             cell: self.selected,
@@ -626,10 +626,10 @@ impl NotebookData {
     }
     fn server_ui(&mut self, ui: &mut egui::Ui, python: &Path, cwd: &Path) {
         egui::CollapsingHeader::new("Jupyter Server tool window").default_open(true).show(ui,|ui|{
-        let connection=&mut self.workspace.connection;egui::ComboBox::from_id_salt("notebook_connection").selected_text(&connection.kind).show_ui(ui,|ui|{for kind in ["embedded","local","managed","remote","ssh","docker"]{ui.selectable_value(&mut connection.kind,kind.into(),kind);}});
+        let connection=&mut self.workspace.connection;egui::ComboBox::from_id_salt("notebook_connection").selected_text(&connection.kind).show_ui(ui,|ui|{for kind in ["embedded","local","managed","remote","ssh","docker"]{ui.selectable_value(&mut connection.kind,kind.into(),crate::i18n::tr_static(kind));}});
         ui.label("Kernel name / registered kernels");ui.text_edit_singleline(&mut connection.kernel);if ["local","ssh","docker"].contains(&connection.kind.as_str())&&ui.button("Use selected interpreter's IPykernel").clicked(){connection.kernel="project".into();}
 if let Some(kernel)=&self.kernel{egui::ComboBox::from_id_salt("notebook_kernels").selected_text(&connection.kernel).show_ui(ui,|ui|{for name in &kernel.kernels{ui.selectable_value(&mut connection.kernel,name.clone(),name);}});}
-        for(label,value)in [("Server URL",&mut connection.url),("SSH host alias",&mut connection.host),("Docker container",&mut connection.container),("Remote Python",&mut connection.python),("Remote working directory",&mut connection.cwd),("CA PEM path",&mut connection.ca_file),("Forwarded/reachable debugger host",&mut connection.debug_host),("Debugger bind address",&mut connection.debug_bind)]{ui.horizontal(|ui|{ui.label(label);ui.text_edit_singleline(value);});}
+        for(label,value)in [("Server URL",&mut connection.url),("SSH host alias",&mut connection.host),("Docker container",&mut connection.container),("Remote Python",&mut connection.python),("Remote working directory",&mut connection.cwd),("CA PEM path",&mut connection.ca_file),("Forwarded/reachable debugger host",&mut connection.debug_host),("Debugger bind address",&mut connection.debug_bind)]{ui.horizontal(|ui|{ui.label(crate::i18n::tr_static(label));ui.text_edit_singleline(value);});}
         if connection.kind == "ssh" {
             for (label, selected) in [
                 ("Local SSH executable (optional)", &mut connection.ssh_program),
@@ -637,7 +637,7 @@ if let Some(kernel)=&self.kernel{egui::ComboBox::from_id_salt("notebook_kernels"
             ] {
                 let mut value = selected.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
                 ui.horizontal(|ui| {
-                    ui.label(label);
+                    ui.label(crate::i18n::tr_static(label));
                     if ui.text_edit_singleline(&mut value).changed() {
                         *selected = (!value.is_empty()).then(|| PathBuf::from(value));
                     }
@@ -666,7 +666,7 @@ if ui.button("Cancel installation").clicked(){self.workspace.install_prompt=fals
         egui::CollapsingHeader::new("Export / convert / terminal").show(ui, |ui| {
             ui.horizontal(|ui| {
                 for kind in ["py", "html", "pdf", "ipynb"] {
-                    ui.selectable_value(&mut self.workspace.export_kind, kind.into(), kind);
+                    ui.selectable_value(&mut self.workspace.export_kind, kind.into(), crate::i18n::tr_static(kind));
                 }
                 ui.text_edit_singleline(&mut self.workspace.export_path);
                 if ui.button("Export (new file)").clicked() {

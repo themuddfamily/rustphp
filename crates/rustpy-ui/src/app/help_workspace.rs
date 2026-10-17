@@ -294,7 +294,7 @@ impl IdeApp {
                         ("Help Topics", Guide::Topics),
                         ("Accessibility", Guide::Accessibility),
                     ] {
-                        if ui.selectable_label(guide == page, label).clicked() {
+                        if ui.selectable_label(guide == page, crate::i18n::tr_static(label)).clicked() {
                             self.help_workspace.guide = Some(page);
                         }
                     }
@@ -306,7 +306,7 @@ impl IdeApp {
                         ("Start interactive tour", Action::StartGuidedTour),
                         ("Keyboard Shortcuts PDF", Action::KeymapReference),
                     ] {
-                        if ui.button(label).clicked() {
+                        if ui.button(crate::i18n::tr_static(label)).clicked() {
                             action = Some(command);
                         }
                     }

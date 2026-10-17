@@ -512,7 +512,7 @@ impl IdeApp {
                                     for name in
                                         ["pytest", "unittest", "doctest", "nose", "nose2", "trial"]
                                     {
-                                        ui.selectable_value(framework, name.into(), name);
+                                        ui.selectable_value(framework, name.into(), crate::i18n::tr_static(name));
                                     }
                                 });
                             let mut directory = target_dir.to_string_lossy().into_owned();

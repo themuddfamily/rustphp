@@ -521,7 +521,7 @@ impl IdeApp {
                 ("input", "Commit LF"),
                 ("false", "No conversion"),
             ] {
-                ui.radio_value(&mut p.autocrlf, value.into(), label);
+                ui.radio_value(&mut p.autocrlf, value.into(), crate::i18n::tr_static(label));
             }
         });
         ui.horizontal(|ui| {
@@ -589,7 +589,7 @@ impl IdeApp {
             if plan.provider==Provider::Tfs {
                 plan.create_local=false;
                 ui.label("Optional TFVC adapter: configure Visual Studio tf.exe and sign in with the vendor client first. No passwords are passed in command arguments.");
-                for (label,value) in [("HTTPS collection URL",&mut plan.endpoint),("Workspace name",&mut plan.workspace),("Server folder ($/Project/Main)",&mut plan.depot)] {ui.horizontal(|ui|{ui.label(label);ui.text_edit_singleline(value);});}
+                for (label,value) in [("HTTPS collection URL",&mut plan.endpoint),("Workspace name",&mut plan.workspace),("Server folder ($/Project/Main)",&mut plan.depot)] {ui.horizontal(|ui|{ui.label(crate::i18n::tr_static(label));ui.text_edit_singleline(value);});}
             }
             if matches!(plan.provider,Provider::Subversion|Provider::Perforce) {
                 ui.checkbox(&mut plan.create_local,"Create a local repository / personal server");
@@ -599,7 +599,7 @@ impl IdeApp {
                 } else if !plan.create_local {
                     ui.horizontal(|ui| {ui.label(if plan.provider==Provider::Subversion{"SVN repository URL"}else{"Perforce server"});ui.text_edit_singleline(&mut plan.endpoint);});
                     if plan.provider==Provider::Perforce {
-                        for (label,value) in [("Workspace",&mut plan.workspace),("User",&mut plan.user),("Depot view",&mut plan.depot)] {ui.horizontal(|ui|{ui.label(label);ui.text_edit_singleline(value);});}
+                        for (label,value) in [("Workspace",&mut plan.workspace),("User",&mut plan.user),("Depot view",&mut plan.depot)] {ui.horizontal(|ui|{ui.label(crate::i18n::tr_static(label));ui.text_edit_singleline(value);});}
                     }
                 }
             }

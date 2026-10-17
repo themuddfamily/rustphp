@@ -157,7 +157,7 @@ impl IdeApp {
         ] {
             if id == widget_id
                 && ui
-                    .selectable_label(selected, label)
+                    .selectable_label(selected, crate::i18n::tr_static(label))
                     .icon_hint(action.text())
                     .clicked()
             {

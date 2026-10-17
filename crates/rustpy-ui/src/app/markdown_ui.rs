@@ -175,7 +175,7 @@ impl IdeApp {
                 ("1. List", "1. ", "", "item"),
                 ("Task", "- [ ] ", "", "task"),
             ] {
-                if ui.small_button(label).clicked() {
+                if ui.small_button(crate::i18n::tr_static(label)).clicked() {
                     self.markdown_insert(i, before, after, placeholder);
                 }
             }
@@ -204,7 +204,7 @@ impl IdeApp {
                 {
                     for (label, action) in [("Format table", 0), ("Add row", 1), ("Add column", 2)]
                     {
-                        if ui.button(label).clicked() {
+                        if ui.button(crate::i18n::tr_static(label)).clicked() {
                             match action {
                                 1 => table.add_row(),
                                 2 => table.add_column(),
@@ -309,7 +309,7 @@ impl IdeApp {
                 ("Split", MarkdownMode::Split),
                 ("Preview", MarkdownMode::PreviewOnly),
             ] {
-                if ui.selectable_label(new_mode == mode, label).clicked() {
+                if ui.selectable_label(new_mode == mode, crate::i18n::tr_static(label)).clicked() {
                     new_mode = mode;
                 }
             }
@@ -572,7 +572,7 @@ impl IdeApp {
                     ("Split", MarkdownMode::Split),
                     ("Preview", MarkdownMode::PreviewOnly),
                 ] {
-                    if ui.selectable_label(new_mode == m, label).clicked() {
+                    if ui.selectable_label(new_mode == m, crate::i18n::tr_static(label)).clicked() {
                         new_mode = m;
                     }
                 }
@@ -998,7 +998,7 @@ impl IdeApp {
                 ("Editor & preview", Layout::Split),
                 ("Preview only", Layout::Preview),
             ] {
-                ui.radio_value(&mut settings.layout, mode, label);
+                ui.radio_value(&mut settings.layout, mode, crate::i18n::tr_static(label));
             }
         });
         ui.horizontal(|ui| {
@@ -1047,7 +1047,7 @@ impl IdeApp {
             ),
         ] {
             ui.horizontal(|ui| {
-                ui.label(label);
+                ui.label(crate::i18n::tr_static(label));
                 ui.text_edit_singleline(value);
             });
         }

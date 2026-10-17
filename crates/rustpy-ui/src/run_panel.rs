@@ -854,7 +854,7 @@ impl RunPanel {
                 ("Background", &mut self.settings.background),
             ] {
                 ui.horizontal(|ui| {
-                    ui.label(label);
+                    ui.label(crate::i18n::tr_static(label));
                     ui.color_edit_button_srgb(color);
                 });
             }

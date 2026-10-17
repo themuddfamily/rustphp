@@ -598,7 +598,7 @@ impl Workspace {
                 ("Drop commit", RebaseAction::Drop),
                 ("Interactively rebase from here", RebaseAction::Pick),
             ] {
-                if ui.button(label).clicked() {
+                if ui.button(crate::i18n::tr_static(label)).clicked() {
                     let start = if matches!(action, RebaseAction::Squash | RebaseAction::Fixup) {
                         c.parents.first().unwrap_or(&c.id)
                     } else {
@@ -673,7 +673,7 @@ impl Workspace {
             ("Copy full hash", &c.id),
             ("Copy commit message", &c.message),
         ] {
-            if ui.button(label).clicked() {
+            if ui.button(crate::i18n::tr_static(label)).clicked() {
                 ui.ctx().copy_text(text.clone());
                 ui.close();
             }
@@ -989,7 +989,7 @@ impl GitPanel {
                     ("Yesterday", Some(yesterday), Some(today - 1)),
                     ("Last week", Some(now - 604800), None),
                 ] {
-                    if ui.button(label).clicked() {
+                    if ui.button(crate::i18n::tr_static(label)).clicked() {
                         self.log_workspace.query.since = since;
                         self.log_workspace.query.until = until;
                         reload = true;

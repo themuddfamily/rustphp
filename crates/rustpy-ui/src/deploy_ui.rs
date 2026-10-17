@@ -919,7 +919,7 @@ impl DeployUi {
         egui::Window::new("Deployment Configuration").collapsible(false).resizable(true).default_size([760.0, 460.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 for (label, kind) in [("+ SFTP", 0), ("+ rsync", 1), ("+ FTP", 2), ("+ Local folder", 3),("+ FTPS",4)] {
-                    if ui.button(label).clicked() {
+                    if ui.button(crate::i18n::tr_static(label)).clicked() {
                         let n = st.config.servers.len() + 1;
                         let server = match kind {
                             0 => Server::sftp(format!("server{n}"), "example.com", "", "/var/www"),
@@ -1042,7 +1042,7 @@ impl DeployUi {
                     ui.label(RichText::new("The password is kept in the IDE's password safe, not in .rustpy/deployment.json.").color(theme.text_dim).small());
                 }
                 Self::server_options(ui,s);
-                if matches!(s.kind,ServerKind::Sftp{..}|ServerKind::Rsync{..}){ui.horizontal_wrapped(|ui|{for action in ["Parse SSH config","SSH terminal","Use SSH interpreter","Sync folders","Upload helpers"]{if ui.button(action).clicked(){ssh_action=Some((s.clone(),action.to_string()));}}});ui.horizontal(|ui|{ui.text_edit_singleline(&mut self.extra.external_command);if ui.button("Run SSH external tool").clicked(){ssh_action=Some((s.clone(),"Run SSH external tool".into()));}});}
+                if matches!(s.kind,ServerKind::Sftp{..}|ServerKind::Rsync{..}){ui.horizontal_wrapped(|ui|{for action in ["Parse SSH config","SSH terminal","Use SSH interpreter","Sync folders","Upload helpers"]{if ui.button(crate::i18n::tr_static(action)).clicked(){ssh_action=Some((s.clone(),action.to_string()));}}});ui.horizontal(|ui|{ui.text_edit_singleline(&mut self.extra.external_command);if ui.button("Run SSH external tool").clicked(){ssh_action=Some((s.clone(),"Run SSH external tool".into()));}});}
                 ui.add_space(4.0);
                 ui.label(RichText::new("Mappings (local path relative to the project → deployment path)").strong());
                 let mut remove: Option<usize> = None;
@@ -1187,7 +1187,7 @@ if ui.button("File Transfer console").clicked(){self.console_open=true;}
                         ("Upload only", SyncDirection::Upload),
                         ("Download only", SyncDirection::Download),
                     ] {
-                        if ui.selectable_label(st.direction == d, label).clicked()
+                        if ui.selectable_label(st.direction == d, crate::i18n::tr_static(label)).clicked()
                             && st.direction != d
                         {
                             st.direction = d;
@@ -1503,7 +1503,7 @@ if ui.button("File Transfer console").clicked(){self.console_open=true;}
                                 "Delete",
                                 "Permissions",
                             ] {
-                                if ui.small_button(action).clicked() {
+                                if ui.small_button(crate::i18n::tr_static(action)).clicked() {
                                     operation = Some((
                                         rustpy_deploy::join_remote(&st.dir, &e.name),
                                         action,

@@ -1423,9 +1423,9 @@ if ui.button("Stop language servers").clicked(){stop=true;}
 if ui.button("Toolchains / Settings…").clicked(){settings=true;}});
  ui.label("Uses installed standard language servers. TypeScript/JavaScript/React use the TypeScript service; Vue, Angular and Svelte use their framework servers. No tool is installed automatically.");
  for(key,server)in &self.web_languages.servers{ui.label(format!("{} · {} · {}",key.1,key.0.display(),if server.client.ready&&server.client.is_running(){"ready"}else if server.client.is_running(){"starting / stopping"}else{"exited"}));}
- ui.horizontal_wrapped(|ui|{for(label,kind)in[("Completion",Kind::Completion),("Definition",Kind::Definition),("References",Kind::References),("Documentation",Kind::Hover),("Format",Kind::Format),("Code actions / ESLint fixes",Kind::Actions)]{if ui.button(label).clicked(){request=Some(kind);}}});
+ ui.horizontal_wrapped(|ui|{for(label,kind)in[("Completion",Kind::Completion),("Definition",Kind::Definition),("References",Kind::References),("Documentation",Kind::Hover),("Format",Kind::Format),("Code actions / ESLint fixes",Kind::Actions)]{if ui.button(crate::i18n::tr_static(label)).clicked(){request=Some(kind);}}});
  ui.horizontal(|ui|{ui.label("Rename symbol");ui.text_edit_singleline(&mut self.web_languages.rename);if ui.button("Preview rename").clicked()&&!self.web_languages.rename.trim().is_empty(){request=Some(Kind::Rename);}});
- ui.horizontal_wrapped(|ui|{for(label,key)in[("Run Node file",0),("Debug JavaScript",1),("npm install",2),("Prettier",3),("ESLint fix",4),("Preview HTML / component host",5)]{if ui.button(label).clicked(){launch=Some((key,None));}}});
+ ui.horizontal_wrapped(|ui|{for(label,key)in[("Run Node file",0),("Debug JavaScript",1),("npm install",2),("Prettier",3),("ESLint fix",4),("Preview HTML / component host",5)]{if ui.button(crate::i18n::tr_static(label)).clicked(){launch=Some((key,None));}}});
  if let Some(index)=self.active{if let Some(path)=self.tabs[index].state.path.as_ref(){let package=nearest_package(path,self.project.as_ref().map(|project|project.root.as_path()));if let Some(package)=package{if let Ok(source)=self.web_source(&package){if let Ok(value)=serde_json::from_str::<Value>(&source){if let Some(scripts)=value["scripts"].as_object(){ui.collapsing("package.json scripts",|ui|{for(name,command)in scripts.iter().take(256){if ui.button(format!("npm run {name}")).on_hover_text(command.as_str().unwrap_or_default()).clicked(){launch=Some((6,Some(name.clone())));}}});}}}}}}
  if !self.web_languages.hover.is_empty(){ui.collapsing("Language-service documentation",|ui|{ui.add(egui::TextEdit::multiline(&mut self.web_languages.hover).code_editor().interactive(false).desired_width(f32::INFINITY));});}
  for(index,(_,_,value))in self.web_languages.actions.iter().enumerate(){if ui.button(value["title"].as_str().unwrap_or("Language action")).clicked(){action=Some(index);}}
@@ -1693,7 +1693,7 @@ if ui.button("Cancel edit").clicked(){cancel=true;}});}
             ),
         ] {
             ui.horizontal(|ui| {
-                ui.label(label);
+                ui.label(crate::i18n::tr_static(label));
                 ui.text_edit_singleline(value);
             });
         }

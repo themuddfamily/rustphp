@@ -479,7 +479,7 @@ impl ServicesPanel {
                     ("Python console", AddService::PythonConsole),
                     ("Docker connection", AddService::Docker),
                 ] {
-                    if ui.button(label).clicked() {
+                    if ui.button(crate::i18n::tr_static(label)).clicked() {
                         events.push(ServicesEvent::Add(service));
                         ui.close();
                     }
@@ -552,7 +552,7 @@ impl ServicesPanel {
                                                 ("Edit…", 2),
                                                 ("Remove configuration", 3),
                                             ] {
-                                                if ui.button(label).clicked() {
+                                                if ui.button(crate::i18n::tr_static(label)).clicked() {
                                                     events.push(match action {
                                                         0 => ServicesEvent::Run(config.clone()),
                                                         1 => ServicesEvent::Debug(config.clone()),

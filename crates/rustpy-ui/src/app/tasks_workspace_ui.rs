@@ -391,7 +391,7 @@ if let Some(url)=&task.url{ui.hyperlink_to("Open issue",url);}});
                     if server.kind==TrackerKind::Pivotal{ui.label("Pivotal Tracker's hosted service retired in 2025. This adapter requires a reachable compatible API/archive deployment.");}
                     ui.collapsing("Generic REST mapping / custom worklog endpoint",|ui|{
                         if server.kind==TrackerKind::Generic{
-                            for(label,field)in [("Search path",&mut server.generic.search_path),("Items JSON pointer",&mut server.generic.items_pointer),("ID pointer",&mut server.generic.id_pointer),("Summary pointer",&mut server.generic.title_pointer),("URL pointer",&mut server.generic.url_pointer),("Browser URL pattern",&mut server.generic.browser_pattern),("Auth header",&mut server.generic.auth_header),("Auth prefix",&mut server.generic.auth_prefix)]{ui.label(label);ui.text_edit_singleline(field);}
+                            for(label,field)in [("Search path",&mut server.generic.search_path),("Items JSON pointer",&mut server.generic.items_pointer),("ID pointer",&mut server.generic.id_pointer),("Summary pointer",&mut server.generic.title_pointer),("URL pointer",&mut server.generic.url_pointer),("Browser URL pattern",&mut server.generic.browser_pattern),("Auth header",&mut server.generic.auth_header),("Auth prefix",&mut server.generic.auth_prefix)]{ui.label(crate::i18n::tr_static(label));ui.text_edit_singleline(field);}
                         }
                         ui.label("Optional worklog POST path (${id}, ${project})");ui.text_edit_singleline(&mut server.generic.worklog_path);
                         ui.label("JSON body (${id_json}, ${seconds}, ${description_json}, ${date})");ui.text_edit_multiline(&mut server.generic.worklog_json);

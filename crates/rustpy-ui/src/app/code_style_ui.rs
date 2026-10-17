@@ -67,7 +67,7 @@ impl IdeApp {
             }
             ui.menu_button("Set from", |ui| {
                 for name in ["PEP 8", "Black-compatible", "Google"] {
-                    if ui.button(name).clicked() {
+                    if ui.button(crate::i18n::tr_static(name)).clicked() {
                         Scheme::preset(name).unwrap().apply(&mut self.settings);
                         ui.close();
                     }
@@ -142,7 +142,7 @@ impl IdeApp {
                         ("changed", "Only changed lines (since saved)"),
                         ("vcs", "VCS changed text (HEAD)"),
                     ] {
-                        ui.selectable_value(&mut cs.reformat_scope, value.into(), label);
+                        ui.selectable_value(&mut cs.reformat_scope, value.into(), crate::i18n::tr_static(label));
                     }
                 });
             ui.checkbox(&mut cs.formatter_markers, "Formatter control markers");
@@ -201,7 +201,7 @@ impl IdeApp {
                 ui.selectable_value(
                     &mut self.settings_ui.code_style.language,
                     language.into(),
-                    language,
+                    crate::i18n::tr_static(language),
                 );
             }
         });

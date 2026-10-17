@@ -2084,7 +2084,7 @@ impl IdeApp {
                 ("This window", rustpy_settings::OpenProjectIn::CurrentWindow),
                 ("New window", rustpy_settings::OpenProjectIn::NewWindow),
             ] {
-                if ui.selectable_label(cur == v, label).clicked() {
+                if ui.selectable_label(cur == v, crate::i18n::tr_static(label)).clicked() {
                     self.settings.set_open_project_in(v);
                 }
             }
@@ -2471,7 +2471,7 @@ impl IdeApp {
                 ("Reformat", rustpy_settings::ReformatOnPaste::Reformat),
             ] {
                 if ui
-                    .selectable_label(e.reformat_on_paste == v, label)
+                    .selectable_label(e.reformat_on_paste == v, crate::i18n::tr_static(label))
                     .clicked()
                 {
                     e.reformat_on_paste = v;
@@ -2541,7 +2541,7 @@ impl IdeApp {
                 ("All", rustpy_settings::StripTrailing::All),
             ] {
                 if ui
-                    .selectable_label(e.strip_trailing_spaces_on_save == v, label)
+                    .selectable_label(e.strip_trailing_spaces_on_save == v, crate::i18n::tr_static(label))
                     .clicked()
                 {
                     e.strip_trailing_spaces_on_save = v;
@@ -2839,7 +2839,7 @@ impl IdeApp {
                     if ui.color_edit_button_srgb(&mut v).changed() {
                         *c = rustpy_highlight::Rgb(v[0], v[1], v[2]);
                     }
-                    ui.label(label);
+                    ui.label(crate::i18n::tr_static(label));
                 });
             }
         });
@@ -2859,7 +2859,7 @@ impl IdeApp {
                         ui.selectable_value(
                             &mut self.settings.editor.preferences.new_line_separator,
                             value.into(),
-                            value,
+                            crate::i18n::tr_static(value),
                         );
                     }
                 });
@@ -2908,7 +2908,7 @@ impl IdeApp {
                 ("Double", "double"),
                 ("Single", "single"),
             ] {
-                if ui.selectable_label(cs.quote_style == v, label).clicked() {
+                if ui.selectable_label(cs.quote_style == v, crate::i18n::tr_static(label)).clicked() {
                     cs.quote_style = v.into();
                 }
             }
@@ -2935,7 +2935,7 @@ impl IdeApp {
                 ("autopep8", "autopep8"),
                 ("yapf", "yapf"),
             ] {
-                if ui.selectable_label(cs.formatter == v, label).clicked() {
+                if ui.selectable_label(cs.formatter == v, crate::i18n::tr_static(label)).clicked() {
                     cs.formatter = v.into();
                 }
             }
@@ -3086,15 +3086,15 @@ impl IdeApp {
         }
         ui.collapsing("Style, naming, documentation and metrics",|ui|{
             let style=&mut i.style;
-            egui::ComboBox::from_id_salt("style_backend").selected_text(&style.pep8_backend).show_ui(ui,|ui|{for value in ["auto","builtin","external"]{ui.selectable_value(&mut style.pep8_backend,value.into(),value);}});
+            egui::ComboBox::from_id_salt("style_backend").selected_text(&style.pep8_backend).show_ui(ui,|ui|{for value in ["auto","builtin","external"]{ui.selectable_value(&mut style.pep8_backend,value.into(),crate::i18n::tr_static(value));}});
             ui.label("Auto: complete bundled pycodestyle through the trusted project interpreter; Rust checks when no interpreter is available.");
             let mut ignore=style.pep8_ignore.join(",");ui.horizontal(|ui|{ui.label("Ignored E/W codes or prefixes");if ui.text_edit_singleline(&mut ignore).changed(){style.pep8_ignore=ignore.split(',').map(str::trim).filter(|s|!s.is_empty()).map(String::from).collect();}});
             let mut ignore=style.naming_ignore.join(",");ui.horizontal(|ui|{ui.label("Ignored naming conventions: names");if ui.text_edit_singleline(&mut ignore).changed(){style.naming_ignore=ignore.split(',').map(str::trim).filter(|s|!s.is_empty()).map(String::from).collect();}});
             let mut patterns=style.naming_ignore_patterns.join(",");ui.horizontal(|ui|{ui.label("Ignored name patterns (* and ?)");if ui.text_edit_singleline(&mut patterns).changed(){style.naming_ignore_patterns=patterns.split(',').map(str::trim).filter(|s|!s.is_empty()).map(String::from).collect();}});
-            for(value,label)in[(&mut style.ignore_overrides,"Exempt actual inherited overrides"),(&mut style.check_constants,"Module constants must use UPPER_CASE"),(&mut style.doc_modules,"Module docstrings"),(&mut style.doc_classes,"Class docstrings"),(&mut style.doc_functions,"Function docstrings"),(&mut style.doc_methods,"Method docstrings"),(&mut style.doc_private,"Include private elements"),(&mut style.single_quoted_docstrings,"Triple-double-quoted docstrings"),(&mut style.mandatory_encoding,"Mandatory encoding declaration"),(&mut style.missing_shebang,"Require Python shebang"),(&mut style.non_ascii_identifiers,"Report non-ASCII identifiers"),(&mut style.non_ascii_comments,"Report non-ASCII comments"),(&mut style.trailing_comma,"Require multiline trailing commas"),(&mut style.duplicate_code,"Project-wide duplicated fragments")]{ui.checkbox(value,label);}
+            for(value,label)in[(&mut style.ignore_overrides,"Exempt actual inherited overrides"),(&mut style.check_constants,"Module constants must use UPPER_CASE"),(&mut style.doc_modules,"Module docstrings"),(&mut style.doc_classes,"Class docstrings"),(&mut style.doc_functions,"Function docstrings"),(&mut style.doc_methods,"Method docstrings"),(&mut style.doc_private,"Include private elements"),(&mut style.single_quoted_docstrings,"Triple-double-quoted docstrings"),(&mut style.mandatory_encoding,"Mandatory encoding declaration"),(&mut style.missing_shebang,"Require Python shebang"),(&mut style.non_ascii_identifiers,"Report non-ASCII identifiers"),(&mut style.non_ascii_comments,"Report non-ASCII comments"),(&mut style.trailing_comma,"Require multiline trailing commas"),(&mut style.duplicate_code,"Project-wide duplicated fragments")]{ui.checkbox(value,crate::i18n::tr_static(label));}
             ui.label("Function metric limits (0 disables); duplicate minima remain positive");
-            for(value,label)in[(&mut style.max_arguments,"Arguments"),(&mut style.max_branches,"Branches"),(&mut style.max_returns,"Returns"),(&mut style.max_statements,"Statements"),(&mut style.max_locals,"Locals"),(&mut style.duplicate_min_lines,"Duplicate minimum lines"),(&mut style.duplicate_min_tokens,"Duplicate minimum tokens")]{ui.horizontal(|ui|{ui.label(label);ui.add(egui::DragValue::new(value).range(0..=10000));});}
-            egui::ComboBox::from_id_salt("inspection_quote_style").selected_text(&style.quote_style).show_ui(ui,|ui|{for value in ["code_style","preserve","single","double"]{ui.selectable_value(&mut style.quote_style,value.into(),value);}});
+            for(value,label)in[(&mut style.max_arguments,"Arguments"),(&mut style.max_branches,"Branches"),(&mut style.max_returns,"Returns"),(&mut style.max_statements,"Statements"),(&mut style.max_locals,"Locals"),(&mut style.duplicate_min_lines,"Duplicate minimum lines"),(&mut style.duplicate_min_tokens,"Duplicate minimum tokens")]{ui.horizontal(|ui|{ui.label(crate::i18n::tr_static(label));ui.add(egui::DragValue::new(value).range(0..=10000));});}
+            egui::ComboBox::from_id_salt("inspection_quote_style").selected_text(&style.quote_style).show_ui(ui,|ui|{for value in ["code_style","preserve","single","double"]{ui.selectable_value(&mut style.quote_style,value.into(),crate::i18n::tr_static(value));}});
         });
         ui.heading("Python");
         ui.checkbox(
