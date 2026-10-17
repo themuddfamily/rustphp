@@ -1605,7 +1605,7 @@ impl IdeApp {
                     SettingsPage::ExternalDocumentation => self.page_external_documentation(ui),
                     SettingsPage::PythonTools => {
                         ui.heading("Debugger and code insight");
-                        ui.checkbox(&mut self.settings.collect_runtime_types, "Collect run-time types information for code insight").on_hover_text("Runs Python scripts and modules under a profiler hook that records argument and return types into .rustpy/runtime_types.json; unannotated code then gets those types in completion, hints and inspections. Slows the program down while enabled.");
+                        ui.checkbox(&mut self.settings.collect_runtime_types, "Collect run-time types information for code insight").on_hover_text("Runs Python scripts, modules and test configurations under a profiler hook that records argument and return types into .rustpy/runtime_types.json; unannotated code then gets those types in completion, hints and inspections. Slows the program down while enabled.");
                         ui.add_space(8.0);
                         self.documentation_settings_page(ui);
                         ui.add_space(8.0);

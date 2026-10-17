@@ -15,6 +15,9 @@ pub fn output_path(project_root: &Path) -> PathBuf {
 }
 
 /// Whether a configuration can run under the collector (scripts and modules).
+/// Test configurations are collected by the Test Runner instead
+/// (`rustpy_test::TestRunOptions::collect_runtime_types`), which wraps its
+/// reporter or runner module with [`wrap_args`].
 pub fn supports(cfg: &RunConfig) -> bool {
     matches!(
         cfg.kind,

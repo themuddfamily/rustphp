@@ -345,14 +345,76 @@ impl IdeApp {
         let current = &self.everywhere.index;
         if snapshot.generation != current.generation
             || snapshot.library_pending != current.library_pending
+            || snapshot.project_pending != current.project_pending
         {
             self.everywhere.index = snapshot;
+        }
+        // Hierarchy queries take class bases from the persisted project index
+        // (a no-op while the analysis already has this one).
+        if let Some(p) = &self.project {
+            p.analysis
+                .set_project_index(self.everywhere.index.project.clone());
         }
         for m in std::mem::take(&mut self.symbol_indexes.messages) {
             self.set_status(m);
         }
+        // "Run when indexing finishes".
+        for action in self.dumb_mode.take_ready(self.symbol_indexes.is_dumb()) {
+            self.handle_action(action, ctx);
+        }
         if self.symbol_indexes.busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
+    /// Dumb mode: whether `action` may run now. While the indexes are built,
+    /// actions needing complete indexes are refused with a status-bar notice
+    /// (see [`Self::index_status_widget`]) and others run flagged as partial.
+    pub(super) fn dumb_mode_admits(&mut self, action: crate::actions::Action) -> bool {
+        use crate::dumb_mode::{partial_text, unavailable_text, Gate};
+        match self.dumb_mode.gate(action, self.symbol_indexes.is_dumb()) {
+            Gate::Run => true,
+            Gate::RunPartial => {
+                self.set_status(partial_text(action));
+                true
+            }
+            Gate::Blocked => {
+                self.set_status(unavailable_text(action));
+                false
+            }
+        }
+    }
+
+    /// The dumb-mode notice: the refused action with "Run when indexing
+    /// finishes", or what is queued to run then.
+    fn dumb_mode_notice(&mut self, ui: &mut egui::Ui) {
+        if !self.symbol_indexes.is_dumb() {
+            return;
+        }
+        if let Some(action) = self.dumb_mode.notice() {
+            if ui
+                .small_button("Run when indexing finishes")
+                .on_hover_text(crate::dumb_mode::unavailable_text(action))
+                .clicked()
+            {
+                self.dumb_mode.queue_notice();
+                self.set_status(format!(
+                    "{} will run when indexing finishes",
+                    action.text().trim_end_matches('…')
+                ));
+            }
+        } else if !self.dumb_mode.queued().is_empty() {
+            let names: Vec<&str> = self
+                .dumb_mode
+                .queued()
+                .iter()
+                .map(|action| action.text().trim_end_matches('…'))
+                .collect();
+            ui.label(
+                egui::RichText::new(format!("Queued: {}", names.join(", ")))
+                    .color(self.theme.text_dim),
+            )
+            .on_hover_text("Runs when indexing finishes");
         }
     }
 
@@ -365,6 +427,7 @@ impl IdeApp {
         let Some(status) = self.symbol_indexes.status() else {
             return;
         };
+        self.dumb_mode_notice(ui);
         let room = ui.available_width() - ui.spacing().item_spacing.x;
         let text_width = ui
             .painter()

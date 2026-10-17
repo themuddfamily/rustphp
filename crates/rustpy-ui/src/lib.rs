@@ -25,6 +25,7 @@ pub mod debug_panel;
 pub mod debug_protocol_workspace;
 pub mod deploy_ui;
 mod diagnostic_tools;
+pub mod dumb_mode;
 pub mod diagram_panel;
 pub mod diff_view;
 mod documentation_assets;

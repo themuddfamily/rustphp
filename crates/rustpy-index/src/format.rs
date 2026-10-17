@@ -33,12 +33,14 @@ use crate::index::{
 
 pub const MAGIC: [u8; 8] = *b"RPYIDX\r\n";
 /// Layout of index files.
-pub const FORMAT_VERSION: u32 = 1;
+/// 2: every symbol records its class bases (a string id after `origin`).
+pub const FORMAT_VERSION: u32 = 2;
 /// What symbol extraction records; part of the header so that indexes built
 /// by an older extractor are rebuilt.
 /// 2: every star import of a module is recorded (1 kept only the first).
 /// 3: receiver-assigned instance attributes are indexed as class members.
-pub const SCHEMA_VERSION: u32 = 3;
+/// 4: classes record their declared bases (hierarchy candidates).
+pub const SCHEMA_VERSION: u32 = 4;
 const END: [u8; 4] = *b"END\0";
 /// Largest header metadata accepted.
 const MAX_META: u32 = 1 << 20;
@@ -182,7 +184,7 @@ fn inflate(compressed: &[u8]) -> Result<Vec<u8>, FormatError> {
 //             root, rel path id, module id, size, mtime (zigzag), hash (16 bytes LE), flags,
 //             `__all__` count + string ids,
 //             symbol count, then per symbol:
-//               name id, kind, flags, line, parent (index in the file + 1, 0 = none), detail id, origin id
+//               name id, kind, flags, line, parent (index in the file + 1, 0 = none), detail id, origin id, bases id
 // "END\0"
 //
 // Integers are unsigned LEB128 varints unless noted.
@@ -227,6 +229,7 @@ fn encode_body(index: &SymbolIndex) -> Vec<u8> {
             });
             w.uint(s.detail as u64);
             w.uint(s.origin as u64);
+            w.uint(s.bases as u64);
         }
     }
     w.out.extend_from_slice(&END);
@@ -284,7 +287,7 @@ fn decode_body(meta: IndexMeta, body: &[u8]) -> Result<SymbolIndex, FormatError>
             all_names.push(sid(r.uint()?)?);
         }
         let sym_start = symbols.len() as u32;
-        let sym_len = r.count(7, 0)?;
+        let sym_len = r.count(8, 0)?;
         for _ in 0..sym_len {
             let name = sid(r.uint()?)?;
             let kind =
@@ -298,6 +301,7 @@ fn decode_body(meta: IndexMeta, body: &[u8]) -> Result<SymbolIndex, FormatError>
             };
             let detail = sid(r.uint()?)?;
             let origin = sid(r.uint()?)?;
+            let bases = sid(r.uint()?)?;
             symbols.push(SymRec {
                 name,
                 detail,
@@ -307,6 +311,7 @@ fn decode_body(meta: IndexMeta, body: &[u8]) -> Result<SymbolIndex, FormatError>
                 parent,
                 kind,
                 flags: sflags,
+                bases,
             });
         }
         files.push(FileRec {
@@ -477,6 +482,46 @@ mod tests {
         // An empty index too.
         let empty = SymbolIndex::empty(IndexMeta::default());
         assert!(decode(&encode(&empty)).unwrap().same_content(&empty));
+    }
+
+    #[test]
+    fn class_bases_round_trip() {
+        let idx = crate::index::tests::index_of(
+            &[RootKind::Project],
+            &[
+                (0, "base.py", "class Base: pass\n"),
+                (0, "child.py", "from base import Base as Parent\nimport base\nAlias = Parent\nclass Child(Parent, base.Mixin[int]):\n    class Inner(Child): pass\n"),
+            ],
+        );
+        let back = decode(&encode(&idx)).unwrap();
+        assert!(back.same_content(&idx));
+        let bases = back.class_bases();
+        assert_eq!(bases, idx.class_bases());
+        let child = bases.iter().find(|f| f.path.ends_with("child.py")).unwrap();
+        assert_eq!(
+            child
+                .classes
+                .iter()
+                .map(|c| (c.name.as_str(), c.bases.clone()))
+                .collect::<Vec<_>>(),
+            [
+                ("Child", vec!["Parent".to_string(), "base.Mixin".to_string()]),
+                ("Inner", vec!["Child".to_string()]),
+            ]
+        );
+        assert_eq!(child.imports, [("Parent".to_string(), "Base".to_string())]);
+        assert_eq!(child.variables, ["Alias"]);
+        assert!(!child.hash.is_none());
+        // Fresh extraction gives the same record as the index.
+        let source = "from base import Base as Parent\nimport base\nAlias = Parent\nclass Child(Parent, base.Mixin[int]):\n    class Inner(Child): pass\n";
+        assert_eq!(
+            crate::index::FileBases::from_symbols(
+                child.path.clone(),
+                child.hash,
+                &crate::extract::extract(source)
+            ),
+            *child
+        );
     }
 
     #[test]

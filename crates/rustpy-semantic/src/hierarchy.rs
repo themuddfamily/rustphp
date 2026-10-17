@@ -135,14 +135,138 @@ pub fn supertypes(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Opti
     build(db, &inf, &class, 0)
 }
 
-/// Resolved edges and override declarations for one captured project catalogue.
-/// Weak source guards avoid retaining evicted parse trees through this index.
-#[derive(Clone)]
+/// Class bases recorded by the persisted project index (see
+/// [`Analysis::set_project_index`]), by file path once a hierarchy query
+/// needs them.
+pub(crate) struct PersistedBases {
+    index: Arc<rustpy_index::SymbolIndex>,
+    files: once_cell::sync::OnceCell<rustc_hash::FxHashMap<PathBuf, rustpy_index::FileBases>>,
+}
+
+impl PersistedBases {
+    pub(crate) fn new(index: Arc<rustpy_index::SymbolIndex>) -> Self {
+        Self {
+            index,
+            files: Default::default(),
+        }
+    }
+
+    pub(crate) fn is_for(&self, index: &Arc<rustpy_index::SymbolIndex>) -> bool {
+        Arc::ptr_eq(&self.index, index)
+    }
+
+    fn get(&self, path: &std::path::Path) -> Option<&rustpy_index::FileBases> {
+        self.files
+            .get_or_init(|| {
+                self.index
+                    .class_bases()
+                    .into_iter()
+                    .map(|file| (file.path.clone(), file))
+                    .collect()
+            })
+            .get(path)
+    }
+}
+
+/// Builtin and standard-library classes commonly used as bases: they only
+/// denote classes of the same name (unless some project module rebinds it).
+const COMMON_BASES: &[&str] = &[
+    "object",
+    "type",
+    "int",
+    "float",
+    "str",
+    "bytes",
+    "dict",
+    "list",
+    "tuple",
+    "set",
+    "frozenset",
+    "Exception",
+    "BaseException",
+    "ValueError",
+    "TypeError",
+    "RuntimeError",
+    "KeyError",
+    "LookupError",
+    "AttributeError",
+    "NotImplementedError",
+    "OSError",
+    "Warning",
+    "Generic",
+    "Protocol",
+    "NamedTuple",
+    "TypedDict",
+    "ABC",
+    "Enum",
+    "IntEnum",
+    "StrEnum",
+    "Flag",
+    "IntFlag",
+    "TestCase",
+];
+
+/// What one file's declared class bases can denote, by name only.
+#[derive(Default)]
+struct BaseKeys {
+    /// Last components of the declared bases, and the imported originals of
+    /// aliased bases (`from m import Base as Parent`).
+    names: rustc_hash::FxHashSet<String>,
+    /// Some base can denote any class: a call or other expression, a
+    /// module-level variable (`Parent = Base`), or a class the record does
+    /// not cover (classes inside functions, redeclared names).
+    any: bool,
+}
+
+impl BaseKeys {
+    fn of(record: &rustpy_index::FileBases, classes: usize) -> Self {
+        let mut keys = BaseKeys {
+            any: record.classes.len() != classes,
+            ..Default::default()
+        };
+        for base in record.classes.iter().flat_map(|class| &class.bases) {
+            if base == rustpy_index::extract::DYNAMIC_BASE {
+                keys.any = true;
+                continue;
+            }
+            let first = base.split('.').next().unwrap_or(base);
+            if record.variables.iter().any(|variable| variable == first) {
+                keys.any = true;
+            }
+            if !base.contains('.') {
+                if let Some((_, origin)) = record.imports.iter().find(|(alias, _)| alias == base) {
+                    keys.names.insert(origin.clone());
+                }
+            }
+            keys.names
+                .insert(base.rsplit('.').next().unwrap_or(base).to_string());
+        }
+        keys
+    }
+
+    /// Whether a base of this file may resolve to a class named `name`.
+    /// A base name that is neither a project class nor a builtin may be an
+    /// alias re-exported elsewhere, so it is a candidate for every class.
+    fn may_denote(&self, name: &str, known: &rustc_hash::FxHashSet<String>) -> bool {
+        self.any
+            || self.names.contains(name)
+            || self.names.iter().any(|base| !known.contains(base.as_str()))
+    }
+}
+
+/// Lazily resolved edges and override declarations for one captured project
+/// catalogue. Candidate files come from base names (the persisted project
+/// index, or the file text when it changed since indexing); only their bases
+/// are inferred, once per file. Weak source guards avoid retaining evicted
+/// parse trees through this index.
 pub(crate) struct HierarchyIndex {
     generation: u64,
     sources: Vec<std::sync::Weak<FileInfo>>,
-    subclasses: rustc_hash::FxHashMap<ClassRef, Vec<ClassRef>>,
-    declarations: rustc_hash::FxHashMap<ClassRef, rustc_hash::FxHashSet<String>>,
+    keys: Vec<BaseKeys>,
+    /// Base names that denote only the class(es) of that name.
+    known: rustc_hash::FxHashSet<String>,
+    /// Per file: resolved `(base, subclass)` edges in declaration order.
+    edges: parking_lot::Mutex<rustc_hash::FxHashMap<usize, Arc<Vec<(ClassRef, ClassRef)>>>>,
 }
 
 impl HierarchyIndex {
@@ -155,6 +279,48 @@ impl HierarchyIndex {
                     .is_some_and(|cached| Arc::ptr_eq(&cached, current))
             })
     }
+
+    /// The resolved base edges declared in `files[at]`.
+    fn edges_of(&self, db: &Analysis, file: &Arc<FileInfo>, at: usize) -> Arc<Vec<(ClassRef, ClassRef)>> {
+        if let Some(edges) = self.edges.lock().get(&at) {
+            return edges.clone();
+        }
+        let inf = Inferer::new(db);
+        let root = file.parse.syntax_node();
+        let mut edges = Vec::new();
+        for candidate in file.class_declarations() {
+            let Some(info) = inf.class_info(candidate) else {
+                continue;
+            };
+            for base in &info.base_exprs {
+                let Some(expression) = expr_at_range(&root, *base) else {
+                    continue;
+                };
+                if let Type::Class(parent, _) = inf.type_of_expr(file, &expression) {
+                    if parent != *candidate {
+                        edges.push((parent, candidate.clone()));
+                    }
+                }
+            }
+        }
+        let edges = Arc::new(edges);
+        self.edges.lock().insert(at, edges.clone());
+        edges
+    }
+}
+
+/// The base-name record of `file`: the persisted one while the text is
+/// what was indexed, otherwise extracted from the current parse.
+fn file_bases(persisted: Option<&PersistedBases>, file: &FileInfo) -> rustpy_index::FileBases {
+    let hash = rustpy_index::ContentHash::of(file.text.as_bytes());
+    if let Some(record) = persisted
+        .and_then(|persisted| persisted.get(&file.path))
+        .filter(|record| record.hash == hash)
+    {
+        return record.clone();
+    }
+    let symbols = rustpy_index::extract::extract_from(&file.parse.syntax_node(), &file.text);
+    rustpy_index::FileBases::from_symbols(file.path.clone(), hash, &symbols)
 }
 
 fn hierarchy_index(db: &Analysis, files: &[Arc<FileInfo>]) -> Arc<HierarchyIndex> {
@@ -168,50 +334,36 @@ fn hierarchy_index(db: &Analysis, files: &[Arc<FileInfo>]) -> Arc<HierarchyIndex
         return index;
     }
     let generation = db.source_generation();
-    let inf = Inferer::new(db);
-    let mut index = HierarchyIndex {
-        generation,
-        sources: files.iter().map(Arc::downgrade).collect(),
-        subclasses: Default::default(),
-        declarations: Default::default(),
-    };
+    let persisted = db.persisted_bases.read().clone();
+    let records: Vec<rustpy_index::FileBases> = files
+        .iter()
+        .map(|file| file_bases(persisted.as_deref(), file))
+        .collect();
+    let mut known: rustc_hash::FxHashSet<String> =
+        COMMON_BASES.iter().map(|name| name.to_string()).collect();
     for file in files {
-        let root = file.parse.syntax_node();
-        for candidate in file.class_declarations() {
-            let Some(info) = inf.class_info(candidate) else {
-                continue;
-            };
-            index.declarations.insert(
-                candidate.clone(),
-                info.members
-                    .iter()
-                    .filter(|(_, member)| {
-                        matches!(
-                            member.kind,
-                            crate::classes::MemberKind::Method
-                                | crate::classes::MemberKind::StaticMethod
-                                | crate::classes::MemberKind::ClassMethod
-                                | crate::classes::MemberKind::Property
-                        )
-                    })
-                    .map(|(name, _)| name.to_string())
-                    .collect(),
-            );
-            for base in &info.base_exprs {
-                let Some(expression) = expr_at_range(&root, *base) else {
-                    continue;
-                };
-                if let Type::Class(parent, _) = inf.type_of_expr(file, &expression) {
-                    if parent != *candidate {
-                        let children = index.subclasses.entry(parent).or_default();
-                        if !children.contains(candidate) {
-                            children.push(candidate.clone());
-                        }
-                    }
-                }
-            }
+        known.extend(file.class_declarations().iter().map(|c| c.name.to_string()));
+    }
+    // A name some module binds to something else may denote another class.
+    for record in &records {
+        for (alias, _) in &record.imports {
+            known.remove(alias);
+        }
+        for variable in &record.variables {
+            known.remove(variable);
         }
     }
+    let index = HierarchyIndex {
+        generation,
+        sources: files.iter().map(Arc::downgrade).collect(),
+        keys: records
+            .iter()
+            .zip(files)
+            .map(|(record, file)| BaseKeys::of(record, file.class_declarations().len()))
+            .collect(),
+        known,
+        edges: Default::default(),
+    };
     // Source or import-resolution changes during construction cannot publish a
     // reusable stale graph. The current query still uses its captured sources.
     let index = Arc::new(index);
@@ -221,17 +373,41 @@ fn hierarchy_index(db: &Analysis, files: &[Arc<FileInfo>]) -> Arc<HierarchyIndex
     index
 }
 
-/// Direct subclasses, from source-version guarded resolved project edges.
+/// Direct subclasses among `files`, in file and declaration order. Only
+/// files whose base names can denote `class` have their bases resolved.
 pub fn direct_subclasses(
     db: &Analysis,
     class: &ClassRef,
     files: &[Arc<FileInfo>],
 ) -> Vec<ClassRef> {
-    hierarchy_index(db, files)
-        .subclasses
-        .get(class)
-        .cloned()
-        .unwrap_or_default()
+    let index = hierarchy_index(db, files);
+    let mut out: Vec<ClassRef> = Vec::new();
+    for (at, file) in files.iter().enumerate() {
+        if !index.keys[at].may_denote(&class.name, &index.known) {
+            continue;
+        }
+        for (parent, child) in index.edges_of(db, file, at).iter() {
+            if parent == class && !out.contains(child) {
+                out.push(child.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Whether `class` itself declares a method or property `name`.
+fn declares_method(db: &Analysis, class: &ClassRef, name: &str) -> bool {
+    Inferer::new(db).class_info(class).is_some_and(|info| {
+        info.members.get(name).is_some_and(|member| {
+            matches!(
+                member.kind,
+                crate::classes::MemberKind::Method
+                    | crate::classes::MemberKind::StaticMethod
+                    | crate::classes::MemberKind::ClassMethod
+                    | crate::classes::MemberKind::Property
+            )
+        })
+    })
 }
 
 /// Subtypes tree rooted at the class at `offset`.
@@ -402,8 +578,6 @@ pub fn implementations(
 ) -> Vec<Location> {
     let offset = crate::clamp_offset(file, offset);
     let files = load_files(db, project_files);
-    let graph = hierarchy_index(db, &files);
-    let declarations = &graph.declarations;
     if let Some((class, name)) = referenced_method(db, file, offset) {
         let mut out = Vec::new();
         let mut stack = vec![class];
@@ -416,10 +590,7 @@ pub fn implementations(
                 break;
             }
             for sub in direct_subclasses(db, &c, &files) {
-                if declarations
-                    .get(&sub)
-                    .is_some_and(|members| members.contains(&name))
-                {
+                if declares_method(db, &sub, &name) {
                     if let Some(loc) = member_location(db, &sub, &name) {
                         if !out.contains(&loc) {
                             out.push(loc);
@@ -707,6 +878,39 @@ pub fn callees(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Hie
 #[cfg(test)]
 mod index_tests {
     use super::*;
+
+    #[test]
+    fn only_files_whose_base_names_can_match_are_resolved() {
+        let db = Analysis::for_project(std::path::Path::new("/hierarchy-candidates"));
+        let ids = [
+            ("a.py", "class A: pass\n"),
+            ("b.py", "from a import A\nclass B(A): pass\n"),
+            ("c.py", "class C(object): pass\nclass D(Exception): pass\n"),
+        ]
+        .map(|(name, text)| {
+            db.set_file_text(
+                &std::path::Path::new("/hierarchy-candidates").join(name),
+                text,
+            )
+        });
+        let files: Vec<_> = ids.iter().map(|id| db.file(*id).unwrap()).collect();
+        let class = |at: usize| files[at].class_declarations()[0].clone();
+        assert!(direct_subclasses(&db, &class(1), &files).is_empty());
+        let index = hierarchy_index(&db, &files);
+        assert!(index.edges.lock().is_empty(), "no base is named B");
+        assert_eq!(
+            direct_subclasses(&db, &class(0), &files)
+                .iter()
+                .map(|class| class.name.as_str())
+                .collect::<Vec<_>>(),
+            ["B"]
+        );
+        assert_eq!(
+            index.edges.lock().keys().copied().collect::<Vec<_>>(),
+            [1],
+            "only b.py names A as a base"
+        );
+    }
 
     #[test]
     fn resolved_subclass_index_retires_edges_after_source_edits() {

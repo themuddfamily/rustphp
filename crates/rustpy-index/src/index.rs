@@ -191,6 +191,8 @@ pub(crate) struct SymRec {
     pub parent: u32,
     pub kind: SymbolKind,
     pub flags: u8,
+    /// Declared bases of a class joined with `,` (0: none).
+    pub bases: u32,
 }
 
 /// In memory only: the symbol is part of its module's importable API.
@@ -309,6 +311,61 @@ pub struct SymbolHit {
     pub line: u32,
     pub score: i32,
     pub root_kind: RootKind,
+}
+
+/// A class recorded in an index with its declared bases ([`crate::extract::declared_bases`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassBases {
+    pub name: String,
+    /// 0-based line of the class name.
+    pub line: u32,
+    pub bases: Vec<String>,
+}
+
+/// What [`SymbolIndex::class_bases`] records for one file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileBases {
+    pub path: PathBuf,
+    /// Content hash of the indexed text: the record is only valid for it.
+    pub hash: ContentHash,
+    pub classes: Vec<ClassBases>,
+    /// Module-level `from m import origin as alias`: `(alias, origin)`.
+    pub imports: Vec<(String, String)>,
+    /// Module-level variables (possible class aliases: `Base = Impl`).
+    pub variables: Vec<String>,
+}
+
+impl FileBases {
+    /// The same record for freshly extracted symbols (a file whose text
+    /// differs from the indexed content).
+    pub fn from_symbols(path: PathBuf, hash: ContentHash, symbols: &FileSymbols) -> FileBases {
+        let mut file = FileBases {
+            path,
+            hash,
+            classes: Vec::new(),
+            imports: Vec::new(),
+            variables: Vec::new(),
+        };
+        for s in &symbols.symbols {
+            match s.kind {
+                SymbolKind::Class => file.classes.push(ClassBases {
+                    name: s.name.clone(),
+                    line: s.line,
+                    bases: s.bases.clone(),
+                }),
+                SymbolKind::Import if s.parent.is_none() => {
+                    if !s.origin.is_empty() && s.origin != s.name {
+                        file.imports.push((s.name.clone(), s.origin.clone()));
+                    }
+                }
+                SymbolKind::Variable | SymbolKind::Constant if s.parent.is_none() => {
+                    file.variables.push(s.name.clone());
+                }
+                _ => {}
+            }
+        }
+        file
+    }
 }
 
 /// A name that can be imported: `from <module> import <name>`.
@@ -498,6 +555,7 @@ impl IndexBuilder {
             let name = self.intern(&s.name);
             let detail = self.intern(&s.detail);
             let origin = self.intern(&s.origin);
+            let bases = self.intern(&s.bases.join(","));
             let parent = s
                 .parent
                 .filter(|p| (*p as usize) < fs.symbols.len())
@@ -511,6 +569,7 @@ impl IndexBuilder {
                 parent,
                 kind: s.kind,
                 flags: s.flags & STORED_FLAGS,
+                bases,
             });
         }
         let f = &mut self.files[file as usize];
@@ -532,6 +591,7 @@ impl IndexBuilder {
             let name = self.intern(from.strings.get(s.name));
             let detail = self.intern(from.strings.get(s.detail));
             let origin = self.intern(from.strings.get(s.origin));
+            let bases = self.intern(from.strings.get(s.bases));
             let parent = if s.parent == NONE {
                 NONE
             } else {
@@ -546,6 +606,7 @@ impl IndexBuilder {
                 parent,
                 kind: s.kind,
                 flags: s.flags & STORED_FLAGS,
+                bases,
             });
         }
         let f = &mut self.files[file as usize];
@@ -959,6 +1020,54 @@ impl SymbolIndex {
                     .get(f.root as usize)
                     .map_or(RootKind::Other, |r| r.kind),
             });
+        }
+        out
+    }
+
+    /// Per file, the classes with their declared bases and the module-level
+    /// names that may alias a class (hierarchy queries: which files can
+    /// declare a subclass of a given class without resolving every base).
+    pub fn class_bases(&self) -> Vec<FileBases> {
+        let mut out = Vec::new();
+        for (i, f) in self.files.iter().enumerate() {
+            if f.flags & FILE_EXTENSION != 0 {
+                continue;
+            }
+            let mut file = FileBases {
+                path: self.file_path(i as u32),
+                hash: f.hash,
+                classes: Vec::new(),
+                imports: Vec::new(),
+                variables: Vec::new(),
+            };
+            for s in &self.symbols[f.sym_start as usize..(f.sym_start + f.sym_len) as usize] {
+                let name = self.strings.get(s.name);
+                match s.kind {
+                    SymbolKind::Class => {
+                        let bases = self.strings.get(s.bases);
+                        file.classes.push(ClassBases {
+                            name: name.to_string(),
+                            line: s.line,
+                            bases: if bases.is_empty() {
+                                Vec::new()
+                            } else {
+                                bases.split(',').map(str::to_string).collect()
+                            },
+                        });
+                    }
+                    SymbolKind::Import if s.parent == NONE => {
+                        let origin = self.strings.get(s.origin);
+                        if !origin.is_empty() && origin != name {
+                            file.imports.push((name.to_string(), origin.to_string()));
+                        }
+                    }
+                    SymbolKind::Variable | SymbolKind::Constant if s.parent == NONE => {
+                        file.variables.push(name.to_string());
+                    }
+                    _ => {}
+                }
+            }
+            out.push(file);
         }
         out
     }
@@ -1500,6 +1609,7 @@ impl SymbolIndex {
             self.strings.get(a.name) == other.strings.get(b.name)
                 && self.strings.get(a.detail) == other.strings.get(b.detail)
                 && self.strings.get(a.origin) == other.strings.get(b.origin)
+                && self.strings.get(a.bases) == other.strings.get(b.bases)
                 && (a.file, a.line, a.parent, a.kind, a.flags)
                     == (b.file, b.line, b.parent, b.kind, b.flags)
         });

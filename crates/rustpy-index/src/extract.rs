@@ -100,6 +100,8 @@ pub struct Symbol {
     /// For `from m import x as y`: the imported name `x`; empty for
     /// `import m as y` (the module itself) and for definitions.
     pub origin: String,
+    /// For classes: the declared base expressions ([`declared_bases`]).
+    pub bases: Vec<String>,
 }
 
 /// Shared bounded module export authority (names plus exactness).
@@ -140,6 +142,37 @@ pub fn extract_from(root: &SyntaxNode, text: &str) -> FileSymbols {
     }
     ex.out.dunder_all = rustpy_syntax::exports::evaluate(root);
     ex.out
+}
+
+/// Base expression of a class that is not a (dotted) name: a call
+/// (`with_metaclass(M, Base)`), a starred argument, an expression.
+pub const DYNAMIC_BASE: &str = "*";
+
+/// The positional bases of `class` as written, as dotted names: `Base`,
+/// `pkg.mod.Base`; subscripts are dropped (`Generic[T]` is `Generic`) and any
+/// other expression is [`DYNAMIC_BASE`]. Hierarchy queries resolve them
+/// lazily, only for classes whose base names can match.
+pub fn declared_bases(class: &ast::ClassDef) -> Vec<String> {
+    fn dotted(expr: ast::Expr, depth: u32) -> Option<String> {
+        if depth > 32 {
+            return None;
+        }
+        match expr.unparen() {
+            ast::Expr::Name(n) => Some(n.name_text()).filter(|n| !n.is_empty()),
+            ast::Expr::Attribute(a) => {
+                let attr = a.attr_text();
+                let object = dotted(a.object()?, depth + 1)?;
+                (!attr.is_empty()).then(|| format!("{object}.{attr}"))
+            }
+            ast::Expr::Subscript(s) if depth == 0 => dotted(s.object()?, depth + 1),
+            _ => None,
+        }
+    }
+    class
+        .bases()
+        .into_iter()
+        .map(|base| dotted(base, 0).unwrap_or_else(|| DYNAMIC_BASE.to_string()))
+        .collect()
 }
 
 fn line_starts(text: &str) -> Vec<u32> {
@@ -193,6 +226,7 @@ impl Extractor {
             parent,
             detail,
             origin,
+            bases: Vec::new(),
         };
         // Star imports bind no one name: a package `__init__` has several.
         if name == "*" {
@@ -484,6 +518,7 @@ impl Extractor {
         ) else {
             return;
         };
+        self.out.symbols[idx as usize].bases = declared_bases(c);
         if depth < MAX_CLASS_DEPTH {
             if let Some(body) = c.body() {
                 self.block(body.statements(), Some(idx), depth + 1);
@@ -696,6 +731,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn class_bases_are_recorded_as_dotted_names() {
+        let fs = extract(
+            "import abc\nclass A(Base, pkg.mod.Mixin, Generic[T], (Paren), with_meta(M), *more, a[0].B, metaclass=abc.ABCMeta):\n    class B(A): pass\n",
+        );
+        assert_eq!(
+            find(&fs, "A").bases,
+            ["Base", "pkg.mod.Mixin", "Generic", "Paren", "*", "*"],
+            "`*more` is not a positional base (as for ClassDef::bases)"
+        );
+        assert_eq!(find(&fs, "B").bases, ["A"]);
+    }
+
+    #[test]
     fn module_level_declarations() {
         let src = "\"\"\"Doc.\"\"\"\nimport os\nMAX_SIZE = 3\nname: str = 'x'\n\n@decorator\ndef compute(a, b=1, *args, c: int = 2, **kw) -> int:\n    def local():\n        pass\n    return a\n\nasync def fetch(url):\n    pass\n\nclass Widget(Base, metaclass=Meta):\n    \"\"\"A widget.\"\"\"\n    size = 1\n    LIMIT: int = 2\n\n    def __init__(self, x):\n        self.x = x\n\n    @property\n    def area(self):\n        return 1\n\n    class Inner:\n        def deep(self): ...\n\ntype Alias = list[int]\nfirst, (second, third) = 1, (2, 3)\n__version__ = '1.0'\n";
         let fs = extract(src);
@@ -731,6 +779,9 @@ pub(crate) mod tests {
         );
         assert_eq!(find(&fs, "fetch").flags & FLAG_ASYNC, FLAG_ASYNC);
         assert_eq!(find(&fs, "Widget").detail, "(Base, metaclass=Meta)");
+        assert_eq!(find(&fs, "Widget").bases, ["Base"], "keywords are not bases");
+        assert!(find(&fs, "Inner").bases.is_empty());
+        assert!(find(&fs, "compute").bases.is_empty());
         assert_eq!(find(&fs, "area").flags & FLAG_PROPERTY, FLAG_PROPERTY);
         assert_eq!(find(&fs, "name").detail, ": str");
         assert_eq!(find(&fs, "LIMIT").detail, ": int");

@@ -139,6 +139,7 @@ fn dense_body(n: u64, varied: bool) -> Vec<u8> {
         varint(&mut b, 0); // parent
         varint(&mut b, detail);
         varint(&mut b, 0); // origin
+        varint(&mut b, 0); // bases
     }
     b.extend_from_slice(b"END\0");
     b

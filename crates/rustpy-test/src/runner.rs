@@ -329,6 +329,21 @@ impl TestResult {
     }
 }
 
+/// Puts the run-time type collector in front of a test runner command line
+/// (`-u <runner> …` or `-u -m <module> …`): the collector becomes the script
+/// and runs the reporter, debug bootstrap or runner module in-process, so the
+/// reporter plugins see the same process and `sys.setprofile` chain.
+fn runtime_types_args(args: &[String], collector: &Path, project_root: &Path) -> Vec<String> {
+    let options = usize::from(args.first().is_some_and(|a| a == "-u"));
+    rustpy_run::typecollect::wrap_args(
+        args,
+        options,
+        collector,
+        &rustpy_run::typecollect::output_path(project_root),
+        project_root,
+    )
+}
+
 /// Process options of a test run, usually taken from a run configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -345,6 +360,10 @@ pub struct TestRunOptions {
     pub cwd: Option<PathBuf>,
     /// Interpreter options placed before the runner (`-X dev`, `-W error`).
     pub interpreter_options: Vec<String>,
+    /// Runs the test process under `typecollect.py` ("Collect run-time types
+    /// information for code insight"), merging into the project's
+    /// `.rustpy/runtime_types.json` like a collected script run.
+    pub collect_runtime_types: bool,
 }
 
 impl Default for TestRunOptions {
@@ -354,6 +373,7 @@ impl Default for TestRunOptions {
             env: Vec::new(),
             cwd: None,
             interpreter_options: Vec::new(),
+            collect_runtime_types: false,
         }
     }
 }
@@ -725,6 +745,14 @@ impl TestRun {
             ];
             wrapped.extend(args.into_iter().skip(1));
             wrapped
+        } else {
+            args
+        };
+        let args = if options.collect_runtime_types {
+            let collector = reporter_dir.path().join("rustpy_typecollect.py");
+            std::fs::write(&collector, rustpy_run::typecollect::COLLECTOR_SOURCE)
+                .context("cannot provision the run-time type collector")?;
+            runtime_types_args(&args, &collector, project_root)
         } else {
             args
         };
@@ -1654,6 +1682,110 @@ def test_never_runs_with_x():
             .err()
             .expect("missing cwd");
         assert!(err.to_string().contains("does not exist"), "{err}");
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn runtime_type_collector_wraps_each_runner_command() {
+        let c = Path::new("/r/rustpy_typecollect.py");
+        let root = Path::new("/p");
+        let out = "/p/.rustpy/runtime_types.json";
+        // pytest / unittest / doctest / nose / tox: the reporter script.
+        assert_eq!(
+            runtime_types_args(
+                &strings(&["-u", "/r/reporter.py", "--framework", "pytest", "--", "-k", "x"]),
+                c,
+                root
+            ),
+            strings(&[
+                "-u", "/r/rustpy_typecollect.py", out, "/p", "/r/reporter.py", "--framework",
+                "pytest", "--", "-k", "x"
+            ])
+        );
+        // behave and Trial: runner modules.
+        assert_eq!(
+            runtime_types_args(&strings(&["-u", "-m", "behave", "--format", "plain"]), c, root),
+            strings(&[
+                "-u", "/r/rustpy_typecollect.py", out, "/p", "-m", "behave", "--format", "plain"
+            ])
+        );
+        assert_eq!(
+            runtime_types_args(&strings(&["-u", "-m", "twisted.trial", "t.py"]), c, root),
+            strings(&["-u", "/r/rustpy_typecollect.py", out, "/p", "-m", "twisted.trial", "t.py"])
+        );
+        // Debug-failed-tests bootstrap wraps the runner; the collector wraps the bootstrap.
+        assert_eq!(
+            runtime_types_args(
+                &strings(&["-u", "/r/rustpy_debug_test_bootstrap.py", "unittest", "/r/reporter.py"]),
+                c,
+                root
+            ),
+            strings(&[
+                "-u",
+                "/r/rustpy_typecollect.py",
+                out,
+                "/p",
+                "/r/rustpy_debug_test_bootstrap.py",
+                "unittest",
+                "/r/reporter.py"
+            ])
+        );
+    }
+
+    #[test]
+    fn test_runs_collect_runtime_types_beside_the_reporter() {
+        let Some(py) = python() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("calc.py"), "def double(value):\n    return value * 2\n").unwrap();
+        std::fs::write(
+            root.join("test_calc.py"),
+            "import unittest\nfrom calc import double\n\nclass Case(unittest.TestCase):\n    def test_double(self):\n        self.assertEqual(double(21), 42)\n        self.assertEqual(double('a'), 'aa')\n",
+        )
+        .unwrap();
+        let options = TestRunOptions {
+            interpreter_options: vec!["-X".into(), "dev".into()],
+            collect_runtime_types: true,
+            ..Default::default()
+        };
+        let mut run =
+            TestRun::start_with(24, Framework::Unittest, &py, &root, &[], &[], &options).unwrap();
+        assert!(
+            run.command_line.contains("-X dev -u ")
+                && run.command_line.contains("rustpy_typecollect.py"),
+            "{}",
+            run.command_line
+        );
+        let events = run_to_end(&mut run);
+        // The reporter still reports through the collector.
+        assert_eq!(
+            results_of(&events),
+            vec![("test_calc.py::Case::test_double".to_string(), Outcome::Passed)],
+            "{events:#?}"
+        );
+        let text =
+            std::fs::read_to_string(rustpy_run::typecollect::output_path(&root)).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let key = format!("{}::double", root.join("calc.py").display());
+        let entry = &json["functions"][&key];
+        assert_eq!(entry["params"]["value"], serde_json::json!(["int", "str"]), "{text}");
+        assert_eq!(entry["return"], serde_json::json!(["int", "str"]), "{text}");
+        // Off by default: no collector on the command line.
+        let mut plain = TestRun::start_with(
+            25,
+            Framework::Unittest,
+            &py,
+            &root,
+            &[],
+            &[],
+            &TestRunOptions::default(),
+        )
+        .unwrap();
+        assert!(!plain.command_line.contains("typecollect"), "{}", plain.command_line);
+        run_to_end(&mut plain);
     }
 
     const DIFF_TEST: &str = r#"import unittest

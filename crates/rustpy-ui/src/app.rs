@@ -1019,6 +1019,8 @@ pub struct IdeApp {
     background_status: Vec<std::sync::mpsc::Receiver<String>>,
     /// Persistent symbol indexes of the project and its interpreter's libraries.
     symbol_indexes: crate::symbol_index::SymbolIndexes,
+    /// Actions refused or queued while the indexes are built (dumb mode).
+    dumb_mode: crate::dumb_mode::DumbMode,
     learn_seen_version: Option<u64>,
     /// Tasks & Contexts of the open project (loaded lazily).
     tasks: Option<rustpy_settings::tasks::TaskStore>,
@@ -1338,6 +1340,7 @@ impl IdeApp {
             project_navigation: Default::default(),
             project_view: Default::default(),
             symbol_indexes: Default::default(),
+            dumb_mode: Default::default(),
             updates: Default::default(),
             help_workspace: Default::default(),
             platform_notices: Default::default(),
@@ -5914,6 +5917,9 @@ impl IdeApp {
             )
         {
             self.notify_safe_mode("Debugger execution and evaluations");
+            return;
+        }
+        if !self.dumb_mode_admits(action) {
             return;
         }
         if self.tool_window_action(action, ctx) {
