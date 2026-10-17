@@ -773,14 +773,16 @@ impl IdeApp {
         };
         if template && !in_slot && !member {
             self.merge_catalog_template_items(&text, end, &mut items);
-            if let Some(path) = tab.state.path.as_ref() {
+            // Render-context names come from inferring the project's views:
+            // computed off the UI thread, they join the lookup when ready.
+            if let Some(path) = self.tabs[index].state.path.clone() {
                 let prefix = &text[start..end];
-                if let Some((query, files)) = self.template_context_analysis() {
-                    for name in rustpy_semantic::template_context::names(&query, &files, path) {
-                        if name.starts_with(prefix) && !items.iter().any(|item| item.label == name)
-                        {
-                            items.push(lookup_item(&name, "view context"));
-                        }
+                for name in self
+                    .template_context_candidates(&path, start, explicit)
+                    .unwrap_or_default()
+                {
+                    if name.starts_with(prefix) && !items.iter().any(|item| item.label == name) {
+                        items.push(lookup_item(&name, "view context"));
                     }
                 }
             }
@@ -811,7 +813,7 @@ impl IdeApp {
                 usize::MAX
             },
             prefix_start: TextSize::new(start as u32),
-            doc_version: tab.state.doc.version(),
+            doc_version: self.tabs[index].state.doc.version(),
             caret,
             explicit,
             rect: None,
@@ -820,7 +822,7 @@ impl IdeApp {
         true
     }
     /// Python sources (with unsaved buffers) for static render-context inference.
-    fn template_context_analysis(&self) -> Option<(Analysis, Vec<PathBuf>)> {
+    pub(super) fn template_context_analysis(&self) -> Option<(Analysis, Vec<PathBuf>)> {
         let project = self.project.as_ref()?;
         let scope = self.project_scope()?;
         let analysis = &project.analysis;

@@ -346,4 +346,46 @@ mod tests {
             .collect();
         assert_eq!(names, ["Book"]);
     }
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_project_virtualenv_stays_library_code() {
+        let directory = tempfile::TempDir::with_prefix("framework-model-symlink").unwrap();
+        let base = directory.path();
+        let root = base.join("proj");
+        let venv = base.join("venv");
+        let real_site = venv.join("lib/python3.12/site-packages");
+        std::fs::create_dir_all(real_site.join("lib_models")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        std::os::unix::fs::symlink("../venv", root.join(".venv")).unwrap();
+        std::fs::write(
+            real_site.join("lib_models/__init__.py"),
+            "from django.db import models\nclass Hidden(models.Model):\n    name = models.CharField()\n",
+        )
+        .unwrap();
+        // The interpreter reports its search path through the link, as
+        // `proj/.venv/bin/python -c 'import sys; print(sys.path)'` does.
+        let linked_site = root.join(".venv/lib/python3.12/site-packages");
+        for search_paths in [vec![linked_site.clone()], Vec::new()] {
+            let db = Analysis::new(ModuleResolver::new(
+                vec![root.clone()],
+                search_paths,
+                (3, 12),
+            ));
+            let hidden = db
+                .file_for_path(&linked_site.join("lib_models/__init__.py"))
+                .unwrap();
+            assert!(crate::usages::is_library_file(&db, &hidden), "{}", hidden.path.display());
+            assert_eq!(db.resolver.project_root_of(&hidden.path), None);
+            assert!(known(&db, &hidden).is_empty());
+            let id = db.set_file_text(
+                &root.join("app.py"),
+                "from django.db import models\nclass Book(models.Model):\n    title = models.CharField()\n",
+            );
+            let app = db.file(id).unwrap();
+            assert!(!crate::usages::is_library_file(&db, &app));
+            let names: Vec<_> = known(&db, &app).iter().map(|m| m.class.name.to_string()).collect();
+            assert_eq!(names, ["Book"]);
+        }
+    }
 }

@@ -1240,6 +1240,30 @@ fn has_module_getattr(m: &FileInfo) -> bool {
 /// Comments, string literals, numbers and new-name positions get no items
 /// (after `def` in a class body: the overridable base-class methods).
 pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<CompletionItem> {
+    complete_with(db, file, offset, Inferer::new(db))
+}
+
+/// [`complete`] for interactive lookups: type inference for the candidates
+/// stops after `budget` (or once `token` is cancelled), so one request cannot
+/// run for seconds through library return types; items found after that keep
+/// their names and binding kinds without inferred details.
+pub fn complete_bounded(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    budget: std::time::Duration,
+    token: Option<rustpy_core::CancellationToken>,
+) -> Vec<CompletionItem> {
+    let inf = Inferer::new(db).with_budget(std::time::Instant::now() + budget, token);
+    complete_with(db, file, offset, inf)
+}
+
+fn complete_with(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    inf: Inferer<'_>,
+) -> Vec<CompletionItem> {
     let offset = crate::clamp_offset(file, offset);
     if let Some(context) = crate::basic_completion::complete(db, file, offset) {
         return context.items;
@@ -1251,7 +1275,6 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
         }
         _ => return Vec::new(),
     }
-    let inf = Inferer::new(db);
     let text = &file.text;
     let off = usize::from(offset).min(text.len());
     let before = &text[..off];
@@ -1266,6 +1289,8 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
         })
         .unwrap_or(0);
     let prefix = &before[prefix_start..];
+    // Names `finish` drops anyway need no inferred type.
+    let lower_prefix = prefix.to_lowercase();
     let line_start = before[..prefix_start]
         .rfind('\n')
         .map(|i| i + 1)
@@ -1502,6 +1527,9 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
                     continue;
                 }
                 seen.insert(name.clone());
+                if !matches_prefix(name, &lower_prefix) {
+                    continue;
+                }
                 let ty = inf.type_of_binding(file, *id);
                 let kind = match (&b.kind, &ty) {
                     (BindingKind::Class, _) | (_, Type::Class(..)) => CompletionKind::Class,
@@ -1567,6 +1595,9 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
                 continue;
             };
             seen.insert(name.clone());
+            if !matches_prefix(name, &lower_prefix) {
+                continue;
+            }
             let ty = inf.type_of_binding(&b, *id);
             let kind = match &ty {
                 Type::Class(..) => CompletionKind::Class,
@@ -1814,6 +1845,32 @@ mod tests {
             "{msgs:?}"
         );
         assert_eq!(msgs.iter().filter(|m| m.contains("upper")).count(), 0);
+    }
+
+    #[test]
+    fn bounded_completion_keeps_candidates_when_inference_is_out_of_budget() {
+        let src = "def helper():\n    return 1\n\nhandle = helper()\nhe";
+        let (db, f) = setup(src);
+        let end = TextSize::new(src.len() as u32);
+        let full = complete(&db, &f, end);
+        let token = rustpy_core::CancellationToken::new();
+        token.cancel();
+        let started = std::time::Instant::now();
+        let bounded = complete_bounded(&db, &f, end, std::time::Duration::from_secs(60), Some(token));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let labels = |items: &[CompletionItem]| -> Vec<String> {
+            items.iter().map(|i| i.label.to_string()).collect()
+        };
+        assert_eq!(labels(&bounded), labels(&full));
+        let helper = bounded.iter().find(|i| i.label == "helper").unwrap();
+        assert_eq!(helper.kind, CompletionKind::Function);
+        // A spent budget leaves details out, not candidates, and an unbounded
+        // request afterwards still infers them.
+        let handle = full.iter().find(|i| i.label == "handle").unwrap();
+        assert_eq!(handle.detail, "int");
+        assert_eq!(complete(&db, &f, end), full);
+        let generous = complete_bounded(&db, &f, end, std::time::Duration::from_secs(60), None);
+        assert_eq!(generous, full);
     }
 
     #[test]

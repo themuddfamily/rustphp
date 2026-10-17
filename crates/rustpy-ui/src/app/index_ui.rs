@@ -321,6 +321,9 @@ impl IdeApp {
         self.poll_shared_index_download(ctx);
         self.poll_basic_completion(ctx);
         self.poll_import_completion(ctx);
+        if self.poll_completion_worker() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
         if let Some(p) = &self.project {
             self.symbol_indexes
                 .set_project_excluded(p.tree.excluded.iter());

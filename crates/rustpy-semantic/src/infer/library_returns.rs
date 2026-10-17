@@ -52,7 +52,11 @@ impl LibraryReturns {
 /// installed-package directories (also inside an in-project virtual environment).
 pub(crate) fn library_path(db: &Analysis, path: &Path) -> bool {
     path.starts_with("<typeshed>")
-        || db.resolver.search_paths.iter().any(|root| path.starts_with(root))
+        || db
+            .resolver
+            .search_paths
+            .iter()
+            .any(|root| db.resolver.root_containing(path, root).is_some())
         || path.components().any(|part| {
             matches!(
                 part.as_os_str().to_str(),
@@ -100,7 +104,7 @@ impl Inferer<'_> {
         epoch: u64,
         ty: &Type,
     ) {
-        if !self.session_independent(ty, &mut 512) {
+        if self.budget_spent() || !self.session_independent(ty, &mut 512) {
             return;
         }
         let mut cache = self.db.library_returns.lock();

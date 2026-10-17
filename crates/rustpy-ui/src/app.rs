@@ -54,6 +54,7 @@ mod code_insight;
 mod code_style_ui;
 mod commit_workspace;
 mod completion_ui;
+mod completion_worker;
 mod concurrency_ui;
 mod configuration_types_ui;
 #[cfg(test)]
@@ -836,6 +837,7 @@ pub struct IdeApp {
     completion_ui: completion_ui::CompletionUiState,
     basic_completion_ui: basic_completion_ui::BasicCompletionUi,
     import_completion: Option<index_ui::ImportCompletionJob>,
+    completion_worker: completion_worker::CompletionWorker,
     import_workflows: import_workflows::State,
     documentation: quick_documentation_ui::DocumentationUi,
     scientific: scientific_ui::State,
@@ -1158,6 +1160,7 @@ impl IdeApp {
             completion_ui: Default::default(),
             basic_completion_ui: Default::default(),
             import_completion: None,
+            completion_worker: Default::default(),
             import_workflows: Default::default(),
             documentation,
             scientific: Default::default(),
@@ -3264,7 +3267,29 @@ impl IdeApp {
                     .unwrap_or(1)
             })
             .unwrap_or(0);
-        let mut items = features::complete(&analysis, &file, caret);
+        // Second press of Ctrl+Space (also when the first press found nothing
+        // and the lookup stayed closed), as of the request a background result
+        // answers.
+        let second_press = self.completion_worker.take_resume().unwrap_or_else(|| {
+            self.completion.explicit
+                && (self.completion.visible
+                    || (self.completion.doc_version == tab.state.doc.version()
+                        && self.completion.caret == caret))
+        });
+        let Some(mut items) = self.python_completion_candidates(
+            &analysis,
+            &file,
+            caret,
+            prefix_start,
+            explicit,
+            second_press,
+        ) else {
+            // Computing off the UI thread: the previous lookup's items must
+            // not stay committable meanwhile.
+            self.completion.visible = false;
+            return;
+        };
+        let tab = &self.tabs[i];
         let prefix = &before[prefix_start..];
         // Live and postfix templates only apply in code (not comments, strings or new names).
         if !prefix.is_empty() && features::completion_context(&text, caret).is_code() {
@@ -3322,11 +3347,6 @@ impl IdeApp {
         // Second press of Ctrl+Space: add importable names from the project and the libraries.
         let mut imports: Vec<Option<(String, String)>> = vec![None; items.len()];
         self.append_plugin_completions(i, prefix, &mut items, &mut imports);
-        // (Also when the first press found nothing and the lookup stayed closed.)
-        let second_press = self.completion.explicit
-            && (self.completion.visible
-                || (self.completion.doc_version == tab.state.doc.version()
-                    && self.completion.caret == caret));
         let import_scope =
             index_ui::import_completion_scope(explicit, second_press, items.is_empty(), prefix);
         if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
@@ -7592,6 +7612,9 @@ impl IdeApp {
         {
             self.import_completion = None;
             self.set_status("Import search cancelled");
+        }
+        if self.completion_worker.pending() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.completion_worker.cancel();
         }
         if self.quick_doc.is_some()
             && self.documentation_popup_owned(ui)

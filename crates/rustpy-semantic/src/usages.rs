@@ -1207,23 +1207,30 @@ pub fn searches_project(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -
 /// stubs, the interpreter's search paths outside the project, and installed
 /// packages or virtual environments inside it (the usual `.venv`). Project
 /// code on the interpreter path (an editable install's `src`) stays project code.
+///
+/// File paths are canonical while configured roots and interpreter paths may
+/// be spelled through a symlink (`proj/.venv -> ../venv`), so both spellings
+/// of each root count; a file outside every root and search path that lies in
+/// an installed-packages directory or virtualenv is a library file as well.
 pub fn is_library_file(db: &Analysis, f: &FileInfo) -> bool {
     if f.path.starts_with("<typeshed>") {
         return true;
     }
-    match db
-        .resolver
+    let resolver = &db.resolver;
+    match resolver
         .roots
         .iter()
-        .filter(|r| f.path.starts_with(r))
+        .filter_map(|r| resolver.root_containing(&f.path, r))
         .max_by_key(|r| r.components().count())
     {
-        Some(root) => in_environment(&f.path, root),
-        None => db
-            .resolver
-            .search_paths
-            .iter()
-            .any(|p| f.path.starts_with(p)),
+        Some(root) => in_environment(&f.path, &root),
+        None => {
+            resolver
+                .search_paths
+                .iter()
+                .any(|p| resolver.root_containing(&f.path, p).is_some())
+                || (f.path.is_absolute() && in_environment(&f.path, Path::new("/")))
+        }
     }
 }
 
