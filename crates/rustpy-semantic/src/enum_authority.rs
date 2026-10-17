@@ -892,6 +892,27 @@ fn resolve(
     }
     *budget -= 1;
     let expression = expression.clone().unparen();
+    if let ast::Expr::Call(call) = &expression {
+        // `Color = Enum("Color", ...)`: the factory call is the class identity.
+        let (owner, base) = resolve(file, &call.callee()?, imports, depth + 1, budget)?;
+        if !is_enum_stub(owner.as_deref().unwrap_or(file))
+            || !matches!(
+                base.name.as_str(),
+                "Enum" | "IntEnum" | "StrEnum" | "Flag" | "IntFlag"
+            )
+        {
+            return None;
+        }
+        let name = string_of(&call.arg_list()?.positional().next()?)?;
+        return Some((
+            None,
+            ClassRef {
+                file: file.id,
+                range: call.syntax().text_range(),
+                name: name.into(),
+            },
+        ));
+    }
     let (from, name, cutoff) = match &expression {
         ast::Expr::Name(name) => (None, name.name_text(), expression.text_range().start()),
         ast::Expr::Attribute(attribute) => {

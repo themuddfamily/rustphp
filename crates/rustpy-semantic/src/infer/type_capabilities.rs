@@ -659,6 +659,55 @@ impl Inferer<'_> {
         Some(fields)
     }
 
+    /// `td["key"]` with a literal key: the declared item type.
+    pub(super) fn typed_dict_item(
+        &self,
+        file: &Arc<FileInfo>,
+        receiver: &Type,
+        index: &ast::Expr,
+    ) -> Option<Type> {
+        let key = self.typed_dict_key(file, index)?;
+        self.typed_dict_item_type(receiver, &key, 0)
+    }
+    /// `td.get("key"[, default])`: the item type, or the default when absent.
+    pub(super) fn typed_dict_get(&self, file: &Arc<FileInfo>, call: &ast::CallExpr) -> Option<Type> {
+        let ast::Expr::Attribute(attribute) = call.callee()?.unparen() else {
+            return None;
+        };
+        if attribute.attr_text() != "get" {
+            return None;
+        }
+        let arguments = call.arg_list()?;
+        let positional: Vec<_> = arguments.positional().take(3).collect();
+        if positional.is_empty()
+            || positional.len() > 2
+            || arguments.args().count() != positional.len()
+        {
+            return None;
+        }
+        let receiver = self.type_of_expr(file, &attribute.object()?);
+        let item = self.typed_dict_item(file, &receiver, &positional[0])?;
+        let missing = match positional.get(1) {
+            Some(default) => self.type_of_expr(file, default),
+            None => Type::None,
+        };
+        Some(Type::union(vec![item, missing]))
+    }
+    fn typed_dict_item_type(&self, receiver: &Type, key: &str, depth: usize) -> Option<Type> {
+        match receiver {
+            Type::Union(arms) if arms.len() <= 32 && depth < 4 => Some(Type::union(
+                arms.iter()
+                    .map(|arm| self.typed_dict_item_type(arm, key, depth + 1))
+                    .collect::<Option<Vec<_>>>()?,
+            )),
+            Type::Instance(class, arguments) => self
+                .dictionary_fields(class, arguments)?
+                .into_iter()
+                .find(|field| field.name == key)
+                .map(|field| field.value),
+            _ => None,
+        }
+    }
     pub(super) fn typed_dict_required_field(&self, class: &ClassRef, name: &str) -> Option<bool> {
         self.dictionary_fields(class, &[])?
             .iter()
