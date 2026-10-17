@@ -7,6 +7,12 @@
 //! every overload is. Stdlib modules resolve to the typeshed stubs, whose
 //! version and platform branches are evaluated for the target interpreter,
 //! so a deprecation applies only where its branch is live.
+//!
+//! Stdlib deprecations typeshed cannot mark are table-driven (see
+//! `rustpy_semantic::deprecation`): whole modules such as `imp`, `asyncore`
+//! or PEP 594's, and the ABC aliases `collections` lost in 3.10. They follow
+//! the target version: deprecated modules are weak warnings until their
+//! removal and errors from then on.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -17,16 +23,20 @@ use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 use smol_str::SmolStr;
 
-use super::Sink;
+use super::{QuickFix, Sink};
 use rustpy_semantic::db::{Analysis, FileInfo};
-use rustpy_semantic::deprecation::{deprecated_names, deprecation_message};
+use rustpy_semantic::deprecation::{
+    deprecated_module, deprecated_names, deprecation_message, is_collections_abc_alias,
+    DeprecatedModule, COLLECTIONS_ABC_REMOVED,
+};
 use rustpy_semantic::infer::{Definition, Inferer};
 use rustpy_semantic::scope::BindingKind;
 use rustpy_semantic::types::{Signature, Type};
+use rustpy_semantic::typeshed::PyVersion;
 
 const CODE: &str = "PyDeprecation";
 
-pub(super) fn run(db: &Analysis, file: &Arc<FileInfo>, sink: &mut Sink) {
+pub(super) fn run(db: &Analysis, file: &Arc<FileInfo>, version: PyVersion, sink: &mut Sink) {
     // Only names some `@deprecated` definition carries are resolved (type
     // inference for every name and attribute would double inspection time).
     let candidates = Candidates::new(db, file);
@@ -36,9 +46,12 @@ pub(super) fn run(db: &Analysis, file: &Arc<FileInfo>, sink: &mut Sink) {
         file,
         cache: HashMap::new(),
     };
+    let mut stdlib = Stdlib::new(db, file, version);
     let root = file.parse.syntax_node();
     for node in root.descendants() {
         match node.kind() {
+            SyntaxKind::IMPORT_STMT => stdlib.import(&node, sink),
+            SyntaxKind::ATTRIBUTE_EXPR if stdlib.attribute(&node, sink) => {}
             SyntaxKind::NAME_EXPR | SyntaxKind::ATTRIBUTE_EXPR => {
                 let Some(expr) = ast::Expr::cast(node.clone()) else {
                     continue;
@@ -63,6 +76,7 @@ pub(super) fn run(db: &Analysis, file: &Arc<FileInfo>, sink: &mut Sink) {
                 let Some(imp) = ast::ImportFromStmt::cast(node.clone()) else {
                     continue;
                 };
+                stdlib.import_from(&imp, sink);
                 let Some(module) = db.module_relative(
                     file,
                     imp.level(),
@@ -94,6 +108,267 @@ pub(super) fn run(db: &Analysis, file: &Arc<FileInfo>, sink: &mut Sink) {
             }
             _ => {}
         }
+    }
+}
+
+/// Table-driven stdlib deprecations for one file and target version.
+struct Stdlib<'a> {
+    db: &'a Analysis,
+    file: &'a Arc<FileInfo>,
+    version: PyVersion,
+    /// Names bound by `import collections` / `import <deprecated module>`
+    /// (only attribute uses of these are resolved).
+    bound: HashSet<String>,
+    /// Whether a top-level module name resolves to the stdlib (and not to a
+    /// project module or an installed backport of the same name).
+    is_stdlib: HashMap<String, bool>,
+    /// Some statement imports `collections.abc`.
+    imports_abc: bool,
+}
+
+impl<'a> Stdlib<'a> {
+    fn new(db: &'a Analysis, file: &'a Arc<FileInfo>, version: PyVersion) -> Self {
+        let mut bound = HashSet::new();
+        let mut imports_abc = false;
+        for imp in file
+            .parse
+            .syntax_node()
+            .descendants()
+            .filter_map(ast::ImportStmt::cast)
+        {
+            for alias in imp.aliases() {
+                let name = alias.name();
+                imports_abc |= name == "collections.abc";
+                let top = name.split('.').next().unwrap_or_default();
+                if top == "collections" || deprecated_module(top, version).is_some() {
+                    bound.extend(alias.bound_name());
+                }
+            }
+        }
+        Stdlib {
+            db,
+            file,
+            version,
+            bound,
+            is_stdlib: HashMap::new(),
+            imports_abc,
+        }
+    }
+
+    /// The module's deprecation, unless something else provides the name.
+    fn module(&mut self, name: &str) -> Option<&'static DeprecatedModule> {
+        let deprecated = deprecated_module(name, self.version)?;
+        let db = self.db;
+        let stdlib = *self
+            .is_stdlib
+            .entry(deprecated.name.to_string())
+            .or_insert_with(|| {
+                db.module(deprecated.name)
+                    .is_none_or(|m| m.path.starts_with("<typeshed>"))
+            });
+        stdlib.then_some(deprecated)
+    }
+
+    fn report_module(&self, range: TextRange, name: &str, m: &DeprecatedModule, sink: &mut Sink) {
+        let (severity, message) = match m.removed {
+            Some(removed) if self.version >= removed => (
+                Severity::Error,
+                format!(
+                    "'{name}' was removed in Python {}.{}: {}",
+                    removed.0, removed.1, m.advice
+                ),
+            ),
+            _ => (
+                Severity::WeakWarning,
+                format!(
+                    "'{name}' is deprecated since Python {}.{}: {}",
+                    m.since.0, m.since.1, m.advice
+                ),
+            ),
+        };
+        sink.push(range, severity, CODE, message, Vec::new());
+    }
+
+    /// `collections.Mapping`: the severity and message.
+    fn abc_alias(&self, name: &str) -> (Severity, String) {
+        let (major, minor) = COLLECTIONS_ABC_REMOVED;
+        if self.version >= COLLECTIONS_ABC_REMOVED {
+            (
+                Severity::Error,
+                format!("'{name}' was removed from 'collections' in Python {major}.{minor}: import it from 'collections.abc'"),
+            )
+        } else {
+            (
+                Severity::WeakWarning,
+                format!("'collections.{name}' is deprecated (removed in Python {major}.{minor}): import it from 'collections.abc'"),
+            )
+        }
+    }
+
+    /// `import imp`, `import distutils.core`.
+    fn import(&mut self, node: &SyntaxNode, sink: &mut Sink) {
+        let Some(imp) = ast::ImportStmt::cast(node.clone()) else {
+            return;
+        };
+        for alias in imp.aliases() {
+            let name = alias.name();
+            let Some(m) = self.module(&name) else {
+                continue;
+            };
+            let range = alias
+                .syntax()
+                .children()
+                .find_map(ast::DottedName::cast)
+                .map(|d| d.syntax().text_range())
+                .or_else(|| alias.name_token().map(|t| t.text_range()));
+            if let Some(range) = range {
+                self.report_module(range, &name, m, sink);
+            }
+        }
+    }
+
+    /// `from imp import reload`; `from collections import Mapping`.
+    fn import_from(&mut self, imp: &ast::ImportFromStmt, sink: &mut Sink) {
+        if imp.level() != 0 {
+            return;
+        }
+        let Some(module) = imp.module() else { return };
+        let path = module.path();
+        if let Some(m) = self.module(&path) {
+            self.report_module(module.syntax().text_range(), &path, m, sink);
+            return;
+        }
+        if path != "collections" {
+            return;
+        }
+        let aliases: Vec<ast::ImportAlias> = imp.aliases().collect();
+        let (abcs, rest): (Vec<_>, Vec<_>) = aliases
+            .iter()
+            .partition(|a| is_collections_abc_alias(&a.name()));
+        if abcs.is_empty() {
+            return;
+        }
+        let fix = QuickFix {
+            title: "Import from 'collections.abc'".to_string(),
+            edits: vec![if rest.is_empty() {
+                (module.syntax().text_range(), "collections.abc".to_string())
+            } else {
+                let join = |list: &[&ast::ImportAlias]| {
+                    list.iter()
+                        .map(|a| {
+                            a.syntax()
+                                .text()
+                                .to_string()
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let range = imp.syntax().text_range();
+                let text: &str = &self.file.text;
+                let start = usize::from(range.start());
+                let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+                let prefix = &text[line_start..start];
+                let sep = if prefix.chars().all(|c| c == ' ' || c == '\t') {
+                    format!("\n{prefix}")
+                } else {
+                    "; ".to_string()
+                };
+                (
+                    range,
+                    format!(
+                        "from collections import {}{sep}from collections.abc import {}",
+                        join(&rest),
+                        join(&abcs)
+                    ),
+                )
+            }],
+        };
+        for alias in abcs {
+            let Some(tok) = alias.name_token() else {
+                continue;
+            };
+            let (severity, message) = self.abc_alias(tok.text());
+            sink.push(tok.text_range(), severity, CODE, message, vec![fix.clone()]);
+        }
+    }
+
+    /// `collections.Mapping` (reported on `Mapping`; returns true) and
+    /// `imp.reload` (reported on `imp`).
+    fn attribute(&mut self, node: &SyntaxNode, sink: &mut Sink) -> bool {
+        if self.bound.is_empty() || is_store(node) {
+            return false;
+        }
+        let Some(attr) = ast::AttributeExpr::cast(node.clone()) else {
+            return false;
+        };
+        let Some(ast::Expr::Name(receiver)) = attr.object() else {
+            return false;
+        };
+        let name = receiver.name_text();
+        if !self.bound.contains(&name) {
+            return false;
+        }
+        // Every binding of the receiver must be an import of the same module.
+        let scopes = &self.file.scopes;
+        let scope = scopes.scope_at(receiver.syntax().text_range().start());
+        let Some(ids) = scopes.resolve(scope, &name) else {
+            return false;
+        };
+        let modules: Vec<String> = ids
+            .iter()
+            .filter_map(|id| match &scopes.binding(*id).kind {
+                BindingKind::Import(info) if info.name.is_none() && info.level == 0 => {
+                    // `import a.b` binds `a`; `import a.b as c` binds `a.b`.
+                    Some(if info.alias.is_some() {
+                        info.module.to_string()
+                    } else {
+                        info.module
+                            .split('.')
+                            .next()
+                            .unwrap_or_default()
+                            .to_string()
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        if modules.len() != ids.len() || modules.windows(2).any(|w| w[0] != w[1]) {
+            return false;
+        }
+        let Some(module) = modules.into_iter().next() else {
+            return false;
+        };
+        if module == "collections" {
+            let Some(tok) = attr.attr().filter(|t| is_collections_abc_alias(t.text())) else {
+                return false;
+            };
+            let mut edits = vec![(
+                TextRange::empty(receiver.syntax().text_range().end()),
+                ".abc".to_string(),
+            )];
+            if !self.imports_abc {
+                edits.push((
+                    TextRange::empty(rustpy_semantic::import_placement::import_insert_offset(
+                        self.file,
+                    )),
+                    "import collections.abc\n".to_string(),
+                ));
+            }
+            let (severity, message) = self.abc_alias(tok.text());
+            let fix = QuickFix {
+                title: format!("Replace with '{name}.abc.{}'", tok.text()),
+                edits,
+            };
+            sink.push(tok.text_range(), severity, CODE, message, vec![fix]);
+            return true;
+        }
+        if let Some(m) = self.module(&module) {
+            self.report_module(receiver.syntax().text_range(), &module, m, sink);
+        }
+        false
     }
 }
 
@@ -654,6 +929,165 @@ mod tests {
             deprecated_names(&db.file(lib_id).unwrap()),
             deprecated_names(&lib_file)
         );
+    }
+
+    /// (text, severity, message, fixed source) per stdlib-table report.
+    fn stdlib_reports(
+        src: &str,
+        version: (u32, u32),
+    ) -> Vec<(String, rustpy_core::Severity, String, Option<String>)> {
+        let db = Analysis::for_project(Path::new("/proj"));
+        let id = db.set_file_text(Path::new("/proj/m.py"), src);
+        let f = db.file(id).unwrap();
+        let opts = InspectionOptions {
+            python_version: version,
+            ..Default::default()
+        };
+        inspect(&db, &f, &opts)
+            .into_iter()
+            .filter(|p| p.diagnostic.code == "PyDeprecation")
+            .map(|p| {
+                let fixed = p.fixes.iter().find(|x| !x.is_suppression()).map(|fix| {
+                    let mut edits = fix.edits.clone();
+                    edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start()));
+                    let mut out = src.to_string();
+                    for (r, text) in edits {
+                        out.replace_range(usize::from(r.start())..usize::from(r.end()), &text);
+                    }
+                    out
+                });
+                (
+                    src[p.diagnostic.range].to_string(),
+                    p.diagnostic.severity,
+                    p.diagnostic.message,
+                    fixed,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn collections_abc_aliases() {
+        use rustpy_core::Severity;
+        let src = "from collections import Mapping, OrderedDict\n\n\ndef f(x: Mapping) -> OrderedDict:\n    return OrderedDict(x)\n";
+        let d = stdlib_reports(src, (3, 9));
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].0, "Mapping");
+        assert_eq!(d[0].1, Severity::WeakWarning);
+        assert!(d[0].2.contains("import it from 'collections.abc'"), "{d:?}");
+        assert_eq!(
+            d[0].3.as_deref(),
+            Some("from collections import OrderedDict\nfrom collections.abc import Mapping\n\n\ndef f(x: Mapping) -> OrderedDict:\n    return OrderedDict(x)\n")
+        );
+        // Removed from 3.10 on: an error; an all-ABC import just changes module.
+        let src = "from collections import Iterable, Sized as S\n";
+        let d = stdlib_reports(src, (3, 12));
+        assert_eq!(d.len(), 2, "{d:?}");
+        assert!(d
+            .iter()
+            .all(|x| x.1 == Severity::Error
+                && x.2.contains("removed from 'collections' in Python 3.10")));
+        assert_eq!(
+            d[0].3.as_deref(),
+            Some("from collections.abc import Iterable, Sized as S\n")
+        );
+        // Attribute access through the module.
+        let src = "import collections\n\nx = isinstance({}, collections.Mapping)\ny = collections.OrderedDict()\n";
+        let d = stdlib_reports(src, (3, 12));
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].0, "Mapping");
+        assert_eq!(
+            d[0].3.as_deref(),
+            Some("import collections\nimport collections.abc\n\nx = isinstance({}, collections.abc.Mapping)\ny = collections.OrderedDict()\n")
+        );
+        let src = "import collections\nimport collections.abc\n\nx = collections.Sequence\n";
+        let d = stdlib_reports(src, (3, 8));
+        assert_eq!(
+            d[0].3.as_deref(),
+            Some("import collections\nimport collections.abc\n\nx = collections.abc.Sequence\n")
+        );
+        // Not reported: the right module, other names, shadowing receivers.
+        for src in [
+            "import collections.abc\n\nx = collections.abc.Mapping\n",
+            "from collections.abc import Mapping, Iterable\n",
+            "from collections import OrderedDict, defaultdict, abc\n\nx = abc.Mapping\n",
+            "import collections\n\nx = collections.OrderedDict()\ny = collections.abc.Iterable\n",
+            "import collections.abc as c\n\nx = c.Mapping\n",
+            "import collections\n\n\nclass collections:\n    Mapping = dict\n\n\nx = collections.Mapping\n",
+            "import collections\n\n\ndef f(collections):\n    return collections.Mapping\n",
+        ] {
+            assert_eq!(stdlib_reports(src, (3, 12)), vec![], "{src}");
+        }
+    }
+
+    #[test]
+    fn deprecated_stdlib_modules() {
+        use rustpy_core::Severity;
+        let src = "import imp\nfrom imp import reload\nimport os\n\nimp.reload(os)\n";
+        let d = stdlib_reports(src, (3, 8));
+        assert_eq!(
+            d.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(),
+            vec!["imp", "imp", "imp"]
+        );
+        assert!(
+            d.iter().all(|x| x.1 == Severity::WeakWarning
+                && x.2 == "'imp' is deprecated since Python 3.4: use importlib"),
+            "{d:?}"
+        );
+        // Removed modules are errors for targets without them.
+        let d = stdlib_reports("import imp\nimport distutils.core as dc\n", (3, 12));
+        assert_eq!(d.len(), 2, "{d:?}");
+        assert_eq!(d[0].2, "'imp' was removed in Python 3.12: use importlib");
+        assert_eq!(d[1].0, "distutils.core");
+        assert!(d.iter().all(|x| x.1 == Severity::Error), "{d:?}");
+        // Version-aware: distutils (3.10) and PEP 594 modules (3.11).
+        let src = "import distutils\nimport cgi\nimport asyncore\n";
+        let names = |v| {
+            stdlib_reports(src, v)
+                .into_iter()
+                .map(|x| x.0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names((3, 9)), vec!["asyncore"]);
+        assert_eq!(names((3, 10)), vec!["distutils", "asyncore"]);
+        assert_eq!(names((3, 11)), vec!["distutils", "cgi", "asyncore"]);
+        // Neighbours, relative imports and project modules of the same name are fine.
+        for src in [
+            "import importlib\nimport impala_like\nfrom importlib import reload\n",
+            "from . import imp\nfrom .imp import x\n",
+        ] {
+            assert_eq!(stdlib_reports(src, (3, 8)), vec![], "{src}");
+        }
+        let db = Analysis::for_project(Path::new("/proj"));
+        db.set_file_text(Path::new("/proj/imp.py"), "def reload(m):\n    return m\n");
+        let id = db.set_file_text(Path::new("/proj/m.py"), "import imp\n\nimp.reload(1)\n");
+        let f = db.file(id).unwrap();
+        assert!(!inspect(&db, &f, &InspectionOptions::default())
+            .iter()
+            .any(|p| p.diagnostic.code == "PyDeprecation"));
+    }
+
+    #[test]
+    fn typeshed_markers_still_apply_alongside_the_tables() {
+        // asyncio.coroutine is marked in typeshed for targets before 3.11.
+        let src = "import asyncio\nimport collections\n\n\n@asyncio.coroutine\ndef f():\n    yield\n\n\nx = collections.Mapping\n";
+        let db = Analysis::new(rustpy_semantic::module::ModuleResolver::new(
+            vec![PathBuf::from("/proj")],
+            Vec::new(),
+            (3, 9),
+        ));
+        let id = db.set_file_text(Path::new("/proj/m.py"), src);
+        let f = db.file(id).unwrap();
+        let opts = InspectionOptions {
+            python_version: (3, 9),
+            ..Default::default()
+        };
+        let texts: Vec<String> = inspect(&db, &f, &opts)
+            .into_iter()
+            .filter(|p| p.diagnostic.code == "PyDeprecation")
+            .map(|p| src[p.diagnostic.range].to_string())
+            .collect();
+        assert_eq!(texts, vec!["coroutine", "Mapping"]);
     }
 
     #[test]

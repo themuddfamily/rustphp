@@ -361,7 +361,7 @@ pub fn inspect_cancellable(
         naming::docstrings(file, &style::settings(opts), &mut sink);
     }
     if opts.deprecation {
-        deprecation::run(db, file, &mut sink);
+        deprecation::run(db, file, opts.python_version, &mut sink);
     }
     style::run(&inf, file, opts, &mut sink);
     references_names::run(&inf, file, opts, &mut sink);

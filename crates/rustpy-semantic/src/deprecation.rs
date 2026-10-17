@@ -1,6 +1,7 @@
 //! Semantic queries for PEP 702 deprecation metadata.
 
 use crate::db::FileInfo;
+use crate::typeshed::PyVersion;
 use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 use smol_str::SmolStr;
@@ -82,6 +83,114 @@ pub fn deprecation_message(def: &SyntaxNode) -> Option<String> {
     None
 }
 
+/// A stdlib module deprecated as a whole (no PEP 702 marker can say so).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeprecatedModule {
+    pub name: &'static str,
+    /// First version that deprecates it.
+    pub since: PyVersion,
+    /// First version without it.
+    pub removed: Option<PyVersion>,
+    /// What to use instead.
+    pub advice: &'static str,
+}
+
+const fn module(
+    name: &'static str,
+    since: PyVersion,
+    removed: PyVersion,
+    advice: &'static str,
+) -> DeprecatedModule {
+    DeprecatedModule {
+        name,
+        since,
+        removed: Some(removed),
+        advice,
+    }
+}
+
+const PEP_594: &str = "see PEP 594 for replacements";
+
+/// Deprecated top-level stdlib modules (their submodules included).
+pub static DEPRECATED_MODULES: &[DeprecatedModule] = &[
+    module("imp", (3, 4), (3, 12), "use importlib"),
+    module("asynchat", (3, 6), (3, 12), "use asyncio"),
+    module("asyncore", (3, 6), (3, 12), "use asyncio"),
+    module("smtpd", (3, 6), (3, 12), "use aiosmtpd"),
+    module("distutils", (3, 10), (3, 12), "use setuptools or packaging"),
+    module(
+        "lib2to3",
+        (3, 11),
+        (3, 13),
+        "use a maintained parser such as LibCST or parso",
+    ),
+    module("aifc", (3, 11), (3, 13), PEP_594),
+    module("audioop", (3, 11), (3, 13), PEP_594),
+    module("cgi", (3, 11), (3, 13), PEP_594),
+    module("cgitb", (3, 11), (3, 13), PEP_594),
+    module("chunk", (3, 11), (3, 13), PEP_594),
+    module("crypt", (3, 11), (3, 13), PEP_594),
+    module("imghdr", (3, 11), (3, 13), PEP_594),
+    module("mailcap", (3, 11), (3, 13), PEP_594),
+    module("msilib", (3, 11), (3, 13), PEP_594),
+    module("nis", (3, 11), (3, 13), PEP_594),
+    module("nntplib", (3, 11), (3, 13), PEP_594),
+    module("ossaudiodev", (3, 11), (3, 13), PEP_594),
+    module("pipes", (3, 11), (3, 13), "use subprocess and shlex.quote"),
+    module("sndhdr", (3, 11), (3, 13), PEP_594),
+    module("spwd", (3, 11), (3, 13), PEP_594),
+    module("sunau", (3, 11), (3, 13), PEP_594),
+    module("telnetlib", (3, 11), (3, 13), PEP_594),
+    module("uu", (3, 11), (3, 13), "use base64"),
+    module("xdrlib", (3, 11), (3, 13), PEP_594),
+];
+
+/// The deprecation of the stdlib module `name` (or its top-level package)
+/// when it applies to `version`.
+pub fn deprecated_module(name: &str, version: PyVersion) -> Option<&'static DeprecatedModule> {
+    let top = name.split('.').next().unwrap_or(name);
+    DEPRECATED_MODULES
+        .iter()
+        .find(|m| m.name == top && version >= m.since)
+}
+
+/// The `collections.abc` classes `collections` itself re-exported until 3.10
+/// (deprecated there since 3.3).
+pub static COLLECTIONS_ABC_ALIASES: &[&str] = &[
+    "AsyncGenerator",
+    "AsyncIterable",
+    "AsyncIterator",
+    "Awaitable",
+    "ByteString",
+    "Callable",
+    "Collection",
+    "Container",
+    "Coroutine",
+    "Generator",
+    "Hashable",
+    "ItemsView",
+    "Iterable",
+    "Iterator",
+    "KeysView",
+    "Mapping",
+    "MappingView",
+    "MutableMapping",
+    "MutableSequence",
+    "MutableSet",
+    "Reversible",
+    "Sequence",
+    "Set",
+    "Sized",
+    "ValuesView",
+];
+
+/// First version whose `collections` lacks the ABC aliases.
+pub const COLLECTIONS_ABC_REMOVED: PyVersion = (3, 10);
+
+pub fn is_collections_abc_alias(name: &str) -> bool {
+    COLLECTIONS_ABC_ALIASES.binary_search(&name).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,5 +217,37 @@ mod tests {
         let next = db.file(id).unwrap();
         assert!(next.deprecated_names.get().is_none());
         assert_eq!(deprecated_names(&next), deprecated_names(&file));
+    }
+
+    #[test]
+    fn stdlib_module_and_collections_tables() {
+        assert!(COLLECTIONS_ABC_ALIASES.windows(2).all(|w| w[0] < w[1]));
+        assert!(is_collections_abc_alias("Mapping"));
+        assert!(is_collections_abc_alias("Iterable"));
+        assert!(!is_collections_abc_alias("OrderedDict"));
+        assert!(!is_collections_abc_alias("Buffer"));
+        let imp = deprecated_module("imp", (3, 8)).unwrap();
+        assert_eq!((imp.since, imp.removed), ((3, 4), Some((3, 12))));
+        assert!(deprecated_module("distutils.core", (3, 10)).is_some());
+        // Not yet deprecated for older targets; unrelated modules never.
+        assert!(deprecated_module("distutils", (3, 9)).is_none());
+        assert!(deprecated_module("cgi", (3, 10)).is_none());
+        assert!(deprecated_module("importlib", (3, 12)).is_none());
+        assert!(deprecated_module("impish", (3, 12)).is_none());
+        // Each table entry is (or was) a typeshed module and is gone at its removal.
+        for m in DEPRECATED_MODULES {
+            assert!(crate::typeshed::is_stdlib(m.name), "{}", m.name);
+            let removed = m.removed.unwrap();
+            assert!(
+                !crate::typeshed::module_available(m.name, removed),
+                "{}",
+                m.name
+            );
+            assert!(
+                crate::typeshed::module_available(m.name, m.since),
+                "{}",
+                m.name
+            );
+        }
     }
 }
