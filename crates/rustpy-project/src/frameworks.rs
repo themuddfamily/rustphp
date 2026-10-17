@@ -289,6 +289,14 @@ pub fn resource(root: &Path, configured: &[PathBuf], name: &str, folder: &str) -
     {
         return None;
     }
+    resource_directories(root, configured, folder)
+        .into_iter()
+        .map(|directory| directory.join(name))
+        .find(|path| path.is_file())
+}
+/// Lookup roots for `folder` resources: configured directories, then
+/// `<root>/<folder>` and each top-level app's `<app>/<folder>`.
+pub fn resource_directories(root: &Path, configured: &[PathBuf], folder: &str) -> Vec<PathBuf> {
     let mut directories = configured.to_vec();
     directories.push(root.join(folder));
     if let Ok(children) = std::fs::read_dir(root) {
@@ -299,7 +307,68 @@ pub fn resource(root: &Path, configured: &[PathBuf], name: &str, folder: &str) -
         }
     }
     directories
-        .into_iter()
-        .map(|directory| directory.join(name))
-        .find(|path| path.is_file())
+}
+/// Template names (forward-slash paths relative to a template root) that
+/// [`resource`] resolves, bounded for interactive completion.
+pub fn template_names(root: &Path, configured: &[PathBuf]) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut entries = 0usize;
+    for directory in resource_directories(root, configured, "templates") {
+        let mut pending = vec![directory.clone()];
+        while let Some(current) = pending.pop() {
+            let Ok(children) = std::fs::read_dir(&current) else {
+                continue;
+            };
+            for child in children.flatten() {
+                entries += 1;
+                if entries > 8192 || names.len() >= 4096 {
+                    break;
+                }
+                let path = child.path();
+                let Ok(kind) = child.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    if !child.file_name().to_string_lossy().starts_with('.') {
+                        pending.push(path);
+                    }
+                } else if kind.is_file() {
+                    if let Ok(relative) = path.strip_prefix(&directory) {
+                        let parts: Vec<_> = relative
+                            .components()
+                            .map(|part| part.as_os_str().to_string_lossy())
+                            .collect();
+                        names.push(parts.join("/"));
+                    }
+                }
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+#[cfg(test)]
+mod template_name_fixtures {
+    use super::*;
+    #[test]
+    fn template_names_are_relative_to_every_resolvable_template_root() {
+        let dir = tempfile::TempDir::with_prefix("rustpy-template-names").unwrap();
+        let root = dir.path();
+        for file in [
+            "templates/base.html",
+            "blog/templates/blog/post.html",
+            "custom/emails/welcome.txt",
+            "templates/.cache/skip.html",
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+        }
+        let names = template_names(root, &[root.join("custom")]);
+        assert_eq!(names, ["base.html", "blog/post.html", "emails/welcome.txt"]);
+        for name in &names {
+            assert!(resource(root, &[root.join("custom")], name, "templates").is_some());
+        }
+    }
 }

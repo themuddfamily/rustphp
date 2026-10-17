@@ -1018,33 +1018,14 @@ fn string_completions(
             || identity == "django.urls.reverse_lazy"
             || identity == "flask.url_for"
         {
-            for source in db.files_with_limit(256).unwrap_or_default() {
-                if identity.starts_with("django.") {
-                    for declaration in source
-                        .parse
-                        .syntax_node()
-                        .descendants()
-                        .filter_map(ast::CallExpr::cast)
-                        .take(4096)
-                    {
-                        if declaration
-                            .callee()
-                            .and_then(|expr| origin(&source, &expr))
-                            .is_some_and(|name| {
-                                matches!(name.as_str(), "django.urls.path" | "django.urls.re_path")
-                            })
-                        {
-                            if let Some(name) = keyword(&declaration, "name").and_then(string) {
-                                out.push(completion(&name, "Django URL name"));
-                            }
-                        }
-                    }
-                } else {
-                    for endpoint in crate::endpoints::scan_file(&source.path, &source.text) {
-                        if endpoint.framework == "Flask" {
-                            out.push(completion(&endpoint.handler, "Flask endpoint"));
-                        }
-                    }
+            // Shared with `{% url %}` / Jinja `url_for` so both sides agree.
+            if identity.starts_with("django.") {
+                for declaration in crate::framework_names::django_urls(db) {
+                    out.push(completion(&declaration.name, "Django URL name"));
+                }
+            } else {
+                for declaration in crate::framework_names::flask_endpoints(db) {
+                    out.push(completion(&declaration.name, "Flask endpoint"));
                 }
             }
         }
@@ -1172,7 +1153,7 @@ mod query_fixtures {
     }
 }
 
-fn flask_names(file: &Arc<FileInfo>) -> Vec<(String, TextRange)> {
+pub(crate) fn flask_names(file: &Arc<FileInfo>) -> Vec<(String, TextRange)> {
     let mut out = Vec::new();
     for function in file
         .parse

@@ -37,6 +37,7 @@ mod accessibility_workspace;
 mod analysis_jobs;
 mod background;
 mod basic_completion_ui;
+mod template_catalog_ui;
 #[cfg(test)]
 mod binary_view_connected_tests;
 mod bookmark_lists_ui;
@@ -3119,6 +3120,9 @@ impl IdeApp {
     }
 
     fn go_to_declaration(&mut self, offset: TextSize) {
+        if self.template_url_declaration(offset) {
+            return;
+        }
         if self.web_navigation(offset) {
             return;
         }
