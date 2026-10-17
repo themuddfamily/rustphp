@@ -81,6 +81,8 @@ pub mod text_selection;
 pub mod theme;
 mod todo_patterns;
 mod tool_tabs;
+#[cfg(test)]
+mod ui_snapshot;
 mod web_browser_workspace;
 mod web_preview_host;
 mod web_preview_server;

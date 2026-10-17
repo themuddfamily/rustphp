@@ -14,7 +14,7 @@ the orchestrator remains valid for its exact revision; it does not cover later s
 | Inspection goldens | Semantic inspection tests, syntax support JSON goldens, TextMate token goldens | Compare diagnostic code/severity/range/quick-fix outputs, review updates |
 | Formatter | `rustpy-format/tests/black_corpus.rs`, pinned manifest/provenance and formatter unit fixtures | Run full corpus, idempotency and range/comment/import checks; retain Black-version provenance |
 | Refactoring | `rustpy-refactor` fixtures and UI connected editor/refactor tests | Execute stale/read-only/multi-file/undo controls |
-| UI snapshots/behavior | Headless egui `rustpy-ui` connected fixtures (`Context::run_ui`), accessibility/tree tests | Run assertions plus native scripted screenshots and visual review on each platform |
+| UI snapshots/behavior | Headless egui `rustpy-ui` connected fixtures (`Context::run_ui`), accessibility/tree tests; golden paint digests (`rustpy-ui/src/ui_snapshot.rs`, `app/ui_snapshot_tests.rs`, `qa/goldens/ui/`) | Generate and review the first goldens, then run with `RUSTPY_REQUIRE_SNAPSHOTS=1`; native scripted screenshots and visual review on each platform |
 | Fuzzing | `qa/fuzz/fuzz_targets/python.rs`: lexer/parser/lossless/formatter-idempotency; seed corpus | Provision nightly/cargo-fuzz; bounded serial run, triage/minimize crashes; not exhaustive proof |
 | Benchmarks | `qa/benches/editor_pipeline.rs`, Criterion lexer/parser/formatter sizes | Record release hardware/toolchain/baseline/noise; million-line gate separately deferred |
 | Platform matrix | Disabled CI Linux/Windows/macOS source recipe; release architecture recipes | Actual native builds and GUI/input/process/keyring/font/browser checks on supported platforms |
