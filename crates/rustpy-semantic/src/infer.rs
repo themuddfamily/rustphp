@@ -1373,8 +1373,11 @@ impl<'a> Inferer<'a> {
                     return Type::Unknown;
                 };
                 let base = self.type_of_expr(file, &obj);
-                self.lookup_member(&base, &a.attr_text())
-                    .unwrap_or(Type::Unknown)
+                let member = self
+                    .lookup_member(&base, &a.attr_text())
+                    .unwrap_or(Type::Unknown);
+                // `if self.x is not None: self.x.foo()` (see narrow.rs).
+                self.reference_type(file, expr, member)
             }
             ast::Expr::Call(c) => {
                 if let Some(result) = crate::frameworks::call_result(self, file, c) {
@@ -1458,7 +1461,9 @@ impl<'a> Inferer<'a> {
                             .index_expr()
                             .map(|i| self.type_of_expr(file, &i))
                             .unwrap_or(Type::Unknown);
-                        self.subscript_result(&base, &idx_ty)
+                        let item = self.subscript_result(&base, &idx_ty);
+                        // `if d["k"] is not None: d["k"].foo()` (see narrow.rs).
+                        self.reference_type(file, expr, item)
                     }
                 }
             }

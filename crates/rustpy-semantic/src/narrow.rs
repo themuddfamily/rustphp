@@ -5,6 +5,13 @@
 //! inside `if`/`elif`/`while` bodies, after early exits and `assert`
 //! (through [`crate::flow`]), and inside `and`/`or` operands, conditional
 //! expressions and comprehension conditions.
+//!
+//! Member references (`self.x`, `a.b.c`, `d["k"]`, `t[0]`) narrow like
+//! names, keyed structurally by [`flow::reference_key`]: every predicate
+//! above applies to them. As in pyright, a write to the reference or to any
+//! prefix of it (`self.x = …`, `del self.x`, `self = …`) retires the
+//! narrowing, while intervening calls keep it; a plain assignment narrows the
+//! reference to the assigned value.
 
 #[path = "narrow_match.rs"]
 mod match_patterns;
@@ -291,6 +298,80 @@ impl Inferer<'_> {
         Some(Type::union(if types.is_empty() { bases } else { types }))
     }
 
+    /// Type of a load of a narrowable member reference: the member type
+    /// `declared` narrowed by the conditions reaching the load (flow) and by
+    /// the expression around it. Other expressions keep `declared`.
+    pub(crate) fn reference_type(
+        &self,
+        file: &Arc<FileInfo>,
+        expression: &ast::Expr,
+        declared: Type,
+    ) -> Type {
+        if file.is_stub {
+            return declared;
+        }
+        let Some(reference) =
+            flow::reference_key(expression).filter(|key| key.contains(['.', '[']))
+        else {
+            return declared;
+        };
+        let node = expression.syntax();
+        let scope = self.scope_of(file, node);
+        let mut ty = declared.clone();
+        if let Some(flow) = flow::flow_scope(file, scope).map(|s| self.scope_flow(file, s)) {
+            if let Some(reaches) = flow.member_refs.get(&node.text_range()) {
+                let types: Vec<Type> = reaches
+                    .iter()
+                    .map(|reach| {
+                        self.apply_reference_preds(file, declared.clone(), &reach.preds, &reference)
+                    })
+                    .filter(|narrowed| !matches!(narrowed, Type::Never))
+                    .collect();
+                // Contradicting paths only: show the declared type.
+                if !types.is_empty() {
+                    ty = Type::union(types);
+                }
+            }
+        }
+        self.narrow_by_context(file, node, &reference, ty)
+    }
+
+    fn apply_reference_preds(
+        &self,
+        file: &Arc<FileInfo>,
+        ty: Type,
+        preds: &[Pred],
+        reference: &str,
+    ) -> Type {
+        let mut ty = ty;
+        for p in preds {
+            match assigned_value(file, p.cond) {
+                Some(value) => ty = self.narrow_on_assignment(file, &ty, &value),
+                None => ty = self.apply_preds(file, ty, std::slice::from_ref(p), reference),
+            }
+        }
+        ty
+    }
+
+    /// Assignment narrowing of a member reference: storing a value that
+    /// cannot be `None` removes `None` from the declared member type. Other
+    /// declared members are kept (the declaration stays authoritative).
+    fn narrow_on_assignment(
+        &self,
+        file: &Arc<FileInfo>,
+        declared: &Type,
+        value: &ast::Expr,
+    ) -> Type {
+        let assigned = self.type_of_expr(file, value);
+        if Self::may_include_none(&assigned, 0) {
+            return declared.clone();
+        }
+        match self.narrow_none(declared, false) {
+            Type::Never => declared.clone(),
+            narrowed => narrowed,
+        }
+    }
+
     fn apply_preds(&self, file: &Arc<FileInfo>, ty: Type, preds: &[Pred], name: &str) -> Type {
         let mut ty = ty;
         for p in preds {
@@ -427,7 +508,7 @@ impl Inferer<'_> {
                     ty.clone()
                 }
             }
-            e @ ast::Expr::Name(_) => {
+            e @ (ast::Expr::Name(_) | ast::Expr::Attribute(_) | ast::Expr::Subscript(_)) => {
                 if is_subject(&e, name) {
                     self.narrow_truthy(ty, positive)
                 } else {
@@ -987,13 +1068,33 @@ fn literal_class(l: &LiteralValue) -> Option<&'static str> {
     }
 }
 
-/// Whether `e` is the narrowed name itself (or a walrus binding it).
+/// Whether `e` is the narrowed name itself (or a walrus binding it), or the
+/// narrowed member reference (`name` is then a [`flow::reference_key`]).
 fn is_subject(e: &ast::Expr, name: &str) -> bool {
     match e.clone().unparen() {
         ast::Expr::Name(n) => n.name_text() == name,
         ast::Expr::Named(w) => w.target().is_some_and(|t| t.name_text() == name),
+        e @ (ast::Expr::Attribute(_) | ast::Expr::Subscript(_)) => {
+            name.contains(['.', '[']) && flow::reference_key(&e).as_deref() == Some(name)
+        }
         _ => false,
     }
+}
+
+/// The value of the assignment statement whose value expression has exactly
+/// `range` (a member reference's assignment-narrowing predicate).
+fn assigned_value(file: &FileInfo, range: TextRange) -> Option<ast::Expr> {
+    let value = expr_at(file, range)?;
+    let parent = value
+        .syntax()
+        .ancestors()
+        .find(|ancestor| ancestor.text_range() != range)?;
+    let assigned = match parent.kind() {
+        SyntaxKind::ASSIGN_STMT => ast::AssignStmt::cast(parent)?.value(),
+        SyntaxKind::ANN_ASSIGN_STMT => ast::AnnAssignStmt::cast(parent)?.value(),
+        _ => None,
+    }?;
+    (assigned.syntax().text_range() == range).then_some(value)
 }
 
 /// The expression node with exactly `range`.
