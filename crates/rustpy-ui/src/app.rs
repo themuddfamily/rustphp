@@ -326,6 +326,8 @@ mod tool_window_right_contents;
 mod tool_window_tabs;
 mod tool_windows;
 mod tools_ui;
+#[cfg(test)]
+mod ui_snapshot_tests;
 mod undo_history;
 mod updates_ui;
 mod vcs_gutter;
