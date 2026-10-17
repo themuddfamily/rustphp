@@ -24,8 +24,12 @@ pub(super) struct ProjectViewUi {
     queued_delete: std::collections::VecDeque<PathBuf>,
     analysis_owner: Option<(std::sync::Weak<Analysis>, u64)>,
     filter_stamp: Option<u64>,
+    /// The library roots shown, for the (project root, interpreter sys.path) they came from.
+    library_roots: Option<(LibraryRootsKey, Vec<PathBuf>)>,
     error: Option<String>,
 }
+
+type LibraryRootsKey = Option<(PathBuf, Vec<PathBuf>)>;
 impl ProjectViewUi {
     pub(super) fn modal_active(&self) -> bool {
         self.transfer.is_some() || self.delete.is_some() || self.error.is_some()
@@ -255,21 +259,44 @@ impl IdeApp {
         project.tree.configure(&self.settings.editor.project_view);
         project.tree.show_details = self.settings.appearance.show_tree_details;
         project.tree.show_python_stubs = self.settings.editor.project_view.show_libraries;
-        project.tree.library_roots = if self.settings.editor.project_view.show_libraries {
-            project
-                .interpreter
+        // Library roots are directories of the interpreter's sys.path: stat
+        // them when the interpreter (or the option) changes, not every frame.
+        let library_key = self
+            .settings
+            .editor
+            .project_view
+            .show_libraries
+            .then(|| {
+                project
+                    .interpreter
+                    .as_ref()
+                    .map(|interpreter| (project.root.clone(), interpreter.sys_path.clone()))
+            })
+            .flatten();
+        if self.project_view.library_roots.as_ref().map(|(key, _)| key) != Some(&library_key) {
+            let roots = library_key
                 .as_ref()
-                .map(|interpreter| {
-                    interpreter
-                        .search_paths()
-                        .into_iter()
-                        .filter(|path| path.is_dir() && !path.starts_with(&project.root))
-                        .collect()
+                .map(|(root, _)| {
+                    project
+                        .interpreter
+                        .as_ref()
+                        .map(|interpreter| {
+                            interpreter
+                                .search_paths()
+                                .into_iter()
+                                .filter(|path| !path.starts_with(root))
+                                .collect()
+                        })
+                        .unwrap_or_default()
                 })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+                .unwrap_or_default();
+            self.project_view.library_roots = Some((library_key, roots));
+        }
+        if let Some((_, roots)) = &self.project_view.library_roots {
+            if project.tree.library_roots != *roots {
+                project.tree.library_roots = roots.clone();
+            }
+        }
         project.tree.problem_counts = counts;
         if self.settings.editor.project_view.view != "Project"
             && self.project_index.files.is_building()
@@ -311,7 +338,7 @@ impl IdeApp {
             .iter()
             .cloned()
             .chain(context.open_files.iter().cloned());
-        project.tree.allowed_paths = if name == "Problems" {
+        let allowed = if name == "Problems" {
             Some(ancestors(
                 project
                     .tree
@@ -335,6 +362,7 @@ impl IdeApp {
         } else {
             None
         };
+        project.tree.set_allowed_paths(allowed);
         project.tree.scope_colors = context
             .project_files
             .iter()

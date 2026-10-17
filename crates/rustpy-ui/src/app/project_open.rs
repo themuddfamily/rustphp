@@ -62,17 +62,82 @@ pub(super) fn spawn_new_window(root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// What a trust probe of the open project was decided from.
+type TrustProbeKey = (
+    PathBuf,
+    Option<rustpy_settings::trust::DirectoryIdentity>,
+    Vec<PathBuf>,
+    Vec<PathBuf>,
+    bool,
+);
+
+/// The last filesystem trust probe of the open project. `project_safe_mode`
+/// runs at many admissions per frame; the probe (canonicalize and stat of the
+/// root and every trusted path) is repeated only when the trust settings or the
+/// opened identity change, or after `TRUST_PROBE_TTL` (a directory replaced on
+/// disk is noticed within that time).
+#[derive(Default)]
+pub(super) struct TrustProbe(std::sync::Mutex<Option<(TrustProbeKey, std::time::Instant, bool)>>);
+
+const TRUST_PROBE_TTL: std::time::Duration = std::time::Duration::from_millis(500);
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread probed the filesystem for trust (tests).
+    pub(super) static TRUST_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+impl TrustProbe {
+    /// Forgets the last probe: the next admission rechecks the disk.
+    pub(super) fn reset(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 impl IdeApp {
     /// Recheck at each execution admission; a cached UI flag is not authority.
+    /// The filesystem probe behind it is shared by the admissions of a frame
+    /// (see `TrustProbe`); any change of the trust settings reprobes at once.
     pub(super) fn project_safe_mode(&self) -> bool {
-        self.safe_mode
-            || self.project.as_ref().is_some_and(|project| {
-                self.project_trust_identity
-                    .as_ref()
-                    .is_none_or(|identity| !identity.matches(&project.root))
-                    || !(rustpy_settings::trust_all_from_env()
-                        || self.settings.is_project_trusted(&project.root))
-            })
+        if self.safe_mode {
+            return true;
+        }
+        let Some(project) = self.project.as_ref() else {
+            return false;
+        };
+        let trust_all = rustpy_settings::trust_all_from_env();
+        let mut probe = self.trust_probe.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((key, at, unsafe_)) = probe.as_ref() {
+            if at.elapsed() < TRUST_PROBE_TTL
+                && key.0 == project.root
+                && key.1 == self.project_trust_identity
+                && key.2 == self.settings.trusted_projects
+                && key.3 == self.settings.trusted_locations
+                && key.4 == trust_all
+            {
+                return *unsafe_;
+            }
+        }
+        #[cfg(test)]
+        TRUST_PROBES.with(|probes| probes.set(probes.get() + 1));
+        let unsafe_ = self
+            .project_trust_identity
+            .as_ref()
+            .is_none_or(|identity| !identity.matches(&project.root))
+            || !(trust_all || self.settings.is_project_trusted(&project.root));
+        *probe = Some((
+            (
+                project.root.clone(),
+                self.project_trust_identity.clone(),
+                self.settings.trusted_projects.clone(),
+                self.settings.trusted_locations.clone(),
+                trust_all,
+            ),
+            std::time::Instant::now(),
+            unsafe_,
+        ));
+        unsafe_
     }
 
     /// Earliest ordinary-frame hook. Never upgrades trust implicitly. Root's
@@ -370,6 +435,31 @@ mod tests {
         app.refresh_project_trust();
         assert!(app.safe_mode);
         assert!(!app.terminal_panel.auto_shell());
+    }
+
+    #[test]
+    fn trust_admissions_share_one_probe_until_trust_settings_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(root.clone()));
+        app.settings.trust_project(&root);
+        app.safe_mode = false;
+        let probes = || TRUST_PROBES.with(|probes| probes.get());
+        let before = probes();
+        for _ in 0..20 {
+            assert!(!app.project_safe_mode());
+        }
+        assert_eq!(
+            probes() - before,
+            1,
+            "admissions of a frame share one probe"
+        );
+        app.settings.trusted_projects.clear();
+        assert!(app.project_safe_mode());
+        assert_eq!(probes() - before, 2, "a trust change reprobes at once");
+        app.trust_probe.reset();
+        assert!(app.project_safe_mode());
+        assert_eq!(probes() - before, 3);
     }
 
     #[test]

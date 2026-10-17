@@ -357,11 +357,27 @@ impl IdeApp {
             }
             "git" => {
                 if let Some(branch) = self.project.as_ref().and_then(|p| p.git_branch.clone()) {
-                    let counts = self
-                        .project
-                        .as_ref()
-                        .and_then(|p| p.git.as_ref())
-                        .and_then(GitRepo::ahead_behind)
+                    // Reading refs and walking the graph is repository IO:
+                    // refresh the counts every few seconds, not every frame.
+                    let repo = self.project.as_ref().and_then(|p| p.git.as_ref());
+                    let key = egui::Id::new((
+                        "status-git-ahead-behind",
+                        repo.map(|repo| repo.root().to_path_buf()),
+                        &branch,
+                    ));
+                    let now = ui.input(|input| input.time);
+                    let cached = ui
+                        .data(|data| data.get_temp::<(f64, Option<(usize, usize)>)>(key))
+                        .filter(|(at, _)| now - at < 3.0 && *at <= now);
+                    let ahead_behind = match cached {
+                        Some((_, counts)) => counts,
+                        None => {
+                            let counts = repo.and_then(GitRepo::ahead_behind);
+                            ui.data_mut(|data| data.insert_temp(key, (now, counts)));
+                            counts
+                        }
+                    };
+                    let counts = ahead_behind
                         .map(|(outgoing, incoming)| format!(" ↓{incoming} ↑{outgoing}"))
                         .unwrap_or_default();
                     let label = format!("Git: {branch}{counts}");

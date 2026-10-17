@@ -567,12 +567,10 @@ impl IdeApp {
                             .selectable_label(state.focused && state.crumb == index, &crumb.name)
                             .on_hover_text(crumb.path.display().to_string());
                         if let Some(owner) = &owner {
-                            let authority = egui::Id::new((
-                                "navigation-context",
-                                owner,
-                                &crumb.path,
-                                crate::run_context::PathStamp::read(&crumb.path),
-                            ));
+                            // The crumb is stamped only while its menu is open
+                            // (a change closes it), not on every frame.
+                            let authority =
+                                egui::Id::new(("navigation-context", owner, &crumb.path));
                             crate::a11y::bound_context_menu_for_owner(
                                 &response,
                                 ui.is_enabled(),
@@ -580,6 +578,9 @@ impl IdeApp {
                                 authority,
                             )
                             .show(|ui| {
+                                if crate::run_context::open_menu_stamp(ui, &crumb.path).is_none() {
+                                    return;
+                                }
                                 if !crate::custom_menus::render(
                                     ui,
                                     "navigation.popup",

@@ -785,6 +785,8 @@ pub struct PathStamp {
 }
 impl PathStamp {
     pub fn read(path: &Path) -> Option<Self> {
+        #[cfg(test)]
+        STAMP_READS.with(|reads| reads.set(reads.get() + 1));
         let metadata = std::fs::metadata(path).ok()?;
         Some(Self {
             modified: metadata.modified().ok(),
@@ -793,6 +795,40 @@ impl PathStamp {
         })
     }
 }
+#[cfg(test)]
+thread_local! {
+    /// How often this thread read a path stamp (tests: no stats while painting).
+    pub(crate) static STAMP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The stamp of `path` for a context menu being shown in `ui`, read only
+/// while the menu is open (never on the paint path of closed menus). The
+/// first frame of the menu records it; when the path changes while the menu
+/// is open, the menu closes and `None` is returned, so its actions never act
+/// on a file other than the one it was opened for.
+pub fn open_menu_stamp(ui: &mut egui::Ui, path: &Path) -> Option<Option<PathStamp>> {
+    let key = ui.id().with(("open-menu-path-stamp", path));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let current = PathStamp::read(path);
+    let opened = ui
+        .data(|data| data.get_temp::<(u64, Option<PathStamp>)>(key))
+        // Shown on the previous pass too: the same open menu.
+        .filter(|(seen, _)| seen + 1 >= pass)
+        .map(|(_, stamp)| stamp);
+    match opened {
+        Some(opened) if opened != current => {
+            ui.data_mut(|data| data.remove::<(u64, Option<PathStamp>)>(key));
+            ui.close();
+            None
+        }
+        opened => {
+            let stamp = opened.unwrap_or(current);
+            ui.data_mut(|data| data.insert_temp(key, (pass, stamp.clone())));
+            Some(stamp)
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathRequest {
     pub owner: ProjectOwner,

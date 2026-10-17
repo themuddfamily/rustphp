@@ -1002,6 +1002,7 @@ pub struct IdeApp {
     /// Safe mode: the project is not trusted, so nothing is executed.
     safe_mode: bool,
     project_trust_identity: Option<rustpy_settings::trust::DirectoryIdentity>,
+    trust_probe: project_open::TrustProbe,
     /// Scripted input for headless smoke tests.
     pub input_player: Option<crate::input_script::InputPlayer>,
     clipboard_shortcuts: clipboard_shortcuts::ClipboardShortcuts,
@@ -1298,6 +1299,7 @@ impl IdeApp {
             detached: None,
             safe_mode: false,
             project_trust_identity: None,
+            trust_probe: Default::default(),
             floating_bottom: false,
             bottom_maximized: false,
             watcher_runtime: file_watchers::Runtime::default(),
