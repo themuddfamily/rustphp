@@ -48,16 +48,80 @@ impl Walker<'_> {
             return false;
         }
         let operands: Vec<_> = boolean.operands().take(17).collect();
-        operands.len() >= 2
-            && operands.len() <= 16
-            && operands
-                .iter()
-                .all(|operand| match operand.clone().unparen() {
-                    ast::Expr::BoolOp(nested) => {
-                        self.inferred_boolean_terminal(&nested, state, awaited, depth + 1)
-                    }
-                    expression => self.inferred_simple_callable(&expression, state, awaited),
-                })
+        if operands.len() < 2 || operands.len() > 16 {
+            return false;
+        }
+        // Each operand is (terminal callable, always-truthy function value).
+        // Unknown operands keep the whole chain conservative.
+        let mut proofs = Vec::with_capacity(operands.len());
+        for operand in &operands {
+            let proof = match operand.clone().unparen() {
+                ast::Expr::BoolOp(nested) => (
+                    self.inferred_boolean_terminal(&nested, state, awaited, depth + 1),
+                    false,
+                ),
+                expression => (
+                    self.inferred_simple_callable(&expression, state, awaited),
+                    self.always_truthy_function(&expression, state),
+                ),
+            };
+            if proof == (false, false) {
+                return false;
+            }
+            proofs.push(proof);
+        }
+        // Mirrors Inferer::bool_op_result: `or` yields the first truthy operand,
+        // `and` the first falsy one; functions and classes are always truthy.
+        let is_or = boolean.is_or();
+        let last = proofs.len() - 1;
+        for (index, (terminal, truthy)) in proofs.into_iter().enumerate() {
+            if index == last {
+                return terminal;
+            }
+            if is_or {
+                if !terminal {
+                    return false;
+                }
+                if truthy {
+                    return true;
+                }
+            } else if !truthy && !terminal {
+                return false;
+            }
+        }
+        false
+    }
+    /// A lambda, or a name whose every reaching binding is a `def`/`class`
+    /// statement: such values are always truthy.
+    fn always_truthy_function(&self, expression: &ast::Expr, state: &State) -> bool {
+        let name = match expression {
+            ast::Expr::Lambda(_) => return true,
+            ast::Expr::Name(name) => name.name_text(),
+            _ => return false,
+        };
+        if self
+            .shadowed
+            .iter()
+            .any(|names| names.contains(name.as_str()))
+        {
+            return false;
+        }
+        let definition = |id: BindingId| {
+            matches!(
+                self.file.scopes.binding(id).kind,
+                BindingKind::Function | BindingKind::Class
+            )
+        };
+        if let Some(reaches) = self.reaching_name(&name, state) {
+            return !reaches.is_empty()
+                && reaches
+                    .iter()
+                    .all(|reach| reach.preds.is_empty() && reach.binding.is_some_and(definition));
+        }
+        self.file
+            .scopes
+            .resolve(self.scope, &name)
+            .is_some_and(|ids| !ids.is_empty() && ids.iter().all(|id| definition(*id)))
     }
     pub(super) fn inferred_factory_terminal(
         &self,
