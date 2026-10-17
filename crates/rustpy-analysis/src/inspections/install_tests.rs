@@ -121,17 +121,13 @@ fn no_install_fix_for_stdlib_relative_or_partial_imports() {
     std::fs::write(root.join("pkg/__init__.py"), "").unwrap();
     let db = Analysis::for_project(root);
     // A missing submodule of a project package, a relative import, a stdlib
-    // module unavailable for the target version.
+    // module removed for the target version (reported once, by PyDeprecation).
     let src =
         "import pkg.missing\nfrom . import nothing_here\nfrom .gone import x\nimport distutils\n";
     let got = missing_modules(&db, &root.join("m.py"), src);
     let messages: Vec<&str> = got.iter().map(|(m, _)| m.as_str()).collect();
-    for expected in [
-        "No module named 'pkg.missing'",
-        "No module named 'distutils'",
-    ] {
-        assert!(messages.contains(&expected), "{got:?}");
-    }
+    assert!(messages.contains(&"No module named 'pkg.missing'"), "{got:?}");
+    assert!(!messages.contains(&"No module named 'distutils'"), "{got:?}");
     assert!(got.iter().all(|(_, titles)| titles.is_empty()), "{got:?}");
 }
 
