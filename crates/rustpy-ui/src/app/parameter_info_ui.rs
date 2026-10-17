@@ -19,12 +19,15 @@ pub(super) struct ParameterInfoUi {
     manual: Option<String>,
     /// A lookup following the caret through a large file, off the UI thread:
     /// `((view, document version, caret), document, run)`.
-    job: Option<(
-        (egui::Id, u64, TextSize),
-        DocumentId,
-        rustpy_core::TaskHandle<Lookup>,
-    )>,
+    job: Option<CaretLookupJob>,
 }
+
+/// A caret-following lookup: `((view, document version, caret), document, run)`.
+type CaretLookupJob = (
+    (egui::Id, u64, TextSize),
+    DocumentId,
+    rustpy_core::TaskHandle<Lookup>,
+);
 impl ParameterInfoUi {
     fn update(&mut self, key: CallKey, help: &mut SignatureHelp, explicit: bool) {
         let same = self.key.as_ref() == Some(&key);

@@ -3470,17 +3470,16 @@ impl IdeApp {
         if let (Some(with_project), Some((analysis, file))) = (import_scope, analysis_file.clone())
         {
             self.start_import_completion(analysis, file, caret, with_project, false);
-        } else if import_scope.is_none()
-            && self.settings.code_style.show_import_popup
-            && (if explicit {
-                !prefix.is_empty()
-            } else {
-                prefix.chars().count() >= 3
-            })
-            && analysis_file.is_some()
-            && in_code
-        {
-            let (analysis, file) = analysis_file.unwrap();
+        } else if let Some((analysis, file)) = analysis_file.filter(|_| {
+            import_scope.is_none()
+                && self.settings.code_style.show_import_popup
+                && (if explicit {
+                    !prefix.is_empty()
+                } else {
+                    prefix.chars().count() >= 3
+                })
+                && in_code
+        }) {
             self.start_import_completion(analysis, file, caret, true, true);
         } else if explicit && !self.completion.visible {
             self.set_status("No suggestions");

@@ -1125,6 +1125,17 @@ impl IdeApp {
     }
 }
 
+/// Start of the identifier the caret at `caret` of `doc` ends.
+pub(super) fn identifier_start(doc: &rustpy_text::Document, caret: TextSize) -> usize {
+    let line = doc.line_range(doc.line_of(caret));
+    let before = doc.slice(TextRange::new(line.start(), caret.max(line.start())));
+    let column = before
+        .rfind(|c: char| !rustpy_core::is_ident_continue(c))
+        .map(|at| at + before[at..].chars().next().map_or(1, char::len_utf8))
+        .unwrap_or(0);
+    usize::from(line.start()) + column
+}
+
 #[cfg(test)]
 mod basic_document_tests {
     use super::*;
@@ -1217,15 +1228,4 @@ mod basic_document_tests {
         assert!(!template_expression_position("{%- ca", 4));
         assert!(!template_expression_position("plain", 2));
     }
-}
-
-/// Start of the identifier the caret at `caret` of `doc` ends.
-pub(super) fn identifier_start(doc: &rustpy_text::Document, caret: TextSize) -> usize {
-    let line = doc.line_range(doc.line_of(caret));
-    let before = doc.slice(TextRange::new(line.start(), caret.max(line.start())));
-    let column = before
-        .rfind(|c: char| !rustpy_core::is_ident_continue(c))
-        .map(|at| at + before[at..].chars().next().map_or(1, char::len_utf8))
-        .unwrap_or(0);
-    usize::from(line.start()) + column
 }
