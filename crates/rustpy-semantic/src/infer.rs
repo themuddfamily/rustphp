@@ -25,15 +25,18 @@ mod enum_values;
 mod expected_context;
 mod function_decorators;
 mod generic_defaults;
+mod iteration_protocols;
 mod member_protocols;
 mod module_exports;
 mod operator_results;
 mod paramspec_contracts;
 mod partial_helpers;
 mod protocol_compat;
+mod protocol_solving;
 mod slice_results;
 mod synth;
 mod target_projection;
+mod truthiness_results;
 mod tuple_pack_contracts;
 mod type_capabilities;
 mod type_factories;
@@ -1513,13 +1516,7 @@ impl<'a> Inferer<'a> {
                 }
             }
             ast::Expr::Binary(_) => self.binary_expression(file, expr),
-            ast::Expr::BoolOp(b) => {
-                let ts: Vec<Type> = b
-                    .operands()
-                    .map(|o| self.widen(self.type_of_expr(file, &o)))
-                    .collect();
-                Type::union(ts)
-            }
+            ast::Expr::BoolOp(b) => self.bool_op_result(file, b),
             ast::Expr::Compare(comparison) => self.comparison_value_result(file, comparison),
             ast::Expr::Not(_) => self.instance_of("bool"),
             ast::Expr::Conditional(c) => Type::union(vec![
@@ -1878,62 +1875,15 @@ impl<'a> Inferer<'a> {
             Type::Tuple(ts) => Type::union(ts.clone()),
             Type::Literal(LiteralValue::Str(_)) => self.instance_of("str"),
             Type::Literal(LiteralValue::Bytes(_)) => self.instance_of("int"),
-            Type::Instance(c, args) if c.name == "str" && args.is_empty() => {
-                self.instance_of("str")
-            }
-            Type::Instance(c, args)
-                if matches!(
-                    c.name.as_str(),
-                    "list"
-                        | "set"
-                        | "frozenset"
-                        | "deque"
-                        | "Iterator"
-                        | "Iterable"
-                        | "Sequence"
-                        | "MutableSequence"
-                        | "Collection"
-                        | "AbstractSet"
-                        | "KeysView"
-                        | "ValuesView"
-                        | "Generator"
-                ) && args.len() == 1
-                    || matches!(c.name.as_str(), "Generator") && !args.is_empty() =>
-            {
-                args[0].clone()
-            }
-            Type::Instance(c, args)
-                if matches!(
-                    c.name.as_str(),
-                    "dict" | "Mapping" | "MutableMapping" | "defaultdict" | "OrderedDict"
-                ) && args.len() == 2 =>
-            {
-                args[0].clone()
-            }
-            Type::Instance(c, args) if c.name == "tuple" && args.len() > 1 => {
-                Type::union(args.clone())
-            }
-            Type::Instance(c, args) if c.name == "range" && args.is_empty() => {
-                self.instance_of("int")
+            Type::Instance(c, args) => {
+                if let Some(element) = self.canonical_collection_iter(c, args) {
+                    return element;
+                }
+                self.protocol_iter_type(t)
             }
             Type::Union(ts) => Type::union(ts.iter().map(|t| self.iter_type(t)).collect()),
             Type::Unknown | Type::Any => t.clone(),
-            other => {
-                let it = self
-                    .dunder_call(other, "__iter__", &[])
-                    .unwrap_or(Type::Unknown);
-                if it.is_unknown() {
-                    return Type::Unknown;
-                }
-                match &it {
-                    Type::Instance(c, args) if c.name == "Iterator" && args.len() == 1 => {
-                        args[0].clone()
-                    }
-                    _ => self
-                        .dunder_call(&it, "__next__", &[])
-                        .unwrap_or(Type::Unknown),
-                }
-            }
+            other => self.protocol_iter_type(other),
         }
     }
 
@@ -2282,13 +2232,18 @@ impl<'a> Inferer<'a> {
                     }
                 } else if !pargs.is_empty() {
                     // Find pc in the MRO of ac with mapped args (e.g. Iterable[_T] from list[int]).
-                    for (cls, args) in self.mro_with_args(ac, aargs) {
-                        if &cls == pc {
+                    let nominal = self
+                        .mro_with_args(ac, aargs)
+                        .into_iter()
+                        .find(|(cls, _)| cls == pc);
+                    match nominal {
+                        Some((_, args)) => {
                             for (p, a) in pargs.iter().zip(&args) {
                                 self.unify(p, a, subst);
                             }
-                            break;
                         }
+                        // Structural: `SupportsAbs[T]` from `int.__abs__`.
+                        None => self.unify_protocol_members(param, arg, subst),
                     }
                 }
             }
