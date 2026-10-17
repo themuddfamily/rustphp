@@ -453,6 +453,9 @@ impl Inferer<'_> {
         call: &ast::CallExpr,
         callee: &Type,
     ) -> Option<Type> {
+        if let Some(item) = self.typed_dict_get(file, call) {
+            return Some(item);
+        }
         let kind = self.factory_kind(file, call, callee)?;
         match self.factory_model_at(file, call, kind) {
             Some(model) => Some(Type::Class(model.class, vec![])),

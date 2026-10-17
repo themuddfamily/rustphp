@@ -49,6 +49,8 @@ fn non_literal_member_values_keep_member_types() {
         ("from enum import Enum, auto\nclass C(Enum):\n A=(1,2)\n B=auto()\nC.B.value\n", "int"),
         ("from enum import Enum, auto\nclass C(Enum):\n A=auto()\nC.A.value\n", "Literal[1]"),
         ("from enum import StrEnum, auto\nclass C(StrEnum):\n A=auto()\nC.A.value\n", "Literal[\"a\"]"),
+        // CPython converts Enum's integer auto() through the str mixin ('1'
+        // from 3.12; the raw int before), so only `str` is version-independent.
         ("from enum import Enum, auto\nclass C(str, Enum):\n A=auto()\nC.A.value\n", "str"),
         ("from enum import Enum\nclass P(Enum):\n E=(1.0,2.0)\n def __init__(self, mass: float, radius: float):\n  self.mass=mass\n  self.radius=radius\nP.E\n", "Literal[P.E]"),
         ("from enum import Enum\nclass P(Enum):\n E=(1.0,2.0)\n def __init__(self, mass: float, radius: float):\n  self.mass=mass\n  self.radius=radius\nP.E.mass\n", "float"),
@@ -90,6 +92,11 @@ fn functional_enums_and_typed_dicts_are_classes() {
         ("from enum import Enum\nColor=Enum('Color','A B')\ndef f(c: Color):\n if c is Color.A:\n  return\n c\n", "Literal[Color.B]"),
         ("from typing import TypedDict\nTD=TypedDict('TD',{'a':int},total=False)\nTD(a=1)\n", "TD"),
         ("from typing import TypedDict\nTD=TypedDict('TD',{'a':int},total=False)\ndef f(x:TD):\n x\n", "TD"),
+        ("from typing import TypedDict\nTD=TypedDict('TD',{'a':int},total=False)\ndef f(x:TD):\n x['a']\n", "int"),
+        ("from typing import TypedDict\nTD=TypedDict('TD',{'a':int},total=False)\ndef f(x:TD):\n x.get('a')\n", "int | None"),
+        ("from typing import TypedDict\nclass TD(TypedDict):\n a:int\n b:str\ndef f(x:TD):\n x['b']\n", "str"),
+        ("from typing import TypedDict\nclass TD(TypedDict):\n a:int\ndef f(x:TD):\n x.get('a', '')\n", "int | Literal[\"\"]"),
+        ("from typing import TypedDict\nclass TD(TypedDict):\n a:int\nx:TD={'a':1}\nx['a']\n", "int"),
     ] {
         assert_eq!(result(source), expected, "{source}");
     }
@@ -132,4 +139,29 @@ fn enum_class_operations_and_narrowing_produce_members() {
     ] {
         assert_eq!(result(source), expected, "{source}");
     }
+}
+
+#[test]
+fn exhausted_enum_domains_narrow_to_never() {
+    for source in [
+        "from enum import Enum\nclass C(Enum):\n A=1\ndef f(c: C):\n if c is C.A:\n  return\n c\n",
+        "from enum import Enum\nclass C(Enum):\n A=(1,2)\n B=object()\ndef f(c: C):\n if c is C.A:\n  return\n if c is C.B:\n  return\n c\n",
+        "from enum import Enum\nclass C(str, Enum):\n A='a'\ndef f(c: C):\n if c == C.A:\n  pass\n else:\n  c\n",
+        "from enum import Enum\nclass C(Enum):\n A=1\n B=2\ndef f(c: C):\n match c:\n  case C.A: pass\n  case C.B: pass\n  case _:\n   c\n",
+        "from enum import Enum\nclass C(Enum):\n A=1\n B=2\ndef f(c: C):\n match c:\n  case C.A | C.B: pass\n  case _:\n   c\n",
+        "from enum import Enum\nColor=Enum('Color','A B')\ndef f(c: Color):\n match c:\n  case Color.A | Color.B: pass\n  case _:\n   c\n",
+    ] {
+        assert_eq!(result(source), "Never", "{source}");
+    }
+    // A non-exhaustive match keeps the declared or residual type.
+    assert_eq!(
+        result("from enum import Enum\nclass C(Enum):\n A=1\n B=2\ndef f(c: C):\n match c:\n  case C.A: pass\n  case _:\n   c\n"),
+        "Literal[C.B]"
+    );
+}
+
+#[test]
+fn enum_classes_are_iterables_of_members() {
+    assert_eq!(result("from enum import Enum\nclass C(Enum):\n A=1\nlist(C)\n"), "list[C]");
+    assert_eq!(result("from enum import Enum\nColor=Enum('Color','A B')\nset(Color)\n"), "set[Color]");
 }

@@ -179,10 +179,32 @@ impl Inferer<'_> {
                 .and_then(|rs| self.reach_type(file, scope, &name, rs)),
             _ => None,
         };
+        let unreachable = reached.is_none()
+            && matches!((&flow, start), (Some(flow), Some(start)) if !flow.refs.contains_key(&start));
         let ty = reached.unwrap_or_else(|| match self.resolve_name(file, scope, &name) {
             Some(def) => self.type_of_binding(&def.file, def.binding),
             None => Type::Unknown,
         });
+        // A case body made unreachable because earlier cases exhausted the
+        // subject's finite domain sees the subject as `Never`.
+        if unreachable && self.finite_domain(&ty) {
+            let exhausted_subject = n
+                .syntax()
+                .ancestors()
+                .take(64)
+                .filter_map(ast::CaseClause::cast)
+                .filter_map(|case| case.syntax().ancestors().find_map(ast::MatchStmt::cast))
+                .any(|statement| {
+                    statement
+                        .subject()
+                        .and_then(|subject| flow::reference_key(&subject))
+                        .as_deref()
+                        == Some(name.as_str())
+                });
+            if exhausted_subject {
+                return Type::Never;
+            }
+        }
         self.narrow_by_context(file, n.syntax(), &name, ty)
     }
 
@@ -294,8 +316,24 @@ impl Inferer<'_> {
         if bases.is_empty() {
             return cyclic.then_some(Type::Unknown);
         }
+        // A finite domain (enum members, literals, bool) whose every value was
+        // excluded is exhausted: `Never`, as `assert_never` expects.
+        if types.is_empty() && bases.iter().all(|base| self.finite_domain(base)) {
+            return Some(Type::Never);
+        }
         // Unreachable code: show the declared types rather than nothing.
         Some(Type::union(if types.is_empty() { bases } else { types }))
+    }
+
+    fn finite_domain(&self, ty: &Type) -> bool {
+        members(ty).iter().all(|member| match member {
+            Type::Literal(_) | Type::None => true,
+            Type::Instance(class, _) => {
+                self.builtin_class("bool").as_ref() == Some(class)
+                    || self.enum_member_values(class).is_some()
+            }
+            _ => false,
+        })
     }
 
     /// Type of a load of a narrowable member reference: the member type

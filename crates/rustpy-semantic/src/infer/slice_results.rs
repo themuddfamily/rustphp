@@ -35,6 +35,12 @@ impl Inferer<'_> {
         subscript: &ast::SubscriptExpr,
         base: &Type,
     ) -> Option<Type> {
+        if let Some(item) = subscript
+            .index_expr()
+            .and_then(|index| self.typed_dict_item(file, base, &index))
+        {
+            return Some(item);
+        }
         let index = subscript.index()?;
         if index.kind() == SyntaxKind::SLICE_LIST {
             let parts: Vec<_> = index

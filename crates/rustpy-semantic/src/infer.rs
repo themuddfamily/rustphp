@@ -2248,6 +2248,14 @@ impl<'a> Inferer<'a> {
                     }
                 }
             }
+            // An enum class iterates its members (`list(Color)`).
+            (Type::Instance(pc, pargs), Type::Class(ac, _))
+                if pargs.len() == 1
+                    && matches!(pc.name.as_str(), "Iterable" | "Collection")
+                    && self.is_enum_class(ac) =>
+            {
+                self.unify(&pargs[0], &Type::Instance(ac.clone(), Vec::new()), subst);
+            }
             (Type::Instance(pc, pargs), Type::Tuple(ts))
                 if pc.name == "tuple" || pc.name == "Iterable" || pc.name == "Sequence" =>
             {
