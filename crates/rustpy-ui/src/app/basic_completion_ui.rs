@@ -29,6 +29,9 @@ enum PackageQuery {
 }
 struct QueuedPackageQuery {
     query: PackageQuery,
+    /// `(name, version)` installed in the project interpreter: offered first,
+    /// and still offered when PyPI cannot be reached.
+    installed: Vec<(String, String)>,
     reply: crossbeam_channel::Sender<Result<Vec<CompletionItem>, String>>,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -56,7 +59,7 @@ impl PackageWorker {
                         if next.cancelled.load(std::sync::atomic::Ordering::Relaxed) {
                             continue;
                         }
-                        let result = package_items(next.query);
+                        let result = package_items(next.query, &next.installed);
                         if !next.cancelled.load(std::sync::atomic::Ordering::Relaxed) {
                             let _ = next.reply.send(result);
                         }
@@ -191,25 +194,83 @@ fn pypi_names() -> Result<Arc<Vec<String>>, String> {
     cache.loaded = Some(std::time::Instant::now());
     Ok(cache.names.clone())
 }
-fn package_items(query: PackageQuery) -> Result<Vec<CompletionItem>, String> {
+fn package_items(
+    query: PackageQuery,
+    installed: &[(String, String)],
+) -> Result<Vec<CompletionItem>, String> {
+    match &query {
+        PackageQuery::Names(_) => {
+            let names = pypi_names();
+            merge_package_items(query, installed, names.as_deref().map(Vec::as_slice))
+        }
+        PackageQuery::Versions(package, _) => {
+            let versions =
+                rustpy_packages::pypi_versions(package).map_err(|error| error.to_string());
+            merge_package_items(query, installed, versions.as_deref())
+        }
+    }
+}
+/// Installed distributions first, then PyPI. An unreachable PyPI is only an
+/// error when the interpreter offers nothing for the query either.
+fn merge_package_items(
+    query: PackageQuery,
+    installed: &[(String, String)],
+    remote: Result<&[String], &String>,
+) -> Result<Vec<CompletionItem>, String> {
+    let mut items = Vec::new();
+    match &query {
+        PackageQuery::Names(prefix) => {
+            let prefix = rustpy_packages::normalize_name(prefix);
+            for (name, version) in installed {
+                if rustpy_packages::normalize_name(name).starts_with(&prefix) {
+                    items.push(lookup_item(name, &format!("Installed package {version}")));
+                }
+            }
+        }
+        PackageQuery::Versions(package, prefix) => {
+            let package = rustpy_packages::normalize_name(package);
+            for (name, version) in installed {
+                if rustpy_packages::normalize_name(name) == package && version.starts_with(prefix) {
+                    items.push(lookup_item(version, "Installed version"));
+                }
+            }
+        }
+    }
+    let remote = match remote {
+        Ok(remote) => remote,
+        Err(error) if items.is_empty() => return Err(error.clone()),
+        Err(_) => &[][..],
+    };
+    let known = items
+        .iter()
+        .map(|item| rustpy_packages::normalize_name(&item.label))
+        .collect::<std::collections::HashSet<_>>();
     match query {
         PackageQuery::Names(prefix) => {
             let prefix = rustpy_packages::normalize_name(&prefix);
-            Ok(pypi_names()?
-                .iter()
-                .filter(|name| rustpy_packages::normalize_name(name).starts_with(&prefix))
-                .take(200)
-                .map(|name| lookup_item(name, "PyPI package"))
-                .collect())
+            items.extend(
+                remote
+                    .iter()
+                    .filter(|name| {
+                        let normalized = rustpy_packages::normalize_name(name);
+                        normalized.starts_with(&prefix) && !known.contains(&normalized)
+                    })
+                    .take(200)
+                    .map(|name| lookup_item(name, "PyPI package")),
+            );
         }
-        PackageQuery::Versions(package, prefix) => Ok(rustpy_packages::pypi_versions(&package)
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .filter(|version| version.starts_with(&prefix))
-            .take(200)
-            .map(|version| lookup_item(&version, &format!("{package} release on PyPI")))
-            .collect()),
+        PackageQuery::Versions(package, prefix) => items.extend(
+            remote
+                .iter()
+                .filter(|version| {
+                    version.starts_with(&prefix)
+                        && !known.contains(&rustpy_packages::normalize_name(version))
+                })
+                .take(200)
+                .map(|version| lookup_item(version, &format!("{package} release on PyPI"))),
+        ),
     }
+    Ok(items)
 }
 fn pyproject_items(text: &str, caret: usize) -> Option<(usize, Vec<CompletionItem>)> {
     let before = text.get(..caret)?;
@@ -654,6 +715,10 @@ impl IdeApp {
             }
             let editor = tab.view.id;
             let version = tab.state.doc.version();
+            let installed = self
+                .framework_catalog_snapshot()
+                .installed
+                .unwrap_or_default();
             let (tx, rx) = crossbeam_channel::bounded(1);
             let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let token = cancelled.clone();
@@ -662,6 +727,7 @@ impl IdeApp {
                 .get_or_insert_with(PackageWorker::new)
                 .submit(QueuedPackageQuery {
                     query,
+                    installed,
                     reply: tx,
                     cancelled: token,
                 });
@@ -787,8 +853,7 @@ impl IdeApp {
                 };
                 if kind.is_dir() {
                     pending.push(path)
-                } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "py")
-                {
+                } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "py") {
                     files.push(path);
                     if files.len() == 256 {
                         break;
@@ -851,7 +916,8 @@ impl IdeApp {
         let (start, root, steps) = rustpy_semantic::template_context::member_path(text, end)?;
         let prefix = &text[start..end];
         if steps.is_empty() {
-            if let Some(found) = rustpy_semantic::template_jinja::alias_items(text, &root, &mut load)
+            if let Some(found) =
+                rustpy_semantic::template_jinja::alias_items(text, &root, &mut load)
             {
                 let items = found
                     .into_iter()
@@ -1001,6 +1067,46 @@ mod basic_document_tests {
         assert!(package_query("thing @ https://example.org/pkg", 30).is_none());
     }
     #[test]
+    fn requirement_names_and_versions_fall_back_to_installed_distributions() {
+        let installed = vec![
+            ("requests".to_string(), "2.31.0".to_string()),
+            ("Django".to_string(), "5.0.1".to_string()),
+        ];
+        let offline = "PyPI unreachable".to_string();
+        let labels = |items: Vec<CompletionItem>| {
+            items
+                .into_iter()
+                .map(|item| item.label.to_string())
+                .collect::<Vec<_>>()
+        };
+        let names = merge_package_items(
+            PackageQuery::Names("requ".into()),
+            &installed,
+            Err(&offline),
+        )
+        .expect("installed names without PyPI");
+        assert_eq!(labels(names), ["requests"]);
+        let versions = merge_package_items(
+            PackageQuery::Versions("django".into(), "5".into()),
+            &installed,
+            Err(&offline),
+        )
+        .unwrap();
+        assert_eq!(labels(versions), ["5.0.1"]);
+        assert!(
+            merge_package_items(PackageQuery::Names("zzz".into()), &installed, Err(&offline))
+                .is_err()
+        );
+        let remote = ["requests".to_string(), "requests-oauthlib".to_string()];
+        let merged = merge_package_items(
+            PackageQuery::Names("requ".into()),
+            &installed,
+            Ok(&remote[..]),
+        )
+        .unwrap();
+        assert_eq!(labels(merged), ["requests", "requests-oauthlib"]);
+    }
+    #[test]
     fn document_schema_and_template_providers_are_context_specific() {
         let text = "[project]\nrequ";
         let (start, items) = pyproject_items(text, text.len()).expect("project fields");
@@ -1019,7 +1125,10 @@ mod basic_document_tests {
         let (start, items) = template_items(text, text.len()).expect("test names");
         assert_eq!(&text[start..], "div");
         assert_eq!(
-            items.iter().map(|item| item.label.as_str()).collect::<Vec<_>>(),
+            items
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
             ["divisibleby"]
         );
         let text = "{{ value is ";

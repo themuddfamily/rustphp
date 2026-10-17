@@ -3188,6 +3188,9 @@ impl IdeApp {
         if self.open_deployment_completion(explicit) {
             return;
         }
+        if self.open_markdown_completion(explicit) {
+            return;
+        }
         if self.open_data_completion(explicit) {
             return;
         }
@@ -3220,7 +3223,11 @@ impl IdeApp {
         // documents even when they have no matching suggestions. Their absence
         // must not reinterpret HTML/CSS/JS as Python and offer Python imports.
         if self.tabs[i].state.language != Language::Python {
+            // No provider claimed this caret: drop the previous lookup's
+            // items too, so no other document or context inherits them.
             self.completion.visible = false;
+            self.completion.items.clear();
+            self.completion.imports.clear();
             return;
         }
         let Some((analysis, file)) = self.analysis_file(i) else {
@@ -8894,6 +8901,14 @@ impl IdeApp {
         }
     }
 
+    /// Whether tab `i`'s editor keeps keyboard focus inside the IDE while the
+    /// OS window itself is inactive (egui reports no widget focus then).
+    fn editor_focus_without_window(&self, ui: &egui::Ui, i: usize) -> bool {
+        !ui.input(|input| input.focused)
+            && self.editor_keyboard_for(i)
+            && ui.memory(|memory| memory.has_focus(self.tabs[i].view.id))
+    }
+
     /// Semantic interactions after the editor was drawn: Ctrl+click navigation,
     /// completion auto-popup and rendering, hover documentation, quick doc.
     fn after_editor(&mut self, ui: &mut egui::Ui, i: usize) {
@@ -8919,6 +8934,10 @@ impl IdeApp {
                 t.state.primary().head(),
             )
         };
+        // The lookup belongs to the focused editor, not to the OS window: it
+        // stays open while the whole window is merely inactive (Alt+Tab, a
+        // headless display) and closes when focus moves elsewhere in the IDE.
+        let lookup_focused = focused || self.editor_focus_without_window(ui, i);
         // Macros record typing in every file type (Enter etc. arrive as performed actions).
         if !typed.is_empty() {
             self.macro_record_text(&typed);
@@ -8929,7 +8948,7 @@ impl IdeApp {
         }
         self.draw_source_intentions(ui, i);
         if self.tabs[i].state.language != Language::Python || self.project.is_none() {
-            self.document_completion_frame(ui, i, &typed, caret_rect, focused, now);
+            self.document_completion_frame(ui, i, &typed, caret_rect, lookup_focused, now);
             return;
         }
         self.import_workflow_frame(i, &typed, now, focused, ui.ctx());
@@ -8992,7 +9011,7 @@ impl IdeApp {
             .chain(self.completion_ui.auxiliary_rect)
             .any(|r| ui.input(|inp| inp.pointer.interact_pos().is_some_and(|p| r.contains(p))));
         if self.completion.visible
-            && ((!focused && !on_lookup)
+            && ((!lookup_focused && !on_lookup)
                 || caret < self.completion.prefix_start
                 || (!self.completion_ui.paths
                     && !self.tabs[i]
@@ -9259,6 +9278,10 @@ impl IdeApp {
                             .min_scrolled_height(visible_rows as f32 * row_h)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
+                                // Rows abut: the viewport is sized for exactly
+                                // `visible_rows * row_h`, so inter-item spacing
+                                // would clip the last visible row.
+                                ui.spacing_mut().item_spacing.y = 0.0;
                                 for (idx, item) in items.iter().enumerate() {
                                     let (rect, resp) = ui.allocate_exact_size(
                                         Vec2::new(ui.available_width(), row_h),
