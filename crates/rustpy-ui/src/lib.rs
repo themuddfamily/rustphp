@@ -74,6 +74,7 @@ mod settings_archive;
 mod status_text;
 pub mod switcher;
 pub mod symbol_index;
+mod system_notifications;
 pub mod terminal_panel;
 pub mod test_panel;
 pub mod text_selection;

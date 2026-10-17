@@ -1,10 +1,11 @@
 //! Notifications in the IDE (roadmap §5.1, §6): posting them, the balloons and
 //! the Notifications tool window, carrying out their actions, turning the
 //! results of background jobs into notifications, and the Settings ›
-//! Appearance & Behavior › Notifications page (balloons per group).
+//! Appearance & Behavior › Notifications page (popup type and log per group).
 
 use super::*;
 use crate::notifications::{NotificationAction, NotificationEvent, NotificationKind, KNOWN_GROUPS};
+use rustpy_settings::NotificationDisplay;
 
 /// Seconds on the clock balloons expire by (wall time, independent of frames).
 pub(super) fn notification_clock() -> f64 {
@@ -100,19 +101,10 @@ fn background_group(msg: &str) -> &'static str {
     }
 }
 
-/// `groups` with `group` turned on (`balloons`) or off, sorted.
-fn with_group_balloons(groups: &[String], group: &str, balloons: bool) -> Vec<String> {
-    let mut out: Vec<String> = groups.iter().filter(|g| *g != group).cloned().collect();
-    if !balloons {
-        out.push(group.to_string());
-    }
-    out.sort();
-    out
-}
-
 impl IdeApp {
-    /// Posts a notification: a balloon (unless its group is turned off), an entry
-    /// in the Notifications tool window, and the status-bar text.
+    /// Posts a notification: a balloon and an entry in the Notifications tool
+    /// window as its group's settings say, the status-bar text, and a desktop
+    /// notification while the window is not focused (system notifications on).
     pub(super) fn notify(
         &mut self,
         kind: NotificationKind,
@@ -123,6 +115,10 @@ impl IdeApp {
     ) {
         let (title, body) = (title.into(), body.into());
         self.set_status(status_text(&title, &body));
+        self.sync_notification_groups();
+        if self.notifications.wants_system_notification(group) {
+            crate::system_notifications::send(&title, &body);
+        }
         let id =
             self.notifications
                 .notify(notification_clock(), kind, group, &title, &body, actions);
@@ -277,17 +273,16 @@ impl IdeApp {
     }
 
     /// The balloons follow the settings (the Notifications page, Cancel, Import).
-    fn sync_notification_groups(&mut self) {
-        let wanted = &self.settings.notifications.disabled_groups;
-        if self.notifications.disabled_groups() != *wanted {
-            let wanted = wanted.clone();
-            self.notifications.set_disabled_groups(&wanted);
+    pub(super) fn sync_notification_groups(&mut self) {
+        if *self.notifications.settings() != self.settings.notifications {
+            self.notifications.set_settings(&self.settings.notifications);
         }
     }
 
     /// Draws the balloons (after the dialogs, so they stay on top) and runs their actions.
     pub(super) fn draw_notifications(&mut self, ctx: &egui::Context) {
         self.sync_notification_groups();
+        self.notifications.window_focused = ctx.input(|i| i.viewport().focused);
         let theme = self.theme.clone();
         let anchor = self.tool_notification_anchor(ctx);
         for ev in self
@@ -378,49 +373,74 @@ impl IdeApp {
             }
             NotificationEvent::DisableGroup(g) => {
                 self.change_setting_now(|s| {
-                    s.notifications.disabled_groups =
-                        with_group_balloons(&s.notifications.disabled_groups, &g, false)
+                    s.notifications.set_display(&g, NotificationDisplay::NoPopup)
                 });
                 self.set_status(format!(
                     "\"{g}\" notifications now only go to the Notifications tool window"
                 ));
             }
             NotificationEvent::EnableGroup(g) => self.change_setting_now(|s| {
-                s.notifications.disabled_groups =
-                    with_group_balloons(&s.notifications.disabled_groups, &g, true)
+                s.notifications.set_display(&g, NotificationDisplay::Balloon)
             }),
         }
     }
 
-    /// Settings › Appearance & Behavior › Notifications: balloons per group.
+    /// Settings › Appearance & Behavior › Notifications: the global switches and,
+    /// per group, the popup type and whether it is logged.
     pub(super) fn page_notifications(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
         ui.heading(crate::i18n::tr_static("Notifications"));
-        ui.label(egui::RichText::new(crate::i18n::tr_static("Notifications show as balloons at the bottom right and are kept in View › Tool Windows › Notifications. Turn balloons off for a group to only log its notifications there (the same as \"Don't show again\" on a balloon).")).color(theme.text_dim));
+        let n = &mut self.settings.notifications;
+        ui.checkbox(
+            &mut n.display_balloons,
+            crate::i18n::tr_static("Display balloon notifications"),
+        );
+        ui.checkbox(
+            &mut n.system_notifications,
+            crate::i18n::tr_static("Enable system notifications"),
+        )
+        .on_hover_text(crate::i18n::tr_static(
+            "Also show notifications on the desktop while the IDE window is not focused",
+        ));
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(crate::i18n::tr_static("Popup type: Balloon expires, Sticky balloon stays until closed, Tool window balloon shows next to the related tool window's button, No popup only logs. Log keeps the notification in View › Tool Windows › Notifications.")).color(theme.text_dim));
         ui.add_space(6.0);
         let mut groups: std::collections::BTreeSet<String> =
             KNOWN_GROUPS.iter().map(|g| g.to_string()).collect();
         groups.extend(self.notifications.groups());
-        groups.extend(self.settings.notifications.disabled_groups.iter().cloned());
+        groups.extend(self.settings.notifications.groups.keys().cloned());
+        let enabled = self.settings.notifications.display_balloons;
         egui::Grid::new("notification_groups")
-            .num_columns(2)
+            .num_columns(3)
             .striped(true)
             .spacing([24.0, 6.0])
             .show(ui, |ui| {
                 ui.label(egui::RichText::new(crate::i18n::tr_static("Group")).strong());
-                ui.label(egui::RichText::new(crate::i18n::tr_static("Balloons")).strong());
+                ui.label(egui::RichText::new(crate::i18n::tr_static("Popup")).strong());
+                ui.label(egui::RichText::new(crate::i18n::tr_static("Log")).strong());
                 ui.end_row();
                 for g in groups {
-                    let disabled = &mut self.settings.notifications.disabled_groups;
-                    let mut balloons = !disabled.contains(&g);
+                    let n = &mut self.settings.notifications;
+                    let mut row = n.group(&g);
                     ui.label(crate::i18n::tr(&g));
-                    if ui
-                        .checkbox(&mut balloons, crate::i18n::tr_static("Show balloons"))
-                        .changed()
-                    {
-                        *disabled = with_group_balloons(disabled, &g, balloons);
-                    }
+                    ui.add_enabled_ui(enabled, |ui| {
+                        egui::ComboBox::from_id_salt(("notification_display", &g))
+                            .selected_text(crate::i18n::tr_static(row.display.label()))
+                            .show_ui(ui, |ui| {
+                                for d in NotificationDisplay::ALL {
+                                    ui.selectable_value(
+                                        &mut row.display,
+                                        d,
+                                        crate::i18n::tr_static(d.label()),
+                                    );
+                                }
+                            });
+                    });
+                    ui.checkbox(&mut row.log, "");
                     ui.end_row();
+                    if row != n.group(&g) {
+                        n.set_group(&g, row);
+                    }
                 }
             });
     }
@@ -493,23 +513,5 @@ mod tests {
         let echo = status_text("Settings not loaded", &"/very/long/path".repeat(20));
         assert_eq!(echo.chars().count(), 90);
         assert!(echo.ends_with('…'));
-    }
-
-    #[test]
-    fn group_balloons_toggle_in_the_settings_list() {
-        let groups = vec!["Docker".to_string()];
-        assert_eq!(
-            with_group_balloons(&groups, "Git", false),
-            vec!["Docker".to_string(), "Git".to_string()]
-        );
-        assert_eq!(
-            with_group_balloons(&groups, "Docker", true),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            with_group_balloons(&groups, "Docker", false),
-            groups,
-            "turning a group off twice keeps one entry"
-        );
     }
 }
