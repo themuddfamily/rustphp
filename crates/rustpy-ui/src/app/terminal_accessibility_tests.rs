@@ -228,3 +228,163 @@ fn actual_terminal_keyboard_menu_exposes_select_all_and_preserves_source() {
     assert_eq!(app.tabs[0].state.doc.text(), "π = 1\n");
     assert!(!app.tabs[0].state.doc.can_undo());
 }
+
+/// Gives the shell time to echo anything that leaked into the PTY.
+fn shell_echo(app: &mut IdeApp) -> String {
+    std::thread::sleep(Duration::from_millis(150));
+    app.terminal_panel.poll();
+    app.terminal_panel.tabs[0].terminal.contents()
+}
+fn focused_terminal() -> Option<Fixture> {
+    let mut fixture = fixture()?;
+    let ctx = fixture.ctx.clone();
+    frame(&mut fixture.app, &ctx, 0.0, vec![]);
+    frame(&mut fixture.app, &ctx, 0.1, vec![]);
+    assert!(fixture.app.terminal_panel.focused);
+    Some(fixture)
+}
+#[test]
+fn ide_shortcuts_not_overridden_by_terminal_reach_actions() {
+    let Some(mut fixture) = focused_terminal() else {
+        return;
+    };
+    let ctx = fixture.ctx.clone();
+    let app = &mut fixture.app;
+    // Ctrl+Shift+A (Find Action) is not in the override list.
+    frame(
+        app,
+        &ctx,
+        0.2,
+        menu_key(egui::Key::A, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
+    );
+    assert!(
+        app.everywhere.visible,
+        "Find Action opens from the terminal"
+    );
+    assert_eq!(app.everywhere.tab, crate::search_ui::EverywhereTab::Actions);
+    assert!(
+        !shell_echo(app).contains("^A"),
+        "nothing is typed into the shell"
+    );
+    app.everywhere.visible = false;
+    // Ctrl+E (Recent Files) also goes to the IDE, not to the shell.
+    app.terminal_panel.request_focus();
+    frame(app, &ctx, 0.3, vec![]);
+    frame(
+        app,
+        &ctx,
+        0.4,
+        menu_key(egui::Key::E, egui::Modifiers::CTRL),
+    );
+    assert!(
+        app.nav.recent_files.visible,
+        "Recent Files opens from the terminal"
+    );
+    assert!(!shell_echo(app).contains("^E"));
+}
+#[test]
+fn overridden_shortcuts_stay_in_the_terminal() {
+    let Some(mut fixture) = focused_terminal() else {
+        return;
+    };
+    let ctx = fixture.ctx.clone();
+    let app = &mut fixture.app;
+    // Ctrl+R is overridden: the terminal's history search, not an IDE action.
+    let sessions = app.run_panel.sessions.len();
+    frame(
+        app,
+        &ctx,
+        0.2,
+        menu_key(egui::Key::R, egui::Modifiers::CTRL),
+    );
+    assert!(app.terminal_panel.focused);
+    assert_eq!(app.run_panel.sessions.len(), sessions);
+    assert!(!app.everywhere.visible);
+}
+#[test]
+fn double_shift_and_alt_f12_work_from_the_terminal() {
+    let Some(mut fixture) = focused_terminal() else {
+        return;
+    };
+    let ctx = fixture.ctx.clone();
+    let app = &mut fixture.app;
+    let shift = |pressed| {
+        let modifiers = if pressed {
+            egui::Modifiers::SHIFT
+        } else {
+            egui::Modifiers::NONE
+        };
+        vec![
+            egui::Event::ModifiersChanged(modifiers),
+            egui::Event::Key {
+                key: egui::Key::ShiftLeft,
+                physical_key: Some(egui::Key::ShiftLeft),
+                pressed,
+                repeat: false,
+                modifiers,
+            },
+        ]
+    };
+    frame(app, &ctx, 0.20, shift(true));
+    frame(app, &ctx, 0.25, shift(false));
+    frame(app, &ctx, 0.30, shift(true));
+    frame(app, &ctx, 0.35, shift(false));
+    assert!(
+        app.everywhere.visible,
+        "Double Shift opens Search Everywhere"
+    );
+    assert_eq!(app.everywhere.tab, crate::search_ui::EverywhereTab::All);
+    app.everywhere.visible = false;
+    app.terminal_panel.request_focus();
+    frame(app, &ctx, 0.5, vec![]);
+    frame(
+        app,
+        &ctx,
+        0.6,
+        menu_key(egui::Key::F12, egui::Modifiers::ALT),
+    );
+    assert_ne!(
+        app.bottom,
+        Some(BottomTool::Terminal),
+        "Alt+F12 hides the terminal"
+    );
+}
+#[test]
+fn escape_returns_focus_to_editor_when_enabled() {
+    let Some(mut fixture) = focused_terminal() else {
+        return;
+    };
+    let ctx = fixture.ctx.clone();
+    let app = &mut fixture.app;
+    assert!(app.settings.terminal.preferences.escape_focuses_editor);
+    frame(
+        app,
+        &ctx,
+        0.2,
+        menu_key(egui::Key::Escape, egui::Modifiers::NONE),
+    );
+    frame(app, &ctx, 0.3, vec![]);
+    assert!(!app.terminal_panel.focused, "Escape leaves the terminal");
+    assert!(app.focus_editor, "the editor takes the keyboard");
+    assert_eq!(
+        app.bottom,
+        Some(BottomTool::Terminal),
+        "the tool window stays open"
+    );
+    // With the setting off, Escape belongs to the shell (e.g. vi mode).
+    // The panel's preferences are synced from the settings every frame.
+    app.settings.terminal.preferences.escape_focuses_editor = false;
+    app.terminal_panel.request_focus();
+    frame(app, &ctx, 0.4, vec![]);
+    frame(app, &ctx, 0.5, vec![]);
+    assert!(app.terminal_panel.focused);
+    frame(
+        app,
+        &ctx,
+        0.6,
+        menu_key(egui::Key::Escape, egui::Modifiers::NONE),
+    );
+    frame(app, &ctx, 0.7, vec![]);
+    assert!(app.terminal_panel.focused);
+    assert!(shell_echo(app).contains("^["), "the shell received Escape");
+}

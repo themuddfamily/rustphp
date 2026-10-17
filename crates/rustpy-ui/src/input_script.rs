@@ -223,6 +223,9 @@ impl InputPlayer {
         // A headless X server has no window manager, so the window never gets
         // focus; scripted input stands in for a user at a focused window.
         raw.focused = true;
+        // Window-level shortcuts read the viewport's focus, not `raw.focused`.
+        let viewport = raw.viewport_id;
+        raw.viewports.entry(viewport).or_default().focused = Some(true);
         if now < self.wait_until {
             return true;
         }
@@ -371,6 +374,9 @@ mod tests {
                 ..Default::default()
             };
             let more = p.feed(&mut raw);
+            // Global shortcuts check the viewport's focus too.
+            let viewport = raw.viewports.get(&raw.viewport_id).and_then(|v| v.focused);
+            assert_eq!(viewport == Some(true), raw.focused);
             (more, raw.focused)
         };
         assert_eq!(feed(0.0), (true, true), "the key");

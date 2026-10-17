@@ -342,7 +342,42 @@ impl TerminalPanel {
             port: profile.ssh_port,
             key: profile.ssh_key.clone(),
         };
-        let plan = rustpy_terminal::session::plan(&target, &directory)?;
+        let mut plan = rustpy_terminal::session::plan(&target, &directory)?;
+        let integrate = self.preferences.shell_integration && !plan.remote;
+        let shell_name = Path::new(&plan.program)
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        let startup = if integrate {
+            activation_command(&shell_name, &extra)
+        } else {
+            None
+        };
+        // Integration is injected through generated startup files where the shell
+        // supports it, so nothing is echoed; typed input is the fallback only.
+        let injected = if integrate {
+            let dir = rustpy_settings::Settings::system_dir().join("terminal");
+            match rustpy_terminal::integration::launch(
+                &plan.program,
+                &plan.args,
+                &self.preferences.prompt_prefix,
+                startup.as_deref(),
+                &dir,
+            ) {
+                Ok(launch) => launch,
+                Err(err) => {
+                    log::warn!("terminal: cannot write shell integration files: {err}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(launch) = &injected {
+            plan.args = launch.args.clone();
+            extra.extend(launch.env.iter().cloned());
+        }
         let mut t = Terminal::spawn_configured(
             &plan.program,
             &plan.args,
@@ -352,38 +387,9 @@ impl TerminalPanel {
             30,
             self.preferences.scrollback,
         )?;
-        if self.preferences.shell_integration && !plan.remote {
-            let shell_name = Path::new(&plan.program)
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            if let Some((_, prefix)) = extra.iter().find(|(key, _)| key == "VIRTUAL_ENV") {
-                let script = std::path::PathBuf::from(prefix).join(match shell_name.as_str() {
-                    "fish" => "bin/activate.fish",
-                    "pwsh" | "powershell" => "Scripts/Activate.ps1",
-                    "cmd" => "Scripts/activate.bat",
-                    _ => "bin/activate",
-                });
-                if script.is_file() {
-                    let quoted = rustpy_terminal::integration::quote(&script.to_string_lossy());
-                    let activate = match shell_name.as_str() {
-                        "pwsh" | "powershell" => format!(". {quoted}\r"),
-                        "cmd" => format!("call \"{}\"\r", script.display()),
-                        _ => format!(". {quoted}\r"),
-                    };
-                    t.write(activate.as_bytes());
-                }
-            } else if let Some((_, prefix)) = extra.iter().find(|(key, _)| key == "CONDA_PREFIX") {
-                if matches!(shell_name.as_str(), "bash" | "zsh" | "fish") {
-                    let quoted = rustpy_terminal::integration::quote(prefix);
-                    let command = if shell_name == "fish" {
-                        format!("if type -q conda; conda activate {quoted}; end\r")
-                    } else {
-                        format!("if command -v conda >/dev/null 2>&1; then conda activate {quoted}; fi\r")
-                    };
-                    t.write(command.as_bytes());
-                }
+        if integrate && injected.is_none() {
+            if let Some(command) = &startup {
+                t.write(format!("{command}\r").as_bytes());
             }
             if let Some(setup) = rustpy_terminal::integration::shell_setup(
                 &plan.program,
@@ -465,6 +471,15 @@ impl TerminalPanel {
             self.tabs.remove(idx);
             self.active = self.active.min(self.tabs.len().saturating_sub(1));
         }
+    }
+
+    /// Gives up the keyboard (Escape → editor); the shell keeps running.
+    pub fn release_focus(&mut self, ctx: &egui::Context) {
+        if let Some((id, _)) = self.output_focus_id {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        self.want_focus = false;
+        self.focused = false;
     }
 
     pub fn request_focus(&mut self) {
@@ -1978,6 +1993,31 @@ fn file_link(value: &str) -> (&str, usize) {
 mod workspace_fixtures {
     use super::*;
     #[test]
+    fn activation_runs_from_startup_files_not_typed_input() {
+        let root = tempfile::tempdir().unwrap();
+        let venv = root.path().join("venv");
+        std::fs::create_dir_all(venv.join("bin")).unwrap();
+        std::fs::write(venv.join("bin/activate"), "").unwrap();
+        let env = [(
+            "VIRTUAL_ENV".to_string(),
+            venv.to_string_lossy().into_owned(),
+        )];
+        let command = activation_command("bash", &env).unwrap();
+        assert!(command.starts_with(". '") && command.ends_with("bin/activate'"));
+        assert!(
+            !command.ends_with('\r'),
+            "passed via RUSTPY_STARTUP, not typed"
+        );
+        // A missing activate script or no environment means no startup command.
+        assert_eq!(activation_command("fish", &env), None);
+        assert_eq!(activation_command("bash", &[]), None);
+        let conda = [("CONDA_PREFIX".to_string(), "/opt/conda/envs/x".to_string())];
+        assert!(activation_command("zsh", &conda)
+            .unwrap()
+            .contains("conda activate '/opt/conda/envs/x'"));
+        assert_eq!(activation_command("pwsh", &conda), None);
+    }
+    #[test]
     fn hyperlinks_use_character_columns_and_keep_source_line() {
         let links = std::collections::BTreeMap::new();
         let (_, _, target) = terminal_link_at("λ example.py:42:9", 5, &links).unwrap();
@@ -1995,5 +2035,35 @@ mod workspace_fixtures {
         let panel = TerminalPanel::default();
         assert!(panel.override_shortcut(egui::Key::F, egui::Modifiers::CTRL));
         assert!(!panel.override_shortcut(egui::Key::F, egui::Modifiers::ALT));
+    }
+}
+
+/// The command activating the project's virtualenv or conda environment in
+/// `shell`, run after the user's startup files.
+fn activation_command(shell: &str, env: &[(String, String)]) -> Option<String> {
+    if let Some((_, prefix)) = env.iter().find(|(key, _)| key == "VIRTUAL_ENV") {
+        let script = std::path::PathBuf::from(prefix).join(match shell {
+            "fish" => "bin/activate.fish",
+            "pwsh" | "powershell" => "Scripts/Activate.ps1",
+            "cmd" => "Scripts/activate.bat",
+            _ => "bin/activate",
+        });
+        if !script.is_file() {
+            return None;
+        }
+        let quoted = rustpy_terminal::integration::quote(&script.to_string_lossy());
+        return Some(match shell {
+            "cmd" => format!("call \"{}\"", script.display()),
+            _ => format!(". {quoted}"),
+        });
+    }
+    let (_, prefix) = env.iter().find(|(key, _)| key == "CONDA_PREFIX")?;
+    let quoted = rustpy_terminal::integration::quote(prefix);
+    match shell {
+        "fish" => Some(format!("if type -q conda; conda activate {quoted}; end")),
+        "bash" | "zsh" => Some(format!(
+            "if command -v conda >/dev/null 2>&1; then conda activate {quoted}; fi"
+        )),
+        _ => None,
     }
 }

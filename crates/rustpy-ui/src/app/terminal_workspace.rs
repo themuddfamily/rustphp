@@ -51,6 +51,10 @@ impl IdeApp {
             ("Cursor blink", &mut p.cursor_blink),
             ("Highlight hovered hyperlinks", &mut p.highlight_links),
             ("Allow OSC 52 clipboard writes", &mut p.osc52_clipboard),
+            (
+                "Move focus to the editor with Escape",
+                &mut p.escape_focuses_editor,
+            ),
         ] {
             ui.checkbox(value, label);
         }

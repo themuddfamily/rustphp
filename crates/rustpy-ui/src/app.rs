@@ -7713,6 +7713,23 @@ impl IdeApp {
                 continue; // The Debug window owns row edits/menus and console completion.
             }
             if terminal_focused
+                && self.bottom == Some(BottomTool::Terminal)
+                && matches!(action, Action::Escape)
+                && matches!(self.dialog, Dialog::None)
+                && !self.find.visible
+                && !egui::Popup::is_any_open(ui.ctx())
+            {
+                // Terminal → "Move focus to the editor with Escape"; otherwise
+                // the shell gets Escape (vi mode, readline).
+                if self.terminal_panel.preferences.escape_focuses_editor
+                    && ui.input_mut(|i| i.consume_key(mods, key))
+                {
+                    self.terminal_panel.release_focus(ui.ctx());
+                    self.focus_editor = true;
+                }
+                continue;
+            }
+            if terminal_focused
                 && self.terminal_panel.override_shortcut(key, mods)
                 && !matches!(
                     action,
