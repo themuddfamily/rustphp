@@ -16,6 +16,9 @@ pub(super) struct State {
     pub defaults: bool,
     maintenance_root: Option<PathBuf>,
     maintenance_identity: Option<rustpy_settings::trust::DirectoryIdentity>,
+    /// Pass in which the maintenance dialog opened: the Enter that chose the
+    /// action (e.g. in Find Action) must not also confirm the dialog.
+    maintenance_opened: u64,
     pub help: Option<String>,
     pub project_base: Option<rustpy_settings::CodeStyleSettings>,
     project_observed: Option<(PathBuf, Value)>,
@@ -87,6 +90,7 @@ impl IdeApp {
             Action::NewProjectSettings => self.dialog_workspace.defaults = true,
             Action::RepairIde => {
                 self.capture_dialog_maintenance();
+                self.dialog_workspace.maintenance_opened = ctx.cumulative_pass_nr();
                 self.dialog_workspace.maintenance = true;
                 self.dialog_workspace.repair = true;
                 self.dialog_workspace.filesystem = true;
@@ -117,9 +121,10 @@ impl IdeApp {
             }
             Action::InvalidateCaches => {
                 if self.dialog_workspace.prefs.answer("rebuild-caches") == Some(true) {
-                    self.rebuild_dialog_caches();
+                    self.invalidate_caches_now();
                 } else {
                     self.capture_dialog_maintenance();
+                    self.dialog_workspace.maintenance_opened = ctx.cumulative_pass_nr();
                     self.dialog_workspace.maintenance = true;
                     self.dialog_workspace.filesystem = true;
                 }
@@ -363,11 +368,19 @@ impl IdeApp {
         self.settings.path_variables.validate()?;
         Ok(())
     }
-    fn rebuild_dialog_caches(&mut self) {
+    /// Rebuilds file system, analysis and symbol caches without asking (the
+    /// remembered "do not ask again" answer) and records the invalidation.
+    pub(super) fn invalidate_caches_now(&mut self) {
+        let analysis_replaced = self.rebuild_dialog_caches();
+        record_caches_invalidated(analysis_replaced, &["filesystem"]);
+    }
+    /// Returns whether a project's analysis was replaced.
+    fn rebuild_dialog_caches(&mut self) -> bool {
         self.vfs.clear_cached_snapshots();
-        if let Some(root) = self.project.as_ref().map(|project| project.root.clone()) {
+        let root = self.project.as_ref().map(|project| project.root.clone());
+        if let Some(root) = &root {
             if let Some(project) = &mut self.project {
-                project.analysis = Arc::new(Analysis::for_project(&root));
+                project.analysis = Arc::new(Analysis::for_project(root));
                 project.tree.invalidate_all();
             }
             for tab in &mut self.tabs {
@@ -381,6 +394,7 @@ impl IdeApp {
             self.refresh_project_files();
         }
         self.set_status("Filesystem/analysis caches invalidated; indexes rebuilding");
+        root.is_some()
     }
     pub(super) fn settings_page_reset(&mut self, defaults: bool, ctx: &egui::Context) {
         let target = if defaults {
@@ -579,7 +593,18 @@ if ui.button("Save dialog preferences").clicked(){self.dialog_workspace.result=s
         let mut open = self.dialog_workspace.maintenance;
         let mut apply = false;
         if open {
-            egui::Window::new(if self.dialog_workspace.repair{"Repair IDE"}else{"Invalidate Caches"}).open(&mut open).show(ctx,|ui|{ui.label("Choose caches to rebuild for the captured current project. Source files and settings are retained. Clearing Local History permanently removes its snapshots for this project.");ui.checkbox(&mut self.dialog_workspace.filesystem,"File system, analysis and symbol caches");ui.checkbox(&mut self.dialog_workspace.history,"Delete this project's Local History");ui.checkbox(&mut self.dialog_workspace.shared,"Delete downloaded shared indexes (bundled indexes retained)");ui.checkbox(&mut self.dialog_workspace.git_log,"Clear this window's Git log caches");if !self.dialog_workspace.history&&!self.dialog_workspace.shared{ui.checkbox(&mut self.dialog_workspace.remember,"Do not ask again for cache rebuilds");}apply=ui.add_enabled(self.dialog_workspace.job.is_none(),egui::Button::new("Apply selected repairs")).clicked();ui.label(&self.dialog_workspace.result);});
+            // Modal like PyCharm's: Enter confirms the primary action and
+            // Escape cancels, unless the Enter is the one that opened it.
+            let confirmable = ctx.cumulative_pass_nr() > self.dialog_workspace.maintenance_opened;
+            if confirmable
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
+                open = false;
+            }
+            let enter = open
+                && confirmable
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            egui::Window::new(if self.dialog_workspace.repair{"Repair IDE"}else{"Invalidate Caches"}).open(&mut open).show(ctx,|ui|{ui.label("Choose caches to rebuild for the captured current project. Source files and settings are retained. Clearing Local History permanently removes its snapshots for this project.");ui.checkbox(&mut self.dialog_workspace.filesystem,"File system, analysis and symbol caches");ui.checkbox(&mut self.dialog_workspace.history,"Delete this project's Local History");ui.checkbox(&mut self.dialog_workspace.shared,"Delete downloaded shared indexes (bundled indexes retained)");ui.checkbox(&mut self.dialog_workspace.git_log,"Clear this window's Git log caches");if !self.dialog_workspace.history&&!self.dialog_workspace.shared{ui.checkbox(&mut self.dialog_workspace.remember,"Do not ask again for cache rebuilds");}let idle=self.dialog_workspace.job.is_none();apply=ui.add_enabled(idle,egui::Button::new("Apply selected repairs").fill(ui.visuals().selection.bg_fill)).on_hover_text("Enter").clicked()||(enter&&idle);ui.label(&self.dialog_workspace.result);});
         }
         self.dialog_workspace.maintenance = open;
         if apply {
@@ -599,11 +624,15 @@ if ui.button("Save dialog preferences").clicked(){self.dialog_workspace.result=s
                     "Stop the shared-index download before clearing its cache".into();
                 return;
             }
+            let mut caches = vec![];
+            let mut analysis_replaced = false;
             if self.dialog_workspace.filesystem {
-                self.rebuild_dialog_caches();
+                analysis_replaced = self.rebuild_dialog_caches();
+                caches.push("filesystem");
             }
             if self.dialog_workspace.git_log {
                 self.git_panel.cancel_log_project();
+                caches.push("git_log");
             }
             let mut paths = vec![];
             if self.dialog_workspace.history {
@@ -614,6 +643,15 @@ if ui.button("Save dialog preferences").clicked(){self.dialog_workspace.result=s
             }
             if self.dialog_workspace.shared {
                 paths.push(self.symbol_indexes.store().shared_dir());
+            }
+            if self.dialog_workspace.history {
+                caches.push("local_history");
+            }
+            if self.dialog_workspace.shared {
+                caches.push("shared_indexes");
+            }
+            if !caches.is_empty() {
+                record_caches_invalidated(analysis_replaced, &caches);
             }
             if self.dialog_workspace.remember
                 && !self.dialog_workspace.history
@@ -659,6 +697,18 @@ if ui.button("Save dialog preferences").clicked(){self.dialog_workspace.result=s
             }
         }
     }
+}
+/// The `caches_invalidated` performance-trace row: which caches the
+/// Invalidate Caches / Repair IDE apply path cleared.
+fn record_caches_invalidated(analysis_replaced: bool, caches: &[&str]) {
+    crate::performance_trace::event(
+        "caches_invalidated",
+        serde_json::json!({
+            "analysis_replaced": analysis_replaced,
+            "index_rebuild_requested": analysis_replaced,
+            "caches": caches,
+        }),
+    );
 }
 fn rebase_template_paths(value: &mut Value, source: &str, target: &str) {
     match value {
@@ -746,6 +796,102 @@ mod tests {
             "",
             "unrelated"
         ));
+    }
+    fn maintenance_frame(app: &mut IdeApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 720.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.dialog_workspace_tick(ui.ctx()),
+        )
+        .drop_without_applying_deltas();
+    }
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        [true, false]
+            .map(|pressed| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .to_vec()
+    }
+    fn maintenance_fixture() -> (IdeApp, egui::Context) {
+        let mut app = IdeApp::new(Settings::default(), None);
+        // Fresh in-memory preferences: no remembered "do not ask" answer.
+        app.dialog_workspace.loaded = true;
+        let ctx = egui::Context::default();
+        maintenance_frame(&mut app, &ctx, vec![]);
+        crate::performance_trace::take_recorded();
+        (app, ctx)
+    }
+    fn caches_invalidated() -> Vec<Value> {
+        crate::performance_trace::take_recorded()
+            .into_iter()
+            .filter(|(kind, _)| kind == "caches_invalidated")
+            .map(|(_, data)| data)
+            .collect()
+    }
+    #[test]
+    fn invalidate_caches_dialog_enter_applies_selection_and_traces_it() {
+        let (mut app, ctx) = maintenance_fixture();
+        let enter = key(egui::Key::Enter);
+        app.handle_action(Action::InvalidateCaches, &ctx);
+        assert!(app.dialog_workspace.maintenance);
+        assert!(
+            !app.editor_controls_available(),
+            "the dialog owns the keyboard"
+        );
+        // The Enter that chose the action in the same pass does not confirm.
+        maintenance_frame(&mut app, &ctx, enter.clone());
+        assert!(app.dialog_workspace.maintenance);
+        assert!(caches_invalidated().is_empty());
+        maintenance_frame(&mut app, &ctx, enter);
+        assert!(
+            !app.dialog_workspace.maintenance,
+            "Enter applies and closes"
+        );
+        let events = caches_invalidated();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["caches"], serde_json::json!(["filesystem"]));
+        assert_eq!(events[0]["analysis_replaced"], false, "no project is open");
+        assert!(app.editor_controls_available());
+    }
+    #[test]
+    fn repair_ide_apply_traces_every_selected_cache_and_escape_cancels() {
+        let (mut app, ctx) = maintenance_fixture();
+        app.handle_action(Action::RepairIde, &ctx);
+        maintenance_frame(&mut app, &ctx, vec![]);
+        maintenance_frame(&mut app, &ctx, key(egui::Key::Enter));
+        assert_eq!(
+            caches_invalidated()[0]["caches"],
+            serde_json::json!(["filesystem", "git_log"])
+        );
+        app.handle_action(Action::InvalidateCaches, &ctx);
+        maintenance_frame(&mut app, &ctx, vec![]);
+        maintenance_frame(&mut app, &ctx, key(egui::Key::Escape));
+        assert!(!app.dialog_workspace.maintenance);
+        assert!(
+            caches_invalidated().is_empty(),
+            "cancel invalidates nothing"
+        );
+    }
+    #[test]
+    fn remembered_rebuild_answer_invalidates_directly_and_traces_it() {
+        let (mut app, ctx) = maintenance_fixture();
+        app.dialog_workspace.prefs.remember("rebuild-caches", true);
+        app.handle_action(Action::InvalidateCaches, &ctx);
+        assert!(!app.dialog_workspace.maintenance);
+        assert_eq!(
+            caches_invalidated()[0]["caches"],
+            serde_json::json!(["filesystem"])
+        );
     }
     #[test]
     fn new_project_run_templates_rebase_only_captured_root_paths() {

@@ -86,7 +86,9 @@ def evaluate(rows, run):
         ok, observed = gated("power-save-off", saw_power and resumed and not power_violation)
         ok, observed = gated("power-save-on", ok, observed)
         check("power_save_suppresses_analysis", ok, observed)
-        check("invalidate_caches", *gated("invalidate-caches", bool(data("caches_invalidated"))))
+        invalidated = data("caches_invalidated")
+        ok, observed = gated("invalidate-caches-apply", any("filesystem" in v.get("caches", ["filesystem"]) for v in invalidated), invalidated[-1] if invalidated else None)
+        check("invalidate_caches", *gated("invalidate-caches", ok, observed))
         check("watcher_coverage", bool(data("watcher_ready")) and not data("watcher_unavailable"))
         for kind, name, limit in (("typing_frame","typing_p95_ms",16),("completion_popup","completion_p95_ms",100)):
             values = [v["ms"] for v in data(kind)]

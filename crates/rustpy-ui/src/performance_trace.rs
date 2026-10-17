@@ -152,7 +152,20 @@ fn write_row(sink: &mut Sink, kind: &str, data: Value) {
         }
     }
 }
+#[cfg(test)]
+thread_local! {
+    /// Events emitted on this test thread, so tests can assert on them
+    /// without enabling the process-wide trace file.
+    static RECORDED: std::cell::RefCell<Vec<(String, Value)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// Takes the events emitted so far on the current test thread.
+#[cfg(test)]
+pub(crate) fn take_recorded() -> Vec<(String, Value)> {
+    RECORDED.with(|recorded| std::mem::take(&mut *recorded.borrow_mut()))
+}
 pub(crate) fn event(kind: &str, data: Value) {
+    #[cfg(test)]
+    RECORDED.with(|recorded| recorded.borrow_mut().push((kind.to_string(), data.clone())));
     if let Some(sink) = sink() {
         if let Ok(mut sink) = sink.lock() {
             write(&mut sink, kind, data);

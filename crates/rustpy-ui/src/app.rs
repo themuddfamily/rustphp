@@ -5917,6 +5917,7 @@ impl IdeApp {
             && !self.nav.popup_visible()
             && !self.git_panel.branch_popup
             && self.layout.exit_prompt.is_none()
+            && !self.dialog_workspace.maintenance
     }
 
     fn editor_keyboard(&self) -> bool {
@@ -6442,30 +6443,8 @@ impl IdeApp {
                     .refresh_library(std::time::Duration::ZERO);
                 self.refresh_project_files();
             }
-            InvalidateCaches => {
-                if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
-                    if let Some(p) = &mut self.project {
-                        p.analysis = Arc::new(Analysis::for_project(&root));
-                        p.tree.invalidate_all();
-                    }
-                    for t in &mut self.tabs {
-                        t.state.semantic_version = None;
-                        t.state.synced_version = None;
-                    }
-                    self.apply_interpreter_paths();
-                    self.symbol_indexes.rebuild_project();
-                    self.symbol_indexes.rebuild_library();
-                    self.reindex();
-                    self.refresh_project_files();
-                    crate::performance_trace::event(
-                        "caches_invalidated",
-                        serde_json::json!({"analysis_replaced":true,"index_rebuild_requested":true}),
-                    );
-                    self.set_status(
-                        "Caches invalidated: analysis rebuilt, symbol indexes rebuilding",
-                    );
-                }
-            }
+            // Normally routed through `dialog_policy_action`'s dialog.
+            InvalidateCaches => self.invalidate_caches_now(),
             StartStopMacroRecording => {
                 if let Some(steps) = self.macro_recording.take() {
                     if steps.is_empty() {
