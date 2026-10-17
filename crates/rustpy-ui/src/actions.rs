@@ -197,6 +197,7 @@ actions! {
     ProfileIdeCpu => ("ProfileIdeCpu", "Profile IDE CPU", []),
     ReportIdeIssue => ("ReportIdeIssue", "Report a RustPy Issue", []),
     AnalyzeStackTrace => ("AnalyzeStackTrace", "Analyze Stack Trace or Thread Dump…", []),
+    DebugLogSettings => ("DebugLogSettings", "Debug Log Settings…", []),
     LearnIdeFeatures => ("ShowLearnPanel", "Learn IDE Features", []),
     DeploymentConfiguration => ("Deployment.Configuration", "Configuration…", []),
     DeploymentUpload => ("PublishAction", "Upload to Default Server", ["Ctrl+Alt+Shift+X"]),

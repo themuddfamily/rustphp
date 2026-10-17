@@ -138,8 +138,45 @@ impl Write for Tee {
     }
 }
 
+/// `RUST_LOG` (or the default) merged with Help › Diagnostic Tools › Debug Log
+/// Settings: a record is written when either admits it, so the categories can
+/// change at runtime while `RUST_LOG` stays in force.
+struct Dynamic {
+    /// Only its filter is used.
+    filter: env_logger::Logger,
+    /// Formats and writes every record handed to it.
+    sink: env_logger::Logger,
+}
+
+impl Dynamic {
+    fn admits(&self, metadata: &log::Metadata<'_>) -> bool {
+        log::Log::enabled(&self.filter, metadata)
+            || rustpy_settings::debug_log::enabled(metadata.target(), metadata.level())
+    }
+}
+
+impl log::Log for Dynamic {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        self.admits(metadata)
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        // The filter's own check also applies its optional message regex.
+        if self.filter.matches(record)
+            || rustpy_settings::debug_log::enabled(record.target(), record.level())
+        {
+            self.sink.log(record);
+        }
+    }
+
+    fn flush(&self) {
+        self.sink.flush();
+    }
+}
+
 /// Installs the logger (`RUST_LOG` filters; the default is `info`, or `debug`
-/// with `--verbose`). Call once, after the global options are applied.
+/// with `--verbose`; Debug Log Settings categories add to it at runtime).
+/// Call once, after the global options are applied.
 pub fn init(verbose: bool, mode: Mode) {
     let dir = rustpy_settings::Settings::log_dir();
     let stderr = mode == Mode::Window || verbose;
@@ -150,15 +187,24 @@ pub fn init(verbose: bool, mode: Mode) {
     };
     crate::diagnostics::set_runtime_mode(context);
     // D-Bus (zbus: accessibility, the Secret Service keyring) logs every handshake at info.
-    if env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(if verbose {
-        "debug"
-    } else {
-        "info,zbus=warn,tracing=warn"
-    }))
-    .target(env_logger::Target::Pipe(Box::new(Tee::new(dir, stderr))))
-    .try_init()
-    .is_ok()
-    {
+    let filter =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(if verbose {
+            "debug"
+        } else {
+            "info,zbus=warn,tracing=warn"
+        }))
+        .build();
+    let base = filter.filter();
+    let mut sink = env_logger::Builder::new();
+    if let Ok(style) = std::env::var("RUST_LOG_STYLE") {
+        sink.parse_write_style(&style);
+    }
+    let sink = sink
+        .filter_level(log::LevelFilter::Trace)
+        .target(env_logger::Target::Pipe(Box::new(Tee::new(dir, stderr))))
+        .build();
+    if log::set_boxed_logger(Box::new(Dynamic { filter, sink })).is_ok() {
+        rustpy_settings::debug_log::set_base_level(base);
         log::info!(
             "RustPy {} started (mode={context}, os={}, arch={}, pid={})",
             crate::help::VERSION,
@@ -192,6 +238,25 @@ mod tests {
             assert!(contents.iter().all(|&b| b == byte));
         }
         assert!(!dir.path().join("rustpy.4.log").exists());
+    }
+
+    #[test]
+    fn debug_log_categories_add_records_beside_the_rust_log_filter() {
+        let filter = env_logger::Builder::new().parse_filters("info").build();
+        let sink = env_logger::Builder::new()
+            .filter_level(log::LevelFilter::Trace)
+            .build();
+        let logger = Dynamic { filter, sink };
+        let meta = |target: &'static str, level| {
+            log::Metadata::builder().target(target).level(level).build()
+        };
+        rustpy_settings::debug_log::apply("rustpy_cli_logging_probe:trace").unwrap();
+        assert!(logger.admits(&meta("rustpy_cli_logging_probe::x", log::Level::Trace)));
+        // RUST_LOG still admits what it always did; others stay filtered.
+        assert!(logger.admits(&meta("other", log::Level::Info)));
+        assert!(!logger.admits(&meta("other", log::Level::Debug)));
+        rustpy_settings::debug_log::apply("").unwrap();
+        assert!(!logger.admits(&meta("rustpy_cli_logging_probe", log::Level::Debug)));
     }
 
     #[test]

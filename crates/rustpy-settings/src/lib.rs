@@ -12,6 +12,7 @@ pub mod code_style_schemes;
 pub mod concurrency;
 pub mod copyright;
 pub mod coverage;
+pub mod debug_log;
 pub mod debugger_workspace;
 pub mod diagnostics;
 pub mod dialogs;

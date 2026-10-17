@@ -63,6 +63,9 @@ pub enum Language {
     /// Gherkin `.feature` files (behave / pytest-bdd).
     Gherkin,
     GitIgnore,
+    /// `.dockerignore` (and BuildKit's per-Dockerfile `<name>.dockerignore`):
+    /// `.gitignore`-style patterns matched against the build context.
+    DockerIgnore,
     DotEnv,
     Makefile,
     Regex,
@@ -75,8 +78,11 @@ pub enum Language {
 impl Language {
     pub fn from_path(path: &Path) -> Language {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if matches!(name, ".gitignore" | ".ignore" | ".dockerignore") {
+        if matches!(name, ".gitignore" | ".ignore") {
             return Language::GitIgnore;
+        }
+        if name.ends_with(".dockerignore") {
+            return Language::DockerIgnore;
         }
         if name == ".env" || name.starts_with(".env.") {
             return Language::DotEnv;
@@ -187,6 +193,7 @@ impl Language {
             Language::Template => "Jinja2 / Django Template",
             Language::Gherkin => "Gherkin",
             Language::GitIgnore => "Gitignore",
+            Language::DockerIgnore => "Dockerignore",
             Language::DotEnv => "Dotenv",
             Language::Makefile => "Makefile",
             Language::Regex => "Regex",
@@ -210,6 +217,7 @@ impl Language {
             | Language::Requirements
             | Language::Http
             | Language::GitIgnore
+            | Language::DockerIgnore
             | Language::DotEnv
             | Language::Makefile
             | Language::Properties => Some("#"),
@@ -1107,6 +1115,9 @@ impl EditorState {
                 }
                 Language::GitIgnore => {
                     rustpy_highlight::highlight_for("gitignore", &self.doc.text())
+                }
+                Language::DockerIgnore => {
+                    rustpy_highlight::highlight_for("dockerignore", &self.doc.text())
                 }
                 Language::DotEnv => rustpy_highlight::highlight_for("dotenv", &self.doc.text()),
                 Language::Makefile => rustpy_highlight::highlight_for("makefile", &self.doc.text()),

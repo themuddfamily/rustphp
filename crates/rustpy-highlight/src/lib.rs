@@ -14,8 +14,8 @@ mod python_keys;
 pub use python_keys::PYTHON_ATTRIBUTE_KEYS;
 mod common;
 pub use bundled_extra::{
-    highlight_csv, highlight_diff, highlight_ignore, highlight_makefile, highlight_properties,
-    highlight_regex,
+    highlight_csv, highlight_diff, highlight_dockerignore, highlight_ignore, highlight_makefile,
+    highlight_properties, highlight_regex,
 };
 pub mod css;
 pub mod dockerfile;
@@ -149,6 +149,7 @@ pub fn highlight_for(language: &str, src: &str) -> Vec<Span> {
         "properties" => highlight_properties(src),
         "dotenv" | "env" | ".env" => highlight_shell(src),
         "gitignore" | ".gitignore" | "ignore" => highlight_ignore(src),
+        "dockerignore" | ".dockerignore" => highlight_dockerignore(src),
         "makefile" | "make" | "gnumakefile" => highlight_makefile(src),
         "regex" | "regexp" => highlight_regex(src),
         "diff" | "patch" => highlight_diff(src),
@@ -205,6 +206,7 @@ mod tests {
             "rst",
             "requirements",
             "dockerfile",
+            "dockerignore",
             "sql",
         ];
         let garbage = "\u{0}\u{1}\"'`\\<>{}[]()$#;:=*_~|&@!-\n\t\u{fffd}ü\n";

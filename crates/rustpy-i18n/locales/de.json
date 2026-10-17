@@ -660,6 +660,7 @@
   "Profile IDE CPU": "IDE-CPU-Nutzung aufzeichnen",
   "Report a RustPy Issue": "RustPy-Problem melden",
   "Analyze Stack Trace or Thread Dump…": "Stacktrace oder Thread-Dump analysieren…",
+  "Debug Log Settings…": "Debug-Log-Einstellungen…",
   "Generate stub for native module": "Stub für natives Modul generieren",
   "Show Django Model Diagram": "Django-Modelldiagramm anzeigen",
   "Show Database ER Diagram": "Datenbank-ER-Diagramm anzeigen",

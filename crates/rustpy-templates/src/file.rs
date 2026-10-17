@@ -383,6 +383,7 @@ pub fn builtin_templates() -> Vec<FileTemplate> {
         FileTemplate::new("reStructuredText File", "rst", "README", "${NAME}\n====================\n\n", "A reStructuredText document"),
         FileTemplate::new("HTML File", "html", "index", "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"UTF-8\">\n    <title>${NAME}</title>\n</head>\n<body>\n\n</body>\n</html>\n", "An HTML5 page"),
         FileTemplate::new("Dockerfile", "", "Dockerfile", "#parse(\"File Header.py\")\nFROM python:3.12-slim\n\nWORKDIR /app\nCOPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt\nCOPY . .\n\nCMD [\"python\", \"main.py\"]\n", "A Docker image for the project"),
+        FileTemplate::new(".dockerignore", "", ".dockerignore", ".git\n.gitignore\n.dockerignore\nDockerfile*\n**/__pycache__\n**/*.py[cod]\n.venv\nvenv\n.env\n.pytest_cache\n.mypy_cache\n.ruff_cache\n.coverage\nhtmlcov\nbuild\ndist\n*.egg-info\n.idea\n.rustpy\n*.md\n!README.md\n", "Files kept out of the Docker build context"),
         FileTemplate::new(".gitignore", "", ".gitignore", &format!("__pycache__/\n*.py[cod]\n.venv/\nvenv/\n.env\nbuild/\ndist/\n*.egg-info/\n.pytest_cache/\n.mypy_cache/\n.coverage\nhtmlcov/\n.idea/\n{GITIGNORE_RUSTPY}"), "Files Git should not track"),
         FileTemplate::new(".editorconfig", "", ".editorconfig", "root = true\n\n[*]\ncharset = utf-8\nend_of_line = lf\ninsert_final_newline = true\ntrim_trailing_whitespace = true\n\n[*.py]\nindent_style = space\nindent_size = 4\nmax_line_length = 88\n", "EditorConfig code style"),
     ]
@@ -1735,6 +1736,33 @@ mod tests {
             "took {:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn the_dockerignore_template_follows_the_dockerfile_in_the_new_menu() {
+        let set = TemplateSet::merged(&TemplateStore::default(), None);
+        let menu = set.new_menu();
+        let at = |name: &str| menu.iter().position(|item| item == name).unwrap();
+        assert_eq!(at(".dockerignore"), at("Dockerfile") + 1);
+        let template = set.template(".dockerignore").unwrap();
+        assert_eq!(template.default_file_name(), ".dockerignore");
+        let text = set.render(template, &BTreeMap::new());
+        let lines: Vec<&str> = text.lines().collect();
+        // VCS metadata, virtualenvs and bytecode stay out of the context; the
+        // README survives the `*.md` exclusion through a later exception.
+        for pattern in [".git", ".venv", "**/__pycache__", "*.md", "!README.md"] {
+            assert!(lines.contains(&pattern), "{pattern}: {text}");
+        }
+        assert!(at_line(&lines, "*.md") < at_line(&lines, "!README.md"));
+        // Docker reads column-1 `#` lines as comments: the copyright notice too.
+        assert_eq!(
+            copyright_comment("(c) me", ".dockerignore").as_deref(),
+            Some("# (c) me")
+        );
+    }
+
+    fn at_line(lines: &[&str], line: &str) -> usize {
+        lines.iter().position(|l| *l == line).unwrap()
     }
 
     #[test]
