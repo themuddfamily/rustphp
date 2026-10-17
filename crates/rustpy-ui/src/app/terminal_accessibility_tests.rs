@@ -7,10 +7,37 @@ struct Fixture {
     ctx: egui::Context,
     _root: tempfile::TempDir,
 }
+// Dropped PTYs publish process-global retirement, which parallel Quit tests
+// observe as pending "Terminal cleanup" consent. Retire them before dropping so
+// only already-complete owners reach the registry, then reap those.
 impl Drop for Fixture {
     fn drop(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let owners: Vec<String> = self
+            .app
+            .terminal_panel
+            .tabs
+            .iter()
+            .map(|tab| {
+                let stamp = tab.terminal.lifecycle_stamp();
+                stamp.split(':').take(3).collect::<Vec<_>>().join(":")
+            })
+            .collect();
         for tab in &mut self.app.terminal_panel.tabs {
             tab.terminal.kill();
+        }
+        for tab in &mut self.app.terminal_panel.tabs {
+            while tab.terminal.is_alive() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        drop(std::mem::take(&mut self.app.terminal_panel.tabs));
+        while rustpy_terminal::poll_retiring_terminals()
+            .iter()
+            .any(|stamp| owners.iter().any(|owner| stamp.starts_with(owner)))
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }
