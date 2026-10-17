@@ -544,31 +544,68 @@ fn template_space_after_open_delimiter_never_commits_an_empty_prefix_lookup() {
 }
 
 #[test]
-fn python_spaces_only_commit_unique_or_navigated_auto_popup_selections() {
-    // Several candidates share the prefix: the auto-popup is not focused.
+fn python_context_characters_follow_the_insert_by_context_characters_setting() {
+    // Setting on (default): with a typed prefix, the preselected item of the
+    // auto-popup commits on space even when several candidates match.
     let source = "xa = 1\nxb = 2\n";
     let (_root, mut app, ctx) = document("spaces.py", source);
     let mut time = 0.04;
-    type_slowly(&mut app, &ctx, &mut time, "x = 1 ");
+    type_slowly(&mut app, &ctx, &mut time, "x");
+    assert!(app.completion.visible && !app.completion.explicit);
+    let chosen = app.completion.items[app.completion.selected].insert.clone();
+    type_slowly(&mut app, &ctx, &mut time, " ");
+    let index = app.active.unwrap();
+    assert_eq!(app.tabs[index].state.doc.text(), format!("{source}{chosen} "));
+    // Setting off: context characters never commit.
+    let (_root, mut app, ctx) = document("spaces.py", source);
+    app.settings.completion.insert_by_context_characters = false;
+    let mut time = 0.04;
+    type_slowly(&mut app, &ctx, &mut time, "x");
+    assert!(app.completion.visible);
+    type_slowly(&mut app, &ctx, &mut time, " = 1 ");
     assert_eq!(
         app.tabs[app.active.unwrap()].state.doc.text(),
         format!("{source}x = 1 ")
     );
-    // Moving the selection focuses the lookup: the space inserts that item.
-    assert!(!app.completion.visible);
-    frame(&mut app, &ctx, time, vec![key_event(egui::Key::Enter)]);
-    time += 0.04;
-    type_slowly(&mut app, &ctx, &mut time, "x");
-    assert!(app.completion.visible, "auto-popup for the `x` prefix");
-    let index = app.active.unwrap();
-    let before = app.tabs[index].state.doc.text();
-    frame(&mut app, &ctx, time, vec![key_event(egui::Key::ArrowDown)]);
-    time += 0.04;
+}
+
+#[test]
+fn python_empty_prefix_member_lookup_commits_only_a_navigated_item() {
+    let source = "class Box:\n    alpha = 1\n    beta = 2\n\n\nBox";
+    for (navigate, dotted) in [(false, false), (true, true)] {
+        let (_root, mut app, ctx) = document("members.py", source);
+        let mut time = 0.04;
+        type_slowly(&mut app, &ctx, &mut time, ".");
+        assert!(
+            app.completion.visible && app.completion.prefix_start == app.completion.caret,
+            "member lookup with an empty prefix after `.`"
+        );
+        if navigate {
+            frame(&mut app, &ctx, time, vec![key_event(egui::Key::ArrowDown)]);
+            time += 0.04;
+        }
+        let chosen = app.completion.items[app.completion.selected].insert.clone();
+        frame(&mut app, &ctx, time, vec![egui::Event::Text(" ".into())]);
+        let expected = if dotted {
+            format!("{source}.{chosen} ")
+        } else {
+            format!("{source}. ")
+        };
+        assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), expected);
+    }
+}
+
+#[test]
+fn python_dot_commits_the_preselected_item_of_a_multi_match_prefix() {
+    let source = "class Box:\n    path = 1\n    pardir = 2\n\n\nBox.pa";
+    let (_root, mut app, ctx) = document("dots.py", source);
+    app.open_completion(false);
+    assert!(app.completion.visible && app.completion.items.len() >= 2);
     let chosen = app.completion.items[app.completion.selected].insert.clone();
-    frame(&mut app, &ctx, time, vec![egui::Event::Text(" ".into())]);
+    frame(&mut app, &ctx, 0.04, vec![egui::Event::Text(".".into())]);
     assert_eq!(
-        app.tabs[index].state.doc.text(),
-        format!("{}{chosen} ", &before[..before.len() - 1])
+        app.tabs[app.active.unwrap()].state.doc.text(),
+        format!("{}{chosen}.", &source[..source.len() - 2])
     );
 }
 

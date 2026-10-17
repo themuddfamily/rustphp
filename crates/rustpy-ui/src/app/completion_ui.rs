@@ -540,32 +540,16 @@ impl IdeApp {
             .map(|item| (self.completion.prefix_start, item.label.to_string()));
     }
     /// Whether a context character (space, dot, `(`, `=`) may insert the
-    /// selected item, as PyCharm's lookup focus rules: an item the user moved
-    /// to always may; otherwise the typed prefix must be non-empty, and an
-    /// automatically shown lookup additionally needs the prefix to match the
-    /// selected item uniquely. So the lookup shown right after `{%`, `{{` or
-    /// any other empty prefix never turns `{% url` into `{%autoescape url`.
+    /// selected item, as PyCharm's "Insert selected suggestion by pressing
+    /// space, dot, or other context-dependent keys": the preselected item
+    /// commits once a prefix is typed, but a lookup with an EMPTY prefix (right
+    /// after `{%`, `{{` or `.`) commits only an item the user moved to. So
+    /// `{% url` never turns into `{%autoescape url`.
     fn context_commit_allowed(&self, item: &CompletionItem, prefix: &str) -> bool {
-        if self.completion_ui.navigated.as_ref().is_some_and(|(start, label)| {
-            *start == self.completion.prefix_start && label.as_str() == item.label.as_str()
-        }) {
-            return true;
-        }
-        if prefix.is_empty() {
-            return false;
-        }
-        if self.completion.explicit {
-            return true;
-        }
-        item.label.starts_with(prefix)
-            && self
-                .completion
-                .items
-                .iter()
-                .filter(|candidate| candidate.label.starts_with(prefix))
-                .take(2)
-                .count()
-                == 1
+        !prefix.is_empty()
+            || self.completion_ui.navigated.as_ref().is_some_and(|(start, label)| {
+                *start == self.completion.prefix_start && label.as_str() == item.label.as_str()
+            })
     }
     pub(super) fn completion_context_keys(&mut self, ui: &mut egui::Ui) {
         if !self.editor_keyboard() {
