@@ -9,6 +9,19 @@ impl IdeApp {
         let content = format!("{text}{}", document.text());
         document.set_text(&content, &[], &[]).unwrap();
     }
+    #[cfg(test)]
+    pub(crate) fn testing_handle_action(&mut self, action: crate::actions::Action) {
+        self.handle_action(action, &egui::Context::default());
+    }
+    /// Closes the project-trust (or any other) question opened at startup.
+    #[cfg(test)]
+    pub(crate) fn testing_dismiss_dialog(&mut self) {
+        self.dialog = super::Dialog::None;
+    }
+    #[cfg(test)]
+    pub(crate) fn testing_run_sessions(&mut self) -> &mut Vec<rustpy_run::RunSession> {
+        &mut self.run_panel.sessions
+    }
     pub(crate) fn request_startup_window_close(&mut self) {
         self.request_exit();
     }
