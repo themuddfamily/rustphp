@@ -836,12 +836,17 @@ impl IdeApp {
             .unwrap_or_default();
         let large = usize::from(tab.state.doc.len()) >= super::analysis_jobs::BACKGROUND_SYNC_BYTES;
         let text = tab.state.doc.text();
-        // The editor's syntax tree for this version: typing does not parse the file again.
-        let parse = self.tabs[i].state.syntax().clone();
         let lines = if large {
             // A large file's targets are found off the UI thread (walking its
             // whole tree per keystroke cost a frame); the markers of the
             // previous version stay until they are in.
+            // What a new run reparses from (needed when none of ours runs).
+            let base = self
+                .bg
+                .run_lines
+                .as_ref()
+                .is_none_or(|(owner, ..)| *owner != id)
+                .then(|| self.tabs[i].state.reparse_base());
             let job = &mut self.bg.run_lines;
             // Another editor's run is of no use any more.
             if job.as_ref().is_some_and(|(owner, ..)| *owner != id) {
@@ -862,13 +867,17 @@ impl IdeApp {
                     }
                 }
                 None => {
-                    if job.is_none() {
+                    if let (None, Some(base)) = (&job, base) {
+                        // Reparsed there too, from the editor's latest tree.
                         let handle = rustpy_core::TaskManager::global()
                             .task("Run markers")
                             .hidden()
                             .spawn({
                                 let path = path.clone();
-                                move |_| Ok(python_run_lines_in(&root, &path, &text, &parse))
+                                move |_| {
+                                    let (parse, text) = crate::editor::state::reparsed(base, text);
+                                    Ok(python_run_lines_in(&root, &path, &text, &parse))
+                                }
                             });
                         *job = Some((id, version, path, handle));
                     }
@@ -876,6 +885,8 @@ impl IdeApp {
                 }
             }
         } else {
+            // The editor's syntax tree for this version: typing does not parse the file again.
+            let parse = self.tabs[i].state.syntax().clone();
             python_run_lines_in(&root, &path, &text, &parse)
         };
         let open: Vec<egui::Id> = self.tabs.iter().map(|t| t.view.id).collect();

@@ -436,6 +436,15 @@ pub struct EditorState {
     injections: BackgroundSpans,
     /// Built-in highlighting of a large Python file, likewise.
     python_spans: BackgroundSpans,
+    /// A large Python file's reparse running off the UI thread:
+    /// (document, version, run giving the parse, its fold regions and text).
+    syntax_job: Option<(DocumentId, u64, rustpy_core::TaskHandle<ParsedText>)>,
+    /// A large Python file's fold regions and folded starts projected from
+    /// an older parse onto the current version: (document, version, regions, folded).
+    fold_projection: Option<(DocumentId, u64, Vec<FoldRegion>, HashSet<TextSize>)>,
+    /// Test hook: reparses of a large Python file made on the UI thread.
+    #[cfg(test)]
+    pub(crate) blocking_reparses: usize,
     /// Current syntax projection; persistent fold intent lives in document markers.
     folded: HashSet<TextSize>,
     fold_markers: HashMap<MarkerId, FoldKind>,
@@ -533,6 +542,10 @@ impl EditorState {
             rainbow: BackgroundSpans::default(),
             injections: BackgroundSpans::default(),
             python_spans: BackgroundSpans::default(),
+            syntax_job: None,
+            fold_projection: None,
+            #[cfg(test)]
+            blocking_reparses: 0,
             folded: HashSet::new(),
             fold_markers: HashMap::new(),
             fold_document,
@@ -923,6 +936,31 @@ impl EditorState {
         if self.language != Language::Python {
             return None;
         }
+        // Injections live in string literals: elsewhere (most keystrokes of a
+        // large file) the per-frame tree tells without a reparse.
+        if self.reparses_in_background() && !self.refresh_frame_syntax() {
+            let caret = self.primary().head();
+            let root = self.syntax.as_ref().unwrap().1.syntax_node();
+            let at = caret.min(root.text_range().end());
+            let in_string = [
+                root.token_at_offset(at).left_biased(),
+                root.token_at_offset(at).right_biased(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|token| {
+                matches!(
+                    token.kind(),
+                    rustpy_syntax::SyntaxKind::STRING
+                        | rustpy_syntax::SyntaxKind::FSTRING_MIDDLE
+                        | rustpy_syntax::SyntaxKind::FSTRING_START
+                        | rustpy_syntax::SyntaxKind::FSTRING_END
+                )
+            });
+            if !in_string {
+                return None;
+            }
+        }
         let source = self.doc.text();
         let parse = self.syntax().clone();
         let caret = self.primary().head();
@@ -952,8 +990,6 @@ impl EditorState {
                 return spans.clone();
             }
         }
-        let parse = self.syntax().clone();
-
         // A large file's are found off the UI thread (they walk the whole
         // tree); meanwhile the newest result, moved through the edits since,
         // stands in. A temporary injection is the user's explicit choice and
@@ -961,16 +997,20 @@ impl EditorState {
         if usize::from(self.doc.len()) >= BACKGROUND_SEMANTICS_BYTES
             && self.temporary_injection.is_none()
         {
+            let base = self.reparse_base();
             let (doc, preferences, path) = (&self.doc, &self.preferences, &self.path);
             return self
                 .injections
                 .spans_for(doc, "Language injections", || {
-                    let (source, preferences, path) =
-                        (doc.text(), preferences.clone(), path.clone());
-                    move || injected_spans(&source, &parse, None, &preferences, path.as_deref())
+                    let (text, preferences, path) = (doc.text(), preferences.clone(), path.clone());
+                    move || {
+                        let (parse, source) = reparsed(base, text);
+                        injected_spans(&source, &parse, None, &preferences, path.as_deref())
+                    }
                 })
                 .0;
         }
+        let parse = self.syntax().clone();
         let source = self.doc.text();
         let spans = injected_spans(
             &source,
@@ -1049,23 +1089,32 @@ impl EditorState {
                         })
                         .unwrap_or_default()
                 }
+                Language::Python if self.reparses_in_background() => {
+                    let base = self.reparse_base();
+                    let mut spans = self.background_python_spans(&base);
+                    if self.semantic_highlighting {
+                        let doc = &self.doc;
+                        let rainbow = self.rainbow.spans_for(doc, "Semantic highlighting", || {
+                            let text = doc.text();
+                            move || Self::rainbow_spans(&reparsed(base, text).0)
+                        });
+                        spans = apply_overlay(spans, rainbow.0);
+                    }
+                    spans
+                }
                 Language::Python => {
                     let parse = self.syntax().clone();
-                    let mut spans = if usize::from(self.doc.len()) >= BACKGROUND_SEMANTICS_BYTES {
-                        self.background_python_spans(&parse)
-                    } else {
-                        let document = self.doc.identity();
-                        match &self.python_base {
-                            Some((d, v, spans)) if *d == document && *v == version => spans.clone(),
-                            _ => {
-                                let spans = python_syntax_spans(&self.doc.text(), &parse);
-                                self.python_base = Some((document, version, spans.clone()));
-                                spans
-                            }
+                    let document = self.doc.identity();
+                    let mut spans = match &self.python_base {
+                        Some((d, v, spans)) if *d == document && *v == version => spans.clone(),
+                        _ => {
+                            let spans = python_syntax_spans(&self.doc.text(), &parse);
+                            self.python_base = Some((document, version, spans.clone()));
+                            spans
                         }
                     };
                     if self.semantic_highlighting {
-                        spans = apply_overlay(spans, self.rainbow_overlay(&parse));
+                        spans = apply_overlay(spans, Self::rainbow_spans(&parse));
                     }
                     spans
                 }
@@ -1205,11 +1254,14 @@ impl EditorState {
     /// unoptimised build). Until the run for this version is in, the newest
     /// result moved through the edits stands in, with the lines of the carets
     /// (where the typing is) lexed on their own to fill the gaps the edits left.
-    fn background_python_spans(&mut self, parse: &Parse) -> Vec<Span> {
+    fn background_python_spans(&mut self, base: &(Parse, String)) -> Vec<Span> {
         let doc = &self.doc;
         let (spans, current) = self.python_spans.spans_for(doc, "Highlighting", || {
-            let (text, parse) = (doc.text(), parse.clone());
-            move || python_syntax_spans(&text, &parse)
+            let (text, base) = (doc.text(), base.clone());
+            move || {
+                let (parse, text) = reparsed(base, text);
+                python_syntax_spans(&text, &parse)
+            }
         });
         if current {
             return spans;
@@ -1242,23 +1294,6 @@ impl EditorState {
             );
         }
         fill_gaps(spans, extra)
-    }
-
-    /// Rainbow spans for the current version. A small file's are computed
-    /// here; a large file's off the UI thread (the scope model of a big
-    /// module takes several milliseconds), and until the run for this
-    /// version is in, the newest result moved through the edits made since
-    /// (spans an edit touched are dropped) stands in for them.
-    fn rainbow_overlay(&mut self, parse: &Parse) -> Vec<Span> {
-        if usize::from(self.doc.len()) < BACKGROUND_SEMANTICS_BYTES {
-            return Self::rainbow_spans(parse);
-        }
-        self.rainbow
-            .spans_for(&self.doc, "Semantic highlighting", || {
-                let parse = parse.clone();
-                move || Self::rainbow_spans(&parse)
-            })
-            .0
     }
 
     /// Highlights the file with a TextMate grammar whose language is called
@@ -1435,12 +1470,25 @@ impl EditorState {
             self.default_folds_applied = false;
         }
         let version = self.doc.version();
+        // A finished background reparse may already be of this version.
+        self.poll_syntax_job();
         let stale = self
             .syntax
             .as_ref()
             .map(|(v, _, _)| *v != version)
             .unwrap_or(true);
         if stale {
+            #[cfg(test)]
+            if self.syntax.is_some() && self.reparses_in_background() {
+                self.blocking_reparses += 1;
+                // Finds the caller when a latency test catches one.
+                if std::env::var_os("RUSTPY_TRACE_REPARSE").is_some() {
+                    eprintln!(
+                        "BLOCKING REPARSE\n{}",
+                        std::backtrace::Backtrace::force_capture()
+                    );
+                }
+            }
             let text = if self.language == Language::Python && !self.is_large_file() {
                 self.doc.text()
             } else {
@@ -1472,6 +1520,222 @@ impl EditorState {
             self.syntax_text = text;
         }
         self.sync_fold_markers();
+    }
+
+    /// Whether the file is a large Python one, reparsed off the UI thread for
+    /// the per-frame consumers (see [`Self::frame_syntax`]).
+    fn reparses_in_background(&self) -> bool {
+        self.language == Language::Python
+            && !self.is_large_file()
+            && usize::from(self.doc.len()) >= BACKGROUND_SEMANTICS_BYTES
+    }
+
+    /// Installs a finished background reparse when it is newer than the
+    /// cached parse (fold markers are projected onto it only when it is of
+    /// the current version: an older tree's regions do not match them).
+    fn poll_syntax_job(&mut self) {
+        let Some(result) = self
+            .syntax_job
+            .as_mut()
+            .and_then(|(_, _, handle)| handle.try_result())
+        else {
+            return;
+        };
+        let Some((document, version, _)) = self.syntax_job.take() else {
+            return;
+        };
+        let Ok((parse, folds, text)) = result else {
+            return;
+        };
+        if document != self.doc.identity() || document != self.fold_document {
+            return;
+        }
+        if self
+            .syntax
+            .as_ref()
+            .is_some_and(|(installed, _, _)| *installed >= version)
+        {
+            return;
+        }
+        self.syntax = Some((version, parse, folds));
+        self.syntax_text = text;
+        self.fold_projection = None;
+        if version == self.doc.version() {
+            self.sync_fold_markers();
+        }
+    }
+
+    /// For the consumers that run every frame: true when the cached parse is
+    /// of the current version. A large Python file is not reparsed here: the
+    /// reparse runs off the UI thread and the previous tree stands in until it
+    /// is in (positions in it may be a few characters off; callers clamp).
+    /// Other files are reparsed at once, as [`Self::syntax`] does.
+    pub fn refresh_frame_syntax(&mut self) -> bool {
+        if !self.reparses_in_background()
+            || self.fold_document != self.doc.identity()
+            || self.syntax.is_none()
+        {
+            self.ensure_syntax();
+            return true;
+        }
+        self.poll_syntax_job();
+        let version = self.doc.version();
+        if self.syntax.as_ref().is_some_and(|(v, _, _)| *v == version) {
+            self.sync_fold_markers();
+            return true;
+        }
+        if self.syntax_job.is_none() {
+            let (_, old, _) = self.syntax.as_ref().unwrap();
+            let (old, old_text, text) = (old.clone(), self.syntax_text.clone(), self.doc.text());
+            let handle = rustpy_core::TaskManager::global()
+                .task("Parsing")
+                .hidden()
+                .spawn(move |_| Ok(parse_with_folds(&old, &old_text, text)));
+            self.syntax_job = Some((self.doc.identity(), version, handle));
+        }
+        false
+    }
+
+    /// Where lexing may start to classify the text up to `offset` (a comment,
+    /// a string, code) as lexing the whole text before it would: the start of
+    /// its line, unless a string of the per-frame tree runs into the line or
+    /// an edit since that tree moved it (then 0, as for small files, whose
+    /// prefix is cheap to lex). Keeps the per-keystroke completion checks of
+    /// a large file to one line.
+    pub fn lex_restart(&mut self, offset: TextSize) -> usize {
+        use rustpy_syntax::SyntaxKind as K;
+        if !self.reparses_in_background() {
+            return 0;
+        }
+        let offset = offset.min(self.doc.len());
+        let line_start = self.doc.line_range(self.doc.line_of(offset)).start();
+        if line_start == TextSize::new(0) {
+            return 0;
+        }
+        self.refresh_frame_syntax();
+        let (version, parse, _) = self.syntax.as_ref().unwrap();
+        let Some(steps) = self.doc.changes_since(*version) else {
+            return 0;
+        };
+        if steps
+            .iter()
+            .flatten()
+            .any(|edit| edit.range.start() < line_start)
+        {
+            return 0;
+        }
+        let newline = line_start - TextSize::new(1);
+        let root = parse.syntax_node();
+        if newline >= root.text_range().end() {
+            return 0;
+        }
+        let inside_string = [
+            root.token_at_offset(newline).left_biased(),
+            root.token_at_offset(newline).right_biased(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|token| {
+            token.text_range().start() <= newline
+                && token.text_range().end() > newline
+                && matches!(
+                    token.kind(),
+                    K::STRING
+                        | K::FSTRING_START
+                        | K::FSTRING_MIDDLE
+                        | K::FSTRING_END
+                        | K::TSTRING_START
+                        | K::TSTRING_MIDDLE
+                        | K::TSTRING_END
+                )
+        });
+        if inside_string {
+            0
+        } else {
+            usize::from(line_start)
+        }
+    }
+
+    /// The completion context at `offset` (see
+    /// [`rustpy_semantic::completion_ctx::completion_context`]), lexing a
+    /// large file from [`Self::lex_restart`] only.
+    pub fn completion_context_at(
+        &mut self,
+        offset: TextSize,
+    ) -> rustpy_semantic::completion_ctx::CompletionContext {
+        let restart = self.lex_restart(offset);
+        let end = usize::from(offset.min(self.doc.len()));
+        let text = self.doc.slice(TextRange::new(
+            TextSize::new(restart as u32),
+            TextSize::new(end as u32),
+        ));
+        rustpy_semantic::features::completion_context(&text, TextSize::new((end - restart) as u32))
+    }
+
+    /// The parse tree for per-frame consumers: see [`Self::refresh_frame_syntax`].
+    pub fn frame_syntax(&mut self) -> &Parse {
+        self.refresh_frame_syntax();
+        &self.syntax.as_ref().unwrap().1
+    }
+
+    /// The tree [`Self::frame_syntax`] gives and the text it was parsed from,
+    /// for a background run that reparses the current text from them.
+    pub(crate) fn reparse_base(&mut self) -> (Parse, String) {
+        self.refresh_frame_syntax();
+        let (_, parse, _) = self.syntax.as_ref().unwrap();
+        (parse.clone(), self.syntax_text.clone())
+    }
+
+    /// Fold regions and folded starts for per-frame consumers: the current
+    /// ones, or for a large file whose reparse is in flight, the previous
+    /// ones moved through the edits made since (fold markers are left alone).
+    fn frame_folds(&mut self) -> (Vec<FoldRegion>, HashSet<TextSize>) {
+        if self.refresh_frame_syntax() {
+            return (self.syntax.as_ref().unwrap().2.clone(), self.folded.clone());
+        }
+        let (document, version) = (self.doc.identity(), self.doc.version());
+        if let Some((d, v, regions, folded)) = &self.fold_projection {
+            if *d == document && *v == version {
+                return (regions.clone(), folded.clone());
+            }
+        }
+        let (parsed, _, regions) = self.syntax.as_ref().unwrap();
+        let Some(steps) = self.doc.changes_since(*parsed) else {
+            return (Vec::new(), HashSet::new());
+        };
+        let regions: Vec<FoldRegion> = regions
+            .iter()
+            .filter_map(|region| {
+                let range = map_range_through_edits(region.range, &steps)?;
+                let range = TextRange::new(
+                    range.start().min(self.doc.len()),
+                    range.end().min(self.doc.len()),
+                );
+                let (first_line, last_line) = (
+                    self.doc.line_of(range.start()),
+                    self.doc.line_of(range.end()),
+                );
+                (last_line > first_line).then(|| FoldRegion {
+                    range,
+                    first_line,
+                    last_line,
+                    placeholder: region.placeholder.clone(),
+                    kind: region.kind,
+                })
+            })
+            .collect();
+        let folded: HashSet<TextSize> = regions
+            .iter()
+            .filter(|region| self.is_folded(region))
+            .map(|region| region.range.start())
+            .collect();
+        self.fold_projection = Some((document, version, regions.clone(), folded.clone()));
+        (regions, folded)
+    }
+
+    /// Fold regions for the view, which draws every frame (see [`Self::frame_folds`]).
+    pub fn frame_fold_regions(&mut self) -> Vec<FoldRegion> {
+        self.frame_folds().0
     }
 
     /// Refresh even without a text change: rollback can restore marker membership.
@@ -1507,8 +1771,7 @@ impl EditorState {
 
     /// Fresh folded starts for rendering clients, including metadata-only rollback.
     pub fn folded_starts(&mut self) -> HashSet<TextSize> {
-        self.ensure_syntax();
-        self.folded.clone()
+        self.frame_folds().1
     }
 
     fn add_fold_start(&mut self, start: TextSize) {
@@ -1691,8 +1954,20 @@ impl EditorState {
             });
         let mut diagnostics = if semantic_current {
             self.extra_diagnostics.clone()
-        } else {
+        } else if self.refresh_frame_syntax() {
             syntax_support::diagnostics(self.syntax())
+        } else {
+            // A large file's reparse is in flight: the previous tree's errors,
+            // moved through the edits since (an edited error waits for it).
+            let (parsed, parse, _) = self.syntax.as_ref().unwrap();
+            let steps = self.doc.changes_since(*parsed).unwrap_or_default();
+            syntax_support::diagnostics(parse)
+                .into_iter()
+                .filter_map(|mut d| {
+                    d.range = map_range_through_edits(d.range, &steps)?;
+                    Some(d)
+                })
+                .collect()
         };
         if let Some((version, external)) = &self.external_diagnostics {
             if *version == self.doc.version() {
@@ -1717,9 +1992,20 @@ impl EditorState {
         syntax_support::structure(parse, &|off| doc.line_of(off))
     }
 
+    /// The definitions around the caret (from the per-frame tree, so a large
+    /// file's may lag a keystroke behind; ranges are clamped to the text).
     pub fn breadcrumbs(&mut self) -> Vec<(String, TextRange)> {
         let head = self.primary().head();
-        syntax_support::breadcrumbs(self.syntax(), head)
+        let len = self.doc.len();
+        syntax_support::breadcrumbs(self.frame_syntax(), head.min(len))
+            .into_iter()
+            .map(|(name, range)| {
+                (
+                    name,
+                    TextRange::new(range.start().min(len), range.end().min(len)),
+                )
+            })
+            .collect()
     }
 
     /// Whether `region` is currently folded.
@@ -1866,6 +2152,9 @@ impl EditorState {
     /// Applies Settings › Code Folding "collapse imports/docstrings by default"
     /// once per opened file.
     pub fn apply_default_folds(&mut self, imports: bool, docstrings: bool) {
+        if self.fold_document == self.doc.identity() && self.default_folds_applied {
+            return;
+        }
         self.ensure_syntax();
         if self.default_folds_applied {
             return;
@@ -1898,6 +2187,13 @@ impl EditorState {
     /// Unfolds every region containing `offset` so the caret is visible.
     pub fn reveal_offset(&mut self, offset: TextSize) {
         let line = self.doc.line_of(offset);
+        let (regions, folded) = self.frame_folds();
+        if !regions.iter().any(|f| {
+            f.first_line < line && line <= f.last_line && folded.contains(&f.range.start())
+        }) {
+            return;
+        }
+        // Unfolding edits fold markers: against the current tree.
         self.ensure_syntax();
         let to_unfold: Vec<TextSize> = self
             .syntax
@@ -1917,14 +2213,10 @@ impl EditorState {
 
     /// Lines hidden by folds, as `(first_hidden, last_hidden)` inclusive ranges, sorted & merged.
     pub fn hidden_line_ranges(&mut self) -> Vec<(usize, usize)> {
-        self.ensure_syntax();
-        let mut ranges: Vec<(usize, usize)> = self
-            .syntax
-            .as_ref()
-            .unwrap()
-            .2
+        let (regions, folded) = self.frame_folds();
+        let mut ranges: Vec<(usize, usize)> = regions
             .iter()
-            .filter(|f| self.folded.contains(&f.range.start()))
+            .filter(|f| folded.contains(&f.range.start()))
             .map(|f| (f.first_line + 1, f.last_line))
             .collect();
         ranges.sort();
@@ -2506,6 +2798,54 @@ fn fill_gaps(base: Vec<Span>, extra: Vec<Span>) -> Vec<Span> {
     out
 }
 
+/// A background reparse's result: the tree, its fold regions and the text.
+type ParsedText = (Parse, Vec<FoldRegion>, String);
+
+/// `text` parsed incrementally from `base` (a tree and the text it is of).
+pub(crate) fn reparsed(base: (Parse, String), text: String) -> (Parse, String) {
+    let (old, old_text) = base;
+    if old_text == text {
+        return (old, text);
+    }
+    let parse = rustpy_syntax::reparse::reparse_text(&old, &old_text, &text).0;
+    (parse, text)
+}
+
+/// [`reparsed`] with the fold regions of the new tree (off the UI thread).
+fn parse_with_folds(old: &Parse, old_text: &str, text: String) -> ParsedText {
+    let parse = if old_text == text {
+        old.clone()
+    } else {
+        rustpy_syntax::reparse::reparse_text(old, old_text, &text).0
+    };
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+        .collect();
+    let line_of = |offset: TextSize| {
+        starts
+            .partition_point(|&start| start <= usize::from(offset))
+            .saturating_sub(1)
+    };
+    let folds = syntax_support::fold_regions(&parse, &line_of);
+    (parse, folds, text)
+}
+
+/// `range` (of an older version) moved through the edit `steps` made since,
+/// like [`map_spans_through_edits`]: `None` once an edit overlapped or
+/// touched it at an end.
+fn map_range_through_edits(
+    range: TextRange,
+    steps: &[Vec<rustpy_text::Edit>],
+) -> Option<TextRange> {
+    let span = Span {
+        range,
+        tag: HighlightTag::Comment,
+    };
+    map_spans_through_edits(&[span], steps)
+        .first()
+        .map(|span| span.range)
+}
+
 /// Documents at least this large get their highlighting (built-in, rainbow
 /// and injected languages) computed off the UI thread.
 pub const BACKGROUND_SEMANTICS_BYTES: usize = 48 * 1024;
@@ -2811,6 +3151,71 @@ mod background_highlight_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
             state.view_highlight_spans(0, 10);
         }
+    }
+
+    #[test]
+    fn a_large_file_reparses_in_the_background_and_folds_follow_the_edits_meanwhile() {
+        let source = large_module();
+        let mut state = EditorState::from_text(&source, Language::Python);
+        let line = source[..source.find("def function_10(").unwrap()]
+            .matches('\n')
+            .count();
+        state.toggle_fold_at_line(line);
+        let hidden = state.hidden_line_ranges();
+        assert_eq!(hidden, vec![(line + 1, line + 2)]);
+        let before = state.blocking_reparses;
+        // Two lines typed at the top: the fold moves down with its text at
+        // once, though the reparse runs off the UI thread.
+        state.set_carets(vec![Caret::at(TextSize::new(0))]);
+        state.insert_text("# a\n# b\n", &EditOptions::default());
+        assert!(!state.refresh_frame_syntax(), "the reparse is in flight");
+        assert_eq!(state.hidden_line_ranges(), vec![(line + 3, line + 4)]);
+        assert!(state
+            .frame_fold_regions()
+            .iter()
+            .any(|f| f.first_line == line + 2));
+        assert_eq!(
+            state.blocking_reparses, before,
+            "no reparse on the UI thread"
+        );
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        while !state.refresh_frame_syntax() {
+            assert!(
+                Instant::now() < deadline,
+                "the background reparse never finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // The new tree keeps the fold (its marker was never dropped).
+        assert_eq!(state.hidden_line_ranges(), vec![(line + 3, line + 4)]);
+        assert_eq!(state.blocking_reparses, before);
+        // An editing command still gets the exact tree of this version.
+        assert_eq!(state.syntax().syntax_node().text().len(), state.doc.len());
+    }
+
+    #[test]
+    fn a_large_file_classifies_the_caret_by_lexing_its_line_only() {
+        use rustpy_semantic::completion_ctx::CompletionContext;
+        let mut source = large_module();
+        source.push_str("# note here\ntext = '''first\nsecond\n");
+        let mut state = EditorState::from_text(&source, Language::Python);
+        // In a multi-line string the line alone would read as code.
+        let end = state.doc.len();
+        assert_eq!(state.lex_restart(end), 0);
+        assert_eq!(
+            state.completion_context_at(end),
+            CompletionContext::StringLiteral
+        );
+        // In code the lexing starts at the line.
+        let at = TextSize::new(source.find("    total = value").unwrap() as u32 + 9);
+        assert!(state.lex_restart(at) > 0);
+        assert_eq!(state.completion_context_at(at), CompletionContext::Code);
+        let comment = TextSize::new(source.find("# note").unwrap() as u32 + 6);
+        assert!(state.lex_restart(comment) > 0);
+        assert_eq!(
+            state.completion_context_at(comment),
+            CompletionContext::Comment
+        );
     }
 
     #[test]

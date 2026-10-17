@@ -105,6 +105,9 @@ fn typing_into_a_five_thousand_line_file_keeps_ui_frames_short() {
             .map(|c| egui::Event::Text(c.to_string()))
             .collect::<Vec<_>>()
     };
+    // Production's wait for a fast lookup (tests otherwise wait for every result).
+    app.completion_worker.grace = Duration::from_millis(30);
+    let reparses_before = app.tabs[index].state.blocking_reparses;
     // Comment lines: the editor's own work (edit, highlighting, analysis
     // bookkeeping), no completion lookup.
     let mut keys = vec![enter()];
@@ -117,6 +120,7 @@ fn typing_into_a_five_thousand_line_file_keeps_ui_frames_short() {
     let mut code_keys = text("total = len(self.name) + index");
     code_keys.push(enter());
     let code = typing(&mut app, &mut time, code_keys);
+    let blocking_reparses = app.tabs[index].state.blocking_reparses - reparses_before;
     // For comparison: frames without input (the rest of the IDE's frame cost).
     let mut idle = Vec::new();
     for _ in 0..10 {
@@ -159,17 +163,23 @@ fn typing_into_a_five_thousand_line_file_keeps_ui_frames_short() {
         samples.len(),
         code.len(),
     );
-    // Release target: p95 < 16 ms. This crate's tests build unoptimised
-    // (an idle IDE frame alone takes about 10 ms; comment keystrokes measured
-    // p50 30 ms, p95 46 ms there), so the bound leaves headroom for load.
+    // Release target: p95 < 16 ms. This crate's tests build unoptimised (an
+    // idle IDE frame alone takes about 6 ms; keystrokes measured p50 13 ms,
+    // p95 16 ms in comments and 26 ms in code there), so the bounds leave
+    // headroom for load.
     assert!(
         p95 < Duration::from_millis(60),
         "keystroke frame p95 {p95:?} (p50 {p50:?})"
     );
-    // Before semantic work left the UI thread a keystroke took 0.5-0.9 s.
     assert!(
-        code_p95 < Duration::from_millis(250),
+        code_p95 < Duration::from_millis(60),
         "keystroke frame in code p95 {code_p95:?} (p50 {code_p50:?})"
+    );
+    // The per-frame consumers (view, breadcrumbs, completion checks, run
+    // markers) wait for no reparse of the large file.
+    assert_eq!(
+        blocking_reparses, 0,
+        "the UI thread reparsed the file while typing"
     );
 }
 
@@ -247,5 +257,61 @@ fn background_text_pushes_are_coalesced_and_never_overwrite_newer_text() {
     assert!(
         sync.poll().is_none(),
         "the finished push was collected by the synchronous one"
+    );
+}
+
+#[test]
+fn typing_in_a_large_file_gets_completions_from_the_worker() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("big.py");
+    std::fs::write(&path, five_thousand_lines()).unwrap();
+    let mut settings = Settings::default();
+    settings.web_development.enabled = false;
+    settings.trust_project(root.path());
+    let mut app = IdeApp::new(settings, Some(root.path().into()));
+    app.open_file(&path);
+    let index = app.active.unwrap();
+    let end = app.tabs[index].state.doc.len();
+    app.tabs[index]
+        .state
+        .set_carets(vec![crate::editor::Caret::at(end)]);
+    app.focus_editor = true;
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    let mut time = 0.0;
+    for _ in 0..3 {
+        frame(&mut app, &ctx, time, vec![]);
+        time += 0.5;
+    }
+    app.completion_worker.grace = Duration::ZERO;
+    let reparses = app.tabs[index].state.blocking_reparses;
+    for c in "helper_12".chars() {
+        frame(&mut app, &ctx, time, vec![egui::Event::Text(c.to_string())]);
+        time += 0.04;
+    }
+    assert!(
+        app.completion.visible,
+        "the lookup opens (with its loading row while the worker computes)"
+    );
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while app.completion_worker.pending() {
+        assert!(Instant::now() < deadline, "the worker never finished");
+        std::thread::sleep(Duration::from_millis(10));
+        frame(&mut app, &ctx, time, vec![]);
+        time += 0.04;
+    }
+    let labels: Vec<String> = app
+        .completion
+        .items
+        .iter()
+        .map(|item| item.label.to_string())
+        .collect();
+    assert!(
+        labels.iter().any(|label| label == "helper_12"),
+        "{labels:?}"
+    );
+    assert_eq!(
+        app.tabs[index].state.blocking_reparses, reparses,
+        "typing did not reparse the file on the UI thread"
     );
 }

@@ -210,18 +210,27 @@ impl IdeApp {
         let text = tab.state.doc.text();
         let caret = usize::from(tab.state.primary().head());
         let before = text.get(..caret)?;
-        // The editor's tree of this version, reparsed incrementally (parsing a
-        // large file from scratch per keystroke took longer than a frame).
-        let parsed = self.tabs[index].state.syntax().clone();
+        // Only a single-line string literal qualifies: lexing from the
+        // caret's line start (see `lex_restart`) finds it without a parse.
+        let restart = self.tabs[index]
+            .state
+            .lex_restart(TextSize::new(caret as u32));
         let tab = &self.tabs[index];
-        let token = parsed
-            .syntax_node()
-            .token_at_offset(TextSize::new(caret as u32))
-            .left_biased()?;
-        if token.kind() != rustpy_syntax::SyntaxKind::STRING {
+        let restart = if restart == 0 {
+            0
+        } else {
+            before.rfind('\n').map_or(0, |at| at + 1)
+        };
+        let (tokens, _) = rustpy_syntax::tokenize(&before[restart..]);
+        let token = tokens
+            .iter()
+            .rev()
+            .find(|token| !token.range.is_empty())
+            .filter(|token| usize::from(token.range.end()) == caret - restart)?;
+        if token.kind != rustpy_syntax::SyntaxKind::STRING {
             return None;
         }
-        let start = usize::from(token.text_range().start());
+        let start = restart + usize::from(token.range.start());
         let raw = before.get(start..)?;
         let quote = raw.find(['\'', '"'])?;
         let delimiter = raw.as_bytes()[quote] as char;

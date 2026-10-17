@@ -869,7 +869,7 @@ pub fn show(
     // folded and the placeholder to draw (regions are sorted outermost first).
     let fold_starts: HashMap<usize, (bool, String)> = if cfg.settings.code_folding {
         let mut starts: HashMap<usize, (bool, String)> = HashMap::new();
-        for f in state.fold_regions().to_vec() {
+        for f in state.frame_fold_regions() {
             let folded = state.is_folded(&f);
             match starts.get_mut(&f.first_line) {
                 Some(entry) => {
@@ -1207,7 +1207,7 @@ pub fn show(
         let todo_paint = state.todo_paint(&spans);
         // Unused imports and locals read gray instead of underlined.
         let spans = if diagnostics.iter().any(|d| super::diag_style::look(d) == super::diag_style::Look::Unused) {
-            let ranges = super::diag_style::unused_ranges(&diagnostics, state.syntax());
+            let ranges = super::diag_style::unused_ranges(&diagnostics, state.frame_syntax());
             super::diag_style::with_unused(spans, &ranges)
         } else {
             spans
@@ -2084,12 +2084,13 @@ pub fn show(
             // One char into the first word so the token belongs to the statement, not the indent.
             // Clamped: on an empty last line `start + 1` lies past the end of the text.
             let probe = (state.doc.line_range(probe_line).start() + TextSize::new((indent + 1).min(probe_text.len().max(1)) as u32)).min(state.doc.len());
-            let crumbs = super::syntax_support::breadcrumbs(state.syntax(), probe);
+            // The per-frame tree: a large file's may lag a keystroke behind.
+            let crumbs = super::syntax_support::breadcrumbs(state.frame_syntax(), probe);
             let mut header_lines: Vec<usize> = crumbs
                 .iter()
                 .map(|(_, r)| {
                     // Skip decorator lines so the `class`/`def` line is shown.
-                    let mut l = state.doc.line_of(r.start());
+                    let mut l = state.doc.line_of(r.start().min(state.doc.len()));
                     while l + 1 < line_count && state.doc.line_text(l).trim_start().starts_with('@') {
                         l += 1;
                     }

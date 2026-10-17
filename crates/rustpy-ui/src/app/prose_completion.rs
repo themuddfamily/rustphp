@@ -56,15 +56,15 @@ impl IdeApp {
         if tab.state.language != Language::Python {
             return false;
         }
-        let source = tab.state.doc.text();
         let caret = tab.state.primary().head();
-        let context = features::completion_context(&source, caret);
+        let context = self.tabs[index].state.completion_context_at(caret);
         if !matches!(
             context,
             CompletionContext::Comment | CompletionContext::StringLiteral
         ) {
             return false;
         }
+        let source = self.tabs[index].state.doc.text();
         let root = self.tabs[index].state.syntax().syntax_node();
         let owner = if context == CompletionContext::StringLiteral {
             let Some(owner) = docstring_owner(&root, caret) else {

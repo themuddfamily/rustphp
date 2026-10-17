@@ -234,10 +234,20 @@ impl IdeApp {
         caret: TextSize,
         explicit: bool,
     ) -> bool {
-        let Some(index) = self.active else {
+        let Some(start) = framework_names::template_argument(file, caret) else {
             return false;
         };
-        let Some(start) = framework_names::template_argument(file, caret) else {
+        self.python_template_names_at(start, caret, explicit)
+    }
+
+    /// The template-name lookup for the string argument starting at `start`.
+    pub(super) fn python_template_names_at(
+        &mut self,
+        start: TextSize,
+        caret: TextSize,
+        explicit: bool,
+    ) -> bool {
+        let Some(index) = self.active else {
             return false;
         };
         let text = self.tabs[index].state.doc.text();

@@ -9,6 +9,9 @@ use super::*;
 use rustpy_core::{CancellationToken, TaskHandle, TaskManager};
 use std::time::Duration;
 
+/// How long a large file's automatic lookup may hold the frame for its result.
+const LARGE_FILE_GRACE: Duration = Duration::from_millis(8);
+
 /// Inference time one Python lookup may spend on candidate types.
 pub(super) const INFERENCE_BUDGET: Duration = Duration::from_millis(400);
 
@@ -34,6 +37,25 @@ enum Mode {
     Smart,
     /// Code in a docstring prompt, completed in an isolated analysis world.
     Doctest,
+    /// A large file's lookup while typing (see [`IdeApp::large_file_lookup`]).
+    Large,
+}
+
+/// What a large file's lookup found off the UI thread.
+pub(super) enum Found {
+    /// The caret is in a template-name string argument starting here.
+    TemplateArgument(TextSize),
+    /// An exclusive context provider claims the caret.
+    Basic(rustpy_semantic::basic_completion::BasicCompletion),
+    /// Python candidates.
+    Items(Vec<CompletionItem>),
+}
+
+/// A large file's lookup: what it found and the file it analysed (the
+/// editor text of the request, which the database may not have yet).
+pub(super) struct LargeLookup {
+    pub found: Found,
+    pub file: Option<Arc<rustpy_semantic::FileInfo>>,
 }
 
 impl Origin {
@@ -90,6 +112,8 @@ pub(super) struct CompletionWorker {
     python_done: Option<(Origin, Vec<CompletionItem>)>,
     template: Option<(String, Job<Vec<CompletionItem>>)>,
     template_done: Option<(String, Vec<CompletionItem>)>,
+    large: Option<Job<Arc<LargeLookup>>>,
+    large_done: Option<(Origin, Arc<LargeLookup>)>,
     /// `second_press` of the request whose result is being applied.
     resume: Option<bool>,
 }
@@ -109,6 +133,8 @@ impl Default for CompletionWorker {
             python_done: None,
             template: None,
             template_done: None,
+            large: None,
+            large_done: None,
             resume: None,
         }
     }
@@ -117,7 +143,7 @@ impl Default for CompletionWorker {
 impl CompletionWorker {
     /// Whether a request is still being computed.
     pub fn pending(&self) -> bool {
-        self.python.is_some() || self.template.is_some()
+        self.python.is_some() || self.template.is_some() || self.large.is_some()
     }
 
     /// Whether a template request is still being computed.
@@ -128,6 +154,7 @@ impl CompletionWorker {
     pub fn cancel(&mut self) {
         self.python = None;
         self.template = None;
+        self.large = None;
     }
 
     /// The `second_press` recorded with the request whose result is being
@@ -241,6 +268,129 @@ impl IdeApp {
         self.python_request(origin, explicit, false, move |token| {
             features::complete_bounded(&query, &target, at, INFERENCE_BUDGET, Some(token.clone()))
         })
+    }
+
+    /// Whether editor `i` completes in the background while typing: a large
+    /// Python file of the project. Its automatic lookups neither push the
+    /// text into the analysis nor run a provider on the UI thread: the
+    /// worker analyses the editor text (see [`IdeApp::large_file_lookup`]).
+    pub(super) fn completes_in_background(&self, i: usize) -> bool {
+        self.project.is_some()
+            && !self.remote_bound(i)
+            && !self.is_large_file_placeholder(i)
+            && self.tabs.get(i).is_some_and(|tab| {
+                tab.state.language == Language::Python
+                    && !tab.state.is_large_file()
+                    && usize::from(tab.state.doc.len())
+                        >= super::analysis_jobs::BACKGROUND_SYNC_BYTES
+                    && tab
+                        .state
+                        .path
+                        .as_ref()
+                        .is_some_and(|path| !path.starts_with("<typeshed>"))
+            })
+    }
+
+    /// An automatic lookup in large editor `i` for the identifier starting at
+    /// `prefix_start`: the latest result while it serves the editor (the
+    /// identifier was only extended), else a request computed off the UI
+    /// thread. The request analyses the editor text in the file's semantic
+    /// context (the analysis's own copy when it already has this text) and
+    /// asks the providers in the order the UI does: template names, the
+    /// exclusive context providers, then the Python candidates. `None` while
+    /// it runs; its result reopens the lookup.
+    pub(super) fn large_file_lookup(
+        &mut self,
+        i: usize,
+        prefix_start: usize,
+    ) -> Option<Arc<LargeLookup>> {
+        let analysis = self.project.as_ref()?.analysis.clone();
+        let tab = &self.tabs[i];
+        let path = tab.state.path.clone()?;
+        let text: Arc<str> = tab.state.doc.text().into();
+        let caret = usize::from(tab.state.primary().head()).min(text.len());
+        let origin = Origin {
+            document: tab.state.doc.identity(),
+            text: text.clone(),
+            start: prefix_start,
+            caret,
+            world: world(&analysis),
+            mode: Mode::Large,
+        };
+        let worker = &mut self.completion_worker;
+        if let Some(job) = worker.large.as_mut() {
+            if let Some(result) = job.handle.try_result() {
+                let job = worker.large.take().unwrap();
+                if let Ok(found) = result {
+                    worker.large_done = Some((job.origin.clone(), found));
+                }
+            }
+        }
+        let serves = |known: &Origin| {
+            known.start == origin.start
+                && known.serves(origin.document, &origin.text, origin.caret, origin.world)
+        };
+        if let Some((known, found)) = &worker.large_done {
+            if serves(known) {
+                return Some(found.clone());
+            }
+        }
+        if worker.large.as_ref().is_some_and(|job| serves(&job.origin)) {
+            return None;
+        }
+        // The analysis's copy of the file (maybe a few keystrokes old: it is
+        // pushed in the background) gives the semantic context.
+        let base = analysis.file_for_path(&path);
+        let offset = TextSize::new(caret as u32);
+        let mut handle = worker.spawn("Completing", move |token| {
+            let Some(base) = base else {
+                return Arc::new(LargeLookup {
+                    found: Found::Items(Vec::new()),
+                    file: None,
+                });
+            };
+            let file = if *base.text == *text {
+                base
+            } else {
+                Arc::new(base.with_candidate_text(text.to_string()))
+            };
+            let found = rustpy_semantic::infer::with_cancellation(token, || {
+                if let Some(start) =
+                    rustpy_semantic::framework_names::template_argument(&file, offset)
+                {
+                    Found::TemplateArgument(start)
+                } else if let Some(context) =
+                    rustpy_semantic::basic_completion::complete(&analysis, &file, offset)
+                {
+                    Found::Basic(context)
+                } else {
+                    Found::Items(features::complete_bounded(
+                        &analysis,
+                        &file,
+                        offset,
+                        INFERENCE_BUDGET,
+                        Some(token.clone()),
+                    ))
+                }
+            });
+            Arc::new(LargeLookup {
+                found,
+                file: Some(file),
+            })
+        });
+        // A large file's lookup rarely finishes within the usual grace: wait
+        // briefly, then show the loading row rather than hold the frame.
+        if let Some(Ok(found)) = handle.wait_timeout(worker.grace.min(LARGE_FILE_GRACE)) {
+            worker.large_done = Some((origin, found.clone()));
+            return Some(found);
+        }
+        worker.large = Some(Job {
+            origin,
+            explicit: false,
+            second_press: false,
+            handle,
+        });
+        None
     }
 
     /// `Some(Some(items))` when the latest result serves `origin`,
@@ -458,6 +608,21 @@ impl IdeApp {
                 if let Ok(items) = result {
                     reopen = Some((job.explicit, Some(job.second_press), job.origin.mode == Mode::Smart));
                     self.completion_worker.python_done = Some((job.origin.clone(), items));
+                }
+            }
+        }
+        if let Some(job) = self.completion_worker.large.as_mut() {
+            let world = analysis.as_ref().and_then(world);
+            let serves = current.as_ref().is_some_and(|(document, text, caret)| {
+                job.origin.serves(*document, text, *caret, world)
+            });
+            if !serves {
+                self.completion_worker.large = None;
+            } else if let Some(result) = job.handle.try_result() {
+                let job = self.completion_worker.large.take().unwrap();
+                if let Ok(found) = result {
+                    reopen = reopen.or(Some((false, None, false)));
+                    self.completion_worker.large_done = Some((job.origin.clone(), found));
                 }
             }
         }

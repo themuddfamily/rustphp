@@ -9,11 +9,20 @@ impl IdeApp {
             return false;
         }
         let caret = self.tabs[index].state.primary().head();
-        let parse = self.tabs[index].state.syntax().clone();
-        // Examples live in docstrings: elsewhere, skip walking the whole tree.
+        // Examples live in docstrings: elsewhere, skip walking the whole tree
+        // (the per-frame tree is enough to tell; a large file's may lag a
+        // keystroke behind, which only delays this lookup to the next one).
+        let parse = self.tabs[index].state.frame_syntax().clone();
+        let caret_in_tree = caret.min(parse.syntax_node().text_range().end());
         let in_string = [
-            parse.syntax_node().token_at_offset(caret).left_biased(),
-            parse.syntax_node().token_at_offset(caret).right_biased(),
+            parse
+                .syntax_node()
+                .token_at_offset(caret_in_tree)
+                .left_biased(),
+            parse
+                .syntax_node()
+                .token_at_offset(caret_in_tree)
+                .right_biased(),
         ]
         .into_iter()
         .flatten()
@@ -21,6 +30,7 @@ impl IdeApp {
         if !in_string {
             return false;
         }
+        let parse = self.tabs[index].state.syntax().clone();
         let source = self.tabs[index].state.doc.text();
         let Some(test) = rustpy_syntax::doctest::discover(&source, &parse)
             .into_iter()
@@ -120,6 +130,20 @@ impl IdeApp {
         true
     }
 }
+/// [`is_doctest_prompt`] for an editor: only a `>>>`/`...` line is parsed.
+pub(super) fn is_doctest_prompt_at(state: &crate::editor::EditorState, caret: TextSize) -> bool {
+    let caret = caret.min(state.doc.len());
+    let line = state.doc.line_range(state.doc.line_of(caret));
+    let head = state
+        .doc
+        .slice(TextRange::new(line.start(), caret.max(line.start())));
+    let head = head.trim_start();
+    if !head.starts_with(">>>") && !head.starts_with("...") {
+        return false;
+    }
+    is_doctest_prompt(&state.doc.text(), caret)
+}
+
 pub(super) fn is_doctest_prompt(text: &str, caret: TextSize) -> bool {
     if text.len() > 1024 * 1024 {
         return false;
