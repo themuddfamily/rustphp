@@ -12049,11 +12049,15 @@ impl eframe::App for IdeApp {
             return;
         }
         if let Some(p) = &mut self.input_player {
-            if !p.feed(raw_input) {
+            // A finished player stays installed: it keeps the headless window
+            // focused (see `InputPlayer::feed`) and marks the smoke session.
+            let was_running = !p.is_finished();
+            if p.feed(raw_input) {
+                ctx.request_repaint();
+            } else if was_running {
                 log::info!("smoke: input script finished");
-                self.input_player = None;
+                ctx.request_repaint();
             }
-            ctx.request_repaint();
         }
         self.clipboard_shortcuts.normalize(raw_input);
         if !self.coordinated_quit_active() && !self.coordinated_quit_committed {

@@ -33,12 +33,30 @@ fn ignore_patterns(src: &str, trim_leading: bool) -> Vec<Span> {
                     out.push(i, next, T::EscapeSequence);
                     i = next;
                 }
+                // Like the .ignore plugin: the negation marker reads as a
+                // keyword and glob syntax as a pattern (both differ from the
+                // plain-text colour in every bundled scheme).
                 b'!' if i == start => {
-                    out.push(i, i + 1, T::Operator);
+                    out.push(i, i + 1, T::Keyword);
                     i += 1;
                 }
-                b'*' | b'?' | b'[' | b']' => {
-                    out.push(i, i + 1, T::Operator);
+                b'*' | b'?' => {
+                    let mut next = i + 1;
+                    while next < end && src.as_bytes()[next] == b'*' {
+                        next += 1;
+                    }
+                    out.push(i, next, T::Number);
+                    i = next;
+                }
+                b'[' => {
+                    // A character class `[...]` is one glob token; an unclosed
+                    // `[` is still glob syntax on its own.
+                    let close = src[i + 1..end].find(']').map_or(i + 1, |at| i + 1 + at + 1);
+                    out.push(i, close, T::Number);
+                    i = close;
+                }
+                b']' => {
+                    out.push(i, i + 1, T::Number);
                     i += 1;
                 }
                 b'/' => {
@@ -333,11 +351,28 @@ mod tests {
         let src = "# context\n**/__pycache__\n  !keep/*.py[co]\nlogs/?.txt\n";
         let spans = highlight_dockerignore(src);
         assert_eq!(tagged(src, &spans, T::Comment), ["# context"]);
-        let ops = tagged(src, &spans, T::Operator);
-        assert_eq!(ops, ["*", "*", "!", "*", "[", "]", "?"]);
+        assert_eq!(tagged(src, &spans, T::Keyword), ["!"]);
+        assert_eq!(tagged(src, &spans, T::Number), ["**", "*", "[co]", "?"]);
+        assert!(tagged(src, &spans, T::Operator).is_empty());
         assert_eq!(tagged(src, &spans, T::Punctuation), ["/", "/", "/"]);
         // .gitignore keeps `!` significant only in column 1.
-        let git = highlight_ignore("  !keep\n");
-        assert!(git.iter().all(|s| s.tag != T::Operator));
+        let git = highlight_ignore("  !keep\n!keep\n");
+        assert_eq!(tagged("  !keep\n!keep\n", &git, T::Keyword), ["!"]);
+    }
+
+    #[test]
+    fn ignore_negation_and_globs_differ_from_plain_text_in_every_scheme() {
+        for name in crate::scheme::ColorScheme::builtin_names() {
+            let scheme = crate::scheme::ColorScheme::by_name(name).unwrap();
+            let plain = scheme.style(T::Default).fg;
+            for tag in [T::Keyword, T::Number] {
+                assert_ne!(scheme.style(tag).fg, plain, "{name}: {tag:?}");
+            }
+            assert_ne!(
+                scheme.style(T::Keyword).fg,
+                scheme.style(T::Number).fg,
+                "{name}"
+            );
+        }
     }
 }

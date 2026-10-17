@@ -198,6 +198,7 @@ pub struct InputPlayer {
     wait_until: f64,
     mods: Modifiers,
     last_pos: Option<Pos2>,
+    finished: bool,
 }
 
 impl InputPlayer {
@@ -212,17 +213,25 @@ impl InputPlayer {
         !self.steps.is_empty()
     }
 
+    /// Whether every step has been replayed (the player then only keeps the
+    /// window focused).
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+
     /// Applies the next step to `raw`; returns true while more steps remain.
     pub fn feed(&mut self, raw: &mut RawInput) -> bool {
         let now = raw.time.unwrap_or(0.0);
-        // A trailing `wait` keeps the script running, so a screenshot taken
-        // then still sees the focused window (and its focus-bound popups).
-        if self.steps.is_empty() && now >= self.wait_until {
+        // A headless X server has no window manager, so the window never gets
+        // focus; scripted input stands in for a user at a focused window. That
+        // user stays at the window after the last step: a screenshot taken
+        // later must still see focus-bound popups (completion lookups close
+        // when the window loses focus), not a window the user left.
+        raw.focused = true;
+        if self.finished || (self.steps.is_empty() && now >= self.wait_until) {
+            self.finished = true;
             return false;
         }
-        // A headless X server has no window manager, so the window never gets
-        // focus; scripted input stands in for a user at a focused window.
-        raw.focused = true;
         if now < self.wait_until {
             return true;
         }
@@ -233,6 +242,7 @@ impl InputPlayer {
             self.steps.pop_front();
         }
         let Some(step) = self.steps.pop_front() else {
+            self.finished = true;
             return false;
         };
         match step {
@@ -361,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn a_trailing_wait_keeps_the_window_focused() {
+    fn the_window_stays_focused_during_and_after_the_script() {
         let mut p = InputPlayer::new(parse("key A\nwait 1").unwrap());
         // The window of a headless X server never has focus.
         let mut feed = |t: f64| {
@@ -380,7 +390,12 @@ mod tests {
             (true, true),
             "still waiting: focus-bound popups stay open"
         );
-        assert_eq!(feed(1.2), (false, false), "done");
+        assert_eq!(
+            feed(1.2),
+            (false, true),
+            "done: the scripted user has not left the window"
+        );
+        assert_eq!(feed(5.0), (false, true), "later frames stay focused");
     }
 
     #[test]
