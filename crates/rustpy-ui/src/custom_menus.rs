@@ -29,28 +29,29 @@ pub(crate) fn appearance_owner(ctx: &egui::Context) -> Option<egui::ViewportId> 
             return None;
         }
         let key = egui::Id::new(("custom-menu-settings", candidate));
-        if ctx.data(|data| data.get_temp::<Snapshot>(key).is_some()) {
+        if ctx.data(|data| data.get_temp::<std::sync::Arc<Snapshot>>(key).is_some()) {
             return Some(candidate);
         }
         candidate = parents.get(&candidate).copied().flatten()?;
     }
     None
 }
-fn snapshot(ctx: &egui::Context) -> Option<Snapshot> {
+/// Shared, so the menus drawn each frame do not copy the settings and keymap.
+fn snapshot(ctx: &egui::Context) -> Option<std::sync::Arc<Snapshot>> {
     let owner = appearance_owner(ctx)?;
     let key = egui::Id::new(("custom-menu-settings", owner));
-    ctx.data(|data| data.get_temp::<Snapshot>(key))
+    ctx.data(|data| data.get_temp::<std::sync::Arc<Snapshot>>(key))
 }
 pub fn configure(ctx: &egui::Context, settings: &Settings, keymap: &Keymap, owner_available: bool) {
     let key = key(ctx);
     ctx.data_mut(|data| {
         data.insert_temp(
             key,
-            Snapshot {
+            std::sync::Arc::new(Snapshot {
                 settings: settings.clone(),
                 keymap: keymap.clone(),
                 owner_available,
-            },
+            }),
         )
     });
     ctx.global_style_mut(|style| {
@@ -854,7 +855,7 @@ mod tests {
         // The child did not become an owner by inheriting settings.
         let nested_key = egui::Id::new(("custom-menu-settings", nested));
         assert!(ctx
-            .data(|data| data.get_temp::<Snapshot>(nested_key))
+            .data(|data| data.get_temp::<std::sync::Arc<Snapshot>>(nested_key))
             .is_none());
         let orphan = egui::ViewportId::from_hash_of("cyclic-orphan");
         let mut input = egui::RawInput {
@@ -894,7 +895,7 @@ mod tests {
         for (name, enabled) in [("first-project", true), ("second-project", false)] {
             let key = egui::Id::new(("custom-menu-settings", egui::ViewportId::from_hash_of(name)));
             assert_eq!(
-                ctx.data(|data| data.get_temp::<Snapshot>(key))
+                ctx.data(|data| data.get_temp::<std::sync::Arc<Snapshot>>(key))
                     .unwrap()
                     .settings
                     .appearance

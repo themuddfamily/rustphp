@@ -425,6 +425,17 @@ pub struct EditorState {
     injection_cache: Option<(DocumentId, u64, Option<PathBuf>, Vec<Span>)>,
     /// Syntax tree cache: (document version, parse, fold regions).
     syntax: Option<(u64, Parse, Vec<FoldRegion>)>,
+    /// The text `syntax` was parsed from: the next reparse diffs against it
+    /// (rebuilding it from the tree walked the whole file per keystroke).
+    syntax_text: String,
+    /// Built-in Python highlighting before overlays: (document, version, spans).
+    python_base: Option<(DocumentId, u64, Vec<Span>)>,
+    /// Rainbow (semantic) spans of a large file, computed off the UI thread.
+    rainbow: BackgroundSpans,
+    /// Language injection and doctest spans of a large file, likewise.
+    injections: BackgroundSpans,
+    /// Built-in highlighting of a large Python file, likewise.
+    python_spans: BackgroundSpans,
     /// Current syntax projection; persistent fold intent lives in document markers.
     folded: HashSet<TextSize>,
     fold_markers: HashMap<MarkerId, FoldKind>,
@@ -517,6 +528,11 @@ impl EditorState {
             temporary_injection: None,
             injection_cache: None,
             syntax: None,
+            syntax_text: String::new(),
+            python_base: None,
+            rainbow: BackgroundSpans::default(),
+            injections: BackgroundSpans::default(),
+            python_spans: BackgroundSpans::default(),
             folded: HashSet::new(),
             fold_markers: HashMap::new(),
             fold_document,
@@ -936,63 +952,33 @@ impl EditorState {
                 return spans.clone();
             }
         }
-        let source = self.doc.text();
         let parse = self.syntax().clone();
-        let baseline_regex = rustpy_regex::injections(&source, &parse);
-        let mut spans = vec![];
-        for injection in super::language_injections::discover(
+
+        // A large file's are found off the UI thread (they walk the whole
+        // tree); meanwhile the newest result, moved through the edits since,
+        // stands in. A temporary injection is the user's explicit choice and
+        // shows at once.
+        if usize::from(self.doc.len()) >= BACKGROUND_SEMANTICS_BYTES
+            && self.temporary_injection.is_none()
+        {
+            let (doc, preferences, path) = (&self.doc, &self.preferences, &self.path);
+            return self
+                .injections
+                .spans_for(doc, "Language injections", || {
+                    let (source, preferences, path) =
+                        (doc.text(), preferences.clone(), path.clone());
+                    move || injected_spans(&source, &parse, None, &preferences, path.as_deref())
+                })
+                .0;
+        }
+        let source = self.doc.text();
+        let spans = injected_spans(
             &source,
             &parse,
             self.temporary_injection.as_ref(),
-            self,
-        ) {
-            let explicit_regex = self
-                .temporary_injection
-                .as_ref()
-                .is_some_and(|temp| temp.injection().literal == injection.literal);
-            if injection.language == super::language_injections::Language::Regex
-                && !explicit_regex
-                && baseline_regex
-                    .iter()
-                    .any(|old| old.string_range == injection.literal)
-            {
-                continue;
-            } // Existing regex overlay keeps its original styling.
-            if injection.language == super::language_injections::Language::FileReference {
-                spans.push(Span {
-                    range: injection.content,
-                    tag: HighlightTag::Link,
-                });
-            } else {
-                spans.extend(super::language_injections::highlights(&source, &injection));
-            }
-        }
-        for test in rustpy_syntax::doctest::discover(&source, &parse) {
-            for line in test.lines {
-                let code = &source[usize::from(line.code.start())..usize::from(line.code.end())];
-                if !test.raw && !super::language_injections::valid_decoding(code, false) {
-                    continue;
-                }
-                let (decoded, map) = super::language_injections::decoded_map(code, test.raw);
-                spans.extend(
-                    rustpy_highlight::highlight_python(&decoded)
-                        .into_iter()
-                        .filter_map(|span| {
-                            let from = usize::from(span.range.start());
-                            let to = usize::from(span.range.end());
-                            if from >= to || to > map.len() {
-                                return None;
-                            }
-                            let start = line.code.start() + TextSize::new(map[from].0 as u32);
-                            let end = line.code.start() + TextSize::new(map[to - 1].1 as u32);
-                            (start < end && end <= line.code.end()).then_some(Span {
-                                range: rustpy_core::TextRange::new(start, end),
-                                tag: span.tag,
-                            })
-                        }),
-                );
-            }
-        }
+            &self.preferences,
+            self.path.as_deref(),
+        );
         self.injection_cache = Some((
             self.doc.identity(),
             self.doc.version(),
@@ -1064,52 +1050,22 @@ impl EditorState {
                         .unwrap_or_default()
                 }
                 Language::Python => {
-                    let text = self.doc.text();
                     let parse = self.syntax().clone();
-                    let mut spans = rustpy_highlight::highlight_python_with_parse(&text, &parse);
-                    // Language injections: regex patterns inside `re.*` calls.
+                    let mut spans = if usize::from(self.doc.len()) >= BACKGROUND_SEMANTICS_BYTES {
+                        self.background_python_spans(&parse)
+                    } else {
+                        let document = self.doc.identity();
+                        match &self.python_base {
+                            Some((d, v, spans)) if *d == document && *v == version => spans.clone(),
+                            _ => {
+                                let spans = python_syntax_spans(&self.doc.text(), &parse);
+                                self.python_base = Some((document, version, spans.clone()));
+                                spans
+                            }
+                        }
+                    };
                     if self.semantic_highlighting {
-                        spans = apply_overlay(spans, Self::rainbow_spans(&parse));
-                    }
-                    for inj in rustpy_regex::injections(&text, &parse) {
-                        let (vs, ve) = (
-                            usize::from(inj.value_range.start()),
-                            usize::from(inj.value_range.end()),
-                        );
-                        if vs >= ve || ve > text.len() {
-                            continue;
-                        }
-                        let raw = &text[vs..ve];
-                        let tokens = rustpy_regex::tokenize(raw, inj.verbose);
-                        let overlay: Vec<Span> = tokens
-                            .iter()
-                            .filter_map(|t| {
-                                use rustpy_regex::RegexTokenKind as K;
-                                let tag = match t.kind {
-                                    K::Escape => HighlightTag::Decorator,
-                                    K::CharClass | K::ClassRange => HighlightTag::Builtin,
-                                    K::Quantifier => HighlightTag::Number,
-                                    K::GroupOpen
-                                    | K::GroupClose
-                                    | K::GroupName
-                                    | K::Alternation
-                                    | K::Anchor => HighlightTag::Keyword,
-                                    K::Flag | K::Comment => HighlightTag::Comment,
-                                    K::Dot => HighlightTag::Operator,
-                                    K::Literal | K::Error => return None,
-                                };
-                                Some(Span {
-                                    range: TextRange::new(
-                                        TextSize::new((vs + usize::from(t.range.start())) as u32),
-                                        TextSize::new((vs + usize::from(t.range.end())) as u32),
-                                    ),
-                                    tag,
-                                })
-                            })
-                            .collect();
-                        if !overlay.is_empty() {
-                            spans = overlay_spans(spans, inj.value_range, overlay);
-                        }
+                        spans = apply_overlay(spans, self.rainbow_overlay(&parse));
                     }
                     spans
                 }
@@ -1234,7 +1190,75 @@ impl EditorState {
                 return (spans, !done);
             }
         }
+        // A background run for a large file finished: overlay its spans (the
+        // task's completion repainted the view).
+        let rainbow = self.rainbow.poll() && self.semantic_highlighting;
+        let injections = self.injections.poll();
+        if self.python_spans.poll() || injections || rainbow {
+            self.highlight = None;
+        }
         (self.highlight_spans().to_vec(), false)
+    }
+
+    /// Built-in highlighting of a large Python file, computed off the UI
+    /// thread (walking the whole tree takes longer than a frame in an
+    /// unoptimised build). Until the run for this version is in, the newest
+    /// result moved through the edits stands in, with the lines of the carets
+    /// (where the typing is) lexed on their own to fill the gaps the edits left.
+    fn background_python_spans(&mut self, parse: &Parse) -> Vec<Span> {
+        let doc = &self.doc;
+        let (spans, current) = self.python_spans.spans_for(doc, "Highlighting", || {
+            let (text, parse) = (doc.text(), parse.clone());
+            move || python_syntax_spans(&text, &parse)
+        });
+        if current {
+            return spans;
+        }
+        let mut lines: Vec<usize> = self
+            .carets
+            .iter()
+            .map(|caret| self.doc.line_of(caret.head()))
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        let mut extra = Vec::new();
+        for line in lines.into_iter().take(64) {
+            let range = self.doc.line_range(line);
+            // Inside a multi-line string the line is not code.
+            let i = spans.partition_point(|span| span.range.end() <= range.start());
+            if spans.get(i).is_some_and(|span| {
+                span.range.start() < range.start() && span.range.end() >= range.end()
+            }) {
+                continue;
+            }
+            let text = self.doc.line_text(line);
+            extra.extend(
+                rustpy_highlight::highlight_python(&text)
+                    .into_iter()
+                    .map(|span| Span {
+                        range: span.range + range.start(),
+                        tag: span.tag,
+                    }),
+            );
+        }
+        fill_gaps(spans, extra)
+    }
+
+    /// Rainbow spans for the current version. A small file's are computed
+    /// here; a large file's off the UI thread (the scope model of a big
+    /// module takes several milliseconds), and until the run for this
+    /// version is in, the newest result moved through the edits made since
+    /// (spans an edit touched are dropped) stands in for them.
+    fn rainbow_overlay(&mut self, parse: &Parse) -> Vec<Span> {
+        if usize::from(self.doc.len()) < BACKGROUND_SEMANTICS_BYTES {
+            return Self::rainbow_spans(parse);
+        }
+        self.rainbow
+            .spans_for(&self.doc, "Semantic highlighting", || {
+                let parse = parse.clone();
+                move || Self::rainbow_spans(&parse)
+            })
+            .0
     }
 
     /// Highlights the file with a TextMate grammar whose language is called
@@ -1423,9 +1447,9 @@ impl EditorState {
                 String::new()
             };
             // Incremental: reuse the subtrees of the previous parse the edits cannot affect.
+            let old_text = std::mem::take(&mut self.syntax_text);
             let parse = match self.syntax.take() {
                 Some((_, old, _)) => {
-                    let old_text = old.syntax_node().text().to_string();
                     if old_text == text {
                         old
                     } else {
@@ -1445,6 +1469,7 @@ impl EditorState {
                 })
             };
             self.syntax = Some((version, parse, folds));
+            self.syntax_text = text;
         }
         self.sync_fold_markers();
     }
@@ -2354,6 +2379,260 @@ fn with_rainbow_brackets(spans: Vec<Span>, text: &str) -> Vec<Span> {
     apply_overlay(spans, overlay)
 }
 
+/// Highlighting of the languages injected into a Python file's strings and
+/// of its doctests (`temporary`: the current temporary injection).
+fn injected_spans(
+    source: &str,
+    parse: &Parse,
+    temporary: Option<&super::language_injections::Temporary>,
+    preferences: &rustpy_settings::editor_pages::Preferences,
+    path: Option<&Path>,
+) -> Vec<Span> {
+    let baseline_regex = rustpy_regex::injections(source, parse);
+    let mut spans = vec![];
+    for injection in
+        super::language_injections::discover_in(source, parse, temporary, preferences, path)
+    {
+        let explicit_regex =
+            temporary.is_some_and(|temp| temp.injection().literal == injection.literal);
+        if injection.language == super::language_injections::Language::Regex
+            && !explicit_regex
+            && baseline_regex
+                .iter()
+                .any(|old| old.string_range == injection.literal)
+        {
+            continue;
+        } // Existing regex overlay keeps its original styling.
+        if injection.language == super::language_injections::Language::FileReference {
+            spans.push(Span {
+                range: injection.content,
+                tag: HighlightTag::Link,
+            });
+        } else {
+            spans.extend(super::language_injections::highlights(source, &injection));
+        }
+    }
+    for test in rustpy_syntax::doctest::discover(source, parse) {
+        for line in test.lines {
+            let code = &source[usize::from(line.code.start())..usize::from(line.code.end())];
+            if !test.raw && !super::language_injections::valid_decoding(code, false) {
+                continue;
+            }
+            let (decoded, map) = super::language_injections::decoded_map(code, test.raw);
+            spans.extend(
+                rustpy_highlight::highlight_python(&decoded)
+                    .into_iter()
+                    .filter_map(|span| {
+                        let from = usize::from(span.range.start());
+                        let to = usize::from(span.range.end());
+                        if from >= to || to > map.len() {
+                            return None;
+                        }
+                        let start = line.code.start() + TextSize::new(map[from].0 as u32);
+                        let end = line.code.start() + TextSize::new(map[to - 1].1 as u32);
+                        (start < end && end <= line.code.end()).then_some(Span {
+                            range: rustpy_core::TextRange::new(start, end),
+                            tag: span.tag,
+                        })
+                    }),
+            );
+        }
+    }
+    spans
+}
+
+/// Built-in Python highlighting: tokens and syntax roles, with the regex
+/// patterns inside `re.*` calls (a language injection) highlighted too.
+fn python_syntax_spans(text: &str, parse: &Parse) -> Vec<Span> {
+    let mut spans = rustpy_highlight::highlight_python_with_parse(text, parse);
+    // Language injections: regex patterns inside `re.*` calls.
+    for inj in rustpy_regex::injections(text, parse) {
+        let (vs, ve) = (
+            usize::from(inj.value_range.start()),
+            usize::from(inj.value_range.end()),
+        );
+        if vs >= ve || ve > text.len() {
+            continue;
+        }
+        let raw = &text[vs..ve];
+        let tokens = rustpy_regex::tokenize(raw, inj.verbose);
+        let overlay: Vec<Span> = tokens
+            .iter()
+            .filter_map(|t| {
+                use rustpy_regex::RegexTokenKind as K;
+                let tag = match t.kind {
+                    K::Escape => HighlightTag::Decorator,
+                    K::CharClass | K::ClassRange => HighlightTag::Builtin,
+                    K::Quantifier => HighlightTag::Number,
+                    K::GroupOpen | K::GroupClose | K::GroupName | K::Alternation | K::Anchor => {
+                        HighlightTag::Keyword
+                    }
+                    K::Flag | K::Comment => HighlightTag::Comment,
+                    K::Dot => HighlightTag::Operator,
+                    K::Literal | K::Error => return None,
+                };
+                Some(Span {
+                    range: TextRange::new(
+                        TextSize::new((vs + usize::from(t.range.start())) as u32),
+                        TextSize::new((vs + usize::from(t.range.end())) as u32),
+                    ),
+                    tag,
+                })
+            })
+            .collect();
+        if !overlay.is_empty() {
+            spans = overlay_spans(spans, inj.value_range, overlay);
+        }
+    }
+    spans
+}
+
+/// `base` (sorted, disjoint) with the spans of `extra` that overlap none of it.
+fn fill_gaps(base: Vec<Span>, extra: Vec<Span>) -> Vec<Span> {
+    if extra.is_empty() {
+        return base;
+    }
+    let free: Vec<Span> = extra
+        .into_iter()
+        .filter(|span| {
+            let i = base.partition_point(|b| b.range.end() <= span.range.start());
+            base.get(i)
+                .is_none_or(|b| b.range.start() >= span.range.end())
+        })
+        .collect();
+    let mut out = base;
+    out.extend(free);
+    out.sort_by_key(|span| span.range.start());
+    out
+}
+
+/// Documents at least this large get their highlighting (built-in, rainbow
+/// and injected languages) computed off the UI thread.
+pub const BACKGROUND_SEMANTICS_BYTES: usize = 48 * 1024;
+
+/// Highlight spans of a large document computed off the UI thread, one run
+/// at a time (edits made meanwhile are covered by the next run).
+#[derive(Debug, Default)]
+struct BackgroundSpans {
+    /// The newest finished result: (document, version, spans sorted by start).
+    done: Option<(DocumentId, u64, Arc<Vec<Span>>)>,
+    /// The run in flight: (document, version, run).
+    job: Option<(DocumentId, u64, rustpy_core::TaskHandle<Vec<Span>>)>,
+}
+
+impl BackgroundSpans {
+    /// Takes the result of a finished run: true when there was one.
+    fn poll(&mut self) -> bool {
+        let Some(result) = self
+            .job
+            .as_mut()
+            .and_then(|(_, _, handle)| handle.try_result())
+        else {
+            return false;
+        };
+        let Some((document, version, _)) = self.job.take() else {
+            return false;
+        };
+        match result {
+            Ok(mut spans) => {
+                spans.sort_by_key(|span| span.range.start());
+                self.done = Some((document, version, Arc::new(spans)));
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// The spans of `doc` as it is now, and whether they are its own: the
+    /// result for this version once it is in, else the newest result moved
+    /// through the edits made since (see [`map_spans_through_edits`]). Starts the run `start` prepares
+    /// (on the UI thread; the closure it returns runs in the background) when
+    /// this version has no result and no run is in flight.
+    fn spans_for<F>(
+        &mut self,
+        doc: &Document,
+        title: &str,
+        start: impl FnOnce() -> F,
+    ) -> (Vec<Span>, bool)
+    where
+        F: FnOnce() -> Vec<Span> + Send + 'static,
+    {
+        let (document, version) = (doc.identity(), doc.version());
+        self.poll();
+        let current = self
+            .done
+            .as_ref()
+            .is_some_and(|(d, v, _)| *d == document && *v == version);
+        if !current && self.job.is_none() {
+            let run = start();
+            let handle = rustpy_core::TaskManager::global()
+                .task(title)
+                .hidden()
+                .spawn(move |_| Ok(run()));
+            self.job = Some((document, version, handle));
+        }
+        match &self.done {
+            Some((d, v, spans)) if *d == document => {
+                if *v == version {
+                    (spans.to_vec(), true)
+                } else {
+                    let mapped = doc
+                        .changes_since(*v)
+                        .map(|steps| map_spans_through_edits(spans, &steps))
+                        .unwrap_or_default();
+                    (mapped, false)
+                }
+            }
+            _ => (Vec::new(), false),
+        }
+    }
+}
+
+/// `spans` (sorted, of an older version) moved through the edit `steps`
+/// made since (oldest first, each in the coordinates before it): spans after
+/// an edit shift by its length change, a span with edits strictly inside it
+/// (typing within a string or a comment) grows or shrinks with them, and a
+/// span an edit overlaps or touches at an end is dropped (its token changed).
+fn map_spans_through_edits(spans: &[Span], steps: &[Vec<rustpy_text::Edit>]) -> Vec<Span> {
+    let change =
+        |edit: &rustpy_text::Edit| edit.text.len() as i64 - i64::from(u32::from(edit.range.len()));
+    let shift = |at: TextSize, by: i64| TextSize::new((i64::from(u32::from(at)) + by) as u32);
+    let mut out: Vec<Span> = spans.to_vec();
+    for step in steps {
+        let mut edits: Vec<&rustpy_text::Edit> = step.iter().collect();
+        edits.sort_by_key(|e| e.range.start());
+        let mut next = Vec::with_capacity(out.len());
+        let mut e = 0;
+        let mut delta: i64 = 0;
+        'spans: for span in out {
+            while e < edits.len() && edits[e].range.end() < span.range.start() {
+                delta += change(edits[e]);
+                e += 1;
+            }
+            let mut inner = 0;
+            for edit in edits[e..]
+                .iter()
+                .take_while(|edit| edit.range.start() <= span.range.end())
+            {
+                if edit.range.start() > span.range.start() && edit.range.end() < span.range.end() {
+                    inner += change(edit);
+                } else {
+                    continue 'spans;
+                }
+            }
+            next.push(Span {
+                range: TextRange::new(
+                    shift(span.range.start(), delta),
+                    shift(span.range.end(), delta + inner),
+                ),
+                tag: span.tag,
+            });
+        }
+        out = next;
+    }
+    out
+}
+
 /// Layers `overlay` (non-overlapping spans) over sorted, non-overlapping `base`
 /// spans: base spans are cut where an overlay covers them, and overlays in
 /// uncolored gaps are inserted as well.
@@ -2452,6 +2731,122 @@ mod overlay_tests {
                 (11, HighlightTag::Rainbow1)
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod background_highlight_tests {
+    use super::*;
+
+    fn sp(a: u32, b: u32) -> Span {
+        Span {
+            range: TextRange::new(TextSize::new(a), TextSize::new(b)),
+            tag: HighlightTag::Rainbow1,
+        }
+    }
+
+    fn ranges(spans: &[Span]) -> Vec<(u32, u32)> {
+        spans
+            .iter()
+            .map(|s| (u32::from(s.range.start()), u32::from(s.range.end())))
+            .collect()
+    }
+
+    #[test]
+    fn spans_move_through_edits_and_spans_an_edit_touches_are_dropped() {
+        let spans = [sp(0, 3), sp(5, 8), sp(10, 12), sp(20, 25)];
+        let steps = vec![
+            // Typing right after the second span extends that identifier.
+            vec![rustpy_text::Edit::insert(TextSize::new(8), "xy")],
+            // A deletion (in the new coordinates) before the last span.
+            vec![rustpy_text::Edit::delete(TextRange::new(
+                TextSize::new(15),
+                TextSize::new(18),
+            ))],
+        ];
+        assert_eq!(
+            ranges(&map_spans_through_edits(&spans, &steps)),
+            vec![(0, 3), (12, 14), (19, 24)]
+        );
+        // Several edits of one step (multiple carets) shift by their sum.
+        let step = vec![vec![
+            rustpy_text::Edit::insert(TextSize::new(20), "!"),
+            rustpy_text::Edit::insert(TextSize::new(4), "ab"),
+        ]];
+        assert_eq!(
+            ranges(&map_spans_through_edits(&spans, &step)),
+            vec![(0, 3), (7, 10), (12, 14)]
+        );
+        // Typing inside a span (a string) resizes it.
+        let inside = vec![vec![rustpy_text::Edit::insert(TextSize::new(22), "abc")]];
+        assert_eq!(
+            ranges(&map_spans_through_edits(&spans, &inside)),
+            vec![(0, 3), (5, 8), (10, 12), (20, 28)]
+        );
+    }
+
+    /// A Python module above [`BACKGROUND_SEMANTICS_BYTES`] with locals.
+    fn large_module() -> String {
+        let mut out = String::new();
+        let mut n = 0;
+        while out.len() < BACKGROUND_SEMANTICS_BYTES + 1024 {
+            out.push_str(&format!(
+                "def function_{n}(value):\n    total = value + 1\n    return total\n\n\n"
+            ));
+            n += 1;
+        }
+        out
+    }
+
+    fn wait_for_background(state: &mut EditorState) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        while state.rainbow.job.is_some()
+            || state.injections.job.is_some()
+            || state.python_spans.job.is_some()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "background highlighting never finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            state.view_highlight_spans(0, 10);
+        }
+    }
+
+    #[test]
+    fn a_large_file_gets_rainbow_spans_from_the_background_and_keeps_them_while_typing() {
+        let source = large_module();
+        let mut state = EditorState::from_text(&source, Language::Python);
+        state.semantic_highlighting = true;
+        let total = TextSize::new(source.find("total = value").unwrap() as u32);
+        // The first request starts the run; the rainbow arrives with it.
+        state.view_highlight_spans(0, 10);
+        wait_for_background(&mut state);
+        let (spans, _) = state.view_highlight_spans(0, 10);
+        assert_eq!(
+            rustpy_highlight::python::tag_at(&spans, total).map(|tag| matches!(
+                tag,
+                HighlightTag::Rainbow1
+                    | HighlightTag::Rainbow2
+                    | HighlightTag::Rainbow3
+                    | HighlightTag::Rainbow4
+                    | HighlightTag::Rainbow5
+                    | HighlightTag::Rainbow6
+            )),
+            Some(true),
+            "a local of a large file is rainbow-colored"
+        );
+        let before = rustpy_highlight::python::tag_at(&spans, total);
+        // Typing at the top: the previous result, moved by the edit, stays
+        // until the new one is in (no frame computes the scope model).
+        state.set_carets(vec![Caret::at(TextSize::new(0))]);
+        state.insert_text("# note\n", &EditOptions::default());
+        let moved = total + TextSize::new(7);
+        let (spans, _) = state.view_highlight_spans(0, 10);
+        assert_eq!(rustpy_highlight::python::tag_at(&spans, moved), before);
+        wait_for_background(&mut state);
+        let (spans, _) = state.view_highlight_spans(0, 10);
+        assert_eq!(rustpy_highlight::python::tag_at(&spans, moved), before);
     }
 }
 

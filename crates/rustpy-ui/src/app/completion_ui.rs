@@ -183,7 +183,7 @@ impl IdeApp {
     }
     /// Returns the current string's final path segment; no Python evaluation.
     pub(super) fn path_completion_context(
-        &self,
+        &mut self,
         index: usize,
     ) -> Option<(usize, PathBuf, String, char, bool)> {
         if self.non_text_source_hidden() {
@@ -196,7 +196,10 @@ impl IdeApp {
         let text = tab.state.doc.text();
         let caret = usize::from(tab.state.primary().head());
         let before = text.get(..caret)?;
-        let parsed = rustpy_syntax::parse(&text);
+        // The editor's tree of this version, reparsed incrementally (parsing a
+        // large file from scratch per keystroke took longer than a frame).
+        let parsed = self.tabs[index].state.syntax().clone();
+        let tab = &self.tabs[index];
         let token = parsed
             .syntax_node()
             .token_at_offset(TextSize::new(caret as u32))

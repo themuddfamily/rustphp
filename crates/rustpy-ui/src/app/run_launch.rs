@@ -834,21 +834,65 @@ impl IdeApp {
             .as_ref()
             .map(|p| p.root.clone())
             .unwrap_or_default();
+        let large = usize::from(tab.state.doc.len()) >= super::analysis_jobs::BACKGROUND_SYNC_BYTES;
         let text = tab.state.doc.text();
         // The editor's syntax tree for this version: typing does not parse the file again.
         let parse = self.tabs[i].state.syntax().clone();
-        let mut lines: Vec<usize> = run_context::gutter_targets_in(&root, &path, &text, &parse)
-            .into_iter()
-            .map(|(l, _)| l)
-            .collect();
-        lines.extend(crate::editor::console_code::cell_marker_lines(&text));
-        lines.sort_unstable();
-        lines.dedup();
+        let lines = if large {
+            // A large file's targets are found off the UI thread (walking its
+            // whole tree per keystroke cost a frame); the markers of the
+            // previous version stay until they are in.
+            let job = &mut self.bg.run_lines;
+            // Another editor's run is of no use any more.
+            if job.as_ref().is_some_and(|(owner, ..)| *owner != id) {
+                if let Some((.., handle)) = job.take() {
+                    handle.cancel();
+                }
+            }
+            let finished = job
+                .as_mut()
+                .filter(|(owner, ..)| *owner == id)
+                .and_then(|(.., handle)| handle.try_result());
+            match finished {
+                Some(result) => {
+                    let (_, done, done_path, _) = job.take().unwrap();
+                    match result {
+                        Ok(lines) if done == version && done_path == path => lines,
+                        _ => return self.stale_run_lines(id),
+                    }
+                }
+                None => {
+                    if job.is_none() {
+                        let handle = rustpy_core::TaskManager::global()
+                            .task("Run markers")
+                            .hidden()
+                            .spawn({
+                                let path = path.clone();
+                                move |_| Ok(python_run_lines_in(&root, &path, &text, &parse))
+                            });
+                        *job = Some((id, version, path, handle));
+                    }
+                    return self.stale_run_lines(id);
+                }
+            }
+        } else {
+            python_run_lines_in(&root, &path, &text, &parse)
+        };
         let open: Vec<egui::Id> = self.tabs.iter().map(|t| t.view.id).collect();
         let cache = &mut self.run_panel.launcher.gutter_cache;
         cache.retain(|k, _| open.contains(k));
         cache.insert(id, (version, path, lines.clone()));
         lines
+    }
+
+    /// The run markers last computed for editor `id`, of any version.
+    fn stale_run_lines(&self, id: egui::Id) -> Vec<usize> {
+        self.run_panel
+            .launcher
+            .gutter_cache
+            .get(&id)
+            .map(|(_, _, lines)| lines.clone())
+            .unwrap_or_default()
     }
 
     /// The ▶ of `line` in tab `i` was used: run it in `mode`.
@@ -2383,4 +2427,21 @@ mod rerun_tests {
             "nothing is saved"
         );
     }
+}
+
+/// Lines of the run targets of a Python file (tests, main guard, doctests, `#%%` cells).
+fn python_run_lines_in(
+    root: &std::path::Path,
+    path: &std::path::Path,
+    text: &str,
+    parse: &rustpy_syntax::Parse,
+) -> Vec<usize> {
+    let mut lines: Vec<usize> = run_context::gutter_targets_in(root, path, text, parse)
+        .into_iter()
+        .map(|(l, _)| l)
+        .collect();
+    lines.extend(crate::editor::console_code::cell_marker_lines(text));
+    lines.sort_unstable();
+    lines.dedup();
+    lines
 }

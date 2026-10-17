@@ -105,6 +105,10 @@ pub(crate) fn project(db: &Analysis) -> Arc<ProjectModels> {
         }
     }
     let computed = Arc::new(scan(db, ids, sources));
+    // Inference cut short by a cancelled job: incomplete, so not cached.
+    if crate::infer::ambient_cancelled() {
+        return computed;
+    }
     let mut cache = db.framework_models.lock();
     cache.known.clear();
     cache.generation = generation;
@@ -284,6 +288,9 @@ pub(crate) fn known(db: &Analysis, file: &Arc<FileInfo>) -> Arc<Vec<Model>> {
     }
     out.truncate(4096);
     let out = Arc::new(out);
+    if crate::infer::ambient_cancelled() {
+        return out;
+    }
     let mut cache = db.framework_models.lock();
     if cache
         .project

@@ -201,6 +201,12 @@ struct EncodingPreparation {
 pub(super) struct BackgroundState {
     /// The active editor's code analysis.
     pub analysis: AnalysisScheduler,
+    /// Editor text on its way into the analysis database.
+    pub text_sync: super::analysis_jobs::TextSync,
+    /// Usages of the identifier under the caret of a large file.
+    pub usage_highlights: super::analysis_jobs::UsageHighlightJob,
+    /// Run markers of a large file: `(editor, version, path, run)`.
+    pub run_lines: Option<(egui::Id, u64, PathBuf, TaskHandle<Vec<usize>>)>,
     /// Project symbol index `(name, module)` for "Add import" fixes.
     pub project_symbols: Arc<Vec<(String, String)>>,
     /// The analysis database `project_symbols`' module names come from.
@@ -236,6 +242,9 @@ impl Default for BackgroundState {
     fn default() -> Self {
         Self {
             analysis: AnalysisScheduler::default(),
+            text_sync: Default::default(),
+            usage_highlights: Default::default(),
+            run_lines: None,
             project_symbols: Arc::default(),
             symbols_db: Weak::new(),
             index_symbols: Arc::default(),

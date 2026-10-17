@@ -97,6 +97,38 @@ thread_local! {
     /// test catches runaway recomputation quickly instead of hanging.
     pub(crate) static BINDING_BUDGET: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
 }
+thread_local! {
+    /// The token of the background job running on this thread (see
+    /// [`with_cancellation`]): sessions started while it is set stop
+    /// inferring once it is cancelled.
+    static AMBIENT_TOKEN: RefCell<Option<rustpy_core::CancellationToken>> =
+        const { RefCell::new(None) };
+}
+
+/// Runs `f` with `token` as the cancellation token of every inference
+/// session it starts ([`Inferer::new`]): once the token is cancelled each new
+/// guarded computation yields `Unknown`, so long inspection passes over a
+/// large file end within milliseconds of the cancellation instead of
+/// finishing their inference first. The caller discards the results of a
+/// cancelled run (they are less precise), as it already must.
+pub fn with_cancellation<R>(token: &rustpy_core::CancellationToken, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<rustpy_core::CancellationToken>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            AMBIENT_TOKEN.with(|t| *t.borrow_mut() = previous);
+        }
+    }
+    let _restore = Restore(AMBIENT_TOKEN.with(|t| t.borrow_mut().replace(token.clone())));
+    f()
+}
+
+/// Whether the token installed by [`with_cancellation`] on this thread is
+/// cancelled (long loops outside inference sessions check it).
+pub fn ambient_cancelled() -> bool {
+    AMBIENT_TOKEN.with(|t| t.borrow().as_ref().is_some_and(|t| t.is_cancelled()))
+}
+
 pub static DBG_BINDINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static DBG_EXPRS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -142,6 +174,13 @@ pub struct Inferer<'a> {
     /// token is cancelled: see [`Inferer::with_budget`].
     budget: Option<(std::time::Instant, Option<rustpy_core::CancellationToken>)>,
     spent: std::cell::Cell<bool>,
+}
+
+/// A deadline that never passes (a budget bounded by its token only).
+fn far_future() -> std::time::Instant {
+    let now = std::time::Instant::now();
+    now.checked_add(std::time::Duration::from_secs(10 * 365 * 24 * 3600))
+        .unwrap_or(now)
 }
 
 const BUILTIN_SPECIAL: &[&str] = &[
@@ -202,7 +241,10 @@ impl<'a> Inferer<'a> {
             functools_values: RefCell::new(FxHashMap::default()),
             scope_flow_cache: RefCell::new(FxHashMap::default()),
             terminal_authority_cache: RefCell::new(Vec::new()),
-            budget: None,
+            // A background job's token (no deadline): see `with_cancellation`.
+            budget: AMBIENT_TOKEN
+                .with(|t| t.borrow().clone())
+                .map(|token| (far_future(), Some(token))),
             spent: std::cell::Cell::new(false),
         }
     }
@@ -217,6 +259,8 @@ impl<'a> Inferer<'a> {
         deadline: std::time::Instant,
         token: Option<rustpy_core::CancellationToken>,
     ) -> Self {
+        // An explicit token wins; else the session keeps the ambient one.
+        let token = token.or_else(|| self.budget.take().and_then(|(_, ambient)| ambient));
         self.budget = Some((deadline, token));
         self
     }
