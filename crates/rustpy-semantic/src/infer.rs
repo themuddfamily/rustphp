@@ -37,6 +37,7 @@ mod target_projection;
 mod tuple_pack_contracts;
 mod type_capabilities;
 mod type_factories;
+mod type_forms;
 mod typevar_contracts;
 mod yield_results;
 pub use synth::{SynthKind, SynthSpec};
@@ -1211,6 +1212,18 @@ impl<'a> Inferer<'a> {
                     }
                 }
             }
+            // `type Pair[T] = tuple[T, T]`: the value sees the alias's own parameters.
+            if let Some(alias) = cur.parent().filter(|p| {
+                p.kind() == SyntaxKind::TYPE_ALIAS_STMT && ast::Expr::can_cast(cur.kind())
+            }) {
+                if let Some(scope) = alias
+                    .children()
+                    .find(|child| child.kind() == SyntaxKind::TYPE_PARAM_LIST)
+                    .and_then(|parameters| file.scopes.scope_for_node(parameters.text_range()))
+                {
+                    return scope;
+                }
+            }
             if cur.kind() == SyntaxKind::ARG_LIST
                 && cur
                     .parent()
@@ -2123,6 +2136,9 @@ impl<'a> Inferer<'a> {
         if let Some(result) = self.functools_call_result(callee, pos, kw) {
             return result;
         }
+        if let Some(instance) = self.type_variable_class_call(callee) {
+            return instance;
+        }
         match callee {
             Type::Function(sig) | Type::BoundMethod(sig, _) | Type::Callable(sig) => {
                 self.apply_signature(sig, pos, kw)
@@ -2195,6 +2211,7 @@ impl<'a> Inferer<'a> {
         self.solve_signature_defaults(sig, &mut subst);
         let ret = sig.ret.substitute(&|n| subst.get(n).cloned());
         // Unsolved type variables become Unknown rather than leaking.
+        let ret = self.normalize_class_objects(ret);
         self.inferred_string_result(ret.substitute(&|_| Some(Type::Unknown)))
     }
 
@@ -2242,6 +2259,9 @@ impl<'a> Inferer<'a> {
     }
 
     fn unify(&self, param: &Type, arg: &Type, subst: &mut FxHashMap<SmolStr, Type>) {
+        if self.unify_class_object(param, arg, subst) {
+            return;
+        }
         match (param, arg) {
             (Type::DeclaredTypeVar(definition), argument) => {
                 self.solve_declared_typevar(definition, argument, subst);
@@ -2568,6 +2588,12 @@ impl<'a> Inferer<'a> {
             ),
             (Type::Class(..), Type::Instance(pc, _)) => {
                 matches!(pc.name.as_str(), "type" | "object" | "Callable")
+            }
+            // A plain `type` (or metaclass) value may be any class object.
+            (Type::Instance(ac, _), Type::Class(..))
+                if self.mro(ac).iter().any(|c| self.is_builtin_type_class(c)) =>
+            {
+                true
             }
             (Type::Class(ac, actual), Type::Class(pc, expected)) => {
                 if ac == pc {
@@ -3750,6 +3776,13 @@ impl<'a> Inferer<'a> {
                             vec![],
                         )
                     }
+                    Some(
+                        name @ ("Counter" | "OrderedDict" | "ChainMap" | "DefaultDict" | "Deque"),
+                    ) => {
+                        if let Some(instance) = self.collection_alias_instance(name, &[]) {
+                            return instance;
+                        }
+                    }
                     Some("Callable") => {
                         return Type::Callable(Arc::new(Signature {
                             params: vec![Param {
@@ -3808,16 +3841,18 @@ impl<'a> Inferer<'a> {
                             args,
                         )
                     }
-                    Some("Dict") | Some("DefaultDict") | Some("OrderedDict") | Some("Counter")
-                    | Some("ChainMap") => {
-                        let name = match special.as_deref() {
-                            Some("Dict") => "dict",
-                            _ => "dict",
-                        };
+                    Some("Dict") => {
                         return Type::Instance(
-                            self.builtin_class(name).unwrap_or_else(unknown_class),
+                            self.builtin_class("dict").unwrap_or_else(unknown_class),
                             args,
                         );
+                    }
+                    Some(
+                        name @ ("Counter" | "OrderedDict" | "ChainMap" | "DefaultDict" | "Deque"),
+                    ) => {
+                        if let Some(instance) = self.collection_alias_instance(name, &args) {
+                            return instance;
+                        }
                     }
                     Some("Set") => {
                         return Type::Instance(
@@ -3829,12 +3864,6 @@ impl<'a> Inferer<'a> {
                         return Type::Instance(
                             self.builtin_class("frozenset")
                                 .unwrap_or_else(unknown_class),
-                            args,
-                        )
-                    }
-                    Some("Deque") => {
-                        return Type::Instance(
-                            self.builtin_class("list").unwrap_or_else(unknown_class),
                             args,
                         )
                     }
@@ -3853,9 +3882,9 @@ impl<'a> Inferer<'a> {
                         };
                     }
                     Some("Type") => {
-                        return match args.into_iter().next() {
-                            Some(Type::Instance(c, a)) => Type::Class(c, a),
-                            _ => self.instance_of("type"),
+                        return match args.first().and_then(|a| self.class_object_form(a)) {
+                            Some(form) => form,
+                            None => self.instance_of("type"),
                         }
                     }
                     Some("Callable") => {
@@ -3968,11 +3997,23 @@ impl<'a> Inferer<'a> {
                     }
                     _ => {}
                 }
+                if let Some((target, parameters)) = self.generic_alias(file, &obj) {
+                    if !parameters.is_empty() {
+                        return self.specialize_alias(&target, &parameters, &args);
+                    }
+                }
                 let is_variadic = s
                     .index()
                     .map(|i| i.text().to_string().contains("..."))
                     .unwrap_or(false);
                 match self.type_of_expr(file, &obj) {
+                    // `type[A | B]` / `type[T]`: class objects, not `type` instances.
+                    Type::Class(c, _) if args.len() == 1 && self.is_builtin_type_class(&c) => {
+                        match self.class_object_form(&args[0]) {
+                            Some(form) => form,
+                            None => Type::Instance(c, args),
+                        }
+                    }
                     Type::Class(c, _)
                         if c.name == "tuple"
                             && self.builtin_class("tuple").as_ref() == Some(&c) =>
@@ -4299,6 +4340,12 @@ impl<'a> Inferer<'a> {
                         args,
                     ),
                     _ => match base {
+                        Type::Instance(c, _)
+                            if args.len() == 1 && self.is_builtin_type_class(&c) =>
+                        {
+                            self.class_object_form(&args[0])
+                                .unwrap_or(Type::Instance(c, args))
+                        }
                         Type::Instance(c, _) => {
                             let args = self.complete_class_defaults(&c, &args);
                             Type::Instance(c, args)
@@ -4366,52 +4413,11 @@ impl<'a> Inferer<'a> {
         None
     }
 
-    /// Follows a plain assignment alias (`Alias = list[int]`) as a type expression.
+    /// Follows a plain assignment alias (`Alias = list[int]`) as a type
+    /// expression; a generic alias used bare takes its defaults (else `Any`).
     fn alias_target(&self, file: &Arc<FileInfo>, expr: &ast::Expr) -> Option<Type> {
-        let def = match expr {
-            ast::Expr::Name(n) => {
-                let scope = self.scope_of(file, n.syntax());
-                self.follow_imports(self.resolve_name(file, scope, &n.name_text())?)
-            }
-            ast::Expr::Attribute(a) => {
-                let obj = a.object()?;
-                let Type::Module(fid) = self.type_of_expr(file, &obj) else {
-                    return None;
-                };
-                let m = self.db.file(fid)?;
-                self.follow_imports(self.resolve_in_module(&m, &a.attr_text(), 0)?)
-            }
-            _ => return None,
-        };
-        let b = def.binding().clone();
-        match b.kind {
-            BindingKind::Assignment | BindingKind::TypeAlias => {
-                let v = b.value?;
-                // Only treat the value as a type expression when it looks like one.
-                let root = def.file.parse.syntax_node();
-                let value = node_with_range(&root, v, |a| ast::Expr::can_cast(a.kind()))
-                    .and_then(ast::Expr::cast)?;
-                let looks_like_type = match &value {
-                    ast::Expr::Subscript(_) | ast::Expr::String(_) => true,
-                    ast::Expr::Binary(bin) => bin.op().map(|t| t.kind()) == Some(SyntaxKind::PIPE),
-                    ast::Expr::Name(_) | ast::Expr::Attribute(_) => {
-                        matches!(self.type_of_expr(&def.file, &value), Type::Class(..))
-                    }
-                    ast::Expr::Literal(l) => l.kind() == Some(SyntaxKind::NONE_KW),
-                    _ => false,
-                };
-                if !looks_like_type {
-                    return None;
-                }
-                let t = self.annotation_type_range(&def.file, v);
-                if t.is_unknown() {
-                    None
-                } else {
-                    Some(t)
-                }
-            }
-            _ => None,
-        }
+        self.generic_alias(file, expr)
+            .map(|(target, parameters)| self.specialize_alias(&target, &parameters, &[]))
     }
 }
 
