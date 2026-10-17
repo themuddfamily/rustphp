@@ -6,3 +6,5 @@
 .DS_Store
 .claude/
 /packaging/linux/flatpak/cargo-sources.json
+/qa/target
+/qa/fuzz/target
