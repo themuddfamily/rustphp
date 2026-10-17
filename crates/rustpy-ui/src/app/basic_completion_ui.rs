@@ -640,6 +640,46 @@ impl IdeApp {
         if self.tabs[index].state.language != Language::Python {
             return false;
         }
+        // Typing in a large file: the providers run off the UI thread.
+        if !explicit && self.completes_in_background(index) {
+            let state = &self.tabs[index].state;
+            let caret = state.primary().head();
+            let prefix_start = identifier_start(&state.doc, caret);
+            let Some(lookup) = self.large_file_lookup(index, prefix_start) else {
+                self.show_loading_lookup(TextSize::new(prefix_start as u32), false);
+                return true;
+            };
+            return match &lookup.found {
+                super::completion_worker::Found::TemplateArgument(start) => {
+                    self.python_template_names_at(*start, caret, false)
+                }
+                super::completion_worker::Found::Basic(context) => {
+                    // The identifier may have grown since the request.
+                    let typed = self.tabs[index]
+                        .state
+                        .doc
+                        .slice(TextRange::new(context.prefix_start.min(caret), caret));
+                    let typed = typed.to_lowercase();
+                    let (items, imports) = context
+                        .items
+                        .iter()
+                        .cloned()
+                        .zip(context.imports.iter().cloned())
+                        .filter(|(item, _)| features::matches_prefix(&item.label, &typed))
+                        .unzip();
+                    let context = rustpy_semantic::basic_completion::BasicCompletion {
+                        items,
+                        imports,
+                        prefix_start: context.prefix_start,
+                        replace_segment: context.replace_segment,
+                        import_classes: context.import_classes,
+                    };
+                    self.show_basic_completion(index, caret, false, context);
+                    true
+                }
+                super::completion_worker::Found::Items(_) => false,
+            };
+        }
         let Some((analysis, file)) = self.analysis_file(index) else {
             return false;
         };
@@ -651,12 +691,30 @@ impl IdeApp {
         else {
             return false;
         };
+        let import_classes = context.import_classes;
+        let prefix_start = context.prefix_start;
+        self.show_basic_completion(index, caret, explicit, context);
+        // Annotated class names outside the current module use the same
+        // captured, cancellable project/library import lane as second press.
+        if explicit && import_classes && caret > prefix_start {
+            self.start_import_completion(analysis, file, caret, true, true);
+        }
+        true
+    }
+
+    /// Shows the lookup of an exclusive context provider.
+    fn show_basic_completion(
+        &mut self,
+        index: usize,
+        caret: TextSize,
+        explicit: bool,
+        context: rustpy_semantic::basic_completion::BasicCompletion,
+    ) {
         self.basic_completion_ui.packages = None;
         self.completion.visible = false;
         self.import_completion = None;
         self.completion_ui.due = None;
         self.completion_ui.paths = context.replace_segment;
-        let import_classes = context.import_classes;
         self.completion = CompletionPopup {
             visible: !context.items.is_empty(),
             items: context.items,
@@ -673,12 +731,6 @@ impl IdeApp {
             rect: None,
         };
         self.refresh_completion_order();
-        // Annotated class names outside the current module use the same
-        // captured, cancellable project/library import lane as second press.
-        if explicit && import_classes && caret > context.prefix_start {
-            self.start_import_completion(analysis, file, caret, true, true);
-        }
-        true
     }
     fn open_document_completion(&mut self, explicit: bool) -> bool {
         let Some(index) = self.active else {
@@ -1165,4 +1217,15 @@ mod basic_document_tests {
         assert!(!template_expression_position("{%- ca", 4));
         assert!(!template_expression_position("plain", 2));
     }
+}
+
+/// Start of the identifier the caret at `caret` of `doc` ends.
+pub(super) fn identifier_start(doc: &rustpy_text::Document, caret: TextSize) -> usize {
+    let line = doc.line_range(doc.line_of(caret));
+    let before = doc.slice(TextRange::new(line.start(), caret.max(line.start())));
+    let column = before
+        .rfind(|c: char| !rustpy_core::is_ident_continue(c))
+        .map(|at| at + before[at..].chars().next().map_or(1, char::len_utf8))
+        .unwrap_or(0);
+    usize::from(line.start()) + column
 }

@@ -3297,8 +3297,14 @@ impl IdeApp {
             self.completion.imports.clear();
             return;
         }
-        let Some((analysis, file)) = self.analysis_file(i) else {
-            return;
+        let background = !explicit && self.completes_in_background(i);
+        let analysis_file = if background {
+            None
+        } else {
+            let Some(found) = self.analysis_file(i) else {
+                return;
+            };
+            Some(found)
         };
         let tab = &self.tabs[i];
         let caret = tab.state.primary().head();
@@ -3324,24 +3330,57 @@ impl IdeApp {
                     || (self.completion.doc_version == tab.state.doc.version()
                         && self.completion.caret == caret))
         });
-        let Some(mut items) = self.python_completion_candidates(
-            &analysis,
-            &file,
-            caret,
-            prefix_start,
-            explicit,
-            second_press,
-            false,
-        ) else {
-            // Computing off the UI thread: the lookup shows its loading row
-            // meanwhile, so the previous lookup's items cannot be committed.
-            self.show_loading_lookup(TextSize::new(prefix_start as u32), explicit);
-            return;
+        let (mut items, analysis_file) = match analysis_file {
+            Some((analysis, file)) => {
+                let Some(items) = self.python_completion_candidates(
+                    &analysis,
+                    &file,
+                    caret,
+                    prefix_start,
+                    explicit,
+                    second_press,
+                    false,
+                ) else {
+                    // Computing off the UI thread: the lookup shows its loading row
+                    // meanwhile, so the previous lookup's items cannot be committed.
+                    self.show_loading_lookup(TextSize::new(prefix_start as u32), explicit);
+                    return;
+                };
+                (items, Some((analysis, file)))
+            }
+            None => {
+                // A large file while typing: the worker analyses its text.
+                let Some(lookup) = self.large_file_lookup(i, prefix_start) else {
+                    self.show_loading_lookup(TextSize::new(prefix_start as u32), explicit);
+                    return;
+                };
+                let completion_worker::Found::Items(items) = &lookup.found else {
+                    return;
+                };
+                // The import lookup needs a file of exactly this text.
+                let analysis = self.project.as_ref().map(|p| p.analysis.clone());
+                let file = lookup
+                    .file
+                    .clone()
+                    .filter(|file| *file.text == *text)
+                    .or_else(|| {
+                        let path = self.tabs[i].state.path.as_deref()?;
+                        analysis
+                            .as_ref()?
+                            .file_for_path(path)
+                            .filter(|file| *file.text == *text)
+                    });
+                (items.clone(), analysis.zip(file))
+            }
         };
+        // Live/postfix templates and the import lookup apply in code only.
+        let in_code =
+            !before[prefix_start..].is_empty()
+                && self.tabs[i].state.completion_context_at(caret).is_code();
         let tab = &self.tabs[i];
         let prefix = &before[prefix_start..];
         // Live and postfix templates only apply in code (not comments, strings or new names).
-        if !prefix.is_empty() && features::completion_context(&text, caret).is_code() {
+        if !prefix.is_empty() && in_code {
             if prefix_start > 0 && before.as_bytes()[prefix_start - 1] == b'.' {
                 if templates::expression_before_dot(&text, prefix_start - 1).is_some() {
                     for t in templates::matching_postfix(prefix).into_iter().filter(|t| {
@@ -3423,16 +3462,21 @@ impl IdeApp {
             rect: None,
             explicit,
         };
-        if let Some(with_project) = import_scope {
+        if let (Some(with_project), Some((analysis, file))) =
+            (import_scope, analysis_file.clone())
+        {
             self.start_import_completion(analysis, file, caret, with_project, false);
-        } else if self.settings.code_style.show_import_popup
+        } else if import_scope.is_none()
+            && self.settings.code_style.show_import_popup
             && (if explicit {
                 !prefix.is_empty()
             } else {
                 prefix.chars().count() >= 3
             })
-            && features::completion_context(&text, caret).is_code()
+            && analysis_file.is_some()
+            && in_code
         {
+            let (analysis, file) = analysis_file.unwrap();
             self.start_import_completion(analysis, file, caret, true, true);
         } else if explicit && !self.completion.visible {
             self.set_status("No suggestions");
@@ -3443,15 +3487,18 @@ impl IdeApp {
     /// Completion › "Show suggestions as you type" is on and the caret is in
     /// code (not in a comment, string, number or a name being defined, nor
     /// in a name being renamed in place).
-    fn completion_auto_popup_allowed(&self, i: usize) -> bool {
-        let Some(tab) = self.tabs.get(i) else {
+    fn completion_auto_popup_allowed(&mut self, i: usize) -> bool {
+        if self.tabs.get(i).is_none()
+            || !self.background_features().completion_popup
+            || self.inplace_rename_in(i)
+        {
             return false;
-        };
-        self.background_features().completion_popup
-            && !self.inplace_rename_in(i)
-            && (features::completion_context(&tab.state.doc.text(), tab.state.primary().head())
-                .allows_auto_popup()
-                || doctest_ui::is_doctest_prompt(&tab.state.doc.text(), tab.state.primary().head()))
+        }
+        // Token-level checks only (a large file lexes the caret's line).
+        let state = &mut self.tabs[i].state;
+        let caret = state.primary().head();
+        state.completion_context_at(caret).allows_auto_popup()
+            || doctest_ui::is_doctest_prompt_at(state, caret)
     }
 
     /// Ctrl+Shift+Space: completion ranked by the expected type at the caret.
@@ -9173,7 +9220,8 @@ impl IdeApp {
             && self.settings.completion.show_parameter_info
             && (typed.ends_with('(')
                 || typed.ends_with(',')
-                || (self.param_info.is_some() && self.param_info_at != here))
+                || ((self.param_info.is_some() || self.parameter_info_ui.lookup_pending())
+                    && self.param_info_at != here))
         {
             self.update_param_info(false);
         }

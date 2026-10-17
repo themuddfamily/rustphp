@@ -53,6 +53,10 @@ impl ParameterInfoUi {
         select(help, index);
         self.manual = Some(help.label.clone());
     }
+    /// Whether a background lookup is following the caret.
+    pub(super) fn lookup_pending(&self) -> bool {
+        self.job.is_some()
+    }
     fn clear(&mut self) {
         self.key = None;
         self.manual = None;
@@ -82,7 +86,6 @@ impl IdeApp {
         // text into the analysis, inferring the call) runs off the UI thread
         // and the popup shows the previous result meanwhile.
         if !explicit
-            && self.param_info.is_some()
             && usize::from(self.tabs[i].state.doc.len())
                 >= super::analysis_jobs::BACKGROUND_SYNC_BYTES
             && self.start_parameter_info_lookup(i)
@@ -184,7 +187,6 @@ impl IdeApp {
             state.primary().head(),
         ) != at
             || state.doc.identity() != document
-            || self.param_info.is_none()
         {
             return;
         }

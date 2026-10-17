@@ -52,7 +52,8 @@ impl IdeApp {
         let groups: Vec<_> = if crumbs.is_empty() {
             Vec::new()
         } else {
-            let root = tab.state.syntax().syntax_node();
+            // The tree the crumbs came from (a large file's may lag a keystroke).
+            let root = tab.state.frame_syntax().syntax_node();
             crumbs
                 .iter()
                 .map(|(_, range)| siblings(&root, *range))
