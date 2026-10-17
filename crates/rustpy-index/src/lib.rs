@@ -29,6 +29,7 @@ pub use build::{
 pub use extract::{declared_bases, extract, DunderAll, FileSymbols, Symbol, SymbolKind};
 pub use hash::ContentHash;
 pub use index::{
-    ClassBases, FileBases, ImportCandidate, IndexKind, IndexMeta, RootKind, SearchOptions, SymbolHit, SymbolIndex,
+    ClassBases, FileBases, ImportCandidate, IndexKind, IndexMeta, RootKind, SearchOptions,
+    SymbolHit, SymbolIndex,
 };
 pub use store::{IndexError, IndexStore, StagedIndex, StoredIndex};

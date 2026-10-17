@@ -91,7 +91,10 @@ impl EnumModel {
     }
     /// Every member name, aliases included, in declaration order.
     pub fn names(&self) -> Vec<SmolStr> {
-        self.entries.iter().map(|entry| entry.name.clone()).collect()
+        self.entries
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect()
     }
     pub fn is_member(&self, name: &str) -> bool {
         self.entry(name).is_some()
@@ -145,7 +148,9 @@ impl EnumModel {
             return MemberValue::Unknown;
         }
         match self.data {
-            Data::Str => return MemberValue::Literal(LiteralValue::Str(name.to_lowercase().into())),
+            Data::Str => {
+                return MemberValue::Literal(LiteralValue::Str(name.to_lowercase().into()))
+            }
             Data::MixStr => return MemberValue::Str,
             Data::Opaque => return MemberValue::Unknown,
             Data::Plain | Data::Int => {}
@@ -286,10 +291,9 @@ impl EnumModel {
             }
         }
         if let ast::Expr::Call(call) = &value {
-            if call
-                .callee()
-                .is_some_and(|callee| enum_symbol(file, &callee, imports).as_deref() == Some("auto"))
-            {
+            if call.callee().is_some_and(|callee| {
+                enum_symbol(file, &callee, imports).as_deref() == Some("auto")
+            }) {
                 if call
                     .arg_list()
                     .is_some_and(|arguments| arguments.args().next().is_some())
@@ -309,7 +313,11 @@ impl EnumModel {
             Some(literal) => self.push(name.into(), MemberValue::Literal(literal), None),
             None => {
                 let key = structural_key(&value, 0);
-                self.push(name.into(), MemberValue::Expression(value.text_range()), key);
+                self.push(
+                    name.into(),
+                    MemberValue::Expression(value.text_range()),
+                    key,
+                );
             }
         }
     }
@@ -595,8 +603,14 @@ fn scan_class(
                     }
                 } else {
                     let base_declaration = class_declaration(owner, &base_class)?;
-                    match scan_class(owner, &base_declaration, base_class, imports, depth + 1, budget)
-                    {
+                    match scan_class(
+                        owner,
+                        &base_declaration,
+                        base_class,
+                        imports,
+                        depth + 1,
+                        budget,
+                    ) {
                         Some(base) => {
                             // Enums with members cannot be extended.
                             if !base.entries.is_empty() {
@@ -792,11 +806,12 @@ fn functional(
         _ => return None,
     };
     let arguments = call.arg_list()?;
-    if arguments
-        .args()
-        .take(64)
-        .any(|argument| !matches!(argument, ast::AnyArg::Positional(_) | ast::AnyArg::Keyword(_)))
-    {
+    if arguments.args().take(64).any(|argument| {
+        !matches!(
+            argument,
+            ast::AnyArg::Positional(_) | ast::AnyArg::Keyword(_)
+        )
+    }) {
         return None;
     }
     let positional: Vec<_> = arguments.positional().take(3).collect();
@@ -848,10 +863,12 @@ fn functional(
         }
         _ => Vec::new(),
     };
-    if elements
-        .iter()
-        .any(|element| matches!(element.clone().unparen(), ast::Expr::Tuple(_) | ast::Expr::List(_)))
-    {
+    if elements.iter().any(|element| {
+        matches!(
+            element.clone().unparen(),
+            ast::Expr::Tuple(_) | ast::Expr::List(_)
+        )
+    }) {
         for pair in elements {
             let pair: Vec<_> = match pair.unparen() {
                 ast::Expr::Tuple(tuple) => tuple.elements().take(3).collect(),
@@ -861,7 +878,13 @@ fn functional(
             if pair.len() != 2 {
                 return None;
             }
-            model.declare(file, string_of(&pair[0])?, pair[1].clone(), &mut Vec::new(), imports);
+            model.declare(
+                file,
+                string_of(&pair[0])?,
+                pair[1].clone(),
+                &mut Vec::new(),
+                imports,
+            );
         }
         return Some(model);
     }

@@ -87,7 +87,11 @@ impl IdeApp {
             .selected_text(&settings.connection_kind)
             .show_ui(ui, |ui| {
                 for kind in ["embedded", "local", "managed", "remote", "ssh", "docker"] {
-                    ui.selectable_value(&mut settings.connection_kind, kind.into(), crate::i18n::tr_static(kind));
+                    ui.selectable_value(
+                        &mut settings.connection_kind,
+                        kind.into(),
+                        crate::i18n::tr_static(kind),
+                    );
                 }
             });
         for (label, value) in [

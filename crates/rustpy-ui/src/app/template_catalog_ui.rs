@@ -105,8 +105,7 @@ pub(super) fn loaded_library_names(
     caret: usize,
     catalog: &Catalog,
 ) -> Vec<(String, &'static str, CompletionKind)> {
-    let Some(library) = rustpy_semantic::framework_templates::load_from_library(text, caret)
-    else {
+    let Some(library) = rustpy_semantic::framework_templates::load_from_library(text, caret) else {
         return Vec::new();
     };
     let Some((_, tags, filters)) = catalog
@@ -380,7 +379,10 @@ mod tests {
             names("{% load show_menu | from custom %}"),
             ["shout", "show_menu", "show_tree"]
         );
-        assert_eq!(names("{% load | from humanize %}"), ["intcomma", "naturaltime"]);
+        assert_eq!(
+            names("{% load | from humanize %}"),
+            ["intcomma", "naturaltime"]
+        );
         // Unknown or not yet typed library: no names, and never library names.
         assert!(names("{% load | from missing %}").is_empty());
         assert!(names("{% load a| from %}").is_empty());

@@ -687,7 +687,9 @@ fn fastapi_response_model_resolves_real_package_layout_inside_project_venv() {
         problems("@router.post('/x', response_model=Other)\nasync def f() -> Item:\n    pass\n"),
         ["Return annotation 'Item' conflicts with response_model 'Other'"]
     );
-    assert!(problems("@api.get('/x', response_model=Item)\ndef f() -> Item:\n    pass\n").is_empty());
+    assert!(
+        problems("@api.get('/x', response_model=Item)\ndef f() -> Item:\n    pass\n").is_empty()
+    );
 }
 #[test]
 fn django_orm_lookups_report_unknown_fields_on_fully_declared_models() {
@@ -709,7 +711,9 @@ fn django_orm_lookups_report_unknown_fields_on_fully_declared_models() {
         ],
         "{p:?}"
     );
-    assert!(rustpy_analysis::inspections::infrastructure::inspection("PyDjangoOrmLookup").is_some());
+    assert!(
+        rustpy_analysis::inspections::infrastructure::inspection("PyDjangoOrmLookup").is_some()
+    );
 }
 #[test]
 fn django_orm_lookups_check_q_keywords_and_select_related_cardinality() {

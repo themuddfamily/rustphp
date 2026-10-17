@@ -661,10 +661,19 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            expand_macros("$PV_TOOLS_SDK$/bin --root=$PROJECT_DIR$ $PV_UNDEFINED$", &ctx),
+            expand_macros(
+                "$PV_TOOLS_SDK$/bin --root=$PROJECT_DIR$ $PV_UNDEFINED$",
+                &ctx
+            ),
             "/opt/pv-tools-sdk/bin --root=/actual $PV_UNDEFINED$"
         );
-        let inv = build("$PV_TOOLS_SDK$/bin/tool", "$FilePath$", "$PV_TOOLS_SDK$", &ctx).unwrap();
+        let inv = build(
+            "$PV_TOOLS_SDK$/bin/tool",
+            "$FilePath$",
+            "$PV_TOOLS_SDK$",
+            &ctx,
+        )
+        .unwrap();
         assert_eq!(inv.program, PathBuf::from("/opt/pv-tools-sdk/bin/tool"));
         assert_eq!(inv.working_dir, Some(PathBuf::from("/opt/pv-tools-sdk")));
     }

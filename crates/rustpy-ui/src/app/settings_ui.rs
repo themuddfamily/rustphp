@@ -2084,7 +2084,10 @@ impl IdeApp {
                 ("This window", rustpy_settings::OpenProjectIn::CurrentWindow),
                 ("New window", rustpy_settings::OpenProjectIn::NewWindow),
             ] {
-                if ui.selectable_label(cur == v, crate::i18n::tr_static(label)).clicked() {
+                if ui
+                    .selectable_label(cur == v, crate::i18n::tr_static(label))
+                    .clicked()
+                {
                     self.settings.set_open_project_in(v);
                 }
             }
@@ -2541,7 +2544,10 @@ impl IdeApp {
                 ("All", rustpy_settings::StripTrailing::All),
             ] {
                 if ui
-                    .selectable_label(e.strip_trailing_spaces_on_save == v, crate::i18n::tr_static(label))
+                    .selectable_label(
+                        e.strip_trailing_spaces_on_save == v,
+                        crate::i18n::tr_static(label),
+                    )
                     .clicked()
                 {
                     e.strip_trailing_spaces_on_save = v;
@@ -2908,7 +2914,10 @@ impl IdeApp {
                 ("Double", "double"),
                 ("Single", "single"),
             ] {
-                if ui.selectable_label(cs.quote_style == v, crate::i18n::tr_static(label)).clicked() {
+                if ui
+                    .selectable_label(cs.quote_style == v, crate::i18n::tr_static(label))
+                    .clicked()
+                {
                     cs.quote_style = v.into();
                 }
             }
@@ -2935,7 +2944,10 @@ impl IdeApp {
                 ("autopep8", "autopep8"),
                 ("yapf", "yapf"),
             ] {
-                if ui.selectable_label(cs.formatter == v, crate::i18n::tr_static(label)).clicked() {
+                if ui
+                    .selectable_label(cs.formatter == v, crate::i18n::tr_static(label))
+                    .clicked()
+                {
                     cs.formatter = v.into();
                 }
             }

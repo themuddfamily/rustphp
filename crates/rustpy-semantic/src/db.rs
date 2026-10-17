@@ -1027,11 +1027,14 @@ impl Analysis {
         } else {
             None
         };
-        let settled = stamp.as_ref().and_then(|stamp| stamp.mtime).is_some_and(|mtime| {
-            SystemTime::now()
-                .duration_since(mtime)
-                .is_ok_and(|age| age > RACY_STAMP)
-        });
+        let settled = stamp
+            .as_ref()
+            .and_then(|stamp| stamp.mtime)
+            .is_some_and(|mtime| {
+                SystemTime::now()
+                    .duration_since(mtime)
+                    .is_ok_and(|age| age > RACY_STAMP)
+            });
         if library && settled && stamp == f.disk_stamp && f.stable_stamp.load(Ordering::Relaxed) {
             f.checked_ms.store(now, Ordering::Relaxed);
             return Some(f);

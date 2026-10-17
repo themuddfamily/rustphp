@@ -213,7 +213,11 @@ impl IdeApp {
                             ),
                             (rustpy_settings::ReformatOnPaste::Reformat, "Reformat"),
                         ] {
-                            ui.selectable_value(&mut e.reformat_on_paste, value, crate::i18n::tr_static(label));
+                            ui.selectable_value(
+                                &mut e.reformat_on_paste,
+                                value,
+                                crate::i18n::tr_static(label),
+                            );
                         }
                     });
                 ui.checkbox(
@@ -558,7 +562,11 @@ impl IdeApp {
         ui.horizontal(|ui| {
             ui.label("Line separator for new files");
             for separator in ["preserve", "LF", "CRLF", "CR"] {
-                ui.selectable_value(&mut e.new_line_separator, separator.into(), crate::i18n::tr_static(separator));
+                ui.selectable_value(
+                    &mut e.new_line_separator,
+                    separator.into(),
+                    crate::i18n::tr_static(separator),
+                );
             }
         });
         for rule in &mut e.encoding_rules {

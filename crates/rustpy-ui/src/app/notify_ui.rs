@@ -276,7 +276,8 @@ impl IdeApp {
     /// The balloons follow the settings (the Notifications page, Cancel, Import).
     pub(super) fn sync_notification_groups(&mut self) {
         if *self.notifications.settings() != self.settings.notifications {
-            self.notifications.set_settings(&self.settings.notifications);
+            self.notifications
+                .set_settings(&self.settings.notifications);
         }
     }
 
@@ -374,7 +375,8 @@ impl IdeApp {
             }
             NotificationEvent::DisableGroup(g) => {
                 self.change_setting_now(|s| {
-                    s.notifications.set_display(&g, NotificationDisplay::NoPopup)
+                    s.notifications
+                        .set_display(&g, NotificationDisplay::NoPopup)
                 });
                 self.set_status(format!(
                     "\"{g}\" notifications now only go to the Notifications tool window"

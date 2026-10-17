@@ -294,7 +294,10 @@ impl IdeApp {
                         ("Help Topics", Guide::Topics),
                         ("Accessibility", Guide::Accessibility),
                     ] {
-                        if ui.selectable_label(guide == page, crate::i18n::tr_static(label)).clicked() {
+                        if ui
+                            .selectable_label(guide == page, crate::i18n::tr_static(label))
+                            .clicked()
+                        {
                             self.help_workspace.guide = Some(page);
                         }
                     }

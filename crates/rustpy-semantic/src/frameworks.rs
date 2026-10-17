@@ -396,7 +396,13 @@ fn model_of(inf: &Inferer<'_>, file: &Arc<FileInfo>, class: &ClassRef) -> Option
 pub fn model_member(inf: &Inferer<'_>, class: &ClassRef, name: &str) -> Option<Type> {
     if !matches!(
         name,
-        "objects" | "_default_manager" | "_base_manager" | "DoesNotExist" | "MultipleObjectsReturned" | "pk" | "id"
+        "objects"
+            | "_default_manager"
+            | "_base_manager"
+            | "DoesNotExist"
+            | "MultipleObjectsReturned"
+            | "pk"
+            | "id"
     ) {
         return None;
     }
@@ -1153,8 +1159,7 @@ fn model_shape(db: &Analysis, model: &Model) -> ModelShape {
                 };
                 // A call the model scan did not recognise may be a third-party field,
                 // a generic relation or a manager adding annotations.
-                if let (Some(ast::Expr::Name(target)), Some(ast::Expr::Call(_))) = (target, value)
-                {
+                if let (Some(ast::Expr::Name(target)), Some(ast::Expr::Call(_))) = (target, value) {
                     let name = target.name_text();
                     if !model.fields.iter().any(|field| field.name == name) {
                         shape.closed = false;
@@ -1194,7 +1199,8 @@ fn chain_names(
         for arg in call.arg_list()?.args() {
             match arg {
                 ast::AnyArg::Keyword(keyword) => out.push(keyword.name_text()),
-                ast::AnyArg::Positional(_) if matches!(method.as_str(), "values" | "values_list") => {}
+                ast::AnyArg::Positional(_)
+                    if matches!(method.as_str(), "values" | "values_list") => {}
                 _ => return None,
             }
         }
@@ -1204,7 +1210,9 @@ fn chain_names(
         ast::Expr::Call(call) => {
             collect(&call, out)?;
             match call.callee()? {
-                ast::Expr::Attribute(attr) => chain_names(db, file, &attr.object()?, out, depth + 1),
+                ast::Expr::Attribute(attr) => {
+                    chain_names(db, file, &attr.object()?, out, depth + 1)
+                }
                 _ => Some(()),
             }
         }
@@ -1247,12 +1255,7 @@ const CONTRIB_LOOKUPS: &[&str] = &[
 /// Keyword paths of `Q(...)` objects in a lookup argument, through `|`/`&`/`^`/`~`
 /// combinations and nested `Q` positionals. Any other expression (subqueries,
 /// helper calls) belongs to a different model and is never entered.
-fn q_paths(
-    file: &FileInfo,
-    expr: ast::Expr,
-    out: &mut Vec<(usize, String)>,
-    budget: &mut usize,
-) {
+fn q_paths(file: &FileInfo, expr: ast::Expr, out: &mut Vec<(usize, String)>, budget: &mut usize) {
     use rustpy_syntax::SyntaxKind;
     if *budget == 0 {
         return;
@@ -1261,7 +1264,10 @@ fn q_paths(
     match expr.unparen() {
         ast::Expr::Binary(binary) => {
             if binary.op().is_some_and(|op| {
-                matches!(op.kind(), SyntaxKind::PIPE | SyntaxKind::AMP | SyntaxKind::CARET)
+                matches!(
+                    op.kind(),
+                    SyntaxKind::PIPE | SyntaxKind::AMP | SyntaxKind::CARET
+                )
             }) {
                 for side in [binary.lhs(), binary.rhs()].into_iter().flatten() {
                     q_paths(file, side, out, budget);
@@ -1287,7 +1293,10 @@ fn q_paths(
             };
             for keyword in args.keywords() {
                 if let Some(name) = keyword.name() {
-                    out.push((usize::from(name.text_range().start()), name.text().to_owned()));
+                    out.push((
+                        usize::from(name.text_range().start()),
+                        name.text().to_owned(),
+                    ));
                 }
             }
             for positional in args.positional() {
@@ -1307,8 +1316,15 @@ pub fn orm_problems(db: &Analysis, file: &Arc<FileInfo>) -> Vec<OrmProblem> {
     let mut out = Vec::new();
     if file.text.len() > 2 * 1024 * 1024
         || ![
-            "filter(", "exclude(", "get(", "order_by(", "values(", "values_list(", "only(",
-            "defer(", "_related(",
+            "filter(",
+            "exclude(",
+            "get(",
+            "order_by(",
+            "values(",
+            "values_list(",
+            "only(",
+            "defer(",
+            "_related(",
         ]
         .iter()
         .any(|needle| file.text.contains(needle))
@@ -1352,20 +1368,35 @@ pub fn orm_problems(db: &Analysis, file: &Arc<FileInfo>) -> Vec<OrmProblem> {
                 .any(|other| {
                     let relates = other.fields.iter().filter(|f| targets(f, model, other));
                     let templated = relates.clone().any(|field| {
-                        field.reverse.iter().chain(&field.query_name).any(|name| name.contains("%("))
+                        field
+                            .reverse
+                            .iter()
+                            .chain(&field.query_name)
+                            .any(|name| name.contains("%("))
                     });
                     let relates = relates.count() > 0;
                     templated
                         || (relates && shape(other).templated)
-                        || shape(other).bases.iter().any(|base| base == model.class.name.as_str())
+                        || shape(other)
+                            .bases
+                            .iter()
+                            .any(|base| base == model.class.name.as_str())
                 })
             && !model.fields.iter().any(|field| {
                 targets(field, model, model)
-                    && field.reverse.iter().chain(&field.query_name).any(|name| name.contains("%("))
+                    && field
+                        .reverse
+                        .iter()
+                        .chain(&field.query_name)
+                        .any(|name| name.contains("%("))
             })
     };
     let root = file.parse.syntax_node();
-    for call in root.descendants().filter_map(ast::CallExpr::cast).take(4096) {
+    for call in root
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+        .take(4096)
+    {
         let Some(ast::Expr::Attribute(attr)) = call.callee() else {
             continue;
         };
@@ -1384,7 +1415,10 @@ pub fn orm_problems(db: &Analysis, file: &Arc<FileInfo>) -> Vec<OrmProblem> {
         if mode == PathMode::Lookup {
             for keyword in args.keywords() {
                 if let Some(name) = keyword.name() {
-                    paths.push((usize::from(name.text_range().start()), name.text().to_owned()));
+                    paths.push((
+                        usize::from(name.text_range().start()),
+                        name.text().to_owned(),
+                    ));
                 }
             }
             let mut budget = 256;
@@ -1505,9 +1539,7 @@ pub fn orm_problems(db: &Analysis, file: &Arc<FileInfo>) -> Vec<OrmProblem> {
                             {
                                 out.push(OrmProblem {
                                     range,
-                                    message: format!(
-                                        "Unsupported lookup '{segment}' for {kind}"
-                                    ),
+                                    message: format!("Unsupported lookup '{segment}' for {kind}"),
                                 });
                             }
                             _ => {}
@@ -1776,7 +1808,10 @@ mod orm_path_fixtures {
         let found = problems(
             "class Stamped(models.Model):\n    created = models.DateTimeField()\n    owner = models.ForeignKey(Author, related_name='%(class)s_items', on_delete=models.CASCADE)\n    class Meta:\n        abstract = True\nclass Post(Stamped):\n    body = models.TextField()\nclass Place(models.Model):\n    name = models.CharField(max_length=5)\nclass Restaurant(Place):\n    seats = models.IntegerField()\nclass Item(models.Model):\n    tags = TaggableManager()\nclass Shelf(models.Model):\n    book = models.ForeignKey('library.Missing', on_delete=models.CASCADE)\nPost.objects.filter(created__year=1, anything=2)\nAuthor.objects.filter(post_items__body='x')\nPlace.objects.filter(restaurant__seats=1)\nItem.objects.filter(tags__name='x', zzz=1)\nShelf.objects.filter(book__whatever=1)\nShelf.objects.filter(shelf_typo=1)",
         );
-        assert_eq!(found, ["shelf_typo: Cannot resolve 'shelf_typo' into a field of 'Shelf'"]);
+        assert_eq!(
+            found,
+            ["shelf_typo: Cannot resolve 'shelf_typo' into a field of 'Shelf'"]
+        );
     }
     #[test]
     fn every_path_segment_navigates_to_its_declaration() {
@@ -1923,15 +1958,12 @@ pub fn complete(
                 continue;
             };
             if origin(file, &object).as_deref() == Some("django.conf.settings") {
-                for source in project_sources(db)
-                    .into_iter()
-                    .filter(|source| {
-                        source
-                            .module_name
-                            .as_ref()
-                            .is_some_and(|name| name.split('.').any(|part| part == "settings"))
-                    })
-                {
+                for source in project_sources(db).into_iter().filter(|source| {
+                    source
+                        .module_name
+                        .as_ref()
+                        .is_some_and(|name| name.split('.').any(|part| part == "settings"))
+                }) {
                     for binding in source
                         .scopes
                         .bindings
@@ -2040,15 +2072,12 @@ pub fn definition(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<
             .as_deref()
             == Some("django.conf.settings")
         {
-            for source in project_sources(db)
-                .into_iter()
-                .filter(|source| {
-                    source
-                        .module_name
-                        .as_ref()
-                        .is_some_and(|name| name.split('.').any(|part| part == "settings"))
-                })
-            {
+            for source in project_sources(db).into_iter().filter(|source| {
+                source
+                    .module_name
+                    .as_ref()
+                    .is_some_and(|name| name.split('.').any(|part| part == "settings"))
+            }) {
                 if let Some(binding) = source
                     .scopes
                     .bindings
@@ -2574,10 +2603,16 @@ mod route_name_definitions {
         let views = "from django.urls import reverse, reverse_lazy\nreverse('blog:detail')\nreverse_lazy('index')\nreverse('shop:index')\nreverse('missing')\n";
         let files = [("/p/blog/urls.py", urls), ("/p/blog/views.py", views)];
         let found = |needle| target(&files, "/p/blog/views.py", needle);
-        assert_eq!(found("'blog:detail'").as_deref(), Some("/p/blog/urls.py:'detail'"));
+        assert_eq!(
+            found("'blog:detail'").as_deref(),
+            Some("/p/blog/urls.py:'detail'")
+        );
         assert_eq!(found("'index'").as_deref(), Some("/p/blog/urls.py:'index'"));
         // A namespace from an include() elsewhere still reaches the short name.
-        assert_eq!(found("'shop:index'").as_deref(), Some("/p/blog/urls.py:'index'"));
+        assert_eq!(
+            found("'shop:index'").as_deref(),
+            Some("/p/blog/urls.py:'index'")
+        );
         assert_eq!(found("'missing'"), None);
 
         let app = "from flask import Flask, Blueprint, url_for\napp = Flask(__name__)\nauth = Blueprint('auth', __name__)\n@auth.route('/login')\ndef login(): pass\n@app.route('/')\ndef index():\n    return url_for('auth.login') + url_for('index')\n";

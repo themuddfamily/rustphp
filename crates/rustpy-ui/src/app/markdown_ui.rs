@@ -398,7 +398,10 @@ impl IdeApp {
                 ("Split", MarkdownMode::Split),
                 ("Preview", MarkdownMode::PreviewOnly),
             ] {
-                if ui.selectable_label(new_mode == mode, crate::i18n::tr_static(label)).clicked() {
+                if ui
+                    .selectable_label(new_mode == mode, crate::i18n::tr_static(label))
+                    .clicked()
+                {
                     new_mode = mode;
                 }
             }
@@ -658,7 +661,10 @@ impl IdeApp {
                     ("Split", MarkdownMode::Split),
                     ("Preview", MarkdownMode::PreviewOnly),
                 ] {
-                    if ui.selectable_label(new_mode == m, crate::i18n::tr_static(label)).clicked() {
+                    if ui
+                        .selectable_label(new_mode == m, crate::i18n::tr_static(label))
+                        .clicked()
+                    {
                         new_mode = m;
                     }
                 }

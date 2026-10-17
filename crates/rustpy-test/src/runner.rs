@@ -1696,30 +1696,70 @@ def test_never_runs_with_x():
         // pytest / unittest / doctest / nose / tox: the reporter script.
         assert_eq!(
             runtime_types_args(
-                &strings(&["-u", "/r/reporter.py", "--framework", "pytest", "--", "-k", "x"]),
+                &strings(&[
+                    "-u",
+                    "/r/reporter.py",
+                    "--framework",
+                    "pytest",
+                    "--",
+                    "-k",
+                    "x"
+                ]),
                 c,
                 root
             ),
             strings(&[
-                "-u", "/r/rustpy_typecollect.py", out, "/p", "/r/reporter.py", "--framework",
-                "pytest", "--", "-k", "x"
+                "-u",
+                "/r/rustpy_typecollect.py",
+                out,
+                "/p",
+                "/r/reporter.py",
+                "--framework",
+                "pytest",
+                "--",
+                "-k",
+                "x"
             ])
         );
         // behave and Trial: runner modules.
         assert_eq!(
-            runtime_types_args(&strings(&["-u", "-m", "behave", "--format", "plain"]), c, root),
+            runtime_types_args(
+                &strings(&["-u", "-m", "behave", "--format", "plain"]),
+                c,
+                root
+            ),
             strings(&[
-                "-u", "/r/rustpy_typecollect.py", out, "/p", "-m", "behave", "--format", "plain"
+                "-u",
+                "/r/rustpy_typecollect.py",
+                out,
+                "/p",
+                "-m",
+                "behave",
+                "--format",
+                "plain"
             ])
         );
         assert_eq!(
             runtime_types_args(&strings(&["-u", "-m", "twisted.trial", "t.py"]), c, root),
-            strings(&["-u", "/r/rustpy_typecollect.py", out, "/p", "-m", "twisted.trial", "t.py"])
+            strings(&[
+                "-u",
+                "/r/rustpy_typecollect.py",
+                out,
+                "/p",
+                "-m",
+                "twisted.trial",
+                "t.py"
+            ])
         );
         // Debug-failed-tests bootstrap wraps the runner; the collector wraps the bootstrap.
         assert_eq!(
             runtime_types_args(
-                &strings(&["-u", "/r/rustpy_debug_test_bootstrap.py", "unittest", "/r/reporter.py"]),
+                &strings(&[
+                    "-u",
+                    "/r/rustpy_debug_test_bootstrap.py",
+                    "unittest",
+                    "/r/reporter.py"
+                ]),
                 c,
                 root
             ),
@@ -1740,7 +1780,11 @@ def test_never_runs_with_x():
         let Some(py) = python() else { return };
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        std::fs::write(root.join("calc.py"), "def double(value):\n    return value * 2\n").unwrap();
+        std::fs::write(
+            root.join("calc.py"),
+            "def double(value):\n    return value * 2\n",
+        )
+        .unwrap();
         std::fs::write(
             root.join("test_calc.py"),
             "import unittest\nfrom calc import double\n\nclass Case(unittest.TestCase):\n    def test_double(self):\n        self.assertEqual(double(21), 42)\n        self.assertEqual(double('a'), 'aa')\n",
@@ -1763,15 +1807,21 @@ def test_never_runs_with_x():
         // The reporter still reports through the collector.
         assert_eq!(
             results_of(&events),
-            vec![("test_calc.py::Case::test_double".to_string(), Outcome::Passed)],
+            vec![(
+                "test_calc.py::Case::test_double".to_string(),
+                Outcome::Passed
+            )],
             "{events:#?}"
         );
-        let text =
-            std::fs::read_to_string(rustpy_run::typecollect::output_path(&root)).unwrap();
+        let text = std::fs::read_to_string(rustpy_run::typecollect::output_path(&root)).unwrap();
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
         let key = format!("{}::double", root.join("calc.py").display());
         let entry = &json["functions"][&key];
-        assert_eq!(entry["params"]["value"], serde_json::json!(["int", "str"]), "{text}");
+        assert_eq!(
+            entry["params"]["value"],
+            serde_json::json!(["int", "str"]),
+            "{text}"
+        );
         assert_eq!(entry["return"], serde_json::json!(["int", "str"]), "{text}");
         // Off by default: no collector on the command line.
         let mut plain = TestRun::start_with(
@@ -1784,7 +1834,11 @@ def test_never_runs_with_x():
             &TestRunOptions::default(),
         )
         .unwrap();
-        assert!(!plain.command_line.contains("typecollect"), "{}", plain.command_line);
+        assert!(
+            !plain.command_line.contains("typecollect"),
+            "{}",
+            plain.command_line
+        );
         run_to_end(&mut plain);
     }
 

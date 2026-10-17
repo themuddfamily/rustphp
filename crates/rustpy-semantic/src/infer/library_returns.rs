@@ -52,7 +52,11 @@ impl LibraryReturns {
 /// installed-package directories (also inside an in-project virtual environment).
 pub(crate) fn library_path(db: &Analysis, path: &Path) -> bool {
     path.starts_with("<typeshed>")
-        || db.resolver.search_paths.iter().any(|root| path.starts_with(root))
+        || db
+            .resolver
+            .search_paths
+            .iter()
+            .any(|root| path.starts_with(root))
         || path.components().any(|part| {
             matches!(
                 part.as_os_str().to_str(),
@@ -153,9 +157,9 @@ impl Inferer<'_> {
             }
             Type::Overloaded(all) => all.iter().all(|s| signature(s, budget)),
             Type::Super { receiver, .. } => self.session_independent(receiver, budget),
-            Type::ParameterList(params) => {
-                params.iter().all(|p| self.session_independent(&p.ty, budget))
-            }
+            Type::ParameterList(params) => params
+                .iter()
+                .all(|p| self.session_independent(&p.ty, budget)),
             Type::Concatenate(items, _) => {
                 items.iter().all(|t| self.session_independent(t, budget))
             }

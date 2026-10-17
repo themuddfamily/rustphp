@@ -281,7 +281,12 @@ impl HierarchyIndex {
     }
 
     /// The resolved base edges declared in `files[at]`.
-    fn edges_of(&self, db: &Analysis, file: &Arc<FileInfo>, at: usize) -> Arc<Vec<(ClassRef, ClassRef)>> {
+    fn edges_of(
+        &self,
+        db: &Analysis,
+        file: &Arc<FileInfo>,
+        at: usize,
+    ) -> Arc<Vec<(ClassRef, ClassRef)>> {
         if let Some(edges) = self.edges.lock().get(&at) {
             return edges.clone();
         }

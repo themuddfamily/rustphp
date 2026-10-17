@@ -578,7 +578,9 @@ fn store_path(
     project: &Path,
     path: &Path,
 ) -> PathBuf {
-    if path.starts_with(project) || rustpy_settings::path_variables::leading_variable(&path.to_string_lossy()).is_some() {
+    if path.starts_with(project)
+        || rustpy_settings::path_variables::leading_variable(&path.to_string_lossy()).is_some()
+    {
         return relativize(project, path);
     }
     if let Some((collapsed, depth)) = vars.collapse(path, None) {
@@ -606,8 +608,12 @@ pub fn undefined_path_variables(project: &Path, other_macro: &dyn Fn(&str) -> bo
         ProjectModel::path_for(project),
         crate::config::RunConfigStore::path_for(project),
     ] {
-        let Ok(bytes) = std::fs::read(&file) else { continue };
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            continue;
+        };
         out.extend(vars.undefined_in_json(&value, other_macro));
     }
     out.sort();
@@ -1060,7 +1066,10 @@ mod path_variable_tests {
         assert_eq!(resolve_stored(&vars, &project, &stored), interpreter);
         // A sibling below the variable's folder level stays relative.
         let sibling = base.join("work").join("lib");
-        assert_eq!(store_path(&vars, &project, &sibling), PathBuf::from("../lib"));
+        assert_eq!(
+            store_path(&vars, &project, &sibling),
+            PathBuf::from("../lib")
+        );
         // Inside the project: relative as before.
         assert_eq!(
             store_path(&vars, &project, &project.join("src")),
@@ -1083,7 +1092,10 @@ mod path_variable_tests {
         )
         .unwrap();
         let mut model = ProjectModel::try_load(&project).unwrap();
-        assert_eq!(model.sdk, Some(PathBuf::from("$PV_NOT_DEFINED$/bin/python")));
+        assert_eq!(
+            model.sdk,
+            Some(PathBuf::from("$PV_NOT_DEFINED$/bin/python"))
+        );
         assert_eq!(model.source_roots, vec![project.join("src")]);
         model.test_roots.push(project.join("tests"));
         model.save(&project).unwrap();

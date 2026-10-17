@@ -24,7 +24,11 @@ pub(super) fn show(ui: &mut egui::Ui, settings: &mut TabPolicySettings) {
             (TabOpeningOrder::AfterCurrent, "After current tab"),
             (TabOpeningOrder::Alphabetical, "In alphabetical order"),
         ] {
-            ui.selectable_value(&mut settings.opening_order, value, crate::i18n::tr_static(name));
+            ui.selectable_value(
+                &mut settings.opening_order,
+                value,
+                crate::i18n::tr_static(name),
+            );
         }
     });
     ui.checkbox(

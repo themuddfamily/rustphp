@@ -117,9 +117,11 @@ impl Inferer<'_> {
             ("<typeshed>/collections.pyi", Some("collections"), "namedtuple") => {
                 FactoryKind::CollectionsTuple
             }
-            ("<typeshed>/enum.pyi", Some("enum"), "Enum" | "IntEnum" | "StrEnum" | "Flag" | "IntFlag") => {
-                FactoryKind::Enum
-            }
+            (
+                "<typeshed>/enum.pyi",
+                Some("enum"),
+                "Enum" | "IntEnum" | "StrEnum" | "Flag" | "IntFlag",
+            ) => FactoryKind::Enum,
             ("<typeshed>/typing.pyi", Some("typing"), "TypedDict") if typed_dict => {
                 FactoryKind::TypedDict
             }
@@ -211,7 +213,9 @@ impl Inferer<'_> {
                 Type::Class(base, _) => Type::Instance(base, Vec::new()),
                 _ => return None,
             };
-            let range = positional.get(1).map_or(call.text_range(), |names| names.text_range());
+            let range = positional
+                .get(1)
+                .map_or(call.text_range(), |names| names.text_range());
             return Some(FactoryModel {
                 file: file.clone(),
                 class,
@@ -592,7 +596,12 @@ impl Inferer<'_> {
         if matches!(model.kind, FactoryKind::NewType | FactoryKind::Enum) {
             return None;
         }
-        Some(self.type_factory_constructor(class)?.signature()?.params.clone())
+        Some(
+            self.type_factory_constructor(class)?
+                .signature()?
+                .params
+                .clone(),
+        )
     }
     pub(super) fn type_factory_construct(&self, class: &ClassRef) -> Option<Type> {
         (self.factory_model(class).is_some() || self.is_enum_class(class))

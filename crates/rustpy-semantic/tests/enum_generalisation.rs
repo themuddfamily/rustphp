@@ -62,12 +62,30 @@ fn non_literal_member_values_keep_member_types() {
 #[test]
 fn non_members_keep_their_own_types() {
     for (source, expected) in [
-        ("from enum import Enum\nclass C(Enum):\n A=1\n def f(self)->int: return 1\nC.f\n", "(self: C) -> int"),
-        ("from enum import Enum\nclass C(Enum):\n A=1\n class N: pass\nC.N\n", "type[N]"),
-        ("from enum import Enum, nonmember\nclass C(Enum):\n A=1\n B=nonmember(3)\nC.B\n", "Literal[3]"),
-        ("from enum import Enum, member\nclass C(Enum):\n A=1\n B=member(3)\nC.B\n", "Literal[C.B]"),
-        ("from enum import Enum, member\nclass C(Enum):\n A=1\n B=member(3)\nC.B.value\n", "Literal[3]"),
-        ("from enum import Enum\nclass C(Enum):\n A=1\n f=lambda self: 1\nC.A\n", "Literal[C.A]"),
+        (
+            "from enum import Enum\nclass C(Enum):\n A=1\n def f(self)->int: return 1\nC.f\n",
+            "(self: C) -> int",
+        ),
+        (
+            "from enum import Enum\nclass C(Enum):\n A=1\n class N: pass\nC.N\n",
+            "type[N]",
+        ),
+        (
+            "from enum import Enum, nonmember\nclass C(Enum):\n A=1\n B=nonmember(3)\nC.B\n",
+            "Literal[3]",
+        ),
+        (
+            "from enum import Enum, member\nclass C(Enum):\n A=1\n B=member(3)\nC.B\n",
+            "Literal[C.B]",
+        ),
+        (
+            "from enum import Enum, member\nclass C(Enum):\n A=1\n B=member(3)\nC.B.value\n",
+            "Literal[3]",
+        ),
+        (
+            "from enum import Enum\nclass C(Enum):\n A=1\n f=lambda self: 1\nC.A\n",
+            "Literal[C.A]",
+        ),
     ] {
         assert_eq!(result(source), expected, "{source}");
     }
@@ -162,6 +180,12 @@ fn exhausted_enum_domains_narrow_to_never() {
 
 #[test]
 fn enum_classes_are_iterables_of_members() {
-    assert_eq!(result("from enum import Enum\nclass C(Enum):\n A=1\nlist(C)\n"), "list[C]");
-    assert_eq!(result("from enum import Enum\nColor=Enum('Color','A B')\nset(Color)\n"), "set[Color]");
+    assert_eq!(
+        result("from enum import Enum\nclass C(Enum):\n A=1\nlist(C)\n"),
+        "list[C]"
+    );
+    assert_eq!(
+        result("from enum import Enum\nColor=Enum('Color','A B')\nset(Color)\n"),
+        "set[Color]"
+    );
 }

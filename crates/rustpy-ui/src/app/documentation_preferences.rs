@@ -100,7 +100,10 @@ impl IdeApp {
                 ("NumPy", "numpy"),
             ] {
                 if ui
-                    .selectable_label(preferences.format_key() == value, crate::i18n::tr_static(label))
+                    .selectable_label(
+                        preferences.format_key() == value,
+                        crate::i18n::tr_static(label),
+                    )
                     .clicked()
                 {
                     preferences.format = value.into();

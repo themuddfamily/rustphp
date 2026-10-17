@@ -294,13 +294,24 @@ fn collect(db: &Analysis, files: &[std::path::PathBuf], template: &Path, sink: &
                         if template.ends_with(Path::new(&name)) {
                             if let Some(args) = call.arg_list() {
                                 for value in args.positional().take(32) {
-                                    dictionary(&file, at, value, 0, &mut |name: String, value: Option<ast::Expr>| {
-                                        sink(name, value, &file, false)
-                                    })
+                                    dictionary(
+                                        &file,
+                                        at,
+                                        value,
+                                        0,
+                                        &mut |name: String, value: Option<ast::Expr>| {
+                                            sink(name, value, &file, false)
+                                        },
+                                    )
                                 }
                                 for keyword in args.keywords().take(256) {
                                     if let Some(name) = keyword.name() {
-                                        sink(name.text().to_string(), keyword.value(), &file, false);
+                                        sink(
+                                            name.text().to_string(),
+                                            keyword.value(),
+                                            &file,
+                                            false,
+                                        );
                                     }
                                 }
                             }

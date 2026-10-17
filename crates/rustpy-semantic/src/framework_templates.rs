@@ -233,7 +233,9 @@ pub fn slot(source: &str, offset: usize) -> Option<(Slot, usize)> {
 fn load_words(source: &str, offset: usize) -> Option<(Vec<&str>, Vec<&str>)> {
     let before = source.get(..offset)?;
     let open = before.rfind("{%")?;
-    let head = before[open + 2..].trim_start_matches(['-', '+']).trim_start();
+    let head = before[open + 2..]
+        .trim_start_matches(['-', '+'])
+        .trim_start();
     let head = head.strip_prefix("load")?;
     let word = head
         .rfind(char::is_whitespace)
@@ -350,14 +352,26 @@ mod catalog_slots {
         let at = |source: &str| source.find('|').unwrap();
         let cases = [
             // Names before `from` are that library's tags/filters.
-            ("{% load a sh| from custom %}", Some((Slot::LoadedName, 10)), Some("custom")),
-            ("{% load |show_tree from custom %}", Some((Slot::LoadedName, 8)), Some("custom")),
+            (
+                "{% load a sh| from custom %}",
+                Some((Slot::LoadedName, 10)),
+                Some("custom"),
+            ),
+            (
+                "{% load |show_tree from custom %}",
+                Some((Slot::LoadedName, 8)),
+                Some("custom"),
+            ),
             // The library is not typed yet: still an imported name, library unknown.
             ("{% load sh| from %}", Some((Slot::LoadedName, 8)), None),
             // After `from`, and in a `{% load %}` without `from`: libraries.
             ("{% load a from cu| %}", Some((Slot::Library, 15)), None),
             ("{% load hum| static %}", Some((Slot::Library, 8)), None),
-            ("{% load hum|%}{% load x from y %}", Some((Slot::Library, 8)), None),
+            (
+                "{% load hum|%}{% load x from y %}",
+                Some((Slot::Library, 8)),
+                None,
+            ),
         ];
         for (marked, slot_expected, library) in cases {
             let offset = at(marked);

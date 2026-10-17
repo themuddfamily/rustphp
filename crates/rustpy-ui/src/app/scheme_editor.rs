@@ -347,7 +347,10 @@ mod tests {
         assert_eq!(diff_color_default("vcs.added"), None);
         let scheme = ColorScheme::darcula();
         let [r, g, b] = DIFF_INSERTED.1;
-        assert_eq!(scheme.context_color("diff.inserted", Rgb(r, g, b)), Rgb(r, g, b));
+        assert_eq!(
+            scheme.context_color("diff.inserted", Rgb(r, g, b)),
+            Rgb(r, g, b)
+        );
     }
     #[test]
     fn actual_json_files_roundtrip_all_effects_inheritance_and_context_colors() {

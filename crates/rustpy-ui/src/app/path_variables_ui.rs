@@ -22,7 +22,13 @@ pub(super) struct PathVariablesPage {
 /// A name for a new variable that no other variable has.
 fn fresh_name(vars: &PathVariables) -> String {
     (1..)
-        .map(|i| if i == 1 { "NEW_VARIABLE".to_string() } else { format!("NEW_VARIABLE_{i}") })
+        .map(|i| {
+            if i == 1 {
+                "NEW_VARIABLE".to_string()
+            } else {
+                format!("NEW_VARIABLE_{i}")
+            }
+        })
         .find(|name| !vars.variables.iter().any(|v| &v.name == name))
         .expect("an unused name")
 }
@@ -64,7 +70,10 @@ fn subfolders(dir: &Path) -> Vec<PathBuf> {
         })
         .unwrap_or_default();
     out.sort_by_key(|p| {
-        let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
         (name.starts_with('.'), name)
     });
     out
@@ -83,7 +92,12 @@ impl IdeApp {
         page.undefined.retain(|name| !vars.is_known(name));
         if !page.undefined.is_empty() {
             ui.group(|ui| {
-                ui.label(egui::RichText::new(crate::i18n::tr_static("Undefined path variables used by this project")).strong());
+                ui.label(
+                    egui::RichText::new(crate::i18n::tr_static(
+                        "Undefined path variables used by this project",
+                    ))
+                    .strong(),
+                );
                 let mut define = None;
                 let mut ignore = None;
                 for name in &page.undefined {
@@ -98,10 +112,14 @@ impl IdeApp {
                     });
                 }
                 if let Some(name) = define {
-                    vars.variables.push(PathVariable { name, path: PathBuf::new() });
+                    vars.variables.push(PathVariable {
+                        name,
+                        path: PathBuf::new(),
+                    });
                     let row = vars.variables.len() - 1;
                     page.selected = Some(row);
-                    page.browsing = Some((row, pv::user_home().unwrap_or_else(|| PathBuf::from("/"))));
+                    page.browsing =
+                        Some((row, pv::user_home().unwrap_or_else(|| PathBuf::from("/"))));
                 }
                 if let Some(name) = ignore {
                     vars.ignored.push(name);
@@ -123,10 +141,16 @@ impl IdeApp {
                 // Built in, read-only.
                 ui.label(egui::RichText::new(pv::USER_HOME).color(dim));
                 ui.label(
-                    egui::RichText::new(pv::user_home().map(|h| h.display().to_string()).unwrap_or_default())
-                        .color(dim),
+                    egui::RichText::new(
+                        pv::user_home()
+                            .map(|h| h.display().to_string())
+                            .unwrap_or_default(),
+                    )
+                    .color(dim),
                 )
-                .on_hover_text(crate::i18n::tr_static("Built in: the user's home directory (read-only)"));
+                .on_hover_text(crate::i18n::tr_static(
+                    "Built in: the user's home directory (read-only)",
+                ));
                 ui.label("");
                 ui.label("");
                 ui.end_row();
@@ -155,7 +179,11 @@ impl IdeApp {
                         page.selected = Some(index);
                     }
                     ui.horizontal(|ui| {
-                        if ui.button("…").on_hover_text(crate::i18n::tr_static("Choose folder")).clicked() {
+                        if ui
+                            .button("…")
+                            .on_hover_text(crate::i18n::tr_static("Choose folder"))
+                            .clicked()
+                        {
                             let start = Some(var.path.clone())
                                 .filter(|p| p.is_dir())
                                 .or_else(pv::user_home)
@@ -168,7 +196,9 @@ impl IdeApp {
                         }
                     });
                     match problem {
-                        Some(p) if p.ends_with("(allowed)") => ui.label(egui::RichText::new(p).color(dim)),
+                        Some(p) if p.ends_with("(allowed)") => {
+                            ui.label(egui::RichText::new(p).color(dim))
+                        }
                         Some(p) => ui.label(egui::RichText::new(p).color(error)),
                         None => ui.label(""),
                     };
@@ -183,7 +213,10 @@ impl IdeApp {
         ui.horizontal(|ui| {
             if ui.button(crate::i18n::tr_static("Add")).clicked() {
                 let name = fresh_name(vars);
-                vars.variables.push(PathVariable { name, path: PathBuf::new() });
+                vars.variables.push(PathVariable {
+                    name,
+                    path: PathBuf::new(),
+                });
                 page.selected = Some(vars.variables.len() - 1);
             }
         });
@@ -197,12 +230,18 @@ impl IdeApp {
                 ui.add_space(6.0);
                 ui.group(|ui| {
                     ui.label(
-                        egui::RichText::new(format!("Choose the folder of ${}$", vars.variables[*row].name))
-                            .strong(),
+                        egui::RichText::new(format!(
+                            "Choose the folder of ${}$",
+                            vars.variables[*row].name
+                        ))
+                        .strong(),
                     );
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(dir.parent().is_some(), egui::Button::new(crate::i18n::tr_static("Up")))
+                            .add_enabled(
+                                dir.parent().is_some(),
+                                egui::Button::new(crate::i18n::tr_static("Up")),
+                            )
                             .clicked()
                         {
                             if let Some(parent) = dir.parent() {
@@ -230,7 +269,10 @@ impl IdeApp {
                         *dir = sub;
                     }
                     ui.horizontal(|ui| {
-                        if ui.button(crate::i18n::tr_static("Select This Folder")).clicked() {
+                        if ui
+                            .button(crate::i18n::tr_static("Select This Folder"))
+                            .clicked()
+                        {
                             vars.variables[*row].path = dir.clone();
                             close = true;
                         }
@@ -268,7 +310,10 @@ impl IdeApp {
             );
             let name = page.new_ignored.trim().trim_matches('$').to_string();
             let valid = pv::is_valid_name(&name) && !vars.ignored.contains(&name);
-            if ui.add_enabled(valid, egui::Button::new(crate::i18n::tr_static("Add"))).clicked() {
+            if ui
+                .add_enabled(valid, egui::Button::new(crate::i18n::tr_static("Add")))
+                .clicked()
+            {
                 vars.ignored.push(name);
                 page.new_ignored.clear();
             }
@@ -285,12 +330,18 @@ impl IdeApp {
     /// macros like `$FilePath$` are not path variables.
     pub(super) fn notify_undefined_path_variables(&mut self, root: &Path) {
         let names = rustpy_project::project::undefined_path_variables(root, &|name| {
-            crate::external_tools::MACROS.iter().any(|(m, _)| *m == name)
+            crate::external_tools::MACROS
+                .iter()
+                .any(|(m, _)| *m == name)
         });
         if names.is_empty() {
             return;
         }
-        let list = names.iter().map(|n| format!("${n}$")).collect::<Vec<_>>().join(", ");
+        let list = names
+            .iter()
+            .map(|n| format!("${n}$"))
+            .collect::<Vec<_>>()
+            .join(", ");
         self.settings_ui.path_variables.undefined = names;
         self.notify(
             NotificationKind::Warning,
@@ -313,17 +364,26 @@ mod tests {
     fn new_variables_get_unused_names_and_rows_report_problems() {
         let mut vars = PathVariables::default();
         assert_eq!(fresh_name(&vars), "NEW_VARIABLE");
-        vars.variables.push(PathVariable { name: "NEW_VARIABLE".into(), path: PathBuf::new() });
+        vars.variables.push(PathVariable {
+            name: "NEW_VARIABLE".into(),
+            path: PathBuf::new(),
+        });
         assert_eq!(fresh_name(&vars), "NEW_VARIABLE_2");
         assert_eq!(row_problem(&vars, 0).as_deref(), Some("Choose a folder"));
-        vars.variables.push(PathVariable { name: "USER_HOME".into(), path: std::env::temp_dir() });
+        vars.variables.push(PathVariable {
+            name: "USER_HOME".into(),
+            path: std::env::temp_dir(),
+        });
         assert_eq!(row_problem(&vars, 1).as_deref(), Some("Defined by the IDE"));
         vars.variables[1].name = "NEW_VARIABLE".into();
         assert_eq!(row_problem(&vars, 1).as_deref(), Some("Name used twice"));
         vars.variables[1].name = "TMP".into();
         assert_eq!(row_problem(&vars, 1), None);
         vars.variables[1].path = PathBuf::from("relative");
-        assert_eq!(row_problem(&vars, 1).as_deref(), Some("Must be an absolute path"));
+        assert_eq!(
+            row_problem(&vars, 1).as_deref(),
+            Some("Must be an absolute path")
+        );
     }
 
     #[test]
@@ -338,7 +398,9 @@ mod tests {
         )
         .unwrap();
         let names = rustpy_project::project::undefined_path_variables(root, &|name| {
-            crate::external_tools::MACROS.iter().any(|(m, _)| *m == name)
+            crate::external_tools::MACROS
+                .iter()
+                .any(|(m, _)| *m == name)
         });
         assert_eq!(names, vec!["PV_UI_MISSING".to_string()]);
     }

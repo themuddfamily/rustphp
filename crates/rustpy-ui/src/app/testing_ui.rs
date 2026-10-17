@@ -77,7 +77,11 @@ impl IdeApp {
                     "auto", "pytest", "unittest", "doctest", "nose", "nose2", "trial", "tox",
                     "behave", "lettuce",
                 ] {
-                    ui.selectable_value(&mut settings.default_runner, runner.into(), crate::i18n::tr_static(runner));
+                    ui.selectable_value(
+                        &mut settings.default_runner,
+                        runner.into(),
+                        crate::i18n::tr_static(runner),
+                    );
                 }
             });
         fn path_option(ui: &mut egui::Ui, label: &str, path: &mut Option<PathBuf>) {
@@ -133,7 +137,11 @@ impl IdeApp {
                     ("script", "Run as script"),
                     ("tests", "Run tests"),
                 ] {
-                    ui.selectable_value(&mut settings.main_conflict, value.into(), crate::i18n::tr_static(label));
+                    ui.selectable_value(
+                        &mut settings.main_conflict,
+                        value.into(),
+                        crate::i18n::tr_static(label),
+                    );
                 }
             });
         if settings.default_runner != previous_runner {

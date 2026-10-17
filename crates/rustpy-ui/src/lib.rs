@@ -2,7 +2,6 @@
 
 pub mod a11y;
 mod accessibility_announcements;
-mod system_clipboard;
 mod accessibility_palette;
 mod accessibility_policy;
 pub mod actions;
@@ -25,11 +24,11 @@ pub mod debug_panel;
 pub mod debug_protocol_workspace;
 pub mod deploy_ui;
 mod diagnostic_tools;
-pub mod dumb_mode;
 pub mod diagram_panel;
 pub mod diff_view;
 mod documentation_assets;
 mod documentation_view;
+pub mod dumb_mode;
 pub mod editor;
 pub mod endpoints_panel;
 mod external_tool_settings;
@@ -76,15 +75,16 @@ mod settings_archive;
 mod status_text;
 pub mod switcher;
 pub mod symbol_index;
+mod system_clipboard;
 mod system_notifications;
 pub mod terminal_panel;
+#[cfg(test)]
+mod test_isolation;
 pub mod test_panel;
 pub mod text_selection;
 pub mod theme;
 mod todo_patterns;
 mod tool_tabs;
-#[cfg(test)]
-mod test_isolation;
 #[cfg(test)]
 mod ui_snapshot;
 mod web_browser_workspace;

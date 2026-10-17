@@ -402,7 +402,11 @@ impl Workspace {
                 .selected_text(&self.search.state)
                 .show_ui(ui, |ui| {
                     for state in ["open", "closed", "merged", "all"] {
-                        ui.selectable_value(&mut self.search.state, state.into(), crate::i18n::tr_static(state));
+                        ui.selectable_value(
+                            &mut self.search.state,
+                            state.into(),
+                            crate::i18n::tr_static(state),
+                        );
                     }
                 });
             for (label, value) in [
@@ -959,7 +963,11 @@ impl Workspace {
                     {
                         continue;
                     }
-                    ui.radio_value(&mut form.merge_method, method.into(), crate::i18n::tr_static(method));
+                    ui.radio_value(
+                        &mut form.merge_method,
+                        method.into(),
+                        crate::i18n::tr_static(method),
+                    );
                 }
                 ui.label("Commit title");
                 ui.text_edit_singleline(&mut form.title);
@@ -989,7 +997,11 @@ impl Workspace {
                         {
                             continue;
                         }
-                        ui.radio_value(&mut form.review_result, value.into(), crate::i18n::tr_static(label));
+                        ui.radio_value(
+                            &mut form.review_result,
+                            value.into(),
+                            crate::i18n::tr_static(label),
+                        );
                     }
                     ui.label(format!(
                         "{} pending inline comments",

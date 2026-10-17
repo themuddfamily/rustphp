@@ -46,7 +46,11 @@ fn class_namedtuple_is_a_tuple_of_its_field_types() {
             ("b", "b", "str"),
             ("item", "item", "int | str"),
             ("len(p)", "len", "int"),
-            ("p._fields", "fields", "tuple[Literal[\"x\"], Literal[\"label\"]]"),
+            (
+                "p._fields",
+                "fields",
+                "tuple[Literal[\"x\"], Literal[\"label\"]]",
+            ),
             ("p.x", "attr", "int"),
             ("s[1]", "sub", "str"),
         ],
@@ -77,7 +81,10 @@ fn generated_match_args_type_class_pattern_captures() {
 #[test]
 fn ordering_dunders_are_generated_for_order_and_total_ordering() {
     let source = "from dataclasses import dataclass\nfrom functools import total_ordering\n@dataclass(order=True)\nclass V:\n    a: int\nV(1) < V(2) #lt\n@total_ordering\nclass W:\n    def __eq__(self, other: object) -> bool: return True\n    def __lt__(self, other: 'W') -> bool: return True\nW() >= W() #ge\n@dataclass\nclass U:\n    a: int\n";
-    check(source, &[("V(1) < V(2)", "lt", "bool"), ("W() >= W()", "ge", "bool")]);
+    check(
+        source,
+        &[("V(1) < V(2)", "lt", "bool"), ("W() >= W()", "ge", "bool")],
+    );
     let db = Analysis::for_project(Path::new("/synthesized-members"));
     let id = db.set_file_text(Path::new("/synthesized-members/m.py"), source);
     let file = db.file(id).unwrap();
@@ -87,8 +94,16 @@ fn ordering_dunders_are_generated_for_order_and_total_ordering() {
         let id = file.scopes.bindings_in(scope, name)[0];
         infer.type_of_binding(&file, id)
     };
-    assert!(infer.synthesized_ordering_member(&class("V"), "__ge__").is_some());
-    assert!(infer.synthesized_ordering_member(&class("W"), "__gt__").is_some());
-    assert!(infer.synthesized_ordering_member(&class("W"), "__lt__").is_none());
-    assert!(infer.synthesized_ordering_member(&class("U"), "__lt__").is_none());
+    assert!(infer
+        .synthesized_ordering_member(&class("V"), "__ge__")
+        .is_some());
+    assert!(infer
+        .synthesized_ordering_member(&class("W"), "__gt__")
+        .is_some());
+    assert!(infer
+        .synthesized_ordering_member(&class("W"), "__lt__")
+        .is_none());
+    assert!(infer
+        .synthesized_ordering_member(&class("U"), "__lt__")
+        .is_none());
 }

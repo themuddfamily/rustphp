@@ -124,7 +124,11 @@ impl DeployUi {
                     .selected_text(&options.ssh_auth)
                     .show_ui(ui, |ui| {
                         for value in ["password", "key", "agent", "config"] {
-                            ui.selectable_value(&mut options.ssh_auth, value.into(), crate::i18n::tr_static(value));
+                            ui.selectable_value(
+                                &mut options.ssh_auth,
+                                value.into(),
+                                crate::i18n::tr_static(value),
+                            );
                         }
                     });
                 for (label, value) in [

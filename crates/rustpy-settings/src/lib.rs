@@ -2636,8 +2636,8 @@ pub mod data_files;
 #[cfg(test)]
 #[path = "keymap_workspace_fixtures.rs"]
 mod keymap_workspace_fixtures;
-pub mod scientific;
 pub mod platform;
+pub mod scientific;
 pub mod shared_indexes;
 
 pub mod web_development;

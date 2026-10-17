@@ -1013,8 +1013,14 @@ mod tests {
         store.save(&project).unwrap();
         let committed = std::fs::read_to_string(RunConfigStore::path_for(&project)).unwrap();
         assert!(committed.contains("$PROJECT_DIR$/main.py"), "{committed}");
-        assert!(committed.contains("$PV_CONFIG_SDKS$/py311/python"), "{committed}");
-        assert!(!committed.contains(&*project.to_string_lossy()), "{committed}");
+        assert!(
+            committed.contains("$PV_CONFIG_SDKS$/py311/python"),
+            "{committed}"
+        );
+        assert!(
+            !committed.contains(&*project.to_string_lossy()),
+            "{committed}"
+        );
         let loaded = RunConfigStore::load(&project);
         assert_eq!(loaded.configs, vec![config]);
     }

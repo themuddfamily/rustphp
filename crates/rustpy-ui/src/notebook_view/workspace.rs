@@ -666,7 +666,11 @@ if ui.button("Cancel installation").clicked(){self.workspace.install_prompt=fals
         egui::CollapsingHeader::new("Export / convert / terminal").show(ui, |ui| {
             ui.horizontal(|ui| {
                 for kind in ["py", "html", "pdf", "ipynb"] {
-                    ui.selectable_value(&mut self.workspace.export_kind, kind.into(), crate::i18n::tr_static(kind));
+                    ui.selectable_value(
+                        &mut self.workspace.export_kind,
+                        kind.into(),
+                        crate::i18n::tr_static(kind),
+                    );
                 }
                 ui.text_edit_singleline(&mut self.workspace.export_path);
                 if ui.button("Export (new file)").clicked() {

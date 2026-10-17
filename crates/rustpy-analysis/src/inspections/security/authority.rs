@@ -153,7 +153,10 @@ pub(super) fn intact(file: &FileInfo, name: &str, cutoff: rustpy_core::TextSize)
         }
         pending.extend(node.children().filter(|child| {
             !ast::Expr::can_cast(child.kind())
-                && !matches!(child.kind(), K::PARAM_LIST | K::DECORATOR | K::TYPE_PARAM_LIST)
+                && !matches!(
+                    child.kind(),
+                    K::PARAM_LIST | K::DECORATOR | K::TYPE_PARAM_LIST
+                )
         }));
         let target = match node.kind() {
             K::ASSIGN_STMT => ast::AssignStmt::cast(node.clone()).map(|s| s.targets()),

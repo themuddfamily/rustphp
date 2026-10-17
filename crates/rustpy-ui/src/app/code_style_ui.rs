@@ -142,7 +142,11 @@ impl IdeApp {
                         ("changed", "Only changed lines (since saved)"),
                         ("vcs", "VCS changed text (HEAD)"),
                     ] {
-                        ui.selectable_value(&mut cs.reformat_scope, value.into(), crate::i18n::tr_static(label));
+                        ui.selectable_value(
+                            &mut cs.reformat_scope,
+                            value.into(),
+                            crate::i18n::tr_static(label),
+                        );
                     }
                 });
             ui.checkbox(&mut cs.formatter_markers, "Formatter control markers");

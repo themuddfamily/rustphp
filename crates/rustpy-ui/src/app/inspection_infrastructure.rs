@@ -522,7 +522,11 @@ impl IdeApp {
                 })
                 .show_ui(ui, |ui| {
                     for format in ["HTML", "XML", "SARIF"] {
-                        ui.selectable_value(&mut state.format, format.into(), crate::i18n::tr_static(format));
+                        ui.selectable_value(
+                            &mut state.format,
+                            format.into(),
+                            crate::i18n::tr_static(format),
+                        );
                     }
                 });
             export = ui.button("Export results…").clicked();

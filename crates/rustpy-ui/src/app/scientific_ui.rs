@@ -474,7 +474,11 @@ impl IdeApp {
             .selected_text(&settings.color_map)
             .show_ui(ui, |ui| {
                 for map in ["Viridis", "Blue–Red", "Grayscale"] {
-                    ui.selectable_value(&mut settings.color_map, map.into(), crate::i18n::tr_static(map));
+                    ui.selectable_value(
+                        &mut settings.color_map,
+                        map.into(),
+                        crate::i18n::tr_static(map),
+                    );
                 }
             });
         ui.add(

@@ -194,7 +194,11 @@ impl DatabaseWorkspace {
                         "REPEATABLE READ",
                         "SERIALIZABLE",
                     ] {
-                        ui.selectable_value(&mut self.isolation, level.into(), crate::i18n::tr_static(level));
+                        ui.selectable_value(
+                            &mut self.isolation,
+                            level.into(),
+                            crate::i18n::tr_static(level),
+                        );
                     }
                 });
             if ui.button("Apply isolation").clicked() {

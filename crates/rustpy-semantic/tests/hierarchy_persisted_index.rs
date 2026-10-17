@@ -151,7 +151,10 @@ fn persisted_bases_give_the_same_hierarchy() {
         subclass_names(&indexed, &root, "base.py", "Base"),
         ["Child", "ViaReexport", "ViaVariable", "Local"]
     );
-    assert_eq!(subclass_names(&indexed, &root, "child.py", "Child"), ["Grand"]);
+    assert_eq!(
+        subclass_names(&indexed, &root, "child.py", "Child"),
+        ["Grand"]
+    );
     assert_eq!(subclass_names(&indexed, &root, "base.py", "Other"), ["Box"]);
 
     // Edited since indexing: the current text decides, not the index.
