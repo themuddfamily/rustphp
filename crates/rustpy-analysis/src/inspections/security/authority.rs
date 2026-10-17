@@ -36,14 +36,7 @@ fn resolve(
                 return None;
             };
             let owner = inf.db.file(class.file)?;
-            if owner.path.starts_with("<typeshed>")
-                || !inf
-                    .db
-                    .resolver
-                    .roots
-                    .iter()
-                    .any(|root| owner.path.starts_with(root))
-            {
+            if rustpy_semantic::usages::is_library_file(inf.db, &owner) {
                 if !intact(
                     &owner,
                     &a.attr_text(),
@@ -91,14 +84,9 @@ fn resolve(
                     BindingKind::Import(i) if i.level == 0 => {
                         let module = i.module.to_string();
                         if let Some(owner) = inf.db.module_from(file, &module) {
-                            if !owner.path.starts_with("<typeshed>")
-                                && inf
-                                    .db
-                                    .resolver
-                                    .roots
-                                    .iter()
-                                    .any(|p| owner.path.starts_with(p))
-                            {
+                            // Project modules are not the framework, but a
+                            // virtual environment inside the project is.
+                            if !rustpy_semantic::usages::is_library_file(inf.db, &owner) {
                                 return None;
                             }
                         }
@@ -151,7 +139,11 @@ fn resolve(
 }
 pub(super) fn intact(file: &FileInfo, name: &str, cutoff: rustpy_core::TextSize) -> bool {
     let mut remaining = 20000;
-    for node in file.parse.syntax_node().descendants() {
+    // Statements only: expressions, parameter lists and decorators hold no
+    // assignment statements, and library modules (FastAPI's documented
+    // `Annotated[...]` parameters) are mostly expression nodes.
+    let mut pending = vec![file.parse.syntax_node()];
+    while let Some(node) = pending.pop() {
         if remaining == 0 {
             return false;
         }
@@ -159,6 +151,10 @@ pub(super) fn intact(file: &FileInfo, name: &str, cutoff: rustpy_core::TextSize)
         if node.text_range().start() >= cutoff {
             continue;
         }
+        pending.extend(node.children().filter(|child| {
+            !ast::Expr::can_cast(child.kind())
+                && !matches!(child.kind(), K::PARAM_LIST | K::DECORATOR | K::TYPE_PARAM_LIST)
+        }));
         let target = match node.kind() {
             K::ASSIGN_STMT => ast::AssignStmt::cast(node.clone()).map(|s| s.targets()),
             K::ANN_ASSIGN_STMT => {
@@ -194,14 +190,7 @@ pub(super) fn receiver_module(
         return None;
     };
     let owner = inf.db.file(class.file)?;
-    if !owner.path.starts_with("<typeshed>")
-        && inf
-            .db
-            .resolver
-            .roots
-            .iter()
-            .any(|p| owner.path.starts_with(p))
-    {
+    if !rustpy_semantic::usages::is_library_file(inf.db, &owner) {
         return None;
     }
     owner.module_name.clone()

@@ -692,42 +692,45 @@ impl IdeApp {
 }
 
 impl IdeApp {
+    /// Template roots in lookup order: marked Template Folders, Django
+    /// `TEMPLATES` `DIRS`, the project `templates/` and each app's `templates/`.
+    pub(super) fn template_directories(&self) -> Vec<PathBuf> {
+        let Some(project) = &self.project else {
+            return Vec::new();
+        };
+        let mut configured: Vec<_> = project.tree.template_dirs.iter().cloned().collect();
+        configured.sort();
+        let facet = project.tree.model().frameworks;
+        configured.extend(frameworks::settings_template_dirs(
+            &project.root,
+            &facet.settings(&project.root),
+        ));
+        frameworks::resource_directories(&project.root, &configured, "templates")
+    }
     /// A literal template name resolved like `{% import %}`/`{% include %}`:
-    /// configured template folders first, then any `templates` folder.
+    /// the template roots first, then any `templates` folder of the project.
     pub(super) fn template_path(&self, name: &str) -> Option<PathBuf> {
         if !rustpy_semantic::framework_templates::safe(name) {
             return None;
         }
-        let project = self.project.as_ref()?;
-        let mut directories = project
-            .tree
-            .template_dirs
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>();
-        directories.push(project.root.join("templates"));
-        let paths = self.project_files();
-        let link = rustpy_semantic::framework_templates::Link {
-            kind: "import".into(),
-            name: name.into(),
-            range: TextRange::empty(TextSize::new(0)),
-        };
+        self.project.as_ref()?;
+        if let Some(path) = self
+            .template_directories()
+            .into_iter()
+            .map(|directory| directory.join(name))
+            .find(|path| path.is_file())
+        {
+            return Some(path);
+        }
         let depth = Path::new(name).components().count();
-        rustpy_semantic::framework_templates::target(&link, &paths, &directories)
-            .cloned()
-            .or_else(|| {
-                paths
-                    .iter()
-                    .find(|path| {
-                        path.ends_with(name)
-                            && path
-                                .ancestors()
-                                .nth(depth)
-                                .and_then(Path::file_name)
-                                .is_some_and(|folder| folder == "templates")
-                    })
-                    .cloned()
-            })
+        self.project_files().into_iter().find(|path| {
+            path.ends_with(name)
+                && path
+                    .ancestors()
+                    .nth(depth)
+                    .and_then(Path::file_name)
+                    .is_some_and(|folder| folder == "templates")
+        })
     }
     /// Current text of a template: the open buffer, else the bounded file.
     pub(super) fn template_text(&self, path: &Path) -> Option<String> {
@@ -803,84 +806,81 @@ impl IdeApp {
         {
             return true;
         }
-        let Some(_path) = self.tabs[index].state.path.clone() else {
+        self.template_link_navigation(head)
+    }
+    /// Go to the template named by `{% extends/include/import/from %}`, the
+    /// static file of `{% static %}`, or the parent template's `{% block %}`.
+    pub(super) fn template_link_navigation(&mut self, offset: TextSize) -> bool {
+        let Some(index) = self.active else {
             return false;
         };
-        if self.tabs[index].state.language != Language::Template {
+        if self.tabs[index].state.language != Language::Template
+            || self.tabs[index].state.path.is_none()
+        {
             return false;
         }
         let text = self.tabs[index].state.doc.text();
-        let offset = self.tabs[index].state.primary().head();
         let links = rustpy_semantic::framework_templates::links(&text);
         let Some(link) = links
             .iter()
-            .find(|link| link.range.contains_inclusive(offset))
+            .find(|link| link.range.contains_inclusive(offset) && link.kind != "macro")
         else {
             return false;
         };
         let Some(project) = &self.project else {
             return false;
         };
-        let mut directories = project
-            .tree
-            .template_dirs
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>();
-        directories.push(project.root.join("templates"));
-        if link.kind == "static" {
-            directories = project
-                .tree
-                .model()
-                .frameworks
-                .static_directories
-                .iter()
-                .map(|directory| {
-                    if directory.is_absolute() {
-                        directory.clone()
-                    } else {
-                        project.root.join(directory)
-                    }
-                })
-                .collect();
-        }
-        let paths = self.project_files();
-        let mut location = None;
-        if matches!(link.kind.as_str(), "block" | "endblock") {
-            if let Some(parent) =
-                links
+        let location = match link.kind.as_str() {
+            "static" => {
+                let directories: Vec<_> = project
+                    .tree
+                    .model()
+                    .frameworks
+                    .static_directories
                     .iter()
-                    .find(|link| link.kind == "extends")
-                    .and_then(|parent| {
-                        rustpy_semantic::framework_templates::target(parent, &paths, &directories)
+                    .map(|directory| {
+                        if directory.is_absolute() {
+                            directory.clone()
+                        } else {
+                            project.root.join(directory)
+                        }
                     })
-            {
-                if let Some(file) = project.analysis.file_for_path(parent) {
-                    if let Some(block) = rustpy_semantic::framework_templates::links(&file.text)
-                        .into_iter()
-                        .find(|block| block.kind == "block" && block.name == link.name)
-                    {
-                        location = Some((parent.clone(), block.range));
-                    }
-                }
+                    .collect();
+                let paths = self.project_files();
+                rustpy_semantic::framework_templates::target(link, &paths, &directories)
+                    .map(|target| (target.clone(), TextRange::empty(TextSize::new(0))))
             }
-        } else if let Some(target) =
-            rustpy_semantic::framework_templates::target(link, &paths, &directories)
-        {
-            location = Some((target.clone(), TextRange::empty(TextSize::new(0))));
-        }
-        if let Some((path, range)) = location {
-            self.navigate_locations(
-                vec![features::Location {
-                    path,
-                    range,
-                    is_stub: false,
-                }],
-                "No template target",
-            );
+            "block" | "endblock" => links
+                .iter()
+                .find(|link| link.kind == "extends")
+                .and_then(|parent| self.template_path(&parent.name))
+                .and_then(|parent| {
+                    let source = self.template_text(&parent)?;
+                    let block = rustpy_semantic::framework_templates::links(&source)
+                        .into_iter()
+                        .find(|block| block.kind == "block" && block.name == link.name)?;
+                    Some((parent, block.range))
+                }),
+            _ => self
+                .template_path(&link.name)
+                .map(|target| (target, TextRange::empty(TextSize::new(0)))),
+        };
+        let Some((path, range)) = location else {
+            if matches!(link.kind.as_str(), "block" | "endblock") {
+                return false;
+            }
+            self.set_status(format!("Cannot find template '{}'", link.name));
             return true;
-        }
-        false
+        };
+        self.navigate_locations(
+            vec![features::Location {
+                path,
+                range,
+                is_stub: false,
+            }],
+            "No template target",
+        );
+        true
     }
 }
 

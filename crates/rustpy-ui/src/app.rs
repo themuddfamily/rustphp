@@ -1074,6 +1074,8 @@ pub struct IdeApp {
     project_navigation: project_navigation_ui::ProjectNavigationUi,
     project_view: project_view_features::ProjectViewUi,
     last_edit_time: f64,
+    /// When the active document editor's framework inputs were last refreshed.
+    document_inputs_time: f64,
     status: Option<(String, f64)>,
     focus_editor: bool,
     next_tab_id: u64,
@@ -1336,6 +1338,7 @@ impl IdeApp {
             line_changes: None,
             next_session_id: 1,
             last_edit_time: 0.0,
+            document_inputs_time: f64::NEG_INFINITY,
             status: None,
             focus_editor: true,
             next_tab_id: 1,
@@ -2384,6 +2387,16 @@ impl IdeApp {
             return;
         };
         self.release_closed_editors(&analysis);
+        // Template/data editors are not analysed below, but their document
+        // inspections need the project's inputs.
+        if let Some(i) = self.active {
+            if self.tabs[i].state.framework_inputs.root.is_none()
+                || !(0.0..0.5).contains(&(now - self.document_inputs_time))
+            {
+                self.document_inputs_time = now;
+                self.refresh_document_inputs(i);
+            }
+        }
         for tab in &mut self.tabs {
             let Some(path) = tab.state.path.clone() else {
                 continue;
@@ -3148,6 +3161,9 @@ impl IdeApp {
             return;
         }
         if self.jinja_macro_navigation(offset) {
+            return;
+        }
+        if self.template_link_navigation(offset) {
             return;
         }
         if self.web_navigation(offset) {
