@@ -33,9 +33,14 @@ import threading
 import traceback
 import types
 import base64
+# The sibling helper modules live in a temporary directory the IDE removes;
+# keep their bytecode out of it without changing the setting for user code.
+_write_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
 from console_values import Values, execute, safe_repr
 from rustpy_scientific_table import scientific_table as _scientific_table
 from rustpy_scientific_plots import scientific_install, scientific_patch_interactive, scientific_capture
+sys.dont_write_bytecode = _write_bytecode
+del _write_bytecode
 
 PREFIX = "##rustpy-console## "
 _OUT = sys.__stdout__

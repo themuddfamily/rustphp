@@ -4,7 +4,26 @@
 
 use rustpy_core::{Diagnostic, TextRange, TextSize};
 use rustpy_syntax::ast::{self, AstNode};
-use rustpy_syntax::{Parse, SyntaxKind, SyntaxNode};
+use rustpy_syntax::rowan::TokenAtOffset;
+use rustpy_syntax::{Parse, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
+
+/// `root.token_at_offset(offset)` that finds nothing instead of panicking
+/// when `offset` lies outside the tree: large files and non-Python files have
+/// an empty tree, and a tree can briefly be shorter than the document.
+pub fn token_at(root: &SyntaxNode, offset: TextSize) -> TokenAtOffset<SyntaxToken> {
+    if root.text_range().contains_inclusive(offset) {
+        root.token_at_offset(offset)
+    } else {
+        TokenAtOffset::None
+    }
+}
+
+/// `root.covering_element(range)` for a range that may lie outside the tree.
+pub fn covering(root: &SyntaxNode, range: TextRange) -> Option<SyntaxElement> {
+    root.text_range()
+        .contains_range(range)
+        .then(|| root.covering_element(range))
+}
 
 /// A foldable region: lines `first_line+1 ..= last_line` are hidden when folded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -481,7 +500,7 @@ pub fn breadcrumbs(parse: &Parse, offset: TextSize) -> Vec<(String, TextRange)> 
     // Between two tokens prefer the one to the right unless it is only a line
     // break or dedent: at column 1 of a `def`/`class` line the left token is
     // the end of the previous block.
-    let at = root.token_at_offset(offset);
+    let at = token_at(&root, offset);
     let tok = match (at.clone().left_biased(), at.right_biased()) {
         (Some(l), Some(r))
             if l != r
@@ -511,7 +530,7 @@ pub fn breadcrumbs(parse: &Parse, offset: TextSize) -> Vec<(String, TextRange)> 
 /// Successive selection ranges for *Extend Selection* starting at `range`.
 pub fn extend_selection(parse: &Parse, range: TextRange) -> Option<TextRange> {
     let root = parse.syntax_node();
-    let tok = root.token_at_offset(range.start()).right_biased()?;
+    let tok = token_at(&root, range.start()).right_biased()?;
     let mut candidates: Vec<TextRange> = Vec::new();
     for anc in tok.parent_ancestors() {
         let r = anc.text_range();
@@ -571,7 +590,7 @@ pub fn diagnostics(parse: &Parse) -> Vec<Diagnostic> {
 pub fn matching_bracket(parse: &Parse, offset: TextSize) -> Option<(TextRange, TextRange)> {
     let root = parse.syntax_node();
     let pick = |off: TextSize| {
-        root.token_at_offset(off)
+        token_at(&root, off)
             .right_biased()
             .filter(|t| is_bracket(t.kind()))
     };
@@ -613,7 +632,7 @@ pub fn matching_bracket(parse: &Parse, offset: TextSize) -> Option<(TextRange, T
 /// blocks (and the module) and the inside of enclosing brackets.
 pub fn code_block_ranges(parse: &Parse, offset: TextSize) -> Vec<TextRange> {
     let root = parse.syntax_node();
-    let at = root.token_at_offset(offset);
+    let at = token_at(&root, offset);
     let Some(tok) = at.clone().right_biased().or_else(|| at.left_biased()) else {
         return Vec::new();
     };
@@ -672,7 +691,7 @@ pub fn statement_unit(
     line_of: &dyn Fn(TextSize) -> usize,
 ) -> Option<StatementUnit> {
     let root = parse.syntax_node();
-    let mut tok = root.token_at_offset(line_range.start()).right_biased();
+    let mut tok = token_at(&root, line_range.start()).right_biased();
     // First significant token of the line.
     while let Some(t) = tok.clone() {
         if t.text_range().start() >= line_range.end() && !line_range.is_empty() {
@@ -749,7 +768,7 @@ pub fn element_swap(
     right: bool,
 ) -> Option<(TextRange, TextRange)> {
     let root = parse.syntax_node();
-    let at = root.token_at_offset(offset);
+    let at = token_at(&root, offset);
     let usable = |t: &rustpy_syntax::SyntaxToken| {
         !t.kind().is_trivia()
             && !matches!(t.kind(), SyntaxKind::COMMA | SyntaxKind::NEWLINE)
@@ -876,5 +895,41 @@ mod tests {
         let (a, b) = matching_bracket(&p, TextSize::new(1)).unwrap();
         assert_eq!(usize::from(a.start()), 1);
         assert_eq!(usize::from(b.start()), 10);
+    }
+
+    #[test]
+    fn queries_past_an_empty_or_stale_tree_find_nothing() {
+        // Large-file and non-Python editors keep an empty tree; a stale tree
+        // can be shorter than the document.
+        for src in ["", "def f(a):\n    return (a)\n"] {
+            let p = parse(src);
+            let past = TextSize::new(src.len() as u32 + 5_880_000);
+            assert!(token_at(&p.syntax_node(), past).next().is_none());
+            assert!(covering(&p.syntax_node(), TextRange::empty(past)).is_none());
+            assert!(breadcrumbs(&p, past).is_empty());
+            assert_eq!(extend_selection(&p, TextRange::empty(past)), None);
+            assert_eq!(matching_bracket(&p, past), None);
+            assert!(code_block_ranges(&p, past).is_empty());
+            assert_eq!(element_swap(&p, past, true), None);
+            let line = TextRange::at(past, TextSize::new(4));
+            assert_eq!(statement_unit(&p, src, line, &|_| 0), None);
+        }
+    }
+
+    #[test]
+    fn large_file_editor_breadcrumbs_at_document_end() {
+        let text = format!(
+            "class C:\n    def m(self):\n        pass\n# {}\n",
+            "x".repeat(crate::editor::EditorState::LARGE_FILE_BYTES)
+        );
+        let mut editor =
+            crate::editor::EditorState::from_text(&text, crate::editor::Language::Python);
+        assert!(editor.is_large_file());
+        let end = editor.doc.len();
+        editor.set_carets(vec![crate::editor::Caret::at(end)]);
+        assert!(editor.breadcrumbs().is_empty());
+        editor.move_to_code_block(true);
+        editor.move_element(true);
+        editor.move_statement(false);
     }
 }

@@ -153,7 +153,7 @@ impl EditorState {
             return false;
         }
         let root = self.syntax().syntax_node();
-        root.token_at_offset(off).any(|t| {
+        super::syntax_support::token_at(&root, off).any(|t| {
             matches!(
                 t.kind(),
                 SyntaxKind::STRING | SyntaxKind::FSTRING_MIDDLE | SyntaxKind::TSTRING_MIDDLE

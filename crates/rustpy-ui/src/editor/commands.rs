@@ -1382,9 +1382,7 @@ impl EditorState {
                     Some(parse) => parse,
                     None => self.syntax(),
                 };
-                parse
-                    .syntax_node()
-                    .token_at_offset(caret.head())
+                super::syntax_support::token_at(&parse.syntax_node(), caret.head())
                     .any(|token| {
                         matches!(
                             token.kind(),

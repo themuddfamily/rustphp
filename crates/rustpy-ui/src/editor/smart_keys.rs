@@ -224,7 +224,7 @@ impl EditorState {
         // still open, so ask the whole document's tokens, not the line's.
         let quotes_at = head - ts(pair.len());
         let root = self.syntax().syntax_node();
-        let Some(tok) = root.token_at_offset(quotes_at).right_biased() else {
+        let Some(tok) = super::syntax_support::token_at(&root, quotes_at).right_biased() else {
             return false;
         };
         if tok.kind() != SyntaxKind::STRING
@@ -282,7 +282,7 @@ impl EditorState {
         // and the string must be empty or still unterminated.
         {
             let root = self.syntax().syntax_node();
-            let Some(tok) = root.token_at_offset(quote_at).right_biased() else {
+            let Some(tok) = super::syntax_support::token_at(&root, quote_at).right_biased() else {
                 return false;
             };
             if !matches!(tok.kind(), SyntaxKind::STRING | SyntaxKind::ERROR_TOKEN)
@@ -318,7 +318,7 @@ impl EditorState {
     /// Whether the statement starting at `off` is the first one of a function body.
     fn starts_function_body(&mut self, off: TextSize) -> bool {
         let root = self.syntax().syntax_node();
-        let Some(tok) = root.token_at_offset(off).right_biased() else {
+        let Some(tok) = super::syntax_support::token_at(&root, off).right_biased() else {
             return false;
         };
         let Some(stmt) = tok.parent_ancestors().find(|n| n.kind().is_statement()) else {

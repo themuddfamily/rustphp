@@ -124,6 +124,9 @@ impl IdeApp {
         self.fs_overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let overflow = self.fs_overflow.clone();
         match notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
+            if !forwards_watcher_event(&ev) {
+                return;
+            }
             if tx.try_send(ev).is_err() {
                 overflow.store(true, Ordering::Release);
             }
@@ -163,6 +166,10 @@ impl IdeApp {
                         rescan = true;
                     }
                     Ok(event) => {
+                        // Normally dropped by the callback already.
+                        if matches!(event.kind, notify::EventKind::Access(_)) {
+                            continue;
+                        }
                         crate::performance_trace::event(
                             "watcher_event",
                             serde_json::json!({"paths":event.paths,"rescan":event.need_rescan()}),
@@ -187,9 +194,6 @@ impl IdeApp {
                             _ => None,
                         };
                         self.code_vision.note_fs_event(&event);
-                        if matches!(event.kind, notify::EventKind::Access(_)) {
-                            continue;
-                        }
                         rescan |= event.need_rescan();
                         self.fs_dirty_since = Some(now);
                         self.project_index.note_project_file(&event.paths);
@@ -429,9 +433,38 @@ impl IdeApp {
     }
 }
 
+/// Whether a watcher callback passes `event` on to the UI. Opening, reading
+/// and closing files (the IDE's own indexing reads included) changes nothing,
+/// and notify's inotify backend cannot be told not to report them, so they
+/// are dropped here before they cost channel capacity, the per-frame drain
+/// budget or performance-trace rows.
+fn forwards_watcher_event(event: &notify::Result<notify::Event>) -> bool {
+    !matches!(event, Ok(event) if matches!(event.kind, notify::EventKind::Access(_)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watcher_drops_access_events_before_queueing() {
+        use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, ModifyKind};
+        let event = |kind| Ok(notify::Event::new(kind).add_path(PathBuf::from("/p/a.py")));
+        for access in [
+            AccessKind::Read,
+            AccessKind::Open(AccessMode::Any),
+            AccessKind::Close(AccessMode::Read),
+            AccessKind::Close(AccessMode::Write),
+            AccessKind::Any,
+        ] {
+            assert!(!forwards_watcher_event(&event(notify::EventKind::Access(access))));
+        }
+        assert!(forwards_watcher_event(&event(notify::EventKind::Create(CreateKind::File))));
+        assert!(forwards_watcher_event(&event(notify::EventKind::Modify(
+            ModifyKind::Data(DataChange::Content)
+        ))));
+        assert!(forwards_watcher_event(&Err(notify::Error::generic("overflow"))));
+    }
 
     #[test]
     fn external_change_prompts_without_publishing_pending_notebook_model() {

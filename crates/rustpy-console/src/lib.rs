@@ -251,6 +251,9 @@ impl ConsoleSession {
 
     fn spawn(params: StartParams) -> anyhow::Result<ConsoleSession> {
         let seq = HELPER_SEQ.fetch_add(1, Ordering::Relaxed);
+        if seq == 0 {
+            remove_dead_helper_dirs(&std::env::temp_dir());
+        }
         let dir = std::env::temp_dir().join(format!("rustpy-console-{}-{seq}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         let helper_path = dir.join("rustpy_console_helper.py");
@@ -290,11 +293,7 @@ impl ConsoleSession {
             Ok(child) => child,
             Err(e) => {
                 // No session will remove the helper copy.
-                let _ = std::fs::remove_file(&helper_path);
-                let _ = std::fs::remove_file(dir.join("console_values.py"));
-                let _ = std::fs::remove_file(dir.join("rustpy_scientific_table.py"));
-                let _ = std::fs::remove_file(dir.join("rustpy_scientific_plots.py"));
-                let _ = std::fs::remove_dir(&dir);
+                let _ = std::fs::remove_dir_all(&dir);
                 anyhow::bail!("cannot start {}: {e}", params.interpreter.display());
             }
         };
@@ -501,6 +500,12 @@ impl ConsoleSession {
         !self.exited && self.child.is_some()
     }
 
+    /// The private temporary directory holding this session's helper scripts.
+    #[doc(hidden)]
+    pub fn helper_dir(&self) -> Option<&Path> {
+        self.helper_path.parent()
+    }
+
     /// Seconds since the helper was started.
     pub fn elapsed(&self) -> Duration {
         self.started.elapsed()
@@ -538,14 +543,63 @@ impl ConsoleSession {
             }
         }
         self.exited = true;
-        let _ = std::fs::remove_file(&self.helper_path);
+        // The directory is private to this session; it may also hold bytecode
+        // an older helper (or the user's own imports from it) wrote there.
         if let Some(dir) = self.helper_path.parent() {
-            let _ = std::fs::remove_file(dir.join("console_values.py"));
-            let _ = std::fs::remove_file(dir.join("rustpy_scientific_table.py"));
-            let _ = std::fs::remove_file(dir.join("rustpy_scientific_plots.py"));
+            let _ = std::fs::remove_dir_all(dir);
         }
-        if let Some(dir) = self.helper_path.parent() {
-            let _ = std::fs::remove_dir(dir);
+    }
+}
+
+/// The process id of a `rustpy-console-<pid>-<seq>` helper directory name.
+fn helper_dir_pid(name: &str) -> Option<u32> {
+    let (pid, seq) = name.strip_prefix("rustpy-console-")?.split_once('-')?;
+    seq.parse::<u64>().ok()?;
+    pid.parse().ok()
+}
+
+/// Whether process `pid` still exists (unknown counts as alive).
+fn process_alive(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Path::new("/proc").join(pid.to_string()).exists()
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        // Signal 0 only checks; EPERM (another user's process) still means alive.
+        unsafe { libc_kill_check(pid as i32) }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+unsafe fn libc_kill_check(pid: i32) -> bool {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    unsafe { kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1) }
+}
+
+/// Removes helper directories left in `temp` by consoles of processes that
+/// died without cleaning up (crash, kill).
+fn remove_dead_helper_dirs(temp: &Path) {
+    let Ok(entries) = std::fs::read_dir(temp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(helper_dir_pid) else {
+            continue;
+        };
+        if !process_alive(pid) && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(entry.path());
         }
     }
 }
@@ -779,6 +833,28 @@ mod tests {
         }
         let v: serde_json::Value = serde_json::from_str(r#"{"event":"bogus"}"#).unwrap();
         assert_eq!(protocol_event(&v), None);
+    }
+
+    #[test]
+    fn helper_dirs_of_dead_processes_are_swept() {
+        assert_eq!(helper_dir_pid("rustpy-console-42-0"), Some(42));
+        assert_eq!(helper_dir_pid("rustpy-console-panel-42"), None);
+        assert_eq!(helper_dir_pid("rustpy-console-42-x"), None);
+        let temp = tempfile::tempdir().unwrap();
+        // Far above any pid_max, so never a live process.
+        let dead = temp.path().join("rustpy-console-999999999-3");
+        std::fs::create_dir_all(dead.join("__pycache__")).unwrap();
+        std::fs::write(dead.join("__pycache__/console_values.pyc"), b"").unwrap();
+        let live = temp
+            .path()
+            .join(format!("rustpy-console-{}-7", std::process::id()));
+        std::fs::create_dir_all(&live).unwrap();
+        let other = temp.path().join("rustpy-console-panel-999999999");
+        std::fs::create_dir_all(&other).unwrap();
+        remove_dead_helper_dirs(temp.path());
+        assert!(!dead.exists());
+        assert!(live.exists());
+        assert!(other.exists());
     }
 
     #[test]
