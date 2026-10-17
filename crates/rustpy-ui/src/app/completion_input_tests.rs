@@ -2,11 +2,23 @@
 use super::*;
 
 fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
+    window_frame(app, ctx, time, events, true).drop_without_applying_deltas();
+}
+
+/// One frame of the real shortcut → editor order; `window_focused` is the OS
+/// window's activation (egui's `RawInput::focused`).
+fn window_frame(
+    app: &mut IdeApp,
+    ctx: &egui::Context,
+    time: f64,
+    events: Vec<egui::Event>,
+    window_focused: bool,
+) -> egui::FullOutput {
     ctx.run_ui(
         egui::RawInput {
             time: Some(time),
             events,
-            focused: true,
+            focused: window_focused,
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
             ..Default::default()
         },
@@ -15,7 +27,6 @@ fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Eve
             egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
         },
     )
-    .drop_without_applying_deltas();
 }
 
 fn document(name: &str, source: &str) -> (tempfile::TempDir, IdeApp, egui::Context) {
@@ -362,6 +373,125 @@ fn typing_auto_pops_drawn_lookups_in_non_python_documents() {
         assert!(
             lookup_labels(&app).iter().any(|label| label == expected),
             "{name} {typed:?}: {:?}",
+            lookup_labels(&app)
+        );
+    }
+}
+
+#[test]
+fn lookups_survive_an_inactive_window_but_close_when_ide_focus_moves() {
+    for (name, source) in [
+        ("Dockerfile", "FROM python:3.12\nEXP"),
+        ("pyproject.toml", "[tool"),
+        (
+            "views.py",
+            "def reverse_url(name):\n    return name\n\n\nx = rev",
+        ),
+    ] {
+        let (_root, mut app, ctx) = document(name, source);
+        frame(&mut app, &ctx, 0.04, vec![ctrl_space()]);
+        assert!(app.completion.visible, "{name}: opened");
+        // Alt+Tab / a headless display: the OS window is inactive, the
+        // editor still owns IDE focus.
+        for step in 0..3 {
+            window_frame(&mut app, &ctx, 0.1 + step as f64 * 0.1, vec![], false)
+                .drop_without_applying_deltas();
+        }
+        assert!(
+            app.completion.visible,
+            "{name}: an inactive window keeps the lookup (same policy as Python)"
+        );
+        frame(&mut app, &ctx, 0.5, vec![]);
+        assert!(app.completion.visible, "{name}: back in the window");
+        // Focus moves elsewhere inside the IDE: the lookup closes.
+        let view = app.tabs[app.active.unwrap()].view.id;
+        ctx.memory_mut(|memory| memory.surrender_focus(view));
+        frame(&mut app, &ctx, 0.6, vec![]);
+        assert!(
+            !app.completion.visible,
+            "{name}: lookup closes when the editor loses IDE focus"
+        );
+    }
+}
+
+#[test]
+fn unclaimed_non_python_contexts_drop_the_previous_lookup_items() {
+    // Cargo.toml has no pyproject vocabulary; `[` must not leave Poetry/uv
+    // tables behind as hidden items of a later lookup.
+    let (_root, mut app, ctx) = document("Cargo.toml", "");
+    let mut time = 0.04;
+    for character in "[pack".chars() {
+        frame(
+            &mut app,
+            &ctx,
+            time,
+            vec![egui::Event::Text(character.to_string())],
+        );
+        frame(&mut app, &ctx, time + 0.02, vec![]);
+        time += 0.04;
+    }
+    frame(&mut app, &ctx, time, vec![ctrl_space()]);
+    assert!(!app.completion.visible);
+    assert!(
+        app.completion.items.is_empty(),
+        "stale items: {:?}",
+        lookup_labels(&app)
+    );
+}
+
+#[test]
+fn lookup_rows_are_not_clipped_by_the_list_viewport() {
+    let (_root, mut app, ctx) = document("pyproject.toml", "[tool");
+    frame(&mut app, &ctx, 0.04, vec![ctrl_space()]);
+    let labels = lookup_labels(&app);
+    assert_eq!(labels.len(), 4, "{labels:?}");
+    let output = window_frame(&mut app, &ctx, 0.08, vec![], true);
+    let mut painted = 0;
+    for clipped in &output.shapes {
+        if let egui::Shape::Text(text) = &clipped.shape {
+            if labels.iter().any(|label| text.galley.text() == label) {
+                painted += 1;
+                let rect = text.visual_bounding_rect();
+                assert!(
+                    rect.max.y <= clipped.clip_rect.max.y + 0.5,
+                    "{:?} clipped: {rect:?} outside {:?}",
+                    text.galley.text(),
+                    clipped.clip_rect
+                );
+            }
+        }
+    }
+    assert_eq!(painted, 4, "every row of a short list is painted");
+}
+
+#[test]
+fn markdown_link_targets_and_fence_languages_use_the_shared_lookup() {
+    for (source, expected) in [
+        ("# Intro\n\nSee [the intro](#in", "#intro"),
+        ("See [readme](REA", "README.md"),
+        ("```py", "python"),
+    ] {
+        let (_root, mut app, ctx) = document("README.md", source);
+        frame(&mut app, &ctx, 0.04, vec![ctrl_space()]);
+        frame(&mut app, &ctx, 0.08, vec![]);
+        assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), source);
+        assert!(
+            app.completion.visible && app.completion.rect.is_some(),
+            "{source:?}: drawn lookup"
+        );
+        assert!(
+            lookup_labels(&app).iter().any(|label| label == expected),
+            "{source:?}: {:?}",
+            lookup_labels(&app)
+        );
+    }
+    // Prose, closed links and closing fences offer nothing.
+    for source in ["Hel", "See [a](b.md) and", "```python\nx\n```"] {
+        let (_root, mut app, ctx) = document("README.md", source);
+        frame(&mut app, &ctx, 0.04, vec![ctrl_space()]);
+        assert!(
+            !app.completion.visible,
+            "{source:?}: {:?}",
             lookup_labels(&app)
         );
     }

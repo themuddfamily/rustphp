@@ -139,7 +139,96 @@ fn preview(
     scroll.preview = output.state.offset.y;
     (events, target)
 }
+/// The Markdown completion context at `offset`: the replaced range start and
+/// whether it is a fence language (else a link target), if any.
+fn markdown_completion_context(source: &str, offset: usize) -> Option<(usize, bool)> {
+    let range = md::completion_prefix(source, offset);
+    let line = source[..range.start].rfind('\n').map_or(0, |at| at + 1);
+    let head = &source[line..range.start];
+    let typed = &source[range.clone()];
+    if head.ends_with("](") {
+        // A link target still being typed (not a closed `(…)` earlier on the line).
+        (!typed.contains([')', ' ', '\t'])).then_some((range.start, false))
+    } else if head.trim_start() == "```" {
+        // Only an opening fence (an even number of fences above) at the start
+        // of the line takes a language.
+        let fences_above = source[..line]
+            .lines()
+            .filter(|previous| previous.trim_start().starts_with("```"))
+            .count();
+        (fences_above % 2 == 0 && !typed.contains(char::is_whitespace))
+            .then_some((range.start, true))
+    } else {
+        None
+    }
+}
+
 impl IdeApp {
+    /// Markdown completion in the shared lookup: heading anchors and files for
+    /// link targets, languages after an opening code fence.
+    pub(super) fn open_markdown_completion(&mut self, explicit: bool) -> bool {
+        let Some(index) = self.active else {
+            return false;
+        };
+        let tab = &self.tabs[index];
+        if tab.state.language != Language::Markdown {
+            return false;
+        }
+        let source = tab.state.doc.text();
+        let caret = tab.state.primary().head();
+        let Some((start, fence)) = markdown_completion_context(&source, usize::from(caret)) else {
+            return false;
+        };
+        let prefix = &source[start..usize::from(caret)];
+        let (labels, detail): (Vec<String>, &str) = if fence {
+            (
+                md::FENCE_LANGUAGES
+                    .iter()
+                    .filter(|language| language.starts_with(prefix))
+                    .map(|language| language.to_string())
+                    .collect(),
+                "Code fence language",
+            )
+        } else {
+            (
+                md::completions(&source, tab.state.path.as_deref(), prefix),
+                "Markdown link target",
+            )
+        };
+        let items = labels
+            .into_iter()
+            .take(150)
+            .map(|label| CompletionItem {
+                insert: label.clone(),
+                label: label.into(),
+                detail: detail.into(),
+                kind: if fence {
+                    CompletionKind::Keyword
+                } else {
+                    CompletionKind::Variable
+                },
+                caret_offset: None,
+                priority: 0,
+            })
+            .collect::<Vec<_>>();
+        let version = tab.state.doc.version();
+        self.cancel_basic_completion();
+        self.import_completion = None;
+        self.completion_ui.paths = true;
+        self.completion_ui.due = None;
+        self.completion = CompletionPopup {
+            visible: !items.is_empty(),
+            imports: vec![None; items.len()],
+            items,
+            selected: 0,
+            prefix_start: TextSize::new(start as u32),
+            doc_version: version,
+            caret,
+            explicit,
+            rect: None,
+        };
+        true
+    }
     fn markdown_apply(&mut self, i: usize, edits: Vec<(TextRange, String)>, label: &str) {
         if self.tabs[i].state.apply_text_edits(edits, label) {
             self.tabs[i].state.scroll_to_caret = true;
@@ -415,12 +504,9 @@ impl IdeApp {
                     .extra_diagnostics
                     .extend(workspace.diagnostics.iter().cloned());
             }
+            // Ctrl+Space is the keymap's Basic Completion: link targets and
+            // fence languages appear in the shared lookup (`open_markdown_completion`).
             let editor_focused = ui.memory(|memory| memory.has_focus(id));
-            if editor_focused
-                && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Space))
-            {
-                workspace.completion = true;
-            }
             let offset = usize::from(self.tabs[i].state.primary().head());
             let backward = ui.input(|input| input.modifiers.shift);
             if editor_focused

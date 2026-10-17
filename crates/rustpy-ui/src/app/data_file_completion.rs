@@ -465,10 +465,15 @@ impl IdeApp {
                     ],
                 },
                 Language::Toml => {
-                    if path
+                    // Poetry/uv/setuptools tables only exist in pyproject.toml;
+                    // Cargo.toml and other TOML files have no such vocabulary.
+                    let pyproject = path
                         .file_name()
-                        .is_some_and(|name| name == "pyproject.toml")
-                        && !section.starts_with("[tool.poetry")
+                        .is_some_and(|name| name == "pyproject.toml");
+                    if !pyproject {
+                        return false;
+                    }
+                    if !section.starts_with("[tool.poetry")
                         && !section.starts_with("[tool.uv")
                         && !section.starts_with("[tool.setuptools")
                         && !line.trim_start().starts_with("[tool.p")
