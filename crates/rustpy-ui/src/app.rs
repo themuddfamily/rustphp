@@ -494,6 +494,9 @@ enum ChoiceKind {
     QuickList,
     SwitchTask,
     LoadContext,
+    /// Window › Layouts › Restore Layout… / Delete Layout… (rows are layout names).
+    RestoreLayout,
+    DeleteLayout,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -518,6 +521,8 @@ impl ChoiceKind {
                 | ChoiceKind::PasteHistory
                 | ChoiceKind::SwitchTask
                 | ChoiceKind::LoadContext
+                | ChoiceKind::RestoreLayout
+                | ChoiceKind::DeleteLayout
                 | ChoiceKind::QuickList
         )
     }
@@ -710,6 +715,8 @@ enum Dialog {
         result: Option<Result<String, String>>,
     },
     SaveContext(String),
+    /// Window › Layouts › Save Current Layout As… (the name being typed).
+    SaveLayout(String),
     /// SciView data table.
     DataView {
         title: String,
@@ -4643,6 +4650,9 @@ impl IdeApp {
                 }
             }
             ChoiceKind::SwitchTask | ChoiceKind::LoadContext => {}
+            kind @ (ChoiceKind::RestoreLayout | ChoiceKind::DeleteLayout) => {
+                self.apply_layout_choice(kind, key)
+            }
             ChoiceKind::RefactorThis => {
                 let action = match key.as_str() {
                     "Rename…" => Action::Rename,
@@ -7228,6 +7238,12 @@ impl IdeApp {
                 self.toggle_bottom(BottomTool::Documentation);
             }
             HideAllToolWindows => self.hide_all_tool_windows(),
+            StoreNewLayout
+            | StoreDefaultLayout
+            | RestoreDefaultLayout
+            | RestoreFactoryDefaultLayout
+            | RestoreNamedLayout
+            | DeleteNamedLayout => self.tool_window_layout_action(action),
             ZoomIn => self.zoom += 1.0,
             ZoomOut => self.zoom -= 1.0,
             ZoomReset => self.zoom = 0.0,
@@ -8065,7 +8081,7 @@ impl IdeApp {
                 ui.add_enabled_ui(self.native_project_window_merge_available(), |ui| {
                     item(ui, &mut pending, Action::MergeAllProjectWindows);
                 });
-                self.tool_window_layout_menu(ui);
+                self.tool_window_layout_menu(ui, &mut pending);
                 for a in [Action::NextTab, Action::PreviousTab, Action::PinActiveTab, Action::SortTabsByFilename, Action::CloseAllButPinned, Action::CloseTabsToTheLeft, Action::CloseTabsToTheRight, Action::SplitVertically, Action::SplitHorizontally, Action::SplitAndMoveRight, Action::SplitAndMoveDown, Action::OpenInOppositeGroup, Action::ChangeSplitOrientation, Action::EnlargeFirstSplit, Action::ShrinkFirstSplit, Action::EqualizeSplits, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::FocusToolWindowControls, Action::IncreaseLeftToolWidth, Action::DecreaseLeftToolWidth, Action::IncreaseBottomToolHeight, Action::DecreaseBottomToolHeight, Action::ToggleToolWindowFloating, Action::ToggleToolWindowMaximized, Action::Unsplit, Action::UnsplitAll, Action::DetachTab, Action::ReattachTab, Action::ShowBackgroundTasks] {
                     item(ui, &mut pending, a);
                 }
@@ -11187,6 +11203,41 @@ impl IdeApp {
                     self.dialog = Dialog::ManageSettings { mode, path, result };
                 } else {
                     self.focus_editor = true;
+                }
+            }
+            Dialog::SaveLayout(mut name) => {
+                let mut done: Option<bool> = None;
+                egui::Window::new(crate::i18n::tr_static("Save Current Layout As"))
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0))
+                    .show(ctx, |ui| {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut name)
+                                .hint_text(crate::i18n::tr_static("Layout name"))
+                                .desired_width(320.0),
+                        );
+                        r.request_focus();
+                        ui.horizontal(|ui| {
+                            if ui.button(crate::i18n::tr_static("Save")).clicked()
+                                || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            {
+                                done = Some(true);
+                            }
+                            if ui.button(crate::i18n::tr_static("Cancel")).clicked()
+                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                            {
+                                done = Some(false);
+                            }
+                        });
+                    });
+                match done {
+                    Some(true) if !name.trim().is_empty() => {
+                        self.save_named_tool_window_layout(&name);
+                        self.focus_editor = true;
+                    }
+                    Some(_) => self.focus_editor = true,
+                    None => self.dialog = Dialog::SaveLayout(name),
                 }
             }
             Dialog::SaveContext(mut name) => {

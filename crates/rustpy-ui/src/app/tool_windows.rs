@@ -14,7 +14,6 @@ pub(super) struct State {
     pub stripes: BTreeMap<String, egui::Rect>,
     pub focused: Option<String>,
     drawing: Option<String>,
-    layout_name: String,
     tool_filter: String,
     resize_undocked: BTreeMap<String, egui::Vec2>,
     seen_primary: Option<(Option<String>, Option<String>)>,
@@ -778,47 +777,53 @@ impl IdeApp {
             }
         });
     }
-    pub(super) fn tool_window_layout_menu(&mut self, ui: &mut egui::Ui) {
+    /// Window › Layouts: the layout actions (also in Find Action and the
+    /// keymap) plus one Restore / Delete row per named layout.
+    pub(super) fn tool_window_layout_menu(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         ui.menu_button("Layouts", |ui| {
-            ui.label("Save Current Layout As…");
-            ui.text_edit_singleline(&mut self.layout.tools.layout_name);
-            let name = self.layout.tools.layout_name.trim().to_string();
-            if ui
-                .add_enabled(!name.is_empty(), egui::Button::new("Save Current Layout"))
-                .clicked()
-            {
-                let saved = self.tool_window_layout();
-                self.settings.tool_window_layouts.named.insert(name, saved);
-                let _ = self.settings.save();
+            let keymap = self.keymap.clone();
+            let mut item = |ui: &mut egui::Ui, action: Action| {
+                let button =
+                    egui::Button::new(action.text()).shortcut_text(keymap.shortcut_text(action));
+                if ui.add(button).clicked() {
+                    pending.push(action);
+                    ui.close();
+                }
+            };
+            item(ui, Action::StoreNewLayout);
+            item(ui, Action::StoreDefaultLayout);
+            item(ui, Action::RestoreDefaultLayout);
+            item(ui, Action::RestoreFactoryDefaultLayout);
+            let names: Vec<String> = self
+                .settings
+                .tool_window_layouts
+                .named
+                .keys()
+                .cloned()
+                .collect();
+            if !names.is_empty() {
+                ui.separator();
+                item(ui, Action::RestoreNamedLayout);
+                item(ui, Action::DeleteNamedLayout);
             }
-            for (name, saved) in self.settings.tool_window_layouts.named.clone() {
+            for name in names {
                 ui.horizontal(|ui| {
                     if ui.button(format!("Apply / Restore {name}")).clicked() {
-                        self.restore_tool_window_layout(&saved);
+                        self.apply_layout_choice(ChoiceKind::RestoreLayout, &name);
                         ui.close();
                     }
-                    if ui.small_button("×").clicked() {
-                        self.settings.tool_window_layouts.named.remove(&name);
-                        let _ = self.settings.save();
+                    let delete = ui
+                        .small_button("×")
+                        .on_hover_text(format!("Delete layout {name}"));
+                    delete.ctx.accesskit_node_builder(delete.id, |node| {
+                        node.set_label(format!("Delete layout {name}"));
+                    });
+                    if delete.clicked() {
+                        self.apply_layout_choice(ChoiceKind::DeleteLayout, &name);
                     }
                 });
             }
-            if ui.button("Save as Default Layout").clicked() {
-                self.settings.tool_window_layouts.default_layout = Some(self.tool_window_layout());
-                let _ = self.settings.save();
-            }
-            if ui.button("Restore Default Layout").clicked() {
-                let saved = self
-                    .settings
-                    .tool_window_layouts
-                    .default_layout
-                    .clone()
-                    .unwrap_or_default();
-                self.restore_tool_window_layout(&saved);
-            }
-            if ui.button("Reset to Factory Layout").clicked() {
-                self.restore_tool_window_layout(&Default::default());
-            }
+            ui.separator();
             if ui
                 .checkbox(
                     &mut self.settings.tool_window_layouts.restore_on_startup,
@@ -1228,6 +1233,91 @@ impl IdeApp {
             {
                 self.handle_action(action, ctx);
             }
+        }
+    }
+}
+
+/// Window › Layouts actions (Find Action, keymap and the Layouts menu).
+impl IdeApp {
+    pub(super) fn tool_window_layout_action(&mut self, action: Action) {
+        match action {
+            Action::StoreNewLayout => self.dialog = Dialog::SaveLayout(String::new()),
+            Action::StoreDefaultLayout => {
+                self.settings.tool_window_layouts.default_layout = Some(self.tool_window_layout());
+                let _ = self.settings.save();
+                self.set_status("Current layout stored as the default layout");
+            }
+            Action::RestoreDefaultLayout => {
+                let saved =
+                    (self.settings.tool_window_layouts.default_layout.clone()).unwrap_or_default();
+                self.restore_tool_window_layout(&saved);
+            }
+            Action::RestoreFactoryDefaultLayout => {
+                self.restore_tool_window_layout(&Default::default())
+            }
+            Action::RestoreNamedLayout => self.open_layout_choice(ChoiceKind::RestoreLayout),
+            Action::DeleteNamedLayout => self.open_layout_choice(ChoiceKind::DeleteLayout),
+            _ => {}
+        }
+    }
+
+    /// Save Current Layout As…: stores (or replaces) a named layout.
+    pub(super) fn save_named_tool_window_layout(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let saved = self.tool_window_layout();
+        self.settings
+            .tool_window_layouts
+            .named
+            .insert(name.to_string(), saved);
+        let _ = self.settings.save();
+        self.set_status(format!("Layout '{name}' saved"));
+    }
+
+    /// The chooser of Restore Layout… / Delete Layout…, one row per named layout.
+    fn open_layout_choice(&mut self, kind: ChoiceKind) {
+        let rows: Vec<(String, String)> = self
+            .settings
+            .tool_window_layouts
+            .named
+            .keys()
+            .map(|name| (name.clone(), String::new()))
+            .collect();
+        if rows.is_empty() {
+            self.set_status("No saved layouts (Window › Layouts › Save Current Layout As…)");
+            return;
+        }
+        let title = if kind == ChoiceKind::DeleteLayout {
+            "Delete Layout"
+        } else {
+            "Restore Layout"
+        };
+        self.choice = Some(ChoicePopup::new(kind, title.into(), rows));
+    }
+
+    /// Restores or deletes the named layout picked in a layout chooser or the menu.
+    pub(super) fn apply_layout_choice(&mut self, kind: ChoiceKind, name: &str) {
+        match kind {
+            ChoiceKind::RestoreLayout => {
+                if let Some(saved) = self.settings.tool_window_layouts.named.get(name).cloned() {
+                    self.restore_tool_window_layout(&saved);
+                }
+            }
+            ChoiceKind::DeleteLayout => {
+                if self
+                    .settings
+                    .tool_window_layouts
+                    .named
+                    .remove(name)
+                    .is_some()
+                {
+                    let _ = self.settings.save();
+                    self.set_status(format!("Layout '{name}' deleted"));
+                }
+            }
+            _ => {}
         }
     }
 }

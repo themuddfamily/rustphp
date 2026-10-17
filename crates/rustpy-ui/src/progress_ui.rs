@@ -152,6 +152,10 @@ pub fn status_widget(ui: &mut egui::Ui, theme: &UiTheme, manager: &TaskManager) 
                 egui::Button::new(RichText::new("×").color(theme.text_dim).size(14.0)).frame(false),
             )
             .on_hover_text(format!("Cancel {}", top.title));
+        // Screen readers announce the task, not the "×" glyph.
+        cancel.ctx.accesskit_node_builder(cancel.id, |node| {
+            node.set_label(format!("Cancel {}", top.title));
+        });
         if cancel.clicked() {
             manager.cancel(top.id);
         }
