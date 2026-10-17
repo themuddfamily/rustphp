@@ -5618,16 +5618,39 @@ impl IdeApp {
             }
         }
         let notebook_execution_allowed = !self.project_safe_mode();
+        let mut persist_trust = None;
         if let Some(nb) = self.tabs[i].notebook.as_mut() {
             nb.set_synced_version(Some(version));
-            let hash = nb.trust_digest();
-            let trusted = self
-                .settings
-                .jupyter
-                .trusted
-                .get(&path.to_string_lossy().into_owned())
-                == Some(&hash);
+            let key = path.to_string_lossy().into_owned();
+            let (trusted, resigned) =
+                nb.trust_against(self.settings.jupyter.trusted.get(&key).map(String::as_str));
+            if let Some(hash) = resigned {
+                // Outputs of the user's own trusted execution keep the notebook
+                // signed; persisted once the kernel is idle.
+                if let Some(snapshot) = &mut self.settings_ui.snapshot {
+                    snapshot
+                        .settings
+                        .jupyter
+                        .trusted
+                        .insert(key.clone(), hash.clone());
+                }
+                self.settings.jupyter.trusted.insert(key.clone(), hash);
+            }
+            if trusted && nb.take_resign_unsaved() {
+                persist_trust = self
+                    .settings
+                    .jupyter
+                    .trusted
+                    .get(&key)
+                    .cloned()
+                    .map(|hash| (key, hash));
+            }
             nb.configure_workspace(&self.settings.jupyter, trusted, notebook_execution_allowed);
+        }
+        if let Some((key, hash)) = persist_trust {
+            self.change_setting_now(|settings| {
+                settings.jupyter.trusted.insert(key.clone(), hash.clone());
+            });
         }
         let notebook_editable = !self.tabs[i].state.doc.is_read_only();
         let events = match self.tabs[i].notebook.as_mut() {

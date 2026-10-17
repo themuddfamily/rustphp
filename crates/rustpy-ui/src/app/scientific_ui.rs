@@ -321,7 +321,14 @@ impl IdeApp {
                 }
             }
             Event::Refresh(index) => {
+                // Safe mode never contacts a kernel or debugger, but the tab still
+                // explains why nothing changed: its snapshot stays readable.
                 if project_safe_mode {
+                    if let Some(tab) = self.scientific.view.data.get_mut(index) {
+                        tab.message = Some(
+                            "Refresh is disabled in safe mode. Snapshots remain available.".into(),
+                        );
+                    }
                     return;
                 }
                 let Some(tab) = self.scientific.view.data.get(index) else {
@@ -368,36 +375,33 @@ impl IdeApp {
         let layout = self.settings.scientific.layout
             && self.settings.scientific.mode != rustpy_settings::scientific::Mode::Standard;
         let mut events = Vec::new();
-        if layout {
-            if self.settings.scientific.documentation {
-                egui::Panel::right("scientific_documentation")
-                    .resizable(true)
-                    .default_size(280.0)
-                    .show(ui, |ui| {
-                        ui.heading("Documentation");
-                        self.documentation.docked = true;
-                        self.refresh_documentation_tool();
-                        self.documentation_tool_ui(ui);
-                    });
-            }
-            egui::Panel::bottom("scientific_console")
+        if layout && self.settings.scientific.documentation {
+            egui::Panel::right("scientific_documentation")
                 .resizable(true)
-                .default_size(180.0)
+                .default_size(280.0)
                 .show(ui, |ui| {
-                    self.python_console_tabs(ui);
-                    if ui.button("Start Python console").clicked() {
-                        self.ensure_py_console();
-                    }
-                    let mono = egui::FontId::new(
-                        self.settings.editor.font_size.max(10.0),
-                        crate::theme::mono_family(false, false),
-                    );
-                    self.py_console.show_variables = self.settings.scientific.variables;
-                    self.py_console.ui(ui, theme, mono);
-                    self.consume_python_console_requests();
+                    ui.heading("Documentation");
+                    self.documentation.docked = true;
+                    self.refresh_documentation_tool();
+                    self.documentation_tool_ui(ui);
                 });
         }
-        events.extend(self.scientific.view.ui(ui));
+        let console = layout.then_some(|app: &mut Self, ui: &mut egui::Ui| {
+            app.python_console_tabs(ui);
+            if ui.button("Start Python console").clicked() {
+                app.ensure_py_console();
+            }
+            let mono = egui::FontId::new(
+                app.settings.editor.font_size.max(10.0),
+                crate::theme::mono_family(false, false),
+            );
+            app.py_console.show_variables = app.settings.scientific.variables;
+            app.py_console.ui(ui, theme, mono);
+            app.consume_python_console_requests();
+        });
+        scientific_split(ui, self, console, |app, ui| {
+            events.extend(app.scientific.view.ui(ui))
+        });
         for event in events {
             self.scientific_event(event, ui.ctx());
         }
@@ -567,6 +571,203 @@ impl IdeApp {
     }
 }
 
+/// Smallest console height kept in the scientific split.
+const SCIENTIFIC_CONSOLE_MIN: f32 = 72.0;
+/// Space always left for SciView below the toolbar so its tabs stay reachable.
+const SCIENTIFIC_VIEW_MIN: f32 = 120.0;
+
+/// Lays out the scientific tool window: an optional resizable console docked at
+/// the bottom, and SciView confined (and clipped) to whatever remains. Returns
+/// the console and SciView rectangles.
+pub(super) fn scientific_split<T>(
+    ui: &mut egui::Ui,
+    state: &mut T,
+    console: Option<impl FnOnce(&mut T, &mut egui::Ui)>,
+    view: impl FnOnce(&mut T, &mut egui::Ui),
+) -> (Option<egui::Rect>, egui::Rect) {
+    let available = ui.available_rect_before_wrap().height();
+    let console_rect = console.map(|console| {
+        let max =
+            (available - SCIENTIFIC_VIEW_MIN).max(SCIENTIFIC_CONSOLE_MIN.min(available * 0.5));
+        let min = SCIENTIFIC_CONSOLE_MIN.min(max);
+        egui::Panel::bottom("scientific_console")
+            .resizable(true)
+            .default_size(180.0)
+            .size_range(min..=max)
+            .show(ui, |ui| {
+                // Console content taller than the split must not grow the panel
+                // (a bottom panel grows upwards over SciView): lay it out in an
+                // unallocated child confined and clipped to the panel.
+                let rect = ui.max_rect();
+                let mut content = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                content.set_clip_rect(rect.intersect(ui.clip_rect()));
+                console(state, &mut content);
+            })
+            .response
+            .rect
+    });
+    let rect = ui.available_rect_before_wrap();
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+        |ui| {
+            ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+            egui::ScrollArea::vertical()
+                .id_salt("scientific_view_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| view(state, ui));
+        },
+    );
+    (console_rect, rect)
+}
+
 #[cfg(all(test, target_os = "linux"))]
 #[path = "scientific_ui/configured_producer_tests.rs"]
 mod configured_producer_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Renders the scientific split headlessly; returns the console and SciView
+    /// rectangles plus every text shape with its clip rectangle.
+    fn render(
+        size: egui::Vec2,
+        view: &mut Workspace,
+    ) -> (egui::Rect, egui::Rect, Vec<(String, egui::Rect)>) {
+        let ctx = egui::Context::default();
+        let mut rects = None;
+        let mut texts = Vec::new();
+        for frame in 0..3 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(frame as f64 * 0.1),
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ui| {
+                    let console = |_: &mut Workspace, ui: &mut egui::Ui| {
+                        for line in 0..60 {
+                            ui.label(format!("console line {line}"));
+                        }
+                    };
+                    rects = Some(scientific_split(ui, view, Some(console), |view, ui| {
+                        view.ui(ui);
+                    }));
+                },
+            );
+            texts = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => {
+                        Some((text.galley.job.text.clone(), clipped.clip_rect))
+                    }
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+        }
+        let (console, view) = rects.unwrap();
+        (console.unwrap(), view, texts)
+    }
+
+    #[test]
+    fn console_and_sciview_table_stay_in_their_own_rectangles() {
+        let mut view = Workspace::default();
+        let columns = (0..30)
+            .map(|column| format!("col{column}"))
+            .collect::<Vec<_>>();
+        let rows = (0..80)
+            .map(|row| {
+                (0..30)
+                    .map(|column| format!("{}", row * 100 + column))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        view.publish(
+            "df".into(),
+            Origin::Console(1),
+            serde_json::json!({"columns": columns, "rows": rows}),
+            &Default::default(),
+        );
+        for size in [
+            egui::vec2(900.0, 300.0),
+            egui::vec2(700.0, 180.0),
+            egui::vec2(1200.0, 800.0),
+        ] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let (console, sciview, texts) = render(size, &mut view);
+            assert!(
+                screen.expand(0.5).contains_rect(console),
+                "{size:?}: {console:?}"
+            );
+            assert!(
+                screen.expand(0.5).contains_rect(sciview),
+                "{size:?}: {sciview:?}"
+            );
+            assert!(
+                console.min.y >= sciview.max.y - 0.5,
+                "{size:?}: console overlaps SciView"
+            );
+            if size.y >= SCIENTIFIC_VIEW_MIN + SCIENTIFIC_CONSOLE_MIN {
+                assert!(
+                    sciview.height() >= SCIENTIFIC_VIEW_MIN - 0.5,
+                    "{size:?}: {sciview:?}"
+                );
+                assert!(
+                    console.height() >= SCIENTIFIC_CONSOLE_MIN - 0.5,
+                    "{size:?}: {console:?}"
+                );
+            }
+            assert!(texts.iter().any(|(text, _)| text == "Data"));
+            assert!(texts
+                .iter()
+                .any(|(text, _)| text.starts_with("console line")));
+            for (text, clip) in &texts {
+                let visible = clip.intersect(screen);
+                if visible.width() <= 0.0 || visible.height() <= 0.0 {
+                    continue;
+                }
+                let owner = if text.starts_with("console line") {
+                    console
+                } else {
+                    sciview
+                };
+                assert!(
+                    owner.expand(1.0).contains_rect(visible),
+                    "{size:?}: {text:?} drawn outside its container {owner:?}: {visible:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn safe_mode_refresh_keeps_snapshot_and_explains_without_contacting_kernel() {
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.safe_mode = true;
+        let page = serde_json::json!({"columns": ["a"], "rows": [["1"]]});
+        app.scientific.view.publish(
+            "df".into(),
+            Origin::Console(7),
+            page.clone(),
+            &Default::default(),
+        );
+        app.scientific_event(Event::Refresh(0), &egui::Context::default());
+        let tab = &app.scientific.view.data[0];
+        assert_eq!(tab.page, page);
+        assert!(tab
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("Snapshots remain available")));
+        assert!(
+            app.py_console.service_id().is_none(),
+            "safe mode must not start a console"
+        );
+    }
+}

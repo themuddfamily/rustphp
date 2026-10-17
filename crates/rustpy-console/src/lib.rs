@@ -67,6 +67,27 @@ pub struct VarInfo {
     pub has_children: bool,
 }
 
+impl VarInfo {
+    /// True for names the interpreter or IPython injects into the user namespace
+    /// (`In`, `Out`, `exit`, `quit`, `get_ipython`, IPython's `open`) and for
+    /// underscore names such as the `_ih`/`_oh`/`_i1`/`_1` history. Variable
+    /// views hide these unless "Show special variables" is enabled, as PyCharm does.
+    pub fn is_special(&self) -> bool {
+        let callable = self.is_callable;
+        self.name.starts_with('_')
+            || match self.name.as_str() {
+                "In" => self.type_name == "list",
+                "Out" => self.type_name == "dict",
+                "exit" | "quit" => {
+                    matches!(self.type_name.as_str(), "ExitAutocall" | "Quitter")
+                }
+                "get_ipython" => callable,
+                "open" => callable && self.type_name == "function",
+                _ => false,
+            }
+    }
+}
+
 /// A bounded rectangular view using target-interpreter display text for cells.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DataPage {
@@ -685,6 +706,44 @@ fn protocol_event(v: &serde_json::Value) -> Option<ConsoleEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ipython_injected_and_history_variables_are_special() {
+        let var = |name: &str, type_name: &str, callable: bool| VarInfo {
+            name: name.into(),
+            expr: name.into(),
+            type_name: type_name.into(),
+            value: String::new(),
+            is_callable: callable,
+            is_module: false,
+            has_children: false,
+        };
+        for special in [
+            var("In", "list", false),
+            var("Out", "dict", false),
+            var("exit", "ExitAutocall", true),
+            var("quit", "ExitAutocall", true),
+            var("get_ipython", "method", true),
+            var("open", "function", true),
+            var("_ih", "list", false),
+            var("_oh", "dict", false),
+            var("_i3", "str", false),
+            var("_", "int", false),
+            var("__builtins__", "module", false),
+        ] {
+            assert!(special.is_special(), "{} must be hidden", special.name);
+        }
+        for user in [
+            var("df", "DataFrame", false),
+            var("arr", "ndarray", false),
+            var("In", "int", false),
+            var("Out", "str", false),
+            var("exit", "int", false),
+            var("open", "bool", false),
+        ] {
+            assert!(!user.is_special(), "{} is a user variable", user.name);
+        }
+    }
 
     #[test]
     fn parses_protocol_events() {

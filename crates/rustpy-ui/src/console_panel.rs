@@ -63,6 +63,8 @@ pub struct PythonConsole {
     completion_selected: usize,
     completion_visible: bool,
     pub show_variables: bool,
+    /// Lists interpreter/IPython-injected names (`In`, `Out`, `_ih`, …) too.
+    pub show_special_variables: bool,
     pub focused: bool,
     pub want_focus: bool,
     ready: Option<String>,
@@ -122,6 +124,7 @@ impl Default for PythonConsole {
             completion_selected: 0,
             completion_visible: false,
             show_variables: true,
+            show_special_variables: false,
             focused: false,
             want_focus: false,
             ready: None,
@@ -843,6 +846,16 @@ impl PythonConsole {
                 .collect();
     }
 
+    /// Top-level variables shown in the Variables pane; interpreter/IPython
+    /// internals stay hidden unless "Show special variables" is on.
+    pub(crate) fn visible_variables(&self) -> Vec<VarInfo> {
+        self.vars
+            .iter()
+            .filter(|variable| self.show_special_variables || !variable.is_special())
+            .cloned()
+            .collect()
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, mut mono: egui::FontId) {
         mono.family = crate::fonts::console_family(false, false);
         mono.size = self.output_preferences.font_size.clamp(8.0, 40.0);
@@ -1001,17 +1014,20 @@ impl PythonConsole {
                 .default_size(320.0)
                 .min_size(160.0)
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new("Variables").strong());
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Variables").strong());
+                        ui.checkbox(&mut self.show_special_variables, "Show special variables");
+                    });
                     egui::ScrollArea::vertical()
                         .id_salt("console_vars_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            if self.vars.is_empty() {
+                            let vars = self.visible_variables();
+                            if vars.is_empty() {
                                 ui.label(
                                     egui::RichText::new("No variables yet").color(theme.text_dim),
                                 );
                             }
-                            let vars = self.vars.clone();
                             let mut to_inspect: Vec<String> = Vec::new();
                             for v in &vars {
                                 self.var_row(ui, theme, v, 0, &mut to_inspect);
@@ -2124,6 +2140,40 @@ mod console_preferences_tests {
 #[cfg(test)]
 mod scientific_console_tests {
     use super::*;
+    #[test]
+    fn variables_pane_hides_ipython_internals_until_special_variables_are_shown() {
+        let mut console = PythonConsole::default();
+        for (name, type_name, callable) in [
+            ("In", "list", false),
+            ("Out", "dict", false),
+            ("exit", "ExitAutocall", true),
+            ("get_ipython", "method", true),
+            ("open", "function", true),
+            ("_ih", "list", false),
+            ("df", "DataFrame", false),
+            ("arr", "ndarray", false),
+        ] {
+            console.vars.push(VarInfo {
+                name: name.into(),
+                expr: name.into(),
+                type_name: type_name.into(),
+                value: String::new(),
+                is_callable: callable,
+                is_module: false,
+                has_children: false,
+            });
+        }
+        let names = |console: &PythonConsole| {
+            console
+                .visible_variables()
+                .into_iter()
+                .map(|variable| variable.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&console), ["df", "arr"]);
+        console.show_special_variables = true;
+        assert_eq!(names(&console).len(), 8);
+    }
     #[test]
     fn semantic_overlay_resolves_previous_definitions_but_reports_current_unknown_names() {
         let root = Path::new("/rustpy-console-overlay-fixture");
