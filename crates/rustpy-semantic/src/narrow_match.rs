@@ -291,11 +291,11 @@ impl Inferer<'_> {
         else {
             return proof.copy(ty).unwrap_or(Type::Unknown);
         };
-        let Some(ast::Expr::Name(subject)) = statement.subject().map(|subject| subject.unparen())
-        else {
+        // A name or a member reference (`match self.state:`), by reference key.
+        let Some(subject) = statement.subject() else {
             return proof.copy(ty).unwrap_or(Type::Unknown);
         };
-        if subject.name_text() != name {
+        if crate::flow::reference_key(&subject).as_deref() != Some(name) {
             return proof.copy(ty).unwrap_or(Type::Unknown);
         }
         if proof.source(self, file).is_none()

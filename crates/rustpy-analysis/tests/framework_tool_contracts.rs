@@ -524,3 +524,68 @@ fn captured_registered_web_diagnostics_are_file_and_kind_scoped() {
         .iter()
         .all(|p| p.diagnostic.message != "Unadmitted tool code"));
 }
+#[test]
+fn fastapi_response_model_must_be_a_type_compatible_with_the_return_annotation() {
+    let header = "from fastapi import FastAPI\nfrom pydantic import BaseModel\napp = FastAPI()\nclass Item(BaseModel):\n    name: str\nclass Detailed(Item):\n    extra: int\nclass User(BaseModel):\n    email: str\nclass Plain:\n    pass\ndef helper():\n    return 1\n";
+    // Route identities need the framework classes from an installed library.
+    let tmp = tempfile::TempDir::with_prefix("fastapi-response-model").unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    for (path, text) in [
+        (
+            "site/fastapi/__init__.py",
+            "class FastAPI:\n    def get(self, path, **kwargs): ...\n    def post(self, path, **kwargs): ...\n",
+        ),
+        ("site/pydantic/__init__.py", "class BaseModel: ...\n"),
+    ] {
+        std::fs::create_dir_all(base.join(path).parent().unwrap()).unwrap();
+        std::fs::write(base.join(path), text).unwrap();
+    }
+    let problems = |body: &str| {
+        let db = Analysis::new(rustpy_semantic::module::ModuleResolver::new(
+            vec![base.join("proj")],
+            vec![base.join("site")],
+            (3, 12),
+        ));
+        let id = db.set_file_text(&base.join("proj/main.py"), &format!("{header}{body}"));
+        let p = inspections::inspect(&db, &db.file(id).unwrap(), &InspectionOptions::default());
+        count(&p, "PyFastApiResponseModel")
+    };
+    // Not a type: literals, plain classes, functions and model instances.
+    assert_eq!(
+        problems("@app.get('/a', response_model='Item')\ndef a():\n    pass\n"),
+        1
+    );
+    assert_eq!(
+        problems("@app.get('/a', response_model=Plain)\ndef a():\n    pass\n"),
+        1
+    );
+    assert_eq!(
+        problems("@app.get('/a', response_model=helper)\ndef a():\n    pass\n"),
+        1
+    );
+    assert_eq!(
+        problems("@app.get('/a', response_model=Item(name='x'))\ndef a():\n    pass\n"),
+        1
+    );
+    // A different, unrelated model annotation conflicts.
+    assert_eq!(
+        problems("@app.get('/a', response_model=Item)\ndef a() -> User:\n    pass\n"),
+        1
+    );
+    // Valid: same model, subclass, non-model annotation, None, generics.
+    for ok in [
+        "@app.get('/a', response_model=Item)\ndef a() -> Item:\n    pass\n",
+        "@app.post('/a', response_model=Item)\nasync def a() -> Detailed:\n    pass\n",
+        "@app.get('/a', response_model=Item)\ndef a() -> dict:\n    pass\n",
+        "@app.get('/a', response_model=None)\ndef a() -> User:\n    pass\n",
+        "@app.get('/a', response_model=list[Item])\ndef a():\n    pass\n",
+        "@app.get('/a', response_model=int)\ndef a():\n    pass\n",
+    ] {
+        assert_eq!(problems(ok), 0, "{ok}");
+    }
+    // Look-alike decorators of non-FastAPI objects are left alone.
+    assert_eq!(
+        problems("class Router:\n    def get(self, path, response_model=None):\n        return lambda f: f\nr = Router()\n@r.get('/a', response_model='x')\ndef a():\n    pass\n"),
+        0
+    );
+}

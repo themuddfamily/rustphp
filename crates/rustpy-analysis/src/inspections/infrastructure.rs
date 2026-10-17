@@ -369,6 +369,15 @@ pub static REGISTRY: &[Inspection] = &[
         options: &[],
     },
     Inspection {
+        id: "PyFastApiResponseModel",
+        name: "Py Fast Api Response Model",
+        group: "Frameworks and tools",
+        default_severity: Severity::Warning,
+        description_html: "<p>Checks that a FastAPI route's response_model is a Pydantic model or type and agrees with a Pydantic return annotation (the same model or a subclass). Use response_model=None to disable response validation.</p>",
+        cleanup: false,
+        options: &[],
+    },
+    Inspection {
         id: "PyInterpreter",
         name: "Py Interpreter",
         group: "Frameworks and tools",

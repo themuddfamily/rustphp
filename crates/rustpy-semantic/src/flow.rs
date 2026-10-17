@@ -80,6 +80,12 @@ pub struct FlowInfo {
     /// Name loads (by name token start) → the values that can reach them.
     /// An empty list means the name is unbound at that point.
     pub refs: FxHashMap<TextSize, Vec<Reach>>,
+    /// Loads of narrowable member references (`self.x`, `a.b.c`, `d["k"]`,
+    /// `t[0]`; see [`reference_key`]) by expression range → the conditions
+    /// known on each path since the reference was last written. Every reach
+    /// has `binding: None`: the base type is the member's declared type.
+    /// Absent when no condition narrows the reference at that point.
+    pub member_refs: FxHashMap<TextRange, Vec<Reach>>,
     /// Binding targets (by name token start) → their binding.
     pub targets: FxHashMap<TextSize, BindingId>,
     /// Expression statements proven terminal under this query's authority.
@@ -684,6 +690,7 @@ impl<'a> Walker<'a> {
                 self.record_context(point, contract);
             }
             self.info.targets.extend(body.info.targets);
+            self.info.member_refs.extend(body.info.member_refs);
             self.nonterminal_operations
                 .extend(body.nonterminal_operations);
             self.info
@@ -709,6 +716,8 @@ impl<'a> Walker<'a> {
             return;
         };
         let name = &self.file.scopes.binding(id).name;
+        // Rebinding `self` retires every narrowed `self.…` reference.
+        invalidate_references(st, name);
         if !self.tracked.contains(name) && self.external_destination(name).is_none() {
             return;
         }
@@ -746,6 +755,57 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// Records the conditions reaching a load of a narrowable member
+    /// reference. Nothing is recorded when the reference is not narrowed.
+    fn record_reference(&mut self, st: &State, expression: &ast::Expr) {
+        let Some(reference) = reference_key(expression).filter(|key| is_member_key(key)) else {
+            return;
+        };
+        if self.reference_shadowed(&reference) {
+            return;
+        }
+        let range = expression.syntax().text_range();
+        match st.get(member_key(&reference).as_str()) {
+            Some(values) => {
+                self.info.member_refs.insert(range, values.clone());
+            }
+            None => {
+                self.info.member_refs.remove(&range);
+            }
+        }
+    }
+
+    /// A reference rooted at a name the walked comprehensions rebind.
+    fn reference_shadowed(&self, reference: &str) -> bool {
+        let root = reference_root(reference);
+        self.shadowed.iter().any(|names| names.contains(root))
+    }
+
+    /// A store/delete of a member reference retires its narrowing and that
+    /// of every reference below it (`self.a = …` also retires `self.a.b`).
+    /// A plain assignment narrows the reference to the assigned value
+    /// (`value`, applied by `narrow.rs`), like pyright's assignment narrowing.
+    fn write_reference(&self, st: &mut State, target: &ast::Expr, value: Option<&ast::Expr>) {
+        retire_stored_references(st, target);
+        let Some(reference) = reference_key(target).filter(|key| is_member_key(key)) else {
+            return;
+        };
+        if let Some(value) = value {
+            if !self.reference_shadowed(&reference) {
+                st.insert(
+                    member_key(&reference),
+                    vec![Reach {
+                        binding: None,
+                        preds: vec![Pred {
+                            cond: value.syntax().text_range(),
+                            positive: true,
+                        }],
+                    }],
+                );
+            }
+        }
+    }
+
     /// Records that `cond` evaluated to `positive` for every name it can narrow.
     fn narrow(&self, st: &mut State, cond: &ast::Expr, positive: bool) {
         let pred = Pred {
@@ -756,6 +816,22 @@ impl<'a> Walker<'a> {
         subjects(cond, &mut names, 0);
         names.dedup();
         for name in names {
+            if let Some(reference) = name.strip_prefix(MEMBER_MARK) {
+                if self.reference_shadowed(reference) {
+                    continue;
+                }
+                let rs = st.entry(name.clone()).or_insert_with(|| {
+                    vec![Reach {
+                        binding: None,
+                        preds: Vec::new(),
+                    }]
+                });
+                for r in rs.iter_mut() {
+                    push_pred(r, pred);
+                }
+                compact(rs);
+                continue;
+            }
             if self.is_class {
                 if self.class_namespace_unknown && self.external_destination(&name).is_none() {
                     continue;
@@ -871,6 +947,8 @@ impl<'a> Walker<'a> {
     /// Adds every binding made inside `range` as a possible value (used where
     /// precise ordering is unknown: deeply nested loops).
     fn with_bindings_in(&self, mut st: State, range: TextRange) -> State {
+        // Writes inside `range` are not ordered here: keep no member narrowing.
+        st.retain(|key, _| !key.starts_with(MEMBER_MARK));
         for (pos, id) in &self.by_pos {
             if !range.contains(*pos) {
                 continue;
@@ -997,6 +1075,7 @@ impl<'a> Walker<'a> {
                         self.complete_operation(&t, OperationKind::Unpack, terminal, &mut st)?;
                     }
                     self.target(&t, &mut st)?;
+                    self.write_reference(&mut st, &t, a.value().as_ref());
                 }
                 Some(st)
             }
@@ -1019,6 +1098,9 @@ impl<'a> Walker<'a> {
                         self.bind_at(&mut st, tok.text_range().start());
                     }
                 }
+                if let Some(target) = a.target() {
+                    self.write_reference(&mut st, &target, None);
+                }
                 Some(st)
             }
             ast::Stmt::AnnAssign(a) => {
@@ -1028,6 +1110,7 @@ impl<'a> Walker<'a> {
                 if let Some(t) = a.target() {
                     if a.value().is_some() {
                         self.target(&t, &mut st)?;
+                        self.write_reference(&mut st, &t, a.value().as_ref());
                     } else if !matches!(t.clone().unparen(), ast::Expr::Name(_)) {
                         // Annotation-only declarations do not store a value.
                         // Expression targets still evaluate their object/index.
@@ -1327,6 +1410,7 @@ impl<'a> Walker<'a> {
             // Store evaluates object/index, never the item's/getter's READ.
             other => {
                 let terminal = self.target_operands(other, st)?;
+                retire_stored_references(st, other);
                 let slot = match other.clone().unparen() {
                     ast::Expr::Attribute(_) => "__setattr__",
                     ast::Expr::Subscript(_) => "__setitem__",
@@ -1385,6 +1469,7 @@ impl<'a> Walker<'a> {
             }
             other => {
                 let receiver = self.target_operands(other, st)?;
+                retire_stored_references(st, other);
                 let slot = match other.clone().unparen() {
                     ast::Expr::Attribute(_) => "__delattr__",
                     ast::Expr::Subscript(_) => "__delitem__",
@@ -1944,6 +2029,29 @@ impl<'a> Walker<'a> {
         if self.is_class {
             return;
         }
+        let pred = Pred {
+            cond: pattern.text_range(),
+            positive,
+        };
+        // A member reference subject (`match self.state:`) narrows like a
+        // condition on it; writes retire it through the reference key.
+        if let Some(reference) = statement
+            .subject()
+            .and_then(|subject| reference_key(&subject))
+            .filter(|key| is_member_key(key) && !self.reference_shadowed(key))
+        {
+            let reaches = state.entry(member_key(&reference)).or_insert_with(|| {
+                vec![Reach {
+                    binding: None,
+                    preds: Vec::new(),
+                }]
+            });
+            for reach in reaches.iter_mut() {
+                push_pred(reach, pred);
+            }
+            compact(reaches);
+            return;
+        }
         let Some(ast::Expr::Name(subject)) = statement.subject().map(|subject| subject.unparen())
         else {
             return;
@@ -1956,13 +2064,7 @@ impl<'a> Walker<'a> {
         }
         if let Some(reaches) = state.get_mut(&self.stored_key(&name)) {
             for reach in reaches.iter_mut() {
-                push_pred(
-                    reach,
-                    Pred {
-                        cond: pattern.text_range(),
-                        positive,
-                    },
-                );
+                push_pred(reach, pred);
             }
             compact(reaches);
         }
@@ -2202,12 +2304,9 @@ impl<'a> Walker<'a> {
                 if let Some(index) = subscript.index() {
                     self.visit(&index, st)?;
                 }
-                self.complete_operation(
-                    &ast::Expr::Subscript(subscript),
-                    OperationKind::Value,
-                    terminal,
-                    st,
-                )?;
+                let expression = ast::Expr::Subscript(subscript);
+                self.record_reference(st, &expression);
+                self.complete_operation(&expression, OperationKind::Value, terminal, st)?;
             }
             SyntaxKind::BOOL_OP_EXPR => {
                 let boolean = ast::BoolOpExpr::cast(node.clone())?;
@@ -2403,6 +2502,7 @@ impl<'a> Walker<'a> {
                     self.visit(object.syntax(), st)?;
                 }
                 let expression = ast::Expr::Attribute(attribute);
+                self.record_reference(st, &expression);
                 self.record_invocation(&expression, terminal);
                 if terminal {
                     self.emit_exit(ExitReason::Raise, st.clone());
@@ -2901,6 +3001,138 @@ fn compact(rs: &mut Vec<Reach>) {
     }
 }
 
+/// State-key prefix of member references; NUL-free and never an identifier.
+const MEMBER_MARK: char = '\u{1}';
+/// Longest member reference key that is narrowed.
+const MAX_REFERENCE_KEY: usize = 256;
+
+/// Structural key of a narrowable reference, like pyright's reference keys:
+/// a name followed by attribute accesses and subscripts with an `int` or
+/// `str` literal index (`self.x`, `a.b.c`, `d["k"]`, `t[-1].y`). Equal keys
+/// denote the same storage as long as no write to the reference or one of its
+/// prefixes intervenes; calls in between keep the narrowing (pyright's
+/// choice: a callee mutating the object is not modelled).
+pub(crate) fn reference_key(expression: &ast::Expr) -> Option<SmolStr> {
+    fn build(expression: ast::Expr, out: &mut String, depth: usize) -> Option<()> {
+        if depth > 8 || out.len() > MAX_REFERENCE_KEY {
+            return None;
+        }
+        match expression.unparen() {
+            ast::Expr::Name(name) => out.push_str(&name.name_text()),
+            ast::Expr::Attribute(attribute) => {
+                let attr = attribute.attr_text();
+                if attr.is_empty() {
+                    return None;
+                }
+                build(attribute.object()?, out, depth + 1)?;
+                out.push('.');
+                out.push_str(&attr);
+            }
+            ast::Expr::Subscript(subscript) => {
+                let index = literal_index(subscript.index_expr()?)?;
+                build(subscript.object()?, out, depth + 1)?;
+                out.push('[');
+                out.push_str(&index);
+                out.push(']');
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+    let mut out = String::new();
+    build(expression.clone(), &mut out, 0)?;
+    (!out.is_empty() && out.len() <= MAX_REFERENCE_KEY).then(|| SmolStr::new(out))
+}
+
+/// Canonical text of an `int` / `str` literal subscript index.
+fn literal_index(index: ast::Expr) -> Option<String> {
+    let int = |literal: &ast::LiteralExpr| -> Option<i64> {
+        let token = literal.token()?;
+        if token.kind() != SyntaxKind::INT_NUMBER {
+            return None;
+        }
+        token.text().replace('_', "").parse().ok()
+    };
+    match index.unparen() {
+        ast::Expr::Literal(literal) => int(&literal).map(|value| value.to_string()),
+        ast::Expr::Unary(unary) if unary.op().is_some_and(|op| op.kind() == SyntaxKind::MINUS) => {
+            match unary.operand()?.unparen() {
+                ast::Expr::Literal(literal) => int(&literal).map(|value| (-value).to_string()),
+                _ => None,
+            }
+        }
+        ast::Expr::String(string) => {
+            let prefix = string.prefix();
+            (!prefix.contains('b') && !prefix.contains('f'))
+                .then(|| format!("{:?}", string.value()))
+        }
+        _ => None,
+    }
+}
+
+/// Keys with an attribute or subscript (plain names use name bindings).
+fn is_member_key(key: &str) -> bool {
+    key.contains(['.', '['])
+}
+
+fn member_key(reference: &str) -> SmolStr {
+    SmolStr::new(format!("{MEMBER_MARK}{reference}"))
+}
+
+/// The name a reference key starts with.
+fn reference_root(reference: &str) -> &str {
+    reference.split(['.', '[']).next().unwrap_or(reference)
+}
+
+/// Drops the narrowing of `reference` and every reference it prefixes.
+fn invalidate_references(st: &mut State, reference: &str) {
+    if !st.keys().any(|key| key.starts_with(MEMBER_MARK)) {
+        return;
+    }
+    st.retain(|key, _| {
+        let Some(key) = key.strip_prefix(MEMBER_MARK) else {
+            return true;
+        };
+        let Some(rest) = key.strip_prefix(reference) else {
+            return true;
+        };
+        !(rest.is_empty() || rest.starts_with(['.', '[']))
+    });
+}
+
+/// A store or delete through `target`: retires the stored reference, and for
+/// a dynamic subscript (`d[k] = …`) every literal-keyed item of the owner.
+fn retire_stored_references(st: &mut State, target: &ast::Expr) {
+    match target.clone().unparen() {
+        ast::Expr::Attribute(_) => {
+            if let Some(reference) = reference_key(target) {
+                invalidate_references(st, &reference);
+            }
+        }
+        ast::Expr::Subscript(subscript) => {
+            if let Some(reference) = reference_key(target) {
+                invalidate_references(st, &reference);
+            } else if let Some(owner) = subscript.object().as_ref().and_then(reference_key) {
+                let items = format!("{owner}[");
+                st.retain(|key, _| {
+                    key.strip_prefix(MEMBER_MARK)
+                        .is_none_or(|key| !key.starts_with(&items))
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn push_reference_subject(expression: &ast::Expr, out: &mut Vec<SmolStr>) {
+    if let Some(reference) = reference_key(expression).filter(|key| is_member_key(key)) {
+        let key = member_key(&reference);
+        if !out.contains(&key) {
+            out.push(key);
+        }
+    }
+}
+
 /// Potential names for a predicate. This discovers syntax only; narrowing owns
 /// canonical callable/member/alias authority. Exhaustion discards the whole set.
 fn subjects(cond: &ast::Expr, out: &mut Vec<SmolStr>, depth: usize) {
@@ -2968,6 +3200,7 @@ fn collect_subjects(
             }
         }
         ast::Expr::Attribute(attribute) => {
+            push_reference_subject(&expression, out);
             if let Some(owner) = attribute.object() {
                 if !collect_subjects(&owner, out, depth + 1, remaining) {
                     return false;
@@ -2977,6 +3210,7 @@ fn collect_subjects(
         ast::Expr::Subscript(subscript) => {
             // Owners carry member/key predicates. A dynamic index is not itself
             // the tested container and receives no invented type refinement.
+            push_reference_subject(&expression, out);
             if let Some(owner) = subscript.object() {
                 if !collect_subjects(&owner, out, depth + 1, remaining) {
                     return false;

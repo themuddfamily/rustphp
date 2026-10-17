@@ -56,4 +56,6 @@ pub mod frameworks;
 
 pub mod framework_templates;
 
+pub mod framework_names;
+
 pub mod cython;

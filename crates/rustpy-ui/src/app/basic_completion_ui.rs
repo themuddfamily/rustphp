@@ -583,6 +583,9 @@ impl IdeApp {
             return false;
         };
         let caret = self.tabs[index].state.primary().head();
+        if self.python_template_name_completion(&file, caret, explicit) {
+            return true;
+        }
         let Some(context) = rustpy_semantic::basic_completion::complete(&analysis, &file, caret)
         else {
             return false;
@@ -675,7 +678,16 @@ impl IdeApp {
             self.set_status("Looking up PyPI suggestions…");
             return true;
         }
-        let jinja = if template {
+        // Inside a `{% url %}`/`{% load %}`/template-name/`url_for` argument
+        // only catalogue names apply, not the tag/value vocabulary.
+        let slot = if template {
+            self.template_slot_items(&text, end)
+        } else {
+            None
+        };
+        let in_slot = slot.is_some();
+        // Jinja2 macro imports, `alias.` macros and render-context members.
+        let jinja = if template && !in_slot {
             self.jinja_template_items(index, &text, end)
         } else {
             None
@@ -683,6 +695,8 @@ impl IdeApp {
         let member = jinja.is_some();
         let found = if pyproject {
             pyproject_items(&text, end)
+        } else if slot.is_some() {
+            slot
         } else if jinja.is_some() {
             jinja
         } else {
@@ -691,7 +705,8 @@ impl IdeApp {
         let Some((start, mut items)) = found else {
             return false;
         };
-        if template && !member {
+        if template && !in_slot && !member {
+            self.merge_catalog_template_items(&text, end, &mut items);
             if let Some(path) = tab.state.path.as_ref() {
                 let prefix = &text[start..end];
                 if let Some((query, files)) = self.template_context_analysis() {

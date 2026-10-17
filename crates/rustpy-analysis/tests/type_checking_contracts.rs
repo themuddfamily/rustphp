@@ -390,3 +390,14 @@ fn evaluated_annotated_metadata_keeps_runtime_checks_without_checking_type_opera
         no(&inspect(source), "PyTypeChecker");
     }
 }
+#[test]
+fn narrowed_member_references_do_not_report_possible_none() {
+    let p = inspect(
+        "class Node:\n def name(self)->str: return ''\nclass Holder:\n def __init__(self)->None:\n  self.node: Node|None = None\n def use(self)->str:\n  if self.node is not None:\n   return self.node.name()\n  return ''\n def guard(self)->str:\n  if not self.node: return ''\n  return self.node.name()\n",
+    );
+    assert!(!has(&p, "PyTypeChecker", "Possible None"), "{p:?}");
+    let p = inspect(
+        "class Node:\n def name(self)->str: return ''\nclass Holder:\n def __init__(self)->None:\n  self.node: Node|None = None\n def use(self, other: 'Holder')->str:\n  if self.node is not None:\n   self = other\n   return self.node.name()\n  return ''\n",
+    );
+    assert!(has(&p, "PyTypeChecker", "Possible None"), "{p:?}");
+}

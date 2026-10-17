@@ -794,12 +794,14 @@ impl IdeApp {
         let Some(index) = self.active else {
             return false;
         };
-        if let Some(offset) = (self.tabs[index].state.language == Language::Template)
-            .then(|| self.tabs[index].state.primary().head())
+        let head = self.tabs[index].state.primary().head();
+        if self.template_url_declaration(head) {
+            return true;
+        }
+        if self.tabs[index].state.language == Language::Template
+            && self.jinja_macro_navigation(head)
         {
-            if self.jinja_macro_navigation(offset) {
-                return true;
-            }
+            return true;
         }
         let Some(_path) = self.tabs[index].state.path.clone() else {
             return false;

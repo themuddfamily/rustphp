@@ -66,6 +66,158 @@ pub fn links(source: &str) -> Vec<Link> {
     }
     out
 }
+/// `{% url 'name' %}` and `url_for('endpoint')` arguments, kept apart from
+/// [`links`] because they name routes rather than template/static files.
+pub fn url_links(source: &str) -> Vec<Link> {
+    if source.len() > 2 * 1024 * 1024 {
+        return Vec::new();
+    }
+    let doc = rustpy_syntax::template::parse(source, rustpy_syntax::template::Dialect::Jinja);
+    let mut out = Vec::new();
+    for region in doc
+        .regions
+        .iter()
+        .filter(|region| {
+            matches!(
+                region.kind,
+                rustpy_syntax::template::Kind::Statement
+                    | rustpy_syntax::template::Kind::Expression
+            )
+        })
+        .take(8192)
+    {
+        let body = &source[region.content.clone()];
+        let offset = region.content.start;
+        let quoted = |at: usize| -> Option<(usize, usize)> {
+            let delimiter = *body.as_bytes().get(at)?;
+            if !matches!(delimiter, b'\'' | b'"') {
+                return None;
+            }
+            let end = body[at + 1..].find(delimiter as char)?;
+            Some((at + 1, at + 1 + end))
+        };
+        let mut push = |kind: &str, (start, end): (usize, usize)| {
+            if start < end {
+                out.push(Link {
+                    kind: kind.into(),
+                    name: body[start..end].into(),
+                    range: TextRange::new(
+                        TextSize::new((offset + start) as u32),
+                        TextSize::new((offset + end) as u32),
+                    ),
+                });
+            }
+        };
+        if region.kind == rustpy_syntax::template::Kind::Statement {
+            let trimmed = body.trim_start_matches(['-', '+']).trim_start();
+            if let Some(rest) = trimmed
+                .strip_prefix("url")
+                .filter(|rest| rest.starts_with(char::is_whitespace))
+            {
+                let at = body.len() - rest.trim_start().len();
+                if let Some(range) = quoted(at) {
+                    push("url", range);
+                }
+            }
+        }
+        let mut from = 0;
+        while let Some(found) = body[from..].find("url_for") {
+            let at = from + found;
+            from = at + "url_for".len();
+            if body[..at]
+                .chars()
+                .next_back()
+                .is_some_and(rustpy_core::is_ident_continue)
+            {
+                continue;
+            }
+            let rest = &body[from..];
+            let Some(rest) = rest.trim_start().strip_prefix('(') else {
+                continue;
+            };
+            let quote = body.len() - rest.trim_start().len();
+            if let Some(range) = quoted(quote) {
+                push("url_for", range);
+            }
+        }
+    }
+    out
+}
+/// What a template string or `{% load %}` argument at the caret names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    /// `{% url '…' %}`: a Django URL pattern name.
+    UrlName,
+    /// `{% load … %}`: a registered Django template library.
+    Library,
+    /// `{% extends/include/import/from '…' %}`: a template path.
+    TemplateName,
+    /// `url_for('…')`: a Flask endpoint.
+    Endpoint,
+}
+/// The argument slot at byte `offset` and the offset its typed prefix starts at.
+pub fn slot(source: &str, offset: usize) -> Option<(Slot, usize)> {
+    let before = source.get(..offset)?;
+    let (open, statement) = match (before.rfind("{{"), before.rfind("{%")) {
+        (Some(a), Some(b)) => (a.max(b), b > a),
+        (Some(a), None) => (a, false),
+        (None, Some(b)) => (b, true),
+        _ => return None,
+    };
+    let body_start = open + 2;
+    let context = &before[body_start..];
+    if context.contains("%}") || context.contains("}}") {
+        return None;
+    }
+    let trimmed = context.trim_start_matches(['-', '+']).trim_start();
+    let tag = if statement {
+        trimmed.split_whitespace().next().unwrap_or("")
+    } else {
+        ""
+    };
+    let mut quote: Option<(char, usize)> = None;
+    let mut first = None;
+    for (at, ch) in context.char_indices() {
+        match quote {
+            Some((open, _)) if ch == open => quote = None,
+            Some(_) => {}
+            None if matches!(ch, '\'' | '"') => {
+                quote = Some((ch, at));
+                first.get_or_insert(at);
+            }
+            None => {}
+        }
+    }
+    if let Some((_, at)) = quote {
+        let start = body_start + at + 1;
+        let head = context[..at].trim_end();
+        if let Some(callee) = head.strip_suffix('(').map(str::trim_end) {
+            if callee.ends_with("url_for")
+                && !callee[..callee.len() - "url_for".len()]
+                    .chars()
+                    .next_back()
+                    .is_some_and(rustpy_core::is_ident_continue)
+            {
+                return Some((Slot::Endpoint, start));
+            }
+        }
+        if statement && first == Some(at) {
+            return match tag {
+                "url" => Some((Slot::UrlName, start)),
+                "extends" | "include" | "import" | "from" => Some((Slot::TemplateName, start)),
+                _ => None,
+            };
+        }
+        return None;
+    }
+    if tag == "load" && trimmed["load".len()..].starts_with(char::is_whitespace) {
+        let start = before
+            .rfind(char::is_whitespace)
+            .map_or(offset, |at| at + 1);
+        return Some((Slot::Library, start));
+    }
+    None
+}
 pub fn safe(name: &str) -> bool {
     !name.is_empty()
         && !name.contains(['\0', '\\', ':'])
@@ -102,5 +254,51 @@ mod fixtures {
             &source[usize::from(links[0].range.start())..usize::from(links[0].range.end())],
             "base.html"
         );
+    }
+}
+#[cfg(test)]
+mod catalog_slots {
+    use super::*;
+    #[test]
+    fn url_links_cover_django_url_tags_and_jinja_url_for_calls() {
+        let source = "{% url 'blog:detail' pk=1 %} {{ url_for( \"auth.login\", next=1) }} {% set x = my_url_for('no') %}";
+        let links = url_links(source);
+        let names: Vec<_> = links
+            .iter()
+            .map(|link| (link.kind.as_str(), link.name.as_str()))
+            .collect();
+        assert_eq!(names, [("url", "blog:detail"), ("url_for", "auth.login")]);
+        for link in &links {
+            assert_eq!(
+                &source[usize::from(link.range.start())..usize::from(link.range.end())],
+                link.name
+            );
+        }
+        // File links stay unchanged so missing-template inspections ignore URLs.
+        assert!(links_kinds(source).is_empty());
+    }
+    fn links_kinds(source: &str) -> Vec<String> {
+        links(source).into_iter().map(|link| link.kind).collect()
+    }
+    #[test]
+    fn slots_classify_url_load_template_and_endpoint_arguments() {
+        let cases = [
+            ("{% url 'bl", Some((Slot::UrlName, 8))),
+            ("{% url 'a' 'b", None),
+            ("{% load hum", Some((Slot::Library, 8))),
+            ("{% load static i18", Some((Slot::Library, 15))),
+            ("{% load", None),
+            ("{% extends \"lay", Some((Slot::TemplateName, 12))),
+            ("{%- include 'parts/", Some((Slot::TemplateName, 13))),
+            ("{% from 'mac", Some((Slot::TemplateName, 9))),
+            ("{{ url_for('ind", Some((Slot::Endpoint, 12))),
+            ("{% set u = url_for(\"a", Some((Slot::Endpoint, 20))),
+            ("{{ my_url_for('x", None),
+            ("{% url 'done' %} plain '", None),
+            ("{{ title", None),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(slot(source, source.len()), expected, "{source}");
+        }
     }
 }

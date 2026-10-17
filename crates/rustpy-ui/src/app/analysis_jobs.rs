@@ -985,6 +985,31 @@ impl IdeApp {
     }
 }
 
+impl IdeApp {
+    /// Render-thread-safe framework catalogue (template libraries, tags,
+    /// filters, URL names) for completion. Queues trusted discovery on a miss.
+    pub(super) fn framework_catalog_snapshot(&self) -> rustpy_project::framework_catalog::Catalog {
+        let Some(project) = &self.project else {
+            return Default::default();
+        };
+        let Some(interpreter) = project.interpreter.as_ref() else {
+            return Default::default();
+        };
+        let revision = project
+            .analysis
+            .revision_excluding(std::path::Path::new("<framework>"));
+        let trusted =
+            !self.project_safe_mode() && !self.tabs.iter().any(|t| t.state.doc.is_modified());
+        rustpy_project::framework_catalog::request(
+            &project.root,
+            &interpreter.path,
+            revision,
+            trusted,
+        );
+        rustpy_project::framework_catalog::cached(&project.root, &interpreter.path, revision)
+    }
+}
+
 fn apply_framework_catalog(
     inputs: &mut rustpy_analysis::inspections::framework_tools::Inputs,
     catalog: rustpy_project::framework_catalog::Catalog,
