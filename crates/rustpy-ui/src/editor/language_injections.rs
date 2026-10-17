@@ -142,7 +142,25 @@ pub(crate) fn discover(
     temporary: Option<&Temporary>,
     state: &EditorState,
 ) -> Vec<Injection> {
-    if source.len() > MAX_SOURCE || !state.preferences.injections_enabled {
+    discover_in(
+        source,
+        parse,
+        temporary.filter(|temp| temp.current(state)),
+        &state.preferences,
+        state.path.as_deref(),
+    )
+}
+
+/// [`discover`] with the editor's preferences and path spelled out
+/// (`temporary` is current), so it can run off the UI thread.
+pub(crate) fn discover_in(
+    source: &str,
+    parse: &Parse,
+    temporary: Option<&Temporary>,
+    preferences: &rustpy_settings::editor_pages::Preferences,
+    path: Option<&std::path::Path>,
+) -> Vec<Injection> {
+    if source.len() > MAX_SOURCE || !preferences.injections_enabled {
         return vec![];
     }
     let directives: Vec<_> = parse
@@ -197,18 +215,14 @@ pub(crate) fn discover(
                 continue;
             }
         }
-        let path = state
-            .path
-            .as_deref()
-            .unwrap_or(std::path::Path::new("untitled.py"));
+        let path = path.unwrap_or(std::path::Path::new("untitled.py"));
         let content = source
             .get(
                 usize::from(string.content_range().start())
                     ..usize::from(string.content_range().end()),
             )
             .unwrap_or("");
-        if let Some(injection) = state
-            .preferences
+        if let Some(injection) = preferences
             .injection_rules
             .iter()
             .take(128)
@@ -257,14 +271,13 @@ pub(crate) fn discover(
             }
         }
     }
-    if let Some(temp) = temporary.filter(|temp| temp.current(state)) {
+    if let Some(temp) = temporary {
         result.retain(|i| i.literal != temp.injection.literal);
         result.push(temp.injection.clone());
     }
     result.sort_by_key(|i| i.literal.start());
     result.retain(|injection| {
-        !state
-            .preferences
+        !preferences
             .injections_disabled
             .iter()
             .any(|name| name == injection.language.name())

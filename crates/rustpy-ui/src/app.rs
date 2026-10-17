@@ -2390,6 +2390,21 @@ impl IdeApp {
             return;
         };
         self.release_closed_editors(&analysis);
+        // Text pushed in the background has landed: the database has it now.
+        if let Some((path, document, version)) = self.bg.text_sync.poll() {
+            if let Some(tab) = self.tabs.iter_mut().find(|t| {
+                t.state.path.as_deref() == Some(path.as_path())
+                    && t.state.doc.identity() == document
+            }) {
+                if tab.state.synced_version.is_some_and(|synced| synced > version) {
+                    // Newer text was pushed synchronously meanwhile and the
+                    // older push overwrote it: push the current text again.
+                    tab.state.synced_version = None;
+                } else {
+                    tab.state.synced_version = Some(version);
+                }
+            }
+        }
         // Template/data editors are not analysed below, but their document
         // inspections need the project's inputs.
         if let Some(i) = self.active {
@@ -2417,11 +2432,25 @@ impl IdeApp {
             }
             let v = tab.state.doc.version();
             if tab.state.synced_version != Some(v) {
-                analysis.set_file_text(&path, &tab.state.doc.text());
-                tab.state.synced_version = Some(v);
-                self.last_edit_time = now;
-                // A background run for the previous text is obsolete.
-                self.bg.analysis.cancel_obsolete(&path, v);
+                let document = tab.state.doc.identity();
+                if self.bg.text_sync.observe(&path, document, v) {
+                    self.last_edit_time = now;
+                    // A background run for the previous text is obsolete.
+                    self.bg.analysis.cancel_obsolete(&path, v);
+                }
+                // Large files are reparsed off the UI thread (one push at a
+                // time; the newest text follows when it lands).
+                if usize::from(tab.state.doc.len()) < analysis_jobs::BACKGROUND_SYNC_BYTES {
+                    self.bg
+                        .text_sync
+                        .push_now(&analysis, &path, &tab.state.doc.text());
+                    tab.state.synced_version = Some(v);
+                } else {
+                    let doc = &tab.state.doc;
+                    self.bg
+                        .text_sync
+                        .push_in_background(&analysis, &path, document, v, || doc.text());
+                }
             }
         }
         // Power Save Mode: no background analysis at all.
@@ -2508,12 +2537,19 @@ impl IdeApp {
         if self.settings.editor.highlight_usages_on_caret_move && !tab.state.is_large_file() {
             let caret = tab.state.primary().head();
             let key = (v, caret);
+            if let Some((found, at, ranges)) = self.bg.usage_highlights.poll() {
+                if found == path && at == key && tab.state.usage_highlight_caret == Some(key) {
+                    tab.state.usage_highlights = ranges;
+                }
+            }
             if tab.state.usage_highlight_caret != Some(key) && now - self.last_edit_time > 0.2 {
-                tab.state.usage_highlight_caret = Some(key);
-                tab.state.usage_highlights = if tab.state.has_selection() {
-                    Vec::new()
-                } else {
-                    analysis
+                if tab.state.has_selection() {
+                    self.bg.usage_highlights.cancel();
+                    tab.state.usage_highlight_caret = Some(key);
+                    tab.state.usage_highlights = Vec::new();
+                } else if usize::from(tab.state.doc.len()) < analysis_jobs::BACKGROUND_SYNC_BYTES {
+                    tab.state.usage_highlight_caret = Some(key);
+                    tab.state.usage_highlights = analysis
                         .file_for_path(&path)
                         .map(|file| {
                             usages::usages_in_file(&analysis, &file, caret)
@@ -2521,8 +2557,16 @@ impl IdeApp {
                                 .map(|u| (u.range, u.is_write))
                                 .collect()
                         })
-                        .unwrap_or_default()
-                };
+                        .unwrap_or_default();
+                } else if tab.state.synced_version == Some(v) {
+                    // Large file: resolved in the background once the
+                    // database has this text; the previous highlights stay
+                    // until then.
+                    tab.state.usage_highlight_caret = Some(key);
+                    if let Some(file) = analysis.file_for_path(&path) {
+                        self.bg.usage_highlights.start(&analysis, file, key);
+                    }
+                }
             }
         }
     }
@@ -3099,7 +3143,9 @@ impl IdeApp {
             return;
         };
         if tab.state.language == Language::Python && !path.starts_with("<typeshed>") {
-            analysis.set_file_text(&path, &tab.state.doc.text());
+            self.bg
+                .text_sync
+                .push_now(&analysis, &path, &tab.state.doc.text());
             tab.state.synced_version = Some(tab.state.doc.version());
         }
     }
@@ -3123,6 +3169,8 @@ impl IdeApp {
             && !path.starts_with("<typeshed>")
         {
             let text = tab.state.doc.text();
+            // A background push of older text must not land after this one.
+            self.bg.text_sync.finish(&path);
             if analysis
                 .file_for_path(&path)
                 .is_none_or(|f| *f.text != *text)
@@ -9118,6 +9166,9 @@ impl IdeApp {
         // the call's parentheses closes it (Ctrl+P popups included).
         let here = Some((self.tabs[i].view.id, version, caret));
         let active = self.active == Some(i);
+        if active {
+            self.poll_parameter_info_lookup();
+        }
         if active
             && self.settings.completion.show_parameter_info
             && (typed.ends_with('(')

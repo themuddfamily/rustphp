@@ -136,6 +136,10 @@ pub fn flow_of(file: &FileInfo, scope: ScopeId) -> Arc<FlowInfo> {
         return f.clone();
     }
     let info = Arc::new(analyze(file, scope, terminal::Authority::default()));
+    // Cut short by a cancelled job: incomplete, so not cached.
+    if crate::infer::ambient_cancelled() {
+        return info;
+    }
     file.flow.0.lock().entry(scope).or_insert(info).clone()
 }
 
@@ -1039,6 +1043,11 @@ impl<'a> Walker<'a> {
         for s in stmts {
             // Code after `return`/`raise`/… is not analysed.
             let state = cur?;
+            // A cancelled background job stops here: the rest of the scope
+            // is treated as unreachable (and the result is never cached).
+            if crate::infer::ambient_cancelled() {
+                return None;
+            }
             cur = self.stmt(&s, state);
         }
         cur

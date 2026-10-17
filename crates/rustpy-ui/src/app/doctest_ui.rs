@@ -9,8 +9,19 @@ impl IdeApp {
             return false;
         }
         let caret = self.tabs[index].state.primary().head();
-        let source = self.tabs[index].state.doc.text();
         let parse = self.tabs[index].state.syntax().clone();
+        // Examples live in docstrings: elsewhere, skip walking the whole tree.
+        let in_string = [
+            parse.syntax_node().token_at_offset(caret).left_biased(),
+            parse.syntax_node().token_at_offset(caret).right_biased(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|token| token.kind() == rustpy_syntax::SyntaxKind::STRING);
+        if !in_string {
+            return false;
+        }
+        let source = self.tabs[index].state.doc.text();
         let Some(test) = rustpy_syntax::doctest::discover(&source, &parse)
             .into_iter()
             .find(|test| {

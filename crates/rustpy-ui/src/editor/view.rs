@@ -48,6 +48,8 @@ pub struct EditorView {
         Vec<super::method_separators::MethodSeparator>,
     )>,
     color_cache: Option<ColorCache>,
+    /// Widest line estimate: (document, version, tab size, columns, versions since a full scan).
+    max_columns_cache: Option<(rustpy_text::DocumentId, u64, usize, usize, u32)>,
     drag_anchor: Option<TextSize>,
     drag_virtual_anchor: Option<Position>,
     pub zoom_delta: f32,
@@ -181,6 +183,7 @@ impl EditorView {
             blink: super::caret::BlinkState::default(),
             method_cache: None,
             color_cache: None,
+            max_columns_cache: None,
             drag_anchor: None,
             drag_virtual_anchor: None,
             zoom_delta: 0.0,
@@ -966,7 +969,7 @@ pub fn show(
     let max_cols = if soft_wrap {
         0
     } else {
-        estimate_max_columns(state, tab_size)
+        cached_max_columns(&mut view.max_columns_cache, state, tab_size)
     };
     let content_w = if soft_wrap {
         (avail.width() - 4.0).max(gutter_w + 100.0)
@@ -1463,7 +1466,10 @@ pub fn show(
             // the same coordinates as selections and the caret.
             let source_text=state.doc.line_text(ll.line);
             let line_range=state.doc.line_range(ll.line);
-            for span in spans.iter().filter(|span|span.range.start()<line_range.end() && span.range.end()>line_range.start()) {
+            // Spans are sorted and disjoint: binary search this line's, rather than
+            // scanning every span of the file for each painted line.
+            let first_span=spans.partition_point(|span|span.range.end()<=line_range.start());
+            for span in spans[first_span..].iter().take_while(|span|span.range.start()<line_range.end()).filter(|span|span.range.end()>line_range.start()) {
                 let style=cfg.scheme.style(span.tag);
                 if !style.wave && !style.border {continue;}
                 let start=usize::from(span.range.start().max(line_range.start())-line_range.start()).min(source_text.len());
@@ -3687,6 +3693,46 @@ fn display_map_with_hints(
     }
     map.push(ci);
     (Some(map), out)
+}
+
+/// [`estimate_max_columns`], cached per document version. After an edit only
+/// the caret lines are measured (the estimate only grows; it sizes the
+/// horizontal scroll range), with a full scan every so many versions.
+fn cached_max_columns(
+    cache: &mut Option<(rustpy_text::DocumentId, u64, usize, usize, u32)>,
+    state: &EditorState,
+    tab_size: usize,
+) -> usize {
+    const FULL_SCAN_EVERY: u32 = 64;
+    let (document, version) = (state.doc.identity(), state.doc.version());
+    match cache {
+        Some((d, v, t, columns, _)) if *d == document && *v == version && *t == tab_size => {
+            return *columns;
+        }
+        Some((d, v, t, columns, edits))
+            if *d == document && *t == tab_size && *edits < FULL_SCAN_EVERY =>
+        {
+            let caret_lines = state.carets.iter().map(|c| state.doc.line_of(c.head()));
+            let widest = caret_lines
+                .map(|line| {
+                    state
+                        .doc
+                        .line_text(line)
+                        .chars()
+                        .fold(0, |c, ch| c + char_width(ch, tab_size, c))
+                })
+                .max()
+                .unwrap_or(0);
+            *columns = (*columns).max(widest);
+            *v = version;
+            *edits += 1;
+            return *columns;
+        }
+        _ => {}
+    }
+    let columns = estimate_max_columns(state, tab_size);
+    *cache = Some((document, version, tab_size, columns, 0));
+    columns
 }
 
 fn estimate_max_columns(state: &EditorState, tab_size: usize) -> usize {

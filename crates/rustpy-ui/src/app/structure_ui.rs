@@ -352,8 +352,31 @@ impl IdeApp {
         self.navigate_to(&row.path, row.item.name_range);
         self.focus_editor = focus;
     }
+    /// [`IdeApp::structure_rows`] for the panel, which draws every frame:
+    /// while typing in a large file it keeps the rows of the previous version
+    /// of the document (rebuilding them pushes the text into the analysis and
+    /// infers each class's members on the UI thread) until the typing pauses.
+    fn structure_rows_for_view(&mut self, ctx: &egui::Context) -> Vec<Row> {
+        let now = ctx.input(|i| i.time);
+        let quiet = now - self.last_edit_time;
+        if (0.0..=super::analysis_jobs::DEBOUNCE).contains(&quiet) {
+            let state = self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.state);
+            if let (Some(state), Some((id, _, _, _, rows))) = (state, &self.structure_ui.cache) {
+                if self.structure_ui.pinned.is_none()
+                    && *id == state.doc.identity()
+                    && usize::from(state.doc.len()) >= super::analysis_jobs::BACKGROUND_SYNC_BYTES
+                {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                        super::analysis_jobs::DEBOUNCE - quiet + 0.01,
+                    ));
+                    return rows.clone();
+                }
+            }
+        }
+        self.structure_rows()
+    }
     pub(super) fn structure_view(&mut self, ui: &mut egui::Ui) {
-        let rows = self.structure_rows();
+        let rows = self.structure_rows_for_view(ui.ctx());
         if self.active.is_none() {
             ui.label("Nothing to show");
             return;

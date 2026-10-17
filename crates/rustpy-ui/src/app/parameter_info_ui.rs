@@ -9,10 +9,21 @@ struct CallKey {
     start: TextSize,
     name: String,
 }
+/// What a background parameter-info lookup finds: the call's `(start, name)`
+/// and its signatures.
+type Lookup = (Option<(TextSize, String)>, Option<SignatureHelp>);
+
 #[derive(Default)]
 pub(super) struct ParameterInfoUi {
     key: Option<CallKey>,
     manual: Option<String>,
+    /// A lookup following the caret through a large file, off the UI thread:
+    /// `((view, document version, caret), document, run)`.
+    job: Option<(
+        (egui::Id, u64, TextSize),
+        DocumentId,
+        rustpy_core::TaskHandle<Lookup>,
+    )>,
 }
 impl ParameterInfoUi {
     fn update(&mut self, key: CallKey, help: &mut SignatureHelp, explicit: bool) {
@@ -45,6 +56,9 @@ impl ParameterInfoUi {
     fn clear(&mut self) {
         self.key = None;
         self.manual = None;
+        if let Some((_, _, job)) = self.job.take() {
+            job.cancel();
+        }
     }
 }
 fn select(help: &mut SignatureHelp, index: usize) {
@@ -64,6 +78,17 @@ impl IdeApp {
             self.close_parameter_info();
             return;
         };
+        // Following the caret through a large file: the lookup (pushing the
+        // text into the analysis, inferring the call) runs off the UI thread
+        // and the popup shows the previous result meanwhile.
+        if !explicit
+            && self.param_info.is_some()
+            && usize::from(self.tabs[i].state.doc.len())
+                >= super::analysis_jobs::BACKGROUND_SYNC_BYTES
+            && self.start_parameter_info_lookup(i)
+        {
+            return;
+        }
         let Some((analysis, file)) = self.analysis_file(i) else {
             self.close_parameter_info();
             return;
@@ -94,6 +119,90 @@ impl IdeApp {
             }
         }
     }
+    /// Starts the background lookup for editor `i` (see
+    /// [`IdeApp::update_parameter_info`]): false when it cannot run there.
+    fn start_parameter_info_lookup(&mut self, i: usize) -> bool {
+        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
+            return false;
+        };
+        let state = &self.tabs[i].state;
+        let Some(base) = state
+            .path
+            .as_deref()
+            .filter(|_| !self.remote_bound(i))
+            .and_then(|path| analysis.file_for_path(path))
+        else {
+            return false;
+        };
+        let caret = state.primary().head();
+        let here = (self.tabs[i].view.id, state.doc.version(), caret);
+        let document = state.doc.identity();
+        let text = state.doc.text();
+        if let Some((_, _, job)) = self.parameter_info_ui.job.take() {
+            job.cancel();
+        }
+        let handle = rustpy_core::TaskManager::global()
+            .task("Parameter info")
+            .hidden()
+            .spawn(move |progress| {
+                // This text in the file's semantic context, without publishing it.
+                let file = Arc::new(base.with_candidate_text(text));
+                let token = progress.token().clone();
+                let lookup = rustpy_semantic::infer::with_cancellation(&token, || {
+                    let key = call_help::call_context(&Inferer::new(&analysis), &file, caret)
+                        .map(|context| (context.call.syntax().text_range().start(), context.name));
+                    (key, features::signature_help(&analysis, &file, caret))
+                });
+                progress.check()?;
+                Ok(lookup)
+            });
+        self.parameter_info_ui.job = Some((here, document, handle));
+        self.param_info_at = Some(here);
+        true
+    }
+
+    /// Shows a finished background lookup if the caret is still where it was.
+    pub(super) fn poll_parameter_info_lookup(&mut self) {
+        let Some(result) = self
+            .parameter_info_ui
+            .job
+            .as_mut()
+            .and_then(|(_, _, job)| job.try_result())
+        else {
+            return;
+        };
+        let Some((at, document, _)) = self.parameter_info_ui.job.take() else {
+            return;
+        };
+        let Some(i) = self.active else {
+            return;
+        };
+        let state = &self.tabs[i].state;
+        if (
+            self.tabs[i].view.id,
+            state.doc.version(),
+            state.primary().head(),
+        ) != at
+            || state.doc.identity() != document
+            || self.param_info.is_none()
+        {
+            return;
+        }
+        match result {
+            Ok((Some((start, name)), Some(mut help))) => {
+                let key = CallKey {
+                    document,
+                    start,
+                    name,
+                };
+                self.parameter_info_ui.update(key, &mut help, false);
+                self.param_info = Some(help);
+            }
+            Ok(_) => self.close_parameter_info(),
+            Err(_) => {}
+        }
+    }
+
     pub(super) fn close_parameter_info(&mut self) {
         self.param_info = None;
         self.param_info_at = None;

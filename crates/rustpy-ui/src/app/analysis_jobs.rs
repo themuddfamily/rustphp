@@ -33,7 +33,7 @@ const CACHE_CAPACITY: usize = 48;
 const CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Quiet time after the last edit before the analysis starts (seconds).
-const DEBOUNCE: f64 = 0.3;
+pub(super) const DEBOUNCE: f64 = 0.3;
 
 /// Everything the editor shows from one analysis run.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -168,8 +168,21 @@ impl<T> Hash for SharedId<T> {
 }
 
 /// Runs every per-file check on `file`, stopping with `Err(Cancelled)` at
-/// the next check of `token` once it is cancelled.
+/// the next check of `token` once it is cancelled. Inference started by the
+/// checks stops as soon as the token is cancelled too, so an edit ends the
+/// obsolete run within milliseconds rather than after its current check.
 pub(super) fn analyze_file(
+    analysis: &Analysis,
+    file: &Arc<FileInfo>,
+    inputs: &AnalysisInputs,
+    token: &CancellationToken,
+) -> Result<FileAnalysis, Cancelled> {
+    rustpy_semantic::infer::with_cancellation(token, || {
+        analyze_file_inner(analysis, file, inputs, token)
+    })
+}
+
+fn analyze_file_inner(
     analysis: &Analysis,
     file: &Arc<FileInfo>,
     inputs: &AnalysisInputs,
@@ -231,6 +244,8 @@ pub(super) fn analyze_file(
     } else {
         Vec::new()
     };
+    // Hints computed after a cancellation are imprecise: never publish them.
+    token.check()?;
     Ok(FileAnalysis {
         diagnostics,
         quick_fixes,
@@ -616,6 +631,171 @@ impl AnalysisScheduler {
     }
 }
 
+/// Editor documents at least this large reach the analysis database in the
+/// background: reparsing one and rebuilding its scope model takes several
+/// milliseconds per keystroke (tens in an unoptimised build), which the UI
+/// thread cannot afford while typing. Smaller ones are pushed at once.
+pub(super) const BACKGROUND_SYNC_BYTES: usize = 48 * 1024;
+
+/// A push of editor text into the analysis database running off the UI thread.
+struct TextPush {
+    path: PathBuf,
+    document: rustpy_text::DocumentId,
+    version: u64,
+    handle: TaskHandle<()>,
+}
+
+/// Pushes the text of edited editors into the analysis database, large ones
+/// off the UI thread (see [`BACKGROUND_SYNC_BYTES`]). One push runs at a
+/// time: keystrokes made meanwhile are coalesced into the next push, of the
+/// newest text. Until a push lands, analysis consumers see the previous,
+/// complete version of the file (stale but consistent), and features that
+/// need the current text push it synchronously ([`TextSync::push_now`]).
+#[derive(Default)]
+pub(super) struct TextSync {
+    job: std::sync::Mutex<Option<TextPush>>,
+    /// The last version seen of each editor: an edit restarts the debounce.
+    seen: HashMap<PathBuf, (rustpy_text::DocumentId, u64)>,
+}
+
+impl TextSync {
+    /// Notes the document version of `path`: true when it is new (an edit).
+    pub fn observe(
+        &mut self,
+        path: &Path,
+        document: rustpy_text::DocumentId,
+        version: u64,
+    ) -> bool {
+        let key = (document, version);
+        if self.seen.get(path) == Some(&key) {
+            return false;
+        }
+        self.seen.insert(path.to_path_buf(), key);
+        true
+    }
+
+    /// A finished background push: `(path, document, version)` of the text
+    /// the database now has.
+    pub fn poll(&mut self) -> Option<(PathBuf, rustpy_text::DocumentId, u64)> {
+        let mut job = self.job.lock().unwrap_or_else(|e| e.into_inner());
+        let result = job.as_mut()?.handle.try_result()?;
+        let push = job.take()?;
+        // A failed push leaves the previous text: the next frame retries.
+        result.ok()?;
+        Some((push.path, push.document, push.version))
+    }
+
+    /// Waits for a push of `path` in flight, so a synchronous push made next
+    /// cannot be overwritten by older text.
+    pub fn finish(&self, path: &Path) {
+        let push = {
+            let mut job = self.job.lock().unwrap_or_else(|e| e.into_inner());
+            if job.as_ref().is_some_and(|push| push.path == path) {
+                job.take()
+            } else {
+                None
+            }
+        };
+        if let Some(push) = push {
+            let _ = push.handle.wait();
+        }
+    }
+
+    /// Pushes `text` of `path` on the calling thread (after any push in flight).
+    pub fn push_now(&self, analysis: &Analysis, path: &Path, text: &str) {
+        self.finish(path);
+        analysis.set_file_text(path, text);
+    }
+
+    /// Starts pushing the text `text()` returns for `version` of `path`,
+    /// unless a push is in flight (the next frame starts the newest one).
+    /// False when nothing started.
+    pub fn push_in_background(
+        &mut self,
+        analysis: &Arc<Analysis>,
+        path: &Path,
+        document: rustpy_text::DocumentId,
+        version: u64,
+        text: impl FnOnce() -> String,
+    ) -> bool {
+        let mut job = self.job.lock().unwrap_or_else(|e| e.into_inner());
+        if job.is_some() {
+            return false;
+        }
+        let text = text();
+        let (db, target) = (analysis.clone(), path.to_path_buf());
+        let handle = TaskManager::global()
+            .task("Updating the analysis")
+            .hidden()
+            .spawn(move |_| {
+                // An undone edit or a finished synchronous push can leave the
+                // database with this text already.
+                if !db
+                    .cached_file_for_path(&rustpy_core::vfs::normalize_path(&target))
+                    .is_some_and(|file| file.is_open && *file.text == *text)
+                {
+                    db.set_file_text(&target, &text);
+                }
+                Ok(())
+            });
+        *job = Some(TextPush {
+            path: path.to_path_buf(),
+            document,
+            version,
+            handle,
+        });
+        true
+    }
+}
+
+/// Usages of the identifier under the caret, `(range, is_write)`.
+type UsageRanges = Vec<(TextRange, bool)>;
+
+/// Finds the usages of the identifier under the caret of a large file off
+/// the UI thread (resolving a name runs the flow analysis of its scope).
+#[derive(Default)]
+pub(super) struct UsageHighlightJob {
+    /// `(path, (document version, caret), run)`.
+    job: Option<(PathBuf, (u64, TextSize), TaskHandle<UsageRanges>)>,
+}
+
+impl UsageHighlightJob {
+    /// Starts finding the usages at `caret` of `file` (replacing any run).
+    pub fn start(&mut self, analysis: &Arc<Analysis>, file: Arc<FileInfo>, key: (u64, TextSize)) {
+        self.cancel();
+        let db = analysis.clone();
+        let path = file.path.clone();
+        let handle = TaskManager::global()
+            .task("Highlighting usages")
+            .hidden()
+            .spawn(move |progress| {
+                let token = progress.token().clone();
+                let ranges = rustpy_semantic::infer::with_cancellation(&token, || {
+                    usages::usages_in_file(&db, &file, key.1)
+                        .into_iter()
+                        .map(|u| (u.range, u.is_write))
+                        .collect()
+                });
+                progress.check()?;
+                Ok(ranges)
+            });
+        self.job = Some((path, key, handle));
+    }
+
+    pub fn cancel(&mut self) {
+        if let Some((_, _, handle)) = self.job.take() {
+            handle.cancel();
+        }
+    }
+
+    /// A finished run: `(path, (version, caret), usages)`.
+    pub fn poll(&mut self) -> Option<(PathBuf, (u64, TextSize), UsageRanges)> {
+        let result = self.job.as_mut()?.2.try_result()?;
+        let (path, key, _) = self.job.take()?;
+        Some((path, key, result.ok()?))
+    }
+}
+
 impl IdeApp {
     pub(super) fn analysis_inputs_for(&self, path: &Path) -> AnalysisInputs {
         let mut inputs = self.analysis_inputs();
@@ -905,6 +1085,10 @@ impl IdeApp {
             _ => {}
         }
         if now - self.last_edit_time <= DEBOUNCE {
+            return;
+        }
+        // The database still has older text: its push is in flight.
+        if self.tabs[i].state.synced_version != Some(v) {
             return;
         }
         let Some(file) = analysis.file_for_path(&path) else {
@@ -1732,3 +1916,7 @@ mod tests {
         assert_ne!(id, SharedId::of(&others[0]));
     }
 }
+
+#[cfg(test)]
+#[path = "typing_latency_tests.rs"]
+mod typing_latency_tests;
