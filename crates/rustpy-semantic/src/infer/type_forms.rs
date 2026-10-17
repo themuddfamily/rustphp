@@ -12,7 +12,7 @@ const COLLECTION_ALIASES: &[(&str, &str)] = &[
 ];
 
 impl Inferer<'_> {
-    fn module_class(&self, module: &str, name: &str) -> Option<ClassRef> {
+    pub(super) fn module_class(&self, module: &str, name: &str) -> Option<ClassRef> {
         let m = self.db.module(module)?;
         let scope = m.scopes.module_scope();
         let id = *m

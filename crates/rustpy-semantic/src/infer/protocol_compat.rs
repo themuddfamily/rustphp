@@ -59,6 +59,26 @@ impl Inferer<'_> {
         })
     }
 
+    /// Interface member names a canonical protocol declares across its
+    /// protocol bases (`None` when one of them has no class information).
+    pub(super) fn protocol_member_names(&self, protocol: &ClassRef) -> Option<Vec<SmolStr>> {
+        let mut names: Vec<SmolStr> = Vec::new();
+        for base in self.mro(protocol).iter() {
+            if !self.canonical_protocol(base) {
+                continue;
+            }
+            for (name, member) in &self.class_info(base)?.members {
+                if protocol_interface_name(name)
+                    && member.binding.is_some()
+                    && !names.contains(name)
+                {
+                    names.push(name.clone());
+                }
+            }
+        }
+        Some(names)
+    }
+
     pub(super) fn protocol_compatible(&self, actual: &Type, expected: &Type) -> Option<bool> {
         let Type::Instance(protocol, _) = expected else {
             return None;

@@ -1040,7 +1040,7 @@ fn is_object(t: &Type) -> bool {
 }
 
 /// Known truthiness of a value of type `m`.
-fn truthiness(m: &Type) -> Option<bool> {
+pub(crate) fn truthiness(m: &Type) -> Option<bool> {
     match m {
         Type::None => Some(false),
         Type::Literal(LiteralValue::Bool(b)) => Some(*b),
