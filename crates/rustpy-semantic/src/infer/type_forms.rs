@@ -38,6 +38,10 @@ impl Inferer<'_> {
         Some(Type::Instance(class, args))
     }
 
+    fn is_typing_any_class(&self, class: &ClassRef) -> bool {
+        class.name == "Any" && self.module_class("typing", "Any").as_ref() == Some(class)
+    }
+
     pub(super) fn is_builtin_type_class(&self, class: &ClassRef) -> bool {
         class.name == "type" && self.builtin_class("type").as_ref() == Some(class)
     }
@@ -67,6 +71,9 @@ impl Inferer<'_> {
     /// `A | B`, `type[T]` → `T`).
     fn constructed_by_class_object(&self, value: &Type) -> Option<Type> {
         match value {
+            // `typing.Any` is a class in typeshed but a special form as a
+            // type: `cast(Any, x)` binds `type[_T]` to `Any`, not an instance.
+            Type::Class(class, _) if self.is_typing_any_class(class) => Some(Type::Any),
             Type::Class(class, args) => Some(Type::Instance(class.clone(), args.clone())),
             Type::Instance(class, args) if args.len() == 1 && self.is_builtin_type_class(class) => {
                 Some(args[0].clone())

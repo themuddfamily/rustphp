@@ -132,3 +132,13 @@ fn typing_collection_aliases_resolve_to_real_collections_classes() {
         ],
     );
 }
+
+#[test]
+fn casting_to_any_yields_any_even_through_an_import_alias() {
+    // typeshed declares `class Any`, but `type[_T]` must not bind it as a
+    // class object: `cast(Any, x)` is `Any`, never an `Any` instance.
+    check(
+        "from typing import Any, Any as A2, cast, cast as c2\nclass C: ...\ncast(Any, None)  #plain\nc2(A2, None)  #aliased\ncast(C, None)  #class\n",
+        &[("plain", "Any"), ("aliased", "Any"), ("class", "C")],
+    );
+}
