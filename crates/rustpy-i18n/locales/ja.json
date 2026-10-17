@@ -1130,5 +1130,6 @@
   "Layout '{name}' deleted": "レイアウト「{name}」を削除しました",
   "Current layout stored as the default layout": "現在のレイアウトをデフォルトレイアウトとして保存しました",
   "No saved layouts (Window › Layouts › Save Current Layout As…)": "保存されたレイアウトはありません（ウィンドウ › レイアウト › 現在のレイアウトに名前を付けて保存…）",
-  "Cancel {task}": "{task} をキャンセル"
+  "Cancel {task}": "{task} をキャンセル",
+  "Move focus to the editor with Escape": "Esc キーでエディターにフォーカスを移動"
 }

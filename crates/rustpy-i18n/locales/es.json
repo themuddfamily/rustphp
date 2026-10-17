@@ -1158,5 +1158,6 @@
   "Layout '{name}' deleted": "Diseño «{name}» eliminado",
   "Current layout stored as the default layout": "Diseño actual guardado como diseño predeterminado",
   "No saved layouts (Window › Layouts › Save Current Layout As…)": "No hay diseños guardados (Ventana › Diseños › Guardar el diseño actual como…)",
-  "Cancel {task}": "Cancelar {task}"
+  "Cancel {task}": "Cancelar {task}",
+  "Move focus to the editor with Escape": "Mover el foco al editor con Esc"
 }

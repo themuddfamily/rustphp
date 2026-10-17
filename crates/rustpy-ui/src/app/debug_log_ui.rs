@@ -7,7 +7,11 @@ pub(super) struct State {
     open: bool,
     text: String,
     message: Option<String>,
+    /// The categories field takes the keyboard on the first frame after opening.
+    focus_text: bool,
 }
+
+const TEXT_ID: &str = "debug_log_settings_text";
 
 /// Installs the saved categories at startup and after a settings reload; a
 /// saved text that no longer parses leaves logging as `RUST_LOG` configures it.
@@ -25,6 +29,7 @@ impl IdeApp {
         state.open = true;
         state.text = self.settings.diagnostics.debug_log_categories.clone();
         state.message = None;
+        state.focus_text = true;
     }
 
     /// Validates, applies and saves the dialog text; `Err` keeps the dialog open.
@@ -58,13 +63,17 @@ impl IdeApp {
                      (rustpy_index), or add a level (rustpy_debug:trace, #rustpy_vcs:info). \
                      The categories take effect immediately and add to RUST_LOG.",
                 ));
-                ui.add(
+                let text = ui.add(
                     egui::TextEdit::multiline(&mut state.text)
+                        .id(egui::Id::new(TEXT_ID))
                         .code_editor()
                         .desired_rows(10)
                         .desired_width(f32::INFINITY)
                         .hint_text("rustpy_index\nrustpy_debug:trace"),
                 );
+                if std::mem::take(&mut state.focus_text) {
+                    text.request_focus();
+                }
                 if let Some(message) = &state.message {
                     ui.colored_label(ui.visuals().warn_fg_color, message);
                 }
@@ -91,5 +100,27 @@ impl IdeApp {
         } else if cancel || !open {
             self.debug_log_settings.open = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_focuses_the_categories_field() {
+        let mut app = IdeApp::new(Settings::default(), None);
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        app.open_debug_log_settings();
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.debug_log_settings_ui(ui.ctx());
+            })
+            .drop_without_applying_deltas();
+        }
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new(TEXT_ID))));
+        // Focus is requested once: the user may then move it elsewhere.
+        assert!(!app.debug_log_settings.focus_text);
     }
 }
