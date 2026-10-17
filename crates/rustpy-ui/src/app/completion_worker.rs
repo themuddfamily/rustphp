@@ -22,6 +22,8 @@ struct Origin {
     caret: usize,
     /// The analysis the candidates came from.
     world: Option<usize>,
+    /// Smart (expected-type) rather than basic completion.
+    smart: bool,
 }
 
 impl Origin {
@@ -59,17 +61,25 @@ impl<T> Drop for Job<T> {
     }
 }
 
+/// What a template request computes from the project's views.
+pub(super) enum TemplateQuery {
+    /// Render-context variable names.
+    Names,
+    /// Members of `root` followed through `steps` (`{{ root.a.<caret> }}`).
+    Members(String, Vec<rustpy_semantic::template_context::Step>),
+}
+
 pub(super) struct CompletionWorker {
     /// How long a request waits for its result before handing control back
-    /// to the UI.
+    /// to the UI (which then shows the lookup's loading row).
     pub grace: Duration,
     /// Test hook: a slow provider (the worker sleeps this long first).
     #[cfg(test)]
     pub delay: Duration,
     python: Option<Job<Vec<CompletionItem>>>,
     python_done: Option<(Origin, Vec<CompletionItem>)>,
-    template: Option<(String, Job<Vec<String>>)>,
-    template_done: Option<(String, Vec<String>)>,
+    template: Option<(String, Job<Vec<CompletionItem>>)>,
+    template_done: Option<(String, Vec<CompletionItem>)>,
     /// `second_press` of the request whose result is being applied.
     resume: Option<bool>,
 }
@@ -98,6 +108,11 @@ impl CompletionWorker {
     /// Whether a request is still being computed.
     pub fn pending(&self) -> bool {
         self.python.is_some() || self.template.is_some()
+    }
+
+    /// Whether a template request is still being computed.
+    pub fn template_pending(&self) -> bool {
+        self.template.is_some()
     }
 
     pub fn cancel(&mut self) {
@@ -143,10 +158,12 @@ fn world(analysis: &Arc<Analysis>) -> Option<usize> {
 }
 
 impl IdeApp {
-    /// Python basic completion candidates for the identifier at
-    /// `prefix_start..caret`: the latest result when it still serves the
-    /// editor, else a background request. `None` while that request runs; its
-    /// result reopens the lookup (see [`IdeApp::poll_completion_worker`]).
+    /// Python candidates (smart completion's with `smart`) for the
+    /// identifier at `prefix_start..caret`: the latest result when it still
+    /// serves the editor, else a background request. `None` while that
+    /// request runs; its result reopens the lookup (see
+    /// [`IdeApp::poll_completion_worker`]).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn python_completion_candidates(
         &mut self,
         analysis: &Arc<Analysis>,
@@ -155,6 +172,7 @@ impl IdeApp {
         prefix_start: usize,
         explicit: bool,
         second_press: bool,
+        smart: bool,
     ) -> Option<Vec<CompletionItem>> {
         let i = self.active?;
         let document = self.tabs[i].state.doc.identity();
@@ -165,24 +183,22 @@ impl IdeApp {
             if let Some(result) = job.handle.try_result() {
                 let job = worker.python.take().unwrap();
                 if let Ok(items) = result {
-                    worker.python_done = Some((
-                        job.origin.clone(),
-                        items,
-                    ));
+                    worker.python_done = Some((job.origin.clone(), items));
                 }
             }
         }
+        let serves = |origin: &Origin| {
+            origin.start == prefix_start
+                && origin.smart == smart
+                && origin.serves(document, &file.text, caret_at, world)
+        };
         if let Some((origin, items)) = &worker.python_done {
-            if origin.start == prefix_start && origin.serves(document, &file.text, caret_at, world) {
+            if serves(origin) {
                 return Some(items.clone());
             }
         }
-        if let Some(job) = &worker.python {
-            if job.origin.start == prefix_start
-                && job.origin.serves(document, &file.text, caret_at, world)
-            {
-                return None;
-            }
+        if worker.python.as_ref().is_some_and(|job| serves(&job.origin)) {
+            return None;
         }
         worker.python = None;
         let origin = Origin {
@@ -191,10 +207,22 @@ impl IdeApp {
             start: prefix_start,
             caret: caret_at,
             world,
+            smart,
         };
         let (db, source) = (analysis.clone(), file.clone());
         let mut handle = worker.spawn("Completing", move |token| {
-            features::complete_bounded(&db, &source, caret, INFERENCE_BUDGET, Some(token.clone()))
+            let token = Some(token.clone());
+            if smart {
+                rustpy_semantic::completion2::smart_complete_bounded(
+                    &db,
+                    &source,
+                    caret,
+                    INFERENCE_BUDGET,
+                    token,
+                )
+            } else {
+                features::complete_bounded(&db, &source, caret, INFERENCE_BUDGET, token)
+            }
         });
         if let Some(Ok(items)) = handle.wait_timeout(worker.grace) {
             worker.python_done = Some((origin, items.clone()));
@@ -209,15 +237,16 @@ impl IdeApp {
         None
     }
 
-    /// Render-context names for the template `path` (from the project's views):
-    /// the latest result for the same Python sources, else a background
-    /// request (`None` while it runs).
+    /// Template candidates computed from the project's views (render-context
+    /// names or members): the latest result for the same query and Python
+    /// sources, else a background request (`None` while it runs).
     pub(super) fn template_context_candidates(
         &mut self,
         path: &Path,
         start: usize,
         explicit: bool,
-    ) -> Option<Vec<String>> {
+        query: TemplateQuery,
+    ) -> Option<Vec<CompletionItem>> {
         let i = self.active?;
         let tab = &self.tabs[i];
         let document = tab.state.doc.identity();
@@ -234,20 +263,24 @@ impl IdeApp {
                 .filter(|t| t.state.language == Language::Python)
                 .map(|t| (t.state.path.clone(), t.state.doc.version()))
                 .collect();
-            format!("{}|{revision}|{buffers:?}", path.display())
+            let what = match &query {
+                TemplateQuery::Names => String::new(),
+                TemplateQuery::Members(root, steps) => format!("{root}{steps:?}"),
+            };
+            format!("{}|{what}|{revision}|{buffers:?}", path.display())
         };
-        if let Some((done, names)) = &self.completion_worker.template_done {
+        if let Some((done, items)) = &self.completion_worker.template_done {
             if *done == key {
-                return Some(names.clone());
+                return Some(items.clone());
             }
         }
         if let Some((pending, job)) = self.completion_worker.template.as_mut() {
             if *pending == key {
                 match job.handle.try_result() {
-                    Some(Ok(names)) => {
+                    Some(Ok(items)) => {
                         self.completion_worker.template = None;
-                        self.completion_worker.template_done = Some((key, names.clone()));
-                        return Some(names);
+                        self.completion_worker.template_done = Some((key, items.clone()));
+                        return Some(items);
                     }
                     Some(Err(_)) => self.completion_worker.template = None,
                     None => return None,
@@ -255,17 +288,38 @@ impl IdeApp {
             }
         }
         self.completion_worker.template = None;
-        let Some((query, files)) = self.template_context_analysis() else {
+        let Some((db, files)) = self.template_context_analysis() else {
             return Some(Vec::new());
         };
         let target = path.to_path_buf();
         let worker = &mut self.completion_worker;
-        let mut handle = worker.spawn("Completing template", move |_| {
-            rustpy_semantic::template_context::names(&query, &files, &target)
+        let mut handle = worker.spawn("Completing template", move |token| match query {
+            TemplateQuery::Names => rustpy_semantic::template_context::names(&db, &files, &target)
+                .into_iter()
+                .map(|name| CompletionItem {
+                    label: name.as_str().into(),
+                    kind: CompletionKind::Variable,
+                    detail: "view context".into(),
+                    insert: name,
+                    caret_offset: None,
+                    priority: 0,
+                })
+                .collect(),
+            TemplateQuery::Members(root, steps) => {
+                rustpy_semantic::template_context::members_bounded(
+                    &db,
+                    &files,
+                    &target,
+                    &root,
+                    &steps,
+                    INFERENCE_BUDGET,
+                    Some(token.clone()),
+                )
+            }
         });
-        if let Some(Ok(names)) = handle.wait_timeout(worker.grace) {
-            worker.template_done = Some((key, names.clone()));
-            return Some(names);
+        if let Some(Ok(items)) = handle.wait_timeout(worker.grace) {
+            worker.template_done = Some((key, items.clone()));
+            return Some(items);
         }
         let origin = Origin {
             document,
@@ -273,6 +327,7 @@ impl IdeApp {
             start,
             caret,
             world: None,
+            smart: false,
         };
         worker.template = Some((
             key,
@@ -286,20 +341,50 @@ impl IdeApp {
         None
     }
 
+    /// Opens the lookup with only its loading row while a request runs: it
+    /// follows the caret like a lookup and commits nothing.
+    pub(super) fn show_loading_lookup(&mut self, prefix_start: TextSize, explicit: bool) {
+        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else {
+            return;
+        };
+        self.completion = CompletionPopup {
+            visible: true,
+            items: Vec::new(),
+            imports: Vec::new(),
+            selected: usize::MAX,
+            prefix_start,
+            doc_version: tab.state.doc.version(),
+            caret: tab.state.primary().head(),
+            explicit,
+            rect: self.completion.rect,
+        };
+    }
+
+    /// Whether the lookup shows its loading row.
+    pub(super) fn completion_loading(&self) -> bool {
+        self.completion.visible
+            && self.completion.items.is_empty()
+            && self.completion_worker.pending()
+    }
+
     /// Every frame: applies finished background lookups to the editor they
-    /// still serve and cancels the ones it moved away from. Returns whether a
-    /// request is still running.
+    /// still serve and cancels the ones it moved away from (or whose lookup
+    /// was closed). Returns whether a request is still running.
     pub(super) fn poll_completion_worker(&mut self) -> bool {
         if !self.completion_worker.pending() {
             return false;
         }
-        let current = self.active.and_then(|i| self.tabs.get(i)).map(|tab| {
-            (
-                tab.state.doc.identity(),
-                tab.state.doc.text(),
-                usize::from(tab.state.primary().head()),
-            )
-        });
+        let current = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .filter(|_| self.completion.visible)
+            .map(|tab| {
+                (
+                    tab.state.doc.identity(),
+                    tab.state.doc.text(),
+                    usize::from(tab.state.primary().head()),
+                )
+            });
         let analysis = self.project.as_ref().map(|p| p.analysis.clone());
         let mut reopen = None;
         if let Some(job) = self.completion_worker.python.as_mut() {
@@ -312,9 +397,8 @@ impl IdeApp {
             } else if let Some(result) = job.handle.try_result() {
                 let job = self.completion_worker.python.take().unwrap();
                 if let Ok(items) = result {
-                    reopen = Some((job.explicit, Some(job.second_press)));
-                    let origin = job.origin.clone();
-                    self.completion_worker.python_done = Some((origin, items));
+                    reopen = Some((job.explicit, Some(job.second_press), job.origin.smart));
+                    self.completion_worker.python_done = Some((job.origin.clone(), items));
                 }
             }
         }
@@ -328,16 +412,24 @@ impl IdeApp {
                 let key = key.clone();
                 let explicit = job.explicit;
                 self.completion_worker.template = None;
-                if let Ok(names) = result {
-                    self.completion_worker.template_done = Some((key, names));
-                    reopen = reopen.or(Some((explicit, None)));
+                if let Ok(items) = result {
+                    self.completion_worker.template_done = Some((key, items));
+                    reopen = reopen.or(Some((explicit, None, false)));
                 }
             }
         }
-        if let Some((explicit, second_press)) = reopen {
-            self.completion_worker.resume = second_press;
-            self.open_completion(explicit);
-            self.completion_worker.resume = None;
+        match reopen {
+            Some((_, _, true)) => self.open_smart_completion(),
+            Some((explicit, second_press, false)) => {
+                self.completion_worker.resume = second_press;
+                self.open_completion(explicit);
+                self.completion_worker.resume = None;
+            }
+            None => {}
+        }
+        // A loading row whose request ended without a result closes.
+        if !self.completion_worker.pending() && self.completion.items.is_empty() {
+            self.completion.visible = false;
         }
         self.completion_worker.pending()
     }

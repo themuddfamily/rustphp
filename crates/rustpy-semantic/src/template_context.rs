@@ -494,7 +494,32 @@ pub fn members(
     root: &str,
     steps: &[Step],
 ) -> Vec<crate::features::CompletionItem> {
-    let inf = crate::infer::Inferer::new(db);
+    members_with(db, files, template, root, steps, crate::infer::Inferer::new(db))
+}
+
+/// [`members`] for interactive lookups: inference stops after `budget` or once
+/// `token` is cancelled.
+pub fn members_bounded(
+    db: &Analysis,
+    files: &[std::path::PathBuf],
+    template: &Path,
+    root: &str,
+    steps: &[Step],
+    budget: std::time::Duration,
+    token: Option<rustpy_core::CancellationToken>,
+) -> Vec<crate::features::CompletionItem> {
+    let inf = crate::infer::Inferer::new(db).with_budget(std::time::Instant::now() + budget, token);
+    members_with(db, files, template, root, steps, inf)
+}
+
+fn members_with(
+    db: &Analysis,
+    files: &[std::path::PathBuf],
+    template: &Path,
+    root: &str,
+    steps: &[Step],
+    inf: crate::infer::Inferer<'_>,
+) -> Vec<crate::features::CompletionItem> {
     let mut out: Vec<crate::features::CompletionItem> = Vec::new();
     collect(db, files, template, &mut |name, value, file, django| {
         if name != root || out.len() >= 512 {
