@@ -12,6 +12,7 @@ pub mod branches;
 pub mod code_vision;
 mod commit_workspace;
 pub mod github;
+pub mod gitignore_templates;
 mod graph;
 mod job;
 pub mod local_history;

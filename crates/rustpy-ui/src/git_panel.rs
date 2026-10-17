@@ -168,6 +168,8 @@ pub enum GitEvent {
     OpenRepository(PathBuf),
     OperationsSettings(rustpy_settings::vcs_operations::Settings),
     OpenFile(PathBuf),
+    /// Generate .gitignore: the template picker for this folder's file.
+    GitignoreTemplates(PathBuf),
     ApplyDiff(crate::diff_view::ApplyEdit),
     CommitWorkspace(commit_workspace::Event),
     /// Open the conflict resolver for a path.
@@ -1002,11 +1004,12 @@ impl GitPanel {
             }}
             ui.label("Git uses .gitignore, .git/info/exclude and core.excludesfile. .ignore affects project indexing only.");
             for path in repo.ignore_sources() { ui.label(path.display().to_string()); }
-            if ui.button("Generate Python .gitignore").clicked() {
-                for pattern in ["__pycache__/", "*.py[cod]", ".venv/", ".pytest_cache/", ".coverage", "htmlcov/"] {
-                    if let Err(e) = repo.add_to_gitignore(pattern) { events.push(GitEvent::Status(e.to_string())); }
-                }
-                self.last_refresh = -100.0;
+            if ui
+                .button("Generate .gitignore…")
+                .on_hover_text("Add patterns from bundled templates (Python, Jupyter, Django, IDE and OS files…)")
+                .clicked()
+            {
+                events.push(GitEvent::GitignoreTemplates(root.clone()));
             }
             if (!repo.root().join(".gitignore").is_file() || !std::fs::read_to_string(repo.root().join(".gitignore")).unwrap_or_default().contains(".rustpy/workspace.json"))
                 && ui.button("Ignore private .rustpy/workspace.json").clicked() {
