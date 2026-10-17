@@ -9,6 +9,17 @@ use std::{
     path::PathBuf,
     sync::{LazyLock, Mutex, RwLock},
 };
+/// Scheme keys for diff backgrounds and their RGB defaults when a color scheme
+/// does not override them; shared by the viewer and the color scheme editor.
+pub const DIFF_DELETED: (&str, [u8; 3]) = ("diff.deleted", [170, 40, 40]);
+pub const DIFF_INSERTED: (&str, [u8; 3]) = ("diff.inserted", [30, 130, 60]);
+/// Default RGB for a diff scheme key, or `None` for other keys.
+pub fn diff_color_default(key: &str) -> Option<[u8; 3]> {
+    [DIFF_DELETED, DIFF_INSERTED]
+        .into_iter()
+        .find(|(name, _)| *name == key)
+        .map(|(_, rgb)| rgb)
+}
 static DEFAULTS: LazyLock<RwLock<DiffMergeSettings>> =
     LazyLock::new(|| RwLock::new(DiffMergeSettings::default()));
 pub fn configure(settings: &DiffMergeSettings) {
