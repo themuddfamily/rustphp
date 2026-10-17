@@ -230,7 +230,7 @@ impl IdeApp {
     pub(super) fn scope_settings_page(&mut self, ui: &mut egui::Ui) {
         ui.heading("Scopes and File Colors");
         ui.label(
-            "Patterns: file:src/*//*.py&&!file:*/test* · && / || / ! / parentheses · $NamedScope",
+            "Patterns: file:src/*//*.py&&!file:*/test* · file:/setup.py (root only) · && / || / ! / parentheses · $NamedScope",
         );
         let names = self.scope_names();
         ui.horizontal(|ui| {
