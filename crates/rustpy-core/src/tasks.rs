@@ -855,10 +855,13 @@ mod tests {
         assert!(tm.cancel(h.id()));
         assert_eq!(h.wait_timeout(LONG), Some(Err(TaskError::Cancelled)));
         assert_eq!(h.try_result(), None, "a result is handed out once");
+        // `finish` leaves the running list before recording the outcome, so
+        // wait for the record itself rather than for `is_running` to clear.
         let deadline = Instant::now() + LONG;
-        while tm.is_running(h.id()) && Instant::now() < deadline {
+        while tm.finished().is_empty() && Instant::now() < deadline {
             std::thread::yield_now();
         }
+        assert!(!tm.is_running(h.id()));
         assert_eq!(tm.finished()[0].outcome, Some(TaskOutcome::Cancelled));
     }
 
