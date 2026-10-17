@@ -34,14 +34,21 @@ fn naming_ignores_actual_overrides_but_not_unrelated_methods() {
 #[test]
 fn module_constants_and_private_placeholders_are_configurable() {
     let source = "retry_count = 3\nRETRY_COUNT = 3\n_ = 1\n";
-    assert!(inspect(source, |_| {})
+    assert!(inspect(source, |options| options.style.check_constants = true)
         .iter()
         .any(|p| p.diagnostic.message.contains("UPPER_CASE")));
-    assert!(
-        !inspect(source, |options| options.style.check_constants = false)
-            .iter()
-            .any(|p| p.diagnostic.code == "PyPep8Naming")
-    );
+    assert!(!inspect(source, |options| options.style.check_constants = false)
+        .iter()
+        .any(|p| p.diagnostic.code == "PyPep8Naming"));
+}
+#[test]
+fn module_level_literal_assignments_are_not_naming_problems_by_default() {
+    // Like PyCharm (and pep8-naming): a generated module of `value_NNNN = N`
+    // lines has no PEP 8 naming problems unless the opt-in rule is enabled.
+    let source: String = (0..50).map(|i| format!("value_{i:04} = {i}\n")).collect();
+    assert!(!inspect(&source, |_| {})
+        .iter()
+        .any(|p| p.diagnostic.code == "PyPep8Naming"));
 }
 #[test]
 fn missing_empty_docstrings_respect_kind_options_and_header() {

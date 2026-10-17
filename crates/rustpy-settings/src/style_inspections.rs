@@ -49,7 +49,10 @@ impl Default for StyleInspections {
             naming_ignore: vec!["_".into()],
             naming_ignore_patterns: Vec::new(),
             ignore_overrides: true,
-            check_constants: true,
+            // Opt-in (pylint's invalid-name style): PyCharm's PEP 8 naming
+            // inspection and pep8-naming never require module-level
+            // assignments of literals to be UPPER_CASE.
+            check_constants: false,
             doc_modules: true,
             doc_classes: true,
             doc_functions: true,

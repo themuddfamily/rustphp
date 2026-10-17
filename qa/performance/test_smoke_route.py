@@ -51,7 +51,15 @@ class SmokeRouteContracts(unittest.TestCase):
 
     def test_script_steps_are_marked_and_waits_scale(self):
         commands,marks = input_commands('native10k',2.0)
-        self.assertEqual(marks,['start','typing','power-save-on','power-save-off','invalidate-caches','save','end'])
+        self.assertEqual(marks,['start','typing','power-save-on','power-save-off','invalidate-caches','invalidate-caches-apply','save','end'])
+        # The action opens the Invalidate Caches dialog; a second Enter (its
+        # default button) applies it before the script moves on.
+        opened = commands.index('typefast Invalidate Caches')
+        applied = commands.index('mark invalidate-caches-apply')
+        self.assertEqual(commands[opened+2],'key Enter')
+        self.assertLess(opened,applied)
+        self.assertEqual(commands[applied+1],'key Enter')
+        self.assertTrue(commands[applied+2].startswith('wait '))
         self.assertIn('wait 6',commands)
         self.assertEqual(commands[-1],'mark end')
         _,marks = input_commands('largefile')

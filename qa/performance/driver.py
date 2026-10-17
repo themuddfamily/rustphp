@@ -140,6 +140,9 @@ def input_commands(stage, scale=1.0):
         for mark, action in (("power-save-on","Power Save Mode"), ("power-save-off","Power Save Mode"), ("invalidate-caches","Invalidate Caches")):
             commands += ["mark "+mark, "key A ctrl shift", scaled_wait(.2, scale), "typefast " + action, scaled_wait(.2, scale), "key Enter", scaled_wait(.5, scale)]
             if action == "Power Save Mode": commands += ["type x", "key Backspace", scaled_wait(1, scale)]
+        # Invalidate Caches opens its dialog; Enter confirms its default
+        # button, "Apply selected repairs" (file system/analysis/symbol caches).
+        commands += ["mark invalidate-caches-apply", "key Enter", scaled_wait(1, scale)]
     else:
         commands += ["mark navigate", "key Home ctrl", "key End ctrl", scaled_wait(1, scale), "key Home ctrl"]
     # Save only our generated active document so coordinated native quit does

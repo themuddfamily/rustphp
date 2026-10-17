@@ -8,7 +8,7 @@ def native_trace():
     run = dict(app_pid=40,app_pid_verified=True,app_executable_sha256="frozen-sha",binary_sha256="frozen-sha",app_start_epoch_ns=1_000_000_000,start_epoch_ns=500_000_000,returncode=0,timed_out=False,gui_route="scripts/smoke.sh",
                renderer="software",stage="native10k",peak_app_rss_bytes=800_000_000,peak_app_tree_rss_bytes=900_000_000,peak_tree_rss_bytes=950_000_000,
                watcher_path="/fixture/external.py",watcher_write_epoch_ns=5_000_000_000,
-               script_steps=["start","typing","power-save-on","power-save-off","invalidate-caches","end"])
+               script_steps=["start","typing","power-save-on","power-save-off","invalidate-caches","invalidate-caches-apply","end"])
     rows = []
     def add(kind,data,ns=2_000_000_000):
         rows.append(dict(schema=1,pid=40,epoch_ns=ns,kind=kind,data=data))
@@ -26,7 +26,7 @@ def native_trace():
         add("completion_popup",dict(ms=40,items=100))
     add("mode",dict(power_save=True,indexing=False))
     add("mode",dict(power_save=False,indexing=False))
-    add("caches_invalidated",dict(analysis_replaced=True,index_rebuild_requested=True))
+    add("caches_invalidated",dict(analysis_replaced=True,index_rebuild_requested=True,caches=["filesystem"]))
     add("watcher_ready",dict(recursive=True))
     add("watcher_event",dict(paths=["/fixture/external.py"],rescan=False),5_200_000_000)
     add("analysis_cancel",dict(id=1),6_000_000_000)
@@ -118,6 +118,19 @@ class NativeAcceptanceContracts(unittest.TestCase):
         self.assertEqual(checks["invalidate_caches"]["observed"],"not reached")
         self.assertFalse(checks["invalidate_caches"]["passed"])
         self.assertTrue(checks["power_save_suppresses_analysis"]["passed"])
+
+    def test_invalidate_caches_needs_the_dialog_apply_step_and_its_trace(self):
+        rows,run=native_trace()
+        self.assertTrue({c["name"]:c for c in evaluate(rows,run)["checks"]}["invalidate_caches"]["passed"])
+        # The dialog opened but its default button was never confirmed.
+        unapplied=[r for r in rows if not (r["kind"]=="script_step" and r["data"]["label"]=="invalidate-caches-apply")]
+        unapplied=[r for r in unapplied if r["kind"]!="caches_invalidated"]
+        check={c["name"]:c for c in evaluate(unapplied,run)["checks"]}["invalidate_caches"]
+        self.assertEqual(check["observed"],"not reached")
+        self.assertFalse(check["passed"])
+        # Applied without the file system/analysis caches selected.
+        partial=[dict(r,data=dict(r["data"],caches=["git_log"])) if r["kind"]=="caches_invalidated" else r for r in rows]
+        self.assertFalse({c["name"]:c for c in evaluate(partial,run)["checks"]}["invalidate_caches"]["passed"])
 
     def test_truncated_trace_fails_and_cap_is_configurable(self):
         rows,run=native_trace()
