@@ -754,7 +754,7 @@ impl IdeApp {
         let in_slot = slot.is_some();
         // Jinja2 macro imports, `alias.` macros and render-context members.
         let jinja = if template && !in_slot {
-            self.jinja_template_items(index, &text, end)
+            self.jinja_template_items(index, &text, end, explicit)
         } else {
             None
         };
@@ -777,12 +777,19 @@ impl IdeApp {
             // computed off the UI thread, they join the lookup when ready.
             if let Some(path) = self.tabs[index].state.path.clone() {
                 let prefix = &text[start..end];
-                for name in self
-                    .template_context_candidates(&path, start, explicit)
+                for item in self
+                    .template_context_candidates(
+                        &path,
+                        start,
+                        explicit,
+                        super::completion_worker::TemplateQuery::Names,
+                    )
                     .unwrap_or_default()
                 {
-                    if name.starts_with(prefix) && !items.iter().any(|item| item.label == name) {
-                        items.push(lookup_item(&name, "view context"));
+                    if item.label.starts_with(prefix)
+                        && !items.iter().any(|known| known.label == item.label)
+                    {
+                        items.push(item);
                     }
                 }
             }
@@ -803,8 +810,11 @@ impl IdeApp {
                 }
             }
         }
+        // An empty lookup still waiting for view-derived candidates shows
+        // its loading row.
+        let loading = template && self.completion_worker.template_pending();
         self.completion = CompletionPopup {
-            visible: !items.is_empty(),
+            visible: !items.is_empty() || loading,
             imports: vec![None; items.len()],
             items,
             selected: if self.settings.completion.preselect_first {
@@ -890,10 +900,11 @@ impl IdeApp {
     }
     /// Jinja2 macro imports, `alias.` macros and render-context members.
     fn jinja_template_items(
-        &self,
+        &mut self,
         index: usize,
         text: &str,
         end: usize,
+        explicit: bool,
     ) -> Option<(usize, Vec<CompletionItem>)> {
         let mut load = |name: &str| {
             self.template_path(name)
@@ -929,9 +940,18 @@ impl IdeApp {
                 return Some((start, items));
             }
         }
-        let path = self.tabs[index].state.path.as_ref()?;
-        let (query, files) = self.template_context_analysis()?;
-        let items = rustpy_semantic::template_context::members(&query, &files, path, &root, &steps)
+        let path = self.tabs[index].state.path.clone()?;
+        self.project_scope()?;
+        // Members come from inferring the project's views: computed off the
+        // UI thread (the lookup shows its loading row meanwhile).
+        let items = self
+            .template_context_candidates(
+                &path,
+                start,
+                explicit,
+                super::completion_worker::TemplateQuery::Members(root, steps),
+            )
+            .unwrap_or_default()
             .into_iter()
             .filter(|item| item.label.starts_with(prefix))
             .collect();

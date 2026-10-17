@@ -896,8 +896,39 @@ pub fn smart_complete(
     file: &Arc<FileInfo>,
     offset: TextSize,
 ) -> Vec<CompletionItem> {
+    smart_complete_with(db, file, offset, None)
+}
+
+/// [`smart_complete`] for interactive lookups: candidate and expected-type
+/// inference stop after `budget` or once `token` is cancelled (see
+/// [`features::complete_bounded`]).
+pub fn smart_complete_bounded(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    budget: std::time::Duration,
+    token: Option<rustpy_core::CancellationToken>,
+) -> Vec<CompletionItem> {
+    smart_complete_with(db, file, offset, Some((std::time::Instant::now() + budget, token)))
+}
+
+fn smart_complete_with(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    budget: Option<(std::time::Instant, Option<rustpy_core::CancellationToken>)>,
+) -> Vec<CompletionItem> {
     let offset = crate::clamp_offset(file, offset);
-    let base = features::complete(db, file, offset);
+    let base = match &budget {
+        Some((deadline, token)) => features::complete_bounded(
+            db,
+            file,
+            offset,
+            deadline.saturating_duration_since(std::time::Instant::now()),
+            token.clone(),
+        ),
+        None => features::complete(db, file, offset),
+    };
     // Comments, strings and new-name positions: no expected-type suggestions.
     if !features::completion_context(&file.text, offset).is_code() {
         return base;
@@ -908,7 +939,10 @@ pub fn smart_complete(
     if expected.is_unknown() || matches!(expected, Type::Any) {
         return base;
     }
-    let inf = Inferer::new(db);
+    let inf = match budget {
+        Some((deadline, token)) => Inferer::new(db).with_budget(deadline, token),
+        None => Inferer::new(db),
+    };
     let text: &str = &file.text;
     let (prefix_start, prefix) = typed_prefix(text, offset);
     let scope = file.scopes.scope_at(offset);

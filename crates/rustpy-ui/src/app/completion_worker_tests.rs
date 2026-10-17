@@ -23,10 +23,20 @@ fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Eve
 /// A Python editor whose completion provider takes `delay` and whose
 /// requests do not wait for it.
 fn slow_python(source: &str, delay: Duration) -> (tempfile::TempDir, IdeApp, egui::Context) {
+    slow_document(&[("views.py", source)], delay)
+}
+
+/// Project files (the last one opened, caret at its end) with a slow provider.
+fn slow_document(files: &[(&str, &str)], delay: Duration) -> (tempfile::TempDir, IdeApp, egui::Context) {
     let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("views.py");
-    std::fs::write(&path, source).unwrap();
+    for (name, source) in files {
+        let file = root.path().join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, source).unwrap();
+    }
+    let path = root.path().join(files.last().unwrap().0);
     let mut settings = Settings::default();
+    settings.web_development.enabled = false;
     settings.completion.auto_popup_delay_ms = 0;
     settings.editor.auto_close_brackets = false;
     settings.trust_project(root.path());
@@ -76,7 +86,10 @@ fn a_slow_provider_returns_control_at_once_and_its_result_arrives_later() {
         started.elapsed()
     );
     assert!(app.completion_worker.pending());
-    assert!(!app.completion.visible, "nothing to commit before the result");
+    assert!(
+        app.completion.visible && app.completion.items.is_empty() && app.completion_loading(),
+        "the lookup shows only its loading row"
+    );
     settle(&mut app);
     assert!(app.completion.visible && app.completion.explicit);
     let found = labels(&app);
@@ -149,8 +162,8 @@ fn leaving_the_identifier_cancels_the_request() {
             modifiers: egui::Modifiers::NONE,
         }],
     );
-    assert!(!app.completion_worker.pending());
     assert!(!app.completion.visible);
+    assert!(!app.poll_completion_worker(), "closing the lookup cancels its request");
 }
 
 #[test]
@@ -161,4 +174,60 @@ fn identifier_extension_rules() {
     assert!(!extends("x = ha", 4, 6, "x = h", 5), "deleting leaves the candidates incomplete");
     assert!(!extends("x = ha", 4, 6, "y = ha", 6), "text before the identifier changed");
     assert!(!extends("x = ha", 4, 6, "x = ha(", 7));
+}
+
+fn key(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn commit_keys_do_not_commit_from_the_loading_row() {
+    for commit in [egui::Key::Enter, egui::Key::Tab] {
+        let (_root, mut app, ctx) = slow_python(SOURCE, Duration::from_millis(400));
+        app.open_completion(true);
+        assert!(app.completion_loading());
+        frame(&mut app, &ctx, 0.04, vec![key(commit)]);
+        let text = app.tabs[app.active.unwrap()].state.doc.text();
+        assert!(!text.contains("\nhandler") && !text.contains("\nhammer"), "{commit:?}: {text}");
+        app.completion_worker.cancel();
+    }
+}
+
+#[test]
+fn smart_completion_runs_in_the_background() {
+    let source = "def number() -> int:\n    return 1\n\n\ndef label() -> str:\n    return ''\n\n\ncount: int = num";
+    let (_root, mut app, _ctx) = slow_python(source, Duration::from_millis(500));
+    let started = Instant::now();
+    app.open_smart_completion();
+    assert!(started.elapsed() < Duration::from_millis(300));
+    assert!(app.completion_loading());
+    settle(&mut app);
+    assert!(app.completion.visible && app.completion.explicit);
+    assert!(labels(&app).contains(&"number".to_string()), "{:?}", labels(&app));
+}
+
+#[test]
+fn template_members_arrive_from_the_background() {
+    let (_root, mut app, _ctx) = slow_document(
+        &[
+            (
+                "views.py",
+                "from django.shortcuts import render\n\n\nclass Customer:\n    def __init__(self):\n        self.email = ''\n\n\ndef view(request):\n    return render(request, 'shop/detail.html', {'customer': Customer()})\n",
+            ),
+            ("templates/shop/detail.html", "<p>{{ customer.em"),
+        ],
+        Duration::from_millis(400),
+    );
+    let started = Instant::now();
+    app.open_completion(true);
+    assert!(started.elapsed() < Duration::from_millis(300));
+    assert!(app.completion_loading(), "{:?}", labels(&app));
+    settle(&mut app);
+    assert!(labels(&app).contains(&"email".to_string()), "{:?}", labels(&app));
 }

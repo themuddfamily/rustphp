@@ -3283,10 +3283,11 @@ impl IdeApp {
             prefix_start,
             explicit,
             second_press,
+            false,
         ) else {
-            // Computing off the UI thread: the previous lookup's items must
-            // not stay committable meanwhile.
-            self.completion.visible = false;
+            // Computing off the UI thread: the lookup shows its loading row
+            // meanwhile, so the previous lookup's items cannot be committed.
+            self.show_loading_lookup(TextSize::new(prefix_start as u32), explicit);
             return;
         };
         let tab = &self.tabs[i];
@@ -3430,7 +3431,13 @@ impl IdeApp {
                     .unwrap_or(1)
             })
             .unwrap_or(0);
-        let items = rustpy_semantic::completion2::smart_complete(&analysis, &file, caret);
+        let Some(items) =
+            self.python_completion_candidates(&analysis, &file, caret, prefix_start, true, false, true)
+        else {
+            self.show_loading_lookup(TextSize::new(prefix_start as u32), true);
+            return;
+        };
+        let tab = &self.tabs[i];
         let items = self.order_completion_items(items, &text[prefix_start..off]);
         let n = items.len();
         self.completion = CompletionPopup {
@@ -7587,7 +7594,7 @@ impl IdeApp {
             }
             if self.completion.selected < n && consume(ui, egui::Key::Enter) {
                 self.accept_completion(false);
-            } else if consume(ui, egui::Key::Tab) {
+            } else if n > 0 && consume(ui, egui::Key::Tab) {
                 if self.completion.selected >= n {
                     self.completion.selected = 0;
                 }
@@ -9295,7 +9302,8 @@ impl IdeApp {
             .completion
             .lookup_item_height
             .clamp(16.0, 48.0);
-        let visible_rows = items.len().min(10);
+        let loading = self.completion_loading();
+        let visible_rows = items.len().min(10).max(usize::from(loading));
         let height = visible_rows as f32 * row_h + 8.0;
         let width = if self.settings.completion.show_full_signatures {
             700.0
@@ -9417,6 +9425,28 @@ impl IdeApp {
                                     if resp.hovered() {
                                         hovered_item = Some(idx);
                                     }
+                                }
+                                // While a request runs past its short wait: a
+                                // loading row, replaced by the results.
+                                if loading {
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), row_h),
+                                        Sense::hover(),
+                                    );
+                                    resp.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::Label,
+                                            true,
+                                            "Searching…",
+                                        )
+                                    });
+                                    ui.painter().text(
+                                        Pos2::new(rect.left() + 26.0, rect.center().y),
+                                        Align2::LEFT_CENTER,
+                                        "Searching…",
+                                        egui::FontId::proportional(13.5),
+                                        theme.text_dim,
+                                    );
                                 }
                             });
                     });
