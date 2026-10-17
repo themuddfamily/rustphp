@@ -581,7 +581,7 @@ impl DbPanel {
                 w.options.clear();
             }
             if ui.button("From URL / clipboard").clicked() {
-                if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                if let Ok(mut clipboard) = crate::system_clipboard::open() {
                     if let Ok(text) = clipboard.get_text() {
                         match rustpy_db::injection::source_from_url(
                             &text,

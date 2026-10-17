@@ -78,7 +78,7 @@ pub fn to_html(
 
 /// Puts HTML (with a plain-text alternative) on the system clipboard.
 pub fn set_clipboard_html(html: &str, plain: &str) -> Result<(), String> {
-    let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+    let mut cb = crate::system_clipboard::open().map_err(|e| e.to_string())?;
     cb.set_html(html, Some(plain)).map_err(|e| e.to_string())
 }
 
