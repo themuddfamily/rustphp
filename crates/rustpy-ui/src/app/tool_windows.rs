@@ -944,9 +944,10 @@ impl IdeApp {
         if !self.settings.appearance.show_tool_window_bars {
             return None;
         }
+        // Only "Tool window balloon" groups are anchored to a stripe button.
         let notification = self
             .notifications
-            .balloon_ids()
+            .tool_window_balloon_ids()
             .last()
             .and_then(|id| self.notifications.get(*id))?;
         let name = notification

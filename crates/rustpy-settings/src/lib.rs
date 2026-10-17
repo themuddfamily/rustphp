@@ -33,6 +33,7 @@ pub mod native_ui;
 pub mod navigation_history;
 pub mod navigation_search;
 pub mod network;
+pub mod notifications;
 pub mod other_vcs;
 pub mod persist;
 pub mod plugins;
@@ -1131,14 +1132,10 @@ pub struct Settings {
     pub notifications: NotificationSettings,
 }
 
-/// Appearance & Behavior › Notifications.
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct NotificationSettings {
-    /// Groups whose balloons are not shown ("Don't show again"); their
-    /// notifications still go to the Notifications tool window.
-    pub disabled_groups: Vec<String>,
-}
+/// Appearance & Behavior › Notifications (see `notifications`).
+pub use notifications::{
+    GroupNotificationSettings, NotificationDisplay, NotificationPresentation, NotificationSettings,
+};
 
 /// Value of `Settings::open_project_in`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -2418,10 +2415,10 @@ mod tests {
         assert_eq!(ws.tool_windows.bottom_tab, "Git");
         assert!(!ws.tool_windows.bottom_floating && ws.tool_windows.last_tool.is_empty());
         let s: Settings = serde_json::from_str(r#"{"confirm_exit": true}"#).unwrap();
-        assert!(s.notifications.disabled_groups.is_empty());
+        assert_eq!(s.notifications, NotificationSettings::default());
         let s: Settings =
             serde_json::from_str(r#"{"notifications": {"disabled_groups": ["Git"]}}"#).unwrap();
-        assert_eq!(s.notifications.disabled_groups, vec!["Git".to_string()]);
+        assert_eq!(s.notifications.silenced_groups(), vec!["Git".to_string()]);
     }
 
     #[test]

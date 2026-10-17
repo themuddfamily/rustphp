@@ -1229,8 +1229,7 @@ impl IdeApp {
     /// Reports a `settings.json` that could not be loaded (it was backed up), once,
     /// as an error notification that stays until it is closed.
     pub(super) fn startup_notices(&mut self) {
-        self.notifications
-            .set_disabled_groups(&self.settings.notifications.disabled_groups);
+        self.sync_notification_groups();
         if let Some(err) = Settings::take_load_error() {
             let actions = err
                 .backup
