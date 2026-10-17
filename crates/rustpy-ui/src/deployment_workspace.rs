@@ -73,7 +73,7 @@ impl DeployUi {
                     &mut options.notify_remote_changes,
                 ),
             ] {
-                ui.checkbox(value, label);
+                ui.checkbox(value, crate::i18n::tr_static(label));
             }
             ui.horizontal(|ui| {
                 ui.label("Timeout seconds");
@@ -111,7 +111,7 @@ impl DeployUi {
                     ("Client certificate", &mut options.tls_client_certificate),
                 ] {
                     ui.horizontal(|ui| {
-                        ui.label(label);
+                        ui.label(crate::i18n::tr_static(label));
                         ui.text_edit_singleline(value);
                     });
                 }
@@ -124,7 +124,7 @@ impl DeployUi {
                     .selected_text(&options.ssh_auth)
                     .show_ui(ui, |ui| {
                         for value in ["password", "key", "agent", "config"] {
-                            ui.selectable_value(&mut options.ssh_auth, value.into(), value);
+                            ui.selectable_value(&mut options.ssh_auth, value.into(), crate::i18n::tr_static(value));
                         }
                     });
                 for (label, value) in [
@@ -135,7 +135,7 @@ impl DeployUi {
                     ("Helpers directory", &mut options.helper_directory),
                 ] {
                     ui.horizontal(|ui| {
-                        ui.label(label);
+                        ui.label(crate::i18n::tr_static(label));
                         ui.text_edit_singleline(value);
                     });
                 }
@@ -155,7 +155,7 @@ impl DeployUi {
                     ("rsync", &mut options.rsync_executable),
                 ] {
                     ui.horizontal(|ui| {
-                        ui.label(label);
+                        ui.label(crate::i18n::tr_static(label));
                         ui.text_edit_singleline(value);
                     });
                 }

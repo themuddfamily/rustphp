@@ -62,7 +62,7 @@ impl IdeApp {
             .selected_text(&p.cursor)
             .show_ui(ui, |ui| {
                 for value in ["block", "underline", "bar"] {
-                    ui.selectable_value(&mut p.cursor, value.into(), value);
+                    ui.selectable_value(&mut p.cursor, value.into(), crate::i18n::tr_static(value));
                 }
             });
         ui.horizontal(|ui| {
@@ -111,8 +111,8 @@ impl IdeApp {
             ui.push_id(index,|ui|{ui.collapsing(profile.name.clone(),|ui|{
             ui.horizontal(|ui|{ui.label("Name");ui.text_edit_singleline(&mut profile.name);if ui.button("Use for new tabs").clicked(){p.selected_profile=profile.name.clone();}
 if ui.button("Remove").clicked(){remove=Some(index);}});
-            egui::ComboBox::from_label("Target").selected_text(&profile.target_kind).show_ui(ui,|ui|{for kind in ["local","ssh","wsl","docker","compose","vagrant"]{ui.selectable_value(&mut profile.target_kind,kind.into(),kind);}});
-            for (label,value) in [("Host / distribution / container / service",&mut profile.target),("Shell executable",&mut profile.shell),("Target working directory",&mut profile.directory)]{ui.horizontal(|ui|{ui.label(label);ui.text_edit_singleline(value);});}
+            egui::ComboBox::from_label("Target").selected_text(&profile.target_kind).show_ui(ui,|ui|{for kind in ["local","ssh","wsl","docker","compose","vagrant"]{ui.selectable_value(&mut profile.target_kind,kind.into(),crate::i18n::tr_static(kind));}});
+            for (label,value) in [("Host / distribution / container / service",&mut profile.target),("Shell executable",&mut profile.shell),("Target working directory",&mut profile.directory)]{ui.horizontal(|ui|{ui.label(crate::i18n::tr_static(label));ui.text_edit_singleline(value);});}
             ui.horizontal(|ui|{ui.label("Arguments");let mut args=crate::run_anything::quote_args(&profile.arguments);if ui.text_edit_singleline(&mut args).changed(){profile.arguments=RunConfig::split_args(&args);}});
             if profile.target_kind=="ssh"{ui.horizontal(|ui|{ui.label("SSH user");ui.text_edit_singleline(&mut profile.ssh_user);ui.label("Port");ui.add(egui::DragValue::new(&mut profile.ssh_port).range(1..=65535));});ui.horizontal(|ui|{ui.label("Private key (empty = SSH agent/config)");ui.text_edit_singleline(&mut profile.ssh_key);});ui.label("Passwords, passphrases and host-key questions are handled by SSH inside the owned terminal.");}
         });});

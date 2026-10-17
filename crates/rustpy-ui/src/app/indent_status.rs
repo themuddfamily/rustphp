@@ -132,7 +132,7 @@ impl IdeApp {
                 (false, "Convert Indents to Spaces"),
                 (true, "Convert Indents to Tabs"),
             ] {
-                if ui.button(text).clicked() {
+                if ui.button(crate::i18n::tr_static(text)).clicked() {
                     // The whole file: drop selections first (the command converts selected lines only).
                     let carets: Vec<crate::editor::Caret> = tab
                         .state

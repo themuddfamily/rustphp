@@ -402,7 +402,7 @@ impl Workspace {
                 .selected_text(&self.search.state)
                 .show_ui(ui, |ui| {
                     for state in ["open", "closed", "merged", "all"] {
-                        ui.selectable_value(&mut self.search.state, state.into(), state);
+                        ui.selectable_value(&mut self.search.state, state.into(), crate::i18n::tr_static(state));
                     }
                 });
             for (label, value) in [
@@ -411,7 +411,7 @@ impl Workspace {
                 ("Review", &mut self.search.review),
                 ("Label", &mut self.search.label),
             ] {
-                ui.label(label);
+                ui.label(crate::i18n::tr_static(label));
                 ui.add(egui::TextEdit::singleline(value).desired_width(85.0));
             }
             ui.label("Search syntax");
@@ -945,7 +945,7 @@ impl Workspace {
                     ("Labels", &mut form.labels),
                 ] {
                     ui.horizontal(|ui| {
-                        ui.label(label);
+                        ui.label(crate::i18n::tr_static(label));
                         ui.text_edit_singleline(value);
                     });
                 }
@@ -959,7 +959,7 @@ impl Workspace {
                     {
                         continue;
                     }
-                    ui.radio_value(&mut form.merge_method, method.into(), method);
+                    ui.radio_value(&mut form.merge_method, method.into(), crate::i18n::tr_static(method));
                 }
                 ui.label("Commit title");
                 ui.text_edit_singleline(&mut form.title);
@@ -989,7 +989,7 @@ impl Workspace {
                         {
                             continue;
                         }
-                        ui.radio_value(&mut form.review_result, value.into(), label);
+                        ui.radio_value(&mut form.review_result, value.into(), crate::i18n::tr_static(label));
                     }
                     ui.label(format!(
                         "{} pending inline comments",

@@ -714,7 +714,7 @@ fn watcher_form(ui: &mut egui::Ui, w: &mut FileWatcher, names: &[String], id: &s
         ("Working directory", &mut w.working_dir),
     ] {
         ui.horizontal(|ui| {
-            ui.label(label);
+            ui.label(crate::i18n::tr_static(label));
             ui.text_edit_singleline(value);
         });
     }

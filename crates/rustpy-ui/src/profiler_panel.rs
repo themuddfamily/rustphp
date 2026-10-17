@@ -171,7 +171,7 @@ impl ProfilerPanel {
                 ("Total time", SortBy::CumTime),
                 ("Calls", SortBy::Calls),
             ] {
-                if ui.selectable_label(self.sort == s, label).clicked() {
+                if ui.selectable_label(self.sort == s, crate::i18n::tr_static(label)).clicked() {
                     self.sort = s;
                 }
             }
@@ -236,7 +236,7 @@ impl ProfilerPanel {
                 ("Flame graph (aggregate)", ProfileView::FlameGraph),
                 ("Compare", ProfileView::Comparison),
             ] {
-                ui.selectable_value(&mut self.view, view, label);
+                ui.selectable_value(&mut self.view, view, crate::i18n::tr_static(label));
             }
         });
         if !r.threads.is_empty() {

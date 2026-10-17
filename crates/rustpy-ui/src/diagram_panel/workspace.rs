@@ -332,7 +332,7 @@ impl DiagramPanel {
                 ("Django project models", 1),
                 ("ER from selected database", 2),
             ] {
-                if ui.button(label).clicked() {
+                if ui.button(crate::i18n::tr_static(label)).clicked() {
                     self.workspace.request = Some(request);
                 }
             }
@@ -354,7 +354,7 @@ impl DiagramPanel {
                 ("Circle", Layout::Circle),
             ] {
                 if ui
-                    .selectable_value(&mut self.workspace.preferences.layout, layout, label)
+                    .selectable_value(&mut self.workspace.preferences.layout, layout, crate::i18n::tr_static(label))
                     .clicked()
                 {
                     self.apply_layout();

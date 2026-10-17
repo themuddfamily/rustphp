@@ -315,7 +315,7 @@ impl IdeApp {
                 if ui.add_enabled(state.task.is_none()&&!project_safe_mode,egui::Button::new(if state.existing||state.manager==Manager::System{"Add interpreter"}else{"Create environment"})).clicked(){create=true;}
                 if state.task.is_some() {crate::a11y::spinner(ui);if ui.button("Cancel task").clicked(){if let Some((_,task))=&state.task{task.cancel();}}}
             });
-            ui.horizontal_wrapped(|ui|{for (kind,label) in [("ssh","SSH"),("docker","Docker"),("compose","Docker Compose"),("wsl","WSL"),("vagrant","Vagrant")] {if ui.button(label).clicked(){remote=Some(kind);}}});
+            ui.horizontal_wrapped(|ui|{for (kind,label) in [("ssh","SSH"),("docker","Docker"),("compose","Docker Compose"),("wsl","WSL"),("vagrant","Vagrant")] {if ui.button(crate::i18n::tr_static(label)).clicked(){remote=Some(kind);}}});
             if project_safe_mode{ui.label("Trust the project to run environment managers and interpreter probes.");}
             if let Some(message)=&state.message{ui.label(message);}
         });

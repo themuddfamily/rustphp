@@ -131,7 +131,7 @@ impl IdeApp {
                     (SYSCTL_CONF, sysctl_conf_snippet()),
                 ] {
                     ui.horizontal(|ui| {
-                        ui.label(label);
+                        ui.label(crate::i18n::tr_static(label));
                         ui.code(&text);
                         if ui.button(crate::i18n::tr_static("Copy")).clicked() {
                             ctx.copy_text(text.clone());

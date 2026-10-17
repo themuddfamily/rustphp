@@ -1746,7 +1746,7 @@ pub fn show(
                 if annotation.contains_pointer()&&ui.input(|input|input.pointer.any_pressed()){gutter_pointer=true;view.gutter_press_owned=true;}
                 let revision=tip.split_whitespace().next().unwrap_or("");
                 crate::a11y::bound_keyboard_context_menu(&annotation,cfg.keyboard,view.id.with(("git-annotation-owner",line))).show(|ui|{
-                    if !revision.is_empty(){for (label,intent) in [("Show commit in Git Log",BlameIntent::Log),("Show diff",BlameIntent::Diff),("Annotate previous revision",BlameIntent::Previous)]{if ui.button(label).clicked(){events.push(ViewEvent::BlameCommit{revision:revision.into(),intent});ui.close();}}if ui.button("Copy revision").clicked(){ui.ctx().copy_text(revision.into());ui.close();}}
+                    if !revision.is_empty(){for (label,intent) in [("Show commit in Git Log",BlameIntent::Log),("Show diff",BlameIntent::Diff),("Annotate previous revision",BlameIntent::Previous)]{if ui.button(crate::i18n::tr_static(label)).clicked(){events.push(ViewEvent::BlameCommit{revision:revision.into(),intent});ui.close();}}if ui.button("Copy revision").clicked(){ui.ctx().copy_text(revision.into());ui.close();}}
                     if ui.button("Annotation options…").clicked(){events.push(ViewEvent::BlameCommit{revision:revision.into(),intent:BlameIntent::Options});ui.close();}
                     if ui.button("Hide annotations").clicked(){events.push(ViewEvent::Action(Action::Annotate));ui.close();}
                 });

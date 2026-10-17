@@ -318,7 +318,7 @@ impl MergeViewer {
                     ("Accept base", Choice::Base),
                     ("Accept both", Choice::Both),
                 ] {
-                    if ui.button(label).clicked() {
+                    if ui.button(crate::i18n::tr_static(label)).clicked() {
                         self.resolve(index, choice);
                     }
                 }

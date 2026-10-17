@@ -85,7 +85,7 @@ impl IdeApp {
                 (TodoTab::Changelist, "Default changelist"),
                 (TodoTab::Project, "Project"),
             ] {
-                ui.selectable_value(&mut self.tool_lists.tab, tab, label);
+                ui.selectable_value(&mut self.tool_lists.tab, tab, crate::i18n::tr_static(label));
             }
         });
         if before != self.tool_lists.tab {
