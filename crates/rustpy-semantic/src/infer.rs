@@ -138,6 +138,10 @@ pub struct Inferer<'a> {
     /// Per-consumer captured source/epoch identity, never mixed into FileInfo.
     pub(crate) scope_flow_cache: RefCell<ScopeFlowCache>,
     pub(crate) terminal_authority_cache: RefCell<Vec<Arc<crate::flow::CapturedAuthority>>>,
+    /// Interactive work (completion) stops inferring once this passes or the
+    /// token is cancelled: see [`Inferer::with_budget`].
+    budget: Option<(std::time::Instant, Option<rustpy_core::CancellationToken>)>,
+    spent: std::cell::Cell<bool>,
 }
 
 const BUILTIN_SPECIAL: &[&str] = &[
@@ -198,7 +202,37 @@ impl<'a> Inferer<'a> {
             functools_values: RefCell::new(FxHashMap::default()),
             scope_flow_cache: RefCell::new(FxHashMap::default()),
             terminal_authority_cache: RefCell::new(Vec::new()),
+            budget: None,
+            spent: std::cell::Cell::new(false),
         }
+    }
+
+    /// Bounds this session's inference: once `deadline` passes (or `token` is
+    /// cancelled) every new guarded computation yields `Unknown` as if it were
+    /// a cut cycle, so the session ends quickly with less precise types.
+    /// Results computed after that point never reach the shared library
+    /// return cache.
+    pub fn with_budget(
+        mut self,
+        deadline: std::time::Instant,
+        token: Option<rustpy_core::CancellationToken>,
+    ) -> Self {
+        self.budget = Some((deadline, token));
+        self
+    }
+
+    /// Whether the budget given to [`Inferer::with_budget`] is spent.
+    pub fn budget_spent(&self) -> bool {
+        if self.spent.get() {
+            return true;
+        }
+        let Some((deadline, token)) = &self.budget else {
+            return false;
+        };
+        let spent = std::time::Instant::now() >= *deadline
+            || token.as_ref().is_some_and(|t| t.is_cancelled());
+        self.spent.set(spent);
+        spent
     }
 
     // ----- builtins helpers ---------------------------------------------------
@@ -547,6 +581,11 @@ impl<'a> Inferer<'a> {
     /// Starts the computation `key`. `false` when it is already in progress:
     /// a cycle, which the caller cuts (usually with an unknown type).
     fn enter(&self, key: GuardKey) -> bool {
+        if self.budget.is_some() && self.budget_spent() {
+            // Everything still running depends on this cut: none of it is final.
+            self.note_cycle(1);
+            return false;
+        }
         let mut guard = self.guard.borrow_mut();
         if let Some(&depth) = guard.get(&key) {
             drop(guard);

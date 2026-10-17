@@ -192,6 +192,11 @@ impl ModuleResolver {
             }
         }
         *frozen.cache.write() = answers;
+        // Capture the canonical spelling of every root for `root_containing`;
+        // a frozen resolver never consults the filesystem afterwards.
+        for root in frozen.roots.iter().chain(&frozen.search_paths).chain(&frozen.stub_roots) {
+            frozen.normalized(root);
+        }
         frozen.frozen = true;
         Ok(frozen)
     }
@@ -273,22 +278,42 @@ impl ModuleResolver {
     /// nested more deeply (a project-local virtualenv) owns it instead.
     pub fn project_root_of(&self, path: &Path) -> Option<&Path> {
         let resolver = self.for_path(path);
-        let depth = |root: &PathBuf| root.components().count();
-        let project = resolver
+        let (project, depth) = resolver
             .roots
             .iter()
-            .filter(|root| path.starts_with(root))
-            .max_by_key(|root| depth(root))?;
+            .filter_map(|root| Some((root, resolver.root_containing(path, root)?)))
+            .max_by_key(|(_, matched)| matched.components().count())
+            .map(|(root, matched)| (root, matched.components().count()))?;
         let library = resolver
             .search_paths
             .iter()
             .chain(&resolver.stub_roots)
-            .filter(|root| path.starts_with(root))
-            .map(depth)
+            .filter_map(|root| resolver.root_containing(path, root))
+            .map(|matched| matched.components().count())
             .max();
         library
-            .is_none_or(|library| depth(project) >= library)
+            .is_none_or(|library| depth >= library)
             .then_some(project.as_path())
+    }
+
+    /// The spelling of `root` (as configured, or canonical) that contains
+    /// `path`. Analysis files are keyed by canonical path, so a project-local
+    /// virtualenv reached through a symlink (`.venv -> ../venv`) only matches
+    /// the interpreter search paths reported through the link once those are
+    /// canonicalised as well.
+    pub fn root_containing(&self, path: &Path, root: &Path) -> Option<PathBuf> {
+        if root.as_os_str().is_empty() {
+            return None;
+        }
+        if path.starts_with(root) {
+            return Some(root.to_path_buf());
+        }
+        let canonical = if self.frozen {
+            self.normalized.read().get(root).cloned()?
+        } else {
+            self.normalized(root)
+        };
+        path.starts_with(&canonical).then_some(canonical)
     }
 
     pub fn excluded_paths(&self) -> &[PathBuf] {
