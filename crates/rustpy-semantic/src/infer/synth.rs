@@ -250,7 +250,11 @@ impl<'a> Inferer<'a> {
             slots: kind == SynthKind::NamedTuple
                 || bool_kwarg(class_args.as_ref(), "slots").unwrap_or(false),
             inheritable: kind == SynthKind::Transform,
-            match_args: kind == SynthKind::NamedTuple,
+            // `dataclass_transform` classes get a generated `__match_args__`
+            // unless their class arguments say `match_args=False`.
+            match_args: kind == SynthKind::NamedTuple
+                || (kind == SynthKind::Transform
+                    && bool_kwarg(class_args.as_ref(), "match_args").unwrap_or(true)),
             order: false,
         };
         // Decorators: @dataclass, attrs, or a dataclass_transform decorator function.
@@ -274,8 +278,10 @@ impl<'a> Inferer<'a> {
                 result.slots = bool_kwarg(args.as_ref(), "slots").unwrap_or(
                     is_attrs_module && matches!(name.as_str(), "define" | "frozen" | "mutable"),
                 );
-                result.match_args = matches!(kind, SynthKind::Dataclass | SynthKind::Attrs { .. })
-                    && bool_kwarg(args.as_ref(), "match_args").unwrap_or(true);
+                result.match_args = matches!(
+                    kind,
+                    SynthKind::Dataclass | SynthKind::Attrs { .. } | SynthKind::Transform
+                ) && bool_kwarg(args.as_ref(), "match_args").unwrap_or(true);
                 // dataclasses and `attrs.define` default to `order=False`; classic
                 // `@attr.s` orders whenever it compares (`order=None` follows `eq`).
                 let eq = bool_kwarg(args.as_ref(), "eq").unwrap_or(true);
@@ -571,13 +577,17 @@ impl<'a> Inferer<'a> {
     }
 
     /// The generated `__match_args__` of `c` itself: positional `__init__`
-    /// fields of a dataclass/attrs class (keyword-only fields and `KW_ONLY`
-    /// sections excluded), or every class-form `NamedTuple` field.
+    /// fields of a dataclass/attrs/`dataclass_transform` class (keyword-only
+    /// fields and `KW_ONLY` sections excluded, so pydantic models, which are
+    /// keyword-only by default, get `()`), or every class-form `NamedTuple` field.
     pub fn synthesized_match_args(&self, c: &ClassRef) -> Option<Vec<SmolStr>> {
         let spec = self.synth_spec(c).filter(|s| s.match_args)?;
         if !matches!(
             spec.kind,
-            SynthKind::Dataclass | SynthKind::Attrs { .. } | SynthKind::NamedTuple
+            SynthKind::Dataclass
+                | SynthKind::Attrs { .. }
+                | SynthKind::NamedTuple
+                | SynthKind::Transform
         ) {
             return None;
         }
@@ -606,9 +616,17 @@ impl<'a> Inferer<'a> {
     /// generates its members, which keeps class patterns over it predictable.
     pub(crate) fn synthesized_match_authority(&self, class: &ClassRef, info: &ClassInfo) -> bool {
         info.decorators.len() == 1
-            && self
-                .synth_spec(class)
-                .is_some_and(|s| matches!(s.kind, SynthKind::Dataclass | SynthKind::Attrs { .. }))
+            && (self.synth_spec(class).is_some_and(|s| {
+                matches!(
+                    s.kind,
+                    SynthKind::Dataclass | SynthKind::Attrs { .. } | SynthKind::Transform
+                )
+            }) || self.class_node(class).is_some_and(|(file, node)| {
+                // A `@dataclass_transform()` base: the marker returns the class.
+                let decorators: Vec<ast::Decorator> = node.decorators().collect();
+                self.canonical_transform_marker(&file, decorators.iter())
+                    .is_some()
+            }))
     }
 
     /// Field types of a class-form `NamedTuple` instance (or of a subclass of

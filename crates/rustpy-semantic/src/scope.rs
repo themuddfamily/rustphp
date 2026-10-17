@@ -158,25 +158,28 @@ impl ScopeModel {
     /// binding ids (all bindings of the resolved scope for that name).
     pub fn resolve(&self, scope: ScopeId, name: &str) -> Option<&[BindingId]> {
         let mut cur = Some(scope);
-        let start_kind = self.scope(scope).kind;
         let mut first = true;
+        // PEP 695 annotation scopes (type parameter lists, and the bounds,
+        // bases and annotations evaluated in them) see the names of a class
+        // that directly encloses them; ordinary nested scopes do not.
+        let mut annotation_only = true;
         while let Some(id) = cur {
             let s = self.scope(id);
             if s.globals.iter().any(|g| g == name) {
                 let b = self.bindings_in(self.module_scope(), name);
                 return if b.is_empty() { None } else { Some(b) };
             }
-            let skip_class = s.kind == ScopeKind::Class && !first;
+            let skip_class = s.kind == ScopeKind::Class && !first && !annotation_only;
             if !skip_class && !s.nonlocals.iter().any(|n| n == name) {
                 let b = self.bindings_in(id, name);
                 if b.iter().any(|b| self.binding(*b).is_definition()) {
                     return Some(b);
                 }
             }
+            annotation_only &= s.kind == ScopeKind::TypeParams;
             first = false;
             cur = s.parent;
         }
-        let _ = start_kind;
         None
     }
     pub fn reference_at(&self, offset: rustpy_core::TextSize) -> Option<&Reference> {

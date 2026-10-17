@@ -2,6 +2,8 @@
 use super::*;
 #[path = "contextual_constructor.rs"]
 mod contextual_constructor;
+#[path = "lambda_context.rs"]
+mod lambda_context;
 #[path = "expected_overloads.rs"]
 mod overload_context;
 use rustc_hash::FxHashSet;
