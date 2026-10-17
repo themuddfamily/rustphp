@@ -39,6 +39,8 @@ fn status_plan(width: f32, available: &[&'static str]) -> StatusPlan {
         "notifications",
         "position",
         "status",
+        // A running background task (and its cancel button) beats optional widgets.
+        "progress",
         "git",
         "encoding",
         "line-endings",
@@ -48,7 +50,6 @@ fn status_plan(width: f32, available: &[&'static str]) -> StatusPlan {
         "language",
         "read-only",
         "indexing",
-        "progress",
         "memory",
         "highlighting",
         "zoom",
@@ -232,6 +233,14 @@ impl IdeApp {
                         .is_some_and(|p| p.git_branch.is_some())
             }
             "memory" => self.settings.appearance.show_memory_indicator,
+            // Only reserve the slot while a task is shown (or Power Save is on).
+            "progress" => {
+                self.settings.power_save_mode
+                    || !crate::progress_ui::shown_tasks(
+                        &rustpy_core::tasks::TaskManager::global().running(),
+                    )
+                    .is_empty()
+            }
             _ => true,
         }
     }
@@ -391,6 +400,16 @@ impl IdeApp {
             .map(|(id, _)| *id)
             .filter(|id| self.status_control_available(id))
             .collect();
+        if !available.contains(&"progress")
+            && rustpy_core::tasks::TaskManager::global()
+                .running()
+                .iter()
+                .any(|task| !task.hidden)
+        {
+            // Young tasks become visible after SHOW_AFTER without other repaints.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
         let plan = status_plan(ui.available_width(), &available);
         let mut pending = Vec::new();
         let response = ui
@@ -497,6 +516,29 @@ mod tests {
         visible.drop_without_applying_deltas();
     }
 
+    #[test]
+    fn running_task_progress_outranks_optional_widgets() {
+        // The widgets of an open Python file in a 1300 px window: before, the
+        // progress slot (with its cancel button) fell into the "⋯" overflow.
+        let ids = [
+            "status",
+            "position",
+            "line-endings",
+            "encoding",
+            "indent",
+            "read-only",
+            "language",
+            "interpreter",
+            "indexing",
+            "highlighting",
+            "progress",
+            "notifications",
+            "zoom",
+        ];
+        let plan = status_plan(1284.0, &ids);
+        assert!(plan.inline.iter().any(|(id, _)| *id == "progress"));
+        assert!(plan.overflow.contains(&"highlighting"));
+    }
     #[test]
     fn narrow_plan_keeps_every_enabled_widget_in_exactly_one_destination() {
         let ids: Vec<_> = rustpy_settings::chrome::STATUS_WIDGETS

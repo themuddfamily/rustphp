@@ -494,6 +494,9 @@ enum ChoiceKind {
     QuickList,
     SwitchTask,
     LoadContext,
+    /// Window › Layouts › Restore Layout… / Delete Layout… (rows are layout names).
+    RestoreLayout,
+    DeleteLayout,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -518,6 +521,8 @@ impl ChoiceKind {
                 | ChoiceKind::PasteHistory
                 | ChoiceKind::SwitchTask
                 | ChoiceKind::LoadContext
+                | ChoiceKind::RestoreLayout
+                | ChoiceKind::DeleteLayout
                 | ChoiceKind::QuickList
         )
     }
@@ -710,6 +715,8 @@ enum Dialog {
         result: Option<Result<String, String>>,
     },
     SaveContext(String),
+    /// Window › Layouts › Save Current Layout As… (the name being typed).
+    SaveLayout(String),
     /// SciView data table.
     DataView {
         title: String,
@@ -971,6 +978,12 @@ pub struct IdeApp {
     workspace_client: Option<workspace_ui::WorkspaceClient>,
     coordinated_quit: Option<window_lifecycle::WindowQuit>,
     coordinated_quit_committed: bool,
+    /// Image of the last ordinary frame, painted behind the Quit prompt.
+    quit_backdrop: Option<egui::TextureHandle>,
+    quit_backdrop_wanted: bool,
+    /// File > Exit waits for this frame to pass so the frame after it, still
+    /// ordinary, is captured as the Quit backdrop.
+    shell_quit_after_frame: Option<u64>,
     shell_managed_window: bool,
     shell_global_quit_requested: bool,
     shell_defer_committed_close: bool,
@@ -1264,6 +1277,9 @@ impl IdeApp {
             workspace_client: None,
             coordinated_quit: None,
             coordinated_quit_committed: false,
+            quit_backdrop: None,
+            quit_backdrop_wanted: false,
+            shell_quit_after_frame: None,
             shell_managed_window: false,
             shell_global_quit_requested: false,
             shell_defer_committed_close: false,
@@ -4643,6 +4659,9 @@ impl IdeApp {
                 }
             }
             ChoiceKind::SwitchTask | ChoiceKind::LoadContext => {}
+            kind @ (ChoiceKind::RestoreLayout | ChoiceKind::DeleteLayout) => {
+                self.apply_layout_choice(kind, key)
+            }
             ChoiceKind::RefactorThis => {
                 let action = match key.as_str() {
                     "Rename…" => Action::Rename,
@@ -6068,6 +6087,9 @@ impl IdeApp {
             Exit => {
                 if self.shell_managed_window {
                     self.shell_global_quit_requested = true;
+                    // eframe captures the frame after this one: keep it ordinary.
+                    Self::send_quit_backdrop_capture(ctx);
+                    self.shell_quit_after_frame = Some(self.frame_count + 1);
                 } else {
                     self.request_exit();
                 }
@@ -7228,6 +7250,12 @@ impl IdeApp {
                 self.toggle_bottom(BottomTool::Documentation);
             }
             HideAllToolWindows => self.hide_all_tool_windows(),
+            StoreNewLayout
+            | StoreDefaultLayout
+            | RestoreDefaultLayout
+            | RestoreFactoryDefaultLayout
+            | RestoreNamedLayout
+            | DeleteNamedLayout => self.tool_window_layout_action(action),
             ZoomIn => self.zoom += 1.0,
             ZoomOut => self.zoom -= 1.0,
             ZoomReset => self.zoom = 0.0,
@@ -8082,7 +8110,7 @@ impl IdeApp {
                 ui.add_enabled_ui(self.native_project_window_merge_available(), |ui| {
                     item(ui, &mut pending, Action::MergeAllProjectWindows);
                 });
-                self.tool_window_layout_menu(ui);
+                self.tool_window_layout_menu(ui, &mut pending);
                 for a in [Action::NextTab, Action::PreviousTab, Action::PinActiveTab, Action::SortTabsByFilename, Action::CloseAllButPinned, Action::CloseTabsToTheLeft, Action::CloseTabsToTheRight, Action::SplitVertically, Action::SplitHorizontally, Action::SplitAndMoveRight, Action::SplitAndMoveDown, Action::OpenInOppositeGroup, Action::ChangeSplitOrientation, Action::EnlargeFirstSplit, Action::ShrinkFirstSplit, Action::EqualizeSplits, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::FocusToolWindowControls, Action::IncreaseLeftToolWidth, Action::DecreaseLeftToolWidth, Action::IncreaseBottomToolHeight, Action::DecreaseBottomToolHeight, Action::ToggleToolWindowFloating, Action::ToggleToolWindowMaximized, Action::Unsplit, Action::UnsplitAll, Action::DetachTab, Action::ReattachTab, Action::ShowBackgroundTasks] {
                     item(ui, &mut pending, a);
                 }
@@ -11206,6 +11234,41 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
+            Dialog::SaveLayout(mut name) => {
+                let mut done: Option<bool> = None;
+                egui::Window::new(crate::i18n::tr_static("Save Current Layout As"))
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0))
+                    .show(ctx, |ui| {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut name)
+                                .hint_text(crate::i18n::tr_static("Layout name"))
+                                .desired_width(320.0),
+                        );
+                        r.request_focus();
+                        ui.horizontal(|ui| {
+                            if ui.button(crate::i18n::tr_static("Save")).clicked()
+                                || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            {
+                                done = Some(true);
+                            }
+                            if ui.button(crate::i18n::tr_static("Cancel")).clicked()
+                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                            {
+                                done = Some(false);
+                            }
+                        });
+                    });
+                match done {
+                    Some(true) if !name.trim().is_empty() => {
+                        self.save_named_tool_window_layout(&name);
+                        self.focus_editor = true;
+                    }
+                    Some(_) => self.focus_editor = true,
+                    None => self.dialog = Dialog::SaveLayout(name),
+                }
+            }
             Dialog::SaveContext(mut name) => {
                 let mut done: Option<bool> = None;
                 egui::Window::new(crate::i18n::tr_static("Save Context"))
@@ -12064,6 +12127,7 @@ impl eframe::App for IdeApp {
             self.coordinated_quit_guard_ui(ui.ctx());
             return;
         }
+        self.capture_quit_backdrop(ui.ctx());
         self.reconcile_document_markers();
         crate::i18n::sync_language(ui.ctx(), &self.settings.appearance.language);
         rustpy_i18n::regional::configure(
@@ -12818,7 +12882,9 @@ impl eframe::App for IdeApp {
             }
             let shot = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
-                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    egui::Event::Screenshot {
+                        image, user_data, ..
+                    } if !window_lifecycle::is_quit_backdrop(user_data) => Some(image.clone()),
                     _ => None,
                 })
             });

@@ -24,6 +24,10 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// Time each window has to answer one control. Windows answer from their UI
+/// frame, which can take well over half a second while busy (indexing, software
+/// rendering); a shorter budget aborted every Quit before its prompt showed.
+const CONTROL_BUDGET: Duration = Duration::from_secs(10);
 struct Participant {
     ledger: ipc::QuitControlSession,
 }
@@ -65,6 +69,11 @@ pub(super) struct GlobalQuit {
     committed: bool,
     delivered: bool,
     deliveries: Vec<ipc::ControlDelivery>,
+    /// A first Prepare waits one frame so the window captures its ordinary
+    /// contents as the backdrop of the Quit prompt.
+    deferred: Vec<ipc::IncomingControl>,
+    deferred_frames: u8,
+    backdrop_for: Option<String>,
 }
 impl Default for GlobalQuit {
     fn default() -> Self {
@@ -77,6 +86,9 @@ impl Default for GlobalQuit {
             committed: false,
             delivered: false,
             deliveries: Vec::new(),
+            deferred: Vec::new(),
+            deferred_frames: 0,
+            backdrop_for: None,
         }
     }
 }
@@ -143,7 +155,7 @@ impl GlobalQuit {
                     if worker_cancel.load(Ordering::Acquire) {
                         coordinator.cancellation().request();
                     }
-                    let progress = coordinator.advance(Instant::now() + Duration::from_millis(500));
+                    let progress = coordinator.advance(Instant::now() + CONTROL_BUDGET);
                     let terminal =
                         matches!(progress.phase, QuitPhase::Complete | QuitPhase::Aborted);
                     tx.send(WorkerEvent::Progress(progress))
@@ -234,7 +246,31 @@ impl GlobalQuit {
                     false
                 }
             });
+        // The capture shows the frame after the request; it arrives a frame
+        // later still. Hold the Prepare until then (bounded).
+        let mut queue = Vec::new();
+        if !self.deferred.is_empty() {
+            self.deferred_frames = self.deferred_frames.saturating_sub(1);
+            if app.has_quit_backdrop() || self.deferred_frames == 0 {
+                queue = std::mem::take(&mut self.deferred);
+            }
+        }
         while let Some(incoming) = server.try_recv_control() {
+            let transaction = &incoming.request.transaction_id;
+            if matches!(incoming.request.quit_control, ipc::QuitControl::Prepare)
+                && !app.coordinated_quit_active()
+                && !app.has_quit_backdrop()
+                && self.backdrop_for.as_ref() != Some(transaction)
+            {
+                self.backdrop_for = Some(transaction.clone());
+                app.request_quit_backdrop();
+                self.deferred.push(incoming);
+                self.deferred_frames = 3;
+                continue;
+            }
+            queue.push(incoming);
+        }
+        for incoming in queue {
             let status = self.control(app, server, own_token, &incoming);
             let committed = matches!(status, ipc::ControlStatus::Committed { .. });
             if committed {
@@ -436,23 +472,79 @@ fn map_progress(progress: AppProgress) -> ipc::ControlStatus {
         AppProgress::Committed => reject("Commit requires verified certificate".into()),
     }
 }
-fn discover(config: &Path, deadline: Instant) -> Result<Vec<AcceptedWindow>, String> {
+/// Every registered endpoint with its authenticated owner stamp. Any
+/// uncertain or unanswered endpoint fails the whole observation.
+fn authenticated_presence(
+    config: &Path,
+    deadline: Instant,
+) -> Result<Vec<(window_registry::WindowInfo, ipc::QuitStateStamp)>, String> {
     let presence = window_registry::presence_until(config, deadline).map_err(|e| e.to_string())?;
     if !presence.uncertain.is_empty() {
         return Err("Quit endpoint cohort is uncertain".into());
     }
+    presence
+        .live
+        .into_iter()
+        .map(|window| {
+            let stamp = ipc::query_window_owner(
+                &window,
+                deadline.saturating_duration_since(Instant::now()),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok((window, stamp))
+        })
+        .collect()
+}
+/// Tombstone accepted owners left behind by killed or crashed windows. An
+/// owner is accepted only after its endpoint holds a registry lease, so with
+/// every occupied registry entry authenticated (re-checked under the store
+/// lock) an owner no endpoint reports belongs to a dead process.
+fn retire_dead_owners(
+    config: &Path,
+    observed: &[(window_registry::WindowInfo, ipc::QuitStateStamp)],
+) -> Result<usize, String> {
+    let ids: std::collections::BTreeSet<_> = observed.iter().map(|(w, _)| w.id.clone()).collect();
+    let owners: std::collections::BTreeSet<_> =
+        observed.iter().map(|(_, s)| s.owner.as_str()).collect();
+    let store = WindowSessionStore::new(config);
+    let live = store.load().map_err(|e| e.to_string())?.live_windows();
+    // Only a coherent view retires anything: every endpoint must report a
+    // distinct, exactly current owner (a stale stamp proves nothing).
+    let coherent = owners.len() == observed.len()
+        && observed.iter().all(|(_, stamp)| {
+            live.iter().any(|w| {
+                w.token.owner().as_str() == stamp.owner
+                    && w.token.generation().value() == stamp.generation
+                    && w.token.revision() == stamp.owner_revision
+            })
+        });
+    if !coherent {
+        return Ok(0);
+    }
+    store
+        .retire_unowned(
+            |owner| owners.contains(owner.as_str()),
+            || window_registry::occupied_ids(config).is_ok_and(|now| now == ids),
+        )
+        .map(|retired| retired.len())
+        .map_err(|e| e.to_string())
+}
+/// Startup and pre-Quit cleanup of owners whose process no longer exists.
+pub(super) fn prune_dead_owners(config: &Path, deadline: Instant) -> Result<usize, String> {
+    retire_dead_owners(config, &authenticated_presence(config, deadline)?)
+}
+fn discover(config: &Path, deadline: Instant) -> Result<Vec<AcceptedWindow>, String> {
+    let observed = authenticated_presence(config, deadline)?;
+    retire_dead_owners(config, &observed)?;
     let store = WindowSessionStore::new(config);
     let snapshot = store.load().map_err(|e| e.to_string())?;
     let live = snapshot.live_windows();
-    if live.len() != presence.live.len() {
+    if live.len() != observed.len() {
         return Err("Quit registry and accepted cohort differ".into());
     }
     let mut result = Vec::new();
     let mut owners = std::collections::BTreeSet::new();
-    for window in presence.live {
-        let stamp =
-            ipc::query_window_owner(&window, deadline.saturating_duration_since(Instant::now()))
-                .map_err(|e| e.to_string())?;
+    for (window, stamp) in observed {
         let member = live
             .iter()
             .find(|w| {
@@ -820,6 +912,90 @@ mod tests {
         assert_ne!(bindings[0].token.owner(), bindings[1].token.owner());
         server.set_quit_state(Some(stamp(&first.token))).unwrap();
         assert!(discover(first.config.path(), Instant::now() + Duration::from_secs(3)).is_err());
+    }
+    #[test]
+    fn owners_of_killed_windows_are_pruned_before_quit_and_at_startup() {
+        let fixture = Fixture::new();
+        let store = WindowSessionStore::new(fixture.config.path());
+        // A window process that was killed: its registry lease is gone, but its
+        // accepted owner is still live in the window session.
+        let dead = || {
+            store
+                .accept_window(&store.load().unwrap(), WindowOwnerId::new(), None)
+                .unwrap()
+                .token
+        };
+        let first = dead();
+        assert_eq!(store.load().unwrap().live_windows().len(), 2);
+        let bindings = discover(
+            fixture.config.path(),
+            Instant::now() + Duration::from_secs(3),
+        )
+        .unwrap();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].token, fixture.token);
+        let live = store.load().unwrap().live_windows();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].token, fixture.token);
+        assert!(
+            store.close_window(&first).is_err(),
+            "retired owner stays tombstoned"
+        );
+        dead();
+        assert_eq!(
+            prune_dead_owners(
+                fixture.config.path(),
+                Instant::now() + Duration::from_secs(3)
+            ),
+            Ok(1)
+        );
+        assert_eq!(store.load().unwrap().live_windows().len(), 1);
+        assert_eq!(
+            prune_dead_owners(
+                fixture.config.path(),
+                Instant::now() + Duration::from_secs(3)
+            ),
+            Ok(0)
+        );
+    }
+    #[test]
+    fn owners_are_not_pruned_while_any_endpoint_is_unproved() {
+        let fixture = Fixture::new();
+        let store = WindowSessionStore::new(fixture.config.path());
+        // A second, live endpoint that has not published its owner yet (it is
+        // between acceptance and publication): nothing may be retired.
+        let starting = ipc::Server::start_secondary(fixture.config.path()).unwrap();
+        store
+            .accept_window(&store.load().unwrap(), WindowOwnerId::new(), None)
+            .unwrap();
+        assert!(prune_dead_owners(
+            fixture.config.path(),
+            Instant::now() + Duration::from_secs(3)
+        )
+        .is_err());
+        assert_eq!(store.load().unwrap().live_windows().len(), 2);
+        drop(starting);
+    }
+    #[test]
+    fn full_quit_succeeds_after_a_killed_window_left_its_owner() {
+        let mut fixture = Fixture::new();
+        let store = WindowSessionStore::new(fixture.config.path());
+        store
+            .accept_window(&store.load().unwrap(), WindowOwnerId::new(), None)
+            .unwrap();
+        fixture
+            .adapter
+            .request(fixture.config.path(), &fixture.window.id)
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while !fixture.adapter.ready_to_close() && Instant::now() < deadline {
+            fixture
+                .adapter
+                .drive(&mut fixture.app, &fixture.server, &fixture.token);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(fixture.adapter.error(), None);
+        assert!(fixture.adapter.ready_to_close());
     }
     #[test]
     fn actual_worker_cancel_before_gui_prepare_preserves_membership() {

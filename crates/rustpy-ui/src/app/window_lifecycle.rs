@@ -62,8 +62,22 @@ pub(crate) fn next_process_owner() -> u64 {
     NEXT_PROCESS_OWNER.fetch_add(1, Ordering::Relaxed)
 }
 static NEXT_GUARD: AtomicU64 = AtomicU64::new(1);
+/// Tags the screenshot taken for the Quit backdrop.
+struct QuitBackdropShot;
+pub(crate) fn is_quit_backdrop(user_data: &egui::UserData) -> bool {
+    user_data
+        .data
+        .as_ref()
+        .is_some_and(|data| data.is::<QuitBackdropShot>())
+}
 
 impl IdeApp {
+    #[cfg(test)]
+    pub(crate) fn testing_coordinated_quit_transaction(&self) -> Option<String> {
+        self.coordinated_quit
+            .as_ref()
+            .map(|quit| quit.transaction.clone())
+    }
     pub fn coordinated_quit_active(&self) -> bool {
         self.coordinated_quit.is_some()
     }
@@ -501,7 +515,67 @@ impl IdeApp {
         }
         live || retained
     }
+    /// Before this window freezes for a Quit: capture the next ordinary frame,
+    /// so the prompt is shown over the IDE instead of an empty window.
+    pub(crate) fn request_quit_backdrop(&mut self) {
+        self.quit_backdrop_wanted = true;
+    }
+    pub(crate) fn has_quit_backdrop(&self) -> bool {
+        self.quit_backdrop.is_some()
+    }
+    /// Captures the frame being painted (eframe reads it back after painting).
+    pub(super) fn send_quit_backdrop_capture(ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::new(
+            QuitBackdropShot,
+        )));
+    }
+    /// Ordinary frames: send a requested capture, keep an arriving one, and
+    /// otherwise drop a stale backdrop.
+    pub(super) fn capture_quit_backdrop(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.quit_backdrop_wanted) {
+            Self::send_quit_backdrop_capture(ctx);
+        }
+        if !self.take_quit_backdrop_shot(ctx) {
+            self.quit_backdrop = None;
+        }
+    }
+    fn take_quit_backdrop_shot(&mut self, ctx: &egui::Context) -> bool {
+        let shot = ctx.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Screenshot {
+                    user_data, image, ..
+                } if is_quit_backdrop(user_data) => Some(image.clone()),
+                _ => None,
+            })
+        });
+        let Some(image) = shot else {
+            return false;
+        };
+        self.quit_backdrop = Some(ctx.load_texture(
+            "coordinated-quit-backdrop",
+            (*image).clone(),
+            egui::TextureOptions::LINEAR,
+        ));
+        true
+    }
+    /// The frozen IDE behind the Quit prompt (the modal dims it), or at least
+    /// the panel colour while no capture is available.
+    pub(crate) fn paint_quit_backdrop(&mut self, ctx: &egui::Context) {
+        self.take_quit_backdrop_shot(ctx);
+        let rect = ctx.content_rect();
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        painter.rect_filled(rect, 0.0, self.theme.panel_bg);
+        if let Some(texture) = &self.quit_backdrop {
+            painter.image(
+                texture.id(),
+                rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        }
+    }
     pub fn coordinated_quit_guard_ui(&mut self, ctx: &egui::Context) {
+        self.paint_quit_backdrop(ctx);
         let terminals_pending = self.terminal_retirement_pending(ctx);
         self.cancel_dialog_workspace_job();
         self.poll_dialog_workspace_retirement(ctx);
@@ -611,11 +685,16 @@ impl IdeApp {
                     ctx.request_repaint_after(std::time::Duration::from_millis(25));
                 }
                 QuitProgress::PendingProcesses { processes } => {
-                    ui.label("These processes will stop after all windows are ready:");
+                    ui.label(if processes.len() == 1 {
+                        "A process is still running:".to_string()
+                    } else {
+                        format!("{} processes are still running:", processes.len())
+                    });
                     for process in processes {
-                        ui.label(process);
+                        ui.label(format!("  • {process}"));
                     }
-                    if ui.button("Continue").clicked() {
+                    ui.label("Terminate them and exit?");
+                    if ui.button("Terminate").clicked() {
                         answer = Some(QuitAnswer::Continue);
                     }
                 }
@@ -1695,6 +1774,68 @@ mod tests {
         // Explicit test cleanup after proving Cancel retains both running and queued owners.
         app.terminate_processes();
         assert!(app.file_watcher_pending_labels().is_empty());
+    }
+    #[test]
+    fn quit_prompt_paints_the_captured_ide_frame_behind_it() {
+        let (_dir, mut app) = fixture();
+        app.prepare_coordinated_quit("backdrop");
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let backdrop = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::Shape::Mesh(mesh) => {
+                    mesh.texture_id != egui::TextureId::default()
+                        && mesh.calc_bounds().contains_rect(screen)
+                }
+                _ => false,
+            })
+        };
+        let filled = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) => {
+                    rect.rect.contains_rect(screen) && rect.fill != egui::Color32::TRANSPARENT
+                }
+                _ => false,
+            })
+        };
+        let input = || egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        // Before the capture arrives: the panel colour, never an empty window.
+        let output = ctx.run_ui(input(), |ui| app.coordinated_quit_guard_ui(ui.ctx()));
+        assert!(filled(&output) && !backdrop(&output));
+        output.drop_without_applying_deltas();
+        let mut shot = input();
+        shot.events.push(egui::Event::Screenshot {
+            viewport_id: egui::ViewportId::ROOT,
+            user_data: egui::UserData::new(QuitBackdropShot),
+            image: std::sync::Arc::new(egui::ColorImage::new(
+                [16, 12],
+                vec![egui::Color32::from_rgb(40, 80, 120); 16 * 12],
+            )),
+        });
+        let output = ctx.run_ui(shot, |ui| app.coordinated_quit_guard_ui(ui.ctx()));
+        assert!(backdrop(&output), "captured IDE frame behind the prompt");
+        output.drop_without_applying_deltas();
+        // It stays for the following frames of the frozen window.
+        let output = ctx.run_ui(input(), |ui| app.coordinated_quit_guard_ui(ui.ctx()));
+        assert!(backdrop(&output));
+        output.drop_without_applying_deltas();
+        // An ordinary frame (Quit over) drops it; Exit requests a new capture.
+        let output = ctx.run_ui(input(), |ui| app.capture_quit_backdrop(ui.ctx()));
+        output.drop_without_applying_deltas();
+        assert!(!app.has_quit_backdrop());
+        app.request_quit_backdrop();
+        let output = ctx.run_ui(input(), |ui| app.capture_quit_backdrop(ui.ctx()));
+        assert!(output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|command| matches!(
+                command,
+                egui::ViewportCommand::Screenshot(data) if is_quit_backdrop(data)
+            )));
+        output.drop_without_applying_deltas();
     }
     #[test]
     fn native_close_is_cancelled_until_verified_commit_then_only_close_is_emitted() {
