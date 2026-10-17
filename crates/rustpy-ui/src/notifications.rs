@@ -897,9 +897,10 @@ mod display_type_fixtures {
         assert_eq!(c.tool_window_balloon_ids(), vec![git]);
         // Without an anchor every balloon is drawn in the regular stack.
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
             c.show_balloons_at(ui.ctx(), &UiTheme::dark(), 0.5, None);
         });
+        output.textures_delta.clear();
         assert_eq!(c.balloon_ids(), vec![git, other]);
     }
 
