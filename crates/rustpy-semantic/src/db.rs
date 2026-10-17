@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Instant, SystemTime};
 
 use parking_lot::RwLock;
@@ -99,6 +99,10 @@ pub struct FileInfo {
     /// replaced that namespace member (see `namespace_member_retired`).
     pub(crate) member_retirements:
         parking_lot::Mutex<FxHashMap<smol_str::SmolStr, Option<rustpy_core::TextSize>>>,
+    /// `(member, excepted declaration)` → `match_support::member_source_stable_except`.
+    pub(crate) member_stability: parking_lot::Mutex<
+        FxHashMap<(smol_str::SmolStr, Option<rustpy_core::TextRange>), bool>,
+    >,
     /// Content-derived declarations, shared by hierarchy and navigation queries.
     /// Lives on the immutable source version, so edits cannot reuse stale ranges.
     class_declarations: std::sync::OnceLock<Vec<crate::types::ClassRef>>,
@@ -154,6 +158,7 @@ impl FileInfo {
             flow: Default::default(),
             deprecated_names: std::sync::OnceLock::new(),
             member_retirements: Default::default(),
+            member_stability: Default::default(),
             class_declarations: std::sync::OnceLock::new(),
         }
     }
@@ -197,6 +202,7 @@ impl FileInfo {
             flow: Default::default(),
             deprecated_names: std::sync::OnceLock::new(),
             member_retirements: Default::default(),
+            member_stability: Default::default(),
             class_declarations: std::sync::OnceLock::new(),
         }
     }
@@ -209,6 +215,15 @@ impl FileInfo {
     }
 }
 
+/// Path, disk stamp and content revision of a dropped disk copy, and the
+/// copy itself while anything still holds it.
+type EvictedFile = (
+    PathBuf,
+    Option<DiskStamp>,
+    Option<ContentRevision>,
+    Weak<FileInfo>,
+);
+
 #[derive(Default)]
 struct Files {
     by_id: FxHashMap<FileId, Arc<FileInfo>>,
@@ -217,8 +232,9 @@ struct Files {
     /// structural change (a file appearing or disappearing).
     by_module: FxHashMap<String, Option<FileId>>,
     /// Disk copies dropped to bound the cache: their ids (still in
-    /// `by_path` / `by_module`) are re-read on the next lookup.
-    evicted: FxHashMap<FileId, (PathBuf, Option<DiskStamp>, Option<ContentRevision>)>,
+    /// `by_path` / `by_module`) are re-read on the next lookup, unless an
+    /// analysis still holds the dropped copy (the weak reference).
+    evicted: FxHashMap<FileId, EvictedFile>,
     /// Number and total text size of the evictable entries of `by_id` (disk
     /// copies not owned by an editor), kept up to date by `put` / `take`.
     disk_count: usize,
@@ -289,8 +305,15 @@ impl Files {
                 break;
             }
             if let Some(f) = self.take(&id) {
-                self.evicted
-                    .insert(id, (f.path.clone(), f.disk_stamp, f.disk_revision));
+                self.evicted.insert(
+                    id,
+                    (
+                        f.path.clone(),
+                        f.disk_stamp,
+                        f.disk_revision,
+                        Arc::downgrade(&f),
+                    ),
+                );
             }
         }
     }
@@ -784,7 +807,9 @@ impl Analysis {
         self.world_changed_at([path]);
         let mut files = self.files.write();
         if let Some(id) = files.by_path.get(path).copied() {
-            files.evicted.insert(id, (path.to_path_buf(), None, None));
+            files
+                .evicted
+                .insert(id, (path.to_path_buf(), None, None, Weak::new()));
             let module = files.take(&id).and_then(|f| f.module_name.clone());
             if let Some(m) = module {
                 files.by_module.remove(&m);
@@ -893,7 +918,7 @@ impl Analysis {
             .filter(|f| !f.is_open && !f.path.starts_with("<typeshed>"))
             .map(|f| f.path.clone())
             .collect();
-        disk.extend(files.evicted.values().map(|(p, _, _)| p.clone()));
+        disk.extend(files.evicted.values().map(|(p, ..)| p.clone()));
         for p in &disk {
             let _ = files.drop_disk_entry(p);
         }
@@ -948,7 +973,15 @@ impl Analysis {
             self.missing_dependency.store(true, Ordering::Release);
             return None;
         }
-        let (path, stamp, revision) = evicted?;
+        let (path, stamp, revision, alive) = evicted?;
+        // A dropped copy that a running analysis still holds keeps its
+        // identity: re-reading would build a new parse per lookup, and every
+        // identity-keyed cache of that analysis would miss (a project pass
+        // with more files in flight than the cache bound re-parsed and
+        // re-walked each file thousands of times).
+        if let Some(file) = alive.upgrade() {
+            return self.fresh(file, true);
+        }
         // Dropped from the cache: read it again under the same id.
         let f = self.load(&path, Some(id))?;
         if f.disk_stamp != stamp || f.disk_revision != revision {
@@ -2352,6 +2385,32 @@ mod tests {
         std::fs::write(dir.path().join("ns/__init__.py"), "Z = 4\n").unwrap();
         db.invalidate_disk_files();
         assert_eq!(&*db.module("ns").unwrap().text, "Z = 4\n");
+    }
+
+    #[test]
+    fn evicted_copies_still_held_keep_their_identity_until_the_disk_changes() {
+        let dir = tempfile::TempDir::with_prefix("rustpy-db-held").unwrap();
+        for i in 0..8 {
+            std::fs::write(dir.path().join(format!("m{i}.py")), format!("V{i} = {i}\n")).unwrap();
+        }
+        let db = Analysis::for_project(dir.path());
+        db.set_cache_limits(CacheLimits {
+            max_files: 2,
+            max_bytes: 1 << 20,
+        });
+        let held = db.file_for_path(&dir.path().join("m0.py")).unwrap();
+        for i in 1..8 {
+            db.file_for_path(&dir.path().join(format!("m{i}.py")))
+                .unwrap();
+        }
+        let (count, _) = db.cached_disk_files();
+        assert!(count <= 2, "{count}");
+        // Dropped from the cache, but an analysis still holds it: no new parse.
+        assert!(Arc::ptr_eq(&held, &db.file(held.id).unwrap()));
+        std::fs::write(dir.path().join("m0.py"), "V0 = 'changed'\n").unwrap();
+        let reread = db.file(held.id).unwrap();
+        assert!(!Arc::ptr_eq(&held, &reread));
+        assert_eq!(&*reread.text, "V0 = 'changed'\n");
     }
 
     #[test]
