@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use egui::{Color32, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
 use rustpy_project::project::{ProjectModel, RootKind};
@@ -138,6 +139,33 @@ impl TreeKey {
     }
 }
 
+/// Files nested under a file of one directory (file nesting), by parent path.
+type NestedFiles = HashMap<PathBuf, Vec<Entry>>;
+
+/// A shown row with everything painting needs, derived once per tree change
+/// (see `ProjectTree::rows`) so that painting never stats or lists the disk.
+#[derive(Clone, Debug)]
+struct PaintRow {
+    entry: Entry,
+    depth: usize,
+    is_root: bool,
+    /// Under the "Scratches and Consoles" node (scratch context menu).
+    in_scratches: bool,
+    /// A folder, or a file with files nested under it.
+    expandable: bool,
+    /// A library or stub path: read-only tree operations.
+    stub_library: bool,
+    excluded: bool,
+    kind: Option<RootKind>,
+    detail: String,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread rebuilt the shown rows (tests: cached painting).
+    static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A row as shown, in display order (folders expanded).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VisibleRow {
@@ -194,7 +222,8 @@ pub struct ProjectTree {
     /// Runtime mirror of the one persisted Appearance preference.
     pub show_details: bool,
     pub selected_paths: HashSet<PathBuf>,
-    pub allowed_paths: Option<HashSet<PathBuf>>,
+    /// Set with `set_allowed_paths` (it invalidates the shown rows).
+    allowed_paths: Option<HashSet<PathBuf>>,
     pub scope_colors: HashMap<PathBuf, Color32>,
     pub problem_counts: HashMap<PathBuf, usize>,
     pub coverage_percent: HashMap<PathBuf, f32>,
@@ -221,14 +250,16 @@ pub struct ProjectTree {
     pub show_hidden: bool,
     pub ignored_patterns: String,
     cache: HashMap<PathBuf, Vec<Entry>>,
+    /// Bumped whenever directory listings or other unhashed inputs change.
+    revision: u64,
+    /// The shown rows and the `rows_key` they were built for.
+    row_cache: Option<(u64, Arc<[PaintRow]>)>,
     /// Path to reveal & select on next render (autoscroll from source).
     reveal: Option<PathBuf>,
     /// VCS status per path (files and propagated directories).
     pub vcs_status: HashMap<PathBuf, rustpy_vcs::FileStatus>,
     /// The IDE scratches folder shown as "Scratches and Consoles" (None: hidden).
     pub scratches_dir: Option<PathBuf>,
-    /// Rows being drawn belong to the scratches node (scratch context menu).
-    in_scratches: bool,
     pub scratch_languages: Vec<(String, String)>,
     /// Speed search typed while the tree has focus (`None`: not searching).
     speed_search: Option<String>,
@@ -285,10 +316,11 @@ impl ProjectTree {
             show_hidden: false,
             ignored_patterns: String::new(),
             cache: HashMap::new(),
+            revision: 0,
+            row_cache: None,
             reveal: None,
             vcs_status: HashMap::new(),
             scratches_dir: Some(crate::scratches::scratch_dir()),
-            in_scratches: false,
             scratch_languages: Vec::new(),
             speed_search: None,
             speed_search_miss: false,
@@ -330,6 +362,7 @@ impl ProjectTree {
 
     /// Takes the content roots and folder marks of a project model.
     pub fn set_model(&mut self, m: &ProjectModel) {
+        self.revision += 1;
         self.project_configuration = m.clone();
         let set = |v: &[PathBuf]| v.iter().cloned().collect::<HashSet<PathBuf>>();
         self.source_roots = set(&m.source_roots);
@@ -369,11 +402,19 @@ impl ProjectTree {
     }
 
     pub fn invalidate(&mut self, dir: &Path) {
+        self.revision += 1;
         self.cache.remove(dir);
     }
 
     pub fn invalidate_all(&mut self) {
+        self.revision += 1;
         self.cache.clear();
+    }
+
+    /// Limits the tree to these paths and their ancestors (`None`: everything).
+    pub fn set_allowed_paths(&mut self, allowed: Option<HashSet<PathBuf>>) {
+        self.revision += 1;
+        self.allowed_paths = allowed;
     }
 
     /// The top-level node `path` is under: the project root or an extra content root.
@@ -513,7 +554,7 @@ impl ProjectTree {
             })
     }
 
-    fn nested_parent(&self, name: &str, siblings: &[Entry]) -> Option<PathBuf> {
+    fn nested_parent(&self, name: &str, siblings: &HashMap<&str, &Entry>) -> Option<PathBuf> {
         let parent = self.nesting_candidate(name, siblings)?;
         let mut visited = HashSet::from([PathBuf::from(name)]);
         let mut current = parent.clone();
@@ -530,7 +571,8 @@ impl ProjectTree {
         None
     }
 
-    fn nesting_candidate(&self, name: &str, siblings: &[Entry]) -> Option<PathBuf> {
+    /// `siblings`: the files of the directory by name (a lookup, not a scan).
+    fn nesting_candidate(&self, name: &str, siblings: &HashMap<&str, &Entry>) -> Option<PathBuf> {
         for rule in self.options.nesting_rules.split(';').take(32) {
             let Some((parent, children)) = rule.split_once('=') else {
                 continue;
@@ -544,9 +586,10 @@ impl ProjectTree {
                 };
                 let candidate = format!("{stem}{}", parent.trim());
                 if candidate != name {
-                    if let Some(entry) = siblings.iter().find(|entry| {
-                        !entry.is_dir && entry.name == candidate && self.permitted(&entry.path)
-                    }) {
+                    if let Some(entry) = siblings
+                        .get(candidate.as_str())
+                        .filter(|entry| self.permitted(&entry.path))
+                    {
                         return Some(entry.path.clone());
                     }
                 }
@@ -564,27 +607,31 @@ impl ProjectTree {
                 .any(|root| path.starts_with(root))
     }
 
-    fn children(&mut self, dir: &Path) -> Vec<Entry> {
-        if !dir.is_dir() && !self.is_stub_library_path(dir) {
-            let Some(parent) = dir.parent() else {
-                return Vec::new();
-            };
-            let siblings = self.raw_children(parent);
-            return siblings
-                .iter()
-                .filter(|entry| {
-                    self.permitted(&entry.path)
-                        && self.nested_parent(&entry.name, &siblings).as_deref() == Some(dir)
-                })
-                .cloned()
-                .collect();
-        }
+    /// The rows shown under directory `dir`, and the files nested under each
+    /// file of it (file nesting), computed in one pass over the directory.
+    fn dir_children(&mut self, dir: &Path) -> (Vec<Entry>, NestedFiles) {
         let flatten = self.options.flatten_packages
             && !self
                 .flatten_fallback
                 .iter()
                 .any(|root| dir.starts_with(root));
         let siblings = self.raw_children(dir);
+        let files: HashMap<&str, &Entry> = siblings
+            .iter()
+            .filter(|entry| !entry.is_dir)
+            .map(|entry| (entry.name.as_str(), entry))
+            .collect();
+        let mut nested = NestedFiles::new();
+        let mut nested_away = HashSet::new();
+        for entry in siblings.iter().filter(|entry| !entry.is_dir) {
+            if !self.permitted(&entry.path) {
+                continue;
+            }
+            if let Some(parent) = self.nested_parent(&entry.name, &files) {
+                nested.entry(parent).or_default().push(entry.clone());
+                nested_away.insert(entry.path.as_path());
+            }
+        }
         let mut entries: Vec<_> = siblings
             .iter()
             .filter(|entry| {
@@ -595,7 +642,7 @@ impl ProjectTree {
                                 && entry.name.starts_with('.')
                                 && entry.name != ".github")))
                     && self.permitted(&entry.path)
-                    && (entry.is_dir || self.nested_parent(&entry.name, &siblings).is_none())
+                    && (entry.is_dir || !nested_away.contains(entry.path.as_path()))
             })
             .cloned()
             .collect();
@@ -680,7 +727,7 @@ impl ProjectTree {
             })
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
-        entries
+        (entries, nested)
     }
 
     pub fn selection(&self) -> Vec<PathBuf> {
@@ -823,31 +870,106 @@ impl ProjectTree {
 
     /// The rows as shown, top to bottom.
     pub fn visible_rows(&mut self) -> Vec<VisibleRow> {
+        self.rows()
+            .iter()
+            .map(|row| VisibleRow {
+                path: row.entry.path.clone(),
+                name: row.entry.name.clone(),
+                is_dir: row.entry.is_dir,
+                is_root: row.is_root,
+                depth: row.depth,
+            })
+            .collect()
+    }
+
+    /// Everything the shown rows are derived from, as one fingerprint. The
+    /// directory listings themselves are covered by `revision` (bumped by
+    /// `invalidate*`, which the file watcher drives); the rest is in memory.
+    fn rows_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        fn unordered(set: &HashSet<PathBuf>, hasher: &mut impl Hasher) {
+            let mut sum = 0u64;
+            for path in set {
+                let mut one = std::collections::hash_map::DefaultHasher::new();
+                path.hash(&mut one);
+                sum = sum.wrapping_add(one.finish());
+            }
+            (set.len(), sum).hash(hasher);
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.revision.hash(&mut h);
+        self.root.hash(&mut h);
+        self.display_name.hash(&mut h);
+        for set in [
+            &self.expanded,
+            &self.source_roots,
+            &self.test_roots,
+            &self.resource_roots,
+            &self.template_dirs,
+            &self.namespace_packages,
+            &self.excluded,
+        ] {
+            unordered(set, &mut h);
+        }
+        let o = &self.options;
+        (
+            &o.view,
+            o.flatten_packages,
+            o.compact_packages,
+            o.show_excluded,
+            o.sort_by_type,
+            o.folders_first,
+            o.show_libraries,
+            &o.nesting_rules,
+        )
+            .hash(&mut h);
+        (
+            self.show_hidden,
+            &self.ignored_patterns,
+            self.show_python_stubs,
+        )
+            .hash(&mut h);
+        (
+            &self.content_roots,
+            &self.library_roots,
+            &self.python_stub_roots,
+            &self.extended_definitions,
+            &self.scratches_dir,
+        )
+            .hash(&mut h);
+        self.allowed_paths.as_ref().map(HashSet::len).hash(&mut h);
+        h.finish()
+    }
+
+    /// The shown rows, rebuilt only when something they derive from changed:
+    /// painting an unchanged tree touches neither the disk nor the listings.
+    fn rows(&mut self) -> Arc<[PaintRow]> {
+        let key = self.rows_key();
+        if let Some((cached, rows)) = &self.row_cache {
+            if *cached == key {
+                return rows.clone();
+            }
+        }
         let mut rows = Vec::new();
         let root = self.root_entry();
-        self.collect_rows(&root, 0, true, &mut rows);
+        self.collect_rows(&root, 0, true, false, None, &mut rows);
         for path in self.content_roots.clone() {
             if path.starts_with(&root.path) {
                 continue;
             }
             let name = path
                 .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            self.collect_rows(
-                &Entry {
-                    path,
-                    name,
-                    is_dir: true,
-                },
-                0,
-                true,
-                &mut rows,
-            );
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            let entry = Entry {
+                path,
+                name,
+                is_dir: true,
+            };
+            self.collect_rows(&entry, 0, true, false, None, &mut rows);
         }
         if let Some(scratches) = self.scratches_entry() {
-            self.collect_rows(&scratches, 0, true, &mut rows);
+            self.collect_rows(&scratches, 0, true, true, None, &mut rows);
         }
         if self.options.show_libraries
             && self.options.view == "Project"
@@ -860,28 +982,62 @@ impl ProjectTree {
                 name: "External Libraries".into(),
                 is_dir: true,
             };
-            self.collect_rows(&external, 0, true, &mut rows);
+            self.collect_rows(&external, 0, true, false, None, &mut rows);
         }
+        let rows: Arc<[PaintRow]> = rows.into();
+        #[cfg(test)]
+        ROW_BUILDS.with(|builds| builds.set(builds.get() + 1));
+        self.row_cache = Some((key, rows.clone()));
         rows
     }
 
+    /// `nested`: the files nested under each file of the parent directory.
     fn collect_rows(
         &mut self,
         entry: &Entry,
         depth: usize,
         is_root: bool,
-        rows: &mut Vec<VisibleRow>,
+        in_scratches: bool,
+        nested: Option<&NestedFiles>,
+        rows: &mut Vec<PaintRow>,
     ) {
-        rows.push(VisibleRow {
-            path: entry.path.clone(),
-            name: entry.name.clone(),
-            is_dir: entry.is_dir,
-            is_root,
+        let stub_library = self.is_stub_library_path(&entry.path);
+        let (children, nested_here) = if entry.is_dir {
+            let (children, nested) = self.dir_children(&entry.path);
+            (children, Some(nested))
+        } else if stub_library {
+            (Vec::new(), None)
+        } else {
+            let children = nested
+                .and_then(|nested| nested.get(&entry.path))
+                .cloned()
+                .unwrap_or_default();
+            (children, None)
+        };
+        let expandable = entry.is_dir || !children.is_empty();
+        let kind = if entry.is_dir {
+            self.kind_of(&entry.path)
+        } else {
+            None
+        };
+        rows.push(PaintRow {
+            entry: entry.clone(),
             depth,
+            is_root,
+            in_scratches,
+            expandable,
+            stub_library,
+            excluded: self
+                .excluded
+                .iter()
+                .any(|root| entry.path.starts_with(root)),
+            kind,
+            detail: self.row_detail(entry, is_root),
         });
-        if self.expanded.contains(&entry.path) {
-            for child in self.children(&entry.path) {
-                self.collect_rows(&child, depth + 1, false, rows);
+        if expandable && self.expanded.contains(&entry.path) {
+            let nested = nested_here.as_ref().or(nested);
+            for child in &children {
+                self.collect_rows(child, depth + 1, false, in_scratches, nested, rows);
             }
         }
     }
@@ -978,7 +1134,7 @@ impl ProjectTree {
                 }
             }
             TreeKey::Right => {
-                if row.is_dir || !self.children(&row.path).is_empty() {
+                if self.rows().get(i).is_some_and(|row| row.expandable) {
                     if !self.expanded.contains(&row.path) {
                         self.expanded.insert(row.path.clone());
                     } else if let Some(child) = rows.get(i + 1).filter(|c| c.depth == row.depth + 1)
@@ -1142,54 +1298,36 @@ impl ProjectTree {
             self.speed_search = None;
         }
         self.page_rows = ((area.height() / 22.0) as usize).saturating_sub(1).max(1);
-        let root = self.root_entry();
-        let scratches = self.scratches_entry();
+        let rows = self.rows();
+        let style = RowStyle::new(ui.ctx());
+        // Only the rows in view are laid out and painted; a target row out of
+        // view is scrolled to by its position.
+        let target = self
+            .reveal
+            .as_ref()
+            .map(|path| (path, Some(egui::Align::Center)))
+            .or(self.scroll_to.as_ref().map(|path| (path, None)))
+            .and_then(|(path, align)| {
+                rows.iter()
+                    .position(|row| &row.entry.path == path)
+                    .map(|index| (index, align))
+            });
         egui::ScrollArea::both()
             .auto_shrink([false, false])
             .id_salt("project_tree")
-            .show(ui, |ui| {
+            .show_rows(ui, ROW_HEIGHT, rows.len(), |ui, range| {
                 ui.set_min_width(ui.available_width());
-                self.row(ui, theme, &root, 0, &mut action, true, focused);
-                // Attached content roots outside the project directory are further top-level nodes.
-                for extra in self.content_roots.clone() {
-                    if extra.starts_with(&root.path) {
-                        continue;
-                    }
-                    let name = extra
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| extra.display().to_string());
-                    self.row(
-                        ui,
-                        theme,
-                        &Entry {
-                            path: extra,
-                            name,
-                            is_dir: true,
-                        },
-                        0,
-                        &mut action,
-                        true,
-                        focused,
+                if let Some((index, align)) = target.filter(|(index, _)| !range.contains(index)) {
+                    let step = ROW_HEIGHT + ui.spacing().item_spacing.y;
+                    let top = ui.max_rect().top() + (index as f32 - range.start as f32) * step;
+                    let rect = Rect::from_min_size(
+                        Pos2::new(ui.max_rect().left(), top),
+                        Vec2::new(ui.available_width().max(100.0), ROW_HEIGHT),
                     );
+                    ui.scroll_to_rect(rect, align);
                 }
-                if let Some(entry) = &scratches {
-                    self.in_scratches = true;
-                    self.row(ui, theme, entry, 0, &mut action, true, focused);
-                    self.in_scratches = false;
-                }
-                if self.options.show_libraries
-                    && self.options.view == "Project"
-                    && (!self.library_roots.is_empty()
-                        || self.show_python_stubs
-                        || !self.extended_definitions.is_empty())
-                {
-                    let entry = Entry {
-                        path: "<external-libraries>".into(),
-                        name: "External Libraries".into(),
-                        is_dir: true,
-                    };
-                    self.row(ui, theme, &entry, 0, &mut action, true, focused);
+                for row in &rows[range] {
+                    self.row(ui, theme, &style, row, &mut action, focused);
                 }
             });
         if ui.input(|input| input.pointer.any_released()) {
@@ -1494,23 +1632,42 @@ impl ProjectTree {
             .unwrap_or_else(|| "File".into())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Paints one row. Uses only the cached `row` and in-memory state: no
+    /// filesystem access unless its context menu is open.
     fn row(
         &mut self,
         ui: &mut egui::Ui,
         theme: &UiTheme,
-        entry: &Entry,
-        depth: usize,
+        style: &RowStyle,
+        row: &PaintRow,
         action: &mut Option<TreeAction>,
-        is_root: bool,
         focused: bool,
     ) {
-        let row_h = 22.0;
-        let (indent_width, indent_guides) = crate::custom_menus::tree_indent(ui.ctx());
+        let PaintRow {
+            entry,
+            depth,
+            is_root,
+            in_scratches,
+            expandable,
+            stub_library,
+            excluded,
+            kind,
+            detail,
+        } = row;
+        let (depth, is_root, in_scratches, expandable, stub_library, excluded, kind) = (
+            *depth,
+            *is_root,
+            *in_scratches,
+            *expandable,
+            *stub_library,
+            *excluded,
+            *kind,
+        );
+        let (indent_width, indent_guides) = (style.indent_width, style.indent_guides);
         let indent = indent_width * depth as f32 + 6.0;
         // Rows are not focus targets themselves: the tree as a whole holds the keyboard.
         let (rect, _) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width().max(100.0), row_h),
+            Vec2::new(ui.available_width().max(100.0), ROW_HEIGHT),
             Sense::hover(),
         );
         let resp = ui.interact(
@@ -1522,7 +1679,6 @@ impl ProjectTree {
         );
         let selected = self.selected.as_deref() == Some(entry.path.as_path())
             || self.selected_paths.contains(&entry.path);
-        let expandable = entry.is_dir || !self.children(&entry.path).is_empty();
         let expanded = expandable && self.expanded.contains(&entry.path);
         if !selected {
             if let Some(color) = self.scope_colors.get(&entry.path) {
@@ -1586,11 +1742,6 @@ impl ProjectTree {
         }
         x += 14.0;
         // Icon (a marked folder is tinted with its root color).
-        let kind = if entry.is_dir {
-            self.kind_of(&entry.path)
-        } else {
-            None
-        };
         let icon_rect = Rect::from_center_size(Pos2::new(x + 7.0, cy), Vec2::splat(13.0));
         paint_icon(
             ui.painter(),
@@ -1616,18 +1767,7 @@ impl ProjectTree {
         } else {
             theme.text
         };
-        if !selected
-            && !theme.high_contrast
-            && (self.is_stub_library_path(&entry.path)
-                || self
-                    .library_roots
-                    .iter()
-                    .any(|root| entry.path.starts_with(root))
-                || self
-                    .excluded
-                    .iter()
-                    .any(|root| entry.path.starts_with(root)))
-        {
+        if !selected && !theme.high_contrast && (stub_library || excluded) {
             color = theme.text_dim;
         }
         if !theme.high_contrast {
@@ -1641,13 +1781,7 @@ impl ProjectTree {
                 }
             }
         }
-        if !selected
-            && !theme.high_contrast
-            && self
-                .excluded
-                .iter()
-                .any(|root| entry.path.starts_with(root))
-        {
+        if !selected && !theme.high_contrast && excluded {
             color = color.gamma_multiply(0.55);
         }
         if let Some(percent) = self.coverage_percent.get(&entry.path) {
@@ -1693,7 +1827,6 @@ impl ProjectTree {
         );
 
         if self.show_details {
-            let detail = self.row_detail(entry, is_root);
             let left = label_rect.right() + 10.0;
             if !detail.is_empty() && left + 24.0 < rect.right() {
                 // Secondary paint has no hit target: selection, drag, keyboard,
@@ -1703,14 +1836,14 @@ impl ProjectTree {
                 ui.painter().with_clip_rect(clip).text(
                     Pos2::new(left, cy),
                     egui::Align2::LEFT_CENTER,
-                    detail,
+                    detail.as_str(),
                     egui::FontId::proportional(12.0),
                     if selected { color } else { theme.text_dim },
                 );
             }
         }
 
-        if resp.drag_started() && !is_root && !self.is_stub_library_path(&entry.path) {
+        if resp.drag_started() && !is_root && !stub_library {
             if !self.selected_paths.contains(&entry.path) {
                 self.selected_paths.clear();
                 self.selected_paths.insert(entry.path.clone());
@@ -1790,8 +1923,7 @@ impl ProjectTree {
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| self.root.clone())
         };
-        let in_scratches = self.in_scratches;
-        // Pointer selection precedes the authority stamp, so a freshly opened
+        // Pointer selection precedes the menu authority, so a freshly opened
         // menu remains attached to that same selected path on later frames.
         if resp.secondary_clicked() {
             if !self.selected_paths.contains(&entry.path) {
@@ -1800,12 +1932,10 @@ impl ProjectTree {
             }
             self.selected = Some(entry.path.clone());
         }
-        let menu_authority = egui::Id::new((
-            &self.root,
-            &entry.path,
-            &self.selected,
-            crate::run_context::PathStamp::read(&entry.path),
-        ));
+        // The path's stamp is read only while the menu is open (a change
+        // closes it); listing changes close it through the tree revision.
+        let menu_authority =
+            egui::Id::new((&self.root, &entry.path, &self.selected, self.revision));
         crate::a11y::bound_context_menu_for_owner(
             &resp,
             focused,
@@ -1813,8 +1943,11 @@ impl ProjectTree {
             menu_authority,
         )
         .show(|ui| {
+            let Some(stamp) = crate::run_context::open_menu_stamp(ui, &entry.path) else {
+                return;
+            };
             self.selected = Some(entry.path.clone());
-            if !self.is_stub_library_path(&entry.path)
+            if !stub_library
                 && !in_scratches
                 && crate::custom_menus::render(ui, "project.popup", |ui, value| {
                     if crate::custom_menus::action_button(ui, value).clicked() {
@@ -1844,7 +1977,7 @@ impl ProjectTree {
                 *action = Some(TreeAction::OpenInRightSplit(entry.path.clone()));
                 ui.close();
             }
-            if self.is_stub_library_path(&entry.path) {
+            if stub_library {
                 ui.label("External library (read-only tree operations)");
                 if !entry.is_dir
                     && entry
@@ -1944,7 +2077,7 @@ impl ProjectTree {
                     .extension()
                     .is_some_and(|extension| extension == "py" || extension == "pyw")
             {
-                if let Some(stamp) = crate::run_context::PathStamp::read(&entry.path) {
+                if let Some(stamp) = stamp {
                     let cache_id = egui::Id::new((
                         "run-context-configuration",
                         &self.root,
@@ -2068,17 +2201,30 @@ impl ProjectTree {
                 });
             }
         });
-        let hover = match kind {
-            Some(k) => format!("{}\n{}", entry.path.display(), k.label()),
-            None => entry.path.display().to_string(),
-        };
-        resp.on_hover_text(hover);
+        resp.on_hover_ui(|ui| {
+            ui.label(match kind {
+                Some(k) => format!("{}\n{}", entry.path.display(), k.label()),
+                None => entry.path.display().to_string(),
+            });
+        });
+    }
+}
 
-        if expandable && expanded {
-            let children = self.children(&entry.path);
-            for child in &children {
-                self.row(ui, theme, child, depth + 1, action, false, focused);
-            }
+/// Height of one tree row.
+const ROW_HEIGHT: f32 = 22.0;
+
+/// Per-frame presentation settings shared by every row.
+struct RowStyle {
+    indent_width: f32,
+    indent_guides: bool,
+}
+
+impl RowStyle {
+    fn new(ctx: &egui::Context) -> Self {
+        let (indent_width, indent_guides) = crate::custom_menus::tree_indent(ctx);
+        Self {
+            indent_width,
+            indent_guides,
         }
     }
 }
@@ -2302,7 +2448,10 @@ mod tests {
                 },
                 |ui| {
                     let mut action = None;
-                    tree.row(ui, &theme, &entry, 0, &mut action, false, true);
+                    let row = tree.rows()[1].clone();
+                    assert_eq!(row.entry.path, entry.path);
+                    let style = RowStyle::new(ui.ctx());
+                    tree.row(ui, &theme, &style, &row, &mut action, true);
                     assert!(action.is_none());
                 },
             )
@@ -2485,6 +2634,154 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&first).unwrap(), "x = 1\n");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn paint_frame(
+        ctx: &egui::Context,
+        tree: &mut ProjectTree,
+        events: Vec<egui::Event>,
+        height: f32,
+    ) -> egui::FullOutput {
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                focused: true,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, height))),
+                ..Default::default()
+            },
+            |ui| {
+                tree.ui(ui, &UiTheme::dark(), &Keymap::default_keymap(), true);
+            },
+        )
+    }
+
+    fn stamp_reads() -> usize {
+        crate::run_context::STAMP_READS.with(|reads| reads.get())
+    }
+
+    fn row_builds() -> usize {
+        ROW_BUILDS.with(|builds| builds.get())
+    }
+
+    #[test]
+    fn painting_an_unchanged_tree_stats_nothing_and_reuses_its_rows() {
+        let (root, mut tree) = project("paint-no-stat");
+        tree.expanded.insert(root.join("pkg"));
+        let ctx = egui::Context::default();
+        paint_frame(&ctx, &mut tree, vec![], 600.0).drop_without_applying_deltas();
+        let (stamps, builds) = (stamp_reads(), row_builds());
+        for _ in 0..2 {
+            let output = paint_frame(&ctx, &mut tree, vec![], 600.0);
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text() == "a.py")));
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            stamp_reads(),
+            stamps,
+            "no path stamp is read while painting"
+        );
+        assert_eq!(
+            row_builds(),
+            builds,
+            "no directory is listed while painting"
+        );
+        // A watcher-driven invalidation (or an expansion) rebuilds the rows once.
+        std::fs::write(root.join("added.py"), "").unwrap();
+        tree.invalidate_all();
+        paint_frame(&ctx, &mut tree, vec![], 600.0).drop_without_applying_deltas();
+        paint_frame(&ctx, &mut tree, vec![], 600.0).drop_without_applying_deltas();
+        assert_eq!(row_builds(), builds + 1);
+        assert!(tree.visible_rows().iter().any(|row| row.name == "added.py"));
+        tree.expanded.remove(&root.join("pkg"));
+        assert!(!tree.visible_rows().iter().any(|row| row.name == "a.py"));
+        assert_eq!(row_builds(), builds + 2);
+        assert_eq!(stamp_reads(), stamps, "still no stamp without an open menu");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn open_row_menu_closes_when_its_path_changes_on_disk() {
+        let (root, mut tree) = project("menu-stamp");
+        let file = root.join("main.py");
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mods = Modifiers::CTRL | Modifiers::ALT;
+        let chord = vec![
+            egui::Event::ModifiersChanged(mods),
+            egui::Event::Key {
+                key: Key::F10,
+                physical_key: Some(Key::F10),
+                pressed: true,
+                repeat: false,
+                modifiers: mods,
+            },
+        ];
+        tree.selected = Some(file.clone());
+        for _ in 0..2 {
+            paint_frame(&ctx, &mut tree, vec![], 600.0).drop_without_applying_deltas();
+        }
+        let stamps = stamp_reads();
+        ctx.memory_mut(|memory| memory.request_focus(ProjectTree::focus_id()));
+        paint_frame(&ctx, &mut tree, chord, 600.0).drop_without_applying_deltas();
+        paint_frame(&ctx, &mut tree, vec![], 600.0).drop_without_applying_deltas();
+        assert!(egui::Popup::is_any_open(&ctx));
+        assert!(stamp_reads() > stamps, "the open menu stamps its path");
+        paint_frame(&ctx, &mut tree, vec![], 600.0).drop_without_applying_deltas();
+        assert!(
+            egui::Popup::is_any_open(&ctx),
+            "an unchanged path keeps it open"
+        );
+        std::fs::write(&file, "x = 2  # changed while the menu is open\n").unwrap();
+        paint_frame(&ctx, &mut tree, vec![], 600.0).drop_without_applying_deltas();
+        paint_frame(&ctx, &mut tree, vec![], 600.0).drop_without_applying_deltas();
+        assert!(
+            !egui::Popup::is_any_open(&ctx),
+            "a changed path closes the menu"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn large_expanded_tree_paints_only_the_rows_in_view() {
+        let root = tempfile::tempdir().unwrap();
+        let mut tree = ProjectTree::new(root.path().into());
+        tree.scratches_dir = None;
+        for d in 0..100 {
+            let dir = root.path().join(format!("package_{d:03}"));
+            std::fs::create_dir(&dir).unwrap();
+            for f in 0..100 {
+                std::fs::write(dir.join(format!("module_{f:03}.py")), "").unwrap();
+                if f % 10 == 0 {
+                    std::fs::write(dir.join(format!("module_{f:03}.pyi")), "").unwrap();
+                }
+            }
+            tree.expanded.insert(dir);
+        }
+        assert!(tree.visible_rows().len() > 10_000);
+        let ctx = egui::Context::default();
+        paint_frame(&ctx, &mut tree, vec![], 800.0).drop_without_applying_deltas();
+        let builds = row_builds();
+        let mut times = Vec::new();
+        for _ in 0..15 {
+            let start = std::time::Instant::now();
+            let output = paint_frame(&ctx, &mut tree, vec![], 800.0);
+            times.push(start.elapsed());
+            let texts = output
+                .shapes
+                .iter()
+                .filter(|shape| matches!(shape.shape, egui::Shape::Text(_)))
+                .count();
+            assert!(texts < 400, "only rows in view are painted ({texts} texts)");
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(row_builds(), builds);
+        times.sort();
+        let median = times[times.len() / 2];
+        assert!(
+            median < std::time::Duration::from_millis(16),
+            "a frame of a 10k-row tree takes {median:?}"
+        );
     }
 
     #[test]
@@ -2943,11 +3240,11 @@ mod project_view_feature_tests {
             .visible_rows()
             .iter()
             .any(|row| row.path == child && row.depth == 3));
-        tree.allowed_paths = Some(
+        tree.set_allowed_paths(Some(
             [root.path().into(), directory.clone(), child.clone()]
                 .into_iter()
                 .collect(),
-        );
+        ));
         let rows = tree.visible_rows();
         assert!(rows.iter().any(|row| row.path == child));
         assert!(!rows.iter().any(|row| row.path == parent));

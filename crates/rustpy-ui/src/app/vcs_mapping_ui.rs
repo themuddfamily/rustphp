@@ -229,13 +229,14 @@ impl IdeApp {
             }
         }
         let now = ctx.input(|i| i.time);
+        // The trust check probes the disk: only once a fetch is due.
         if self.settings.vcs.preferences.check_incoming
+            && now - self.vcs_workspace.last_incoming > 300.0
+            && !self.git_panel.git_jobs.is_busy()
             && self.project.as_ref().is_some_and(|project| {
                 rustpy_settings::trust_all_from_env()
                     || self.settings.is_project_trusted(&project.root)
             })
-            && now - self.vcs_workspace.last_incoming > 300.0
-            && !self.git_panel.git_jobs.is_busy()
         {
             self.vcs_workspace.last_incoming = now;
             self.start_git_op(crate::git_jobs::GitOp::Fetch);

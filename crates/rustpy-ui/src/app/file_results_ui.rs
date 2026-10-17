@@ -373,7 +373,15 @@ impl IdeApp {
         serde_json::to_vec(&self.settings.scopes)
             .unwrap_or_default()
             .hash(&mut revision);
-        context.project_files.hash(&mut revision);
+        // This runs every frame: the project's file list (100k paths in a large
+        // project) is identified by its shared allocation, not hashed. The
+        // list is retained with the stamp, so the allocation cannot be reused.
+        let files_ptr = if context.project_files.is_empty() {
+            0
+        } else {
+            std::sync::Arc::as_ptr(&context.project_files) as usize
+        };
+        (files_ptr, context.project_files.len()).hash(&mut revision);
         context.open_files.hash(&mut revision);
         context.changed_files.hash(&mut revision);
         context.current_file.hash(&mut revision);
@@ -381,7 +389,32 @@ impl IdeApp {
         context.recently_changed.hash(&mut revision);
         context.modules.hash(&mut revision);
         let features = &mut self.find_in_files.features;
-        features.scope_revision = revision.finish();
+        if features.named_scope.is_empty() {
+            features.named_scope = PredefinedScope::ALL
+                .first()
+                .map(|scope| scope.label().to_string())
+                .unwrap_or_default();
+        }
+        (
+            &features.custom_expression,
+            &features.named_scope,
+            self.find_in_files.scope == crate::search_ui::SearchScope::Pattern,
+        )
+            .hash(&mut revision);
+        let revision = revision.finish();
+        if features
+            .scope_inputs
+            .as_ref()
+            .is_some_and(|(stamp, files)| {
+                *stamp == revision
+                    && (std::sync::Arc::ptr_eq(files, &context.project_files)
+                        || files.is_empty() && context.project_files.is_empty())
+            })
+        {
+            return;
+        }
+        features.scope_inputs = Some((revision, context.project_files.clone()));
+        features.scope_revision = revision;
         features.scope_filters.clear();
         features.scope_error = None;
         let choices: Vec<_> = PredefinedScope::ALL
@@ -445,6 +478,26 @@ mod tests {
     use super::*;
     fn search(title: &str) -> SavedSearch {
         FindInFiles::default().snapshot(title.into())
+    }
+    #[test]
+    fn per_frame_scope_filter_refresh_is_skipped_while_its_inputs_are_unchanged() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        std::fs::write(root.join("main.py"), "x = 1\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(root.clone()));
+        app.refresh_find_scope_filters();
+        let revision = app.find_in_files.features.scope_revision;
+        assert!(!app.find_in_files.features.scope_filters.is_empty());
+        // A skipped refresh leaves the captured filters untouched.
+        app.find_in_files.features.scope_filters.clear();
+        app.refresh_find_scope_filters();
+        assert!(app.find_in_files.features.scope_filters.is_empty());
+        assert_eq!(app.find_in_files.features.scope_revision, revision);
+        // Any input change (here the custom scope expression) recaptures them.
+        app.find_in_files.features.custom_expression = "file:*.py".into();
+        app.refresh_find_scope_filters();
+        assert!(!app.find_in_files.features.scope_filters.is_empty());
+        assert_ne!(app.find_in_files.features.scope_revision, revision);
     }
     #[test]
     fn pinned_result_tabs_survive_new_searches_and_have_a_finite_capacity() {
