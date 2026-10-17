@@ -132,6 +132,7 @@ pub struct FlowCache(parking_lot::Mutex<FxHashMap<ScopeId, Arc<FlowInfo>>>);
 /// Flow information for `scope` of `file`, computed once per file version.
 /// Only module, class and function scopes are analysed.
 pub fn flow_of(file: &FileInfo, scope: ScopeId) -> Arc<FlowInfo> {
+    let scope = walked_scope(file, scope);
     if let Some(f) = file.flow.0.lock().get(&scope) {
         return f.clone();
     }
@@ -241,6 +242,13 @@ pub fn flow_scope(file: &FileInfo, scope: ScopeId) -> Option<ScopeId> {
             ScopeKind::Lambda | ScopeKind::TypeParams => return None,
         }
     }
+}
+
+/// The scope whose walk produces the flow of `scope`: a class body is walked
+/// as part of its enclosing execution scope, so every class of a module
+/// shares the module's single analysis (and cache entry).
+pub(crate) fn walked_scope(file: &FileInfo, scope: ScopeId) -> ScopeId {
+    execution_scope(file, scope).unwrap_or(scope)
 }
 
 // Class queries retain their public namespace identity; execution is seeded
@@ -627,6 +635,7 @@ impl<'a> Walker<'a> {
             .scopes
             .scope_for_node(class.syntax().text_range())?;
         let mut body = Walker::new(self.file, scope, self.authority.clone());
+        body.deferred_annotations = self.deferred_annotations;
         body.record_reads = self.record_reads;
         body.cursor = self.cursor.clone();
         body.class_namespace_unknown = class
@@ -644,9 +653,20 @@ impl<'a> Walker<'a> {
         for name in &self.tracked {
             input.entry(scoped_key(self.scope, name)).or_default();
         }
-        body.exception_frames.push(None);
+        // Every abrupt class-body completion leaves as a raise. Outside any
+        // enclosing try/with frame nothing can observe those raises (each try
+        // or with takes the pending exits on entry), so skip collecting them:
+        // merging the whole projected namespace once per class statement is
+        // quadratic in the number of classes of a module.
+        let observed = !self.exception_frames.is_empty();
+        if observed {
+            body.exception_frames.push(None);
+        }
         let normal = body.block(class.body(), Some(input));
-        if let Some(failed) = body.exception_frames.pop().flatten() {
+        if let Some(failed) = observed
+            .then(|| body.exception_frames.pop().flatten())
+            .flatten()
+        {
             body.emit_exit(ExitReason::Raise, failed);
         }
         self.info
@@ -660,7 +680,7 @@ impl<'a> Walker<'a> {
         for point in &self.info.unknown_raise_points {
             self.info.raise_names.remove(point);
         }
-        for exit in &body.pending {
+        for exit in body.pending.iter().filter(|_| observed) {
             let state = self.project_class_state(&before, &exit.state);
             self.exception_point(&state);
             self.emit_exit(
@@ -3438,6 +3458,40 @@ mod tests {
             .unwrap_or_default();
         out.sort();
         out
+    }
+
+    #[test]
+    fn class_scopes_share_their_execution_scope_walk() {
+        let src = "class A:\n    x = 1\nclass B:\n    class C:\n        y = x\n";
+        let db = Analysis::for_project(Path::new("/proj"));
+        let id = db.set_file_text(Path::new("/proj/m.py"), src);
+        let file = db.file(id).unwrap();
+        let module = file.scopes.module_scope();
+        let classes: Vec<ScopeId> = (0..file.scopes.scopes.len())
+            .map(|index| ScopeId(index as u32))
+            .filter(|scope| file.scopes.scope(*scope).kind == ScopeKind::Class)
+            .collect();
+        assert_eq!(classes.len(), 3);
+        let shared = flow_of(&file, module);
+        for class in &classes {
+            assert!(Arc::ptr_eq(&shared, &flow_of(&file, *class)));
+        }
+        assert_eq!(file.flow.0.lock().len(), 1);
+        let inferer = crate::infer::Inferer::new(&db);
+        let first = inferer.scope_flow(&file, classes[0]);
+        for class in &classes {
+            assert!(Arc::ptr_eq(&first, &inferer.scope_flow(&file, *class)));
+        }
+        assert!(Arc::ptr_eq(&first, &inferer.scope_flow(&file, module)));
+        assert_eq!(inferer.scope_flow_cache.borrow().len(), 1);
+    }
+
+    #[test]
+    fn class_body_raises_still_reach_enclosing_handlers() {
+        // Unobserved class-body raises are skipped; observed ones still flow.
+        let src = "x = 1\ntry:\n    class A:\n        global x\n        x = 2\n        f()\n        x = 3\nexcept E:\n    x\nclass B:\n    global x\n    x = 4\n    g()\n    x = 5\nx\n";
+        assert_eq!(reaching(src, "x", 0), vec!["x@1", "x@5"]);
+        assert_eq!(reaching(src, "x", 1), vec!["x@14"]);
     }
 
     #[test]

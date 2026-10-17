@@ -689,12 +689,27 @@ impl Walker<'_> {
         parsed.syntax_node().children().find_map(ast::Expr::cast)
     }
 
-    fn expression_at(&self, file: &FileInfo, range: rustpy_core::TextRange) -> Option<ast::Expr> {
-        file.parse
-            .syntax_node()
-            .descendants()
-            .filter_map(ast::Expr::cast)
-            .find(|expression| expression.syntax().text_range() == range)
+    /// The outermost expression with exactly `range` (what a preorder search
+    /// finds first), located from the covering element: O(depth), not a
+    /// whole-file walk per declaration lookup.
+    pub(super) fn expression_at(
+        &self,
+        file: &FileInfo,
+        range: rustpy_core::TextRange,
+    ) -> Option<ast::Expr> {
+        let root = file.parse.syntax_node();
+        if !root.text_range().contains_range(range) {
+            return None;
+        }
+        let start = match root.covering_element(range) {
+            rustpy_syntax::rowan::NodeOrToken::Node(node) => node,
+            rustpy_syntax::rowan::NodeOrToken::Token(token) => token.parent()?,
+        };
+        start
+            .ancestors()
+            .filter(|node| node.text_range() == range && ast::Expr::can_cast(node.kind()))
+            .last()
+            .and_then(ast::Expr::cast)
             .map(ast::Expr::unparen)
     }
 

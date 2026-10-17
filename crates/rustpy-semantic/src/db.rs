@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Instant, SystemTime};
 
 use parking_lot::RwLock;
@@ -95,6 +95,14 @@ pub struct FileInfo {
     /// Names of this version's `@deprecated` definitions, computed on demand
     /// (`PyDeprecation` consults every loaded file on each inspection).
     pub(crate) deprecated_names: std::sync::OnceLock<Vec<smol_str::SmolStr>>,
+    /// Member name → first offset from which an earlier write may have
+    /// replaced that namespace member (see `namespace_member_retired`).
+    pub(crate) member_retirements:
+        parking_lot::Mutex<FxHashMap<smol_str::SmolStr, Option<rustpy_core::TextSize>>>,
+    /// `(member, excepted declaration)` → `match_support::member_source_stable_except`.
+    pub(crate) member_stability: parking_lot::Mutex<
+        FxHashMap<(smol_str::SmolStr, Option<rustpy_core::TextRange>), bool>,
+    >,
     /// Content-derived declarations, shared by hierarchy and navigation queries.
     /// Lives on the immutable source version, so edits cannot reuse stale ranges.
     class_declarations: std::sync::OnceLock<Vec<crate::types::ClassRef>>,
@@ -149,6 +157,8 @@ impl FileInfo {
             last_used: AtomicU64::new(0),
             flow: Default::default(),
             deprecated_names: std::sync::OnceLock::new(),
+            member_retirements: Default::default(),
+            member_stability: Default::default(),
             class_declarations: std::sync::OnceLock::new(),
         }
     }
@@ -191,6 +201,8 @@ impl FileInfo {
             last_used: AtomicU64::new(0),
             flow: Default::default(),
             deprecated_names: std::sync::OnceLock::new(),
+            member_retirements: Default::default(),
+            member_stability: Default::default(),
             class_declarations: std::sync::OnceLock::new(),
         }
     }
@@ -203,6 +215,15 @@ impl FileInfo {
     }
 }
 
+/// Path, disk stamp and content revision of a dropped disk copy, and the
+/// copy itself while anything still holds it.
+type EvictedFile = (
+    PathBuf,
+    Option<DiskStamp>,
+    Option<ContentRevision>,
+    Weak<FileInfo>,
+);
+
 #[derive(Default)]
 struct Files {
     by_id: FxHashMap<FileId, Arc<FileInfo>>,
@@ -211,8 +232,9 @@ struct Files {
     /// structural change (a file appearing or disappearing).
     by_module: FxHashMap<String, Option<FileId>>,
     /// Disk copies dropped to bound the cache: their ids (still in
-    /// `by_path` / `by_module`) are re-read on the next lookup.
-    evicted: FxHashMap<FileId, (PathBuf, Option<DiskStamp>, Option<ContentRevision>)>,
+    /// `by_path` / `by_module`) are re-read on the next lookup, unless an
+    /// analysis still holds the dropped copy (the weak reference).
+    evicted: FxHashMap<FileId, EvictedFile>,
     /// Number and total text size of the evictable entries of `by_id` (disk
     /// copies not owned by an editor), kept up to date by `put` / `take`.
     disk_count: usize,
@@ -283,8 +305,15 @@ impl Files {
                 break;
             }
             if let Some(f) = self.take(&id) {
-                self.evicted
-                    .insert(id, (f.path.clone(), f.disk_stamp, f.disk_revision));
+                self.evicted.insert(
+                    id,
+                    (
+                        f.path.clone(),
+                        f.disk_stamp,
+                        f.disk_revision,
+                        Arc::downgrade(&f),
+                    ),
+                );
             }
         }
     }
@@ -361,6 +390,14 @@ pub enum SnapshotError {
 }
 
 /// Thread-safe analysis world.
+/// See [`Analysis::batch_reads`].
+pub struct BatchReads<'a>(&'a Analysis);
+impl Drop for BatchReads<'_> {
+    fn drop(&mut self) {
+        self.0.batch_reads.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 pub struct Analysis {
     pub resolver: ModuleResolver,
     files: RwLock<Files>,
@@ -369,6 +406,8 @@ pub struct Analysis {
     native_state: RwLock<Arc<crate::native_state::NativeState>>,
     runtime_docs: RwLock<Arc<crate::runtime_docs::RuntimeDocs>>,
     analyze_doc_comments: AtomicBool,
+    /// Live [`BatchReads`] guards.
+    batch_reads: AtomicUsize,
     clock: Instant,
     max_files: AtomicUsize,
     max_bytes: AtomicUsize,
@@ -410,7 +449,19 @@ impl Analysis {
             import_graph: RwLock::new(None),
             runtime_docs: RwLock::new(Arc::default()),
             analyze_doc_comments: AtomicBool::new(true),
+            batch_reads: AtomicUsize::new(0),
         }
+    }
+
+    /// While the returned guard lives, explicit accesses of a disk file
+    /// ([`Analysis::file`], [`Analysis::file_for_path`]) trust a copy whose
+    /// content was verified within the last recheck interval, as module
+    /// lookups always do, instead of reading and hashing the whole file again.
+    /// Batch passes (project inspection) query the same files thousands of
+    /// times; re-reading each time made them quadratic in the file size.
+    pub fn batch_reads(&self) -> BatchReads<'_> {
+        self.batch_reads.fetch_add(1, Ordering::Relaxed);
+        BatchReads(self)
     }
 
     /// Configure explicit user stub roots before sharing this database. Resolver
@@ -756,7 +807,9 @@ impl Analysis {
         self.world_changed_at([path]);
         let mut files = self.files.write();
         if let Some(id) = files.by_path.get(path).copied() {
-            files.evicted.insert(id, (path.to_path_buf(), None, None));
+            files
+                .evicted
+                .insert(id, (path.to_path_buf(), None, None, Weak::new()));
             let module = files.take(&id).and_then(|f| f.module_name.clone());
             if let Some(m) = module {
                 files.by_module.remove(&m);
@@ -865,7 +918,7 @@ impl Analysis {
             .filter(|f| !f.is_open && !f.path.starts_with("<typeshed>"))
             .map(|f| f.path.clone())
             .collect();
-        disk.extend(files.evicted.values().map(|(p, _, _)| p.clone()));
+        disk.extend(files.evicted.values().map(|(p, ..)| p.clone()));
         for p in &disk {
             let _ = files.drop_disk_entry(p);
         }
@@ -886,6 +939,25 @@ impl Analysis {
         self.world_changed();
     }
 
+    /// Like [`Analysis::file`], but a disk file verified within the last
+    /// recheck interval is returned without reading and hashing it again
+    /// (the policy module lookups already use). Flow-cache currency checks
+    /// run several times per query; forcing a full re-read for each one made
+    /// inspection quadratic in the file size.
+    pub(crate) fn file_recently_checked(&self, id: FileId) -> Option<Arc<FileInfo>> {
+        let cached = self.files.read().by_id.get(&id).cloned();
+        match cached {
+            Some(file) => self.fresh(file, false),
+            None => self.file(id),
+        }
+    }
+
+    /// [`Analysis::revision_excluding`] for the path of a database-owned
+    /// [`FileInfo`], which is already normalized: no filesystem calls.
+    pub(crate) fn revision_excluding_file(&self, file: &FileInfo) -> u64 {
+        self.revisions.lock().excluding(&file.path)
+    }
+
     pub fn file(&self, id: FileId) -> Option<Arc<FileInfo>> {
         let (cached, evicted) = {
             let files = self.files.read();
@@ -901,7 +973,15 @@ impl Analysis {
             self.missing_dependency.store(true, Ordering::Release);
             return None;
         }
-        let (path, stamp, revision) = evicted?;
+        let (path, stamp, revision, alive) = evicted?;
+        // A dropped copy that a running analysis still holds keeps its
+        // identity: re-reading would build a new parse per lookup, and every
+        // identity-keyed cache of that analysis would miss (a project pass
+        // with more files in flight than the cache bound re-parsed and
+        // re-walked each file thousands of times).
+        if let Some(file) = alive.upgrade() {
+            return self.fresh(file, true);
+        }
         // Dropped from the cache: read it again under the same id.
         let f = self.load(&path, Some(id))?;
         if f.disk_stamp != stamp || f.disk_revision != revision {
@@ -1013,6 +1093,7 @@ impl Analysis {
         if f.last_used.load(Ordering::Relaxed) != now {
             f.last_used.store(now, Ordering::Relaxed);
         }
+        let force = force && self.batch_reads.load(Ordering::Relaxed) == 0;
         if !force && now.saturating_sub(f.checked_ms.load(Ordering::Relaxed)) < RECHECK_MS {
             return Some(f);
         }
@@ -1027,11 +1108,14 @@ impl Analysis {
         } else {
             None
         };
-        let settled = stamp.as_ref().and_then(|stamp| stamp.mtime).is_some_and(|mtime| {
-            SystemTime::now()
-                .duration_since(mtime)
-                .is_ok_and(|age| age > RACY_STAMP)
-        });
+        let settled = stamp
+            .as_ref()
+            .and_then(|stamp| stamp.mtime)
+            .is_some_and(|mtime| {
+                SystemTime::now()
+                    .duration_since(mtime)
+                    .is_ok_and(|age| age > RACY_STAMP)
+            });
         if library && settled && stamp == f.disk_stamp && f.stable_stamp.load(Ordering::Relaxed) {
             f.checked_ms.store(now, Ordering::Relaxed);
             return Some(f);
@@ -2094,6 +2178,24 @@ mod tests {
     }
 
     #[test]
+    fn batch_reads_trust_a_recent_content_check_until_the_guard_drops() {
+        let dir = tempfile::TempDir::with_prefix("rustpy-batch-reads").unwrap();
+        let path = dir.path().join("m.py");
+        std::fs::write(&path, "x=1\n").unwrap();
+        let db = Analysis::for_project(dir.path());
+        let id = db.file_for_path(&path).unwrap().id;
+        let first = db.file(id).unwrap();
+        std::fs::write(&path, "x=2\n").unwrap();
+        {
+            let _batch = db.batch_reads();
+            // Verified moments ago: no re-read while the batch pass runs.
+            assert!(Arc::ptr_eq(&first, &db.file(id).unwrap()));
+            assert!(Arc::ptr_eq(&first, &db.file_for_path(&path).unwrap()));
+        }
+        assert_eq!(&*db.file(id).unwrap().text, "x=2\n");
+    }
+
+    #[test]
     fn ids_survive_close_and_content_revisions_ignore_restored_metadata() {
         let dir = tempfile::TempDir::with_prefix("rustpy-vfs-db").unwrap();
         let path = dir.path().join("m.py");
@@ -2283,6 +2385,32 @@ mod tests {
         std::fs::write(dir.path().join("ns/__init__.py"), "Z = 4\n").unwrap();
         db.invalidate_disk_files();
         assert_eq!(&*db.module("ns").unwrap().text, "Z = 4\n");
+    }
+
+    #[test]
+    fn evicted_copies_still_held_keep_their_identity_until_the_disk_changes() {
+        let dir = tempfile::TempDir::with_prefix("rustpy-db-held").unwrap();
+        for i in 0..8 {
+            std::fs::write(dir.path().join(format!("m{i}.py")), format!("V{i} = {i}\n")).unwrap();
+        }
+        let db = Analysis::for_project(dir.path());
+        db.set_cache_limits(CacheLimits {
+            max_files: 2,
+            max_bytes: 1 << 20,
+        });
+        let held = db.file_for_path(&dir.path().join("m0.py")).unwrap();
+        for i in 1..8 {
+            db.file_for_path(&dir.path().join(format!("m{i}.py")))
+                .unwrap();
+        }
+        let (count, _) = db.cached_disk_files();
+        assert!(count <= 2, "{count}");
+        // Dropped from the cache, but an analysis still holds it: no new parse.
+        assert!(Arc::ptr_eq(&held, &db.file(held.id).unwrap()));
+        std::fs::write(dir.path().join("m0.py"), "V0 = 'changed'\n").unwrap();
+        let reread = db.file(held.id).unwrap();
+        assert!(!Arc::ptr_eq(&held, &reread));
+        assert_eq!(&*reread.text, "V0 = 'changed'\n");
     }
 
     #[test]

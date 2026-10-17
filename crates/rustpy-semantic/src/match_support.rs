@@ -492,6 +492,22 @@ pub fn member_source_stable_except(
     if file.text.len() > 1024 * 1024 {
         return false;
     }
+    // A pure function of the immutable source version: scan (up to 4096
+    // nodes) once per member, not once per match statement or member query.
+    let key = (smol_str::SmolStr::new(member), declaration);
+    if let Some(&stable) = file.member_stability.lock().get(&key) {
+        return stable;
+    }
+    let stable = scan_member_source_stable(file, member, declaration);
+    file.member_stability.lock().insert(key, stable);
+    stable
+}
+
+fn scan_member_source_stable(
+    file: &FileInfo,
+    member: &str,
+    declaration: Option<rustpy_core::TextRange>,
+) -> bool {
     let mut count = 0usize;
     for node in file.parse.syntax_node().descendants() {
         count += 1;

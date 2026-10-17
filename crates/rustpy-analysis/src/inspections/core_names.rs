@@ -854,7 +854,7 @@ impl Unbound<'_, '_> {
         let mut cur = st?;
         // Preserve the state BEFORE the operation can fail. Compound try owns
         // its own predecessors, rather than fabricating an exception at entry.
-        if !matches!(s, ast::Stmt::Raise(raise) if rustpy_semantic::flow::raised_exception_name_with_db(self.inf.db, self.file, raise).is_some())
+        if !matches!(s, ast::Stmt::Raise(raise) if self.inf.raised_exception_name_at(self.file, raise.syntax().text_range().start()).is_some())
             && self.operation_may_raise(s, &cur)
         {
             merge_completion(&mut self.abrupt, ExitReason::Raise, cur.clone());
@@ -936,12 +936,10 @@ impl Unbound<'_, '_> {
                         return None;
                     }
                 }
-                let reason = if rustpy_semantic::flow::raised_exception_name_with_db(
-                    self.inf.db,
-                    self.file,
-                    r,
-                )
-                .is_some()
+                let reason = if self
+                    .inf
+                    .raised_exception_name_at(self.file, r.syntax().text_range().start())
+                    .is_some()
                 {
                     ExitReason::KnownRaise(r.syntax().text_range().start())
                 } else {
@@ -1219,7 +1217,7 @@ impl Unbound<'_, '_> {
     }
 
     fn with_stmt(&mut self, statement: &ast::WithStmt, state: Vec<bool>) -> Flow {
-        use rustpy_semantic::flow::{self, ContextContract, ContextSuppression};
+        use rustpy_semantic::flow::{ContextContract, ContextSuppression};
         let outside = std::mem::take(&mut self.abrupt);
         let mut entered: Vec<ContextContract> = Vec::new();
         let mut paths: Vec<(Option<ExitReason>, Vec<bool>, Vec<ContextContract>)> = Vec::new();
@@ -1240,7 +1238,7 @@ impl Unbound<'_, '_> {
             if !evaluated {
                 break;
             }
-            let contract = flow::context_contract_with_db(self.inf.db, self.file, &context);
+            let contract = self.inf.context_contract(self.file, &context);
             paths.push((Some(ExitReason::Raise), current.clone(), entered.clone()));
             if contract.entry_terminal {
                 break;
@@ -1285,18 +1283,14 @@ impl Unbound<'_, '_> {
                             ContextSuppression::True => Some(true),
                             ContextSuppression::Unknown => None,
                             ContextSuppression::Exceptions(names) => match reason {
-                                Some(ExitReason::KnownRaise(point)) => {
-                                    flow::raised_exception_name_at_with_db(
-                                        self.inf.db,
-                                        self.file,
-                                        point,
-                                    )
+                                Some(ExitReason::KnownRaise(point)) => self
+                                    .inf
+                                    .raised_exception_name_at(self.file, point)
                                     .map(|raised| {
                                         names
                                             .iter()
                                             .any(|caught| exception_matches(&raised, caught))
-                                    })
-                                }
+                                    }),
                                 _ => None,
                             },
                         };

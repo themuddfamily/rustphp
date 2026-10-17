@@ -18,9 +18,10 @@ mod match_patterns;
 
 use std::sync::Arc;
 
-use rustpy_core::TextRange;
+use rustpy_core::{TextRange, TextSize};
 use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
+use smol_str::SmolStr;
 
 use crate::db::FileInfo;
 use crate::flow::{self, Pred, Reach};
@@ -32,21 +33,23 @@ mod predicates;
 
 impl Inferer<'_> {
     pub(crate) fn scope_flow(&self, file: &FileInfo, scope: ScopeId) -> Arc<flow::FlowInfo> {
-        let Some(current) = self.db.file(file.id) else {
+        let Some(current) = self.db.file_recently_checked(file.id) else {
             return flow::flow_of(file, scope);
         };
         if !std::ptr::eq(current.as_ref(), file) {
             return flow::flow_of(file, scope);
         }
-        let epoch = self.db.revision_excluding(&file.path);
+        // Class scopes share their execution scope's walk and cache entry.
+        let scope = flow::walked_scope(file, scope);
+        let epoch = self.db.revision_excluding_file(file);
         let key = (file.id, scope);
         if let Some((captured, cached_epoch, flow)) = self.scope_flow_cache.borrow().get(&key) {
             if *cached_epoch == epoch
                 && Arc::ptr_eq(captured, &current)
-                && self.db.revision_excluding(&file.path) == epoch
+                && self.db.revision_excluding_file(file) == epoch
                 && self
                     .db
-                    .file(file.id)
+                    .file_recently_checked(file.id)
                     .is_some_and(|latest| Arc::ptr_eq(&latest, &current))
             {
                 return flow.clone();
@@ -84,10 +87,10 @@ impl Inferer<'_> {
             }
             cache.push(authority);
         }
-        if self.db.revision_excluding(&file.path) == epoch
+        if self.db.revision_excluding_file(file) == epoch
             && self
                 .db
-                .file(file.id)
+                .file_recently_checked(file.id)
                 .is_some_and(|latest| Arc::ptr_eq(&latest, &current))
         {
             self.scope_flow_cache
@@ -110,6 +113,29 @@ impl Inferer<'_> {
         self.scope_flow(file, scope)
             .terminal_calls
             .contains(&call.syntax().text_range())
+    }
+
+    /// [`flow::raised_exception_name_at_with_db`] through this Inferer's
+    /// flow cache: one walk per scope instead of one per queried statement.
+    pub fn raised_exception_name_at(&self, file: &FileInfo, point: TextSize) -> Option<SmolStr> {
+        let scope = flow::flow_scope(file, file.scopes.scope_at(point))?;
+        self.scope_flow(file, scope)
+            .raise_names
+            .get(&point)
+            .cloned()
+    }
+
+    /// [`flow::context_contract_with_db`] through this Inferer's flow cache.
+    pub fn context_contract(&self, file: &FileInfo, context: &ast::Expr) -> flow::ContextContract {
+        let range = context.syntax().text_range();
+        let Some(scope) = flow::flow_scope(file, file.scopes.scope_at(range.start())) else {
+            return flow::ContextContract::default();
+        };
+        self.scope_flow(file, scope)
+            .contexts
+            .get(&range)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// A phase-specific operation proved terminal by captured semantic flow.

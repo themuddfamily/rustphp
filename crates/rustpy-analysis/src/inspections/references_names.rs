@@ -5,7 +5,7 @@ use rustpy_core::{Severity, TextRange};
 use rustpy_semantic::{
     db::{Analysis, FileInfo},
     infer::Inferer,
-    scope::{BindingKind, ScopeId, ScopeKind},
+    scope::{BindingId, BindingKind, ScopeId, ScopeKind},
     types::{ClassRef, LiteralValue, Type},
 };
 use rustpy_syntax::{
@@ -48,15 +48,37 @@ pub(super) fn run(
         lexical_style(file, sink);
     }
 }
-fn reads(file: &FileInfo, scope: ScopeId, name: &str) -> bool {
-    let ids = file.scopes.bindings_in(scope, name);
+fn reads(file: &FileInfo, read: &HashSet<BindingId>, scope: ScopeId, name: &str) -> bool {
     file.scopes
-        .references
+        .bindings_in(scope, name)
         .iter()
-        .any(|r| !r.is_write && r.resolved.is_some_and(|id| ids.contains(&id)))
+        .any(|id| read.contains(id))
+}
+/// The outermost node spanning exactly `range` (the first one in preorder),
+/// found from the covering element instead of a whole-file walk per scope.
+fn node_spanning(root: &SyntaxNode, range: TextRange) -> Option<SyntaxNode> {
+    if !root.text_range().contains_range(range) {
+        return None;
+    }
+    let start = match root.covering_element(range) {
+        rustpy_syntax::rowan::NodeOrToken::Node(node) => node,
+        rustpy_syntax::rowan::NodeOrToken::Token(token) => token.parent()?,
+    };
+    start
+        .ancestors()
+        .filter(|node| node.text_range() == range)
+        .last()
 }
 fn unused_declarations(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
     let root = file.parse.syntax_node();
+    // Bindings some load resolves to, collected once (not per binding).
+    let read: HashSet<BindingId> = file
+        .scopes
+        .references
+        .iter()
+        .filter(|r| !r.is_write)
+        .filter_map(|r| r.resolved)
+        .collect();
     for (index, scope) in file.scopes.scopes.iter().enumerate() {
         if !matches!(
             scope.kind,
@@ -65,7 +87,7 @@ fn unused_declarations(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink)
             continue;
         }
         let sid = ScopeId(index as u32);
-        let owner = root.descendants().find(|n| n.text_range() == scope.range);
+        let owner = node_spanning(&root, scope.range);
         let function = owner.clone().and_then(ast::FuncDef::cast);
         let method = function.as_ref().is_some_and(|f| {
             f.syntax()
@@ -119,7 +141,7 @@ fn unused_declarations(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink)
             if name.starts_with('_')
                 || scope.globals.contains(name)
                 || scope.nonlocals.contains(name)
-                || reads(file, sid, name)
+                || reads(file, &read, sid, name)
             {
                 continue;
             }

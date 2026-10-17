@@ -398,7 +398,8 @@ pub fn inspect_cancellable(
     out.retain(|p| !suppressions.is_suppressed(&p.diagnostic));
     deprecation::drop_removed_module_duplicates(&mut out);
     for p in &mut out {
-        p.fixes.extend(suppress::fixes(file, &p.diagnostic));
+        p.fixes
+            .extend(suppress::fixes(&suppressions, file, &p.diagnostic));
     }
     if let Some(policy) = &opts.policy {
         policy.apply(&file.path, &mut out);
@@ -428,6 +429,9 @@ fn inspect_files_here(
     opts: &InspectionOptions,
     progress: &ProgressReporter,
 ) -> Result<Vec<(PathBuf, Vec<Problem>)>, Cancelled> {
+    // Every file is queried many times during the pass; verify disk content
+    // at most once per recheck interval rather than on every access.
+    let _batch = db.batch_reads();
     let total = paths.len();
     let done = AtomicUsize::new(0);
     let per_file: Vec<Option<(PathBuf, Vec<Problem>)>> = paths

@@ -37,6 +37,8 @@ pub struct Suppressions {
     /// Last line → first line of the physical lines a comment there ends
     /// (only for groups longer than one line).
     groups: FxHashMap<usize, usize>,
+    /// The same groups as `(first, last)`, ordered by line.
+    spans: Vec<(usize, usize)>,
 }
 
 impl Suppressions {
@@ -51,13 +53,14 @@ impl Suppressions {
             type_ignore: FxHashMap::default(),
             lines,
             groups: FxHashMap::default(),
+            spans: Vec::new(),
         };
         let root = file.parse.syntax_node();
-        s.groups = line_groups(&root, &s.lines)
+        s.spans = line_groups(&root, &s.lines)
             .into_iter()
             .filter(|(first, last)| first < last)
-            .map(|(first, last)| (last, first))
             .collect();
+        s.groups = s.spans.iter().map(|&(first, last)| (last, first)).collect();
         for tok in root
             .descendants_with_tokens()
             .filter_map(|e| e.into_token())
@@ -97,6 +100,15 @@ impl Suppressions {
             }
         }
         s
+    }
+
+    /// Last line of the line group containing `line` (`line` when alone).
+    fn group_end(&self, line: usize) -> usize {
+        let index = self.spans.partition_point(|&(first, _)| first <= line);
+        match index.checked_sub(1).map(|index| self.spans[index]) {
+            Some((_, last)) if line <= last => last,
+            _ => line,
+        }
     }
 
     fn line_of(&self, off: usize) -> usize {
@@ -382,7 +394,10 @@ fn suppression_id(d: &Diagnostic) -> &str {
 /// "Suppress for statement / function / class" (and `# noqa` for PEP 8)
 /// fixes for a problem. Titles start with "Suppress " (see
 /// [`QuickFix::is_suppression`]).
-pub fn fixes(file: &FileInfo, d: &Diagnostic) -> Vec<QuickFix> {
+/// Quick fixes adding a suppression comment for `d`. Takes the file's
+/// [`Suppressions`] so line groups are computed once per file, not once per
+/// problem (which was quadratic in the file size).
+pub fn fixes(suppressions: &Suppressions, file: &FileInfo, d: &Diagnostic) -> Vec<QuickFix> {
     if matches!(d.code.as_str(), "syntax" | "PySyntaxError") || file.is_stub {
         return Vec::new();
     }
@@ -452,16 +467,9 @@ pub fn fixes(file: &FileInfo, d: &Diagnostic) -> Vec<QuickFix> {
         if !matches!(code, "W291" | "W292" | "W293") {
             // The comment goes where the problem's line group ends: after a
             // multi-line string or a backslash continuation, not inside it.
-            let mut lines = vec![0];
-            lines.extend(text.match_indices('\n').map(|(i, _)| i + 1));
-            let problem_line = lines
-                .partition_point(|&l| l <= usize::from(d.range.start()))
-                .saturating_sub(1);
-            let last = line_groups(&root, &lines)
-                .into_iter()
-                .find(|(first, last)| (*first..=*last).contains(&problem_line))
-                .map_or(problem_line, |(_, last)| last);
-            let ls = lines[last];
+            let problem_line = suppressions.line_of(usize::from(d.range.start()));
+            let last = suppressions.group_end(problem_line);
+            let ls = suppressions.lines[last];
             let le = line_end_incl(text, ls);
             let line = text[ls..le].trim_end_matches(['\n', '\r']);
             if !line.to_ascii_lowercase().contains("# noqa") {
