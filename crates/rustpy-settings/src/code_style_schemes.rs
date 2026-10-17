@@ -497,6 +497,7 @@ mod named_scope_tests {
             name: "Generated".into(),
             pattern: "file:generated//*".into(),
             color: None,
+            shared: false,
         });
         settings
             .code_style

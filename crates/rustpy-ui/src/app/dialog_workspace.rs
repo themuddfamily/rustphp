@@ -201,6 +201,7 @@ impl IdeApp {
             self.dialog_workspace.project_base = None;
             if let Some(root) = self.project.as_ref().map(|project| project.root.clone()) {
                 let _ = self.settings.load_project_code_style(&root);
+                let _ = self.settings.scopes.load_project(&root);
                 self.load_dialog_project_preferences(&root);
             }
         }

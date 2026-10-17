@@ -76,7 +76,7 @@ pub const TEMPLATES: &[GitignoreTemplate] = &[
 
 /// RustPy's own ignore section for a new project: everything under
 /// `.rustpy/` except the files a team shares.
-pub const RUSTPY_PROJECT_SETTINGS: &str = "# RustPy: shared project settings\n.rustpy/*\n!.rustpy/project.json\n!.rustpy/runConfigurations.json\n!.rustpy/dataSources.json\n!.rustpy/code-style.json\n!.rustpy/inspectionProfiles/\n!.rustpy/inspectionProfiles/**\n!.rustpy/codeStyles/\n!.rustpy/codeStyles/**\n!.rustpy/runConfigurations/\n!.rustpy/runConfigurations/**\n!.rustpy/dictionaries/\n!.rustpy/dictionaries/**\n";
+pub const RUSTPY_PROJECT_SETTINGS: &str = "# RustPy: shared project settings\n.rustpy/*\n!.rustpy/project.json\n!.rustpy/runConfigurations.json\n!.rustpy/dataSources.json\n!.rustpy/code-style.json\n!.rustpy/scopes.json\n!.rustpy/inspectionProfiles/\n!.rustpy/inspectionProfiles/**\n!.rustpy/codeStyles/\n!.rustpy/codeStyles/**\n!.rustpy/runConfigurations/\n!.rustpy/runConfigurations/**\n!.rustpy/dictionaries/\n!.rustpy/dictionaries/**\n";
 
 /// The bundled template called `name` (case-insensitive).
 pub fn template(name: &str) -> Option<&'static GitignoreTemplate> {

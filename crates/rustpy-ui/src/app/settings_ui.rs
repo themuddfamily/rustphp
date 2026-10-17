@@ -1684,6 +1684,11 @@ impl IdeApp {
                 self.dialog = Dialog::Settings;
                 return;
             }
+            if let Err(error) = self.save_project_scopes() {
+                self.settings_ui.message = Some(error);
+                self.dialog = Dialog::Settings;
+                return;
+            }
             if self
                 .settings_ui
                 .snapshot

@@ -923,6 +923,7 @@ mod tests {
             name: "Uses only".into(),
             pattern: "file:uses.py".into(),
             color: None,
+            shared: false,
         });
         let mut app = IdeApp::new(settings, Some(root.clone()));
         app.open_file(&source);

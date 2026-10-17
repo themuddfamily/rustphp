@@ -1398,6 +1398,9 @@ impl IdeApp {
         if let Err(error) = self.settings.inspections.profiles.load_project(&root) {
             self.set_status(format!("Cannot load project inspection profiles: {error}"));
         }
+        if let Err(error) = self.settings.scopes.load_project(&root) {
+            self.set_status(format!("Project scopes: {error}"));
+        }
         self.load_dialog_project_preferences(&root);
         self.reset_documentation();
         self.py_console.reset();

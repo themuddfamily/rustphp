@@ -1,6 +1,6 @@
 //! Shared scope language and captured-file policy. No enumeration or filesystem IO.
 //! Syntax: https://www.rustphp.com/help/pycharm/scope-language-syntax-reference.html
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -64,10 +64,18 @@ pub struct NamedScope {
     pub name: String,
     pub pattern: String,
     pub color: Option<[u8; 3]>,
+    /// "Share through VCS": stored in the project's `.rustpy/scopes.json`
+    /// instead of the IDE settings. Shared scopes are merged into `named`
+    /// when a project opens so every scope selector lists them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScopeSettings {
+    /// Local and project-shared scopes in editor order; only local ones are
+    /// written to the IDE settings.
+    #[serde(serialize_with = "serialize_local_scopes")]
     pub named: Vec<NamedScope>,
     pub todo: ScopeSelection,
     pub inspections: ScopeSelection,
@@ -82,6 +90,231 @@ impl Default for ScopeSettings {
             inspections: ScopeSelection::default(),
             project_view: ScopeSelection::Predefined(PredefinedScope::AllPlaces),
             file_colors_enabled: false,
+        }
+    }
+}
+fn serialize_local_scopes<S: Serializer>(named: &[NamedScope], out: S) -> Result<S::Ok, S::Error> {
+    out.collect_seq(named.iter().filter(|scope| !scope.shared))
+}
+/// Project file of the scopes shared through VCS.
+pub const PROJECT_SCOPES_FILE: &str = "scopes.json";
+#[derive(Default, Serialize, Deserialize)]
+struct ProjectScopes {
+    #[serde(default)]
+    scopes: Vec<NamedScope>,
+}
+impl ScopeSettings {
+    pub fn project_path(root: &Path) -> PathBuf {
+        root.join(crate::PROJECT_DIR_NAME).join(PROJECT_SCOPES_FILE)
+    }
+    fn read_project(path: &Path) -> Result<Option<ProjectScopes>, String> {
+        use std::io::Read;
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut bytes = Vec::new();
+        file.take(1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if bytes.len() > 1024 * 1024 {
+            return Err("Project scopes exceed 1 MiB".into());
+        }
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|error| format!("{}: {error}", path.display()))
+    }
+    /// Replaces the shared scopes of any previously open project with the
+    /// ones in `root`. A local scope keeps its name; a same-named shared
+    /// scope is skipped and reported.
+    pub fn load_project(&mut self, root: &Path) -> Result<(), String> {
+        self.named.retain(|scope| !scope.shared);
+        let Some(stored) = Self::read_project(&Self::project_path(root))? else {
+            return Ok(());
+        };
+        let mut hidden = Vec::new();
+        for mut scope in stored.scopes {
+            if self
+                .named
+                .iter()
+                .any(|existing| existing.name == scope.name)
+            {
+                hidden.push(scope.name);
+                continue;
+            }
+            scope.shared = true;
+            self.named.push(scope);
+        }
+        if hidden.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Shared scopes hidden by local scopes of the same name: {}",
+                hidden.join(", ")
+            ))
+        }
+    }
+    /// Writes the shared scopes to `.rustpy/scopes.json`. Nothing is created
+    /// for a project without shared scopes, an unchanged file is not
+    /// rewritten, and a corrupt team file must be repaired explicitly.
+    pub fn save_project(&self, root: &Path) -> Result<(), String> {
+        let path = Self::project_path(root);
+        let scopes: Vec<NamedScope> = self
+            .named
+            .iter()
+            .filter(|scope| scope.shared)
+            .map(|scope| NamedScope {
+                shared: false,
+                ..scope.clone()
+            })
+            .collect();
+        match Self::read_project(&path)? {
+            Some(stored) if stored.scopes == scopes => return Ok(()),
+            None if scopes.is_empty() => return Ok(()),
+            _ => {}
+        }
+        let directory = root.join(crate::PROJECT_DIR_NAME);
+        std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+        let stage = path.with_extension("json.tmp");
+        std::fs::write(
+            &stage,
+            serde_json::to_vec_pretty(&ProjectScopes { scopes }).map_err(|e| e.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::rename(stage, path).map_err(|error| error.to_string())
+    }
+}
+/// Scope-editor tree buttons, as in PyCharm's Edit Scopes dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeAction {
+    Include,
+    IncludeRecursively,
+    Exclude,
+    ExcludeRecursively,
+}
+impl TreeAction {
+    pub const ALL: [Self; 4] = [
+        Self::Include,
+        Self::IncludeRecursively,
+        Self::Exclude,
+        Self::ExcludeRecursively,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Include => "Include",
+            Self::IncludeRecursively => "Include Recursively",
+            Self::Exclude => "Exclude",
+            Self::ExcludeRecursively => "Exclude Recursively",
+        }
+    }
+    fn recursive(self) -> bool {
+        matches!(self, Self::IncludeRecursively | Self::ExcludeRecursively)
+    }
+}
+/// `file:` clause for a project-relative tree node (`""` is the project
+/// root): a file, `dir/*` for a directory's own files, `dir//*` for its
+/// whole subtree. Operands with operator characters are quoted.
+pub fn tree_clause(relative: &str, directory: bool, recursive: bool) -> String {
+    let relative = relative.trim_matches('/');
+    let body = if relative.is_empty() {
+        "*".to_string()
+    } else if !directory {
+        relative.to_string()
+    } else if recursive {
+        format!("{relative}//*")
+    } else {
+        format!("{relative}/*")
+    };
+    let token = format!("file:{body}");
+    if token.contains(['!', '&', '|', '(', ')', '"']) || token.trim() != token {
+        serde_json::to_string(&token).unwrap_or(token)
+    } else {
+        token
+    }
+}
+/// Splits `text` at top-level (outside parentheses and quotes) `separator`s.
+fn split_top(text: &str, separator: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let (mut depth, mut quote, mut escaped, mut start) = (0usize, false, false, 0);
+    let mut chars = text.char_indices();
+    while let Some((at, ch)) = chars.next() {
+        if quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                quote = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => quote = true,
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 && text[at..].starts_with(separator) => {
+                parts.push(text[start..at].trim().to_string());
+                start = at + separator.len();
+                for _ in 1..separator.len() {
+                    chars.next();
+                }
+            }
+            _ => {}
+        }
+    }
+    parts.push(text[start..].trim().to_string());
+    parts.retain(|part| !part.is_empty());
+    parts
+}
+/// Applies a tree button to a scope pattern. Including drops a matching
+/// top-level exclusion and appends `||clause`; excluding drops a matching
+/// top-level inclusion, otherwise appends `&&!clause` (parenthesising a
+/// disjunction so the exclusion applies to all of it).
+pub fn apply_tree_action(
+    pattern: &str,
+    action: TreeAction,
+    relative: &str,
+    directory: bool,
+) -> String {
+    let clause = tree_clause(relative, directory, action.recursive());
+    let negated = format!("!{clause}");
+    let mut disjuncts: Vec<Vec<String>> = split_top(pattern, "||")
+        .iter()
+        .map(|part| split_top(part, "&&"))
+        .filter(|part| !part.is_empty())
+        .collect();
+    let join = |disjuncts: &[Vec<String>]| {
+        disjuncts
+            .iter()
+            .map(|part| part.join("&&"))
+            .collect::<Vec<_>>()
+            .join("||")
+    };
+    let is_clause = |part: &Vec<String>| part.len() == 1 && part[0] == clause;
+    match action {
+        TreeAction::Include | TreeAction::IncludeRecursively => {
+            for part in &mut disjuncts {
+                part.retain(|term| *term != negated);
+            }
+            disjuncts.retain(|part| !part.is_empty());
+            if !disjuncts.iter().any(is_clause) {
+                disjuncts.push(vec![clause.clone()]);
+            }
+            join(&disjuncts)
+        }
+        TreeAction::Exclude | TreeAction::ExcludeRecursively => {
+            let before = disjuncts.len();
+            disjuncts.retain(|part| !is_clause(part));
+            let excluded = disjuncts.len() == 1 && disjuncts[0].contains(&negated);
+            if disjuncts.len() != before || excluded {
+                return join(&disjuncts);
+            }
+            match disjuncts.len() {
+                0 => negated,
+                1 => format!("{}&&{negated}", join(&disjuncts)),
+                _ => format!("({})&&{negated}", join(&disjuncts)),
+            }
         }
     }
 }
@@ -550,6 +783,7 @@ mod tests {
             name: "Python source".into(),
             pattern: "file:src//*.py".into(),
             color: None,
+            shared: false,
         });
         let selected = ScopeSelection::Custom("$\"Python source\"&&!file:*bad*".into());
         assert!(settings
@@ -564,6 +798,7 @@ mod tests {
             name: "cycle".into(),
             pattern: "$cycle".into(),
             color: None,
+            shared: false,
         });
         assert!(settings
             .compile(&ScopeSelection::Named("cycle".into()))
@@ -616,11 +851,13 @@ mod tests {
                 name: "All python".into(),
                 pattern: "file:*.py".into(),
                 color: Some([1, 2, 3]),
+                shared: false,
             },
             NamedScope {
                 name: "Source".into(),
                 pattern: "file:src//*".into(),
                 color: Some([4, 5, 6]),
+                shared: false,
             },
         ];
         assert_eq!(
@@ -640,5 +877,142 @@ mod tests {
             .compile(&ScopeSelection::Predefined(PredefinedScope::Project))
             .unwrap()
             .includes_non_project());
+    }
+    #[test]
+    fn tree_actions_generate_include_exclude_clauses_that_compile_and_match() {
+        let settings = ScopeSettings::default();
+        let context = context();
+        let matches = |pattern: &str, path: &str| {
+            settings
+                .compile(&ScopeSelection::Custom(pattern.into()))
+                .unwrap()
+                .matches(Path::new(path), &context)
+        };
+        let pattern = apply_tree_action("", TreeAction::IncludeRecursively, "src", true);
+        assert_eq!(pattern, "file:src//*");
+        let pattern =
+            apply_tree_action(&pattern, TreeAction::Exclude, "src/pkg/test_bad.py", false);
+        assert_eq!(pattern, "file:src//*&&!file:src/pkg/test_bad.py");
+        assert!(matches(&pattern, "/p/src/pkg/sub/b.py"));
+        assert!(!matches(&pattern, "/p/src/pkg/test_bad.py"));
+        // Excluding again is idempotent; including drops the exclusion.
+        assert_eq!(
+            apply_tree_action(&pattern, TreeAction::Exclude, "src/pkg/test_bad.py", false),
+            pattern
+        );
+        assert_eq!(
+            apply_tree_action(&pattern, TreeAction::Include, "src/pkg/test_bad.py", false),
+            "file:src//*||file:src/pkg/test_bad.py"
+        );
+        let pattern = apply_tree_action(&pattern, TreeAction::Include, "tests", true);
+        assert_eq!(
+            pattern,
+            "file:src//*&&!file:src/pkg/test_bad.py||file:tests/*"
+        );
+        assert!(matches(&pattern, "/p/tests/test_a.py"));
+        // An exclusion after a disjunction applies to all of it.
+        let pattern = apply_tree_action(
+            &pattern,
+            TreeAction::ExcludeRecursively,
+            "src/pkg/sub",
+            true,
+        );
+        assert_eq!(
+            pattern,
+            "(file:src//*&&!file:src/pkg/test_bad.py||file:tests/*)&&!file:src/pkg/sub//*"
+        );
+        assert!(!matches(&pattern, "/p/src/pkg/sub/b.py"));
+        assert!(matches(&pattern, "/p/src/pkg/a.py"));
+        // Excluding an included node removes its clause rather than negating it.
+        assert_eq!(
+            apply_tree_action(
+                "file:src//*||file:tests/*",
+                TreeAction::Exclude,
+                "tests",
+                true
+            ),
+            "file:src//*"
+        );
+        assert_eq!(
+            apply_tree_action("", TreeAction::Exclude, "readme.md", false),
+            "!file:readme.md"
+        );
+        assert_eq!(tree_clause("", true, true), "file:*");
+        let odd = tree_clause("src/a&b (1).py", false, false);
+        assert_eq!(odd, "\"file:src/a&b (1).py\"");
+        let pattern =
+            apply_tree_action("file:src//*", TreeAction::Exclude, "src/a&b (1).py", false);
+        assert!(settings
+            .compile(&ScopeSelection::Custom(pattern.clone()))
+            .is_ok());
+        assert_eq!(
+            apply_tree_action(&pattern, TreeAction::Include, "src/a&b (1).py", false),
+            format!("file:src//*||{odd}")
+        );
+    }
+    #[test]
+    fn shared_scopes_roundtrip_through_project_file_and_stay_out_of_ide_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = ScopeSettings::default();
+        settings.named = vec![
+            NamedScope {
+                name: "Local".into(),
+                pattern: "file:*.py".into(),
+                color: None,
+                shared: false,
+            },
+            NamedScope {
+                name: "Team".into(),
+                pattern: "file:src//*".into(),
+                color: Some([1, 2, 3]),
+                shared: true,
+            },
+        ];
+        // IDE settings keep only local scopes, and old configs without the
+        // flag still load as local scopes.
+        let encoded = serde_json::to_value(&settings).unwrap();
+        assert_eq!(encoded["named"].as_array().unwrap().len(), 1);
+        assert!(encoded["named"][0].get("shared").is_none());
+        let legacy: ScopeSettings = serde_json::from_str(
+            r#"{"named":[{"name":"Old","pattern":"file:*.md","color":null}]}"#,
+        )
+        .unwrap();
+        assert!(!legacy.named[0].shared);
+        // Nothing is written for a project without shared scopes.
+        legacy.save_project(root.path()).unwrap();
+        assert!(!ScopeSettings::project_path(root.path()).exists());
+        settings.save_project(root.path()).unwrap();
+        let mut loaded: ScopeSettings = serde_json::from_value(encoded).unwrap();
+        loaded.load_project(root.path()).unwrap();
+        assert_eq!(loaded.named, settings.named);
+        assert!(loaded
+            .compile(&ScopeSelection::Named("Team".into()))
+            .is_ok());
+        // Reloading (or switching projects) replaces, never duplicates, shared scopes.
+        loaded.load_project(root.path()).unwrap();
+        assert_eq!(loaded.named.len(), 2);
+        let other = tempfile::tempdir().unwrap();
+        loaded.load_project(other.path()).unwrap();
+        assert_eq!(loaded.named.len(), 1);
+        // A local scope of the same name wins and the conflict is reported.
+        let mut clash = ScopeSettings::default();
+        clash.named.push(NamedScope {
+            name: "Team".into(),
+            pattern: "file:*".into(),
+            color: None,
+            shared: false,
+        });
+        assert!(clash.load_project(root.path()).is_err());
+        assert_eq!(clash.named.len(), 1);
+        // Unsharing the last scope empties the team file; a corrupt file is kept.
+        settings.named[1].shared = false;
+        settings.save_project(root.path()).unwrap();
+        let mut reloaded = ScopeSettings::default();
+        reloaded.load_project(root.path()).unwrap();
+        assert!(reloaded.named.is_empty());
+        std::fs::write(ScopeSettings::project_path(root.path()), "{broken").unwrap();
+        settings.named[1].shared = true;
+        assert!(settings.save_project(root.path()).is_err());
+        assert!(reloaded.load_project(root.path()).is_err());
     }
 }
