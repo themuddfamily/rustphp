@@ -563,6 +563,9 @@ impl IdeApp {
             return false;
         };
         let caret = self.tabs[index].state.primary().head();
+        if self.python_template_name_completion(&file, caret, explicit) {
+            return true;
+        }
         let Some(context) = rustpy_semantic::basic_completion::complete(&analysis, &file, caret)
         else {
             return false;
@@ -655,15 +658,26 @@ impl IdeApp {
             self.set_status("Looking up PyPI suggestions…");
             return true;
         }
+        // Inside a `{% url %}`/`{% load %}`/template-name/`url_for` argument
+        // only catalogue names apply, not the tag/value vocabulary.
+        let slot = if template {
+            self.template_slot_items(&text, end)
+        } else {
+            None
+        };
+        let in_slot = slot.is_some();
         let found = if pyproject {
             pyproject_items(&text, end)
+        } else if slot.is_some() {
+            slot
         } else {
             template_items(&text, end)
         };
         let Some((start, mut items)) = found else {
             return false;
         };
-        if template {
+        if template && !in_slot {
+            self.merge_catalog_template_items(&text, end, &mut items);
             if let (Some(project), Some(path), Some(scope)) =
                 (&self.project, tab.state.path.as_ref(), self.project_scope())
             {

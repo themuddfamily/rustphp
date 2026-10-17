@@ -696,6 +696,10 @@ impl IdeApp {
         let Some(index) = self.active else {
             return false;
         };
+        let head = self.tabs[index].state.primary().head();
+        if self.template_url_declaration(head) {
+            return true;
+        }
         let Some(_path) = self.tabs[index].state.path.clone() else {
             return false;
         };
