@@ -101,7 +101,13 @@ impl IdeApp {
             }
             Some(TreeAction::Clipboard(paths, cut)) => self.project_clipboard(paths, cut, ui.ctx()),
             Some(TreeAction::Paste(target)) => self.project_paste(target, ui.ctx()),
-            Some(TreeAction::DeleteMany(paths)) => self.project_delete_many(paths),
+            Some(TreeAction::DeleteMany(paths)) => {
+                if self.dumb_mode_admits_with(Action::SafeDelete, |_| {
+                    crate::dumb_mode::Target::Paths(paths.clone())
+                }) {
+                    self.project_delete_many(paths)
+                }
+            }
             Some(TreeAction::Analyze(path, kind)) => self.project_analyze(path, kind),
             Some(TreeAction::OpenAssociated(path)) => self.project_open_associated(path),
             Some(TreeAction::Encoding(path, encoding)) => self.project_encoding(path, encoding),
@@ -156,8 +162,20 @@ impl IdeApp {
                     name: "new_package".into(),
                 }
             }
-            Some(TreeAction::Rename(path)) => self.open_tree_rename(path),
-            Some(TreeAction::Delete(path)) => self.open_tree_delete(path),
+            Some(TreeAction::Rename(path)) => {
+                if self.dumb_mode_admits_with(Action::Rename, |_| {
+                    crate::dumb_mode::Target::Path(path.clone())
+                }) {
+                    self.open_tree_rename(path)
+                }
+            }
+            Some(TreeAction::Delete(path)) => {
+                if self.dumb_mode_admits_with(Action::SafeDelete, |_| {
+                    crate::dumb_mode::Target::Path(path.clone())
+                }) {
+                    self.open_tree_delete(path)
+                }
+            }
             Some(TreeAction::CompareFile(path)) => self.open_comparison_picker(Some(&path)),
             Some(TreeAction::LocalHistory(path)) => self.open_path_history(&path),
             Some(TreeAction::LocalHistoryLabel(path)) => self.begin_history_label(path),

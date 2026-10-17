@@ -359,20 +359,48 @@ impl IdeApp {
             self.set_status(m);
         }
         // "Run when indexing finishes".
-        for action in self.dumb_mode.take_ready(self.symbol_indexes.is_dumb()) {
-            self.handle_action(action, ctx);
+        for pending in self.dumb_mode.take_ready(self.indexes_dumb()) {
+            self.replay_after_indexing(pending, ctx);
         }
         if self.symbol_indexes.busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
 
+    /// Whether the indexes are being built (dumb mode).
+    pub(super) fn indexes_dumb(&self) -> bool {
+        #[cfg(test)]
+        if let Some(forced) = self.dumb_mode.forced {
+            return forced;
+        }
+        self.symbol_indexes.is_dumb()
+    }
+
+    /// Dumb mode: whether `action`, invoked at the active editor's carets,
+    /// may run now (see [`Self::dumb_mode_admits_with`]).
+    pub(super) fn dumb_mode_admits(&mut self, action: crate::actions::Action) -> bool {
+        self.dumb_mode_admits_with(action, |app| match app.active {
+            Some(index) => app.dumb_editor_target(index, None),
+            None => crate::dumb_mode::Target::None,
+        })
+    }
+
     /// Dumb mode: whether `action` may run now. While the indexes are built,
     /// actions needing complete indexes are refused with a status-bar notice
-    /// (see [`Self::index_status_widget`]) and others run flagged as partial.
-    pub(super) fn dumb_mode_admits(&mut self, action: crate::actions::Action) -> bool {
-        use crate::dumb_mode::{partial_text, unavailable_text, Gate};
-        match self.dumb_mode.gate(action, self.symbol_indexes.is_dumb()) {
+    /// (see [`Self::index_status_widget`]) remembering where they were invoked
+    /// (`target`, captured only then), and others run flagged as partial.
+    pub(super) fn dumb_mode_admits_with(
+        &mut self,
+        action: crate::actions::Action,
+        target: impl FnOnce(&Self) -> crate::dumb_mode::Target,
+    ) -> bool {
+        use crate::dumb_mode::{partial_text, policy, unavailable_text, DumbPolicy, Gate, Target};
+        let dumb = self.indexes_dumb();
+        let captured = (dumb && policy(action) == DumbPolicy::Wait).then(|| target(self));
+        match self
+            .dumb_mode
+            .gate(action, dumb, move || captured.unwrap_or(Target::None))
+        {
             Gate::Run => true,
             Gate::RunPartial => {
                 self.set_status(partial_text(action));
@@ -385,10 +413,82 @@ impl IdeApp {
         }
     }
 
+    /// The editor in tab `index` as a dumb-mode target: its carets, or a
+    /// caret at `offset` (a gutter marker).
+    pub(super) fn dumb_editor_target(
+        &self,
+        index: usize,
+        offset: Option<rustpy_core::TextSize>,
+    ) -> crate::dumb_mode::Target {
+        let Some(tab) = self.tabs.get(index) else {
+            return crate::dumb_mode::Target::None;
+        };
+        let doc = &tab.state.doc;
+        let carets = match offset {
+            Some(offset) => vec![crate::editor::Caret::at(offset)],
+            None => tab.state.carets.clone(),
+        };
+        crate::dumb_mode::Target::Editor(crate::dumb_mode::EditorTarget::capture(
+            doc.identity(),
+            doc.version(),
+            carets,
+            &doc.text(),
+        ))
+    }
+
+    /// Runs an action queued with "Run when indexing finishes" where it was
+    /// invoked; skipped with a notice when that target is gone (the tab was
+    /// closed, the file deleted, or edits moved or changed the target).
+    pub(super) fn replay_after_indexing(
+        &mut self,
+        pending: crate::dumb_mode::Pending,
+        ctx: &egui::Context,
+    ) {
+        use crate::dumb_mode::{skipped_text, Target};
+        let action = pending.action;
+        match pending.target {
+            Target::None => self.handle_action(action, ctx),
+            Target::Editor(target) => {
+                let Some(index) = self.tabs.iter().position(|tab| {
+                    let doc = &tab.state.doc;
+                    doc.identity() == target.document
+                        && target.still_valid(doc.identity(), doc.version(), &doc.text())
+                }) else {
+                    self.set_status(skipped_text(action));
+                    return;
+                };
+                self.active = Some(index);
+                self.group_active[self.tabs[index].group as usize] = Some(self.tabs[index].view.id);
+                self.focus_editor = true;
+                let state = &mut self.tabs[index].state;
+                if let Some(primary) = target.carets.first() {
+                    state.reveal_offset(primary.head());
+                }
+                state.set_carets(target.carets);
+                self.handle_action(action, ctx);
+            }
+            Target::Path(path) => {
+                if path.exists() {
+                    self.project_path_action(path, action, ctx);
+                } else {
+                    self.set_status(skipped_text(action));
+                }
+            }
+            Target::Paths(paths) => {
+                let paths: Vec<_> = paths.into_iter().filter(|path| path.exists()).collect();
+                if paths.is_empty() {
+                    self.set_status(skipped_text(action));
+                } else {
+                    self.project_delete_many(paths);
+                }
+            }
+        }
+    }
+
     /// The dumb-mode notice: the refused action with "Run when indexing
     /// finishes", or what is queued to run then.
     fn dumb_mode_notice(&mut self, ui: &mut egui::Ui) {
-        if !self.symbol_indexes.is_dumb() {
+        if !self.indexes_dumb() {
             return;
         }
         if let Some(action) = self.dumb_mode.notice() {
@@ -403,11 +503,10 @@ impl IdeApp {
                     action.text().trim_end_matches('…')
                 ));
             }
-        } else if !self.dumb_mode.queued().is_empty() {
+        } else if self.dumb_mode.has_queued() {
             let names: Vec<&str> = self
                 .dumb_mode
                 .queued()
-                .iter()
                 .map(|action| action.text().trim_end_matches('…'))
                 .collect();
             ui.label(
@@ -821,6 +920,100 @@ pub(super) fn add_library_import_fixes(
 mod tests {
     use super::*;
     use rustpy_index::IndexStore;
+
+    fn dumb_app(text: &str) -> IdeApp {
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.push_tab(EditorState::from_text(text, Language::Python));
+        app.dumb_mode.forced = Some(true);
+        app
+    }
+
+    fn head(app: &IdeApp) -> TextSize {
+        app.tabs[0].state.primary().head()
+    }
+
+    fn status(app: &IdeApp) -> String {
+        app.status.as_ref().map(|s| s.0.clone()).unwrap_or_default()
+    }
+
+    const SOURCE: &str = "class Base:\n    def run(self):\n        pass\n";
+
+    #[test]
+    fn gutter_implementations_are_gated_and_replayed_at_the_marker() {
+        let mut app = dumb_app(SOURCE);
+        let ctx = egui::Context::default();
+        let marker = TextSize::new(SOURCE.find("run").unwrap() as u32);
+        app.gutter_actions_intent(
+            0,
+            crate::editor::gutter_actions::Intent {
+                offset: marker,
+                kind: crate::editor::gutter_actions::Kind::Implementations,
+            },
+        );
+        assert_eq!(app.dumb_mode.notice(), Some(Action::GotoImplementation));
+        assert!(status(&app).contains("not available while indexing"), "{}", status(&app));
+        app.dumb_mode.queue_notice();
+        // The caret moves on meanwhile; the replay goes back to the marker.
+        app.tabs[0]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(0))]);
+        app.dumb_mode.forced = Some(false);
+        app.index_tick(&ctx);
+        assert!(!app.dumb_mode.has_queued());
+        assert_eq!(head(&app), marker);
+        assert!(!status(&app).contains("was not run"), "{}", status(&app));
+    }
+
+    #[test]
+    fn editor_context_actions_queue_at_their_carets_and_skip_when_the_target_changed() {
+        let mut app = dumb_app(SOURCE);
+        let ctx = egui::Context::default();
+        let caret = TextSize::new(SOURCE.find("Base").unwrap() as u32 + 1);
+        app.tabs[0]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(caret)]);
+        app.handle_action(Action::FindUsages, &ctx);
+        assert_eq!(app.dumb_mode.notice(), Some(Action::FindUsages));
+        app.dumb_mode.queue_notice();
+        // Text inserted before the target moves it: the queued action is skipped.
+        let doc = &mut app.tabs[0].state.doc;
+        doc.edit(
+            vec![rustpy_text::Edit::insert(TextSize::new(0), "import os\n")],
+            &[],
+            &[],
+            rustpy_text::EditGroup::Separate,
+            None,
+        )
+        .unwrap();
+        app.tabs[0]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(0))]);
+        app.dumb_mode.forced = Some(false);
+        app.index_tick(&ctx);
+        assert_eq!(
+            status(&app),
+            "Find Usages was not run: its target changed while indexing"
+        );
+        assert_eq!(head(&app), TextSize::new(0), "the caret is left alone");
+    }
+
+    #[test]
+    fn project_tree_refactorings_are_gated_with_their_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gone.py");
+        let mut app = dumb_app(SOURCE);
+        let ctx = egui::Context::default();
+        app.project_path_action(path.clone(), Action::FindUsages, &ctx);
+        assert_eq!(app.dumb_mode.notice(), Some(Action::FindUsages));
+        app.dumb_mode.queue_notice();
+        // The file no longer exists when indexing finishes: skipped.
+        app.dumb_mode.forced = Some(false);
+        app.index_tick(&ctx);
+        assert_eq!(
+            status(&app),
+            "Find Usages was not run: its target changed while indexing"
+        );
+    }
 
     #[test]
     fn the_status_widget_shrinks_to_the_room_left() {
