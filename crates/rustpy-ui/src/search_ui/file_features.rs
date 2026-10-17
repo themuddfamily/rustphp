@@ -16,6 +16,8 @@ pub struct FileFeatures {
     pub custom_filter: Option<rustpy_search::file_search::CapturedScope>,
     pub scope_error: Option<String>,
     pub scope_revision: u64,
+    /// The inputs `scope_filters` were captured from (stamp, project file list).
+    pub scope_inputs: Option<(u64, std::sync::Arc<Vec<PathBuf>>)>,
     pub named_scope: String,
     pub named_scopes: Vec<(String, Vec<PathBuf>)>,
     pub changed_files: Vec<PathBuf>,
