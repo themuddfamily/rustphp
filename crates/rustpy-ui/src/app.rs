@@ -126,6 +126,7 @@ mod framework_shell_acceptance_tests;
 #[cfg(test)]
 mod frameworks_connected_tests;
 mod frameworks_ui;
+mod manage_py_console;
 mod generate_methods_ui;
 #[cfg(test)]
 mod git_accessibility_tests;
@@ -574,6 +575,7 @@ enum BottomTool {
     Find,
     Notifications,
     Documentation,
+    ManagePy,
 }
 
 impl BottomTool {
@@ -609,6 +611,7 @@ impl BottomTool {
             BottomTool::Database => "Database",
             BottomTool::Diagram => "Diagram",
             BottomTool::Endpoints => "Endpoints",
+            BottomTool::ManagePy => "manage.py",
         }
     }
 }
@@ -927,6 +930,7 @@ pub struct IdeApp {
     web_languages: web_languages::State,
     data_files: data_files_ui::State,
     frameworks: frameworks_ui::State,
+    manage_py: manage_py_console::State,
     pending_select_in: Option<usize>,
     /// Dialog to open after the current one closes (set from inside a dialog closure).
     pending_dialog: Option<Dialog>,
@@ -1224,6 +1228,7 @@ impl IdeApp {
             web_languages: Default::default(),
             data_files: Default::default(),
             frameworks: Default::default(),
+            manage_py: Default::default(),
             pending_select_in: None,
             pending_dialog: None,
             fs_watcher: None,
@@ -6591,7 +6596,17 @@ impl IdeApp {
             OpenDocumentationPreview => self.open_documentation_preview(),
             Frameworks => self.open_frameworks(),
             RunManageTask => {
-                self.open_frameworks();
+                // Ctrl+Alt+R also runs the request at the caret in .http files.
+                match self.active.filter(|i| self.tabs[*i].state.language == Language::Http) {
+                    Some(i) => {
+                        let line = self.tabs[i]
+                            .state
+                            .doc
+                            .line_of(self.tabs[i].state.primary().head());
+                        self.run_http_at(i, line);
+                    }
+                    None => self.open_manage_py_console(),
+                }
             }
             ShowProjectWindows => self.show_project_windows(),
             NextProjectWindow => self.cycle_project_windows(false),
@@ -10120,6 +10135,7 @@ impl IdeApp {
                 }
             }
             BottomTool::Find => self.find_tool_view(ui),
+            BottomTool::ManagePy => self.manage_py_console_view(ui),
             BottomTool::Problems => self.problems_view(ui),
             BottomTool::Todo => self.todo_view(ui),
             BottomTool::Notifications => self.notifications_view(ui),
@@ -12694,6 +12710,7 @@ impl eframe::App for IdeApp {
                 "database" => Some(BottomTool::Database),
                 "diagram" => Some(BottomTool::Diagram),
                 "endpoints" => Some(BottomTool::Endpoints),
+                "manage.py" => Some(BottomTool::ManagePy),
                 "packages-vuln" => {
                     self.packages_panel.vuln_check_pending = true;
                     Some(BottomTool::Packages)
