@@ -147,15 +147,16 @@ pub fn status_widget(ui: &mut egui::Ui, theme: &UiTheme, manager: &TaskManager) 
     };
     let mut toggle = false;
     if top.cancellable && !top.cancel_requested {
+        let label = crate::i18n::tr_fmt("Cancel {task}", &[("task", &top.title)]);
         let cancel = ui
             .add(
                 egui::Button::new(RichText::new("×").color(theme.text_dim).size(14.0)).frame(false),
             )
-            .on_hover_text(format!("Cancel {}", top.title));
+            .on_hover_text(&label);
         // Screen readers announce the task, not the "×" glyph.
-        cancel.ctx.accesskit_node_builder(cancel.id, |node| {
-            node.set_label(format!("Cancel {}", top.title));
-        });
+        cancel
+            .ctx
+            .accesskit_node_builder(cancel.id, |node| node.set_label(label));
         if cancel.clicked() {
             manager.cancel(top.id);
         }

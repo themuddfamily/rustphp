@@ -1127,5 +1127,22 @@
   "Balloon": "Balloon",
   "Sticky balloon": "Sticky balloon",
   "Tool window balloon": "Tool window balloon",
-  "No popup": "No popup"
+  "No popup": "No popup",
+  "Save Current Layout As…": "Save Current Layout As…",
+  "Store Current Layout as Default": "Store Current Layout as Default",
+  "Restore Default Layout": "Restore Default Layout",
+  "Restore Factory Default Layout": "Restore Factory Default Layout",
+  "Restore Layout…": "Restore Layout…",
+  "Delete Layout…": "Delete Layout…",
+  "Save Current Layout As": "Save Current Layout As",
+  "Layout name": "Layout name",
+  "Restore Layout": "Restore Layout",
+  "Delete Layout": "Delete Layout",
+  "Apply / Restore {name}": "Apply / Restore {name}",
+  "Delete layout {name}": "Delete layout {name}",
+  "Layout '{name}' saved": "Layout '{name}' saved",
+  "Layout '{name}' deleted": "Layout '{name}' deleted",
+  "Current layout stored as the default layout": "Current layout stored as the default layout",
+  "No saved layouts (Window › Layouts › Save Current Layout As…)": "No saved layouts (Window › Layouts › Save Current Layout As…)",
+  "Cancel {task}": "Cancel {task}"
 }

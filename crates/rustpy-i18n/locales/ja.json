@@ -1113,5 +1113,22 @@
   "Balloon": "バルーン",
   "Sticky balloon": "スティッキーバルーン",
   "Tool window balloon": "ツールウィンドウバルーン",
-  "No popup": "ポップアップなし"
+  "No popup": "ポップアップなし",
+  "Save Current Layout As…": "現在のレイアウトに名前を付けて保存…",
+  "Store Current Layout as Default": "現在のレイアウトをデフォルトとして保存",
+  "Restore Default Layout": "デフォルトレイアウトに戻す",
+  "Restore Factory Default Layout": "出荷時のデフォルトレイアウトに戻す",
+  "Restore Layout…": "レイアウトを復元…",
+  "Delete Layout…": "レイアウトを削除…",
+  "Save Current Layout As": "現在のレイアウトに名前を付けて保存",
+  "Layout name": "レイアウト名",
+  "Restore Layout": "レイアウトを復元",
+  "Delete Layout": "レイアウトを削除",
+  "Apply / Restore {name}": "{name} を適用 / 復元",
+  "Delete layout {name}": "レイアウト {name} を削除",
+  "Layout '{name}' saved": "レイアウト「{name}」を保存しました",
+  "Layout '{name}' deleted": "レイアウト「{name}」を削除しました",
+  "Current layout stored as the default layout": "現在のレイアウトをデフォルトレイアウトとして保存しました",
+  "No saved layouts (Window › Layouts › Save Current Layout As…)": "保存されたレイアウトはありません（ウィンドウ › レイアウト › 現在のレイアウトに名前を付けて保存…）",
+  "Cancel {task}": "{task} をキャンセル"
 }

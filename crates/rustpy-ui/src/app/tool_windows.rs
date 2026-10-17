@@ -808,16 +808,21 @@ impl IdeApp {
             }
             for name in names {
                 ui.horizontal(|ui| {
-                    if ui.button(format!("Apply / Restore {name}")).clicked() {
+                    if ui
+                        .button(crate::i18n::tr_fmt(
+                            "Apply / Restore {name}",
+                            &[("name", &name)],
+                        ))
+                        .clicked()
+                    {
                         self.apply_layout_choice(ChoiceKind::RestoreLayout, &name);
                         ui.close();
                     }
-                    let delete = ui
-                        .small_button("×")
-                        .on_hover_text(format!("Delete layout {name}"));
-                    delete.ctx.accesskit_node_builder(delete.id, |node| {
-                        node.set_label(format!("Delete layout {name}"));
-                    });
+                    let label = crate::i18n::tr_fmt("Delete layout {name}", &[("name", &name)]);
+                    let delete = ui.small_button("×").on_hover_text(&label);
+                    delete
+                        .ctx
+                        .accesskit_node_builder(delete.id, |node| node.set_label(label));
                     if delete.clicked() {
                         self.apply_layout_choice(ChoiceKind::DeleteLayout, &name);
                     }
@@ -1245,7 +1250,9 @@ impl IdeApp {
             Action::StoreDefaultLayout => {
                 self.settings.tool_window_layouts.default_layout = Some(self.tool_window_layout());
                 let _ = self.settings.save();
-                self.set_status("Current layout stored as the default layout");
+                self.set_status(crate::i18n::tr_static(
+                    "Current layout stored as the default layout",
+                ));
             }
             Action::RestoreDefaultLayout => {
                 let saved =
@@ -1273,7 +1280,10 @@ impl IdeApp {
             .named
             .insert(name.to_string(), saved);
         let _ = self.settings.save();
-        self.set_status(format!("Layout '{name}' saved"));
+        self.set_status(crate::i18n::tr_fmt(
+            "Layout '{name}' saved",
+            &[("name", &name)],
+        ));
     }
 
     /// The chooser of Restore Layout… / Delete Layout…, one row per named layout.
@@ -1286,13 +1296,15 @@ impl IdeApp {
             .map(|name| (name.clone(), String::new()))
             .collect();
         if rows.is_empty() {
-            self.set_status("No saved layouts (Window › Layouts › Save Current Layout As…)");
+            self.set_status(crate::i18n::tr_static(
+                "No saved layouts (Window › Layouts › Save Current Layout As…)",
+            ));
             return;
         }
         let title = if kind == ChoiceKind::DeleteLayout {
-            "Delete Layout"
+            crate::i18n::tr_static("Delete Layout")
         } else {
-            "Restore Layout"
+            crate::i18n::tr_static("Restore Layout")
         };
         self.choice = Some(ChoicePopup::new(kind, title.into(), rows));
     }
@@ -1314,7 +1326,10 @@ impl IdeApp {
                     .is_some()
                 {
                     let _ = self.settings.save();
-                    self.set_status(format!("Layout '{name}' deleted"));
+                    self.set_status(crate::i18n::tr_fmt(
+                        "Layout '{name}' deleted",
+                        &[("name", &name)],
+                    ));
                 }
             }
             _ => {}

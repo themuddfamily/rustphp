@@ -1113,5 +1113,22 @@
   "Balloon": "풍선 알림",
   "Sticky balloon": "고정 풍선 알림",
   "Tool window balloon": "도구 창 풍선 알림",
-  "No popup": "팝업 없음"
+  "No popup": "팝업 없음",
+  "Save Current Layout As…": "현재 레이아웃을 다른 이름으로 저장…",
+  "Store Current Layout as Default": "현재 레이아웃을 기본값으로 저장",
+  "Restore Default Layout": "기본 레이아웃 복원",
+  "Restore Factory Default Layout": "출고 시 기본 레이아웃 복원",
+  "Restore Layout…": "레이아웃 복원…",
+  "Delete Layout…": "레이아웃 삭제…",
+  "Save Current Layout As": "현재 레이아웃을 다른 이름으로 저장",
+  "Layout name": "레이아웃 이름",
+  "Restore Layout": "레이아웃 복원",
+  "Delete Layout": "레이아웃 삭제",
+  "Apply / Restore {name}": "{name} 적용 / 복원",
+  "Delete layout {name}": "레이아웃 {name} 삭제",
+  "Layout '{name}' saved": "레이아웃 '{name}'을(를) 저장했습니다",
+  "Layout '{name}' deleted": "레이아웃 '{name}'을(를) 삭제했습니다",
+  "Current layout stored as the default layout": "현재 레이아웃을 기본 레이아웃으로 저장했습니다",
+  "No saved layouts (Window › Layouts › Save Current Layout As…)": "저장된 레이아웃이 없습니다(창 › 레이아웃 › 현재 레이아웃을 다른 이름으로 저장…)",
+  "Cancel {task}": "{task} 취소"
 }
