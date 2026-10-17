@@ -465,7 +465,14 @@ impl IdeApp {
         let Some((analysis, file)) = self.analysis_file(i) else {
             return Default::default();
         };
-        let items = features::complete(&analysis, &file, at);
+        // A one-off snapshot when expansion is requested: bounded like a lookup.
+        let items = features::complete_bounded(
+            &analysis,
+            &file,
+            at,
+            super::completion_worker::INFERENCE_BUDGET,
+            None,
+        );
         let iterable_variables: Vec<String> = items
             .iter()
             .filter(|item| {

@@ -313,7 +313,14 @@ impl IdeApp {
         let mut completions = Vec::new();
         match kind {
             "complete" => {
-                completions = rustpy_semantic::features::complete(&analysis, &file, at)
+                // One reply to a notebook request: bounded like a lookup.
+                completions = rustpy_semantic::features::complete_bounded(
+                    &analysis,
+                    &file,
+                    at,
+                    super::completion_worker::INFERENCE_BUDGET,
+                    None,
+                )
                     .into_iter()
                     .take(200)
                     .map(|item| item.insert)

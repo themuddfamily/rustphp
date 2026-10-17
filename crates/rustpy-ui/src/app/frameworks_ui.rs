@@ -1015,32 +1015,39 @@ impl IdeApp {
                 }
             }
         }
-        if tab.state.language == Language::Template
+        let (template, version, head) = (
+            tab.state.language == Language::Template,
+            tab.state.doc.version(),
+            tab.state.primary().head(),
+        );
+        let mut loading = false;
+        if template
+            && self.project.is_some()
             && before
                 .rsplit('\n')
                 .next()
                 .is_some_and(|line| line.contains("${") || line.contains("tal:"))
         {
-            if let Some(project) = &self.project {
-                for name in rustpy_semantic::template_context::names(
-                    &project.analysis,
-                    &self.project_files(),
-                    &path,
-                ) {
-                    if name.starts_with(prefix) {
-                        items.push(CompletionItem {
-                            label: name.clone().into(),
-                            insert: name,
-                            detail: "View render context".into(),
-                            kind: CompletionKind::Variable,
-                            caret_offset: None,
-                            priority: 0,
-                        });
+            // View render-context names, inferred off the UI thread.
+            let name_start = before
+                .rfind(|character: char| !rustpy_core::is_ident_continue(character))
+                .map_or(0, |at| at + before[at..].chars().next().map_or(0, char::len_utf8));
+            match self.template_context_candidates(
+                &path,
+                name_start,
+                explicit,
+                super::completion_worker::TemplateQuery::Names,
+            ) {
+                Some(names) => {
+                    for mut item in names.into_iter().filter(|item| item.label.starts_with(prefix)) {
+                        item.detail = "View render context".into();
+                        items.push(item);
                     }
                 }
+                None => loading = true,
             }
         }
-        if items.is_empty() {
+        if items.is_empty() && !loading {
             return false;
         }
         let count = items.len();
@@ -1048,10 +1055,10 @@ impl IdeApp {
             visible: true,
             items,
             imports: vec![None; count],
-            selected: 0,
+            selected: if count > 0 { 0 } else { usize::MAX },
             prefix_start: TextSize::new(start as u32),
-            doc_version: tab.state.doc.version(),
-            caret: tab.state.primary().head(),
+            doc_version: version,
+            caret: head,
             rect: None,
             explicit,
         };
