@@ -396,6 +396,7 @@ pub fn inspect_cancellable(
     // `# noinspection`, `# noqa` and `# type: ignore` comments.
     let suppressions = Suppressions::new(file);
     out.retain(|p| !suppressions.is_suppressed(&p.diagnostic));
+    deprecation::drop_removed_module_duplicates(&mut out);
     for p in &mut out {
         p.fixes.extend(suppress::fixes(file, &p.diagnostic));
     }

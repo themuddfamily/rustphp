@@ -111,6 +111,24 @@ pub(super) fn run(db: &Analysis, file: &Arc<FileInfo>, version: PyVersion, sink:
     }
 }
 
+/// An import of a stdlib module removed for the target version is reported
+/// once, by the `PyDeprecation` error, not also as `No module named …`.
+pub(super) fn drop_removed_module_duplicates(out: &mut Vec<super::Problem>) {
+    let removed: HashSet<TextRange> = out
+        .iter()
+        .filter(|p| p.diagnostic.code == CODE && p.diagnostic.severity == Severity::Error)
+        .map(|p| p.diagnostic.range)
+        .collect();
+    if removed.is_empty() {
+        return;
+    }
+    out.retain(|p| {
+        !(p.diagnostic.code == "PyUnresolvedReferences"
+            && p.diagnostic.message.starts_with("No module named '")
+            && removed.contains(&p.diagnostic.range))
+    });
+}
+
 /// Table-driven stdlib deprecations for one file and target version.
 struct Stdlib<'a> {
     db: &'a Analysis,
@@ -250,41 +268,11 @@ impl<'a> Stdlib<'a> {
         }
         let fix = QuickFix {
             title: "Import from 'collections.abc'".to_string(),
-            edits: vec![if rest.is_empty() {
-                (module.syntax().text_range(), "collections.abc".to_string())
+            edits: if rest.is_empty() {
+                vec![(module.syntax().text_range(), "collections.abc".to_string())]
             } else {
-                let join = |list: &[&ast::ImportAlias]| {
-                    list.iter()
-                        .map(|a| {
-                            a.syntax()
-                                .text()
-                                .to_string()
-                                .split_whitespace()
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
-                let range = imp.syntax().text_range();
-                let text: &str = &self.file.text;
-                let start = usize::from(range.start());
-                let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
-                let prefix = &text[line_start..start];
-                let sep = if prefix.chars().all(|c| c == ' ' || c == '\t') {
-                    format!("\n{prefix}")
-                } else {
-                    "; ".to_string()
-                };
-                (
-                    range,
-                    format!(
-                        "from collections import {}{sep}from collections.abc import {}",
-                        join(&rest),
-                        join(&abcs)
-                    ),
-                )
-            }],
+                self.split_abc_import(imp, &aliases, &abcs)
+            },
         };
         for alias in abcs {
             let Some(tok) = alias.name_token() else {
@@ -293,6 +281,75 @@ impl<'a> Stdlib<'a> {
             let (severity, message) = self.abc_alias(tok.text());
             sink.push(tok.text_range(), severity, CODE, message, vec![fix.clone()]);
         }
+    }
+
+    /// Edits moving the ABC aliases of a mixed `from collections import …`
+    /// to a new `from collections.abc import …` after it. The aliases are cut
+    /// out of the original statement (each with its separating comma), so a
+    /// parenthesised multi-line import keeps its layout.
+    fn split_abc_import(
+        &self,
+        imp: &ast::ImportFromStmt,
+        aliases: &[ast::ImportAlias],
+        abcs: &[&ast::ImportAlias],
+    ) -> Vec<(TextRange, String)> {
+        let is_abc = |a: &ast::ImportAlias| abcs.iter().any(|b| b.syntax() == a.syntax());
+        let mut cuts: Vec<TextRange> = Vec::new();
+        let mut last_kept: Option<usize> = None;
+        for (i, alias) in aliases.iter().enumerate() {
+            let range = alias.syntax().text_range();
+            if !is_abc(alias) {
+                last_kept = Some(i);
+                continue;
+            }
+            cuts.push(match aliases.get(i + 1) {
+                // Up to the next alias: the alias, its comma and the layout after it.
+                Some(next) => TextRange::new(range.start(), next.syntax().text_range().start()),
+                // The last alias: from the end of the last kept one (its comma).
+                None => {
+                    let Some(k) = last_kept else { continue };
+                    TextRange::new(aliases[k].syntax().text_range().end(), range.end())
+                }
+            });
+        }
+        // Merge overlapping cuts (the trailing cut may cover earlier ones).
+        cuts.sort_by_key(|r| r.start());
+        let mut merged: Vec<TextRange> = Vec::new();
+        for cut in cuts {
+            match merged.last_mut() {
+                Some(prev) if cut.start() <= prev.end() => *prev = prev.cover(cut),
+                _ => merged.push(cut),
+            }
+        }
+        let names = abcs
+            .iter()
+            .map(|a| {
+                a.syntax()
+                    .text()
+                    .to_string()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let range = imp.syntax().text_range();
+        let text: &str = &self.file.text;
+        let start = usize::from(range.start());
+        let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+        let prefix = &text[line_start..start];
+        let sep = if prefix.chars().all(|c| c == ' ' || c == '\t') {
+            format!("\n{prefix}")
+        } else {
+            "; ".to_string()
+        };
+        let mut edits: Vec<(TextRange, String)> =
+            merged.into_iter().map(|r| (r, String::new())).collect();
+        edits.push((
+            TextRange::empty(range.end()),
+            format!("{sep}from collections.abc import {names}"),
+        ));
+        edits
     }
 
     /// `collections.Mapping` (reported on `Mapping`; returns true) and
@@ -991,6 +1048,27 @@ mod tests {
             d[0].3.as_deref(),
             Some("from collections.abc import Iterable, Sized as S\n")
         );
+        // A parenthesised multi-line import keeps its layout.
+        let src = "from collections import (\n    Mapping,\n    OrderedDict,  # ordered\n    Iterable as It,\n    defaultdict,\n    Sized,\n)\n";
+        let d = stdlib_reports(src, (3, 12));
+        assert_eq!(d.len(), 3, "{d:?}");
+        assert!(d.iter().all(|x| x.3 == d[0].3));
+        assert_eq!(
+            d[0].3.as_deref(),
+            Some("from collections import (\n    OrderedDict,  # ordered\n    defaultdict,\n)\nfrom collections.abc import Mapping, Iterable as It, Sized\n")
+        );
+        let src = "def f():\n    from collections import (OrderedDict,\n                             Mapping)\n    return Mapping\n";
+        let d = stdlib_reports(src, (3, 12));
+        assert_eq!(
+            d[0].3.as_deref(),
+            Some("def f():\n    from collections import (OrderedDict)\n    from collections.abc import Mapping\n    return Mapping\n")
+        );
+        let src = "import os; from collections import Mapping, OrderedDict\n";
+        let d = stdlib_reports(src, (3, 12));
+        assert_eq!(
+            d[0].3.as_deref(),
+            Some("import os; from collections import OrderedDict; from collections.abc import Mapping\n")
+        );
         // Attribute access through the module.
         let src = "import collections\n\nx = isinstance({}, collections.Mapping)\ny = collections.OrderedDict()\n";
         let d = stdlib_reports(src, (3, 12));
@@ -1040,6 +1118,46 @@ mod tests {
         assert_eq!(d[0].2, "'imp' was removed in Python 3.12: use importlib");
         assert_eq!(d[1].0, "distutils.core");
         assert!(d.iter().all(|x| x.1 == Severity::Error), "{d:?}");
+        // The removal error is the single report on such an import.
+        let src = "import imp\nimport distutils.core\nfrom asyncore import loop\nimport nonexistent_mod\n";
+        let db = Analysis::for_project(Path::new("/proj"));
+        let id = db.set_file_text(Path::new("/proj/m.py"), src);
+        let f = db.file(id).unwrap();
+        let all: Vec<(String, String)> = inspect(&db, &f, &InspectionOptions::default())
+            .into_iter()
+            .filter(|p| {
+                p.diagnostic.message.starts_with("No module named")
+                    || p.diagnostic.code == "PyDeprecation"
+            })
+            .map(|p| {
+                (
+                    src[p.diagnostic.range].to_string(),
+                    p.diagnostic.code.to_string(),
+                )
+            })
+            .collect();
+        let pairs = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            all,
+            pairs(&[
+                ("imp", "PyDeprecation"),
+                ("distutils.core", "PyDeprecation"),
+                ("asyncore", "PyDeprecation"),
+                ("nonexistent_mod", "PyUnresolvedReferences"),
+            ])
+        );
+        // With the deprecation inspection off, the unresolved import remains.
+        let opts = InspectionOptions {
+            deprecation: false,
+            ..Default::default()
+        };
+        assert!(inspect(&db, &f, &opts)
+            .iter()
+            .any(|p| p.diagnostic.message == "No module named 'imp'"));
         // Version-aware: distutils (3.10) and PEP 594 modules (3.11).
         let src = "import distutils\nimport cgi\nimport asyncore\n";
         let names = |v| {
