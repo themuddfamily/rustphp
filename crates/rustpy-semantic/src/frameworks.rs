@@ -25,6 +25,8 @@ pub struct Field {
     pub scalar: String,
     pub related: Option<String>,
     pub reverse: Option<String>,
+    /// `related_query_name=`: the reverse name used by lookups when it differs.
+    pub query_name: Option<String>,
     /// Declaring field class name (`CharField`, `ForeignKey`, ...); empty for annotations.
     pub kind: String,
 }
@@ -258,6 +260,7 @@ fn models_with_classifier(
                     .unwrap_or_default();
                 let mut related = None;
                 let mut reverse = None;
+                let mut query_name = None;
                 let mut kind = String::new();
                 if let Some(ast::Expr::Call(call)) = value {
                     if let Some(head) = call.callee().and_then(|expr| origin(file, &expr)) {
@@ -320,6 +323,7 @@ fn models_with_classifier(
                             reverse = keyword(&call, "related_name")
                                 .and_then(string)
                                 .filter(|name| name != "+");
+                            query_name = keyword(&call, "related_query_name").and_then(string);
                         }
                     }
                 }
@@ -330,6 +334,7 @@ fn models_with_classifier(
                         scalar,
                         related,
                         reverse,
+                        query_name,
                         kind,
                     });
                 }
@@ -453,6 +458,7 @@ fn query_model<'a>(
                         | "select_related"
                         | "prefetch_related"
                         | "annotate"
+                        | "alias"
                         | "values"
                         | "values_list"
                         | "only"
@@ -687,8 +693,9 @@ fn members<'a>(models: &'a [Model], model: &'a Model, accessor: bool) -> Vec<Mem
             }
             let one = field.kind == "OneToOneField";
             let lower = other.class.name.to_lowercase();
+            let query = field.query_name.clone().filter(|_| !accessor);
             out.push(Member {
-                name: field.reverse.clone().unwrap_or_else(|| {
+                name: query.or_else(|| field.reverse.clone()).unwrap_or_else(|| {
                     if accessor && !one {
                         format!("{lower}_set")
                     } else {
@@ -730,8 +737,19 @@ fn path_step<'a>(
                 };
                 return Some((next, Some(member)));
             }
-            if segment == "pk" && matches!(mode, PathMode::Lookup | PathMode::Field) {
-                return Some((PathState::Scalar("AutoField".into()), None));
+            if matches!(mode, PathMode::Lookup | PathMode::Field) {
+                // `pk`, the implicit `id` and a forward relation's `<name>_id` column.
+                if segment == "pk" || segment == "id" {
+                    return Some((PathState::Scalar("AutoField".into()), None));
+                }
+                if let Some(relation) = segment.strip_suffix("_id") {
+                    if model.fields.iter().any(|field| {
+                        field.name == relation
+                            && matches!(field.kind.as_str(), "ForeignKey" | "OneToOneField")
+                    }) {
+                        return Some((PathState::Scalar("ForeignKey".into()), None));
+                    }
+                }
             }
             (mode == PathMode::Lookup && *via && COMPARISON.contains(&segment))
                 .then_some((PathState::Done, None))
@@ -999,6 +1017,399 @@ fn orm_definition(
     }
     Some(Vec::new())
 }
+/// An unresolved segment of a Django ORM lookup or field path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrmProblem {
+    pub range: TextRange,
+    pub message: String,
+}
+/// What a model's source says about the completeness of its declared fields.
+#[derive(Clone, Default)]
+struct ModelShape {
+    /// Direct concrete `models.Model` subclass declaring only recognised fields.
+    closed: bool,
+    /// Abstract or `Meta.default_related_name`: its relations' reverse names are not literal.
+    templated: bool,
+    /// Last name component of each base expression.
+    bases: Vec<String>,
+}
+fn model_shape(db: &Analysis, model: &Model) -> ModelShape {
+    let Some(source) = db.file(model.class.file) else {
+        return ModelShape::default();
+    };
+    let Some(class) = source
+        .parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::ClassDef::cast)
+        .find(|class| class.syntax().text_range() == model.class.range)
+    else {
+        return ModelShape::default();
+    };
+    let bases = class.bases();
+    let direct = !bases.is_empty()
+        && class
+            .arguments()
+            .is_some_and(|args| args.keywords().next().is_none())
+        && bases.iter().all(|base| {
+            origin(&source, base).is_some_and(|name| {
+                matches!(
+                    name.as_str(),
+                    "django.db.models.Model" | "django.db.models.base.Model"
+                )
+            })
+        });
+    let mut shape = ModelShape {
+        closed: direct,
+        templated: false,
+        bases: bases
+            .iter()
+            .map(|base| {
+                let text = base.syntax().text().to_string();
+                text.rsplit('.').next().unwrap_or(&text).trim().to_owned()
+            })
+            .collect(),
+    };
+    for statement in class
+        .body()
+        .into_iter()
+        .flat_map(|body| body.statements().take(2048).collect::<Vec<_>>())
+    {
+        match statement {
+            ast::Stmt::ClassDef(meta) if meta.name_text() == "Meta" => {
+                for item in meta
+                    .body()
+                    .into_iter()
+                    .flat_map(|body| body.statements().take(256).collect::<Vec<_>>())
+                {
+                    let ast::Stmt::Assign(assign) = item else {
+                        continue;
+                    };
+                    let names: Vec<_> = assign
+                        .targets()
+                        .iter()
+                        .filter_map(|target| match target {
+                            ast::Expr::Name(name) => Some(name.name_text()),
+                            _ => None,
+                        })
+                        .collect();
+                    let truthy = assign
+                        .value()
+                        .is_some_and(|value| value.syntax().text() != "False");
+                    if names.iter().any(|name| name == "default_related_name")
+                        || (truthy && names.iter().any(|name| name == "abstract"))
+                    {
+                        shape.templated = true;
+                        shape.closed = false;
+                    }
+                }
+            }
+            ast::Stmt::Assign(_) | ast::Stmt::AnnAssign(_) => {
+                let (target, value) = match &statement {
+                    ast::Stmt::Assign(assign) => {
+                        (assign.targets().into_iter().next(), assign.value())
+                    }
+                    ast::Stmt::AnnAssign(assign) => (assign.target(), assign.value()),
+                    _ => continue,
+                };
+                // A call the model scan did not recognise may be a third-party field,
+                // a generic relation or a manager adding annotations.
+                if let (Some(ast::Expr::Name(target)), Some(ast::Expr::Call(_))) = (target, value)
+                {
+                    let name = target.name_text();
+                    if !model.fields.iter().any(|field| field.name == name) {
+                        shape.closed = false;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    shape
+}
+/// Names a queryset chain introduces with `annotate`/`alias`/`values` keywords; `None`
+/// when the chain may introduce names that cannot be listed (positional aggregates,
+/// `**` expansion). A variable receiver also contributes every annotation in its file,
+/// covering conditional reassignment.
+fn chain_names(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    expr: &ast::Expr,
+    out: &mut Vec<String>,
+    depth: usize,
+) -> Option<()> {
+    if depth > 12 {
+        return None;
+    }
+    let collect = |call: &ast::CallExpr, out: &mut Vec<String>| -> Option<()> {
+        let ast::Expr::Attribute(attr) = call.callee()? else {
+            return Some(());
+        };
+        let method = attr.attr_text();
+        if !matches!(
+            method.as_str(),
+            "annotate" | "alias" | "values" | "values_list" | "extra"
+        ) {
+            return Some(());
+        }
+        for arg in call.arg_list()?.args() {
+            match arg {
+                ast::AnyArg::Keyword(keyword) => out.push(keyword.name_text()),
+                ast::AnyArg::Positional(_) if matches!(method.as_str(), "values" | "values_list") => {}
+                _ => return None,
+            }
+        }
+        Some(())
+    };
+    match expr.clone().unparen() {
+        ast::Expr::Call(call) => {
+            collect(&call, out)?;
+            match call.callee()? {
+                ast::Expr::Attribute(attr) => chain_names(db, file, &attr.object()?, out, depth + 1),
+                _ => Some(()),
+            }
+        }
+        ast::Expr::Name(name) => {
+            let inf = Inferer::new(db);
+            let definition = inf.resolve_name(
+                file,
+                file.scopes.scope_at(name.syntax().text_range().start()),
+                &name.name_text(),
+            )?;
+            let source = definition.file.clone();
+            for call in source
+                .parse
+                .syntax_node()
+                .descendants()
+                .filter_map(ast::CallExpr::cast)
+                .take(8192)
+            {
+                collect(&call, out)?;
+            }
+            if let Some(range) = definition.binding().value {
+                let value = expression(&source, range)?;
+                return chain_names(db, &source, &value, out, depth + 1);
+            }
+            Some(())
+        }
+        _ => Some(()),
+    }
+}
+/// Lookups a Django field may also accept when optional contrib apps are installed.
+const CONTRIB_LOOKUPS: &[&str] = &[
+    "unaccent",
+    "search",
+    "trigram_similar",
+    "trigram_word_similar",
+    "trigram_strict_word_similar",
+    "lower",
+    "upper",
+];
+/// Unknown field names and lookups in Django queryset calls whose model fields are
+/// fully known: `filter/exclude/get` keywords and literal path strings of
+/// `order_by/values/values_list/only/defer/select_related/prefetch_related`.
+/// Conservative: models with inherited, abstract, third-party or dynamically added
+/// members, unresolved relation targets and annotated names are never reported.
+pub fn orm_problems(db: &Analysis, file: &Arc<FileInfo>) -> Vec<OrmProblem> {
+    let mut out = Vec::new();
+    if file.text.len() > 2 * 1024 * 1024
+        || ![
+            "filter(", "exclude(", "get(", "order_by(", "values(", "values_list(", "only(",
+            "defer(", "_related(",
+        ]
+        .iter()
+        .any(|needle| file.text.contains(needle))
+    {
+        return out;
+    }
+    // Reverse relation names are only complete when every project model is visible.
+    let Some(sources) = db.files_with_limit(256) else {
+        return out;
+    };
+    if sources.iter().any(|source| {
+        !source.is_stub
+            && (source.text.contains("add_to_class") || source.text.contains("contribute_to_class"))
+    }) {
+        return out;
+    }
+    let custom_lookups = sources
+        .iter()
+        .any(|source| !source.is_stub && source.text.contains("register_lookup"));
+    let models = known(db, file);
+    let shapes = std::cell::RefCell::new(vec![None; models.len()]);
+    let shape = |model: &Model| -> ModelShape {
+        let Some(index) = models.iter().position(|m| m.class == model.class) else {
+            return ModelShape::default();
+        };
+        shapes.borrow_mut()[index]
+            .get_or_insert_with(|| model_shape(db, model))
+            .clone()
+    };
+    let targets = |field: &Field, model: &Model, owner: &Model| {
+        field.related.as_deref().is_some_and(|target| {
+            target.rsplit('.').next().unwrap_or(target) == model.class.name.as_str()
+                || (target == "self" && owner.class == model.class)
+        })
+    };
+    // A model is reported against only when its reverse names are literal too:
+    // no templated relation targets it and no model inherits from it (the
+    // multi-table parent link adds a reverse one-to-one).
+    let certain = |model: &Model| -> bool {
+        shape(model).closed
+            && !models
+                .iter()
+                .filter(|other| other.family == Family::Django && other.class != model.class)
+                .any(|other| {
+                    let relates = other.fields.iter().filter(|f| targets(f, model, other));
+                    let templated = relates.clone().any(|field| {
+                        field.reverse.iter().chain(&field.query_name).any(|name| name.contains("%("))
+                    });
+                    let relates = relates.count() > 0;
+                    templated
+                        || (relates && shape(other).templated)
+                        || shape(other).bases.iter().any(|base| base == model.class.name.as_str())
+                })
+            && !model.fields.iter().any(|field| {
+                targets(field, model, model)
+                    && field.reverse.iter().chain(&field.query_name).any(|name| name.contains("%("))
+            })
+    };
+    let root = file.parse.syntax_node();
+    for call in root.descendants().filter_map(ast::CallExpr::cast).take(4096) {
+        let Some(ast::Expr::Attribute(attr)) = call.callee() else {
+            continue;
+        };
+        let mode = match attr.attr_text().as_str() {
+            "filter" | "exclude" | "get" => PathMode::Lookup,
+            "order_by" | "values" | "values_list" | "only" | "defer" => PathMode::Field,
+            "select_related" => PathMode::Select,
+            "prefetch_related" => PathMode::Prefetch,
+            _ => continue,
+        };
+        let Some(args) = call.arg_list() else {
+            continue;
+        };
+        // (path start offset, path text)
+        let mut paths = Vec::new();
+        if mode == PathMode::Lookup {
+            for keyword in args.keywords() {
+                if let Some(name) = keyword.name() {
+                    paths.push((usize::from(name.text_range().start()), name.text().to_owned()));
+                }
+            }
+        } else {
+            for expr in args.positional() {
+                let ast::Expr::String(string) = expr else {
+                    continue;
+                };
+                let content = string.content_range();
+                let (start, end) = (usize::from(content.start()), usize::from(content.end()));
+                let Some(text) = file.text.get(start..end) else {
+                    continue;
+                };
+                if !string.prefix().chars().all(|c| matches!(c, 'u' | 'r'))
+                    || string.value() != text
+                {
+                    continue;
+                }
+                let (start, text) = match text.strip_prefix('-') {
+                    Some(rest) if mode == PathMode::Field => (start + 1, rest),
+                    _ => (start, text),
+                };
+                if !text.is_empty() && text.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric())
+                {
+                    paths.push((start, text.to_owned()));
+                }
+            }
+        }
+        if paths.is_empty() {
+            continue;
+        }
+        let Some(receiver) = attr.object() else {
+            continue;
+        };
+        let Some(model) = query_model(db, file, &receiver, &models, 0) else {
+            continue;
+        };
+        if model.family != Family::Django || !shape(model).closed {
+            continue;
+        }
+        let mut annotations = Vec::new();
+        if chain_names(db, file, &receiver, &mut annotations, 0).is_none() {
+            continue;
+        }
+        for (start, text) in paths {
+            if text
+                .split("__")
+                .next()
+                .is_some_and(|first| annotations.iter().any(|name| name == first))
+            {
+                continue;
+            }
+            let mut state = PathState::Model(model, false);
+            let mut at = start;
+            for segment in text.split("__").take(32) {
+                let range = TextRange::new(
+                    TextSize::new(at as u32),
+                    TextSize::new((at + segment.len()) as u32),
+                );
+                match path_step(&models, &state, mode, segment) {
+                    Some((next, member)) => {
+                        if let Some(member) = &member {
+                            // Relations to unresolved targets end the known path.
+                            if member.field.related.is_some() && member.target.is_none() {
+                                break;
+                            }
+                            if matches!(mode, PathMode::Select | PathMode::Prefetch)
+                                && member.target.is_none()
+                            {
+                                out.push(OrmProblem {
+                                    range,
+                                    message: format!(
+                                        "'{segment}' is not a relation of '{}'",
+                                        member.owner.class.name
+                                    ),
+                                });
+                                break;
+                            }
+                        }
+                        state = next;
+                    }
+                    None => {
+                        match &state {
+                            PathState::Model(current, _) if certain(current) => {
+                                out.push(OrmProblem {
+                                    range,
+                                    message: format!(
+                                        "Cannot resolve '{segment}' into a field of '{}'",
+                                        current.class.name
+                                    ),
+                                });
+                            }
+                            PathState::Scalar(kind)
+                                if mode == PathMode::Lookup
+                                    && !custom_lookups
+                                    && !CONTRIB_LOOKUPS.contains(&segment)
+                                    && lookups(kind) != lookups("") =>
+                            {
+                                out.push(OrmProblem {
+                                    range,
+                                    message: format!(
+                                        "Unsupported lookup '{segment}' for {kind}"
+                                    ),
+                                });
+                            }
+                            _ => {}
+                        }
+                        break;
+                    }
+                }
+                at += segment.len() + 2;
+            }
+        }
+    }
+    out
+}
 #[cfg(test)]
 mod orm_path_fixtures {
     use super::*;
@@ -1163,6 +1574,51 @@ mod orm_path_fixtures {
             &["author__name"],
             &[],
         );
+    }
+    /// `segment: message` for each ORM problem in `MODELS` followed by `extra`.
+    fn problems(extra: &str) -> Vec<String> {
+        let (db, file, source, _) = analysis(extra);
+        orm_problems(&db, &file)
+            .into_iter()
+            .map(|problem| {
+                let range = usize::from(problem.range.start())..usize::from(problem.range.end());
+                format!("{}: {}", &source[range], problem.message)
+            })
+            .collect()
+    }
+    #[test]
+    fn unknown_orm_fields_relations_and_lookups_are_reported() {
+        let found = problems(
+            "Book.objects.filter(titel='x')\nBook.objects.exclude(author__nam='x')\nBook.objects.get(title__foo='x')\nBook.objects.order_by('-pricee')\nBook.objects.values('author__x')\nBook.objects.select_related('title')\nBook.objects.prefetch_related('reviews')\nAuthor.objects.filter(books__review__star=1)\nqs = Book.objects.annotate(n=F('price'))\nqs.filter(n=1, bogus=2)",
+        );
+        assert_eq!(
+            found,
+            [
+                "titel: Cannot resolve 'titel' into a field of 'Book'",
+                "nam: Cannot resolve 'nam' into a field of 'Author'",
+                "foo: Unsupported lookup 'foo' for CharField",
+                "pricee: Cannot resolve 'pricee' into a field of 'Book'",
+                "x: Cannot resolve 'x' into a field of 'Author'",
+                "title: 'title' is not a relation of 'Book'",
+                "reviews: Cannot resolve 'reviews' into a field of 'Book'",
+                "star: Cannot resolve 'star' into a field of 'Review'",
+                "bogus: Cannot resolve 'bogus' into a field of 'Book'",
+            ]
+        );
+    }
+    #[test]
+    fn valid_orm_paths_and_annotations_are_not_reported() {
+        let found = problems(
+            "Book.objects.filter(pk=1, id=2, author_id=3, author_id__in=[], author__name__icontains='x', published__year__gte=2000, published__date__lt=1, review__stars=3, tags__label='a', author__in=[], meta__any__key__has_key='k', title__unaccent='x')\nBook.objects.annotate(n=F('price')).filter(n__gt=1).order_by('-n', '?', 'author_id', 'pk')\nBook.objects.alias(m=F('price')).filter(m=1).values('m', 'title', 'author__born')\nBook.objects.annotate(F('price')).filter(price__count=1)\nBook.objects.select_related('author').prefetch_related('review_set', 'tags', 'author__books').values_list('title', flat=True)\nAuthor.objects.filter(books__title='x', books__review__stars=1).only('name').defer('born')\nTag.objects.filter(book__title='x')\nd = {}\nd.get(x=1)\nBook.objects.filter(**{'bad': 1}).order_by(f'{d}')",
+        );
+        assert!(found.is_empty(), "{found:?}");
+    }
+    #[test]
+    fn models_with_unknown_members_are_never_reported() {
+        let found = problems(
+            "class Stamped(models.Model):\n    created = models.DateTimeField()\n    owner = models.ForeignKey(Author, related_name='%(class)s_items', on_delete=models.CASCADE)\n    class Meta:\n        abstract = True\nclass Post(Stamped):\n    body = models.TextField()\nclass Place(models.Model):\n    name = models.CharField(max_length=5)\nclass Restaurant(Place):\n    seats = models.IntegerField()\nclass Item(models.Model):\n    tags = TaggableManager()\nclass Shelf(models.Model):\n    book = models.ForeignKey('library.Missing', on_delete=models.CASCADE)\nPost.objects.filter(created__year=1, anything=2)\nAuthor.objects.filter(post_items__body='x')\nPlace.objects.filter(restaurant__seats=1)\nItem.objects.filter(tags__name='x', zzz=1)\nShelf.objects.filter(book__whatever=1)\nShelf.objects.filter(shelf_typo=1)",
+        );
+        assert_eq!(found, ["shelf_typo: Cannot resolve 'shelf_typo' into a field of 'Shelf'"]);
     }
     #[test]
     fn every_path_segment_navigates_to_its_declaration() {
@@ -1459,51 +1915,19 @@ pub fn definition(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<
                 .callee()
                 .and_then(|expr| origin(file, &expr))
                 .unwrap_or_default();
-            if identity == "flask.url_for" {
-                for source in db.files_with_limit(256).unwrap_or_default() {
-                    if let Some((_, range)) = flask_names(&source)
-                        .into_iter()
-                        .find(|(endpoint, _)| endpoint == &name)
-                    {
-                        return vec![Location {
-                            path: source.path.clone(),
-                            range,
-                            is_stub: source.is_stub,
-                        }];
-                    }
+            // Shared with `{% url %}` / Jinja `url_for` so both sides agree on
+            // namespaced Django names and blueprint-qualified endpoints.
+            let declarations = match identity.as_str() {
+                "flask.url_for" => Some(crate::framework_names::flask_endpoints(db)),
+                "django.urls.reverse" | "django.urls.reverse_lazy" => {
+                    Some(crate::framework_names::django_urls(db))
                 }
-            }
-            if identity == "django.urls.reverse" || identity == "django.urls.reverse_lazy" {
-                for source in db.files_with_limit(256).unwrap_or_default() {
-                    for declaration in source
-                        .parse
-                        .syntax_node()
-                        .descendants()
-                        .filter_map(ast::CallExpr::cast)
-                        .take(4096)
-                    {
-                        if declaration
-                            .callee()
-                            .and_then(|expr| origin(&source, &expr))
-                            .is_some_and(|identity| {
-                                matches!(
-                                    identity.as_str(),
-                                    "django.urls.path" | "django.urls.re_path"
-                                )
-                            })
-                        {
-                            if let Some(value) = keyword(&declaration, "name")
-                                .filter(|value| string(value.clone()).as_deref() == Some(&name))
-                            {
-                                return vec![Location {
-                                    path: source.path.clone(),
-                                    range: value.syntax().text_range(),
-                                    is_stub: source.is_stub,
-                                }];
-                            }
-                        }
-                    }
-                }
+                _ => None,
+            };
+            if let Some(location) = declarations
+                .and_then(|declarations| crate::framework_names::find(&declarations, &name))
+            {
+                return vec![location];
             }
             if identity.starts_with("pydantic.")
                 && matches!(
@@ -1958,5 +2382,44 @@ mod inherited_diagram_models {
                 .as_deref(),
             Some("Parent")
         );
+    }
+}
+#[cfg(test)]
+mod route_name_definitions {
+    use super::*;
+    use crate::module::ModuleResolver;
+    use std::path::Path;
+    fn target(files: &[(&str, &str)], path: &str, needle: &str) -> Option<String> {
+        let db = Analysis::new(ModuleResolver::new(vec![], vec![], (3, 13)));
+        for (file, text) in files {
+            db.set_file_text(Path::new(file), text);
+        }
+        let file = db.file_for_path(Path::new(path)).unwrap();
+        let at = file.text.find(needle).unwrap() + 2;
+        definition(&db, &file, TextSize::new(at as u32))
+            .first()
+            .map(|location| {
+                let source = db.file_for_path(&location.path).unwrap();
+                let range = usize::from(location.range.start())..usize::from(location.range.end());
+                format!("{}:{}", location.path.display(), &source.text[range])
+            })
+    }
+    #[test]
+    fn reverse_and_url_for_share_the_template_name_lookup() {
+        let urls = "from django.urls import path\napp_name = 'blog'\nurlpatterns = [path('', view, name='index'), path('d/', view, name='detail')]\n";
+        let views = "from django.urls import reverse, reverse_lazy\nreverse('blog:detail')\nreverse_lazy('index')\nreverse('shop:index')\nreverse('missing')\n";
+        let files = [("/p/blog/urls.py", urls), ("/p/blog/views.py", views)];
+        let found = |needle| target(&files, "/p/blog/views.py", needle);
+        assert_eq!(found("'blog:detail'").as_deref(), Some("/p/blog/urls.py:'detail'"));
+        assert_eq!(found("'index'").as_deref(), Some("/p/blog/urls.py:'index'"));
+        // A namespace from an include() elsewhere still reaches the short name.
+        assert_eq!(found("'shop:index'").as_deref(), Some("/p/blog/urls.py:'index'"));
+        assert_eq!(found("'missing'"), None);
+
+        let app = "from flask import Flask, Blueprint, url_for\napp = Flask(__name__)\nauth = Blueprint('auth', __name__)\n@auth.route('/login')\ndef login(): pass\n@app.route('/')\ndef index():\n    return url_for('auth.login') + url_for('index')\n";
+        let files = [("/p/app.py", app)];
+        let found = |needle| target(&files, "/p/app.py", needle);
+        assert_eq!(found("'auth.login'").as_deref(), Some("/p/app.py:login"));
+        assert_eq!(found("'index'").as_deref(), Some("/p/app.py:index"));
     }
 }

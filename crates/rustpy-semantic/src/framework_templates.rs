@@ -148,8 +148,12 @@ pub fn url_links(source: &str) -> Vec<Link> {
 pub enum Slot {
     /// `{% url '…' %}`: a Django URL pattern name.
     UrlName,
-    /// `{% load … %}`: a registered Django template library.
+    /// `{% load … %}`: a registered Django template library (the word after
+    /// `from`, or every word of a `{% load %}` without `from`).
     Library,
+    /// `{% load name from library %}`: a tag or filter of the library named
+    /// after `from` (see [`load_from_library`]).
+    LoadedName,
     /// `{% extends/include/import/from '…' %}`: a template path.
     TemplateName,
     /// `url_for('…')`: a Flask endpoint.
@@ -214,9 +218,47 @@ pub fn slot(source: &str, offset: usize) -> Option<(Slot, usize)> {
         let start = before
             .rfind(char::is_whitespace)
             .map_or(offset, |at| at + 1);
-        return Some((Slot::Library, start));
+        let (earlier, later) = load_words(source, offset)?;
+        let slot = if earlier.contains(&"from") || !later.contains(&"from") {
+            Slot::Library
+        } else {
+            Slot::LoadedName
+        };
+        return Some((slot, start));
     }
     None
+}
+/// Words of the `{% load %}` tag around `offset`: complete words before the
+/// caret's word (after `load`) and the words after it, up to the tag's end.
+fn load_words(source: &str, offset: usize) -> Option<(Vec<&str>, Vec<&str>)> {
+    let before = source.get(..offset)?;
+    let open = before.rfind("{%")?;
+    let head = before[open + 2..].trim_start_matches(['-', '+']).trim_start();
+    let head = head.strip_prefix("load")?;
+    let word = head
+        .rfind(char::is_whitespace)
+        .map_or(head.len(), |at| at + 1);
+    let earlier = head[..word].split_whitespace().collect();
+    let after = &source[offset..];
+    let end = [after.find("%}"), after.find("{%"), after.find("{{")]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(after.len());
+    let after = after[..end].trim_end_matches(['-', '+']);
+    // The rest of the caret's word is not a separate word.
+    let after = after.trim_start_matches(|ch: char| !ch.is_whitespace());
+    Some((earlier, after.split_whitespace().collect()))
+}
+/// The library named after `from` in the `{% load … from library %}` tag at
+/// `offset`, when the caret is on an imported name before `from`.
+pub fn load_from_library(source: &str, offset: usize) -> Option<String> {
+    let (earlier, later) = load_words(source, offset)?;
+    if earlier.contains(&"from") {
+        return None;
+    }
+    let at = later.iter().position(|word| *word == "from")?;
+    later.get(at + 1).map(|library| (*library).to_owned())
 }
 pub fn safe(name: &str) -> bool {
     !name.is_empty()
@@ -288,6 +330,8 @@ mod catalog_slots {
             ("{% load hum", Some((Slot::Library, 8))),
             ("{% load static i18", Some((Slot::Library, 15))),
             ("{% load", None),
+            ("{% load a b from hum", Some((Slot::Library, 17))),
+            ("{% load a from ", Some((Slot::Library, 15))),
             ("{% extends \"lay", Some((Slot::TemplateName, 12))),
             ("{%- include 'parts/", Some((Slot::TemplateName, 13))),
             ("{% from 'mac", Some((Slot::TemplateName, 9))),
@@ -299,6 +343,31 @@ mod catalog_slots {
         ];
         for (source, expected) in cases {
             assert_eq!(slot(source, source.len()), expected, "{source}");
+        }
+    }
+    #[test]
+    fn load_names_before_from_belong_to_the_named_library() {
+        let at = |source: &str| source.find('|').unwrap();
+        let cases = [
+            // Names before `from` are that library's tags/filters.
+            ("{% load a sh| from custom %}", Some((Slot::LoadedName, 10)), Some("custom")),
+            ("{% load |show_tree from custom %}", Some((Slot::LoadedName, 8)), Some("custom")),
+            // The library is not typed yet: still an imported name, library unknown.
+            ("{% load sh| from %}", Some((Slot::LoadedName, 8)), None),
+            // After `from`, and in a `{% load %}` without `from`: libraries.
+            ("{% load a from cu| %}", Some((Slot::Library, 15)), None),
+            ("{% load hum| static %}", Some((Slot::Library, 8)), None),
+            ("{% load hum|%}{% load x from y %}", Some((Slot::Library, 8)), None),
+        ];
+        for (marked, slot_expected, library) in cases {
+            let offset = at(marked);
+            let source = marked.replace('|', "");
+            assert_eq!(slot(&source, offset), slot_expected, "{marked}");
+            assert_eq!(
+                load_from_library(&source, offset).as_deref(),
+                library,
+                "{marked}"
+            );
         }
     }
 }

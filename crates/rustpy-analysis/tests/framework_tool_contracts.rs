@@ -589,3 +589,25 @@ fn fastapi_response_model_must_be_a_type_compatible_with_the_return_annotation()
         0
     );
 }
+#[test]
+fn django_orm_lookups_report_unknown_fields_on_fully_declared_models() {
+    let models = "from django.db import models\nclass Author(models.Model):\n    name = models.CharField(max_length=50)\nclass Book(models.Model):\n    title = models.CharField(max_length=90)\n    author = models.ForeignKey(Author, on_delete=models.CASCADE)\n";
+    let p = inspect(
+        &format!("{models}Book.objects.filter(titel='x', author__name__icontains='y', author_id=1).order_by('-pk', 'author__nme')\nBook.objects.annotate(n=models.F('title')).filter(n='x')\n"),
+        Inputs::default(),
+    );
+    let found: Vec<_> = p
+        .iter()
+        .filter(|p| p.diagnostic.code == "PyDjangoOrmLookup")
+        .map(|p| p.diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "Cannot resolve 'titel' into a field of 'Book'",
+            "Cannot resolve 'nme' into a field of 'Author'",
+        ],
+        "{p:?}"
+    );
+    assert!(rustpy_analysis::inspections::infrastructure::inspection("PyDjangoOrmLookup").is_some());
+}
