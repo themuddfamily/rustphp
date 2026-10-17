@@ -26,6 +26,7 @@ mod expected_context;
 mod function_decorators;
 mod generic_defaults;
 mod iteration_protocols;
+mod library_returns;
 mod member_protocols;
 mod module_exports;
 mod operator_results;
@@ -43,6 +44,7 @@ mod type_factories;
 mod type_forms;
 mod typevar_contracts;
 mod yield_results;
+pub(crate) use library_returns::{library_path, LibraryReturns};
 pub use synth::{SynthKind, SynthSpec};
 
 pub(crate) type ScopeFlowCache =
@@ -3583,15 +3585,29 @@ impl<'a> Inferer<'a> {
     }
 
     fn infer_return_type_static(&self, file: &Arc<FileInfo>, f: &ast::FuncDef) -> Type {
+        let epoch = match self.cached_library_return(file, f) {
+            Ok(ty) => return ty,
+            Err(epoch) => epoch,
+        };
+        let (ty, complete) = self.infer_return_type_body(file, f);
+        if let (Some(epoch), true) = (epoch, complete) {
+            self.store_library_return(file, f, epoch, &ty);
+        }
+        ty
+    }
+
+    /// The return type of `f`'s body, and whether it is final: no unfinished
+    /// enclosing computation (a cut cycle) contributed to it.
+    fn infer_return_type_body(&self, file: &Arc<FileInfo>, f: &ast::FuncDef) -> (Type, bool) {
         if file.is_stub {
-            return Type::Unknown;
+            return (Type::Unknown, true);
         }
         let Some(body) = f.body() else {
-            return Type::Unknown;
+            return (Type::Unknown, true);
         };
         let key = (file.id, f.text_range(), GuardKind::Return);
         if !self.enter(key) {
-            return Type::Unknown;
+            return (Type::Unknown, false);
         }
         let mut returns: Vec<Type> = Vec::new();
         let mut yields: Vec<Type> = Vec::new();
@@ -3635,7 +3651,7 @@ impl<'a> Inferer<'a> {
                 _ => {}
             }
         }
-        self.leave(key);
+        let complete = self.leave(key).is_none();
         if !yields.is_empty() {
             let y = Type::union(yields);
             let r = if returns.is_empty() {
@@ -3650,7 +3666,7 @@ impl<'a> Inferer<'a> {
                 self.typing_class("Generator")
                     .map(|g| Type::Instance(g, vec![y, Type::None, r]))
             };
-            return gen.unwrap_or(Type::Unknown);
+            return (gen.unwrap_or(Type::Unknown), complete);
         }
         let falls_through = !ends_with_terminal(&body);
         if has_bare_return || falls_through {
@@ -3661,11 +3677,12 @@ impl<'a> Inferer<'a> {
         } else {
             Type::union(returns)
         };
-        if f.is_async() {
+        let ret = if f.is_async() {
             self.wrap_coroutine(ret)
         } else {
             ret
-        }
+        };
+        (ret, complete)
     }
 
     // ----- annotations ----------------------------------------------------------------

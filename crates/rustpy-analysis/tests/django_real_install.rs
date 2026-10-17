@@ -198,3 +198,30 @@ fn queryset_keyword_completion_is_fast_with_installed_django() {
     assert!(labels.iter().any(|label| label == "title"), "{labels:?}");
     assert!(elapsed < Duration::from_secs(3), "completion took {elapsed:?}");
 }
+
+#[test]
+fn repeated_inspections_reuse_library_return_types() {
+    let project = project();
+    let (_, first) = inspect(&project, "app/views.py", VIEWS);
+    let (hits, stores, _) = project.db.library_return_cache_stats();
+    assert!(stores > 0, "library returns were not cached");
+    let (_, second) = inspect(&project, "app/views.py", VIEWS);
+    let (hits_again, stores_again, _) = project.db.library_return_cache_stats();
+    assert!(hits_again > hits, "second run did not reuse library returns");
+    assert!(
+        stores_again - stores <= stores / 10 + 1,
+        "second run re-inferred library bodies: {stores} then {stores_again}"
+    );
+    // Editing a project file keeps library inference; changing a library file drops it.
+    let edited = VIEWS.replace("pk=1", "pk=3");
+    inspect(&project, "app/views.py", &edited);
+    let (_, kept, _) = project.db.library_return_cache_stats();
+    assert!(kept - stores_again <= stores / 10 + 1, "{first:?} {second:?}");
+    project.db.set_file_text(
+        &project
+            .root
+            .join(".venv/lib/python3.12/site-packages/django/shortcuts.py"),
+        "def render(request, template_name, context=None):\n    return 1\n",
+    );
+    assert_eq!(project.db.library_return_cache_stats().2, 0);
+}
