@@ -1144,5 +1144,6 @@
   "Layout '{name}' deleted": "Layout '{name}' deleted",
   "Current layout stored as the default layout": "Current layout stored as the default layout",
   "No saved layouts (Window › Layouts › Save Current Layout As…)": "No saved layouts (Window › Layouts › Save Current Layout As…)",
-  "Cancel {task}": "Cancel {task}"
+  "Cancel {task}": "Cancel {task}",
+  "Move focus to the editor with Escape": "Move focus to the editor with Escape"
 }

@@ -56,7 +56,7 @@ impl IdeApp {
                 &mut p.escape_focuses_editor,
             ),
         ] {
-            ui.checkbox(value, label);
+            ui.checkbox(value, crate::i18n::tr_static(label));
         }
         egui::ComboBox::from_label("Cursor shape")
             .selected_text(&p.cursor)

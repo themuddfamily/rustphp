@@ -1130,5 +1130,6 @@
   "Layout '{name}' deleted": "레이아웃 '{name}'을(를) 삭제했습니다",
   "Current layout stored as the default layout": "현재 레이아웃을 기본 레이아웃으로 저장했습니다",
   "No saved layouts (Window › Layouts › Save Current Layout As…)": "저장된 레이아웃이 없습니다(창 › 레이아웃 › 현재 레이아웃을 다른 이름으로 저장…)",
-  "Cancel {task}": "{task} 취소"
+  "Cancel {task}": "{task} 취소",
+  "Move focus to the editor with Escape": "Esc 키로 에디터에 포커스 이동"
 }

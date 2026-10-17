@@ -1130,5 +1130,6 @@
   "Layout '{name}' deleted": "布局“{name}”已删除",
   "Current layout stored as the default layout": "当前布局已存储为默认布局",
   "No saved layouts (Window › Layouts › Save Current Layout As…)": "没有已保存的布局（窗口 › 布局 › 将当前布局另存为…）",
-  "Cancel {task}": "取消 {task}"
+  "Cancel {task}": "取消 {task}",
+  "Move focus to the editor with Escape": "按 Esc 键将焦点移至编辑器"
 }

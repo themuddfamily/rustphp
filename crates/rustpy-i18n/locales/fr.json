@@ -1158,5 +1158,6 @@
   "Layout '{name}' deleted": "Disposition « {name} » supprimée",
   "Current layout stored as the default layout": "Disposition actuelle enregistrée comme disposition par défaut",
   "No saved layouts (Window › Layouts › Save Current Layout As…)": "Aucune disposition enregistrée (Fenêtre › Dispositions › Enregistrer la disposition actuelle sous…)",
-  "Cancel {task}": "Annuler {task}"
+  "Cancel {task}": "Annuler {task}",
+  "Move focus to the editor with Escape": "Déplacer le focus vers l'éditeur avec Échap"
 }
