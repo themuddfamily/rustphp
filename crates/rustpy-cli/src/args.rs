@@ -129,6 +129,9 @@ pub struct OpenArgs {
     pub dont_reopen_projects: bool,
     /// Internal checkpoint/runtime-generation marker. Never initiates fan-out.
     pub restore_child: Option<String>,
+    /// `--software-rendering`: draw with the CPU OpenGL implementation instead of
+    /// the GPU driver (also Settings › Appearance › Use software rendering).
+    pub software_rendering: bool,
     // ----- headless UI testing (scripts/smoke.sh) -----------------------------
     pub screenshot: Option<PathBuf>,
     pub open_file: Option<PathBuf>,
@@ -921,6 +924,10 @@ fn parse_open(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, ArgE
                 it.reject_inline(&a, None)?;
                 o.new_window = true;
             }
+            "--software-rendering" => {
+                it.reject_inline(&a, None)?;
+                o.software_rendering = true;
+            }
             "-h" | "--help" | "-help" | "-?" => return Ok(Command::Help(None)),
             "-V" | "--version" | "-version" => return Ok(Command::Version),
             "--screenshot" => o.screenshot = Some(PathBuf::from(it.value(&a, None)?)),
@@ -1413,6 +1420,16 @@ mod tests {
         assert!(p(&["/tmp/proj", "--verbose"]).global.verbose);
         // A bad --goto value falls back to 1 like before.
         assert_eq!(open(&["--goto", "x:"]).goto, Some((1, 1)));
+    }
+
+    #[test]
+    fn software_rendering_flag_forces_the_cpu_renderer() {
+        assert!(!open(&["proj"]).software_rendering);
+        let o = open(&["--software-rendering", "proj"]);
+        assert!(o.software_rendering);
+        assert_eq!(o.targets, vec![OpenTarget::new("proj")]);
+        assert!(o.warnings.is_empty(), "{:?}", o.warnings);
+        assert!(parse(["--software-rendering=yes"]).is_err());
     }
 
     #[test]

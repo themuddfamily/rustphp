@@ -34,6 +34,8 @@ Opening files and projects:
   -w, --wait            Return only when the files' tabs are closed (or the folder's
                         project): use 'rustpy --wait' as $EDITOR or git's core.editor.
   --new-window          Start another window instead of using the running one.
+  --software-rendering  Draw with software OpenGL instead of the GPU (Linux: Mesa
+                        llvmpipe); used automatically when the GPU context fails.
 
 Global options:
   --headless            Refuse every command that opens or forwards to a GUI window.
