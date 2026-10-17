@@ -14,6 +14,7 @@ use rustpy_syntax::{
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    path::Path,
     sync::Arc,
 };
 
@@ -637,6 +638,179 @@ fn all_contract(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
     }
 }
 
+/// Typeshed stubs, module-context copies and other synthesized files.
+fn virtual_path(path: &Path) -> bool {
+    path.to_str().is_some_and(|p| p.starts_with('<'))
+}
+
+/// `PyModuleNotOnPath`: a module file that no project, interpreter or stub
+/// root contains, i.e. one found only relative to the importing file (such an
+/// import fails when the code runs as part of the project or from sys.path).
+fn outside_import_roots(db: &Analysis, target: &FileInfo) -> bool {
+    let resolver = &db.resolver;
+    !virtual_path(&target.path)
+        && target.module_origin.is_none()
+        && !(resolver.roots.is_empty() && resolver.search_paths.is_empty())
+        && !resolver.is_on_import_path(&target.path)
+}
+
+/// `PyImportShadowsModule`: an absolute import whose top-level module resolves
+/// to a project file that hides the standard-library or installed module of
+/// the same name (a local `random.py` captures `import random`).
+fn shadowing_imports(db: &Analysis, file: &FileInfo, node: &SyntaxNode, sink: &mut Sink) {
+    let tops: Vec<_> = if let Some(import) = ast::ImportStmt::cast(node.clone()) {
+        import.aliases().filter_map(|a| a.name_token()).collect()
+    } else if let Some(import) = ast::ImportFromStmt::cast(node.clone()) {
+        if import.level() > 0 {
+            return;
+        }
+        import
+            .module()
+            .and_then(|m| m.first_token())
+            .into_iter()
+            .collect()
+    } else {
+        return;
+    };
+    let own_top = file
+        .module_name
+        .as_deref()
+        .and_then(|m| m.split('.').next());
+    let resolver = db.resolver.for_path(&file.path);
+    for token in tops {
+        let top = token.text();
+        if own_top == Some(top) || top == "__future__" {
+            continue;
+        }
+        let Some(target) = db.import_module(top) else {
+            continue;
+        };
+        if virtual_path(&target.path) || target.module_origin.is_some() || target.id == file.id {
+            continue;
+        }
+        let Some(root) = db.resolver.project_root_of(&target.path) else {
+            continue;
+        };
+        let library = if rustpy_semantic::typeshed::is_stdlib(top)
+            && rustpy_semantic::typeshed::module_available(top, resolver.python_version)
+        {
+            "standard library"
+        } else if resolver
+            .resolve_source(top)
+            .is_some_and(|source| source != target.path && !source.starts_with(root))
+        {
+            "installed"
+        } else {
+            continue;
+        };
+        let shown = target.path.strip_prefix(root).unwrap_or(&target.path);
+        sink.push(
+            token.text_range(),
+            Severity::Warning,
+            "PyImportShadowsModule",
+            format!(
+                "Import '{top}' resolves to project file '{}', which shadows the {library} module '{top}'",
+                shown.display()
+            ),
+            Vec::new(),
+        );
+    }
+}
+
+/// `PyImportShadowsModule` in a package `__init__`: an import that binds the
+/// name of one of the package's own submodules to something else, so that
+/// `package.name` changes once the submodule itself is imported.
+fn init_submodule_rebinds(db: &Analysis, file: &FileInfo, node: &SyntaxNode, sink: &mut Sink) {
+    let Some(package_dir) = file.path.parent() else {
+        return;
+    };
+    let submodule_of = |name: &str| -> Option<Arc<FileInfo>> {
+        let sub = db.module_relative(file, 1, name)?;
+        let first = sub
+            .path
+            .strip_prefix(package_dir)
+            .ok()?
+            .components()
+            .next()?;
+        let first = Path::new(first.as_os_str());
+        let owned = first.as_os_str() == name
+            || first.file_stem().and_then(|s| s.to_str()) == Some(name)
+                && first.extension().is_some_and(|e| e == "py" || e == "pyi");
+        (owned && sub.id != file.id && !virtual_path(&sub.path)).then_some(sub)
+    };
+    let same = |a: Option<Arc<FileInfo>>, b: &FileInfo| {
+        a.is_some_and(|a| a.id == b.id || a.path == b.path)
+    };
+    let mut report = |alias: &ast::ImportAlias, bound: &str| {
+        let Some(token) = alias.alias().or_else(|| alias.name_token()) else {
+            return;
+        };
+        let package = file.module_name.clone().unwrap_or_else(|| {
+            package_dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+        sink.push(
+            token.text_range(),
+            Severity::Warning,
+            "PyImportShadowsModule",
+            format!("Import binds '{bound}', shadowing the submodule '{package}.{bound}' of this package"),
+            Vec::new(),
+        );
+    };
+    if let Some(import) = ast::ImportStmt::cast(node.clone()) {
+        for alias in import.aliases() {
+            let Some(bound) = alias.bound_name() else {
+                continue;
+            };
+            let Some(sub) = submodule_of(&bound) else {
+                continue;
+            };
+            // `import pkg.sub as sub` binds the submodule itself.
+            let name = if alias.alias().is_some() {
+                alias.name()
+            } else {
+                bound.clone()
+            };
+            if !same(db.module_relative(file, 0, &name), &sub) {
+                report(&alias, &bound);
+            }
+        }
+    } else if let Some(import) = ast::ImportFromStmt::cast(node.clone()) {
+        if import.is_star() {
+            return;
+        }
+        let level = import.level();
+        let module = import.module().map(|m| m.path()).unwrap_or_default();
+        let Some(source) = db.module_relative(file, level, &module) else {
+            return;
+        };
+        for alias in import.aliases() {
+            let Some(bound) = alias.bound_name() else {
+                continue;
+            };
+            let Some(sub) = submodule_of(&bound) else {
+                continue;
+            };
+            let name = alias.name();
+            let full = if module.is_empty() {
+                name.clone()
+            } else {
+                format!("{module}.{name}")
+            };
+            // `from . import sub` binds the submodule; `from .sub import sub`
+            // is the deliberate re-export idiom.
+            if same(db.module_relative(file, level, &full), &sub)
+                || name == bound && same(Some(source.clone()), &sub)
+            {
+                continue;
+            }
+            report(&alias, &bound);
+        }
+    }
+}
+
 fn import_targets(db: &Analysis, file: &FileInfo, node: &SyntaxNode) -> Vec<Arc<FileInfo>> {
     if let Some(import) = ast::ImportStmt::cast(node.clone()) {
         return import
@@ -787,6 +961,40 @@ fn imports(db: &Analysis, file: &Arc<FileInfo>, unused: bool, order: bool, sink:
                 "Cyclic import dependency (partially initialized module may be observed)",
                 Vec::new(),
             );
+        }
+        if let Some(target) = targets
+            .iter()
+            .find(|target| outside_import_roots(db, target))
+        {
+            // Namespace directories are represented by a virtual `__init__.py`.
+            let named = if target.is_package_init() {
+                target.path.parent()
+            } else {
+                Some(target.path.as_path())
+            };
+            let shown = target
+                .module_name
+                .clone()
+                .or_else(|| {
+                    named
+                        .and_then(Path::file_stem)
+                        .map(|s| s.to_string_lossy().into_owned())
+                })
+                .unwrap_or_default();
+            sink.push(
+                node.text_range(),
+                Severity::Warning,
+                "PyModuleNotOnPath",
+                format!(
+                    "Module '{shown}' is not in the project and not on sys.path ({})",
+                    target.path.display()
+                ),
+                Vec::new(),
+            );
+        }
+        shadowing_imports(db, file, &node, sink);
+        if file.is_package_init() && file.scopes.scope(scope).kind == ScopeKind::Module {
+            init_submodule_rebinds(db, file, &node, sink);
         }
         if let Some(import) = ast::ImportFromStmt::cast(node.clone()) {
             if import.is_star() {

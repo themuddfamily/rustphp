@@ -248,6 +248,45 @@ impl ModuleResolver {
         self
     }
 
+    /// Whether `path` lies under a project source root, an interpreter search
+    /// path or a stub library root of the environment owning it. Modules found
+    /// anywhere else were only reachable relative to the importing file.
+    pub fn is_on_import_path(&self, path: &Path) -> bool {
+        [self, self.for_path(path)].into_iter().any(|resolver| {
+            resolver
+                .roots
+                .iter()
+                .chain(&resolver.search_paths)
+                .chain(&resolver.stub_roots)
+                .any(|root| {
+                    path.starts_with(root)
+                        || !self.frozen && path.starts_with(rustpy_core::vfs::normalize_path(root))
+                })
+        })
+    }
+
+    /// The project root that owns `path`, unless an interpreter or stub root
+    /// nested more deeply (a project-local virtualenv) owns it instead.
+    pub fn project_root_of(&self, path: &Path) -> Option<&Path> {
+        let resolver = self.for_path(path);
+        let depth = |root: &PathBuf| root.components().count();
+        let project = resolver
+            .roots
+            .iter()
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| depth(root))?;
+        let library = resolver
+            .search_paths
+            .iter()
+            .chain(&resolver.stub_roots)
+            .filter(|root| path.starts_with(root))
+            .map(depth)
+            .max();
+        library
+            .is_none_or(|library| depth(project) >= library)
+            .then_some(project.as_path())
+    }
+
     pub fn excluded_paths(&self) -> &[PathBuf] {
         &self.excluded
     }
