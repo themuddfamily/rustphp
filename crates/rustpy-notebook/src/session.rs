@@ -389,7 +389,9 @@ impl Bridge {
                         c
                     }
                     _ => {
-                        let mut c = Command::new(&program);
+                        let mut c = rustpy_core::interpreter_launch::interpreter_command(
+                            std::path::Path::new(&program),
+                        );
                         c.args(["-u", "-c", script]);
                         c
                     }

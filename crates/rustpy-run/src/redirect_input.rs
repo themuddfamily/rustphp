@@ -2,7 +2,7 @@
 //! actual file, including EOF and binary data. No shell parses user arguments.
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::OnceLock;
 
 const FLAG: &str = "--rustpy-internal-redirect-stdin";
@@ -57,7 +57,7 @@ fn execute(mut args: impl Iterator<Item = OsString>) -> i32 {
             return 126;
         }
     };
-    let mut command = Command::new(program);
+    let mut command = rustpy_project::interpreter::interpreter_command(Path::new(&program));
     command
         .args(args)
         .stdin(Stdio::from(input))

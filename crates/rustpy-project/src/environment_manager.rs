@@ -4,7 +4,6 @@ use rustpy_core::CancellationToken;
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
-    process::Command,
     time::Duration,
 };
 
@@ -358,7 +357,7 @@ impl Task {
                 let result = (|| {
                     let run = |step: &CommandPlan| -> Result<Vec<u8>, String> {
                         worker_token.check().map_err(|e| e.to_string())?;
-                        let mut cmd = Command::new(&step.program);
+                        let mut cmd = crate::interpreter::interpreter_command(&step.program);
                         cmd.args(&step.args)
                             // A parent terminal's active environment must not
                             // redirect Poetry/Pipenv/PDM into the IDE's own SDK.

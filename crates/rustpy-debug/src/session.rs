@@ -6,7 +6,7 @@ use crate::port::DebugPortLease;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
@@ -447,7 +447,7 @@ impl DebugSession {
         let mut actual_args = debug_args.clone();
         actual_args.splice(module..module + 2, ["-c".into(), bootstrap_source]);
         let (tx, rx) = unbounded();
-        let mut cmd = Command::new(&program);
+        let mut cmd = rustpy_core::interpreter_launch::interpreter_command(&program);
         if !cfg.workflow.inherit_environment {
             cmd.env_clear();
         }
@@ -2482,6 +2482,7 @@ fn startup_failure(code: Option<i32>, output: &[OutputChunk]) -> (String, Option
 #[cfg(test)]
 mod console_io_tests {
     use super::*;
+    use std::process::Command;
 
     fn chunk(kind: OutputKind, text: &str) -> OutputChunk {
         OutputChunk {
@@ -2616,6 +2617,7 @@ mod console_io_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn wait_until(s: &mut DebugSession, pred: impl Fn(&DebugSession) -> bool, secs: u64) -> bool {
         let start = Instant::now();

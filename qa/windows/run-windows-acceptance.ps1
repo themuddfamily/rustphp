@@ -32,6 +32,70 @@ function Norm($p) {
     return $p.TrimEnd('\').ToLowerInvariant()
 }
 
+# wsl.exe attached to this console can leave it without newline auto-return
+# (later lines "staircase"). Every external tool runs with redirected streams
+# and a hidden console of its own, and the console mode is restored after
+# RustPy's own run as well.
+try {
+    Add-Type -Namespace RustPyQa -Name ConsoleMode -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetStdHandle(int n);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool GetConsoleMode(System.IntPtr h, out uint mode);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool SetConsoleMode(System.IntPtr h, uint mode);
+'@ -ErrorAction Stop
+    $consoleModeApi = $true
+} catch { $consoleModeApi = $false }
+function Save-ConsoleMode {
+    if (-not $consoleModeApi) { return $null }
+    $modes = @{}
+    foreach ($n in -10, -11, -12) {
+        $m = [uint32]0
+        if ([RustPyQa.ConsoleMode]::GetConsoleMode([RustPyQa.ConsoleMode]::GetStdHandle($n), [ref]$m)) { $modes[$n] = $m }
+    }
+    return $modes
+}
+function Restore-ConsoleMode($modes) {
+    if (-not $modes) { return }
+    foreach ($n in $modes.Keys) { [void][RustPyQa.ConsoleMode]::SetConsoleMode([RustPyQa.ConsoleMode]::GetStdHandle($n), $modes[$n]) }
+}
+function Quote-Arg([string]$a) {
+    if ($a -and $a -notmatch '[\s"]') { return $a }
+    return '"' + ($a -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+}
+# Runs a tool with no access to this console; returns its stdout (UTF-16LE
+# output, as wsl.exe --list emits, is detected) followed by stderr lines.
+function Invoke-Captured([string]$file, [string[]]$arguments, [int]$timeoutMs = 60000) {
+    $saved = Save-ConsoleMode
+    try {
+        $info = New-Object System.Diagnostics.ProcessStartInfo
+        $info.FileName = $file
+        $info.Arguments = (($arguments | ForEach-Object { Quote-Arg $_ }) -join ' ')
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardInput = $true
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        $p = [System.Diagnostics.Process]::Start($info)
+        $p.StandardInput.Close()
+        $out = New-Object System.IO.MemoryStream
+        $err = New-Object System.IO.MemoryStream
+        $t1 = $p.StandardOutput.BaseStream.CopyToAsync($out)
+        $t2 = $p.StandardError.BaseStream.CopyToAsync($err)
+        if (-not $p.WaitForExit($timeoutMs)) { try { $p.Kill() } catch {} ; return @("timed out after $timeoutMs ms") }
+        [void]$t1.Wait(5000); [void]$t2.Wait(5000)
+        $decode = {
+            param($bytes)
+            if ($bytes.Length -ge 2 -and ($bytes -contains 0)) { [System.Text.Encoding]::Unicode.GetString($bytes) }
+            else { [System.Text.Encoding]::UTF8.GetString($bytes) }
+        }
+        $text = (& $decode $out.ToArray()) + "`n" + (& $decode $err.ToArray())
+        return @($text -split "`r?`n" | ForEach-Object { $_.Trim([char]0, [char]0xFEFF, ' ') } | Where-Object { $_ })
+    } catch {
+        return @("could not run ${file}: $_")
+    } finally {
+        Restore-ConsoleMode $saved
+    }
+}
+
 Note "RustPy Windows acceptance  $(Get-Date -Format s)"
 Note "Windows $([System.Environment]::OSVersion.VersionString)"
 Note ""
@@ -66,10 +130,7 @@ Note "registry (PEP 514): $($registry.Count) installed interpreters"
 $wslTruth = @()
 $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
 if ($wsl) {
-    $old = [Console]::OutputEncoding
-    [Console]::OutputEncoding = [System.Text.Encoding]::Unicode
-    $wslTruth = @(& wsl.exe --list --quiet 2>$null | ForEach-Object { $_.Trim([char]0, [char]0xFEFF, ' ') } | Where-Object { $_ })
-    [Console]::OutputEncoding = $old
+    $wslTruth = @(Invoke-Captured $wsl.Source @('--list', '--quiet'))
     Note "WSL distributions: $($wslTruth -join ', ')"
 } else {
     Note "WSL: not installed (skipping WSL checks)"
@@ -77,7 +138,7 @@ if ($wsl) {
 $probeDistros = if ($Distro.Count) { $Distro } else { $wslTruth }
 $wslPython = @{}
 foreach ($d in $probeDistros) {
-    $v = & wsl.exe --distribution $d --exec python3 --version 2>&1 | Select-Object -First 1
+    $v = Invoke-Captured $wsl.Source @('--distribution', $d, '--exec', 'python3', '--version') | Select-Object -First 1
     $wslPython[$d] = "$v".Trim()
     Note "  $d : python3 -> $($wslPython[$d])"
 }
@@ -87,7 +148,9 @@ Note ""
 if (-not (Test-Path $exe)) { Note "FAIL  windows_acceptance.exe not found next to this script"; exit 1 }
 $exeArgs = @(); foreach ($d in $probeDistros) { $exeArgs += '--distro'; $exeArgs += $d }
 Note "Running RustPy discovery (can take up to a few minutes with several WSL distributions)..."
+$savedMode = Save-ConsoleMode
 $json = & $exe @exeArgs 2>"$here\windows-acceptance-stderr.txt"
+Restore-ConsoleMode $savedMode
 $json | Out-File -Encoding utf8 "$here\windows-acceptance-report.json"
 try { $report = $json | Out-String | ConvertFrom-Json } catch {
     Note "FAIL  could not parse RustPy's report (see windows-acceptance-stderr.txt)"; exit 1
@@ -117,7 +180,13 @@ if ($wsl) {
             $want = $Matches[1]
             Check ($probe.ok -and $probe.version -eq $want) "WSL '$($probe.distro)' python3 probed: RustPy $($probe.version) $($probe.error) vs $want ($($probe.ms) ms)"
         } else {
-            Check (-not $probe.ok) "WSL '$($probe.distro)' has no python3 and RustPy reports it invalid: $($probe.error)"
+            # Invalid for the right reason: the remote python3 is missing or
+            # failed, never a local spawn/adapter failure (e.g. cmd refusing
+            # the probe's arguments: Spawn("batch file arguments are invalid")).
+            $err = "$($probe.error)"
+            $local = $err -match 'Spawn\(|batch file|transport adapter|Required tool|is a batch file'
+            $remote = $err -match 'python3|not found|No such file|\(Failed\)'
+            Check ((-not $probe.ok) -and (-not $local) -and $remote) "WSL '$($probe.distro)' has no python3 ($truth) and RustPy reports the missing remote interpreter, not a local launch failure: $err"
         }
     }
 } else { Note "SKIP  WSL not installed" }

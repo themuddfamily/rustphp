@@ -169,7 +169,7 @@ fn pip_command(interpreter: &Path, args: &[&str]) -> Command {
 }
 
 fn pip_command_raw(interpreter: &Path, args: &[&str]) -> Command {
-    let mut cmd = Command::new(interpreter);
+    let mut cmd = rustpy_core::interpreter_launch::interpreter_command(interpreter);
     cmd.arg("-m").arg("pip");
     cmd.args(args);
     cmd.env("PIP_DISABLE_PIP_VERSION_CHECK", "1");
@@ -234,7 +234,7 @@ pub fn pip_version(interpreter: &Path) -> Result<String> {
 /// in the stdlib directory): pip refuses to install into them unless
 /// `--break-system-packages` is passed; the IDE should suggest a virtualenv.
 pub fn is_externally_managed(interpreter: &Path) -> bool {
-    let mut cmd = Command::new(interpreter);
+    let mut cmd = rustpy_core::interpreter_launch::interpreter_command(interpreter);
     cmd.arg("-c").arg("import os, sys, sysconfig; print(int(os.path.exists(os.path.join(sysconfig.get_path('stdlib'), 'EXTERNALLY-MANAGED')) and sys.prefix == sys.base_prefix))").stdin(Stdio::null());
     cmd.output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
@@ -342,7 +342,7 @@ struct MetadataEntry {
 }
 
 fn metadata_list(interpreter: &Path) -> Result<Vec<InstalledPackage>> {
-    let mut cmd = Command::new(interpreter);
+    let mut cmd = rustpy_core::interpreter_launch::interpreter_command(interpreter);
     cmd.arg("-c")
         .arg(METADATA_SCRIPT)
         .env("PYTHONIOENCODING", "utf-8")

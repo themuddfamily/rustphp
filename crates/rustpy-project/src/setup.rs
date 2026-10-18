@@ -399,7 +399,7 @@ fn run_command(
     cwd: &Path,
     token: &CancellationToken,
 ) -> Result<(), SetupError> {
-    let mut command = std::process::Command::new(program);
+    let mut command = crate::interpreter::interpreter_command(program);
     command
         .args(args)
         .current_dir(cwd)

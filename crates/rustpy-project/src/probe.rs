@@ -178,7 +178,7 @@ pub fn command_output(mut command: Command, timeout: Duration) -> Result<Vec<u8>
 }
 
 pub fn probe_output(path: &Path, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
-    let mut command = Command::new(path);
+    let mut command = crate::interpreter::interpreter_command(path);
     command.args(args);
     command_output(command, timeout).ok()
 }

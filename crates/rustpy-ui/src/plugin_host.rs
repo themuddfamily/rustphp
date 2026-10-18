@@ -951,7 +951,7 @@ mod tests {
             ..Default::default()
         };
         let (program, args, cwd, env) = RunSession::command_for(&cfg, None, project);
-        let out = std::process::Command::new(&program)
+        let out = rustpy_core::interpreter_launch::interpreter_command(&program)
             .args(&args)
             .current_dir(&cwd)
             .envs(&env)

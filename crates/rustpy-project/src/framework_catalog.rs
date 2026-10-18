@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    process::Command,
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -103,7 +102,7 @@ pub fn capture(
     let (installed, interpreter_valid, marker_environment) = if let Some(known) = known {
         known
     } else {
-        let mut command = Command::new(interpreter);
+        let mut command = crate::interpreter::interpreter_command(interpreter);
         command
             .args(["-I", "-c", PACKAGES])
             .current_dir(root)
@@ -137,7 +136,7 @@ pub fn capture(
     };
 
     if django {
-        let mut command = Command::new(interpreter);
+        let mut command = crate::interpreter::interpreter_command(interpreter);
         command
             .arg("-c")
             .arg(DJANGO)
@@ -165,7 +164,7 @@ pub fn capture(
     }
     if file.extension().is_some_and(|extension| extension == "py") && !cancel.is_cancelled() {
         // Inspect actual registered framework metadata, never invoke endpoints.
-        let mut command = Command::new(interpreter);
+        let mut command = crate::interpreter::interpreter_command(interpreter);
         command
             .args(["-c", WEB])
             .arg(root)
@@ -194,7 +193,7 @@ pub fn capture(
     catalog.marker_environment = marker_environment;
     catalog.interpreter_valid = interpreter_valid;
     if pytest && !cancel.is_cancelled() {
-        let mut command = Command::new(interpreter);
+        let mut command = crate::interpreter::interpreter_command(interpreter);
         command
             .arg("-m")
             .arg("pytest")

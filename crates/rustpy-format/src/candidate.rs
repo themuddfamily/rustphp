@@ -244,7 +244,7 @@ fn run(
     config: &ExternalFormatter<'_>,
     token: &CancellationToken,
 ) -> Result<Vec<u8>, CandidateError> {
-    let mut command = Command::new(config.python);
+    let mut command = rustpy_core::interpreter_launch::interpreter_command(config.python);
     command.args(["-m", config.formatter]);
     command.args(formatter_arguments(config.formatter, None)?);
     command.args(parse_arguments(config.extra_args)?);

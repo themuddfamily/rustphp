@@ -381,7 +381,7 @@ impl IdeApp {
              cwd: PathBuf,
              inherit: bool,
              env: &std::collections::BTreeMap<String, String>| {
-                let mut command = std::process::Command::new(program);
+                let mut command = rustpy_core::interpreter_launch::interpreter_command(program);
                 if !inherit {
                     command.env_clear();
                 }

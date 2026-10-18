@@ -16,7 +16,7 @@ pub fn import_report(path: &Path, python: &Path, root: &Path) -> anyhow::Result<
     {
         return Ok(serde_json::from_slice(&std::fs::read(path)?)?);
     }
-    let output = std::process::Command::new(python)
+    let output = rustpy_project::interpreter::interpreter_command(python)
         .arg(helper(root)?)
         .arg(
             if path
@@ -87,7 +87,7 @@ pub fn save_report(
     let source = root.join(".rustpy/profiles/export.json");
     let script = helper(root)?;
     std::fs::write(&source, serde_json::to_vec(report)?)?;
-    let output = std::process::Command::new(python)
+    let output = rustpy_project::interpreter::interpreter_command(python)
         .arg(script)
         .arg("--rustpy-save")
         .arg(&source)

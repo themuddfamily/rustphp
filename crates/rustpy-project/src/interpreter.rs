@@ -1,7 +1,10 @@
 //! Python interpreter discovery and introspection (roadmap §2.12).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+pub use rustpy_core::interpreter_launch::{
+    interpreter_command, interpreter_invocation, try_interpreter_command,
+};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -172,10 +175,12 @@ pub(crate) fn probe_detailed_with_timeout(
     kind: &str,
     timeout: Duration,
 ) -> Result<InterpreterMetadata, InvalidInterpreter> {
-    let mut command = Command::new(path);
-    command.args(["-I", "-c", PROBE]);
-    let result = crate::probe::command_output(command, timeout)
-        .map_err(|e| format!("{e:?}"))
+    let result = try_interpreter_command(path)
+        .map_err(|e| e.to_string())
+        .and_then(|mut command| {
+            command.args(["-I", "-c", PROBE]);
+            crate::probe::command_output(command, timeout).map_err(|e| format!("{e:?}"))
+        })
         .and_then(|out| decode_metadata(path, kind, &out))
         .map_err(|reason| InvalidInterpreter {
             path: path.into(),
@@ -318,7 +323,7 @@ fn run_in_dir_with_timeout(
     dir: &Path,
     timeout: Duration,
 ) -> Option<Vec<u8>> {
-    let mut command = Command::new(path);
+    let mut command = interpreter_command(path);
     command.args(args).current_dir(dir);
     crate::probe::command_output(command, timeout).ok()
 }

@@ -2,7 +2,6 @@
 //! Python `re` module so the result matches the interpreter exactly.
 
 use std::path::Path;
-use std::process::Command;
 
 use serde::Deserialize;
 
@@ -50,7 +49,7 @@ pub fn test_match(
     flags: &str,
     text: &str,
 ) -> anyhow::Result<MatchResult> {
-    let output = Command::new(interpreter)
+    let output = rustpy_core::interpreter_launch::interpreter_command(interpreter)
         .arg("-c")
         .arg(SCRIPT)
         .arg(pattern)

@@ -201,7 +201,7 @@ pub fn registry(
                 }
             }
             let _scratch = Scratch(scratch.clone());
-            let mut command = std::process::Command::new(&key.python);
+            let mut command = crate::interpreter::interpreter_command(&key.python);
             command
                 .args(["-c", REGISTRY])
                 .arg(&key.source)

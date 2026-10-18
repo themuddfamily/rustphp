@@ -6,7 +6,7 @@ use crate::process_tree::ProcessTree;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -147,7 +147,7 @@ impl Streamed {
         stdin: Stdio,
         inherit_environment: bool,
     ) -> anyhow::Result<Streamed> {
-        let mut cmd = Command::new(python);
+        let mut cmd = rustpy_project::interpreter::interpreter_command(python);
         if !inherit_environment {
             cmd.env_clear();
         }

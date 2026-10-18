@@ -5,7 +5,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
@@ -519,7 +519,7 @@ fn run_coverage_with(
 ) -> Result<(), String> {
     let (program, prefix) =
         coverage_prefix(python, cwd, options).map_err(|error| error.to_string())?;
-    let mut child = Command::new(program)
+    let mut child = rustpy_project::interpreter::interpreter_command(&program)
         .args(prefix)
         .args(args)
         .current_dir(cwd)

@@ -5,7 +5,6 @@ use super::*;
 use std::{
     fs,
     io::Write,
-    process::Command,
     sync::{
         atomic::{AtomicU64, Ordering},
         Mutex,
@@ -109,7 +108,7 @@ print(json.dumps(checker.report.items))
         .interpreter
         .as_ref()
         .ok_or("Select a Python interpreter for full pycodestyle coverage")?;
-    let mut command = Command::new(interpreter);
+    let mut command = rustpy_core::interpreter_launch::interpreter_command(interpreter.as_ref());
     command.args(["-I", "-S", "-c", script]).arg(&input.0);
     let (stdout, _stderr) = rustpy_project::native_skeleton::supervised_tool(
         &mut command,

@@ -5,7 +5,7 @@ use rustpy_core::{ProgressReporter, TaskError, TaskResult};
 use std::{
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     time::{Duration, Instant},
 };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +126,7 @@ fn reader(input: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>>
 }
 pub fn capture(plan: Plan, progress: &ProgressReporter) -> TaskResult<Artifact> {
     progress.check()?;
-    let mut command = Command::new(&plan.program);
+    let mut command = rustpy_core::interpreter_launch::interpreter_command(&plan.program);
     command
         .args(&plan.arguments)
         .current_dir(plan.output.parent().unwrap_or(Path::new(".")))

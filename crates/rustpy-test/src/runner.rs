@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -77,7 +77,7 @@ pub fn trial_available(interpreter: &Path) -> bool {
 }
 
 fn run_ok(program: &Path, args: &[&str], timeout: Duration) -> bool {
-    let Ok(mut child) = Command::new(program)
+    let Ok(mut child) = rustpy_core::interpreter_launch::interpreter_command(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -813,7 +813,7 @@ impl TestRun {
             .collect::<Vec<_>>()
             .join(" ");
 
-        let mut cmd = Command::new(interpreter);
+        let mut cmd = rustpy_core::interpreter_launch::interpreter_command(interpreter);
         if !options.inherit_environment {
             cmd.env_clear();
         }

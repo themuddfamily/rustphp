@@ -60,7 +60,7 @@ impl PipTask {
                 (c, line)
             }
             crate::PackageManager::Pip => {
-                let mut c = Command::new(interpreter);
+                let mut c = rustpy_core::interpreter_launch::interpreter_command(interpreter);
                 c.arg("-u").arg("-m").arg("pip");
                 c.args(args);
                 c.arg("--no-input");
