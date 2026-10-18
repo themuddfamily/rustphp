@@ -175,6 +175,30 @@ impl Source {
                 };
                 pairs.insert("Server".into(), server);
             }
+        } else if self.dialect == Dialect::Oracle {
+            // Oracle's ODBC driver ignores Server/Port/Database and resolves
+            // only DBQ (a TNS alias or EZConnect `//host:port/service`).
+            // An explicit DBQ option is left exactly as the user wrote it.
+            if !pairs.keys().any(|k| k.eq_ignore_ascii_case("DBQ")) {
+                let dbq = if !host.is_empty() {
+                    let host = if host.contains(':') && !host.starts_with('[') {
+                        format!("[{host}]")
+                    } else {
+                        host.to_string()
+                    };
+                    let port = if port > 0 {
+                        format!(":{port}")
+                    } else {
+                        String::new()
+                    };
+                    format!("//{host}{port}/{}", self.database)
+                } else {
+                    self.database.clone()
+                };
+                if !dbq.is_empty() {
+                    pairs.insert("DBQ".into(), dbq);
+                }
+            }
         } else {
             if !host.is_empty() {
                 pairs.insert("Server".into(), host.into());
@@ -183,7 +207,7 @@ impl Source {
                 pairs.insert("Port".into(), port.to_string());
             }
         }
-        if !self.database.is_empty() {
+        if !self.database.is_empty() && self.dialect != Dialect::Oracle {
             pairs.insert("Database".into(), self.database.clone());
         }
         if !self.user.is_empty() {
@@ -377,6 +401,7 @@ pub fn dialect_literal(value: &Value, d: Dialect) -> Result<String> {
         return Ok(match d {
             Dialect::Postgres | Dialect::Redshift => format!("decode('{hex}','hex')"),
             Dialect::SqlServer => format!("0x{hex}"),
+            Dialect::Oracle => format!("HEXTORAW('{hex}')"),
             _ => format!("X'{hex}'"),
         });
     }

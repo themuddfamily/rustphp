@@ -275,9 +275,27 @@ fn configured_oracle_catalog_out_inout_and_implicit_result_roundtrip() {
     );
     request(&mut owner.session, Request::Commit);
     request(&mut owner.session, Request::AutoCommit(false));
-    query(&mut owner.session, "SET TRANSACTION READ ONLY".into());
-    let Reply::Results(rows) = query(&mut owner.session, format!("SELECT n FROM {table}")) else {
-        panic!("read-only SELECT must succeed");
+    // A read-only snapshot may predate the just-created table's dictionary
+    // SCN (ORA-01466); that is genuine Oracle behaviour, so retry briefly.
+    let settle = Instant::now() + Duration::from_secs(30);
+    let rows = loop {
+        query(&mut owner.session, "SET TRANSACTION READ ONLY".into());
+        match request_outcome(
+            &mut owner.session,
+            Request::Query {
+                sql: format!("SELECT n FROM {table}"),
+                limit: 20,
+            },
+        )
+        .expect("read-only SELECT completes")
+        {
+            Reply::Results(rows) => break rows,
+            Reply::Error(error) if error.contains("ORA-01466") && Instant::now() < settle => {
+                request(&mut owner.session, Request::Rollback);
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            _ => panic!("read-only SELECT must succeed (diagnostic suppressed)"),
+        }
     };
     assert!(rows.iter().any(|(_, result)| result
         .rows
