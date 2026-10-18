@@ -146,10 +146,32 @@ pub fn decode_metadata(
     })
 }
 
+/// Hard limit for one interpreter introspection; the child is killed and
+/// reaped when it is exceeded.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// True for a Microsoft Store app-execution alias (`.../WindowsApps/python.exe`)
+/// seen from a Unix host such as WSL. These zero-byte reparse stubs often block
+/// waiting for the Store instead of running Python, so discovery skips them.
+pub fn is_foreign_app_execution_alias(path: &Path) -> bool {
+    !cfg!(windows)
+        && path
+            .components()
+            .any(|c| c.as_os_str().eq_ignore_ascii_case("WindowsApps"))
+}
+
 pub fn probe_detailed(path: &Path, kind: &str) -> Result<InterpreterMetadata, InvalidInterpreter> {
+    probe_detailed_with_timeout(path, kind, PROBE_TIMEOUT)
+}
+
+fn probe_detailed_with_timeout(
+    path: &Path,
+    kind: &str,
+    timeout: Duration,
+) -> Result<InterpreterMetadata, InvalidInterpreter> {
     let mut command = Command::new(path);
     command.args(["-I", "-c", PROBE]);
-    let result = crate::probe::command_output(command, Duration::from_secs(8))
+    let result = crate::probe::command_output(command, timeout)
         .map_err(|e| format!("{e:?}"))
         .and_then(|out| decode_metadata(path, kind, &out))
         .map_err(|reason| InvalidInterpreter {
@@ -231,6 +253,7 @@ fn all_candidates(project_root: Option<&Path>, allow_tools: bool) -> Vec<(PathBu
             out.push(c);
         }
     }
+    out.retain(|(p, _)| !is_foreign_app_execution_alias(p));
     dedup_candidates(out)
 }
 
@@ -316,7 +339,7 @@ pub fn candidate_paths_in(
 ) -> Vec<(PathBuf, String)> {
     let mut out: Vec<(PathBuf, String)> = Vec::new();
     let mut push = |p: PathBuf, kind: &str| {
-        if p.is_file() && !out.iter().any(|(q, _)| q == &p) {
+        if p.is_file() && !is_foreign_app_execution_alias(&p) && !out.iter().any(|(q, _)| q == &p) {
             out.push((p, kind.to_string()));
         }
     };
@@ -1149,4 +1172,74 @@ pub fn discovery_receiver(
         // The dropped reply sender completes the owner's receive as disconnected.
     }
     receiver
+}
+
+#[cfg(all(test, unix))]
+mod probe_timeout_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn executable(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Regression: a Windows Store alias run from WSL hung for hours holding an
+    /// inherited build lock. A probe must be killed and reaped at its timeout.
+    #[test]
+    fn hung_interpreter_probe_times_out_and_child_is_reaped() {
+        let temp = tempfile::tempdir().unwrap();
+        let python = temp.path().join("bin/python");
+        let pid_file = temp.path().join("python.pid");
+        executable(
+            &python,
+            &format!(
+                "#!/bin/sh\necho $$ > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nexec sleep 600\n",
+                pid_file.display()
+            ),
+        );
+        let started = std::time::Instant::now();
+        let error = probe_detailed_with_timeout(&python, "system", Duration::from_millis(1500))
+            .unwrap_err();
+        assert!(error.reason.contains("TimedOut"), "{error:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "{:?}",
+            started.elapsed()
+        );
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // The probe reaped its child: the pid no longer exists at all.
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        if alive {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(!alive, "hung probe child {pid} survived the probe");
+    }
+
+    #[test]
+    fn windows_store_aliases_are_not_candidates_on_unix() {
+        let temp = tempfile::tempdir().unwrap();
+        let apps = temp
+            .path()
+            .join("mnt/c/Users/u/AppData/Local/Microsoft/WindowsApps");
+        let alias = apps.join("python.exe");
+        executable(&alias, "");
+        let real = temp.path().join("usr/bin/python3");
+        executable(&real, "#!/bin/sh\n");
+        let path = std::env::join_paths([&apps, real.parent().unwrap()])
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let home = temp.path().join("home");
+        let found = candidate_paths_in(None, &home, &|key| (key == "PATH").then(|| path.clone()));
+        assert!(found.iter().any(|(p, _)| p == &real), "{found:?}");
+        assert!(!found.iter().any(|(p, _)| p == &alias), "{found:?}");
+        assert!(is_foreign_app_execution_alias(&alias));
+        assert!(!is_foreign_app_execution_alias(&real));
+    }
 }

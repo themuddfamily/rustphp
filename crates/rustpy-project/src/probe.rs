@@ -13,6 +13,68 @@ pub enum ProbeError {
     InvalidOutput,
 }
 
+/// Highest descriptor number the fallback descriptor sweep visits.
+#[cfg(unix)]
+fn inherited_fd_scan_limit() -> libc::c_int {
+    let max = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
+    if max <= 0 {
+        4096
+    } else {
+        max.min(65_536) as libc::c_int
+    }
+}
+
+/// Runs in the forked probe child before `exec`:
+///
+/// * Linux: the child is killed when the thread that spawned it dies, so a
+///   probe can never outlive a caller whose process exits mid-probe (the child
+///   is in its own process group, so terminal signals do not reach it).
+/// * Every descriptor >= 3 is marked close-on-exec. Rust opens its own
+///   descriptors with `CLOEXEC`, but descriptors inherited from whoever
+///   started this process (for example a build lock held through `flock`)
+///   are not, and a hung interpreter would otherwise keep them open. Marking
+///   instead of closing keeps std's exec-error pipe working.
+#[cfg(unix)]
+fn harden_probe_child(parent: libc::pid_t, fd_limit: libc::c_int) {
+    unsafe {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGKILL as libc::c_ulong,
+                0,
+                0,
+                0,
+            );
+            if libc::getppid() != parent {
+                // The caller died between fork and prctl.
+                libc::_exit(127);
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let _ = parent;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
+            if libc::syscall(
+                libc::SYS_close_range,
+                3 as libc::c_uint,
+                libc::c_uint::MAX,
+                CLOSE_RANGE_CLOEXEC,
+            ) == 0
+            {
+                return;
+            }
+        }
+        for fd in 3..fd_limit {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+            }
+        }
+    }
+}
+
 /// Drains stdout while the child runs, so a full pipe cannot deadlock a probe.
 /// Both output size and runtime are bounded; every child is reaped.
 pub fn command_output(mut command: Command, timeout: Duration) -> Result<Vec<u8>, ProbeError> {
@@ -24,6 +86,16 @@ pub fn command_output(mut command: Command, timeout: Duration) -> Result<Vec<u8>
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+        let parent = unsafe { libc::getpid() };
+        let fd_limit = inherited_fd_scan_limit();
+        // SAFETY: the hook runs between fork and exec and only makes
+        // async-signal-safe calls (prctl, getppid, syscall, fcntl, _exit).
+        unsafe {
+            command.pre_exec(move || {
+                harden_probe_child(parent, fd_limit);
+                Ok(())
+            });
+        }
     }
     #[cfg(windows)]
     {
@@ -124,6 +196,26 @@ mod tests {
                     .unwrap();
             }
             Ok("timeout") => std::thread::sleep(Duration::from_secs(20)),
+            #[cfg(target_os = "linux")]
+            Ok("abandon") => {
+                // The caller process exits while its probe is still running.
+                let pid_file = std::env::var("RUSTPY_METADATA_PROBE_PIDFILE").unwrap();
+                let script = format!(
+                    "echo $$ > '{pid_file}.tmp'; mv '{pid_file}.tmp' '{pid_file}'; exec sleep 600"
+                );
+                std::thread::spawn(move || {
+                    let mut command = Command::new("/bin/sh");
+                    command.args(["-c", &script]);
+                    let _ = command_output(command, Duration::from_secs(120));
+                });
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !Path::new(&std::env::var("RUSTPY_METADATA_PROBE_PIDFILE").unwrap()).exists()
+                    && Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                std::process::exit(0);
+            }
             #[cfg(windows)]
             Ok("no-window") => {
                 #[link(name = "kernel32")]
@@ -158,6 +250,65 @@ mod tests {
             .unwrap()
             .contains("ACTUAL_METADATA_CHILD_NO_CONSOLE"));
     }
+    /// Gone, or a zombie already orphaned to init (which reaps it).
+    #[cfg(target_os = "linux")]
+    fn process_gone(pid: i32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Err(_) => true,
+            Ok(stat) => stat
+                .rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn probe_child_does_not_inherit_non_cloexec_descriptors() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("cargo.lock");
+        std::fs::write(&lock, b"").unwrap();
+        let path = std::ffi::CString::new(lock.to_str().unwrap()).unwrap();
+        // Like a descriptor inherited from `flock`: open without O_CLOEXEC.
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY) };
+        assert!(fd >= 3);
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            &format!("if [ -e /proc/$$/fd/{fd} ]; then echo open; else echo closed; fi"),
+        ]);
+        let output = command_output(command, Duration::from_secs(10));
+        unsafe { libc::close(fd) };
+        assert_eq!(String::from_utf8(output.unwrap()).unwrap().trim(), "closed");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn probe_child_dies_with_an_exiting_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("probe.pid");
+        let mut caller = child("abandon");
+        caller
+            .env("RUSTPY_METADATA_PROBE_PIDFILE", &pid_file)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let status = caller.status().unwrap();
+        assert!(status.success());
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !process_gone(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let gone = process_gone(pid);
+        if !gone {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(gone, "probe child {pid} outlived its exited caller");
+    }
+
     #[test]
     fn drains_large_output_without_pipe_deadlock_and_reaps_timeouts() {
         assert_eq!(
