@@ -21,7 +21,7 @@ fn tool_command(
     } else {
         PathBuf::from(name)
     };
-    let mut command = Command::new(program);
+    let mut command = rustpy_core::interpreter_launch::interpreter_command(&program);
     command.current_dir(root);
     let args = rustpy_format::candidate::parse_arguments(&options.arguments)?;
     // The save transaction owns publication; tool options cannot opt into an

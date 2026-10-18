@@ -434,7 +434,8 @@ impl RunSession {
             stdin: None,
             redirected_input: false,
         };
-        let mut cmd = Command::new(program);
+        // A RustPy remote wrapper starts its adapter Python directly.
+        let mut cmd = rustpy_project::interpreter::interpreter_command(program);
         if !inherit_environment {
             cmd.env_clear();
         }
@@ -749,6 +750,8 @@ impl RunSession {
             redirected_input: false,
         };
         session.redirected_input = input.is_some();
+        let (program, args) = &launch_parts(program, args);
+        let (program, args) = (program.as_path(), args.as_slice());
         let result = (|| -> anyhow::Result<PtySession> {
             let redirected = input
                 .map(|input| crate::redirect_input::command(program, args, input))
@@ -1098,6 +1101,22 @@ pub fn config_stdin(cfg: &RunConfig, project_root: &Path) -> Option<Stdio> {
 /// A bare program name (`black`) looked up on `PATH` the way the shell would,
 /// including `PATHEXT` on Windows (`black.cmd`); paths and unknown names are
 /// returned as they are, so the spawn error names what the user typed.
+/// Program and arguments that start `program` with `args`. On Windows a
+/// RustPy remote-interpreter wrapper (`remote-<key>.cmd`) becomes its adapter
+/// Python plus `-I <adapter.py>`, so no argument is re-parsed by cmd.
+pub fn launch_parts(program: &Path, args: &[String]) -> (PathBuf, Vec<String>) {
+    let (launcher, leading) = rustpy_project::interpreter::interpreter_invocation(program);
+    if leading.is_empty() {
+        return (launcher, args.to_vec());
+    }
+    let mut all: Vec<String> = leading
+        .into_iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    all.extend_from_slice(args);
+    (launcher, all)
+}
+
 pub fn resolve_program(program: &Path) -> PathBuf {
     if program.components().count() == 1 && !program.is_absolute() {
         if let Ok(found) = which::which(program) {

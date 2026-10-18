@@ -2,6 +2,7 @@
 //! This adds no production retry, startup hook or changed existing deadline.
 use super::*;
 use std::io::{BufRead, BufReader};
+use std::process::Command;
 
 struct ExternalListener(std::process::Child);
 

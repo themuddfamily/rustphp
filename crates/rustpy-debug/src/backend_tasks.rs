@@ -21,7 +21,7 @@ pub struct BackendTask {
 impl BackendTask {
     pub fn install(interpreter: PathBuf) -> Self {
         Self::spawn(move |cancel| {
-            let mut command = Command::new(&interpreter);
+            let mut command = rustpy_core::interpreter_launch::interpreter_command(&interpreter);
             command.args(["-m", "pip", "install", "debugpy"]);
             rustpy_project::native_skeleton::supervised_tool(
                 &mut command,

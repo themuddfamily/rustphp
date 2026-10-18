@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -39,7 +39,7 @@ impl Client {
         root_uri: &str,
         initialization: Value,
     ) -> io::Result<Self> {
-        let mut command = Command::new(program);
+        let mut command = rustpy_project::interpreter::interpreter_command(program);
         command
             .args(args)
             .current_dir(root)

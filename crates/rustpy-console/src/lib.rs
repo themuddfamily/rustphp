@@ -18,7 +18,7 @@ mod history;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -268,7 +268,7 @@ impl ConsoleSession {
             rustpy_debug::scientific::PLOT_SOURCE,
         )?;
 
-        let mut cmd = Command::new(&params.interpreter);
+        let mut cmd = rustpy_core::interpreter_launch::interpreter_command(&params.interpreter);
         if !params.inherit_environment {
             cmd.env_clear();
         }

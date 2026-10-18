@@ -263,7 +263,7 @@ pub struct CommandPlan {
 }
 impl CommandPlan {
     pub fn start(self) -> Result<PipTask> {
-        let mut command = std::process::Command::new(&self.program);
+        let mut command = rustpy_core::interpreter_launch::interpreter_command(&self.program);
         command
             .args(&self.args)
             .current_dir(&self.cwd)

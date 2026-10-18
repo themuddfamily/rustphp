@@ -677,7 +677,7 @@ pub fn parse_command_help(output: &str) -> CommandHelp {
 /// Runs `manage.py help [args]` with the project interpreter (bounded time and
 /// output). Executes project code, so callers must check project trust.
 pub fn query_help(python: &Path, root: &Path, facet: &Facet, args: &[&str]) -> Option<String> {
-    let mut command = std::process::Command::new(python);
+    let mut command = crate::interpreter::interpreter_command(python);
     command
         .arg(facet.manage(root))
         .arg("help")

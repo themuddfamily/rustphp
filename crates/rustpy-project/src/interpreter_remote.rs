@@ -645,28 +645,37 @@ raise SystemExit(subprocess.call([config['tool']] + args, cwd=c['project_root'])
 "#
     );
     std::fs::write(&adapter, script).map_err(|e| e.to_string())?;
-    // cmd's percent expansion applies to the generated command itself. All
-    // externally supplied target values live in JSON, never batch syntax.
-    let batch_quote = |p: &Path| -> Result<String, String> {
-        let text = p.to_string_lossy();
-        if text.contains(['"', '\n', '\r']) {
-            return Err("Unsupported adapter path".into());
-        }
-        Ok(format!("\"{}\"", text.replace('%', "%%")))
-    };
+    // The .cmd stays for external consumers (a path users can paste into a
+    // terminal). RustPy itself never spawns it: `interpreter_command`
+    // recognises this exact format and starts the adapter Python directly.
     let wrapper = directory.join(format!("remote-{key}.cmd"));
     std::fs::write(
         &wrapper,
-        format!(
-            "@echo off\r\n{} -I {} %*\r\n",
-            batch_quote(&adapter_python)?,
-            batch_quote(&adapter)?
-        ),
+        windows_wrapper_contents(&adapter_python, &adapter)?,
     )
     .map_err(|e| e.to_string())?;
     std::fs::write(directory.join(format!("remote-{key}.json")), bytes)
         .map_err(|e| e.to_string())?;
     Ok(wrapper)
+}
+
+/// The batch wrapper text for a Windows remote interpreter. cmd's percent
+/// expansion applies to the generated command itself; all externally supplied
+/// target values live in JSON, never batch syntax. Must stay in the format
+/// `rustpy_core::interpreter_launch::parse_remote_wrapper` recognises.
+fn windows_wrapper_contents(adapter_python: &Path, adapter: &Path) -> Result<String, String> {
+    let batch_quote = |p: &Path| -> Result<String, String> {
+        let text = p.to_str().ok_or("Unsupported adapter path")?;
+        if text.contains(['"', '\n', '\r']) {
+            return Err("Unsupported adapter path".into());
+        }
+        Ok(format!("\"{}\"", text.replace('%', "%%")))
+    };
+    Ok(format!(
+        "@echo off\r\n{} -I {} %*\r\n",
+        batch_quote(adapter_python)?,
+        batch_quote(adapter)?
+    ))
 }
 
 /// Windows emits distribution names as UTF-16LE; this lists registrations only,
@@ -705,6 +714,21 @@ pub fn registered_wsl_distributions() -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_windows_wrapper_is_recognised_and_bypasses_cmd() {
+        use rustpy_core::interpreter_launch::parse_remote_wrapper;
+        let key = "ab".repeat(32);
+        let directory = r"C:\Users\A 100%\AppData\RustPy\adapters";
+        let python = Path::new(r"C:\Program Files\Python 3.12 (x%PATH%)\python.exe");
+        let adapter = format!(r"{directory}\remote-{key}.py");
+        let text = windows_wrapper_contents(python, Path::new(&adapter)).unwrap();
+        let launch = parse_remote_wrapper(&format!(r"{directory}\remote-{key}.cmd"), &text)
+            .expect("the generated wrapper must be recognised");
+        assert_eq!(launch.python, python);
+        assert_eq!(launch.adapter, Path::new(&adapter));
+        assert!(windows_wrapper_contents(Path::new("C:\\a\"b\\python.exe"), python).is_err());
+    }
     #[test]
     fn legacy_remote_records_remain_unchanged_and_invalid_resource_limits_refuse() {
         let legacy = serde_json::json!({"kind":"docker","target":"local-python","python":"/usr/local/bin/python","project_root":"/work"});

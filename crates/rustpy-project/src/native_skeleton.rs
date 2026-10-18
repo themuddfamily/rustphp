@@ -141,7 +141,7 @@ pub fn prepare_and_produce(
 ) -> Result<Artifact> {
     let interpreter_sha256 = fingerprint_file(interpreter, cancel)?;
     let module_sha256 = fingerprint_file(module_path, cancel)?;
-    let mut command = Command::new(interpreter);
+    let mut command = crate::interpreter::interpreter_command(interpreter);
     command.args(["-I", "-S", "-c", "import json,sys,sysconfig;print(json.dumps({'version':'.'.join(map(str,sys.version_info[:3])),'cache_tag':sys.implementation.cache_tag,'soabi':sysconfig.get_config_var('SOABI') or ''}))"]).env_clear().current_dir(library_root);
     let (output, _) = supervised(&mut command, cancel, DEADLINE, MAX_OUTPUT)?;
     #[derive(Deserialize)]
@@ -266,7 +266,7 @@ pub fn produce(request: &Request, cancel: &CancellationToken) -> Result<Artifact
         "module outside canonical admitted library root"
     );
     cancel.check()?;
-    let mut command = Command::new(&request.interpreter);
+    let mut command = crate::interpreter::interpreter_command(&request.interpreter);
     command
         .args(["-I", "-S", "-c", include_str!("introspect.py")])
         .arg(serde_json::to_string(request)?)

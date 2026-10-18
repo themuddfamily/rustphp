@@ -2,7 +2,7 @@
 use std::{
     io::{Read, Write},
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -37,7 +37,7 @@ impl ProcessTask {
         let cwd = cwd.to_owned();
         std::thread::spawn(move || {
             let result = (|| -> Result<String, String> {
-                let mut command = Command::new(program);
+                let mut command = rustpy_core::interpreter_launch::interpreter_command(&program);
                 command
                     .args(args)
                     .current_dir(cwd)

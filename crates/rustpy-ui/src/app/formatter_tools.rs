@@ -140,7 +140,9 @@ impl IdeApp {
         let python = interpreter
             .map(|i| i.path.clone())
             .unwrap_or_else(|| PathBuf::from("python3"));
-        let mut command = Command::new(executable.map(Path::new).unwrap_or(&python));
+        let mut command = rustpy_core::interpreter_launch::interpreter_command(
+            executable.map(Path::new).unwrap_or(&python),
+        );
         if executable.is_none() {
             command.args(["-m", tool]);
         }

@@ -270,7 +270,7 @@ fn external_format(snap: &Snapshot, formatter: &str, text: &str) -> HResult<Opti
             .split_whitespace()
             .map(str::to_string),
     );
-    let mut child = std::process::Command::new(&python)
+    let mut child = rustpy_core::interpreter_launch::interpreter_command(python.as_ref())
         .args(&args)
         .current_dir(std::env::temp_dir())
         .stdin(std::process::Stdio::piped())
