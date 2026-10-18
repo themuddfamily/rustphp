@@ -1719,6 +1719,8 @@ mod tests {
         let file = db.file_for_path(&path).unwrap();
         let mut inputs = inputs();
         inputs.inspections.project_symbols = Arc::new(symbols);
+        // The module-constant naming rule is opt-in; it supplies the problems.
+        inputs.inspections.style.check_constants = true;
         let started = Instant::now();
         let full = analyze_file(&db, &file, &inputs, &CancellationToken::new()).unwrap();
         let total = started.elapsed();
