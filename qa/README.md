@@ -56,3 +56,22 @@ rerunning with `RUSTPY_UPDATE_SNAPSHOTS=1`. Review golden diffs like code: inten
 UI changes (including new Settings pages in the tree) update them, regressions do not.
 Goldens are not committed yet: they are generated and reviewed at the final
 verification stage, with the resource caps in AGENTS.md and an isolated `TMPDIR`.
+
+## Screen-reader acceptance (Orca, Linux)
+
+`qa/accessibility/orca_acceptance.sh` runs the debug (or `RUSTPY_A11Y_PROFILE=release`)
+binary under Orca on a private Xvfb display inside `dbus-run-session`, so the user's
+display and accessibility bus are never touched. Speech-dispatcher output goes to the
+ALSA `null` device; what Orca *would* speak is read from its `--debug-file`
+(`SPEECH OUTPUT:` lines). Real X key events (xdotool) drive the editor, the Project
+tree, editor tabs and Settings › Accessibility (including its "Test notification
+announcement" live region); after each step the script also queries AT-SPI for the
+focused object (role, name, states) and finally audits the whole tree for unnamed
+interactive widgets. Results land in `$TMPDIR/orca-*/` (`report.json`,
+`orca-debug.out`, `atspi-tree.txt`, `rustpy.log`; `RUSTPY_A11Y_SHOTS=1` adds a
+screenshot per step). Needs `orca at-spi2-core speech-dispatcher
+speech-dispatcher-espeak-ng python3-gi gir1.2-atspi-2.0 xvfb xdotool` (openbox optional).
+
+    TMPDIR=/tmp/rustpy-work/tmp qa/accessibility/orca_acceptance.sh
+
+NVDA (Windows) and VoiceOver (macOS) are not covered.

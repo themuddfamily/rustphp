@@ -46,6 +46,10 @@ impl IdeApp {
             self.window_title = title.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
+        // The accessible window name: without it AT-SPI exposes an unnamed
+        // frame and Orca announces only "frame" on window activation.
+        let name = self.window_title.clone();
+        ctx.accesskit_node_builder(egui::accesskit_root_id(), |root| root.set_label(name));
     }
 
     pub(super) fn editor_file_breadcrumb(&mut self, ui: &mut egui::Ui, index: usize, title: &str) {

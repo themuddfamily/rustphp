@@ -740,6 +740,11 @@ impl ProjectTree {
     }
 
     /// The widget that holds the tree's keyboard focus.
+    /// Painted row of the primary selection in the current pass (accessibility).
+    fn active_row_key() -> egui::Id {
+        Self::focus_id().with("active-row")
+    }
+
     pub fn focus_id() -> egui::Id {
         egui::Id::new("project_tree_focus")
     }
@@ -1335,6 +1340,14 @@ impl ProjectTree {
                     self.row(ui, theme, &style, row, &mut action, focused);
                 }
             });
+        let active = ui
+            .ctx()
+            .data_mut(|data| {
+                let active = data.get_temp::<egui::Id>(Self::active_row_key());
+                data.remove::<egui::Id>(Self::active_row_key());
+                active
+            });
+        crate::a11y::tree(ui.ctx(), focus.id, "Project", active);
         if ui.input(|input| input.pointer.any_released()) {
             self.drag_paths.clear();
         }
@@ -1685,6 +1698,19 @@ impl ProjectTree {
         let selected = self.selected.as_deref() == Some(entry.path.as_path())
             || self.selected_paths.contains(&entry.path);
         let expanded = expandable && self.expanded.contains(&entry.path);
+        // Screen readers: each painted row is a tree item, and the primary
+        // selection is the tree's active descendant (the tree keeps focus).
+        crate::a11y::tree_item(
+            &resp,
+            &entry.name,
+            depth + 1,
+            expandable.then_some(expanded),
+            selected,
+        );
+        if self.selected.as_deref() == Some(entry.path.as_path()) {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(Self::active_row_key(), resp.id));
+        }
         if !selected {
             if let Some(color) = self.scope_colors.get(&entry.path) {
                 ui.painter()
@@ -2558,6 +2584,51 @@ mod tests {
             repeat: false,
             modifiers: Modifiers::NONE,
         }
+    }
+
+    /// Screen readers see a named Tree whose active descendant is the
+    /// selected TreeItem row (the tree itself keeps the keyboard focus).
+    #[test]
+    fn selection_is_the_trees_active_descendant() {
+        let (root, mut tree) = project("a11y-active-π");
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.enable_accesskit();
+        let frame = |tree: &mut ProjectTree, events| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    tree.ui(ui, &UiTheme::dark(), &Keymap::default_keymap(), true);
+                },
+            );
+            let update = output.platform_output.accesskit_update.clone().unwrap();
+            output.drop_without_applying_deltas();
+            update
+        };
+        tree.selected = Some(root.join("main.py"));
+        tree.request_focus();
+        frame(&mut tree, vec![]);
+        let update = frame(&mut tree, vec![]);
+        let tree_node = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == ProjectTree::focus_id().accesskit_id())
+            .expect("tree node")
+            .1
+            .clone();
+        assert_eq!(tree_node.role(), egui::accesskit::Role::Tree);
+        assert_eq!(tree_node.label(), Some("Project"));
+        let active = tree_node.active_descendant().expect("selected row");
+        let row = &update.nodes.iter().find(|(id, _)| *id == active).unwrap().1;
+        assert_eq!(row.role(), egui::accesskit::Role::TreeItem);
+        assert_eq!(row.label(), Some("main.py"));
+        assert!(row.is_selected() == Some(true));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

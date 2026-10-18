@@ -46,6 +46,12 @@ pub fn split_hint(hint: &str) -> (String, Option<String>) {
     (hint.to_string(), None)
 }
 
+/// Names a widget that egui leaves unnamed (an unlabelled `ComboBox`: pass
+/// its `InnerResponse::response.id`); call after it was shown.
+pub fn name(ctx: &egui::Context, id: egui::Id, label: &str) {
+    ctx.accesskit_node_builder(id, |node| node.set_label(label));
+}
+
 /// A button drawn with the painter (the × that closes a tab).
 pub fn button(resp: &egui::Response, label: &str) {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
@@ -107,14 +113,38 @@ pub fn tree(ctx: &egui::Context, id: egui::Id, label: &str, active: Option<egui:
 }
 
 /// A stable non-focusable polite live region, linked to its actual owner.
+///
+/// egui attaches a node it has not seen this pass to its nearest registered
+/// ancestor (the root for this synthetic id), so the region is detached from
+/// the root before it is linked to `owner`: a node listed under two parents
+/// (or twice under one) makes the platform adapter (accesskit_consumer) panic
+/// with "TreeUpdate includes duplicate child" as soon as a screen reader
+/// activates the tree.
 pub fn announce(ctx: &egui::Context, owner: egui::Id, text: &str) {
     let id = owner.with("announcement");
-    ctx.accesskit_node_builder(owner, |node| node.push_child(id.accesskit_id()));
+    let child = id.accesskit_id();
+    ctx.accesskit_node_builder(owner, |_| ());
     ctx.accesskit_node_builder(id, |node| {
         node.set_role(Role::Status);
         node.set_label(text);
         node.set_live(egui::accesskit::Live::Polite);
         node.set_live_atomic();
+    });
+    ctx.accesskit_node_builder(egui::accesskit_root_id(), |root| {
+        if root.children().contains(&child) {
+            let kept: Vec<_> = root
+                .children()
+                .iter()
+                .copied()
+                .filter(|c| *c != child)
+                .collect();
+            root.set_children(kept);
+        }
+    });
+    ctx.accesskit_node_builder(owner, |node| {
+        if !node.children().contains(&child) {
+            node.push_child(child);
+        }
     });
 }
 
@@ -242,6 +272,51 @@ fn context_menu_with_key<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every node has one parent, as the platform adapter requires: a live
+    /// region listed under its owner and also under the root made
+    /// accesskit_consumer panic ("TreeUpdate includes duplicate child") the
+    /// moment Orca enabled the tree.
+    #[test]
+    fn announcement_region_has_exactly_one_parent() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let owner = egui::Id::new("announcing-owner");
+        for _ in 0..2 {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let resp = ui.interact(
+                    egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 10.0)),
+                    owner,
+                    egui::Sense::click(),
+                );
+                announce(ui.ctx(), resp.id, "Line 1, column 1");
+                // A second announcement in the same pass replaces the text only.
+                announce(ui.ctx(), resp.id, "Line 1, column 2");
+            });
+            let update = output.platform_output.accesskit_update.as_ref().unwrap();
+            let region = owner.with("announcement").accesskit_id();
+            let mut seen = std::collections::HashSet::new();
+            for (_, node) in &update.nodes {
+                for child in node.children() {
+                    assert!(seen.insert(*child), "duplicate child {child:?}");
+                }
+            }
+            let parents: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.children().contains(&region))
+                .map(|(id, _)| *id)
+                .collect();
+            assert_eq!(parents, vec![owner.accesskit_id()]);
+            let label = update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == region)
+                .and_then(|(_, n)| n.label().map(str::to_owned));
+            assert_eq!(label.as_deref(), Some("Line 1, column 2"));
+            output.drop_without_applying_deltas();
+        }
+    }
 
     #[test]
     fn context_fallback_is_unbound_while_run_chord_is_preserved() {

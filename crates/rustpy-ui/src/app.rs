@@ -8395,7 +8395,7 @@ impl IdeApp {
                         theme.text_disabled
                     })),
                 )
-                .on_hover_text("Stop (Ctrl+F2)")
+                .icon_hint("Stop (Ctrl+F2)")
                 .clicked()
             {
                 let ctx2 = ui.ctx().clone();
@@ -8415,12 +8415,12 @@ impl IdeApp {
             {
                 self.run_action(false);
             }
-            if ui.button("◕").on_hover_text("Run with Coverage").clicked() {
+            if ui.button("◕").icon_hint("Run with Coverage").clicked() {
                 self.launch_selected_or_context(false, crate::run_context::RunMode::Coverage);
             }
             if ui
                 .button("◴")
-                .on_hover_text("Profile selected configuration")
+                .icon_hint("Profile selected configuration")
                 .clicked()
             {
                 self.launch_selected_or_context(false, crate::run_context::RunMode::Profile);
@@ -8452,7 +8452,7 @@ impl IdeApp {
             let label = selected
                 .clone()
                 .unwrap_or_else(|| "Current File".to_string());
-            egui::ComboBox::from_id_salt("run_config_combo")
+            let combo = egui::ComboBox::from_id_salt("run_config_combo")
                 .selected_text(label)
                 .width(200.0)
                 .show_ui(ui, |ui| {
@@ -8513,6 +8513,7 @@ impl IdeApp {
                         self.dialog = Dialog::RunConfigurations;
                     }
                 });
+            crate::a11y::name(ui.ctx(), combo.response.id, "Run configuration");
         });
     }
 
