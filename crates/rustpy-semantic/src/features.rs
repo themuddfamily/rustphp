@@ -2048,7 +2048,11 @@ pub fn inlay_hints(
     let inf = Inferer::new(db);
     let root = file.parse.syntax_node();
     let mut out = Vec::new();
-    for node in root.descendants() {
+    for (index, node) in root.descendants().enumerate() {
+        // Hints of a cancelled run are discarded (see `with_cancellation`).
+        if index % 256 == 0 && crate::infer::ambient_cancelled() {
+            break;
+        }
         match node.kind() {
             SyntaxKind::CALL_EXPR if params => {
                 let Some(call) = ast::CallExpr::cast(node.clone()) else {

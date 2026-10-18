@@ -212,14 +212,11 @@ pub(crate) fn scope_of_node(file: &FileInfo, node: &SyntaxNode) -> rustpy_semant
 
 /// Token exactly at `range`, if any.
 pub(crate) fn token_at(root: &SyntaxNode, range: TextRange) -> Option<rustpy_syntax::SyntaxToken> {
-    root.token_at_offset(range.start())
+    let at = rustpy_syntax::token_at_offset(root, range.start());
+    at.clone()
         .right_biased()
         .filter(|t| t.text_range() == range)
-        .or_else(|| {
-            root.token_at_offset(range.start())
-                .left_biased()
-                .filter(|t| t.text_range() == range)
-        })
+        .or_else(|| at.left_biased().filter(|t| t.text_range() == range))
 }
 
 /// Where a statement can be inserted at the start of a block (after the
@@ -397,7 +394,11 @@ pub fn inspect_cancellable(
     let suppressions = Suppressions::new(file);
     out.retain(|p| !suppressions.is_suppressed(&p.diagnostic));
     deprecation::drop_removed_module_duplicates(&mut out);
-    for p in &mut out {
+    for (index, p) in out.iter_mut().enumerate() {
+        // A file can have thousands of problems: stay responsive to edits.
+        if index % 64 == 0 {
+            token.check()?;
+        }
         p.fixes
             .extend(suppress::fixes(&suppressions, file, &p.diagnostic));
     }

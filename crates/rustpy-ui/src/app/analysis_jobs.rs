@@ -1690,6 +1690,66 @@ mod tests {
         );
     }
 
+    /// An edit ends the run in flight promptly in a large project whose
+    /// active module has thousands of problems (the performance driver's
+    /// workload: 5k module-level bindings, each a naming problem). The
+    /// per-problem suppression fixes once ran for a quarter of the run
+    /// without a cancellation checkpoint (a linear token lookup per problem).
+    #[test]
+    fn cancellation_ends_runs_promptly_in_a_large_project() {
+        use std::time::Duration;
+        const FILES: usize = 5000;
+        let root = Path::new("/large-project");
+        let db = Arc::new(Analysis::for_project(root));
+        let mut symbols = Vec::with_capacity(FILES);
+        for n in 0..FILES {
+            let package = format!("package_{:04}", n / 100);
+            db.set_file_text(
+                &root.join(&package).join(format!("module_{n:06}.py")),
+                &format!("def compute_{n}(value: int) -> int:\n    return value + {n}\n"),
+            );
+            symbols.push((format!("compute_{n}"), format!("{package}.module_{n:06}")));
+        }
+        let text: String = (0..5000)
+            .map(|i| format!("value_{i:04} = {i}\n"))
+            .chain(["result = value + compute_1\n".to_string()])
+            .collect();
+        let path = root.join("active.py");
+        db.set_file_text(&path, &text);
+        let file = db.file_for_path(&path).unwrap();
+        let mut inputs = inputs();
+        inputs.inspections.project_symbols = Arc::new(symbols);
+        let started = Instant::now();
+        let full = analyze_file(&db, &file, &inputs, &CancellationToken::new()).unwrap();
+        let total = started.elapsed();
+        assert!(full.diagnostics.len() > 5000, "{}", full.diagnostics.len());
+        // Cancel at points spread over a run: each ends soon after.
+        let bound = Duration::from_millis(100).max(total / 5);
+        let mut worst = Duration::ZERO;
+        for step in 0..10u32 {
+            let token = CancellationToken::new();
+            let worker = {
+                let (db, file, inputs, token) =
+                    (db.clone(), file.clone(), inputs.clone(), token.clone());
+                std::thread::spawn(move || {
+                    let result = analyze_file(&db, &file, &inputs, &token);
+                    (result.is_err(), Instant::now())
+                })
+            };
+            std::thread::sleep(total * step / 10);
+            let cancelled = Instant::now();
+            token.cancel();
+            let (stopped, ended) = worker.join().unwrap();
+            if stopped {
+                worst = worst.max(ended.saturating_duration_since(cancelled));
+            }
+        }
+        assert!(
+            worst < bound,
+            "cancellation took {worst:?} (bound {bound:?}, full run {total:?})"
+        );
+    }
+
     /// A realistic module of about `lines` lines: classes, methods, calls,
     /// comprehensions, f-strings and a few unresolved names.
     fn big_module(lines: usize) -> String {
