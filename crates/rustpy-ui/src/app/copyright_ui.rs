@@ -1,5 +1,6 @@
 //! Copyright profile editor and the active-document Update Copyright action.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_settings::copyright::{
     self, CommentStyle, CopyrightProfile, CopyrightScope, UpdatePolicy, Variables,
 };
@@ -35,7 +36,7 @@ impl IdeApp {
             }
         }
         ui.horizontal(|ui| {
-            ui.label("Default profile");
+            let default_profile_label = ui.label("Default profile");
             let current = settings.default_profile.as_deref().unwrap_or("None");
             egui::ComboBox::from_id_salt("copyright-default")
                 .selected_text(current)
@@ -48,7 +49,8 @@ impl IdeApp {
                             &profile.name,
                         );
                     }
-                });
+                })
+                .combo_labelled(&default_profile_label);
             if ui.button("Add profile").clicked() {
                 let mut index = 1;
                 while settings
@@ -76,7 +78,7 @@ impl IdeApp {
                     ui.selectable_value(&mut profile.policy,UpdatePolicy::ReplaceOrAdd,"Replace existing or add missing");
                     ui.selectable_value(&mut profile.policy,UpdatePolicy::AddMissingOnly,"Add missing only");
                     ui.selectable_value(&mut profile.policy,UpdatePolicy::UpdateExistingOnly,"Update existing only");
-                });
+                }).combo_named(crate::i18n::tr_static("Update policy"));
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut profile.style,CommentStyle::Line,"Line comments");
                     ui.selectable_value(&mut profile.style,CommentStyle::Block,"Block comments");
@@ -127,7 +129,8 @@ impl IdeApp {
                                 &profile.name,
                             );
                         }
-                    });
+                    })
+                    .combo_named(crate::i18n::tr_static("Profile"));
             });
         }
         if let Some(i) = remove {

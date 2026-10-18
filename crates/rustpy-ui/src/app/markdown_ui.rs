@@ -1,5 +1,6 @@
 //! Markdown editor, native/browser previews and owned export sessions.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::{
     markdown_view::{PreviewEvent, Resources},
     markdown_workspace as md,
@@ -422,7 +423,8 @@ impl IdeApp {
                             Split::Below,
                             "Preview below",
                         );
-                    });
+                    })
+                    .combo_named(crate::i18n::tr_static("Preview layout"));
                 ui.checkbox(&mut self.settings.markdown.sync_scroll, "Sync scroll");
             }
         });

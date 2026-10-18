@@ -3,6 +3,7 @@
 //! draw the scripts the chosen font lacks.
 
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::fonts::{self, BUNDLED_EDITOR_FONT};
 
 /// Text that shows the font, its ligatures and the fallback scripts.
@@ -16,6 +17,7 @@ fn family_combo(
     value: &mut String,
     names: Option<&[String]>,
     default: (&str, &str),
+    name_label: &egui::Response,
 ) -> bool {
     let is_default = |v: &str| v.trim().is_empty() || v.trim().eq_ignore_ascii_case(default.0);
     let label = if is_default(value) {
@@ -47,7 +49,8 @@ fn family_combo(
                     }
                 }
             }
-        });
+        })
+        .combo_labelled(name_label);
     *value != before
 }
 
@@ -60,9 +63,9 @@ impl IdeApp {
         let names = fonts::family_names(!show_all);
         let e = &mut self.settings.editor;
         egui::Grid::new("font_grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-            ui.label("Font");
+            let font_label = ui.label("Font");
             ui.horizontal(|ui| {
-                family_combo(ui, "editor_font_family", &mut e.font_family, names.as_deref(), (BUNDLED_EDITOR_FONT, "rustphp Mono (bundled)"));
+                family_combo(ui, "editor_font_family", &mut e.font_family, names.as_deref(), (BUNDLED_EDITOR_FONT, "rustphp Mono (bundled)"), &font_label);
                 if ui.checkbox(&mut show_all, "Show non-monospaced fonts").changed() {
                     ui.data_mut(|d| d.insert_temp(show_all_id, show_all));
                 }
@@ -137,13 +140,14 @@ impl IdeApp {
     pub(super) fn ui_font_row(&mut self, ui: &mut egui::Ui) {
         let names = fonts::family_names(false);
         ui.horizontal(|ui| {
-            ui.label("UI font");
+            let font_label = ui.label("UI font");
             family_combo(
                 ui,
                 "ui_font_family",
                 &mut self.settings.appearance.ui_font_family,
                 names.as_deref(),
                 ("", "Default"),
+                &font_label,
             );
         });
         let family = self.settings.appearance.ui_font_family.trim().to_string();

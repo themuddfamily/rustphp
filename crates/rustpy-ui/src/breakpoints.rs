@@ -1,6 +1,7 @@
 //! Line and exception breakpoints of the open project (roadmap §3.3): their
 //! properties, gutter glyphs, workspace persistence and what the debugger gets.
 
+use crate::a11y::AccessibleCombo;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -614,7 +615,7 @@ pub fn properties_ui(
     });
     ui.checkbox(&mut bp.metadata.log_stack, "Log stack trace");
     ui.horizontal(|ui| {
-        ui.label("Suspend policy");
+        let suspend_label = ui.label("Suspend policy");
         use rustpy_settings::debugger_workspace::SuspendPolicy;
         egui::ComboBox::from_id_salt("bp_suspend_policy")
             .selected_text(format!("{:?}", bp.metadata.suspend_policy))
@@ -630,7 +631,8 @@ pub fn properties_ui(
                         format!("{policy:?}"),
                     );
                 }
-            });
+            })
+            .combo_labelled(&suspend_label);
     });
     ui.label(
         "Thread suspension policy applies to the session because debugpy configures it globally.",

@@ -1,5 +1,6 @@
 //! Notebook actions preserve the captured notebook authority and UTF-8 cell boundaries.
 use super::*;
+use crate::a11y::AccessibleCombo;
 impl IdeApp {
     pub(super) fn notebook_process_labels(&self) -> Vec<String> {
         let mut owners = std::collections::HashSet::new();
@@ -93,7 +94,8 @@ impl IdeApp {
                         crate::i18n::tr_static(kind),
                     );
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Connection type"));
         for (label, value) in [
             ("Default server URL", &mut settings.server_url),
             ("CA PEM file", &mut settings.ca_file),

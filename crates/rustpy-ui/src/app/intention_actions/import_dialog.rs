@@ -1,5 +1,6 @@
 //! Stateful import choices retain the initiating document/version/caret.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_analysis::intentions::import_actions::{self, ImportRequest};
 
 pub(super) struct ImportDialog {
@@ -150,7 +151,7 @@ impl IdeApp {
                 }
                 ImportRequest::Install { distribution } => {
                     ui.label(format!("Package: {distribution}"));
-                    ui.label("Python interpreter");
+                    let interpreter_label = ui.label("Python interpreter");
                     egui::ComboBox::from_id_salt("import-interpreter")
                         .selected_text(&dialog.interpreter)
                         .show_ui(ui, |ui| {
@@ -164,9 +165,10 @@ impl IdeApp {
                                     );
                                 }
                             }
-                        });
+                        })
+                        .combo_labelled(&interpreter_label);
                     ui.text_edit_singleline(&mut dialog.interpreter);
-                    ui.label("Version (empty installs latest)");
+                    let version_label = ui.label("Version (empty installs latest)");
                     egui::ComboBox::from_id_salt("import-version")
                         .selected_text(if dialog.value.is_empty() {
                             "Latest"
@@ -178,7 +180,8 @@ impl IdeApp {
                             for version in &dialog.versions {
                                 ui.selectable_value(&mut dialog.value, version.clone(), version);
                             }
-                        });
+                        })
+                        .combo_labelled(&version_label);
                     ui.text_edit_singleline(&mut dialog.value);
                     if dialog.versions_rx.is_some() {
                         crate::a11y::spinner(ui);

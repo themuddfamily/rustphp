@@ -6,9 +6,14 @@
 //! are in `netsec_ui`.
 
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::i18n::tr_static;
 use egui::FontId;
 use rustpy_highlight::{highlight_python, HighlightTag, TextStyle};
+
+#[cfg(test)]
+#[path = "settings_accessibility_tests.rs"]
+mod accessibility_tests;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum SettingsPage {
@@ -1287,6 +1292,7 @@ impl IdeApp {
                     ok = true;
                 }
             });
+        crate::a11y::trap_window_focus(ctx, response.as_ref());
         if ok || !open {
             if let Some(response) = response {
                 self.dialog_workspace
@@ -1578,7 +1584,7 @@ impl IdeApp {
                             ui.checkbox(&mut ai.remember_api_key, "Remember").on_hover_text("Keep the key in the password safe; otherwise it is forgotten when RustPy exits");
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Model:");
+                            let model_label = ui.label("Model:");
                             let current = if ai.model.is_empty() { rustpy_ai::DEFAULT_MODEL.to_string() } else { ai.model.clone() };
                             egui::ComboBox::from_id_salt("ai_model").selected_text(rustpy_ai::model_label(&current).to_string()).show_ui(ui, |ui| {
                                 for m in rustpy_ai::KNOWN_MODELS {
@@ -1586,7 +1592,7 @@ impl IdeApp {
                                         ai.model = m.id.to_string();
                                     }
                                 }
-                            });
+                            }).combo_labelled(&model_label);
                             ui.add(egui::TextEdit::singleline(&mut ai.model).hint_text("or a custom model id").desired_width(200.0));
                         });
                         ui.horizontal(|ui| {
@@ -1674,6 +1680,8 @@ impl IdeApp {
                 }
             });
         });
+        // Settings is modal: Tab and Shift+Tab cycle through its controls only.
+        crate::a11y::trap_window_focus(ctx, response.as_ref());
         if ok || apply || cancel || !open {
             if let Some(response) = response {
                 self.dialog_workspace
@@ -2104,7 +2112,7 @@ impl IdeApp {
             &self.keymap,
         );
         ui.horizontal(|ui| {
-            ui.label("Keymap:");
+            let keymap_label = ui.label("Keymap:");
             let current = if self.settings.keymap.is_empty() {
                 "Default".to_string()
             } else {
@@ -2124,7 +2132,8 @@ impl IdeApp {
                             pick = Some(n);
                         }
                     }
-                });
+                })
+                .combo_labelled(&keymap_label);
             if let Some(n) = pick {
                 // The user's own changes carry over to the new preset (saved by Apply / OK).
                 self.settings.switch_keymap(&n);
@@ -2378,7 +2387,7 @@ impl IdeApp {
         };
         let mut shape = old_shape;
         ui.horizontal(|ui| {
-            ui.label("Caret shape");
+            let caret_label = ui.label("Caret shape");
             egui::ComboBox::from_id_salt("caret_shape")
                 .selected_text(format!("{shape:?}"))
                 .show_ui(ui, |ui| {
@@ -2395,7 +2404,8 @@ impl IdeApp {
                             e.block_caret = false;
                         }
                     }
-                });
+                })
+                .combo_labelled(&caret_label);
         });
         ui.horizontal(|ui| {
             ui.label("Caret width / underscore thickness (px)");
@@ -2673,7 +2683,7 @@ impl IdeApp {
             );
         });
         ui.horizontal(|ui| {
-            ui.label("Scheme:");
+            let scheme_label = ui.label("Scheme:");
             let mut names: Vec<String> = ColorScheme::builtin_names()
                 .iter()
                 .map(|s| s.to_string())
@@ -2691,7 +2701,8 @@ impl IdeApp {
                             }
                         }
                     }
-                });
+                })
+                .combo_labelled(&scheme_label);
             ui.add(
                 egui::TextEdit::singleline(&mut self.settings_ui.scheme_save_name)
                     .hint_text("New scheme name")
@@ -2857,7 +2868,7 @@ impl IdeApp {
         }
         self.python_style_page(ui);
         ui.horizontal(|ui| {
-            ui.label("Line separator for new files");
+            let separator_label = ui.label("Line separator for new files");
             egui::ComboBox::from_id_salt("new-file-line-separator-style")
                 .selected_text(&self.settings.editor.preferences.new_line_separator)
                 .show_ui(ui, |ui| {
@@ -2868,7 +2879,8 @@ impl IdeApp {
                             crate::i18n::tr_static(value),
                         );
                     }
-                });
+                })
+                .combo_labelled(&separator_label);
         });
         let e = &mut self.settings.editor;
         ui.heading("Tabs and Indents");
@@ -3098,7 +3110,7 @@ impl IdeApp {
         }
         ui.collapsing("Style, naming, documentation and metrics",|ui|{
             let style=&mut i.style;
-            egui::ComboBox::from_id_salt("style_backend").selected_text(&style.pep8_backend).show_ui(ui,|ui|{for value in ["auto","builtin","external"]{ui.selectable_value(&mut style.pep8_backend,value.into(),crate::i18n::tr_static(value));}});
+            egui::ComboBox::from_id_salt("style_backend").selected_text(&style.pep8_backend).show_ui(ui,|ui|{for value in ["auto","builtin","external"]{ui.selectable_value(&mut style.pep8_backend,value.into(),crate::i18n::tr_static(value));}}).combo_named(tr_static("PEP 8 backend"));
             ui.label("Auto: complete bundled pycodestyle through the trusted project interpreter; Rust checks when no interpreter is available.");
             let mut ignore=style.pep8_ignore.join(",");ui.horizontal(|ui|{ui.label("Ignored E/W codes or prefixes");if ui.text_edit_singleline(&mut ignore).changed(){style.pep8_ignore=ignore.split(',').map(str::trim).filter(|s|!s.is_empty()).map(String::from).collect();}});
             let mut ignore=style.naming_ignore.join(",");ui.horizontal(|ui|{ui.label("Ignored naming conventions: names");if ui.text_edit_singleline(&mut ignore).changed(){style.naming_ignore=ignore.split(',').map(str::trim).filter(|s|!s.is_empty()).map(String::from).collect();}});
@@ -3106,7 +3118,7 @@ impl IdeApp {
             for(value,label)in[(&mut style.ignore_overrides,"Exempt actual inherited overrides"),(&mut style.check_constants,"Module constants must use UPPER_CASE"),(&mut style.doc_modules,"Module docstrings"),(&mut style.doc_classes,"Class docstrings"),(&mut style.doc_functions,"Function docstrings"),(&mut style.doc_methods,"Method docstrings"),(&mut style.doc_private,"Include private elements"),(&mut style.single_quoted_docstrings,"Triple-double-quoted docstrings"),(&mut style.mandatory_encoding,"Mandatory encoding declaration"),(&mut style.missing_shebang,"Require Python shebang"),(&mut style.non_ascii_identifiers,"Report non-ASCII identifiers"),(&mut style.non_ascii_comments,"Report non-ASCII comments"),(&mut style.trailing_comma,"Require multiline trailing commas"),(&mut style.duplicate_code,"Project-wide duplicated fragments")]{ui.checkbox(value,crate::i18n::tr_static(label));}
             ui.label("Function metric limits (0 disables); duplicate minima remain positive");
             for(value,label)in[(&mut style.max_arguments,"Arguments"),(&mut style.max_branches,"Branches"),(&mut style.max_returns,"Returns"),(&mut style.max_statements,"Statements"),(&mut style.max_locals,"Locals"),(&mut style.duplicate_min_lines,"Duplicate minimum lines"),(&mut style.duplicate_min_tokens,"Duplicate minimum tokens")]{ui.horizontal(|ui|{ui.label(crate::i18n::tr_static(label));ui.add(egui::DragValue::new(value).range(0..=10000));});}
-            egui::ComboBox::from_id_salt("inspection_quote_style").selected_text(&style.quote_style).show_ui(ui,|ui|{for value in ["code_style","preserve","single","double"]{ui.selectable_value(&mut style.quote_style,value.into(),crate::i18n::tr_static(value));}});
+            egui::ComboBox::from_id_salt("inspection_quote_style").selected_text(&style.quote_style).show_ui(ui,|ui|{for value in ["code_style","preserve","single","double"]{ui.selectable_value(&mut style.quote_style,value.into(),crate::i18n::tr_static(value));}}).combo_named(tr_static("Quote style"));
         });
         ui.heading("Python");
         ui.checkbox(
@@ -3141,7 +3153,7 @@ impl IdeApp {
         );
         ui.add_enabled_ui(i.grammar, |ui| {
             use rustpy_grammar::policy::{Category, Language};
-            ui.label("Grammar language");
+            let grammar_label = ui.label("Grammar language");
             egui::ComboBox::from_id_salt("grammar-language")
                 .selected_text(Language::from_key(&i.grammar_language).map_or_else(
                     |_| i.grammar_language.clone(),
@@ -3155,7 +3167,8 @@ impl IdeApp {
                             language.label(),
                         );
                     }
-                });
+                })
+                .combo_labelled(&grammar_label);
             ui.small("Built-in English rules are shared by both locales.");
             for category in Category::ALL {
                 let mut enabled = !i

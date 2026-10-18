@@ -1,6 +1,7 @@
 //! Generate selections are captured from the current document, never inferred
 //! from display labels or reapplied to a different tab after a popup opens.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_refactor::generation::{
     self, ClassTarget, InheritedMethod, Property, Request, TestSubject,
 };
@@ -454,7 +455,8 @@ impl IdeApp {
                                                 &field.name,
                                             );
                                         }
-                                    });
+                                    })
+                                    .combo_named(crate::i18n::tr_static("Property field"));
                                 ui.checkbox(&mut property.getter, "Getter");
                                 ui.checkbox(&mut property.setter, "Setter");
                                 ui.checkbox(&mut property.deleter, "Deleter");
@@ -518,7 +520,8 @@ impl IdeApp {
                                             crate::i18n::tr_static(name),
                                         );
                                     }
-                                });
+                                })
+                                .combo_named(crate::i18n::tr_static("Test framework"));
                             let mut directory = target_dir.to_string_lossy().into_owned();
                             ui.label("Target directory");
                             if ui.text_edit_singleline(&mut directory).changed() {

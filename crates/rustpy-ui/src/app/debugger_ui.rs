@@ -3,6 +3,7 @@
 //! settings, the stepping actions, and debugger values in the editor.
 
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::breakpoints::{properties_ui, BreakpointPopup, BreakpointsDialog, LineBp, Selection};
 use crate::debug_editor::quick_evaluate_expression;
 use crate::editor::view::InlineValue;
@@ -844,7 +845,7 @@ impl IdeApp {
         ui.checkbox(&mut workspace.django, "Django template debugging");
         ui.checkbox(&mut workspace.jinja, "Jinja template debugging");
         ui.horizontal(|ui| {
-            ui.label("Qt support");
+            let qt_label = ui.label("Qt support");
             egui::ComboBox::from_id_salt("debug_qt")
                 .selected_text(&workspace.qt_support)
                 .show_ui(ui, |ui| {
@@ -855,7 +856,8 @@ impl IdeApp {
                             crate::i18n::tr_static(value),
                         );
                     }
-                });
+                })
+                .combo_labelled(&qt_label);
         });
         ui.checkbox(
             &mut workspace.use_cython,
@@ -891,7 +893,7 @@ impl IdeApp {
             "Jump to source on suspension",
         );
         ui.horizontal(|ui| {
-            ui.label("Variable loading");
+            let loading_label = ui.label("Variable loading");
             use rustpy_settings::debugger_workspace::LoadingPolicy;
             egui::ComboBox::from_id_salt("debug_loading")
                 .selected_text(format!("{:?}", workspace.loading))
@@ -903,7 +905,8 @@ impl IdeApp {
                     ] {
                         ui.selectable_value(&mut workspace.loading, policy, format!("{policy:?}"));
                     }
-                });
+                })
+                .combo_labelled(&loading_label);
         });
         ui.horizontal(|ui| {
             ui.label("Children per page");

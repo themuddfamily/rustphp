@@ -1,5 +1,6 @@
 //! Browser profiles, editor browser bar and genuine embedded preview ownership.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::{
     web_browser_workspace::{self as browser, Launch},
     web_preview_host::{Event, Host},
@@ -712,7 +713,8 @@ impl IdeApp {
                         for (id, name) in profiles {
                             ui.selectable_value(&mut self.web_preview.url.profile, id, name);
                         }
-                    });
+                    })
+                    .combo_named(crate::i18n::tr_static("Browser profile"));
                 if let Err(error) = browser::validated_url(&self.web_preview.url.value) {
                     ui.label(error);
                 }
@@ -760,7 +762,8 @@ impl IdeApp {
                         &profile.name,
                     );
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Default browser"));
         ui.checkbox(
             &mut settings.editor_bar,
             "Show browser bar in HTML and Markdown editors",

@@ -1,5 +1,6 @@
 //! Retain every measured run's process and report when a second run starts.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::run_anything::StopItem;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,7 +261,8 @@ impl IdeApp {
                         chosen = Some(retained.owner.id);
                     }
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Run session"));
         if let Some(id) = chosen {
             self.select_measurement(id);
         }

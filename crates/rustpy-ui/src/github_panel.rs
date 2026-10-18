@@ -1,4 +1,5 @@
 //! Pull requests, account management and explicit outbound action composers.
+use crate::a11y::AccessibleCombo;
 use crate::theme::UiTheme;
 use rustpy_settings::github::{GitHubSettings, Provider};
 use rustpy_vcs::github::*;
@@ -365,7 +366,8 @@ impl Workspace {
                             events.push(Event::SelectAccount(account.id.clone()));
                         }
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("GitHub account"));
             ui.label("Repository");
             ui.add(
                 egui::TextEdit::singleline(&mut self.repository)
@@ -821,7 +823,7 @@ impl Workspace {
                     events.push(Event::Accounts);
                 }
                 ui.horizontal(|ui| {
-                    ui.label("Organization");
+                    let organization_label = ui.label("Organization");
                     ui.text_edit_singleline(&mut self.organization);
                     egui::ComboBox::from_id_salt("github-orgs")
                         .selected_text("Choose organization")
@@ -833,7 +835,8 @@ impl Workspace {
                                     organization,
                                 );
                             }
-                        });
+                        })
+                        .combo_labelled(&organization_label);
                     if ui.button("Load organizations").clicked() {
                         events.push(Event::Organizations);
                     }

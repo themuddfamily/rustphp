@@ -5,6 +5,7 @@
 //! › Notifications decides per group how a notification pops up (balloon,
 //! sticky balloon, tool window balloon, no popup) and whether it is logged.
 
+use crate::a11y::AccessibleCombo;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -598,7 +599,8 @@ impl NotificationCenter {
                             self.filter = Some(g.clone());
                         }
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Group"));
             let silenced = self.settings.silenced_groups();
             if !silenced.is_empty() {
                 ui.menu_button(crate::i18n::tr_static("Balloons Off"), |ui| {

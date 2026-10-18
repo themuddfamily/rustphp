@@ -1,6 +1,7 @@
 //! Services tool window: run configurations grouped by type, running
 //! processes, debug session, test runs and terminals.
 
+use crate::a11y::AccessibleCombo;
 use std::time::Duration;
 
 use egui::{Sense, Vec2};
@@ -495,7 +496,8 @@ impl ServicesPanel {
                     ui.selectable_value(&mut self.grouping, Grouping::Type, "Group by type");
                     ui.selectable_value(&mut self.grouping, Grouping::Status, "Group by status");
                     ui.selectable_value(&mut self.grouping, Grouping::Flat, "Flat list");
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Group by"));
             ui.checkbox(&mut self.show_finished, "Show finished");
         });
         let speed = crate::tool_tabs::type_to_filter(

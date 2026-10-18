@@ -1,5 +1,6 @@
 //! Code Style scheme management and shared formatter preferences.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_settings::code_style_schemes::Scheme;
 #[derive(Default)]
 pub(super) struct State {
@@ -28,7 +29,7 @@ impl IdeApp {
         }
         let mut selected = self.settings.code_style_schemes.selected.clone();
         ui.horizontal(|ui| {
-            ui.label("Scheme");
+            let scheme_label = ui.label("Scheme");
             egui::ComboBox::from_id_salt("code_style_scheme")
                 .selected_text(&selected)
                 .show_ui(ui, |ui| {
@@ -42,7 +43,8 @@ impl IdeApp {
                     ) {
                         ui.selectable_value(&mut selected, name.into(), name);
                     }
-                });
+                })
+                .combo_labelled(&scheme_label);
         });
         if selected != self.settings.code_style_schemes.selected {
             if let Err(e) = self.settings.select_code_style(&selected) {
@@ -148,7 +150,8 @@ impl IdeApp {
                             crate::i18n::tr_static(label),
                         );
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Reformat scope"));
             ui.checkbox(&mut cs.formatter_markers, "Formatter control markers");
             ui.horizontal(|ui| {
                 ui.label("Off");

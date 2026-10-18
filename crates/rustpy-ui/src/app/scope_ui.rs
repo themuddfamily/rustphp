@@ -1,5 +1,6 @@
 //! Shared captured scope inputs and the Scopes settings page.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_settings::scopes::{
     apply_tree_action, NamedScope, PredefinedScope, ScopeContext, ScopeSelection, ScopeSettings,
     TreeAction,
@@ -137,7 +138,8 @@ pub(super) fn scope_selector(
             for name in names {
                 ui.selectable_value(selection, ScopeSelection::Named(name.clone()), name);
             }
-        });
+        })
+        .combo_named(crate::i18n::tr_static("Scope"));
     before != *selection
 }
 impl IdeApp {

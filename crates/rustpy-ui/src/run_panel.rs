@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use rustpy_project::{RunConfig, RunConfigStore};
 use rustpy_run::{OutputKind, RunSession, SessionStatus};
 
+use crate::a11y::AccessibleCombo;
 use crate::console_view::{ConsoleAction, ConsoleView};
 use crate::run_anything::CommandSpec;
 use crate::theme::UiTheme;
@@ -493,7 +494,8 @@ impl RunPanel {
                             );
                         }
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Console layout"));
             if ui.button("Reset to default layout").clicked() {
                 self.secondary = None;
                 self.scroll_to_end = true;

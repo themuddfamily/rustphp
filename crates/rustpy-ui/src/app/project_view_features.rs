@@ -1,6 +1,7 @@
 //! Project View presentation and target-bound operations. Editor commands never
 //! borrow an unrelated active document when invoked from a tree row.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_core::{TaskHandle, TaskManager};
 use rustpy_settings::scopes::{PredefinedScope, ScopeSelection};
 use std::collections::{HashMap, HashSet};
@@ -126,7 +127,7 @@ impl IdeApp {
         let mut changed = false;
         ui.horizontal(|ui| {
             let selected = self.settings.editor.project_view.view.clone();
-            let combo = egui::ComboBox::from_id_salt("project_view_kind")
+            egui::ComboBox::from_id_salt("project_view_kind")
                 .selected_text(&selected)
                 .show_ui(ui, |ui| {
                     for name in [
@@ -158,8 +159,8 @@ impl IdeApp {
                             )
                             .changed();
                     }
-                });
-            crate::a11y::name(ui.ctx(), combo.response.id, "Project view");
+                })
+                .combo_named(crate::i18n::tr_static("Project view"));
             ui.menu_button("View Options", |ui| {
                 let options = &mut self.settings.editor.project_view;
                 for (label, value) in [

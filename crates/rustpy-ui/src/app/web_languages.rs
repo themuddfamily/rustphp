@@ -1,5 +1,6 @@
 //! Installed LSP toolchains connected to shared documents and checked edit transactions.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::web_language_protocol as protocol;
 use rustpy_run::language_server::{Client, Event};
 use serde_json::{json, Value};
@@ -1713,7 +1714,8 @@ if ui.button("Cancel edit").clicked(){cancel=true;}});}
                 for name in settings.servers.keys() {
                     ui.selectable_value(&mut self.web_languages.selected, name.clone(), name);
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Language server"));
         if let Some(server) = settings.servers.get_mut(&self.web_languages.selected) {
             ui.checkbox(&mut server.enabled, "Enable this provider");
             ui.text_edit_singleline(&mut server.executable);

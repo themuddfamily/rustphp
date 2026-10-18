@@ -1,5 +1,6 @@
 //! Retained Find / Replace in Files profiles in the actual Find tool window.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::search_ui::{FindInFiles, Grouping, SavedSearch};
 use std::collections::BTreeMap;
 
@@ -139,7 +140,8 @@ impl IdeApp {
                             format!("{grouping:?}"),
                         );
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Group results by"));
         });
         if tab.search.replace {
             ui.horizontal(|ui| {

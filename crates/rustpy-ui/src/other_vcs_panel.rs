@@ -1,4 +1,5 @@
 //! Mercurial, SVN and Perforce tool window. Requests carry their own immutable root.
+use crate::a11y::AccessibleCombo;
 use crate::theme::UiTheme;
 use egui::Vec2;
 use rustpy_settings::other_vcs::RootSettings;
@@ -251,7 +252,8 @@ impl OtherVcsPanel {
                     for op in Operation::available(provider) {
                         ui.selectable_value(&mut self.operation, Some(*op), op.label());
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Operation"));
         });
         let op = self.operation.unwrap_or(Operation::Status);
         ui.horizontal(|ui| {
@@ -304,7 +306,8 @@ impl OtherVcsPanel {
                                 run = Some(op);
                             }
                         }
-                    });
+                    })
+                    .combo_named(crate::i18n::tr_static("Revision"));
             }
         });
         if let Some(op) = run {

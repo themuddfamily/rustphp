@@ -1,5 +1,6 @@
 //! Tracker preferences, work items, close-task transaction and commit integration.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_core::{TaskHandle, TaskManager};
 use rustpy_settings::tasks_workspace::{self as model, Tracker, TrackerKind, WorkItem};
 #[derive(Default)]
@@ -370,16 +371,16 @@ if let Some(url)=&task.url{ui.hyperlink_to("Open issue",url);}});
                 ui.horizontal(|ui|{ui.heading("Tracker servers");if ui.button("Add server").clicked(){let id=format!("tracker-{}-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_nanos()).unwrap_or_default(),std::process::id());store.preferences.trackers.push(Tracker{id,name:"New tracker".into(),..Default::default()});state.selected=store.preferences.trackers.len()-1;}});
                 let mut remove=false;
                 let previous_server=state.selected;
-                egui::ComboBox::from_id_salt("task-server").selected_text(store.preferences.trackers.get(state.selected).map(|s|s.name.as_str()).unwrap_or("No server")).show_ui(ui,|ui|{for(index,server)in store.preferences.trackers.iter().enumerate(){ui.selectable_value(&mut state.selected,index,&server.name);}});
+                egui::ComboBox::from_id_salt("task-server").selected_text(store.preferences.trackers.get(state.selected).map(|s|s.name.as_str()).unwrap_or("No server")).show_ui(ui,|ui|{for(index,server)in store.preferences.trackers.iter().enumerate(){ui.selectable_value(&mut state.selected,index,&server.name);}}).combo_named(crate::i18n::tr_static("Tracker server"));
                 if previous_server!=state.selected{state.secret.clear();}
                 if let Some(server)=store.preferences.trackers.get_mut(state.selected){
                     ui.text_edit_singleline(&mut server.name);
-                    egui::ComboBox::from_id_salt("task-provider").selected_text(server.kind.label()).show_ui(ui,|ui|{for kind in TrackerKind::ALL{ui.selectable_value(&mut server.kind,*kind,kind.label());}});
+                    egui::ComboBox::from_id_salt("task-provider").selected_text(server.kind.label()).show_ui(ui,|ui|{for kind in TrackerKind::ALL{ui.selectable_value(&mut server.kind,*kind,kind.label());}}).combo_named(crate::i18n::tr_static("Tracker type"));
                     ui.label("Server URL (installation root)");ui.text_edit_singleline(&mut server.url);
                     ui.label("Repository owner/name, project ID, or Asana workspace GID");ui.text_edit_singleline(&mut server.project);
                     ui.label("Search template (${query}); empty uses provider default");ui.text_edit_singleline(&mut server.search);
                     if matches!(server.kind,TrackerKind::GitHub|TrackerKind::GitLab){
-                        egui::ComboBox::from_id_salt("task-account").selected_text(server.account_id.as_deref().unwrap_or("Select shared account")).show_ui(ui,|ui|{for account in &self.settings.github.accounts{ui.selectable_value(&mut server.account_id,Some(account.id.clone()),format!("{} — {}",account.login,account.server));}});
+                        egui::ComboBox::from_id_salt("task-account").selected_text(server.account_id.as_deref().unwrap_or("Select shared account")).show_ui(ui,|ui|{for account in &self.settings.github.accounts{ui.selectable_value(&mut server.account_id,Some(account.id.clone()),format!("{} — {}",account.login,account.server));}}).combo_named(crate::i18n::tr_static("Tracker account"));
                         ui.label("Accounts are authenticated in GitHub/GitLab settings.");
                     }else{
                         if matches!(server.kind,TrackerKind::Jira|TrackerKind::Trac){ui.label("Username (Basic authentication; token/password below)");ui.text_edit_singleline(&mut server.username);}

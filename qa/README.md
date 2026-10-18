@@ -65,7 +65,8 @@ display and accessibility bus are never touched. Speech-dispatcher output goes t
 ALSA `null` device; what Orca *would* speak is read from its `--debug-file`
 (`SPEECH OUTPUT:` lines). Real X key events (xdotool) drive the editor, the Project
 tree, editor tabs and Settings › Accessibility (including its "Test notification
-announcement" live region); after each step the script also queries AT-SPI for the
+announcement" live region), Shift+Tab wrapping inside the modal Settings dialog and a
+named Settings › Appearance combo box ("Language combo box"); after each step the script also queries AT-SPI for the
 focused object (role, name, states) and finally audits the whole tree for unnamed
 interactive widgets. Results land in `$TMPDIR/orca-*/` (`report.json`,
 `orca-debug.out`, `atspi-tree.txt`, `rustpy.log`; `RUSTPY_A11Y_SHOTS=1` adds a

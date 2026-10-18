@@ -1,5 +1,6 @@
 //! Inspection profiles, explicit batch runs and result operations.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_analysis::inspections::infrastructure::{self, GroupBy, Policy};
 use rustpy_settings::inspection_profiles::{CustomSeverity, HighlightingLevel, Rule};
 #[derive(Default)]
@@ -76,7 +77,8 @@ impl IdeApp {
                 for name in &names {
                     ui.selectable_value(&mut active, name.clone(), name);
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Inspection profile"));
         if let Some(key) = &root_key {
             profiles.project_active.insert(key.clone(), active.clone());
         } else {
@@ -134,7 +136,8 @@ impl IdeApp {
                             ui.selectable_value(&mut parent, name.clone(), name);
                         }
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Parent profile"));
             profile.parent = (!parent.is_empty()).then_some(parent);
         }
         if let Err(error) = profiles.resolved(root.as_deref()) {
@@ -150,7 +153,8 @@ impl IdeApp {
                         for (index, label) in levels.iter().enumerate() {
                             ui.selectable_value(&mut state.severity_base, index, *label);
                         }
-                    });
+                    })
+                    .combo_named(crate::i18n::tr_static("Base severity"));
                 if ui
                     .add_enabled(
                         !state.severity_name.trim().is_empty()
@@ -198,7 +202,8 @@ impl IdeApp {
                     ] {
                         ui.selectable_value(&mut level, value, format!("{value:?}"));
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Highlighting level"));
             profiles
                 .file_levels
                 .insert(path.to_string_lossy().into_owned(), level);
@@ -298,7 +303,8 @@ impl IdeApp {
                             for level in levels {
                                 ui.selectable_value(&mut severity, level.clone(), level);
                             }
-                        });
+                        })
+                        .combo_named(crate::i18n::tr_static("Severity"));
                     rule.severity = (severity != "Default").then_some(severity);
                     let mut include = rule.include.join(";");
                     let mut exclude = rule.exclude.join(";");
@@ -435,7 +441,8 @@ impl IdeApp {
                         for name in &names {
                             ui.selectable_value(&mut profile, name.clone(), name);
                         }
-                    });
+                    })
+                    .combo_named(crate::i18n::tr_static("Inspection profile"));
                 if ui.button("Run").clicked() {
                     run = Some((
                         if state.selected.is_empty() {
@@ -513,7 +520,8 @@ impl IdeApp {
                     for value in [GroupBy::Directory, GroupBy::Inspection, GroupBy::Severity] {
                         ui.selectable_value(&mut state.group, value, format!("{value:?}"));
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Group"));
             egui::ComboBox::from_id_salt("inspection-report-format")
                 .selected_text(if state.format.is_empty() {
                     "HTML"
@@ -528,7 +536,8 @@ impl IdeApp {
                             crate::i18n::tr_static(format),
                         );
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Format"));
             export = ui.button("Export results…").clicked();
         });
         ui.horizontal(|ui| {
@@ -551,7 +560,8 @@ impl IdeApp {
                             title,
                         );
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Batch fix"));
             ui.horizontal(|ui| {
                 ui.label("Report output path");
                 ui.add(

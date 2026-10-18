@@ -5,6 +5,7 @@
 //! window and Commit and Push.
 
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::git_jobs::GitOp;
 use rustpy_vcs::{is_protected_branch, is_valid_branch_name, CommitInfo, PushRequest, PushTags};
 
@@ -289,7 +290,7 @@ impl IdeApp {
                         for (name, url) in st.remotes.clone() {
                             ui.selectable_value(&mut st.remote, name.clone(), &name).on_hover_text(url);
                         }
-                    });
+                    }).combo_named(crate::i18n::tr_static("Remote"));
                 }
                 ui.label(":");
                 ui.add(egui::TextEdit::singleline(&mut st.remote_branch).desired_width(220.0)).on_hover_text("Branch on the remote; a new name creates it");
@@ -348,16 +349,16 @@ impl IdeApp {
             });
             ui.separator();
             ui.horizontal(|ui| {
-                ui.label("Repository:");
-                egui::ComboBox::from_id_salt("push-root").selected_text(st.root.display().to_string()).show_ui(ui,|ui|{for root in &roots{if ui.selectable_label(root==&st.root,root.display().to_string()).clicked(){next_root=Some(root.clone());}}});
+                let repository_label = ui.label("Repository:");
+                egui::ComboBox::from_id_salt("push-root").selected_text(st.root.display().to_string()).show_ui(ui,|ui|{for root in &roots{if ui.selectable_label(root==&st.root,root.display().to_string()).clicked(){next_root=Some(root.clone());}}}).combo_labelled(&repository_label);
             });
             ui.checkbox(&mut st.run_hooks,"Run hooks");
             ui.checkbox(&mut st.use_lease,"Use --force-with-lease for force push");
             ui.horizontal(|ui| {
-                ui.label("Push tags:");
+                let tags_label = ui.label("Push tags:");
                 egui::ComboBox::from_id_salt("push_tags").selected_text(st.tags.label()).show_ui(ui, |ui| {
                     for t in [PushTags::None, PushTags::CurrentBranch, PushTags::All] {ui.selectable_value(&mut st.tags,t,t.label());}
-                });
+                }).combo_labelled(&tags_label);
             });
             let protected = is_protected_branch(st.remote_branch.trim());
             ui.add_enabled_ui(!protected, |ui| {

@@ -1,5 +1,6 @@
 //! Named bookmark lists and file/folder targets share the existing bookmark ledger.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_settings::BookmarkKind;
 
 const DEFAULT_LIST: &str = "Default";
@@ -276,7 +277,8 @@ impl IdeApp {
                     for name in &self.bookmark_lists.names {
                         ui.selectable_value(&mut self.bookmark_lists.selected, name.clone(), name);
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Bookmark list"));
             ui.text_edit_singleline(&mut self.bookmark_lists.draft);
             create = ui.button("New list").clicked();
             rename = ui
@@ -434,7 +436,8 @@ impl IdeApp {
                                             membership = Some((index, name.clone()));
                                         }
                                     }
-                                });
+                                })
+                                .combo_named(crate::i18n::tr_static("Bookmark list"));
                             if ui
                                 .small_button("…")
                                 .on_hover_text("Edit description")

@@ -1,5 +1,6 @@
 //! Package manager controls and project dependency workflows.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_packages::project::{self, Manager, Operation, Repository};
 impl PackagesPanel {
     pub fn open_workflow(&mut self, dependencies: bool, build: bool) -> Option<String> {
@@ -403,14 +404,15 @@ impl PackagesPanel {
         let previous_manager = self.preferences.manager;
         ui.group(|ui| {
             ui.horizontal(|ui| {
-                ui.label("Package manager:");
+                let manager_label = ui.label("Package manager:");
                 egui::ComboBox::from_id_salt("package_manager")
                     .selected_text(self.preferences.manager.label())
                     .show_ui(ui, |ui| {
                         for manager in Manager::ALL {
                             ui.selectable_value(&mut self.preferences.manager, manager, manager.label());
                         }
-                    });
+                    })
+                    .combo_labelled(&manager_label);
                 let mut conda = self.preferences.manager == Manager::Conda;
                 if ui.checkbox(&mut conda, "Use Conda package manager").changed() {
                     self.preferences.manager = if conda { Manager::Conda } else { Manager::Auto };
@@ -525,7 +527,8 @@ impl PackagesPanel {
                     .selected_text(if self.setup_task.is_empty() { "setup.py task" } else { &self.setup_task })
                     .show_ui(ui, |ui| {
                         for task in project::SETUP_COMMANDS { ui.selectable_value(&mut self.setup_task, task.to_string(), *task); }
-                    });
+                    })
+                    .combo_named(crate::i18n::tr_static("setup.py task"));
                 if ui.add_enabled(!self.setup_task.is_empty() && !self.is_running() && self.project_trusted, egui::Button::new("Run setup.py task")).clicked() {
                     if let Some(error) = self.project_operation(Operation::Setup(self.setup_task.clone())) { events.push(PackagesEvent::Status(error)); }
                 }

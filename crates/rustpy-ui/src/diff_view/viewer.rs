@@ -1,4 +1,5 @@
 use super::model::{Model, Row};
+use crate::a11y::AccessibleCombo;
 use crate::theme::UiTheme;
 use egui::{text::LayoutJob, Color32, FontId, TextFormat};
 use rustpy_settings::diff_merge::{DiffMergeSettings, Highlight, Ignore};
@@ -168,14 +169,16 @@ impl Viewer {
                             format!("{value:?}"),
                         );
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Highlighting level"));
             egui::ComboBox::from_id_salt("diff-ignore")
                 .selected_text(format!("Ignore {:?}", self.options.ignore))
                 .show_ui(ui, |ui| {
                     for value in [Ignore::None, Ignore::Leading, Ignore::Trailing, Ignore::All] {
                         ui.selectable_value(&mut self.options.ignore, value, format!("{value:?}"));
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Ignore whitespace"));
             ui.checkbox(&mut self.options.synchronize, "Synchronize scrolling");
             ui.checkbox(&mut self.options.collapse, "Collapse unchanged");
             ui.add(

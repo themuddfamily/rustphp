@@ -6,6 +6,7 @@
 //! in output console", "Run with Python Console" and "Redirect input from";
 //! Run or Debug the selected configuration.
 
+use crate::a11y::AccessibleCombo;
 use std::path::{Path, PathBuf};
 
 use egui::Vec2;
@@ -419,7 +420,7 @@ fn form(
                 egui::ComboBox::from_id_salt("run_cfg_target_kind").selected_text(if module { "Module name:" } else { "Script path:" }).width(110.0).show_ui(ui, |ui| {
                     ui.selectable_value(&mut choice, false, "Script path");
                     ui.selectable_value(&mut choice, true, "Module name");
-                });
+                }).combo_named(crate::i18n::tr_static("Target type"));
                 if choice != module {
                     cfg.kind = match &cfg.kind {
                         RunConfigKind::Python { script } => RunConfigKind::PythonModule { module: script.to_string_lossy().trim_end_matches(".py").replace(['/', '\\'], ".") },
@@ -468,7 +469,7 @@ fn form(
         changed |= ui.add(egui::TextEdit::singleline(&mut cfg.parameters).desired_width(FIELD_WIDTH).hint_text("$FilePath$, $FileDir$, $ProjectFileDir$ and $Prompt$ are expanded")).changed();
         ui.end_row();
         if !is_shell {
-            ui.label("Python interpreter:");
+            let interpreter_label = ui.label("Python interpreter:");
             let project_label = input.project_interpreter.map(|i| format!("Project Default ({})", i.label())).unwrap_or_else(|| "Project Default".to_string());
             let current = match &cfg.interpreter {
                 None => project_label.clone(),
@@ -486,7 +487,7 @@ fn form(
                         changed = true;
                     }
                 }
-            });
+            }).combo_labelled(&interpreter_label);
             ui.end_row();
             ui.label("Interpreter options:");
             changed |= ui.add(egui::TextEdit::singleline(&mut cfg.interpreter_options).desired_width(FIELD_WIDTH).hint_text("-X dev -W error")).changed();
@@ -567,8 +568,8 @@ fn form(
                 changed |= ui.checkbox(&mut cfg.show_console_on_stdout, "Show console on stdout").changed();
                 changed |= ui.checkbox(&mut cfg.show_console_on_stderr, "Show console on stderr").changed();
                 ui.horizontal(|ui| {
-                    ui.label("Output encoding:");
-                    egui::ComboBox::from_id_salt("console_encoding").selected_text(&cfg.console_encoding).show_ui(ui,|ui|{ for encoding in ["utf-8","ascii","latin-1","windows-1252","utf-16le","utf-16be"] {changed |= ui.selectable_value(&mut cfg.console_encoding,encoding.into(),crate::i18n::tr_static(encoding)).changed();} });
+                    let encoding_label = ui.label("Output encoding:");
+                    egui::ComboBox::from_id_salt("console_encoding").selected_text(&cfg.console_encoding).show_ui(ui,|ui|{ for encoding in ["utf-8","ascii","latin-1","windows-1252","utf-16le","utf-16be"] {changed |= ui.selectable_value(&mut cfg.console_encoding,encoding.into(),crate::i18n::tr_static(encoding)).changed();} }).combo_labelled(&encoding_label);
                     let mut override_buffer=cfg.console_buffer_kib.is_some();
                     if ui.checkbox(&mut override_buffer,"Override buffer (KiB)").changed(){cfg.console_buffer_kib=override_buffer.then_some(1024);changed=true;}
                     if let Some(buffer)=&mut cfg.console_buffer_kib {changed |= ui.add(egui::DragValue::new(buffer).range(1..=1_048_576)).changed();}
@@ -669,7 +670,7 @@ fn typed_form(ui: &mut egui::Ui, cfg: &mut RunConfig) -> bool {
             }
             ui.end_row();
             if spec.kind.is_test() {
-                ui.label("Target kind");
+                let target_kind_label = ui.label("Target kind");
                 egui::ComboBox::from_id_salt("test_target_kind")
                     .selected_text(format!("{:?}", spec.target_kind))
                     .show_ui(ui, |ui| {
@@ -685,7 +686,7 @@ fn typed_form(ui: &mut egui::Ui, cfg: &mut RunConfig) -> bool {
                                 .selectable_value(&mut spec.target_kind, kind, format!("{kind:?}"))
                                 .changed();
                         }
-                    });
+                    }).combo_labelled(&target_kind_label);
                 ui.end_row();
             }
             if spec.kind == ConfigurationType::Compound {
@@ -770,7 +771,7 @@ fn typed_form(ui: &mut egui::Ui, cfg: &mut RunConfig) -> bool {
                     changed = true;
                 }
                 ui.end_row();
-                ui.label("DAP request");
+                let dap_request_label = ui.label("DAP request");
                 egui::ComboBox::from_id_salt("dap_request")
                     .selected_text(&spec.debug_request)
                     .show_ui(ui, |ui| {
@@ -780,7 +781,7 @@ fn typed_form(ui: &mut egui::Ui, cfg: &mut RunConfig) -> bool {
                         changed |= ui
                             .selectable_value(&mut spec.debug_request, "attach".into(), "attach")
                             .changed();
-                    });
+                    }).combo_labelled(&dap_request_label);
                 ui.end_row();
                 let mut json =
                     serde_json::to_string_pretty(&spec.debug_options).unwrap_or_default();

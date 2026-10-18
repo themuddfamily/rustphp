@@ -3,6 +3,7 @@
 //! one step to the definition and every call site in the project.
 
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_refactor::change_signature::{self, ParamKind, SigParam, SignatureModel};
 
 pub(super) struct ChangeSignatureState {
@@ -78,7 +79,7 @@ impl IdeApp {
             let n = st.model.params.len();
             egui::Grid::new("change_signature_params").num_columns(6).spacing([10.0, 4.0]).show(ui, |ui| {
                 ui.label(egui::RichText::new("Name").color(theme.text_dim).small());
-                ui.label(egui::RichText::new("Kind").color(theme.text_dim).small());
+                let kind_header = ui.label(egui::RichText::new("Kind").color(theme.text_dim).small());
                 ui.label(egui::RichText::new("Default").color(theme.text_dim).small());
                 ui.label(egui::RichText::new("Annotation").color(theme.text_dim).small());
                 ui.label(egui::RichText::new("Existing calls").color(theme.text_dim).small());
@@ -93,7 +94,7 @@ impl IdeApp {
                             for k in [ParamKind::PositionalOnly, ParamKind::Normal, ParamKind::KeywordOnly] {
                                 ui.selectable_value(&mut p.kind, k, kind_label(k));
                             }
-                        });
+                        }).combo_labelled(&kind_header);
                     });
                     let mut default = p.default.clone().unwrap_or_default();
                     let edited = ui.add_enabled_ui(!fixed && !star, |ui| ui.add_sized([120.0, 20.0], egui::TextEdit::singleline(&mut default).hint_text("none").font(egui::TextStyle::Monospace)).changed()).inner;
@@ -125,12 +126,12 @@ impl IdeApp {
             });
             ui.separator();
             ui.horizontal(|ui| {
-                ui.label("Add:");
+                let add_label = ui.label("Add:");
                 egui::ComboBox::from_id_salt("signature_new_kind").selected_text(kind_label(st.new_kind)).show_ui(ui,|ui| {
                     for kind in [ParamKind::PositionalOnly,ParamKind::Normal,ParamKind::VarArgs,ParamKind::KeywordOnly,ParamKind::KwArgs] {
                         ui.selectable_value(&mut st.new_kind,kind,kind_label(kind));
                     }
-                });
+                }).combo_labelled(&add_label);
                 ui.add(egui::TextEdit::singleline(&mut st.new_name).hint_text("name").desired_width(110.0));
                 ui.add(egui::TextEdit::singleline(&mut st.new_default).hint_text("default (optional)").desired_width(120.0)).on_hover_text("Default value in the signature: used by calls that do not pass the parameter");
                 ui.add(egui::TextEdit::singleline(&mut st.new_value).hint_text("value at call sites").desired_width(130.0)).on_hover_text("Passed by every existing call, also when the parameter has a default");

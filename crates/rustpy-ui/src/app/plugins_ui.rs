@@ -14,6 +14,7 @@ use rustpy_plugins::{
 };
 
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::plugin_host;
 
 /// Width of the plugin lists; the details of the selected plugin get the rest.
@@ -1175,7 +1176,8 @@ fn marketplace_tab(
                             ),
                         );
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Plugin version"));
             let e = versions
                 .iter()
                 .find(|entry| entry.version == st.selected_version)

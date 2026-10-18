@@ -1,5 +1,6 @@
 //! Persistent changelist/shelf workspace, patch preview and commit checks.
 use super::*;
+use crate::a11y::AccessibleCombo;
 #[path = "task_context.rs"]
 mod task_context;
 use serde::{Deserialize, Serialize};
@@ -936,7 +937,8 @@ impl GitPanel {
                             .selectable_value(&mut self.commit_workspace.grouping, index, *label)
                             .changed();
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Group changes by"));
         });
         ui.horizontal(|ui| {
             changed |= ui
@@ -973,7 +975,8 @@ impl GitPanel {
                             .selectable_value(&mut self.commit_workspace.active, index, &list.name)
                             .changed();
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Active changelist"));
             ui.text_edit_singleline(&mut self.commit_workspace.name);
             if ui.button("Create list").clicked() {
                 let name = self.commit_workspace.name.trim().to_owned();
@@ -1338,7 +1341,8 @@ if ui.button("Exclude / unstage hunk").clicked(){match prepare_patch(patch,0,tru
                         self.message = text.clone();
                     }
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Commit message history"));
         if ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::M)) {
             if let Some(text) = self.commit_workspace.history.first() {
                 self.message = text.clone();
@@ -1360,7 +1364,8 @@ if ui.button("Exclude / unstage hunk").clicked(){match prepare_patch(patch,0,tru
                             self.message = template.clone();
                         }
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Commit message templates"));
             if ui.button("Amend without changing message").clicked() {
                 self.amend = true;
                 self.message = repo.head_message().unwrap_or_default();
@@ -1416,7 +1421,8 @@ if ui.button("Exclude / unstage hunk").clicked(){match prepare_patch(patch,0,tru
                         self.commit_workspace.save();
                     }
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Before commit"));
         if self.commit_workspace.preparation.is_some() {
             ui.label("Commit preparation in progress; review each requested dialog / preview");
             if ui.button("Cancel preparation").clicked() {

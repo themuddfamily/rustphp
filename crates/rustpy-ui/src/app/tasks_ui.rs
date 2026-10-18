@@ -2,6 +2,7 @@
 //! import from GitHub, named contexts and time tracking.
 
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_settings::tasks::{self, EditorContext, TaskStore, DEFAULT_TASK_ID};
 
 type IssueList = Vec<(String, String, String)>;
@@ -654,7 +655,8 @@ impl IdeApp {
                             for (index, server) in servers.iter().enumerate() {
                                 ui.selectable_value(&mut st.server, index, &server.name);
                             }
-                        });
+                        })
+                        .combo_named(crate::i18n::tr_static("Task server"));
                     if ui
                         .add_enabled(!servers.is_empty(), egui::Button::new("Search tracker"))
                         .clicked()

@@ -1,6 +1,7 @@
 //! Python Packages tool window: installed packages, PyPI lookup, install /
 //! upgrade / uninstall with streamed pip output, requirements support.
 
+use crate::a11y::AccessibleCombo;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -720,7 +721,7 @@ impl PackagesPanel {
                 }
                 if !p.home_page.is_empty(){ui.hyperlink_to("Documentation / project homepage", &p.home_page);}
                 ui.horizontal(|ui| {
-                    ui.label("Version:");
+                    let version_label = ui.label("Version:");
                     let cur = self.install_version.clone().unwrap_or_default();
                     egui::ComboBox::from_id_salt("pypi_version").selected_text(&cur).show_ui(ui, |ui| {
                         for v in p.versions.iter().filter(|v|self.preferences.prereleases || {let version=rustpy_packages::parse_version(v);version.pre.is_none()&&version.dev.is_none()}).take(100) {
@@ -728,7 +729,7 @@ impl PackagesPanel {
                                 self.install_version = Some(v.clone());
                             }
                         }
-                    });
+                    }).combo_labelled(&version_label);
                     if ui.add_enabled(!self.is_running(), egui::Button::new("Install package")).clicked() {
                         install = Some(match &self.install_version {
                             Some(v) => format!("{}=={}", p.name, v),

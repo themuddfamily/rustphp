@@ -24,6 +24,7 @@ use rustpy_deploy::{
 };
 use rustpy_secrets::SafeError;
 
+use crate::a11y::AccessibleCombo;
 use crate::netsec::{self, SecretOp};
 use crate::theme::UiTheme;
 #[path = "deployment_kubernetes.rs"]
@@ -1181,7 +1182,8 @@ if ui.button("File Transfer console").clicked(){self.console_open=true;}
                                     replan = Some(st.direction);
                                 }
                             }
-                        });
+                        })
+                        .combo_named(crate::i18n::tr_static("Deployment server"));
                     for (label, d) in [
                         ("Both ways", SyncDirection::Both),
                         ("Upload only", SyncDirection::Upload),
@@ -1243,38 +1245,38 @@ if ui.button("File Transfer console").clicked(){self.console_open=true;}
                                                 &item.rel_path,
                                             ))
                                             .selected_text(format!("{action:?}"))
-                                            .show_ui(
-                                                ui,
-                                                |ui| {
-                                                    for a in [
-                                                        SyncAction::Upload,
-                                                        SyncAction::Download,
-                                                        SyncAction::Skip,
-                                                        SyncAction::DeleteRemote,
-                                                    ] {
-                                                        let allowed = match a {
-                                                            SyncAction::Upload => {
-                                                                item.exists_locally()
-                                                            }
-                                                            SyncAction::Download
-                                                            | SyncAction::DeleteRemote => {
-                                                                item.exists_remotely()
-                                                            }
-                                                            _ => true,
-                                                        };
-                                                        if allowed
-                                                            && ui
-                                                                .selectable_label(
-                                                                    action == a,
-                                                                    format!("{a:?}"),
-                                                                )
-                                                                .clicked()
-                                                        {
-                                                            action = a;
+                                            .show_ui(ui, |ui| {
+                                                for a in [
+                                                    SyncAction::Upload,
+                                                    SyncAction::Download,
+                                                    SyncAction::Skip,
+                                                    SyncAction::DeleteRemote,
+                                                ] {
+                                                    let allowed = match a {
+                                                        SyncAction::Upload => item.exists_locally(),
+                                                        SyncAction::Download
+                                                        | SyncAction::DeleteRemote => {
+                                                            item.exists_remotely()
                                                         }
+                                                        _ => true,
+                                                    };
+                                                    if allowed
+                                                        && ui
+                                                            .selectable_label(
+                                                                action == a,
+                                                                format!("{a:?}"),
+                                                            )
+                                                            .clicked()
+                                                    {
+                                                        action = a;
                                                     }
-                                                },
-                                            );
+                                                }
+                                            })
+                                            .combo_named(&format!(
+                                                "{}: {}",
+                                                crate::i18n::tr_static("Sync action"),
+                                                item.rel_path
+                                            ));
                                             if action != item.action {
                                                 item.action = action;
                                                 *on = matches!(
@@ -1456,7 +1458,8 @@ if ui.button("File Transfer console").clicked(){self.console_open=true;}
                                     go = Some(st.dir.clone());
                                 }
                             }
-                        });
+                        })
+                        .combo_named(crate::i18n::tr_static("Deployment server"));
                     if ui.button("Up").clicked() {
                         go = Some(
                             rustpy_deploy::remote_parent(&st.dir).unwrap_or_else(|| "/".into()),

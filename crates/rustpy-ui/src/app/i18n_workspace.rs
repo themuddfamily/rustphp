@@ -1,5 +1,6 @@
 //! Natural-language policy and explicit, previewed Unicode transformations.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::i18n::tr_static as tr;
 use unicode_normalization::UnicodeNormalization;
 
@@ -56,7 +57,7 @@ impl IdeApp {
     pub(super) fn regional_settings(&mut self, ui: &mut egui::Ui) {
         let a = &mut self.settings.appearance;
         ui.horizontal(|ui| {
-            ui.label(tr("Date locale"));
+            let date_label = ui.label(tr("Date locale"));
             egui::ComboBox::from_id_salt("date-region")
                 .selected_text(if a.date_locale.is_empty() {
                     tr("Follow UI language")
@@ -81,7 +82,8 @@ impl IdeApp {
                     ] {
                         ui.selectable_value(&mut a.date_locale, key.into(), tr(label));
                     }
-                });
+                })
+                .combo_labelled(&date_label);
         });
         ui.checkbox(&mut a.date_iso, tr("Use ISO dates (YYYY-MM-DD)"));
         ui.checkbox(&mut a.clock_12_hour, tr("Use 12-hour clock"));
@@ -113,7 +115,8 @@ impl IdeApp {
                         tr(language.label()),
                     );
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Grammar language"));
         ui.small(tr(
             "Built-in grammar and spelling rules support English. UI language is independent.",
         ));
@@ -206,7 +209,7 @@ impl IdeApp {
             tr("Render bidirectional text and shape Arabic"),
         );
         ui.horizontal(|ui| {
-            ui.label(tr("Base direction"));
+            let direction_label = ui.label(tr("Base direction"));
             egui::ComboBox::from_id_salt("unicode-direction")
                 .selected_text(crate::i18n::tr(
                     &self.settings.editor.unicode_base_direction,
@@ -219,7 +222,8 @@ impl IdeApp {
                             tr(direction),
                         );
                     }
-                });
+                })
+                .combo_labelled(&direction_label);
         });
         ui.small(tr(
             "Display shaping keeps source bytes, identifiers and file spelling unchanged.",
@@ -239,7 +243,8 @@ impl IdeApp {
                 for form in Form::ALL {
                     ui.selectable_value(&mut key, form.key().into(), form.key());
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Normalization form"));
         ui.data_mut(|d| d.insert_temp(id, key.clone()));
         let form = Form::ALL
             .into_iter()

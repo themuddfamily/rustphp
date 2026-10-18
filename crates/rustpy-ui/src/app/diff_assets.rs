@@ -1,5 +1,6 @@
 //! Bounded asset worker and external-tool ownership, independent of dialog markers.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::diff_view::{assets::Assets, SideBySide};
 pub(super) struct AssetWindow {
     left: PathBuf,
@@ -471,7 +472,8 @@ impl IdeApp {
                                 for (index, cell) in cells.iter().enumerate() {
                                     ui.selectable_value(&mut state.selected, index, &cell.label);
                                 }
-                            });
+                            })
+                            .combo_named(crate::i18n::tr_static("Cell"));
                         if let Some(diff) = state.cells.get(state.selected) {
                             diff.ui(
                                 ui,

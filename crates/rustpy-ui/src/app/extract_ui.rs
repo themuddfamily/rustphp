@@ -1,5 +1,6 @@
 //! Typed extraction choices; all edits pass through the shared refactoring transaction.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_refactor::{
     extraction::{self, CallableDestination, CallableOptions},
     refactor2::MultiFileRefactoring,
@@ -121,7 +122,7 @@ impl IdeApp {
                 ExtractRequest::Callable=>{
                     egui::ComboBox::from_id_salt("extract-destination").selected_text(destination_label(state.destination)).show_ui(ui,|ui| {
                         for destination in [CallableDestination::Automatic,CallableDestination::Function,CallableDestination::InstanceMethod,CallableDestination::StaticMethod,CallableDestination::ClassMethod] {ui.selectable_value(&mut state.destination,destination,destination_label(destination));}
-                    });
+                    }).combo_named(crate::i18n::tr_static("Destination"));
                     ui.checkbox(&mut state.duplicates,"Replace exact duplicate statement blocks in this scope");
                     ui.horizontal(|ui|{ui.label("Extract to module (optional):");ui.text_edit_singleline(&mut state.module);});
                     ui.label("A module destination extracts a top-level function and updates imports through Move Symbol.");
