@@ -239,6 +239,7 @@ fn configured_real_docker_lifecycle_and_both_sdk_consumers_enforce_daemon_side_l
         target: image.clone(),
         python: python.clone(),
         project_root: root.path().into(),
+        remote_root: None,
         docker: Some(DockerTransport {
             executable: PathBuf::from(&cli),
             resources: Some(resources.clone()),

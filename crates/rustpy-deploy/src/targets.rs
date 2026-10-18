@@ -782,6 +782,12 @@ mod document_fixtures {
         assert!(items.contains(&"image: ".into()));
     }
 }
+const INTERPRETER_ENVIRONMENT: [&str; 4] = [
+    "PYTHONUNBUFFERED",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+    "PYTHONDONTWRITEBYTECODE",
+];
 pub fn image_python_command(
     connection: &Docker,
     image: &str,
@@ -798,6 +804,11 @@ pub fn image_python_command(
     let mut prefix = vec!["run".into(), "--rm".into(), "-i".into()];
     if let Some(resources) = &connection.resources {
         prefix.extend(resources.container_args().map_err(anyhow::Error::msg)?);
+    }
+    // `docker run` does not inherit the run configuration's interpreter
+    // environment; unset names stay unset in the container.
+    for name in INTERPRETER_ENVIRONMENT {
+        prefix.extend(["--env".into(), name.into()]);
     }
     prefix.extend([
         "--volume".into(),
@@ -834,6 +845,9 @@ pub fn compose_python_command(
         prefix.extend(["--file".into(), compose_file.into()]);
     }
     prefix.extend(["exec".into(), "-T".into()]);
+    for name in INTERPRETER_ENVIRONMENT {
+        prefix.extend(["--env".into(), name.into()]);
+    }
     if !remote_root.is_empty() {
         prefix.extend(["--workdir".into(), remote_root.into()]);
     }
@@ -841,26 +855,51 @@ pub fn compose_python_command(
     prefix.extend(args.iter().cloned());
     connection.command(prefix)
 }
+/// `remote_root` is the container directory where `root` is visible (the image
+/// SDK's volume, the Compose service's project mount): script, test-target and
+/// other argument paths under `root` are rewritten to it before launch.
 pub fn install_argv_adapter(
     command: &CommandSpec,
     root: &Path,
     label: &str,
+    remote_root: Option<&str>,
 ) -> anyhow::Result<std::path::PathBuf> {
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    (label, &command.program, &command.args).hash(&mut hash);
+    (label, &command.program, &command.args, remote_root).hash(&mut hash);
     let name = format!("deployment-python-{:x}", hash.finish());
     let directory = root.join(".rustpy/interpreters");
     std::fs::create_dir_all(&directory)?;
     #[cfg(not(windows))]
     {
         let file = directory.join(name);
+        let remote_root = remote_root.filter(|r| r.starts_with('/'));
+        let mut previous = "";
         let prefix = std::iter::once(command.program.as_str())
             .chain(command.args.iter().map(String::as_str))
-            .map(crate::sh_quote)
+            .map(|arg| {
+                // The container starts in the mapped launch directory, not
+                // always at the mapped project root.
+                let word =
+                    if remote_root.is_some() && previous == "--workdir" && Some(arg) == remote_root
+                    {
+                        "\"$workdir\"".to_string()
+                    } else {
+                        crate::sh_quote(arg)
+                    };
+                previous = arg;
+                word
+            })
             .collect::<Vec<_>>()
             .join(" ");
-        std::fs::write(&file, format!("#!/bin/sh\nexec {prefix} \"$@\"\n"))?;
+        let mapping = match remote_root {
+            Some(remote) => format!(
+                "caller=$PWD\n{}",
+                rustpy_run::path_mapping_script(root, remote)
+            ),
+            None => String::new(),
+        };
+        std::fs::write(&file, format!("#!/bin/sh\n{mapping}exec {prefix} \"$@\"\n"))?;
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700))?;
         Ok(file)
@@ -1015,6 +1054,51 @@ mod sdk_fixtures {
             .args
             .ends_with(&["api".into(), "python3".into(), "-V".into()]));
         assert!(compose.args.contains(&"-T".into()));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn image_sdk_adapter_maps_script_paths_and_launch_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!(
+            "rustpy-argv-adapter-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        let root = directory.join("project 'π'");
+        std::fs::create_dir_all(root.join("pkg")).unwrap();
+        let cli = directory.join("docker");
+        std::fs::write(&cli, "#!/bin/sh\nprintf '%s\\000' \"$@\"\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let docker = Docker {
+            executable: cli.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let command =
+            image_python_command(&docker, "python:3", "python3", &root, "/work", &[]).unwrap();
+        let adapter = install_argv_adapter(&command, &root, "Docker image", Some("/work")).unwrap();
+        let output = std::process::Command::new(adapter)
+            .arg(root.join("pkg/main.py"))
+            .arg("unrelated")
+            .current_dir(root.join("pkg"))
+            .output()
+            .unwrap();
+        let argv: Vec<String> = String::from_utf8(output.stdout)
+            .unwrap()
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect();
+        let _ = std::fs::remove_dir_all(&directory);
+        assert!(
+            argv.windows(2).any(|w| w == ["--workdir", "/work/pkg"]),
+            "{argv:?}"
+        );
+        assert!(argv.ends_with(&[
+            "python:3".into(),
+            "python3".into(),
+            "/work/pkg/main.py".into(),
+            "unrelated".into()
+        ]));
+        assert!(argv.windows(2).any(|w| w == ["--env", "PYTHONUNBUFFERED"]));
     }
     #[test]
     fn vagrant_destruction_and_box_management_are_explicit() {

@@ -13,3 +13,7 @@ thiserror.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+rustpy-packages.workspace = true
+rustpy-project.workspace = true
