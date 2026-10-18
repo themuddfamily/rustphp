@@ -50,29 +50,7 @@ pub fn launch(profile: &Profile, url: &str) -> Result<Launch, String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     let program = detect_program(profile).unwrap_or(program);
     #[cfg(windows)]
-    let program = {
-        let mut program = program;
-        if !program.is_absolute() {
-            let relative = match profile.kind {
-                Kind::Chrome => Some("Google/Chrome/Application/chrome.exe"),
-                Kind::Firefox => Some("Mozilla Firefox/firefox.exe"),
-                Kind::Edge => Some("Microsoft/Edge/Application/msedge.exe"),
-                _ => None,
-            };
-            if let Some(relative) = relative {
-                for base in ["LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"] {
-                    if let Some(base) = std::env::var_os(base) {
-                        let path = PathBuf::from(base).join(relative);
-                        if path.is_file() {
-                            program = path;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        program
-    };
+    let program = detect_program(profile).unwrap_or(program);
     Ok(Launch::Program { program, args })
 }
 /// Linux/BSD package names differ by vendor and channel: Edge installs
@@ -124,9 +102,116 @@ fn detect_program_in(profile: &Profile, path: &std::ffi::OsStr) -> Option<PathBu
         )
         .find_map(find)
 }
-#[cfg(not(all(unix, not(target_os = "macos"))))]
+/// Windows browsers are rarely on PATH and `CreateProcess` ignores the App
+/// Paths registrations Explorer uses. A bare configured name (`msedge.exe`,
+/// `chrome`, a custom `brave.exe`) resolves through the vendor's per-user and
+/// per-machine install folders, then App Paths (HKCU before HKLM), then PATH.
+/// Absolute or path-qualified programs are used verbatim.
+#[cfg(windows)]
+pub fn detect_program(profile: &Profile) -> Option<PathBuf> {
+    let configured = profile.program.trim().trim_matches('"');
+    if configured.is_empty() || configured.contains(['/', '\\', ':']) {
+        return None;
+    }
+    let relative = match profile.kind {
+        Kind::Chrome => Some("Google/Chrome/Application/chrome.exe"),
+        Kind::Firefox => Some("Mozilla Firefox/firefox.exe"),
+        Kind::Edge => Some("Microsoft/Edge/Application/msedge.exe"),
+        _ => None,
+    };
+    if let Some(relative) = relative {
+        for base in [
+            "LOCALAPPDATA",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "PROGRAMW6432",
+        ] {
+            if let Some(base) = std::env::var_os(base) {
+                let path = PathBuf::from(base).join(relative);
+                if path.is_file() {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    let image = if configured.to_ascii_lowercase().ends_with(".exe") {
+        configured.to_string()
+    } else {
+        format!("{configured}.exe")
+    };
+    let reg = std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join("System32").join("reg.exe"))
+        .filter(|reg| reg.is_file())
+        .unwrap_or_else(|| PathBuf::from("reg.exe"));
+    for hive in ["HKCU", "HKLM"] {
+        let key =
+            format!("{hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{image}");
+        let Some(output) = rustpy_project::probe::probe_output(
+            &reg,
+            &["query", &key, "/ve"],
+            std::time::Duration::from_secs(3),
+        ) else {
+            continue;
+        };
+        if let Some(path) = app_paths_default(&String::from_utf8_lossy(&output), |name| {
+            std::env::var(name).ok()
+        }) {
+            if path.is_absolute() && path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    rustpy_project::setup::find_on_path(&image[..image.len() - 4])
+}
+#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
 pub fn detect_program(_profile: &Profile) -> Option<PathBuf> {
     None
+}
+/// The `(Default)` value of an App Paths key as `reg query <key> /ve` prints
+/// it: optionally quoted, `REG_EXPAND_SZ` values with `%VARIABLE%`s expanded.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn app_paths_default(output: &str, variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let line = output
+        .lines()
+        .find(|line| line.contains("REG_SZ") || line.contains("REG_EXPAND_SZ"))?;
+    let (kind, value) = if let Some((_, value)) = line.split_once("REG_EXPAND_SZ") {
+        (true, value)
+    } else {
+        (false, line.split_once("REG_SZ")?.1)
+    };
+    let value = value.trim().trim_matches('"').trim();
+    if value.is_empty() {
+        return None;
+    }
+    if !kind {
+        return Some(PathBuf::from(value));
+    }
+    let mut expanded = String::new();
+    let mut rest = value;
+    while let Some(start) = rest.find('%') {
+        expanded.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end) if end > 0 => {
+                let name = &after[..end];
+                match variable(name) {
+                    Some(text) => expanded.push_str(&text),
+                    None => {
+                        expanded.push('%');
+                        expanded.push_str(name);
+                        expanded.push('%');
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+            _ => {
+                expanded.push('%');
+                rest = after;
+            }
+        }
+    }
+    expanded.push_str(rest);
+    Some(PathBuf::from(expanded))
 }
 pub fn file_url(path: &std::path::Path) -> Result<String, String> {
     url::Url::from_file_path(path)
@@ -179,6 +264,51 @@ mod tests {
             ..Profile::template(Kind::Edge)
         };
         assert_eq!(found(&absolute), None, "explicit paths are never rewritten");
+    }
+    #[test]
+    fn windows_app_paths_default_values_are_parsed_and_expanded() {
+        let plain = "\r\nHKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe\r\n    (Default)    REG_SZ    C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\r\n\r\n";
+        assert_eq!(
+            app_paths_default(plain, |_| None),
+            Some(PathBuf::from(
+                "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+            ))
+        );
+        let quoted =
+            "    (Default)    REG_SZ    \"C:\\Program Files\\Mozilla Firefox\\firefox.exe\"\r\n";
+        assert_eq!(
+            app_paths_default(quoted, |_| None),
+            Some(PathBuf::from(
+                "C:\\Program Files\\Mozilla Firefox\\firefox.exe"
+            ))
+        );
+        let expand =
+            "    (Default)    REG_EXPAND_SZ    %LOCALAPPDATA%\\Programs\\Browser\\b.exe\r\n";
+        let lookup = |name: &str| {
+            (name == "LOCALAPPDATA").then(|| "C:\\Users\\Ann Lee\\AppData\\Local".to_string())
+        };
+        assert_eq!(
+            app_paths_default(expand, lookup),
+            Some(PathBuf::from(
+                "C:\\Users\\Ann Lee\\AppData\\Local\\Programs\\Browser\\b.exe"
+            ))
+        );
+        let unknown = "    (Default)    REG_EXPAND_SZ    %NOPE%\\b.exe 100%\r\n";
+        assert_eq!(
+            app_paths_default(unknown, |_| None),
+            Some(PathBuf::from("%NOPE%\\b.exe 100%"))
+        );
+        assert_eq!(
+            app_paths_default(
+                "ERROR: The system was unable to find the specified registry key or value.",
+                |_| None
+            ),
+            None
+        );
+        assert_eq!(
+            app_paths_default("    (Default)    REG_SZ    \r\n", |_| None),
+            None
+        );
     }
     #[test]
     fn active_and_credential_urls_are_rejected() {

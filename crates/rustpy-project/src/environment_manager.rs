@@ -44,6 +44,9 @@ impl Manager {
     }
     pub fn executable(self) -> &'static str {
         match self {
+            // Windows installs python.exe; python3.exe there is usually the
+            // Microsoft Store alias, which opens the Store instead of running.
+            Self::Virtualenv | Self::System if cfg!(windows) => "python",
             Self::Virtualenv | Self::System => "python3",
             Self::Conda => "conda",
             Self::Pipenv => "pipenv",
@@ -86,11 +89,11 @@ fn command(program: &Path, args: Vec<String>) -> CommandPlan {
     }
 }
 pub fn environment_python(location: &Path) -> PathBuf {
-    location.join(if cfg!(windows) {
-        "Scripts/python.exe"
+    if cfg!(windows) {
+        location.join("Scripts").join("python.exe")
     } else {
-        "bin/python"
-    })
+        location.join("bin").join("python")
+    }
 }
 /// Pure planning makes exact argv, import/sync opt-ins and paths reviewable.
 pub fn plan(request: &Request) -> Result<Plan, String> {
