@@ -1002,7 +1002,12 @@ impl ProjectTree {
         rows: &mut Vec<PaintRow>,
     ) {
         let stub_library = self.is_stub_library_path(&entry.path);
-        let (children, nested_here) = if entry.is_dir {
+        let expanded = self.expanded.contains(&entry.path);
+        // A folder is expandable as such: list it only when it is expanded
+        // (a collapsed folder of a large project must not be read).
+        let (children, nested_here) = if entry.is_dir && !expanded {
+            (Vec::new(), None)
+        } else if entry.is_dir {
             let (children, nested) = self.dir_children(&entry.path);
             (children, Some(nested))
         } else if stub_library {
@@ -1034,7 +1039,7 @@ impl ProjectTree {
             kind,
             detail: self.row_detail(entry, is_root),
         });
-        if expandable && self.expanded.contains(&entry.path) {
+        if expandable && expanded {
             let nested = nested_here.as_ref().or(nested);
             for child in &children {
                 self.collect_rows(child, depth + 1, false, in_scratches, nested, rows);
@@ -2697,6 +2702,17 @@ mod tests {
         assert!(!tree.visible_rows().iter().any(|row| row.name == "a.py"));
         assert_eq!(row_builds(), builds + 2);
         assert_eq!(stamp_reads(), stamps, "still no stamp without an open menu");
+        // A collapsed folder (the root of a large project has a thousand) is
+        // shown without being listed.
+        tree.invalidate_all();
+        assert!(tree
+            .visible_rows()
+            .iter()
+            .any(|row| row.path == root.join("pkg")));
+        assert!(
+            !tree.cache.contains_key(&root.join("pkg")),
+            "a collapsed folder is not listed"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
