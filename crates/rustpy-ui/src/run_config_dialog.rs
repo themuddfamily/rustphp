@@ -7,6 +7,7 @@
 //! Run or Debug the selected configuration.
 
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use std::path::{Path, PathBuf};
 
 use egui::Vec2;
@@ -208,7 +209,7 @@ pub fn show(
         .default_size([820.0, 560.0])
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .open(open)
-        .show(ctx, |ui| {
+        .show_modal(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.menu_button("+ Add", |ui| {
                     for kind in ConfigurationType::ALL

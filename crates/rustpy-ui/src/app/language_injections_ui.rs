@@ -1,5 +1,6 @@
 //! Actual intentions, picker, reference navigation and isolated fragment editor.
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::editor::language_injections::{Fragment, Language as InjectedLanguage};
 use rustpy_text::DocumentId;
 
@@ -301,7 +302,7 @@ impl IdeApp {
                 egui::Window::new("Inject language or reference")
                     .collapsible(false)
                     .resizable(false)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         for language in [
                             InjectedLanguage::Python,
                             InjectedLanguage::Regex,
@@ -353,7 +354,7 @@ impl IdeApp {
                 editor
                     .doc
                     .set_read_only(self.tabs[i].state.doc.is_read_only());
-                egui::Window::new(format!("Edit injected fragment — {}",fragment.injection().language.name())).default_size(Vec2::new(720.0,480.0)).show(ctx,|ui|{
+                egui::Window::new(format!("Edit injected fragment — {}",fragment.injection().language.name())).default_size(Vec2::new(720.0,480.0)).show_modal(ctx,|ui|{
                     ui.label("Apply changes the original string as one undo step; Cancel leaves it unchanged.");
                     let fragment_breakpoints: Vec<_> = (0..fragment.text.lines().count()).filter_map(|line| {
                         let host = fragment.host_line(&self.tabs[i].state, line)?;

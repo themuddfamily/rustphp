@@ -1,6 +1,7 @@
 //! Markdown editor, native/browser previews and owned export sessions.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use crate::{
     markdown_view::{PreviewEvent, Resources},
     markdown_workspace as md,
@@ -560,7 +561,7 @@ impl IdeApp {
                 egui::Window::new("Markdown completion")
                     .id(egui::Id::new("markdown_completion"))
                     .open(&mut open)
-                    .show(ui.ctx(), |ui| {
+                    .show_modeless(ui.ctx(), |ui| {
                         ui.text_edit_singleline(&mut workspace.completion_prefix);
                         for candidate in
                             (if workspace.completion_capture.is_some_and(|(_, _, range)| {

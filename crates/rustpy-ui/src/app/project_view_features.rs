@@ -2,6 +2,7 @@
 //! borrow an unrelated active document when invoked from a tree row.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use rustpy_core::{TaskHandle, TaskManager};
 use rustpy_settings::scopes::{PredefinedScope, ScopeSelection};
 use std::collections::{HashMap, HashSet};
@@ -1160,7 +1161,7 @@ impl IdeApp {
             let mut open = true;
             let mut apply = false;
             let mut name = self.project_view.transfer_name.take();
-            egui::Window::new(if copy{"Copy Selected Paths"}else{"Move Selected Paths"}).open(&mut open).show(ctx,|ui| {
+            egui::Window::new(if copy{"Copy Selected Paths"}else{"Move Selected Paths"}).open(&mut open).show_modal(ctx,|ui| {
                 for path in &paths {ui.label(path.display().to_string());}
                 ui.label("Destination directory");ui.text_edit_singleline(&mut target);
                 if let Some(name)=&mut name{ui.label("Destination name");ui.text_edit_singleline(name);}
@@ -1187,7 +1188,7 @@ impl IdeApp {
             let mut apply = false;
             egui::Window::new("Delete Selected Paths")
                 .open(&mut open)
-                .show(ctx, |ui| {
+                .show_modal(ctx, |ui| {
                     ui.label("Each Python module/package retains its import-usage confirmation.");
                     for path in &paths {
                         ui.label(path.display().to_string());
@@ -1206,7 +1207,7 @@ impl IdeApp {
             egui::Window::new(title.clone())
                 .open(&mut open)
                 .resizable(true)
-                .show(ctx, |ui| {
+                .show_modeless(ctx, |ui| {
                     ui.label(format!("{} results (bounded source analysis)", rows.len()));
                     egui::ScrollArea::both().max_height(500.0).show(ui, |ui| {
                         for (path, range, label) in &rows {
@@ -1227,7 +1228,7 @@ impl IdeApp {
             let mut open = true;
             egui::Window::new("Project View")
                 .open(&mut open)
-                .show(ctx, |ui| {
+                .show_modal(ctx, |ui| {
                     ui.label(error);
                 });
             if !open {

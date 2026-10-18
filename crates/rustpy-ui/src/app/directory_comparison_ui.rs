@@ -1,5 +1,6 @@
 //! App-owned directory comparison: UI markers never own worker retirement.
 use super::*;
+use crate::a11y::DialogWindow;
 
 impl IdeApp {
     /// Stable frame boundaries only; dialogs() temporarily takes its marker.
@@ -112,7 +113,7 @@ impl IdeApp {
             .default_size([640.0, 460.0])
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.add(egui::Label::new(format!("Left: {}", state.1.display())).truncate())
                     .on_hover_text(state.1.display().to_string());
                 // Double-click navigates; explicit Compare chooses the directory.
@@ -162,7 +163,7 @@ impl IdeApp {
         let mut pair = None;
         egui::Window::new("Compare directories")
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 pair = state.show(ui);
             });
         if let Some(current) = &pair {

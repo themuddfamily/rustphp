@@ -1,5 +1,6 @@
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use rustpy_vcs::log_workspace::{Index, Query, RebaseAction, RebasePlan};
 
 fn date_bound(text: &str, end: bool) -> Result<i64, String> {
@@ -1240,7 +1241,7 @@ impl GitPanel {
             let mut close = false;
             egui::Window::new(&label)
                 .collapsible(false)
-                .show(ui.ctx(), |ui| {
+                .show_modal(ui.ctx(), |ui| {
                     ui.label(format!("git {}", args.join(" ")));
                     ui.label("This operation changes the current repository. Confirm to continue.");
                     if ui
@@ -1275,7 +1276,7 @@ impl GitPanel {
             let mut start = false;
             let mut cancel = false;
             let mut move_row = None;
-            egui::Window::new("Interactive Rebase").resizable(true).show(ui.ctx(),|ui|{ui.label("Rewrites current-branch history. Commit or stash changes first. Edit stops for amendments; Continue/Abort remain in Git operations.");ui.checkbox(&mut plan.preserve_merges,"Preserve merges and branch topology (--rebase-merges)");if !plan.preserve_merges {ui.label("Flatten mode omits merge commits and their merge-only resolutions; non-merge commits replay in the chosen order.");}egui::ScrollArea::vertical().max_height(400.0).show(ui,|ui|{for (n,entry) in plan.entries.iter_mut().enumerate(){ui.push_id(n,|ui|{ui.horizontal(|ui|{egui::ComboBox::from_id_salt("action").selected_text(entry.action.label()).show_ui(ui,|ui|{for action in RebaseAction::ALL{ui.selectable_value(&mut entry.action,action,action.label());}}).combo_named(crate::i18n::tr_static("Rebase action"));ui.monospace(&entry.id[..8]);if ui.button("↑").clicked()&&n>0 {move_row=Some((n,n-1));}
+            egui::Window::new("Interactive Rebase").resizable(true).show_modal(ui.ctx(),|ui|{ui.label("Rewrites current-branch history. Commit or stash changes first. Edit stops for amendments; Continue/Abort remain in Git operations.");ui.checkbox(&mut plan.preserve_merges,"Preserve merges and branch topology (--rebase-merges)");if !plan.preserve_merges {ui.label("Flatten mode omits merge commits and their merge-only resolutions; non-merge commits replay in the chosen order.");}egui::ScrollArea::vertical().max_height(400.0).show(ui,|ui|{for (n,entry) in plan.entries.iter_mut().enumerate(){ui.push_id(n,|ui|{ui.horizontal(|ui|{egui::ComboBox::from_id_salt("action").selected_text(entry.action.label()).show_ui(ui,|ui|{for action in RebaseAction::ALL{ui.selectable_value(&mut entry.action,action,action.label());}}).combo_named(crate::i18n::tr_static("Rebase action"));ui.monospace(&entry.id[..8]);if ui.button("↑").clicked()&&n>0 {move_row=Some((n,n-1));}
 if ui.button("↓").clicked(){move_row=Some((n,n+1));}});ui.text_edit_multiline(&mut entry.message);});}});start=ui.add_enabled(can_start,egui::Button::new("Start Rebasing")).clicked();cancel=ui.button("Cancel").clicked();});
             if let Some((a, b)) = move_row {
                 if b < plan.entries.len() {
@@ -1302,7 +1303,7 @@ if ui.button("↓").clicked(){move_row=Some((n,n+1));}});ui.text_edit_multiline(
             egui::Window::new(title.as_str())
                 .open(&mut open)
                 .resizable(true)
-                .show(ui.ctx(), |ui| {
+                .show_modeless(ui.ctx(), |ui| {
                     egui::ScrollArea::both().show(ui, |ui| {
                         ui.add(
                             egui::TextEdit::multiline(text)

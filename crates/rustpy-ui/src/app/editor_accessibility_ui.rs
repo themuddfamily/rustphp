@@ -1,5 +1,6 @@
 //! Keyboard equivalent of the editor's painted line controls.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_text::DocumentId;
 
 pub(super) struct LineOwner {
@@ -317,7 +318,7 @@ impl IdeApp {
             .id(egui::Id::new("editor-line-actions"))
             .collapsible(false)
             .resizable(false)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label("Up/Down selects an action; Enter applies; Escape cancels.");
                 for (index, label) in LABELS.iter().enumerate() {
                     if ui.selectable_label(index == selected, *label).clicked() {

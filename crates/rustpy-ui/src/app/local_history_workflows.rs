@@ -1,5 +1,6 @@
 //! Automatic document checkpoints, named labels and selection history.
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::history_store::{self, EventKind, HistoryEvent};
 use rustpy_core::{TaskHandle, TaskManager};
 use std::{
@@ -263,7 +264,7 @@ impl IdeApp {
             egui::Window::new("Put Local History Label")
                 .id(egui::Id::new("history-label"))
                 .open(&mut open)
-                .show(ctx, |ui| {
+                .show_modal(ctx, |ui| {
                     ui.label(path.display().to_string());
                     ui.add(egui::TextEdit::singleline(&mut label).hint_text("Checkpoint name"));
                     if ui
@@ -335,7 +336,7 @@ impl IdeApp {
             egui::Window::new("Export Local History Patch")
                 .id(egui::Id::new("history-patch"))
                 .open(&mut open)
-                .show(ctx, |ui| {
+                .show_modal(ctx, |ui| {
                     ui.add(egui::TextEdit::singleline(&mut path).desired_width(480.0));
                     if let Some(error) = &error {
                         ui.colored_label(self.theme.warning, error);

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use rustpy_refactor::change_signature::{self, ParamKind, SigParam, SignatureModel};
 
 pub(super) struct ChangeSignatureState {
@@ -74,7 +75,7 @@ impl IdeApp {
         let mut row_op: Option<RowOp> = None;
         let mut add = false;
         let implicit = st.model.implicit_first;
-        egui::Window::new(format!("Change Signature — {}", st.model.func_name)).collapsible(false).resizable(true).default_width(620.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        egui::Window::new(format!("Change Signature — {}", st.model.func_name)).collapsible(false).resizable(true).default_width(620.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
             ui.label(egui::RichText::new("Parameters").strong());
             let n = st.model.params.len();
             egui::Grid::new("change_signature_params").num_columns(6).spacing([10.0, 4.0]).show(ui, |ui| {

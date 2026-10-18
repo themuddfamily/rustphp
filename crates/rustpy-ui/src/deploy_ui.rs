@@ -13,6 +13,7 @@
 //! a password the safe does not take is kept for the session and stored once
 //! the database is unlocked, never written into deployment.json.
 
+use crate::a11y::DialogWindow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
@@ -917,7 +918,7 @@ impl DeployUi {
         let mut test: Option<Server> = None;
         let mut ssh_action = None;
         let mut target_tools = false;
-        egui::Window::new("Deployment Configuration").collapsible(false).resizable(true).default_size([760.0, 460.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        egui::Window::new("Deployment Configuration").collapsible(false).resizable(true).default_size([760.0, 460.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
             ui.horizontal(|ui| {
                 for (label, kind) in [("+ SFTP", 0), ("+ rsync", 1), ("+ FTP", 2), ("+ Local folder", 3),("+ FTPS",4)] {
                     if ui.button(crate::i18n::tr_static(label)).clicked() {
@@ -1167,7 +1168,7 @@ if ui.button("File Transfer console").clicked(){self.console_open=true;}
             .default_size([720.0, 440.0])
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("sync-deployment-server")
                         .selected_text(&st.server)
@@ -1442,7 +1443,7 @@ if ui.button("File Transfer console").clicked(){self.console_open=true;}
             .resizable(true)
             .default_size([560.0, 420.0])
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("remote-host-server")
                         .selected_text(&st.server)

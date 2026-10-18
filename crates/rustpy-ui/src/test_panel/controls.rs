@@ -1,5 +1,6 @@
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 #[derive(Clone)]
 pub(super) struct Transfer {
     export: bool,
@@ -504,7 +505,7 @@ impl TestPanel {
         .collapsible(false)
         .resizable(false)
         .open(&mut open)
-        .show(ctx, |ui| {
+        .show_modal(ctx, |ui| {
             ui.label(if transfer.export {
                 "Output file path"
             } else {

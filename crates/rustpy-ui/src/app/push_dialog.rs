@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use crate::git_jobs::GitOp;
 use rustpy_vcs::{is_protected_branch, is_valid_branch_name, CommitInfo, PushRequest, PushTags};
 
@@ -273,7 +274,7 @@ impl IdeApp {
                 .unwrap_or_default()
         );
         let (mut open, mut push, mut cancel, mut define) = (true, false, false, false);
-        egui::Window::new(title).id(egui::Id::new("git_push_dialog")).collapsible(false).resizable(true).default_width(680.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        egui::Window::new(title).id(egui::Id::new("git_push_dialog")).collapsible(false).resizable(true).default_width(680.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
             if let Some(note) = &st.note {
                 ui.label(egui::RichText::new(note).color(theme.warning));
                 ui.add_space(4.0);

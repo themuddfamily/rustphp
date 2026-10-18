@@ -3,6 +3,7 @@
 //! output, and the ask-pass dialog that answers git's and ssh's prompts for
 //! HTTPS credentials, key passphrases and unknown host keys.
 
+use crate::a11y::DialogWindow;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -371,7 +372,7 @@ impl GitJobs {
             .default_width(480.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.set_max_width(560.0);
                 ui.label(egui::RichText::new(p.request.prompt.trim()).color(theme.text));
                 ui.add_space(4.0);

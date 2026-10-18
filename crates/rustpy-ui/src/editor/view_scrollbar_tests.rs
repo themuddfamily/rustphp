@@ -1,6 +1,7 @@
 //! Actual viewport wheel/key scrolling and overview pointer interactions.
 use super::super::Language;
 use super::*;
+use crate::a11y::DialogWindow;
 
 struct Frame {
     offset: Vec2,
@@ -75,7 +76,7 @@ fn frame_with_popup(
                     .fixed_pos(Pos2::new(150.0, 20.0))
                     .fixed_size(Vec2::new(240.0, 160.0))
                     .resizable(false)
-                    .show(ui.ctx(), |ui| {
+                    .show_modeless(ui.ctx(), |ui| {
                         popup_offset = egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
                             .id_salt("foreground-wheel-scroll")

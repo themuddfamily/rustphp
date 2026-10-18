@@ -1,6 +1,7 @@
 //! App ownership for editable diff tabs/windows and visual merge results.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use crate::diff_view::{merge::MergeViewer, SideBySide};
 #[derive(Default)]
 pub(super) struct Workspace {
@@ -224,7 +225,7 @@ impl IdeApp {
         egui::Window::new(&st.title)
             .open(&mut open)
             .default_size([1100.0, 700.0])
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 if ui.button("Open diff in editor tab").clicked() {
                     editor = true;
                 }

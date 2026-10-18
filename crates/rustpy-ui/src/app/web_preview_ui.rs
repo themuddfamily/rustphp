@@ -1,6 +1,7 @@
 //! Browser profiles, editor browser bar and genuine embedded preview ownership.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use crate::{
     web_browser_workspace::{self as browser, Launch},
     web_preview_host::{Event, Host},
@@ -686,7 +687,7 @@ impl IdeApp {
             .id(egui::Id::new("open_web_url"))
             .open(&mut open)
             .collapsible(false)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label("URL");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.web_preview.url.value)

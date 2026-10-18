@@ -16,6 +16,7 @@ mod project_tab_global_task_appearance_tests;
 #[path = "app/project_tab_unlock_discriminator.rs"]
 mod project_tab_unlock_discriminator;
 
+use crate::a11y::DialogWindow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10557,7 +10558,7 @@ impl IdeApp {
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         ui.label(crate::i18n::tr_static("[Line] [:column]"));
                         let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0));
                         r.request_focus();
@@ -10619,7 +10620,7 @@ impl IdeApp {
                     .default_width(560.0)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut expr)
                                 .desired_width(f32::INFINITY)
@@ -10698,7 +10699,7 @@ impl IdeApp {
                 .default_width(640.0)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .open(&mut open)
-                .show(ctx, |ui| {
+                .show_modal(ctx, |ui| {
                     egui::ScrollArea::both().max_height(360.0).show(ui, |ui| {
                         egui::Frame::new()
                             .fill(rgb(self.scheme.editor.background))
@@ -10780,7 +10781,7 @@ impl IdeApp {
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .open(&mut open)
-                .show(ctx, |ui| {
+                .show_modal(ctx, |ui| {
                     if is_new {
                         ui.label(crate::i18n::tr_static(
                             "Type a digit or letter for the mnemonic bookmark:",
@@ -10855,7 +10856,7 @@ impl IdeApp {
                 let mut open = true;
                 egui::Window::new(crate::i18n::tr_static("Make File Writable"))
                     .collapsible(false).resizable(false).open(&mut open)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         ui.label(crate::i18n::tr_static("Change the file's disk attribute and allow editing?"));
                         ui.label(request.path().display().to_string());
                         ui.label(crate::i18n::tr_static("Other permissions are preserved. Library reader protection is released only for this file."));
@@ -10890,7 +10891,7 @@ impl IdeApp {
                     .collapsible(false)
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         ui.label(crate::i18n::tr_fmt(
                             "Save changes to {title}?",
                             &[("title", &title)],
@@ -10932,7 +10933,7 @@ impl IdeApp {
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         ui.label(
                             egui::RichText::new(crate::i18n::tr_fmt(
                                 "in {path}",
@@ -11045,7 +11046,7 @@ impl IdeApp {
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         ui.label(crate::i18n::tr_fmt(
                             "Rename {file}",
                             &[(
@@ -11135,7 +11136,7 @@ impl IdeApp {
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         ui.label(crate::i18n::tr_fmt(
                             "{path} changed or was removed on disk. Choose which version to keep.",
                             &[("path", &path.display())],
@@ -11216,7 +11217,7 @@ impl IdeApp {
                     .default_size([640.0, 420.0])
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         ui.label(crate::i18n::tr_static("Pattern:"));
                         ui.add(
                             egui::TextEdit::singleline(&mut pattern)
@@ -11391,7 +11392,7 @@ impl IdeApp {
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         ui.label(crate::i18n::tr_fmt(
                             "Rename {path} and update imports across the project",
                             &[("path", &path.display())],
@@ -11443,7 +11444,7 @@ impl IdeApp {
                 ][mode.min(2) as usize];
                 let mut open = true;
                 let mut close = false;
-                egui::Window::new(title).collapsible(false).resizable(false).default_width(560.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                egui::Window::new(title).collapsible(false).resizable(false).default_width(560.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
                     let config = Settings::config_dir();
                     if mode == 2 {
                         ui.label(crate::i18n::tr_static("Settings, keymap overrides and user live templates are moved to a backup folder and defaults are restored."));
@@ -11484,7 +11485,7 @@ impl IdeApp {
                     .collapsible(false)
                     .resizable(false)
                     .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0))
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut name)
                                 .hint_text(crate::i18n::tr_static("Layout name"))
@@ -11519,7 +11520,7 @@ impl IdeApp {
                     .collapsible(false)
                     .resizable(false)
                     .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0))
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut name)
                                 .hint_text(crate::i18n::tr_static("Context name"))
@@ -11556,7 +11557,7 @@ impl IdeApp {
             }
             Dialog::ConfirmPaste(text) => {
                 let mut choice: Option<bool> = None;
-                egui::Window::new(crate::i18n::tr_static("Paste Large Text")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+                egui::Window::new(crate::i18n::tr_static("Paste Large Text")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show_modal(ctx, |ui| {
                     let lines = text.lines().count();
                     ui.label(crate::i18n::tr_fmt("The clipboard holds {megabytes} MB ({lines} lines). Pasting it may make the editor slow.", &[("megabytes", &format!("{:.1}", text.len() as f64 / (1024.0 * 1024.0))), ("lines", &lines)]));
                     ui.horizontal(|ui| {
@@ -11606,7 +11607,7 @@ impl IdeApp {
                     .default_size([900.0, 560.0])
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
                                 egui::RichText::new(crate::i18n::tr_fmt(if rows.len() < total {
@@ -11715,7 +11716,7 @@ impl IdeApp {
                 let mut go = false;
                 let mut list_wsl = false;
                 let mut cancel = false;
-                egui::Window::new(crate::i18n::tr_static("Add Remote Interpreter")).collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                egui::Window::new(crate::i18n::tr_static("Add Remote Interpreter")).collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
                     ui.horizontal(|ui| {
                         for (label, k) in [("SSH", "ssh"), ("Docker", "docker"), ("Compose", "compose"), ("WSL", "wsl"), ("Vagrant", "vagrant")] {
                             if ui.selectable_label(kind == k, crate::i18n::tr_static(label)).clicked() {
@@ -11869,7 +11870,7 @@ impl IdeApp {
                             let mut cancel = false;
                             egui::Window::new(crate::i18n::tr_static("WSL distributions"))
                                 .collapsible(false)
-                                .show(ctx, |ui| {
+                                .show_modal(ctx, |ui| {
                                     crate::a11y::spinner(ui);
                                     ui.label(crate::i18n::tr_static(
                                         "Listing registered distributions…",
@@ -11911,7 +11912,7 @@ impl IdeApp {
                         }
                         Err(crossbeam_channel::TryRecvError::Empty) => {
                             let mut cancel = false;
-                            egui::Window::new(crate::i18n::tr_static("Discovering interpreter")).collapsible(false).show(ctx, |ui| {
+                            egui::Window::new(crate::i18n::tr_static("Discovering interpreter")).collapsible(false).show_modal(ctx, |ui| {
                                 crate::a11y::spinner(ui); ui.label(crate::i18n::tr_static("Checking interpreter version, architecture and library paths…"));
                                 cancel = ui.button(crate::i18n::tr_static("Cancel")).clicked();
                             });
@@ -11928,7 +11929,7 @@ impl IdeApp {
                 let mut decided = false;
                 let mut trust = false;
                 let theme = self.theme.clone();
-                egui::Window::new(crate::i18n::tr_static("Trust and Open Project?")).collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                egui::Window::new(crate::i18n::tr_static("Trust and Open Project?")).collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
                     ui.label(format!("{}", root.display()));
                     ui.label(egui::RichText::new(crate::i18n::tr_static("Safe mode runs nothing from the project: no run configurations, tests, console, startup tasks, file watchers or external tools, and not the Python of its own virtual environment. Trust the project if you know its source.")).color(theme.text_dim));
                     ui.horizontal(|ui| {
@@ -11961,7 +11962,7 @@ impl IdeApp {
                     .default_size([720.0, 560.0])
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         self.keymap_reference_export(ui);
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             egui::Grid::new("keymap_ref")
@@ -11996,7 +11997,7 @@ impl IdeApp {
                     .default_size([760.0, 560.0])
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             crate::markdown_view::render_markdown(ui, &theme, HELP_TEXT, 14.0);
                         });
@@ -12024,7 +12025,7 @@ impl IdeApp {
                     .default_width(520.0)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         crate::markdown_view::render_markdown(
                             ui,
                             &theme,
@@ -12063,7 +12064,7 @@ impl IdeApp {
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         ui.heading("RustPy");
                         let info = help_workspace::about_info();
                         ui.monospace(&info);
@@ -12115,7 +12116,7 @@ impl IdeApp {
                     .default_size([1000.0, 620.0])
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         resolve = self.visual_merge_workspace(ui, &path, &base, &ours, &theirs);
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             esc = true;
@@ -12176,7 +12177,7 @@ impl IdeApp {
                 .default_size([1000.0, 600.0])
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .open(&mut open)
-                .show(ctx, |ui| {
+                .show_modal(ctx, |ui| {
                     egui::Panel::left("cmp_branch_files")
                         .resizable(true)
                         .default_size(320.0)
@@ -12259,7 +12260,7 @@ impl IdeApp {
                     .default_size([640.0, 460.0])
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         ui.menu_button(crate::i18n::tr_static("Compare with open editor"), |ui| {
                             for tab in &self.tabs {
                                 if ui.button(tab.state.title()).clicked() {

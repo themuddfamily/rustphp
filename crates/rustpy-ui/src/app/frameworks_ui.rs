@@ -1,6 +1,7 @@
 //! Framework workspace: canonical project facet, source structure and existing launch authorities.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use rustpy_project::frameworks::{self, Facet};
 
 fn legacy_framework_target(root: &Path, key: usize) -> &'static str {
@@ -228,7 +229,7 @@ impl IdeApp {
         let mut tool = None;
         let mut shell = None;
         let mut database = false;
-        egui::Window::new("Frameworks · Django Structure").id(egui::Id::new("frameworks_workspace")).open(&mut open).default_width(850.0).resizable(true).show(ctx,|ui|{
+        egui::Window::new("Frameworks · Django Structure").id(egui::Id::new("frameworks_workspace")).open(&mut open).default_width(850.0).resizable(true).show_modal(ctx,|ui|{
  ui.horizontal_wrapped(|ui|{for(index,label)in["Django","Flask","FastAPI","Legacy / tools"].into_iter().enumerate(){ui.selectable_value(&mut self.frameworks.kind,index,label);}});
  ui.collapsing("Project support and template data languages",|ui|{let facet=&mut self.frameworks.facet;ui.checkbox(&mut facet.django,"Enable Django support");ui.checkbox(&mut facet.auto_detect,"Detect Django from manage.py");ui.horizontal(|ui|{ui.label("Settings module (empty = detected)");ui.text_edit_singleline(&mut facet.settings_module);});let mut manage=facet.manage_script.display().to_string();ui.horizontal(|ui|{ui.label("manage.py");if ui.text_edit_singleline(&mut manage).changed(){facet.manage_script=manage.into();}});ui.checkbox(&mut facet.track_models,"Track models.py changes and offer migrations");ui.checkbox(&mut facet.use_django_test_runner,"Use Django test runner (disable to use selected standard runner)");egui::ComboBox::from_id_salt("framework_template_engine").selected_text(&facet.template_engine).show_ui(ui,|ui|{for value in["Auto","Django","Jinja2","Mako","Chameleon"]{ui.selectable_value(&mut facet.template_engine,value.into(),crate::i18n::tr_static(value));}}).combo_named(crate::i18n::tr_static("Template engine"));egui::ComboBox::from_id_salt("framework_template_data").selected_text(&facet.template_data_language).show_ui(ui,|ui|{for value in["HTML","XML","Plain text","CSS","JavaScript"]{ui.selectable_value(&mut facet.template_data_language,value.into(),crate::i18n::tr_static(value));}}).combo_named(crate::i18n::tr_static("Template data language"));ui.label("Template folders (one per line, project relative)");ui.text_edit_multiline(&mut self.frameworks.templates);ui.label("Static folders (one per line)");ui.text_edit_multiline(&mut self.frameworks.static_dirs);if ui.button("Apply project support").clicked(){save=true;}});
  ui.horizontal(|ui|{ui.label("Additional options");ui.text_edit_singleline(&mut self.frameworks.facet.additional_options);});

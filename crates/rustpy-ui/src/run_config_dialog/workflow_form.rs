@@ -1,6 +1,7 @@
 //! Configuration organization, reusable defaults and ordered prerequisites.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use rustpy_project::run_workflow::{BeforeLaunch, Task, Templates};
 
 pub(super) fn configuration_list(ui: &mut egui::Ui, theme: &UiTheme, store: &mut RunConfigStore) {
@@ -112,7 +113,7 @@ pub(super) fn templates_window(
     }
     let mut templates = Templates::load(input.root);
     let mut changed = false;
-    egui::Window::new("Run Configuration Templates").id(id).open(&mut open).default_width(740.0).show(ctx,|ui|{
+    egui::Window::new("Run Configuration Templates").id(id).open(&mut open).default_width(740.0).show_modal(ctx,|ui|{
         ui.horizontal(|ui|{ui.label("Temporary configurations limit");changed|=ui.add(egui::DragValue::new(&mut templates.temporary_limit).range(1..=100)).changed();});
         let mut key=ctx.data_mut(|data|data.get_temp::<String>(id.with("kind"))).unwrap_or_else(||ConfigurationType::Python.label().into());
         let mut labels=ConfigurationType::ALL.iter().map(|kind|kind.label().to_string()).collect::<Vec<_>>();

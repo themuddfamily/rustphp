@@ -1,5 +1,6 @@
 //! Shared dialog policies and concrete Settings/maintenance consumers.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_core::{TaskHandle, TaskManager};
 use rustpy_settings::dialogs::{self, Preferences};
 use serde_json::Value;
@@ -523,10 +524,10 @@ if ui.small_button("Dialog options…").clicked(){self.dialog_workspace.options=
         }
         self.dialog_policy_windows(ctx);
     }
-    fn dialog_policy_windows(&mut self, ctx: &egui::Context) {
+    pub(super) fn dialog_policy_windows(&mut self, ctx: &egui::Context) {
         let mut open = self.dialog_workspace.options;
         if open {
-            egui::Window::new("Popup and Dialog Options").open(&mut open).show(ctx,|ui|{ui.checkbox(&mut self.dialog_workspace.prefs.sync_project_settings,"Sync shareable formatting settings to .rustpy/project-preferences.json on Apply");ui.add(egui::Slider::new(&mut self.dialog_workspace.prefs.popup_rows,6..=30).text("Chooser visible rows"));if ui.button("Reset remembered confirmation choices").clicked(){self.dialog_workspace.prefs.confirmations.clear();}
+            egui::Window::new("Popup and Dialog Options").open(&mut open).show_modal(ctx,|ui|{ui.checkbox(&mut self.dialog_workspace.prefs.sync_project_settings,"Sync shareable formatting settings to .rustpy/project-preferences.json on Apply");ui.add(egui::Slider::new(&mut self.dialog_workspace.prefs.popup_rows,6..=30).text("Chooser visible rows"));if ui.button("Reset remembered confirmation choices").clicked(){self.dialog_workspace.prefs.confirmations.clear();}
 if ui.button("Reset remembered dialog sizes").clicked(){self.dialog_workspace.prefs.sizes.clear();}ui.label("Settings search sections (unchecked sections are excluded)");for group in ["Appearance & Behavior","Keymap","Editor","Project","Version Control","Build, Execution, Deployment","Tools","Languages & Frameworks","Plugins"]{let mut visible=!self.dialog_workspace.prefs.search_sections.contains(group);if ui.checkbox(&mut visible,crate::i18n::tr_static(group)).changed(){if visible{self.dialog_workspace.prefs.search_sections.remove(group);}else{self.dialog_workspace.prefs.search_sections.insert(group.into());}}}
 if ui.button("Save dialog preferences").clicked(){self.dialog_workspace.result=self.dialog_workspace.prefs.save().map(|_|"Dialog preferences saved".into()).unwrap_or_else(|e|e.to_string());}});
         }
@@ -535,7 +536,7 @@ if ui.button("Save dialog preferences").clicked(){self.dialog_workspace.result=s
         if open {
             egui::Window::new("Registry — advanced local flags")
                 .open(&mut open)
-                .show(ctx, |ui| {
+                .show_modal(ctx, |ui| {
                     ui.checkbox(
                         &mut self.dialog_workspace.prefs.developer_mode,
                         "Developer mode: enable Internal Actions / UI Inspector",
@@ -559,7 +560,7 @@ if ui.button("Save dialog preferences").clicked(){self.dialog_workspace.result=s
             egui::Window::new("UI Inspector")
                 .open(&mut open)
                 .default_size([640., 480.])
-                .show(ctx, |ui| {
+                .show_modeless(ctx, |ui| {
                     if self.dialog_workspace.prefs.show_widget_ids {
                         for id in [
                             "project_panel",
@@ -579,7 +580,7 @@ if ui.button("Save dialog preferences").clicked(){self.dialog_workspace.result=s
         self.dialog_workspace.inspector = open;
         let mut open = self.dialog_workspace.defaults;
         if open {
-            egui::Window::new("Settings for New Projects").open(&mut open).default_size([560.,400.]).show(ctx,|ui|{
+            egui::Window::new("Settings for New Projects").open(&mut open).default_size([560.,400.]).show_modal(ctx,|ui|{
                 ui.label("New projects inherit pure formatting preferences. Trust, credentials, interpreter discovery and startup execution are unchanged.");
                 ui.monospace(serde_json::to_string_pretty(&dialogs::project_values(&self.settings)).unwrap_or_default());
                 if ui.button("Use current formatting for new projects").clicked(){self.dialog_workspace.result=dialogs::save_defaults(&self.settings).map(|_|"New-project defaults saved".into()).unwrap_or_else(|e|e.to_string());}
@@ -604,7 +605,7 @@ if ui.button("Save dialog preferences").clicked(){self.dialog_workspace.result=s
             let enter = open
                 && confirmable
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-            egui::Window::new(if self.dialog_workspace.repair{"Repair IDE"}else{"Invalidate Caches"}).open(&mut open).show(ctx,|ui|{ui.label("Choose caches to rebuild for the captured current project. Source files and settings are retained. Clearing Local History permanently removes its snapshots for this project.");ui.checkbox(&mut self.dialog_workspace.filesystem,"File system, analysis and symbol caches");ui.checkbox(&mut self.dialog_workspace.history,"Delete this project's Local History");ui.checkbox(&mut self.dialog_workspace.shared,"Delete downloaded shared indexes (bundled indexes retained)");ui.checkbox(&mut self.dialog_workspace.git_log,"Clear this window's Git log caches");if !self.dialog_workspace.history&&!self.dialog_workspace.shared{ui.checkbox(&mut self.dialog_workspace.remember,"Do not ask again for cache rebuilds");}let idle=self.dialog_workspace.job.is_none();apply=ui.add_enabled(idle,egui::Button::new("Apply selected repairs").fill(ui.visuals().selection.bg_fill)).on_hover_text("Enter").clicked()||(enter&&idle);ui.label(&self.dialog_workspace.result);});
+            egui::Window::new(if self.dialog_workspace.repair{"Repair IDE"}else{"Invalidate Caches"}).open(&mut open).show_modal(ctx,|ui|{ui.label("Choose caches to rebuild for the captured current project. Source files and settings are retained. Clearing Local History permanently removes its snapshots for this project.");ui.checkbox(&mut self.dialog_workspace.filesystem,"File system, analysis and symbol caches");ui.checkbox(&mut self.dialog_workspace.history,"Delete this project's Local History");ui.checkbox(&mut self.dialog_workspace.shared,"Delete downloaded shared indexes (bundled indexes retained)");ui.checkbox(&mut self.dialog_workspace.git_log,"Clear this window's Git log caches");if !self.dialog_workspace.history&&!self.dialog_workspace.shared{ui.checkbox(&mut self.dialog_workspace.remember,"Do not ask again for cache rebuilds");}let idle=self.dialog_workspace.job.is_none();apply=ui.add_enabled(idle,egui::Button::new("Apply selected repairs").fill(ui.visuals().selection.bg_fill)).on_hover_text("Enter").clicked()||(enter&&idle);ui.label(&self.dialog_workspace.result);});
         }
         self.dialog_workspace.maintenance = open;
         if apply {
@@ -687,7 +688,7 @@ if ui.button("Save dialog preferences").clicked(){self.dialog_workspace.result=s
             egui::Window::new("Settings Help")
                 .open(&mut open)
                 .default_size([600., 400.])
-                .show(ctx, |ui| {
+                .show_modal(ctx, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         crate::markdown_view::render_markdown(ui, &self.theme, &text, 14.);
                     });

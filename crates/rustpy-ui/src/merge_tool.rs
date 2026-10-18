@@ -8,6 +8,7 @@
 //! only are merged; conflicts are resolved with Accept Left / Right / Both /
 //! Base or by editing the result, and Apply writes it to the output file.
 
+use crate::a11y::DialogWindow;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -940,7 +941,7 @@ impl eframe::App for MergeApp {
         if self.confirm_apply {
             let n = found.len();
             let mut close = false;
-            egui::Window::new("Apply Merge Result").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(&ctx, |ui| {
+            egui::Window::new("Apply Merge Result").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show_modal(&ctx, |ui| {
                 ui.label(format!("The result still has {n} unresolved conflict(s). Save it with the conflict markers?"));
                 ui.horizontal(|ui| {
                     if ui.button("Apply Anyway").clicked() {

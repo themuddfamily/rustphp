@@ -2,6 +2,7 @@
 //! (roadmap §1.6 "Scratch files").
 
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::scratches;
 
 impl IdeApp {
@@ -150,7 +151,7 @@ impl IdeApp {
             .default_width(300.0)
             .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0))
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut query)
                         .desired_width(280.0)

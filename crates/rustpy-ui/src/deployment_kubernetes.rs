@@ -1,6 +1,7 @@
 //! Kubernetes uses the existing transfer worker and Terminal process owners.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use rustpy_deploy::kubernetes::{Resource, Target, KINDS};
 pub(super) struct State {
     root: PathBuf,
@@ -98,7 +99,7 @@ impl DeployUi {
         let mut command: Option<(String, anyhow::Result<rustpy_deploy::CommandSpec>, bool)> = None;
         let mut terminal = None;
         let mut export = false;
-        egui::Window::new("Kubernetes — Cluster / Helm / Kustomize").open(&mut open).default_size([960.0,760.0]).show(ctx,|ui|{egui::ScrollArea::vertical().show(ui,|ui|{
+        egui::Window::new("Kubernetes — Cluster / Helm / Kustomize").open(&mut open).default_size([960.0,760.0]).show_modeless(ctx,|ui|{egui::ScrollArea::vertical().show(ui,|ui|{
             ui.label("Installed kubectl/Helm tools use your kubeconfig credentials and credential plugins. Commands capture this context and namespace; changing this form does not redirect an active operation.");
             for(label,value)in[("kubectl executable",&mut state.target.kubectl),("Helm executable",&mut state.target.helm),("Kustomize executable (empty = kubectl kustomize)",&mut state.target.kustomize),("Kubeconfig (empty = standard KUBECONFIG discovery)",&mut state.target.kubeconfig),("Context",&mut state.target.context),("Namespace",&mut state.target.namespace)]{ui.horizontal(|ui|{ui.label(crate::i18n::tr_static(label));ui.text_edit_singleline(value);});}
             ui.horizontal(|ui|{if ui.button("Save target").clicked(){if let Err(error)=state.target.save(&state.root){state.output=error.to_string();}}

@@ -5,6 +5,7 @@ mod log_workspace;
 mod operations_workspace;
 
 pub mod branch_workspace;
+use crate::a11y::DialogWindow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -845,7 +846,7 @@ impl GitPanel {
             .default_width(460.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 let message = c.message(&self.root);
                 ui.label(&message);
                 if let Confirm::Rollback {

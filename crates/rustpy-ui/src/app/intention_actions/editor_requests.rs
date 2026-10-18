@@ -1,6 +1,7 @@
 //! Editor actions share the Alt+Enter initiating document/version/caret. No
 //! delayed action may edit whichever tab happens to become active meanwhile.
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::actions::Action as IdeAction;
 use rustpy_analysis::intentions::editor_actions::{self, EditorRequest, Refactoring};
 pub(super) struct EditorState {
@@ -193,7 +194,7 @@ impl IdeApp {
                 egui::Window::new("Color picker")
                     .collapsible(false)
                     .resizable(false)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         ui.color_edit_button_srgb(rgb);
                         ui.monospace(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]));
                         ui.horizontal(|ui| {

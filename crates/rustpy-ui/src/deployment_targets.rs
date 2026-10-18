@@ -1,5 +1,6 @@
 //! Dedicated Docker/Compose/Vagrant controls; existing Services keep their resource identities.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_deploy::targets::{Docker, DockerArguments, Registry, Tools};
 pub(in crate::deploy_ui) struct State {
     pub expected: Option<u64>,
@@ -68,7 +69,7 @@ impl DeployUi {
         let mut image_interpreter = None;
         let mut debug = false;
         let mut kubernetes = false;
-        egui::Window::new("Deployment Targets — Docker / Compose / Vagrant").open(&mut open).default_size([900.0,700.0]).show(ctx,|ui|{egui::ScrollArea::vertical().show(ui,|ui|{
+        egui::Window::new("Deployment Targets — Docker / Compose / Vagrant").open(&mut open).default_size([900.0,700.0]).show_modeless(ctx,|ui|{egui::ScrollArea::vertical().show(ui,|ui|{
             if ui.button("Kubernetes / Helm / Kustomize…").clicked(){kubernetes=true;}
             ui.heading("Docker connections");ui.horizontal(|ui|{for(index,connection)in state.config.docker.iter().enumerate(){ui.selectable_value(&mut state.selected,index,&connection.name);}if ui.button("Add connection").clicked(){state.config.docker.push(Docker::default());state.selected=state.config.docker.len()-1;}});
             if let Some(connection)=state.config.docker.get_mut(state.selected){for(label,value)in[("Name",&mut connection.name),("Executable (docker or podman)",&mut connection.executable),("Daemon (unix:///…, tcp://…, ssh://…)",&mut connection.endpoint),("Context (e.g. colima)",&mut connection.context)]{ui.horizontal(|ui|{ui.label(crate::i18n::tr_static(label));ui.text_edit_singleline(value);});}ui.checkbox(&mut connection.tls,"Verify daemon TLS");for(label,value)in[("CA certificate",&mut connection.ca),("Client certificate",&mut connection.certificate),("Client private key",&mut connection.key)]{ui.horizontal(|ui|{ui.label(crate::i18n::tr_static(label));ui.text_edit_singleline(value);});}}
@@ -223,7 +224,7 @@ if ui.button("Use Compose interpreter").clicked(){image_interpreter=Some(true);}
             let mut answer = None;
             egui::Window::new("Confirm resource deletion")
                 .collapsible(false)
-                .show(ctx, |ui| {
+                .show_modal(ctx, |ui| {
                     ui.label(format!("{label} in {}", root.display()));
                     ui.monospace(command.display());
                     if ui.button("Delete").clicked() {

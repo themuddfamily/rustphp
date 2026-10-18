@@ -5,6 +5,7 @@
 //! worker thread.
 
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_vcs::{CheckoutOutcome, SyncOutcome, UpdateMethod};
 
 /// Protect project filesystem changes from concurrent Git operations.
@@ -593,7 +594,7 @@ impl IdeApp {
             .and_then(|p| p.git.as_ref())
             .map(|g| (g.current_branch(), g.upstream_of_current()))
             .unwrap_or((None, None));
-        egui::Window::new("Update Project").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        egui::Window::new("Update Project").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
             let name = branch.as_deref().unwrap_or("HEAD");
             match &upstream {
                 Some(u) => ui.label(format!("Update '{name}' from '{u}'")),

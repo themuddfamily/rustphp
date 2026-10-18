@@ -1,5 +1,6 @@
 //! Integrated testing preferences and test-window launch actions.
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::run_context;
 #[derive(Default)]
 pub(super) struct State {
@@ -410,7 +411,7 @@ impl IdeApp {
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label("This file contains tests and a __main__ entry point.");
                 ui.checkbox(&mut self.testing_ui.remember, "Remember this preference");
                 ui.horizontal(|ui| {

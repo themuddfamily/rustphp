@@ -148,9 +148,9 @@ def describe(acc):
             n = text.get_character_count()
             d["text_len"] = n
             d["caret"] = text.get_caret_offset()
-            d["text_head"] = text.get_text(0, min(n, 80))
-    except Exception:
-        pass
+            d["text_head"] = Atspi.Text.get_text(acc, 0, min(n, 80))
+    except Exception as e:
+        d["text_error"] = str(e)
     return d
 
 
@@ -437,7 +437,35 @@ def drive(step, app, steps):
                       "pass": named, "speech": combo and combo["speech"],
                       "focus": combo and combo["focus"]})
         log("PASS" if named else "FAIL", "Appearance combo box announced with its name")
+        # Its current value is spoken too ("Language, combo box, English"):
+        # AT-SPI exposes the selected text as the combo box's text.
+        spoken = " ".join(combo["speech"]) if combo else ""
+        value = ((combo or {}).get("focus") or {}).get("text_head", "")
+        valued = combo is not None and re.search(r"english", value, re.I) is not None \
+            and re.search(r"language.*combo box.*english", spoken, re.I) is not None
+        steps.append({"step": "Appearance combo box announced with its current value",
+                      "pass": valued, "speech": combo and combo["speech"],
+                      "atspi_text": value})
+        log("PASS" if valued else "FAIL", "Appearance combo box announced with its value")
     step("close Settings (Escape)", ["Escape"], expect=[r"source editor"],
+         expect_focus={"name": r"source editor"})
+    # Other modal dialogs trap focus too: Tab and Shift+Tab in Go to Line
+    # never reach the editor behind it.
+    step("open Go to Line (Ctrl+G)", ["ctrl+g"], expect=[],
+         expect_focus={"role": r"entry"})
+    start = len(steps)
+    for i in range(6):
+        step(f"Go to Line: Tab #{i + 1}", ["Tab"], settle=0.6, expect=[], quiet=True,
+             timeout=2.0)
+    for i in range(6):
+        step(f"Go to Line: Shift+Tab #{i + 1}", ["shift+Tab"], settle=0.6, expect=[],
+             quiet=True, timeout=2.0)
+    left = [s["step"] for s in steps[start:]
+            if re.search(r"source editor", (s["focus"] or {}).get("name", ""), re.I)]
+    steps.append({"step": "Tab / Shift+Tab stay inside the modal Go to Line dialog",
+                  "pass": not left, "left_dialog_at": left})
+    log("FAIL" if left else "PASS", "Tab / Shift+Tab stay inside Go to Line")
+    step("close Go to Line (Escape)", ["Escape"], expect=[r"source editor"],
          expect_focus={"name": r"source editor"})
 
 

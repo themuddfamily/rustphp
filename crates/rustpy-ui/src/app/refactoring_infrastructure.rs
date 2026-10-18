@@ -1,5 +1,6 @@
 //! Shared, captured preview for refactorings outside Rename's semantic planner.
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::refactor_preview::{GroupKind, PreviewItem, RefactorPreview};
 use rustpy_refactor::refactor2::{FileOp, MultiFileRefactoring};
 use std::collections::BTreeMap;
@@ -261,7 +262,7 @@ impl IdeApp {
         egui::Window::new("Refactoring Preview")
             .default_size([800.0, 500.0])
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.heading(&state.title);
                 for op in &state.ops {
                     match op {
@@ -1256,7 +1257,7 @@ impl IdeApp {
         let mut cancel = false;
         egui::Window::new("Undo Refactoring")
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label(format!("Undo {title} in all affected files?"));
                 ui.horizontal(|ui| {
                     undo = ui.button("Undo").clicked();

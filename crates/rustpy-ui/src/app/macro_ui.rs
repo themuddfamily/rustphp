@@ -1,5 +1,6 @@
 //! Saved macro step editor and named, editor-owned shortcuts.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_settings::macro_shortcuts::MacroShortcut;
 
 #[derive(Clone)]
@@ -212,7 +213,7 @@ impl IdeApp {
         }
         let mut open = true;
         let (mut save, mut delete, mut play, mut cancel) = (false, false, false, false);
-        egui::Window::new("Edit Macros").collapsible(false).resizable(true).default_size([680.0, 500.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        egui::Window::new("Edit Macros").collapsible(false).resizable(true).default_size([680.0, 500.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (index, (name, _)) in self.settings.macros.iter().enumerate() {
                     if ui.selectable_label(index == selected, name).clicked() { selected = index; }

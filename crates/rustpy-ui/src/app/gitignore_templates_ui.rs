@@ -4,6 +4,7 @@
 //! Changes and from Project View › New › .gitignore File.
 
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_vcs::gitignore_templates::{self, TEMPLATES};
 use std::collections::BTreeSet;
 
@@ -66,7 +67,7 @@ impl IdeApp {
             .default_width(560.0)
             .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 100.0))
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label(
                     egui::RichText::new(path.display().to_string())
                         .color(theme.text_dim)

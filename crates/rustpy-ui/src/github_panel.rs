@@ -1,5 +1,6 @@
 //! Pull requests, account management and explicit outbound action composers.
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use crate::theme::UiTheme;
 use rustpy_settings::github::{GitHubSettings, Provider};
 use rustpy_vcs::github::*;
@@ -808,7 +809,7 @@ impl Workspace {
         })
         .open(&mut open)
         .default_width(650.0)
-        .show(ctx, |ui| {
+        .show_modal(ctx, |ui| {
             if form.bound && form.kind != ComposeKind::Repositories {
                 ui.label(format!(
                     "Account: {} · Repository: {}",

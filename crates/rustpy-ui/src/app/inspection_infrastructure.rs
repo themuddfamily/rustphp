@@ -1,6 +1,7 @@
 //! Inspection profiles, explicit batch runs and result operations.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use rustpy_analysis::inspections::infrastructure::{self, GroupBy, Policy};
 use rustpy_settings::inspection_profiles::{CustomSeverity, HighlightingLevel, Rule};
 #[derive(Default)]
@@ -387,7 +388,7 @@ impl IdeApp {
         egui::Window::new("Inspect Code / Run inspection by name")
             .collapsible(false)
             .resizable(true)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Named scope:");
                     super::scope_ui::scope_selector(

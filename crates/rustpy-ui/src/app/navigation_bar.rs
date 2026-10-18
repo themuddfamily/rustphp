@@ -4,6 +4,7 @@
 //! keymap's Alt+Home action to focus_navigation_bar.
 
 use super::*;
+use crate::a11y::DialogWindow;
 
 fn state_id() -> egui::Id {
     egui::Id::new("project_navigation_bar_state")
@@ -372,7 +373,7 @@ impl IdeApp {
                 .collapsible(false)
                 .resizable(false)
                 .default_pos(state.anchor)
-                .show(&ctx, |ui| self.navigation_bar_segments(ui, &mut state))
+                .show_modeless(&ctx, |ui| self.navigation_bar_segments(ui, &mut state))
             {
                 regions.push(window.response.rect);
             }
@@ -386,7 +387,7 @@ impl IdeApp {
                 .resizable(false)
                 .default_pos(state.anchor)
                 .open(&mut open)
-                .show(&ctx, |ui| {
+                .show_modeless(&ctx, |ui| {
                     ui.set_min_width(220.0);
                     if !state.query.is_empty() {
                         ui.label(format!("Search: {}", state.query));

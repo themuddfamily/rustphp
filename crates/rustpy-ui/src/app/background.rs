@@ -19,6 +19,7 @@
 //! It also holds Power Save Mode's gating of background features and shows
 //! the UI freeze detector's notice.
 
+use crate::a11y::DialogWindow;
 use std::collections::HashMap;
 use std::sync::Weak;
 use std::time::Duration;
@@ -401,7 +402,7 @@ impl IdeApp {
             .resizable(false)
             .default_width(360.0)
             .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -36.0))
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label(
                     egui::RichText::new(crate::freeze::notice_text(&freeze)).color(theme.text),
                 );

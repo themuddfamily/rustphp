@@ -1,6 +1,7 @@
 //! Trusted, explicitly granted executable plugins. All publication belongs to
 //! the captured workspace/document epoch; guest results never name host paths.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_plugins::runtime::{self, Request, Response};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -669,7 +670,7 @@ impl IdeApp {
     pub(super) fn plugin_runtime_windows(&mut self, ctx: &egui::Context) {
         let mut open = self.plugin_runtime.open;
         if open {
-            egui::Window::new("Executable Plugins / IDE Scripting").open(&mut open).default_width(680.).show(ctx,|ui|{
+            egui::Window::new("Executable Plugins / IDE Scripting").open(&mut open).default_width(680.).show_modeless(ctx,|ui|{
                 ui.label("WASM plugins have no filesystem, process, network or environment imports. Review the requested editor capabilities before granting a specific module version.");
                 if self.project_safe_mode(){ui.colored_label(self.theme.warning,"Trust the project before executing plugins or scripts.");}
                 let registry=crate::plugin_host::registry();
@@ -757,7 +758,7 @@ impl IdeApp {
             egui::Window::new(format!("{}: {}", plugin, window.title))
                 .open(&mut visible)
                 .id(egui::Id::new(("plugin-window", &plugin, &window.id)))
-                .show(ctx, |ui| {
+                .show_modeless(ctx, |ui| {
                     ui.label(&window.text);
                     for id in &window.actions {
                         if ui

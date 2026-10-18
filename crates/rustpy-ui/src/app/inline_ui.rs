@@ -1,5 +1,6 @@
 //! Inline action and shared preview bridge.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_refactor::inline::{self, InlineModel, InlineOptions};
 pub(super) struct InlineState {
     view: egui::Id,
@@ -45,7 +46,7 @@ impl IdeApp {
         let mut cancel = false;
         let mut apply = false;
         let mut preview = false;
-        egui::Window::new("Inline").collapsible(false).default_width(500.0).open(&mut open).show(ctx,|ui|{
+        egui::Window::new("Inline").collapsible(false).default_width(500.0).open(&mut open).show_modal(ctx,|ui|{
             ui.heading(format!("Inline {} '{}'",state.model.kind,state.model.name));
             if state.model.supports_this {ui.radio_value(&mut state.options.this_only,false,"All usages / invocations");ui.radio_value(&mut state.options.this_only,true,"This usage / invocation only");ui.checkbox(&mut state.options.keep_declaration,"Keep declaration");}
             else{ui.label("Inline the common immutable argument/default value and remove this parameter from its declaration and calls.");}

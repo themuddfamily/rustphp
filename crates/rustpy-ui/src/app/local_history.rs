@@ -2,6 +2,7 @@
 //! Compare Files and the Markdown split preview.
 
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::diff_view::SideBySide;
 use crate::history_store::{self, HistoryEntry, HistoryFile};
 
@@ -235,7 +236,7 @@ impl IdeApp {
             .default_size([1100.0, 620.0])
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 egui::Panel::left("fh_files")
                     .resizable(true)
                     .default_size(300.0)
@@ -471,7 +472,7 @@ impl IdeApp {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
         );
-        egui::Window::new(title).collapsible(false).resizable(true).default_size([1000.0, 600.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        egui::Window::new(title).collapsible(false).resizable(true).default_size([1000.0, 600.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
             egui::Panel::left("lh_entries").resizable(true).default_size(260.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("lh_list").auto_shrink([false, false]).show(ui, |ui| {
                     if st.entries.is_empty() {

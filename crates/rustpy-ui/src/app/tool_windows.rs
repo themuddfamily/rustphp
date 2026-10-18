@@ -1,6 +1,7 @@
 //! One placement authority around the existing, process-owning tool contents.
 use super::layout::{tool_ref_by_id, tool_ref_id, ToolRef};
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_settings::tool_windows::{Framework, Mode, Slot};
 use std::collections::BTreeMap;
 #[cfg(test)]
@@ -368,7 +369,7 @@ impl IdeApp {
                         window = window.fixed_size(size);
                     }
                     if let Some(response) =
-                        window.show(ui.ctx(), |ui| self.framework_content(ui, &id))
+                        window.show_modeless(ui.ctx(), |ui| self.framework_content(ui, &id))
                     {
                         let size = self
                             .layout

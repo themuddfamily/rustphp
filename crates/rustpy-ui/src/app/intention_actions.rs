@@ -1,5 +1,6 @@
 //! Typed Alt+Enter inspection management. Existing quick-fix dispatch stays intact.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_text::DocumentId;
 use std::collections::{HashMap, HashSet};
 mod definition_requests;
@@ -354,7 +355,7 @@ impl IdeApp {
         egui::Window::new("Run inspection on…")
             .collapsible(false)
             .resizable(false)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label(&code);
                 if ui.button("Current file").clicked() {
                     scope = Some(false);

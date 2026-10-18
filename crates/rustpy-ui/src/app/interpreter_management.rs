@@ -1,12 +1,13 @@
 //! Add/show-all interpreter workflows, with all environment tools off the UI thread.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_project::environment_manager::{
     self as manager, Event, Manager, Registry, Request, Task,
 };
 
 pub(super) struct State {
     skeletons: Option<SkeletonBatch>,
-    open: bool,
+    pub(super) open: bool,
     manager: Manager,
     existing: bool,
     executable: String,
@@ -247,7 +248,7 @@ impl IdeApp {
         let mut rebuild_all = false;
         let mut save = false;
         egui::Window::new("Add Interpreter / Show All Interpreters").id(egui::Id::new("interpreter-management"))
-            .default_width(720.0).open(&mut open).show(ctx,|ui| {
+            .default_width(720.0).open(&mut open).show_modal(ctx,|ui| {
             ui.heading("Previously configured interpreters");
             egui::ScrollArea::vertical().id_salt("configured-interpreters").max_height(170.0).show(ui,|ui| {
                 for entry in &state.registry.entries {

@@ -1,5 +1,6 @@
 //! Declared template block and canonical Django URL-name rename entry points.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_refactor::{
     refactor2::FileOp,
     rename_framework::{self, FrameworkTarget},
@@ -52,7 +53,7 @@ impl IdeApp {
         let mut open = true;
         let mut preview = false;
         let mut cancel = false;
-        egui::Window::new("Rename template / URL name").id(egui::Id::new("framework_rename")).collapsible(false).open(&mut open).show(ctx, |ui| {
+        egui::Window::new("Rename template / URL name").id(egui::Id::new("framework_rename")).collapsible(false).open(&mut open).show_modal(ctx, |ui| {
             ui.label(format!("Rename '{}'", state.target.name()));
             ui.text_edit_singleline(&mut state.name);
             ui.label("Only declared template inheritance and canonical Django URL references are changed.");

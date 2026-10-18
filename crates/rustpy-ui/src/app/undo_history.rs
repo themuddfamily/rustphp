@@ -1,5 +1,6 @@
 //! Retained editor undo branches and selection restore.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_text::HistoryId;
 
 pub(super) struct UndoHistoryState {
@@ -41,7 +42,7 @@ impl IdeApp {
             .collapsible(false)
             .default_size([520.0, 380.0])
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label("Choose a state to return to. Other branches stay available.");
                 ui.separator();
                 egui::ScrollArea::vertical()

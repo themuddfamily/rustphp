@@ -1,5 +1,6 @@
 //! Checked workspace lifetime and narrow persistence of this window's changes.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_settings::{
     WorkspaceBreakpoints, WorkspaceLegacyRoots, WorkspacePatch, WorkspaceSession,
     WorkspaceSessionLease, WorkspaceSnapshot, WorkspaceStore,
@@ -444,7 +445,7 @@ impl IdeApp {
             .unwrap_or_default();
         let mut answer = None;
         let mut cancelled = false;
-        egui::Window::new("Workspace changes were not saved").collapsible(false).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Workspace changes were not saved").collapsible(false).resizable(false).show_modal(ctx, |ui| {
             ui.label(error);
             ui.label("Retry saving, discard this window's workspace changes, or keep the project open.");
             ui.horizontal(|ui| {

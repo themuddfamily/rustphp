@@ -1,6 +1,7 @@
 //! Provider tool-window adapter. Jobs, follow-ups and file-lifecycle requests keep
 //! the provider/root captured at submission rather than reading the active Git root.
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::other_vcs_panel::{Event, OtherVcsPanel, Request, ResultView};
 use rustpy_vcs::{
     other_vcs::{
@@ -450,7 +451,7 @@ impl IdeApp {
             ))
             .id(egui::Id::new("provider_file_policy"))
             .collapsible(false)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label(format!(
                     "{}\n{}",
                     change.root.display(),
@@ -739,7 +740,7 @@ impl IdeApp {
         egui::Window::new("Export provider result")
             .id(egui::Id::new("provider_export"))
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.text_edit_singleline(&mut path);
                 save = ui
                     .button(if Path::new(&path).exists() {

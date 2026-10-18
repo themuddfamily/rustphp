@@ -1,5 +1,6 @@
 //! Mercurial, SVN and Perforce tool window. Requests carry their own immutable root.
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use crate::theme::UiTheme;
 use egui::Vec2;
 use rustpy_settings::other_vcs::RootSettings;
@@ -323,7 +324,7 @@ impl OtherVcsPanel {
             egui::Window::new(format!("{} — confirm", request.operation.label()))
                 .id(egui::Id::new("provider_destructive_action"))
                 .collapsible(false)
-                .show(ui.ctx(), |ui| {
+                .show_modal(ui.ctx(), |ui| {
                     ui.label(format!(
                         "{} at {}",
                         request.operation.label(),

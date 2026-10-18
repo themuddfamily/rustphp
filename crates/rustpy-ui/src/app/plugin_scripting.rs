@@ -1,6 +1,7 @@
 //! Explicit trusted Python scripts run under the existing supervised process
 //! owner. This is an IDE API bridge, not an OS sandbox like the WASM host.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_plugins::runtime::{self, Capability, Request, Response, RuntimeManifest};
 use std::{collections::BTreeSet, io::Write, time::Duration};
 #[derive(Clone, PartialEq, Eq)]
@@ -294,7 +295,7 @@ impl IdeApp {
         if !open {
             return;
         }
-        egui::Window::new("IDE Scripting Console").open(&mut open).default_width(700.).show(ctx,|ui|{
+        egui::Window::new("IDE Scripting Console").open(&mut open).default_width(700.).show_modeless(ctx,|ui|{
             ui.colored_label(self.theme.warning,"Python scripts run with your OS permissions. They are supervised and cancellable, not sandboxed. WASM plugins use the separate isolated host.");
             ui.horizontal(|ui|{ui.label("Python executable (empty: selected SDK)");if ui.text_edit_singleline(&mut self.settings.plugins.scripting_interpreter).changed(){self.plugin_runtime.script.consent=false;self.stop_all_plugin_scripts();self.remove_script_results();let _=self.settings.save();}});
             if ui.add(egui::TextEdit::multiline(&mut self.plugin_runtime.script.source).code_editor().desired_rows(14)).changed(){self.plugin_runtime.script.consent=false;self.stop_all_plugin_scripts();self.remove_script_results();}

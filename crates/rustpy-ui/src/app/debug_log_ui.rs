@@ -1,6 +1,7 @@
 //! Help › Diagnostic Tools › Debug Log Settings: per-module log categories,
 //! saved in the diagnostics settings and applied to the running logger.
 use super::*;
+use crate::a11y::DialogWindow;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -57,7 +58,7 @@ impl IdeApp {
             .open(&mut open)
             .collapsible(false)
             .default_width(520.0)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label(crate::i18n::tr_static(
                     "Enter debug categories, one per line: a module path logs at debug \
                      (rustpy_index), or add a level (rustpy_debug:trace, #rustpy_vcs:info). \
