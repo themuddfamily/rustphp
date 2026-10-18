@@ -73,10 +73,9 @@ Database-specific ODBC drivers are not included by installing the driver manager
 AppImage, tar archives and checkout/user-prefix installs do not bundle unixODBC;
 install the host runtime before launching them (Debian/Ubuntu: `libodbc2`). The
 Snap recipe explicitly builds against `unixodbc-dev` and stages `libodbc2`.
-A Flatpak build needs unixODBC development files in its SDK/build modules and the
-matching runtime in the application/runtime; the current SDK/runtime contents
-have not been verified here. Do not assume host libraries are visible in that
-sandbox or claim its ODBC dependency has been validated.
+The GNOME runtime and SDK do not ship unixODBC, so the Flatpak manifest builds it
+(2.3.12) as its own module into `/app/lib`; its configuration files are read from
+`/app/etc`, and the host's `/etc/odbcinst.ini` and drivers are not visible in the sandbox.
 
 ### AppImage
 
