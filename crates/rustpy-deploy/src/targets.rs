@@ -470,6 +470,38 @@ mod fixtures {
         assert!(command.args.contains(&"--tlsverify".into()));
         assert!(command.args.contains(&"api=3".into()));
     }
+    #[cfg(unix)]
+    #[test]
+    fn vagrant_adapter_pins_the_project_vagrantfile() {
+        let root = std::env::temp_dir().join(format!(
+            "rustpy-vagrant-adapter-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let file = install_python_adapter(None, "web", "python3", Some("vagrant"), &root).unwrap();
+        let script = std::fs::read_to_string(&file).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            script.contains(&format!(
+                "VAGRANT_CWD={}\nexport VAGRANT_CWD\n",
+                crate::sh_quote(&root.to_string_lossy())
+            )),
+            "{script}"
+        );
+        // The guest shell must receive every argument verbatim.
+        let quote = script.lines().find(|l| l.starts_with("quote()")).unwrap();
+        let value = "it's a \"$HOME\" \\ π";
+        let out = std::process::Command::new("sh")
+            .args([
+                "-c",
+                &format!("{quote}\neval \"set -- $(quote \"$1\")\"\nprintf '%s' \"$1\""),
+                "sh",
+                value,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), value);
+    }
     #[test]
     fn login_keeps_password_out_of_command_and_debug() {
         let command = registry_login(
@@ -553,8 +585,11 @@ pub fn install_python_adapter(
             .collect::<Vec<_>>()
             .join(" ");
         let body = if let Some(remote) = remote {
+            // Interpreters are launched from arbitrary working directories; pin
+            // Vagrant to the project whose Vagrantfile defines the machine.
             format!(
-                "quote() {{ printf \"'%s'\" \"$(printf '%s' \"$1\" | sed \"s/'/'\\\\''/g\")\"; }}\nremote={}\nfor arg do remote=\"$remote $(quote \"$arg\")\"; done\nexec {prefix} \"$remote\"\n",
+                "VAGRANT_CWD={}\nexport VAGRANT_CWD\nquote() {{ printf \"'%s'\" \"$(printf '%s' \"$1\" | sed \"s/'/'\\\\\\\\''/g\")\"; }}\nremote={}\nfor arg do remote=\"$remote $(quote \"$arg\")\"; done\nexec {prefix} \"$remote\"\n",
+                crate::sh_quote(&root.to_string_lossy()),
                 crate::sh_quote(&remote)
             )
         } else {
@@ -572,7 +607,8 @@ pub fn install_python_adapter(
         let json = serde_json::to_string(&command.args)?.replace('\'', "''");
         let body = if let Some(remote) = remote {
             format!(
-                "$remote='{}'\nforeach($a in $args){{$remote += \" '\" + $a.Replace(\"'\",\"'\\''\") + \"'\"}}\n& '{}' @prefix $remote",
+                "$env:VAGRANT_CWD='{}'\n$remote='{}'\nforeach($a in $args){{$remote += \" '\" + $a.Replace(\"'\",\"'\\''\") + \"'\"}}\n& '{}' @prefix $remote",
+                root.to_string_lossy().replace('\'', "''"),
                 remote.replace('\'', "''"),
                 command.program.replace('\'', "''")
             )
