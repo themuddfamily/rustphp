@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use crate::{Interpreter, ProjectModel};
 
-/// The project's content and Sources/Test Sources roots followed by inherited
-/// `PYTHONPATH`. Content roots retain their model order; source and test roots
+/// The project's content and Sources/Test Sources roots, a PDM PEP 582
+/// `__pypackages__` library, then inherited `PYTHONPATH`. Content roots retain their model order; source and test roots
 /// are sorted together. Values are displayed and joined without deduplication,
 /// normalization or splitting the inherited value.
 pub fn pythonpath_for(
@@ -54,6 +54,18 @@ pub fn pythonpath_for(
                         parts.push(value);
                     }
                 }
+            }
+        }
+    }
+    // A PDM project in PEP 582 mode runs its base interpreter; its packages
+    // live in `__pypackages__/<X.Y>/lib`, which `pdm run` puts on the path.
+    if crate::manager_layouts::pdm_selected_python(root)
+        .is_some_and(|(_, kind)| kind == crate::manager_layouts::PDM_PEP582_KIND)
+    {
+        if let Some(lib) = crate::manager_layouts::pdm_pep582_library(root, None) {
+            let value = lib.display().to_string();
+            if !parts.contains(&value) {
+                parts.push(value);
             }
         }
     }

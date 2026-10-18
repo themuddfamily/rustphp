@@ -303,14 +303,23 @@ fn project_tool_envs(project_root: Option<&Path>) -> Vec<(PathBuf, String)> {
             out.push((env.join(bin).join(exe), "pipenv venv".to_string()));
         }
     }
-    if pyproject.contains("[tool.hatch") {
+    if crate::manager_layouts::is_hatch_project(root) {
         if let Some(env) = ask("hatch", &["env", "find"]) {
             out.push((env.join(bin).join(exe), "hatch venv".to_string()));
         }
     }
     if pyproject.contains("[tool.pdm") || root.join("pdm.lock").is_file() {
         if let Some(python) = ask("pdm", &["info", "--python"]) {
-            out.push((python, "pdm venv".to_string()));
+            let in_venv = python
+                .parent()
+                .and_then(Path::parent)
+                .is_some_and(|env| env.join("pyvenv.cfg").is_file());
+            let kind = if root.join("__pypackages__").is_dir() && !in_venv {
+                crate::manager_layouts::PDM_PEP582_KIND
+            } else {
+                "pdm venv"
+            };
+            out.push((python, kind.to_string()));
         }
     }
     out.retain(|(p, _)| p.is_file());
@@ -354,6 +363,11 @@ pub fn candidate_paths_in(
     let (bin, exe) = bin_exe();
     let prefix = project_root.map(env_name_prefix).unwrap_or_default();
     if let Some(root) = project_root {
+        // PDM's selected interpreter (`.pdm-python`): an in-project/central venv,
+        // or a base interpreter in PEP 582 (`__pypackages__`) mode.
+        if let Some((python, kind)) = crate::manager_layouts::pdm_selected_python(root) {
+            push(python, kind);
+        }
         for venv in [".venv", "venv", "env", ".env"] {
             push(root.join(venv).join(bin).join(exe), "project venv");
         }
@@ -402,27 +416,16 @@ pub fn candidate_paths_in(
             }
         }
     }
-    // Hatch: <data>/hatch/env/virtual/<project>/<hash>/<env>.
-    let hatch = xdg_data.join("hatch/env/virtual");
-    if let Ok(projects) = std::fs::read_dir(&hatch) {
-        for p in projects.flatten() {
-            let mine = p
-                .file_name()
-                .to_string_lossy()
-                .to_lowercase()
-                .replace('_', "-")
-                == prefix;
-            for h in std::fs::read_dir(p.path()).into_iter().flatten().flatten() {
-                for e in std::fs::read_dir(h.path()).into_iter().flatten().flatten() {
-                    let py = e.path().join(bin).join(exe);
-                    if mine {
-                        push(py, "hatch venv");
-                    } else {
-                        others.push((py, "hatch".to_string()));
-                    }
-                }
-            }
-        }
+    // Hatch: configured `dirs.env.virtual`, explicit env `path`s and the data
+    // store `<data>/hatch/env/virtual/<project>/<id>/<env>`; the project's own
+    // folder is matched by its normalised `[project] name`.
+    let (hatch_mine, hatch_others) =
+        crate::manager_layouts::hatch_env_dirs(project_root, home, env);
+    for dir in hatch_mine {
+        push(dir.join(bin).join(exe), "hatch venv");
+    }
+    for dir in hatch_others {
+        others.push((dir.join(bin).join(exe), "hatch".to_string()));
     }
     if let Some(v) = env("VIRTUAL_ENV") {
         push(PathBuf::from(v).join(bin).join(exe), "venv");
@@ -685,7 +688,11 @@ pub fn discover_interpreters_with_preferred(
             if project_root.is_some_and(|root| !rustpy_settings::trust::root_unchanged(root)) {
                 return None;
             }
-            probe(path, kind)
+            let interpreter = probe(path, kind)?;
+            Some(match project_root {
+                Some(root) => crate::manager_layouts::with_project_packages(interpreter, root),
+                None => interpreter,
+            })
         },
     )
 }
@@ -1094,38 +1101,9 @@ fn additional_local_candidates(
             out.push((venv.join(bin).join(exe), format!("{kind} venv")));
         }
     }
-    let mut hatch_stores = vec![home.join("Library/Application Support/hatch/env/virtual")];
-    if let Some(path) = env("HATCH_DATA_DIR") {
-        hatch_stores.push(PathBuf::from(path).join("env/virtual"));
-    }
-    if let Some(local) = env("LOCALAPPDATA") {
-        hatch_stores.push(PathBuf::from(local).join("hatch/env/virtual"));
-    }
-    for store in hatch_stores {
-        for project in sorted_children(&store) {
-            for hash in sorted_children(&project) {
-                for venv in sorted_children(&hash) {
-                    out.push((venv.join(bin).join(exe), "hatch venv".into()));
-                }
-            }
-        }
-    }
     if cfg!(windows) {
         if let Some(prefix) = env("CONDA_PREFIX") {
             out.push((PathBuf::from(prefix).join("python.exe"), "conda".into()));
-        }
-    }
-    if let Some(project) = project {
-        if let Ok(path) = std::fs::read_to_string(project.join(".pdm-python")) {
-            let path = PathBuf::from(path.trim());
-            out.push((
-                if path.is_absolute() {
-                    path
-                } else {
-                    project.join(path)
-                },
-                "pdm venv".into(),
-            ));
         }
     }
     out.retain(|(path, _)| path.is_file());

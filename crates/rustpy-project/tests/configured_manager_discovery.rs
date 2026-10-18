@@ -1,4 +1,5 @@
-//! Genuine Conda/Pipenv/Hatch/PDM discovery acceptance. Root supplies the
+//! Genuine Conda/Pipenv/Hatch/PDM discovery acceptance (including Hatch's
+//! configured `dirs.env` and PDM's PEP 582 `__pypackages__` mode). Root supplies the
 //! installed CLIs, a base Python and an exclusive populated offline Conda cache
 //! below TMPDIR. Every environment is created by the real tool inside a private
 //! HOME/XDG tree; a child process with that HOME, PATH and activation variables
@@ -6,7 +7,8 @@
 //! changes the caller's HOME or global test environment.
 #![cfg(target_os = "linux")]
 
-use rustpy_project::interpreter::{candidate_paths, probe};
+use rustpy_project::interpreter::{candidate_paths, candidate_paths_in, probe};
+use rustpy_project::manager_layouts::{with_project_packages, PDM_PEP582_KIND};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -47,7 +49,9 @@ fn tool(program: &Path, args: &[&str], dir: &Path, home: &Path, extra: &[(&str, 
         .env_remove("WORKON_HOME")
         .env_remove("PIPENV_VENV_IN_PROJECT")
         .env_remove("HATCH_DATA_DIR")
-        .env_remove("PDM_VENV_IN_PROJECT");
+        .env_remove("PDM_VENV_IN_PROJECT")
+        .env_remove("HATCH_CONFIG")
+        .env_remove("PYTHONPATH");
     for (key, value) in extra {
         command.env(key, value);
     }
@@ -67,12 +71,35 @@ struct Expectation {
     prefix: PathBuf,
     /// Accepted discovery kinds.
     kinds: Vec<String>,
+    /// PDM PEP 582: the `__pypackages__/<X.Y>/lib` that analysis and runs must see.
+    #[serde(default)]
+    pep582_lib: Option<PathBuf>,
 }
 
 fn child(manifest: &Path) {
     let expectations: Vec<Expectation> =
         serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let process_env = |key: &str| std::env::var(key).ok();
     for expectation in expectations {
+        // Static discovery alone (no manager CLI is run) must find it too.
+        let static_candidates =
+            candidate_paths_in(expectation.project.as_deref(), &home, &process_env);
+        let static_kind = static_candidates
+            .iter()
+            .find(|(path, _)| {
+                path.parent().and_then(Path::parent) == Some(expectation.prefix.as_path())
+            })
+            .map(|(_, kind)| kind.clone());
+        assert!(
+            static_kind
+                .as_ref()
+                .is_some_and(|kind| expectation.kinds.contains(kind)),
+            "{:?} statically discovered as {static_kind:?} for {:?}, expected {:?}",
+            expectation.prefix,
+            expectation.project,
+            expectation.kinds
+        );
         let candidates = candidate_paths(expectation.project.as_deref());
         let found: Vec<_> = candidates
             .iter()
@@ -92,7 +119,37 @@ fn child(manifest: &Path) {
             "{path:?} discovered as {kind:?}, expected {:?}",
             expectation.kinds
         );
-        let interpreter = probe(path, kind).expect("discovered interpreter must probe");
+        let mut interpreter = probe(path, kind).expect("discovered interpreter must probe");
+        if let Some(project) = &expectation.project {
+            interpreter = with_project_packages(interpreter, project);
+        }
+        if let (Some(lib), Some(project)) = (&expectation.pep582_lib, &expectation.project) {
+            assert!(
+                interpreter.sys_path.contains(lib),
+                "PEP 582 library missing from analysis sys.path: {:?}",
+                interpreter.sys_path
+            );
+            let pythonpath = rustpy_project::env::pythonpath_for(
+                project,
+                &rustpy_project::ProjectModel::default(),
+                false,
+                false,
+                None,
+            );
+            assert_eq!(pythonpath.as_deref().map(Path::new), Some(lib.as_path()));
+            let output = Command::new(path)
+                .args(["-c", "import rustpy_pep582_probe as m; print(m.VALUE)"])
+                .env("PYTHONPATH", pythonpath.unwrap())
+                .current_dir(project)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim(),
+                "pep582",
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
         assert!(!interpreter.version.is_empty() && !interpreter.sys_path.is_empty());
         assert_eq!(
             interpreter.prefix.canonicalize().unwrap(),
@@ -175,6 +232,7 @@ fn configured_conda_pipenv_hatch_pdm_environments_are_discovered_and_probed() {
         project: None,
         prefix: registered,
         kinds: conda_kind.clone(),
+        pep582_lib: None,
     });
     tool(
         &conda,
@@ -194,6 +252,7 @@ fn configured_conda_pipenv_hatch_pdm_environments_are_discovered_and_probed() {
         project: None,
         prefix: envs_path.join("rustpy-named"),
         kinds: conda_kind.clone(),
+        pep582_lib: None,
     });
     let conda_base = conda
         .canonicalize()
@@ -208,6 +267,7 @@ fn configured_conda_pipenv_hatch_pdm_environments_are_discovered_and_probed() {
             project: None,
             prefix: conda_base,
             kinds: conda_kind,
+            pep582_lib: None,
         });
     }
 
@@ -243,6 +303,7 @@ fn configured_conda_pipenv_hatch_pdm_environments_are_discovered_and_probed() {
         project: Some(central),
         prefix: pipenv_env,
         kinds: vec!["pipenv venv".into()],
+        pep582_lib: None,
     });
     let in_project = project("pipenv-local", None, true);
     tool(
@@ -256,6 +317,7 @@ fn configured_conda_pipenv_hatch_pdm_environments_are_discovered_and_probed() {
         project: Some(in_project.clone()),
         prefix: in_project.join(".venv"),
         kinds: vec!["pipenv venv".into(), "project venv".into()],
+        pep582_lib: None,
     });
 
     // Hatch: <data>/hatch/env/virtual/<project>/<hash>/<env>.
@@ -287,6 +349,7 @@ fn configured_conda_pipenv_hatch_pdm_environments_are_discovered_and_probed() {
         project: Some(hatch_project),
         prefix: hatch_env,
         kinds: vec!["hatch venv".into()],
+        pep582_lib: None,
     });
 
     // PDM: in-project .venv selected by `pdm use` (.pdm-python) and a
@@ -308,6 +371,7 @@ fn configured_conda_pipenv_hatch_pdm_environments_are_discovered_and_probed() {
         project: Some(pdm_local.clone()),
         prefix: pdm_local.join(".venv"),
         kinds: vec!["pdm venv".into(), "project venv".into()],
+        pep582_lib: None,
     });
     let pdm_central = project("pdm-central", Some(&pdm_toml("pdm-central")), false);
     tool(
@@ -332,6 +396,109 @@ fn configured_conda_pipenv_hatch_pdm_environments_are_discovered_and_probed() {
         project: Some(pdm_central),
         prefix: pdm_env,
         kinds: vec!["pdm venv".into()],
+        pep582_lib: None,
+    });
+
+    // Hatch with a custom `dirs.env.virtual` (HATCH_CONFIG) and a project whose
+    // folder differs from its `[project] name`, plus an explicit env `path`.
+    let hatch_config = root.join("hatch-config.toml");
+    let hatch_custom = root.join("hatch-custom");
+    std::fs::write(
+        &hatch_config,
+        format!("[dirs.env]\nvirtual = \"{}\"\n", hatch_custom.display()),
+    )
+    .unwrap();
+    let hatch_named = project(
+        "hatch-folder",
+        Some("[project]\nname='My_Hatch.Proj'\nversion='1.0'\ndependencies=[]\n[tool.hatch.envs.default]\nskip-install=true\n[tool.hatch.envs.pinned]\nskip-install=true\npath='.pinned-env'\n"),
+        false,
+    );
+    let hatch_extra: Vec<(&str, &Path)> =
+        vec![("HATCH_PYTHON", &base), ("HATCH_CONFIG", &hatch_config)];
+    tool(
+        &hatch,
+        &["env", "create"],
+        &hatch_named,
+        &home,
+        &hatch_extra,
+    );
+    tool(
+        &hatch,
+        &["env", "create", "pinned"],
+        &hatch_named,
+        &home,
+        &hatch_extra,
+    );
+    let named_store = hatch_custom.join("my-hatch-proj");
+    let named_env = std::fs::read_dir(&named_store)
+        .expect("real hatch must honour dirs.env and the normalised project name")
+        .flatten()
+        .map(|h| h.path().join("my-hatch-proj"))
+        .find(|p| p.join("pyvenv.cfg").is_file())
+        .expect("hatch default env in the custom store");
+    assert!(!home
+        .join(".local/share/hatch/env/virtual/my-hatch-proj")
+        .exists());
+    expectations.push(Expectation {
+        project: Some(hatch_named.clone()),
+        prefix: named_env,
+        kinds: vec!["hatch venv".into()],
+        pep582_lib: None,
+    });
+    assert!(hatch_named.join(".pinned-env/pyvenv.cfg").is_file());
+    expectations.push(Expectation {
+        project: Some(hatch_named.clone()),
+        prefix: hatch_named.join(".pinned-env"),
+        kinds: vec!["hatch venv".into()],
+        pep582_lib: None,
+    });
+
+    // PDM PEP 582: no venv (`python.use_venv false`), packages in
+    // `__pypackages__/<X.Y>/lib`, `.pdm-python` naming the base interpreter.
+    let pep582 = project("pdm-pep582", Some(&pdm_toml("pdm-pep582")), false);
+    tool(
+        &pdm,
+        &["config", "--local", "python.use_venv", "false"],
+        &pep582,
+        &home,
+        &[],
+    );
+    std::fs::create_dir(pep582.join("__pypackages__")).unwrap();
+    tool(&pdm, &["use", "-f", base_arg], &pep582, &home, &[]);
+    tool(&pdm, &["install"], &pep582, &home, &[]);
+    let selected_base = PathBuf::from(
+        std::fs::read_to_string(pep582.join(".pdm-python"))
+            .unwrap()
+            .trim(),
+    );
+    assert!(!selected_base
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("pyvenv.cfg")
+        .exists());
+    let pep582_lib = std::fs::read_dir(pep582.join("__pypackages__"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path().join("lib"))
+        .find(|lib| lib.is_dir())
+        .expect("real pdm must create __pypackages__/<X.Y>/lib");
+    std::fs::write(
+        pep582_lib.join("rustpy_pep582_probe.py"),
+        "VALUE = 'pep582'\n",
+    )
+    .unwrap();
+    expectations.push(Expectation {
+        project: Some(pep582),
+        prefix: selected_base
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf(),
+        kinds: vec![PDM_PEP582_KIND.into()],
+        pep582_lib: Some(pep582_lib),
     });
 
     let manifest = root.join("manifest.json");
@@ -360,6 +527,7 @@ fn configured_conda_pipenv_hatch_pdm_environments_are_discovered_and_probed() {
         .env("PATH", tools_path)
         .env("CONDA_EXE", &conda)
         .env("CONDA_ENVS_PATH", &envs_path)
+        .env("HATCH_CONFIG", &hatch_config)
         .env("PIPENV_DONT_LOAD_ENV", "1")
         .env("PDM_CHECK_UPDATE", "false")
         .env_remove("VIRTUAL_ENV")
@@ -367,6 +535,7 @@ fn configured_conda_pipenv_hatch_pdm_environments_are_discovered_and_probed() {
         .env_remove("WORKON_HOME")
         .env_remove("HATCH_DATA_DIR")
         .env_remove("PDM_VENV_IN_PROJECT")
+        .env_remove("PYTHONPATH")
         .status()
         .expect("discovery child");
     assert!(status.success(), "real discovery child failed: {status}");
