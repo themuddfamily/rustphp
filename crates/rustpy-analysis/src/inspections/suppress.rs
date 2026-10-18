@@ -404,11 +404,10 @@ pub fn fixes(suppressions: &Suppressions, file: &FileInfo, d: &Diagnostic) -> Ve
     let text: &str = &file.text;
     let id = suppression_id(d);
     let root = file.parse.syntax_node();
-    let Some(tok) = root
-        .token_at_offset(d.range.start())
-        .right_biased()
-        .or_else(|| root.token_at_offset(d.range.start()).left_biased())
-    else {
+    // Called once per problem: the logarithmic lookup keeps files with
+    // thousands of top-level statements (and problems) linear overall.
+    let at = rustpy_syntax::token_at_offset(&root, d.range.start());
+    let Some(tok) = at.clone().right_biased().or_else(|| at.left_biased()) else {
         return Vec::new();
     };
     // A dedicated file directive differs from the existing next-statement marker.

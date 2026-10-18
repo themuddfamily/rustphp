@@ -334,6 +334,7 @@ pub struct GutterMarker {
 #[derive(Clone, Copy)]
 pub struct ViewConfig<'a> {
     pub gutter_markers: &'a [GutterMarker],
+    /// Ascending, at most one per line (see `gutter_actions::quick_fix_offsets`).
     pub gutter_quick_fixes: &'a [TextSize],
     pub code_vision: Option<&'a super::code_vision_view::Display>,
     pub scheme: &'a ColorScheme,
@@ -1574,7 +1575,16 @@ pub fn show(
         }
 
         // ---- diagnostics: wavy underlines (strike-through for deprecations) ----
+        // Only problems on the laid-out lines are painted: a range test first
+        // keeps a file with thousands of them from mapping each one per frame.
+        let laid_out = layouts.first().zip(layouts.last()).map(|(first, last)| {
+            let (first, last) = (first.line.min(last.line), first.line.max(last.line));
+            TextRange::new(state.doc.line_range(first).start(), state.doc.line_range_with_newline(last).end())
+        });
         for d in &diagnostics {
+            if laid_out.is_none_or(|r| d.range.end() < r.start() || d.range.start() > r.end()) {
+                continue;
+            }
             let look = super::diag_style::look(d);
             if look == super::diag_style::Look::Unused {
                 continue;
@@ -1806,7 +1816,9 @@ pub fn show(
             }
             if !rendered_doc {
                 let marker = cfg.gutter_markers.iter().find(|m| m.offset <= state.doc.len() && state.doc.line_of(m.offset) == line);
-                let quick = cfg.gutter_quick_fixes.iter().copied().find(|offset| *offset <= state.doc.len() && state.doc.line_of(*offset) == line);
+                // One offset per line in line order (`quick_fix_offsets`): a binary search per painted line.
+                let line_start = state.doc.line_range(line).start();
+                let quick = cfg.gutter_quick_fixes.get(cfg.gutter_quick_fixes.partition_point(|offset| *offset < line_start)).copied().filter(|offset| *offset <= state.doc.len() && state.doc.line_of(*offset) == line);
                 let review=view.review_comments.iter().find(|marker|marker.document==state.doc.identity()&&marker.version==state.doc.version()&&marker.offset<=state.doc.len()&&state.doc.line_of(marker.offset)==line);
                 for (lane, offset, kind) in [
                     (3,review.map(|marker|marker.offset),super::gutter_actions::Kind::ReviewComment(review.map(|marker|marker.id).unwrap_or_default())),
@@ -1996,11 +2008,17 @@ pub fn show(
                     .min(clip.bottom())));
         // ---- error stripe (right margin markers) ------------------------------
         if overview.height() >= 4.0 {
+            // Thousands of problems share a few hundred stripe pixels: paint each pixel and kind once.
+            let mut painted = std::collections::HashSet::new();
             for d in &diagnostics {
                 let line = state.doc.line_of(d.range.start());
                 let row = session_scroll_row(line as u32, &line_to_row, &rows);
                 let y = overview_y(row);
-                let color = if d.severity == rustpy_core::Severity::Error { rgb(cfg.scheme.editor.error_stripe_error) } else { rgb(cfg.scheme.editor.error_stripe_warning) };
+                let error = d.severity == rustpy_core::Severity::Error;
+                if !painted.insert((y.round() as i32, error)) {
+                    continue;
+                }
+                let color = if error { rgb(cfg.scheme.editor.error_stripe_error) } else { rgb(cfg.scheme.editor.error_stripe_warning) };
                 painter.rect_filled(Rect::from_min_size(Pos2::new(clip.right() - 16.0, y), Vec2::new(10.0, cfg.settings.preferences.error_stripe_min_height.clamp(1.0,20.0))), 1.0, color);
             }
             // Search results (find bar matches, highlighted usages).

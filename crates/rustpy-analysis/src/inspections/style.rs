@@ -134,7 +134,9 @@ pub(super) fn pep8(
         p.line_length(opts.max_line_length)
     });
     let mut out = if settings.pep8_backend != "builtin" && settings.interpreter.is_some() {
+        // A cancelled run's result is discarded: skip the fix and fallback passes.
         match pep8_backend::run(file, &settings, length, token) {
+            _ if token.is_cancelled() => return Vec::new(),
             Ok(mut problems) => {
                 let fixes = super::pep8(file, length)
                     .into_iter()

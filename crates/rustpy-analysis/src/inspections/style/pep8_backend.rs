@@ -14,6 +14,22 @@ use std::{
 };
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 static RUNNING: Mutex<()> = Mutex::new(());
+/// Recent backend results by [`cache_key`], newest last. A run spawns an
+/// interpreter (hundreds of milliseconds on a large file); re-analysis after
+/// a change elsewhere in the project (another file, an index update, an
+/// undo) gets the same text and settings and reuses the result.
+static RESULTS: Mutex<Vec<(u64, Vec<Problem>)>> = Mutex::new(Vec::new());
+const CACHED_RESULTS: usize = 8;
+
+fn cache_key(file: &FileInfo, settings: &StyleInspections, max_length: usize) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    file.text.hash(&mut hasher);
+    max_length.hash(&mut hasher);
+    settings.pep8_ignore.hash(&mut hasher);
+    settings.interpreter.hash(&mut hasher);
+    hasher.finish()
+}
 const CODE: &str = include_str!("../../../resources/pycodestyle/pycodestyle.py");
 struct Input(std::path::PathBuf);
 impl Drop for Input {
@@ -29,6 +45,14 @@ pub(super) fn run(
 ) -> Result<Vec<Problem>, String> {
     if file.text.len() > 1024 * 1024 {
         return Err("Full style check exceeds the 1 MiB source budget".into());
+    }
+    let key = cache_key(file, settings, max_length);
+    if let Some((_, problems)) = RESULTS
+        .lock()
+        .ok()
+        .and_then(|results| results.iter().find(|(k, _)| *k == key).cloned())
+    {
+        return Ok(problems);
     }
     let _guard = RUNNING
         .lock()
@@ -94,7 +118,15 @@ print(json.dumps(checker.report.items))
         2 * 1024 * 1024,
     )
     .map_err(|error| format!("Full pycodestyle backend unavailable: {error}"))?;
-    decode(file, &stdout)
+    let problems = decode(file, &stdout)?;
+    if let Ok(mut results) = RESULTS.lock() {
+        results.retain(|(k, _)| *k != key);
+        if results.len() >= CACHED_RESULTS {
+            results.remove(0);
+        }
+        results.push((key, problems.clone()));
+    }
+    Ok(problems)
 }
 fn decode(file: &FileInfo, stdout: &[u8]) -> Result<Vec<Problem>, String> {
     let entries: Vec<(usize, usize, String, String)> = serde_json::from_slice(stdout)
