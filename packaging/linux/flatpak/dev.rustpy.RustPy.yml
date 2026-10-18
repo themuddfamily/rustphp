@@ -42,8 +42,29 @@ build-options:
     CARGO_NET_OFFLINE: 'true'
     CARGO_TERM_COLOR: never
 modules:
+  # The mandatory database backend links unixODBC (libodbc.so.2), which neither the GNOME
+  # runtime nor the SDK provides. Its configuration lives in /app/etc (odbcinst.ini,
+  # odbc.ini); the host's /etc/odbcinst.ini and drivers are not visible in the sandbox.
+  - name: unixodbc
+    config-opts:
+      - --disable-static
+      - --enable-gui=no
+    cleanup:
+      - /bin
+      - /include
+      - /lib/pkgconfig
+      - /share
+      - '*.la'
+    sources:
+      - type: archive
+        url: https://www.unixodbc.org/unixODBC-2.3.12.tar.gz
+        sha256: f210501445ce21bf607ba51ef8c125e10e22dffdffec377646462df5f01915ec
   - name: rustpy
     buildsystem: simple
+    build-options:
+      env:
+        # odbc-sys links -lodbc: the unixODBC module above installs it into /app/lib.
+        RUSTFLAGS: -L native=/app/lib
     build-commands:
       - cargo --offline fetch --manifest-path Cargo.toml --locked
       - cargo --offline build --release --locked -p rustpy --features native-web-preview

@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- RustPy logo: a snake-like S in a rounded square; the source of every icon format
-     (.ico, .icns, PNG). Filled shapes in solid colours only (no strokes, gradients or
-     filters), so every renderer draws it the same way: rsvg, resvg, Inkscape, browsers,
-     Quick Look and ImageMagick's built-in MSVG renderer. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- RustPy logo: a snake-like S in a rounded square; the source of every icon format
+       (.ico, .icns, PNG). Filled shapes in solid colours only (no strokes, gradients or
+       filters), so every renderer draws it the same way: rsvg, resvg, Inkscape, browsers,
+       Quick Look and ImageMagick's built-in MSVG renderer. -->
+  <!-- Keep this comment inside <svg>: appstreamcli compose sniffs the first bytes and
+       rejects an SVG whose root element comes after a long comment. -->
   <title>RustPy</title>
   <!-- rounded square: a rust-orange rim around a dark tile -->
   <rect x="8" y="8" width="240" height="240" rx="56" ry="56" fill="#e9763a"/>

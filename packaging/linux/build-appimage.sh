@@ -12,7 +12,7 @@
 # Steps: build -> assemble DIR/RustPy.AppDir (AppRun, rustpy.desktop, rustpy.svg,
 # .DirIcon, usr/bin/rustpy, usr/share/applications, usr/share/icons, the AppStream
 # metadata in usr/share/metainfo) -> find appimagetool ($APPIMAGETOOL, then PATH, then a
-# copy downloaded once into DIR) -> DIR/RustPy-<version>-<arch>.AppImage for the host
+# copy downloaded once into <target dir>/appimagetool) -> DIR/RustPy-<version>-<arch>.AppImage for the host
 # architecture or the --target one.
 #
 # Environment:
@@ -119,7 +119,9 @@ if [[ -z $TOOL ]] && command -v appimagetool >/dev/null 2>&1; then
   TOOL="$(command -v appimagetool)"
 fi
 if [[ -z $TOOL ]]; then
-  TOOL="$OUT/appimagetool-$HOST_ARCH.AppImage"
+  # Cached outside the output directory so release checksums never pick it up as an asset.
+  mkdir -p -- "$TARGET_DIR/appimagetool"
+  TOOL="$TARGET_DIR/appimagetool/appimagetool-$HOST_ARCH.AppImage"
   if [[ ! -x $TOOL ]]; then
     URL="${APPIMAGETOOL_URL:-https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$HOST_ARCH.AppImage}"
     echo "Downloading appimagetool from $URL" >&2

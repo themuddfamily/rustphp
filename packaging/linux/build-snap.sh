@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Builds rustpy_<version>_<arch>.snap with snapcraft from packaging/linux/snap/snapcraft.yaml
-# (classic confinement, base core22).
+# (classic confinement, base core24).
 #
 # Usage: packaging/linux/build-snap.sh [--out DIR] [snapcraft options...]
 #   --out DIR   output directory (default: <target dir>/snap)
-#   e.g. --destructive-mode to build on this machine (an Ubuntu 22.04 host) instead of in an
+#   e.g. --destructive-mode to build on this machine (an Ubuntu 24.04 host) instead of in an
 #   LXD or Multipass instance, or --use-lxd.
 #
 # snapcraft expects snap/snapcraft.yaml in the project root, so the script stages a copy of
