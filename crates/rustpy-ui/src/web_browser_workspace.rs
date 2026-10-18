@@ -113,10 +113,12 @@ pub fn detect_program(profile: &Profile) -> Option<PathBuf> {
     if configured.is_empty() || configured.contains(['/', '\\', ':']) {
         return None;
     }
-    let relative = match profile.kind {
-        Kind::Chrome => Some("Google/Chrome/Application/chrome.exe"),
-        Kind::Firefox => Some("Mozilla Firefox/firefox.exe"),
-        Kind::Edge => Some("Microsoft/Edge/Application/msedge.exe"),
+    // Joined one component at a time: a `/` inside a Windows path survives
+    // into child command lines, where tools read it as a switch.
+    let relative: Option<&[&str]> = match profile.kind {
+        Kind::Chrome => Some(&["Google", "Chrome", "Application", "chrome.exe"]),
+        Kind::Firefox => Some(&["Mozilla Firefox", "firefox.exe"]),
+        Kind::Edge => Some(&["Microsoft", "Edge", "Application", "msedge.exe"]),
         _ => None,
     };
     if let Some(relative) = relative {
@@ -127,7 +129,9 @@ pub fn detect_program(profile: &Profile) -> Option<PathBuf> {
             "PROGRAMW6432",
         ] {
             if let Some(base) = std::env::var_os(base) {
-                let path = PathBuf::from(base).join(relative);
+                let path: PathBuf = std::iter::once(PathBuf::from(base))
+                    .chain(relative.iter().map(PathBuf::from))
+                    .collect();
                 if path.is_file() {
                     return Some(path);
                 }

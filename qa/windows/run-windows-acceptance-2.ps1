@@ -222,7 +222,7 @@ if (-not $Python -or -not (Test-Path -LiteralPath $Python)) {
             $pv = Invoke-Tool $venvPy @('-m', 'pip', '--version') 120000
             $pvLine = "$($pv.Out | Select-Object -First 1)"
             Check ($pv.Code -eq 0 -and $pvLine -match '^pip \d' -and ($pvLine.ToLowerInvariant().Contains((Norm $venv)))) "pip --version runs from the environment: $pvLine"
-            Check ("$($s.pip_version.stdout)" -eq $pvLine) "RustPy saw the same pip: $($s.pip_version.stdout)"
+            Check ("$($s.pip_version.stdout)".Trim() -eq $pvLine.Trim()) "RustPy saw the same pip: $($s.pip_version.stdout)"
         }
 
         $s = Step $ir 'existing_virtualenv'
@@ -314,7 +314,8 @@ if ($Gui) {
     if (Test-Path $rustpyExe) { $bArgs += @('--gui', $rustpyExe) } else { Note "FAIL  -Gui needs rustpy.exe next to this script"; $fails++ }
 }
 Note "Opening pages in headless browsers through RustPy's launcher$(if ($Gui) { ' and the RustPy window (WebView2 preview, ~20 s)' })..."
-$br = Invoke-Helper 'windows_browser_acceptance.exe' $bArgs 900000
+Note "(each browser has 60 s to load the page and 20 s to stop; the whole step is capped at 5 minutes)"
+$br = Invoke-Helper 'windows_browser_acceptance.exe' $bArgs 300000
 $fullReport['browsers'] = $br
 if ($br) {
     foreach ($name in $browsers.Keys) {
