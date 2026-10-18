@@ -1,5 +1,6 @@
 //! Find Usages sessions: independently pinned results, options, preview and rerun.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_search::usages::results::{Group, Hit, Options, Scope, Session, View};
 use rustpy_settings::scopes::ScopeSelection;
 
@@ -398,7 +399,7 @@ impl IdeApp {
                     ui.checkbox(&mut state.options.strings, "Strings"); ui.checkbox(&mut state.options.comments, "Comments"); ui.checkbox(&mut state.options.text_occurrences, "All text occurrences");
                     egui::ComboBox::from_id_salt("usage_scope").selected_text(SCOPE_LABELS[state.scope_choice]).show_ui(ui, |ui| {
                         for (index, label) in SCOPE_LABELS.iter().enumerate() { ui.selectable_value(&mut state.scope_choice, index, *label); }
-                    });
+                    }).combo_named(crate::i18n::tr_static("Scope"));
                     if state.scope_choice == NAMED_SCOPE {
                         let names = self.scope_names();
                         super::scope_ui::scope_selector(ui, &mut state.scope_selection, &names, "usage_named_scope");
@@ -438,7 +439,8 @@ impl IdeApp {
                     ] {
                         ui.selectable_value(&mut state.group, group, format!("{group:?}"));
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Group"));
             egui::ComboBox::from_id_salt("usage_sort")
                 .selected_text(["Source order", "Usage type", "Source text"][state.sort_by])
                 .show_ui(ui, |ui| {
@@ -448,7 +450,8 @@ impl IdeApp {
                     {
                         ui.selectable_value(&mut state.sort_by, index, *label);
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Sort by"));
             ui.checkbox(&mut state.reverse, "Reverse sort");
             ui.checkbox(&mut state.merge, "Merge same line");
             ui.checkbox(&mut state.reads, "Reads");

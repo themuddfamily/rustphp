@@ -1,4 +1,5 @@
 //! SciView retains immutable pages; the originating session owns evaluation.
+use crate::a11y::AccessibleCombo;
 use serde_json::Value;
 use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -640,7 +641,8 @@ fn data_ui(ui: &mut egui::Ui, tab: &mut DataTab, index: usize) -> Vec<Event> {
                         crate::i18n::tr_static(map),
                     );
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Color map"));
     });
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt(("scientific_column_format", index))
@@ -658,7 +660,8 @@ fn data_ui(ui: &mut egui::Ui, tab: &mut DataTab, index: usize) -> Vec<Event> {
                 {
                     ui.selectable_value(&mut tab.format_column, column.into(), column);
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Column format"));
         if !tab.format_column.is_empty() {
             ui.text_edit_singleline(
                 tab.column_formats

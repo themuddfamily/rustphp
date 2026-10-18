@@ -1,5 +1,6 @@
 //! Custom profile management and context-bound two-stroke dispatch.
 use super::*;
+use crate::a11y::AccessibleCombo;
 
 #[derive(Default)]
 pub(super) struct KeymapWorkspace {
@@ -101,7 +102,7 @@ impl IdeApp {
             if self.keymap_workspace.target.is_empty() { self.keymap_workspace.target = Action::Save.id().into(); }
             egui::ComboBox::from_id_salt("extended_shortcut_action").selected_text(&self.keymap_workspace.target).show_ui(ui, |ui| {
                 for &a in Action::ALL { ui.selectable_value(&mut self.keymap_workspace.target, a.id().into(), a.text()); }
-            });
+            }).combo_named(crate::i18n::tr_static("Action"));
             if let Some(action) = Keymap::action_by_id(&self.keymap_workspace.target) {
                 for definition in self.keymap.shortcut_definitions(action) {
                     ui.horizontal(|ui| {

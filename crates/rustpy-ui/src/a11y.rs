@@ -46,10 +46,58 @@ pub fn split_hint(hint: &str) -> (String, Option<String>) {
     (hint.to_string(), None)
 }
 
-/// Names a widget that egui leaves unnamed (an unlabelled `ComboBox`: pass
-/// its `InnerResponse::response.id`); call after it was shown.
+/// Names a widget that egui leaves unnamed; call after it was shown.
 pub fn name(ctx: &egui::Context, id: egui::Id, label: &str) {
     ctx.accesskit_node_builder(id, |node| node.set_label(label));
+}
+
+/// Accessible names for combo boxes. A combo box built from an id salt has no
+/// name of its own, so a screen reader announces only "combo box"; chain one of
+/// these onto its `show_ui` / `show_index` result. The source lint in the tests
+/// below rejects an id-salted combo box without one.
+pub trait AccessibleCombo {
+    /// Labelled by the visible `label` beside it (`let label = ui.label(…)`), so
+    /// the name is the text shown, in the UI language.
+    fn combo_labelled(self, label: &egui::Response) -> Self;
+    /// Named `name` (translated by the caller) when no visible label describes it.
+    fn combo_named(self, name: &str) -> Self;
+}
+
+impl AccessibleCombo for egui::Response {
+    fn combo_labelled(self, label: &egui::Response) -> Self {
+        self.labelled_by(label.id)
+    }
+    fn combo_named(self, name: &str) -> Self {
+        crate::a11y::name(&self.ctx, self.id, name);
+        self
+    }
+}
+
+impl<R> AccessibleCombo for egui::InnerResponse<R> {
+    fn combo_labelled(mut self, label: &egui::Response) -> Self {
+        self.response = self.response.combo_labelled(label);
+        self
+    }
+    fn combo_named(mut self, name: &str) -> Self {
+        self.response = self.response.combo_named(name);
+        self
+    }
+}
+
+/// Keeps Tab / Shift+Tab (and pointer input) inside the dialog window on
+/// `layer` while it is shown: widgets behind it no longer take part in the
+/// focus cycle, so the keyboard cannot leave a modal dialog for the main
+/// window. Call every frame the dialog is shown; popups and windows opened on
+/// top of it stay usable.
+pub fn trap_focus(ctx: &egui::Context, layer: egui::LayerId) {
+    ctx.memory_mut(|memory| memory.set_modal_layer(layer));
+}
+
+/// [`trap_focus`] for the result of `egui::Window::show`.
+pub fn trap_window_focus<R>(ctx: &egui::Context, window: Option<&egui::InnerResponse<R>>) {
+    if let Some(window) = window {
+        trap_focus(ctx, window.response.layer_id);
+    }
 }
 
 /// A button drawn with the painter (the × that closes a tab).
@@ -495,6 +543,149 @@ mod tests {
         assert_eq!(
             (t.role(), t.label(), t.is_selected()),
             (Role::Tab, Some("main.py, modified"), Some(true))
+        );
+    }
+
+    /// The end of the expression statement starting at `start`: a `;` or `,`
+    /// at its own nesting depth, or the bracket closing the enclosing one.
+    /// String and char literals are skipped so their brackets do not count.
+    fn statement_end(src: &str, start: usize) -> usize {
+        let bytes = src.as_bytes();
+        let mut depth = 0_i32;
+        let mut i = start;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'"' => {
+                    // A raw string (`r"…"`, `r#"…"#`) ends at the quote and its hashes.
+                    let mut hashes = 0;
+                    let mut j = i;
+                    while j > 0 && bytes[j - 1] == b'#' {
+                        hashes += 1;
+                        j -= 1;
+                    }
+                    let raw = j > 0 && bytes[j - 1] == b'r';
+                    i += 1;
+                    while i < bytes.len() {
+                        if !raw && bytes[i] == b'\\' {
+                            i += 2;
+                            continue;
+                        }
+                        if bytes[i] == b'"'
+                            && (!raw || bytes[i + 1..].iter().take(hashes).all(|b| *b == b'#'))
+                        {
+                            i += if raw { hashes } else { 0 };
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                b'\'' => {
+                    // A char literal ('x', '\n', '{'); otherwise a lifetime.
+                    if bytes.get(i + 1) == Some(&b'\\') {
+                        i += 2;
+                        while i < bytes.len() && bytes[i] != b'\'' {
+                            i += 1;
+                        }
+                    } else if let Some(c) = src[i + 1..].chars().next() {
+                        if src[i + 1 + c.len_utf8()..].starts_with('\'') {
+                            i += c.len_utf8() + 1;
+                        }
+                    }
+                }
+                b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                    while i < bytes.len() && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                }
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return i;
+                    }
+                }
+                b';' | b',' if depth == 0 => return i,
+                _ => {}
+            }
+            i += 1;
+        }
+        bytes.len()
+    }
+
+    fn rust_sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Unlabelled combo boxes in `src` (line numbers): an id-salted combo box
+    /// whose statement does not name it with [`AccessibleCombo`].
+    fn unnamed_combo_lines(src: &str) -> Vec<usize> {
+        let pattern = concat!("ComboBox::", "from_id_salt(");
+        src.match_indices(pattern)
+            .map(|(at, _)| at)
+            .filter(|&at| {
+                let line_start = src[..at].rfind('\n').map_or(0, |n| n + 1);
+                !src[line_start..at].trim_start().starts_with("//")
+            })
+            .filter(|&at| {
+                let statement = &src[at..statement_end(src, at)];
+                !statement.contains(".combo_labelled(") && !statement.contains(".combo_named(")
+            })
+            .map(|at| src[..at].matches('\n').count() + 1)
+            .collect()
+    }
+
+    #[test]
+    fn combo_lint_finds_unnamed_combo_boxes() {
+        let unnamed = concat!(
+            "fn f(ui: &mut Ui) {\n    egui::ComboBox::",
+            "from_id_salt(\"a\").show_ui(ui, |ui| { ui.label(\"}\"); let c = '{'; });\n}\n"
+        );
+        assert_eq!(unnamed_combo_lines(unnamed), vec![2]);
+        let named = concat!(
+            "fn f(ui: &mut Ui) {\n    let l = ui.label(\"Theme\");\n    egui::ComboBox::",
+            "from_id_salt(\"a\")\n        .show_ui(ui, |ui| { ui.label(\"x\"); })\n",
+            "        .combo_labelled(&l);\n    egui::ComboBox::",
+            "from_id_salt(\"b\").show_index(ui, &mut i, 2, |i| r#\"(\"#.into()).combo_named(\"Mode\");\n}\n"
+        );
+        assert!(unnamed_combo_lines(named).is_empty());
+        // The name must belong to the same statement, not a later one.
+        let later = concat!(
+            "fn f(ui: &mut Ui) {\n    egui::ComboBox::",
+            "from_id_salt(\"a\").show_ui(ui, |ui| {});\n    x.combo_named(\"b\");\n}\n"
+        );
+        assert_eq!(unnamed_combo_lines(later), vec![2]);
+    }
+
+    /// Every combo box built from an id salt in the UI sources has an
+    /// accessible name: Orca read the unnamed ones as just "combo box".
+    #[test]
+    fn every_id_salted_combo_box_has_an_accessible_name() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_sources(&root, &mut files);
+        files.sort();
+        let mut problems = Vec::new();
+        for file in files {
+            let src = std::fs::read_to_string(&file).unwrap();
+            for line in unnamed_combo_lines(&src) {
+                problems.push(format!(
+                    "{}:{line}",
+                    file.strip_prefix(&root).unwrap().display()
+                ));
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "combo boxes without an accessible name (chain .combo_labelled(&label) or \
+             .combo_named(tr(…)) from crate::a11y::AccessibleCombo):\n{}",
+            problems.join("\n")
         );
     }
 }

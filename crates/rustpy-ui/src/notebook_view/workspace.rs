@@ -1,5 +1,6 @@
 //! Notebook tool consumers share the notebook authority, never the active editor's identity.
 use super::*;
+use crate::a11y::AccessibleCombo;
 #[derive(Default)]
 pub(super) struct Workspace {
     pub settings: rustpy_settings::jupyter::Settings,
@@ -697,9 +698,9 @@ impl NotebookData {
     }
     fn server_ui(&mut self, ui: &mut egui::Ui, python: &Path, cwd: &Path) {
         egui::CollapsingHeader::new("Jupyter Server tool window").default_open(true).show(ui,|ui|{
-        let connection=&mut self.workspace.connection;egui::ComboBox::from_id_salt("notebook_connection").selected_text(&connection.kind).show_ui(ui,|ui|{for kind in ["embedded","local","managed","remote","ssh","docker"]{ui.selectable_value(&mut connection.kind,kind.into(),crate::i18n::tr_static(kind));}});
+        let connection=&mut self.workspace.connection;egui::ComboBox::from_id_salt("notebook_connection").selected_text(&connection.kind).show_ui(ui,|ui|{for kind in ["embedded","local","managed","remote","ssh","docker"]{ui.selectable_value(&mut connection.kind,kind.into(),crate::i18n::tr_static(kind));}}).combo_named(crate::i18n::tr_static("Connection type"));
         ui.label("Kernel name / registered kernels");ui.text_edit_singleline(&mut connection.kernel);if ["local","ssh","docker"].contains(&connection.kind.as_str())&&ui.button("Use selected interpreter's IPykernel").clicked(){connection.kernel="project".into();}
-if let Some(kernel)=&self.kernel{egui::ComboBox::from_id_salt("notebook_kernels").selected_text(&connection.kernel).show_ui(ui,|ui|{for name in &kernel.kernels{ui.selectable_value(&mut connection.kernel,name.clone(),name);}});}
+if let Some(kernel)=&self.kernel{egui::ComboBox::from_id_salt("notebook_kernels").selected_text(&connection.kernel).show_ui(ui,|ui|{for name in &kernel.kernels{ui.selectable_value(&mut connection.kernel,name.clone(),name);}}).combo_named(crate::i18n::tr_static("Registered kernels"));}
         for(label,value)in [("Server URL",&mut connection.url),("SSH host alias",&mut connection.host),("Docker container",&mut connection.container),("Remote Python",&mut connection.python),("Remote working directory",&mut connection.cwd),("CA PEM path",&mut connection.ca_file),("Forwarded/reachable debugger host",&mut connection.debug_host),("Debugger bind address",&mut connection.debug_bind)]{ui.horizontal(|ui|{ui.label(crate::i18n::tr_static(label));ui.text_edit_singleline(value);});}
         if connection.kind == "ssh" {
             for (label, selected) in [
@@ -1076,7 +1077,8 @@ impl NotebookData {
                                         update = Some(serde_json::json!({"index":index}));
                                     }
                                 }
-                            });
+                            })
+                            .combo_named(description);
                     }
                     "IntProgressModel" | "FloatProgressModel" => {
                         let value = state["value"].as_f64().unwrap_or(0.0);

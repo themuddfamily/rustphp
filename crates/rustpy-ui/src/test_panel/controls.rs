@@ -1,4 +1,5 @@
 use super::*;
+use crate::a11y::AccessibleCombo;
 #[derive(Clone)]
 pub(super) struct Transfer {
     export: bool,
@@ -292,7 +293,8 @@ impl TestPanel {
                             crate::i18n::tr_static(label),
                         );
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Sort order"));
             if ui.small_button("Expand all").clicked() {
                 self.collapsed.clear();
             }

@@ -10,6 +10,7 @@
 //! that merges with another name of the scope (the old name comes back).
 
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::refactor_preview::{GroupKind, PreviewItem, RefactorPreview};
 use rustpy_refactor::refactor2::FileOp;
 use rustpy_refactor::rename::{self, RenameConflict, RenamePlan};
@@ -572,7 +573,7 @@ impl IdeApp {
             ui.checkbox(&mut st.search_in_comments, "Search in comments and strings").on_hover_text("Also rename whole-word occurrences in comments and string literals (shown in the preview)");
             ui.checkbox(&mut st.family.search_references,"Search for references");
             let names=self.scope_names();super::scope_ui::scope_selector(ui,&mut st.scope,&names,"rename-reference-scope");
-            if st.hierarchy_count>0 {ui.label(format!("{} related method/parameter declarations",st.hierarchy_count));egui::ComboBox::from_id_salt("rename-hierarchy").selected_text(match st.family.hierarchy {HierarchyChoice::Declaration=>"Only this declaration",HierarchyChoice::Overrides=>"This declaration and overrides",HierarchyChoice::EntireHierarchy=>"Base and overriding declarations"}).show_ui(ui,|ui|{ui.selectable_value(&mut st.family.hierarchy,HierarchyChoice::Declaration,"Only this declaration");ui.selectable_value(&mut st.family.hierarchy,HierarchyChoice::Overrides,"This declaration and overrides");ui.selectable_value(&mut st.family.hierarchy,HierarchyChoice::EntireHierarchy,"Base and overriding declarations");});}
+            if st.hierarchy_count>0 {ui.label(format!("{} related method/parameter declarations",st.hierarchy_count));egui::ComboBox::from_id_salt("rename-hierarchy").selected_text(match st.family.hierarchy {HierarchyChoice::Declaration=>"Only this declaration",HierarchyChoice::Overrides=>"This declaration and overrides",HierarchyChoice::EntireHierarchy=>"Base and overriding declarations"}).show_ui(ui,|ui|{ui.selectable_value(&mut st.family.hierarchy,HierarchyChoice::Declaration,"Only this declaration");ui.selectable_value(&mut st.family.hierarchy,HierarchyChoice::Overrides,"This declaration and overrides");ui.selectable_value(&mut st.family.hierarchy,HierarchyChoice::EntireHierarchy,"Base and overriding declarations");}).combo_named(crate::i18n::tr_static("Hierarchy"));}
             ui.checkbox(&mut st.family.dynamic_strings,"Canonical getattr/setattr and metadata string references");
             ui.checkbox(&mut st.family.text_files,"Text occurrences in non-Python files (opt in)");
             ui.checkbox(&mut st.family.related_tests,"Rename related test names and test files");

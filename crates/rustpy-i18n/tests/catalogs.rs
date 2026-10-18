@@ -564,6 +564,7 @@ fn cjk_locales_are_not_left_in_english() {
         "REPEATABLE READ",
         "Ruff",
         "SARIF",
+        "SDK",
         "SERIALIZABLE",
         "SQL",
         "SSH",

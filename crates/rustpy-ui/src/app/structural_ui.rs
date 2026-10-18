@@ -1,6 +1,7 @@
 //! Structural Search & Replace dialog (Edit → Find → Search Structurally).
 
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_search::structural::{self, PatternOptions};
 
 pub(super) struct StructuralState {
@@ -193,7 +194,7 @@ impl IdeApp {
             .unwrap_or_default();
         egui::Window::new(if st.replace_mode { "Replace Structurally" } else { "Search Structurally" }).collapsible(false).resizable(true).default_size([900.0, 560.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Template:");
+                let template_label = ui.label("Template:");
                 egui::ComboBox::from_id_salt("ssr_templates").selected_text("Choose…").width(260.0).show_ui(ui, |ui| {
                     for (name, pat) in structural::builtin_templates() {
                         if ui.selectable_label(false, format!("{name}  —  {pat}")).clicked() {
@@ -203,7 +204,7 @@ impl IdeApp {
                             st.inspection = false;
                         }
                     }
-                });
+                }).combo_labelled(&template_label);
                 egui::ComboBox::from_id_salt("ssr_saved_templates").selected_text("Saved templates…").show_ui(ui, |ui| {
                     for template in &library {
                         if ui.selectable_label(false, &template.name).clicked() {
@@ -215,7 +216,7 @@ impl IdeApp {
                             st.inspection = template.inspection;
                         }
                     }
-                });
+                }).combo_named(crate::i18n::tr_static("Saved templates"));
                 ui.checkbox(&mut st.replace_mode, "Replace");
                 ui.label(egui::RichText::new("Placeholders: $x$ matches one node, $xs...$ matches a list; repeated names must match the same text.").color(theme.text_dim).small());
             });
@@ -231,7 +232,7 @@ impl IdeApp {
                     if !names.contains(&st.filter_name) { st.filter_name = names.first().cloned().unwrap_or_default(); }
                     egui::ComboBox::from_id_salt("ssr_filter_name").selected_text(&st.filter_name).show_ui(ui, |ui| {
                         for name in names { ui.selectable_value(&mut st.filter_name, name.clone(), name); }
-                    });
+                    }).combo_named(crate::i18n::tr_static("Placeholder"));
                     if ui.button("Clear all filters").clicked() { st.options = PatternOptions::default(); }
                     if !st.filter_name.is_empty() {
                         let constraint = st.options.constraints.entry(st.filter_name.clone()).or_default();

@@ -1,6 +1,7 @@
 //! Enabled-plugin CSV/TSV editing through the shared Document undo transaction.
 use super::csv_table::{self, CsvError, Table};
 use super::*;
+use crate::a11y::AccessibleCombo;
 const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Default)]
 pub(super) struct CsvUi {
@@ -132,7 +133,8 @@ impl IdeApp {
                             reparse = true;
                         }
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Delimiter"));
             if ui.button("Detect delimiter").clicked() {
                 cache.delimiter = None;
                 reparse = true;

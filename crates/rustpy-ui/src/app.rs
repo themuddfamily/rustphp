@@ -8381,6 +8381,7 @@ impl IdeApp {
     }
 
     pub(super) fn run_toolbar_widget(&mut self, ui: &mut egui::Ui) {
+        use crate::a11y::AccessibleCombo;
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
             let running = self.run_panel.has_running()
@@ -8455,7 +8456,7 @@ impl IdeApp {
             let label = selected
                 .clone()
                 .unwrap_or_else(|| "Current File".to_string());
-            let combo = egui::ComboBox::from_id_salt("run_config_combo")
+            egui::ComboBox::from_id_salt("run_config_combo")
                 .selected_text(label)
                 .width(200.0)
                 .show_ui(ui, |ui| {
@@ -8515,8 +8516,8 @@ impl IdeApp {
                     if ui.button("Edit Configurations…").clicked() {
                         self.dialog = Dialog::RunConfigurations;
                     }
-                });
-            crate::a11y::name(ui.ctx(), combo.response.id, "Run configuration");
+                })
+                .combo_named(crate::i18n::tr_static("Run configuration"));
         });
     }
 

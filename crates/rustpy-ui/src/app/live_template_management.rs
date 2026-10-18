@@ -1,6 +1,7 @@
 //! Connected management of live-template definitions; expansion stays in the
 //! existing editor/session pipeline.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_templates::management::{self, ExpandKey};
 use rustpy_templates::TemplateVariable;
 
@@ -61,7 +62,7 @@ impl IdeApp {
             page.loaded = true;
         }
         ui.horizontal(|ui| {
-            ui.label("Expand with");
+            let expand_label = ui.label("Expand with");
             let old = page.expand_key;
             egui::ComboBox::from_id_salt("live-template-expand-key")
                 .selected_text(page.expand_key.label())
@@ -69,7 +70,8 @@ impl IdeApp {
                     for key in ExpandKey::ALL {
                         ui.selectable_value(&mut page.expand_key, key, key.label());
                     }
-                });
+                })
+                .combo_labelled(&expand_label);
             if page.expand_key != old {
                 match serde_json::to_vec(&page.expand_key)
                     .map_err(std::io::Error::other)

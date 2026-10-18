@@ -1,5 +1,6 @@
 //! Persisted accessibility policy and captured application announcements.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::accessibility_announcements::{AccessibilityPlugin, Announcement};
 use rustpy_settings::accessibility::{AccessibilitySettings, ColorBlindness, ScreenReader};
 #[derive(Default)]
@@ -116,7 +117,8 @@ impl IdeApp {
                 ] {
                     ui.selectable_value(&mut p.screen_reader, value, tr(label));
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Screen reader support"));
         ui.checkbox(&mut p.announce_notifications, tr("Announce notifications"));
         ui.add_enabled_ui(p.announce_notifications, |ui| {
             ui.checkbox(
@@ -153,7 +155,8 @@ impl IdeApp {
                 ] {
                     ui.selectable_value(&mut p.color_blindness, value, tr(label));
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Color vision deficiency"));
         ui.small(tr(
             "Error, warning, success and VCS palettes supplement text labels and marker shapes.",
         ));

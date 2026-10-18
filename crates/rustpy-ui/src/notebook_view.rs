@@ -3,6 +3,7 @@
 //! and Jupyter-style keys (Shift+Enter, Ctrl+Enter, Alt+Enter; in command mode
 //! A/B insert, D D delete, M/Y change type, J/K or arrows move, Enter edits).
 
+use crate::a11y::AccessibleCombo;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -1018,7 +1019,8 @@ impl NotebookData {
                             self.set_kind(k);
                         }
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Cell type"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (label, color) = match state {
                     None => ("Kernel: not started".to_string(), theme.text_dim),

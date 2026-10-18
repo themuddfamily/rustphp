@@ -1,4 +1,5 @@
 //! Advanced scheme controls; called from the existing Color Scheme page.
+use crate::a11y::AccessibleCombo;
 use egui::Ui;
 use rustpy_highlight::{ColorScheme, HighlightTag, Rgb};
 use std::io::Read;
@@ -119,7 +120,7 @@ pub(super) fn show(
             egui::ComboBox::from_id_salt("scheme_inherit").selected_text(current.map(|tag|format!("Inherit {tag:?}")).unwrap_or_else(||"Language default / explicit style".into())).show_ui(ui,|ui|{
                 if ui.selectable_label(current.is_none(),"Explicit style").clicked(){scheme.inherits.remove(&tag);}
                 for parent in tags {if parent!=tag && ui.selectable_label(current==Some(parent),format!("{parent:?}")).clicked() && !scheme.inherit_style(tag,parent){state.message="Inheritance would form a cycle".into();}}
-            });
+            }).combo_named(crate::i18n::tr_static("Inherit style"));
             if ui.button("Restore language default").clicked(){scheme.reset_style(tag);}
         }
         ui.horizontal(|ui|{ui.text_edit_singleline(&mut state.path);

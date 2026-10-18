@@ -1,6 +1,7 @@
 //! Terminal tool window: renders vt100 screens, forwards keyboard input,
 //! manages multiple shell tabs (roadmap §6 "Terminal").
 
+use crate::a11y::AccessibleCombo;
 use std::path::Path;
 
 use egui::{Align2, Color32, EventFilter, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
@@ -692,7 +693,8 @@ impl TerminalPanel {
                             &profile.name,
                         );
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Terminal profile"));
         });
         if let Some((from, to)) = reorder {
             if let (Some(from), Some(to)) = (

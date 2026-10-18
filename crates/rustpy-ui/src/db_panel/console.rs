@@ -1,4 +1,5 @@
 use super::workspace::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_db::session::Request;
 use rustpy_db::Value;
 impl DatabaseWorkspace {
@@ -184,7 +185,7 @@ impl DatabaseWorkspace {
                 });
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label("Isolation");
+            let isolation_label = ui.label("Isolation");
             egui::ComboBox::from_id_salt("database-isolation")
                 .selected_text(&self.isolation)
                 .show_ui(ui, |ui| {
@@ -200,7 +201,8 @@ impl DatabaseWorkspace {
                             crate::i18n::tr_static(level),
                         );
                     }
-                });
+                })
+                .combo_labelled(&isolation_label);
             if ui.button("Apply isolation").clicked() {
                 self.send(Request::Isolation(self.isolation.clone()));
             }

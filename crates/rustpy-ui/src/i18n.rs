@@ -24,6 +24,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use egui::{Atoms, IntoAtoms, WidgetText};
 
+use crate::a11y::AccessibleCombo;
+
 pub use rustpy_i18n::{tr, tr_fmt, tr_n, tr_static};
 
 /// The UI locale for the `appearance.language` setting: the setting when it names a
@@ -248,7 +250,7 @@ pub fn language_section(ui: &mut egui::Ui, setting: &mut String) -> bool {
         .and_then(rustpy_i18n::match_locale);
     let mut changed = false;
     ui.horizontal(|ui| {
-        ui.label(tr_static("Language"));
+        let language_caption = ui.label(tr_static("Language"));
         let selected = current.map_or_else(|| system_label.clone(), language_label);
         egui::ComboBox::from_id_salt("ui_language")
             .selected_text(selected)
@@ -272,7 +274,8 @@ pub fn language_section(ui: &mut egui::Ui, setting: &mut String) -> bool {
                         changed = true;
                     }
                 }
-            });
+            })
+            .combo_labelled(&language_caption);
     });
     if changed {
         sync_language(ui.ctx(), setting);

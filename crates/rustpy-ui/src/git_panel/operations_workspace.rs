@@ -1,4 +1,5 @@
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::actions::Action;
 use rustpy_settings::vcs_operations::{FilePolicy, Settings};
 use rustpy_vcs::operations_workspace::{Merge, Pull, Rebase, Request, Reset};
@@ -248,7 +249,7 @@ impl Workspace {
             }
         });
         ui.horizontal(|ui| {
-            ui.label("Repository");
+            let repository_label = ui.label("Repository");
             egui::ComboBox::from_id_salt("operation-root")
                 .selected_text(self.root.display().to_string())
                 .show_ui(ui, |ui| {
@@ -269,7 +270,8 @@ impl Workspace {
                             self.inspection = None;
                         }
                     }
-                });
+                })
+                .combo_labelled(&repository_label);
         });
         if self.root != repo.root() {
             ui.ctx().request_repaint();
@@ -411,7 +413,8 @@ impl Workspace {
                 {
                     ui.selectable_value(&mut self.clean_strategy, n, label);
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Clean working tree"));
         if ui.button("Update selected roots…").clicked() {
             let roots = if self.preferences.update_all_roots {
                 self.roots.clone()

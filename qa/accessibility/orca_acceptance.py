@@ -348,14 +348,15 @@ def main():
     return finish(run, app, steps)
 
 
-def tab_until(step, pattern, label, limit=80, keys=("Tab",)):
-    """Presses Tab until AT-SPI focus is named `pattern` (keyboard reachability)."""
+def tab_until(step, pattern, label, limit=80, keys=("Tab",), field="name"):
+    """Presses Tab until the AT-SPI focus `field` (name or role) matches `pattern`
+    (keyboard reachability)."""
     for i in range(limit):
         rec = step(f"{label}: Tab #{i + 1}", list(keys), settle=0.6, expect=[], quiet=True,
-                   expect_focus={"name": pattern}, timeout=2.0)
+                   expect_focus={field: pattern}, timeout=2.0)
         rec["pass"] = True  # a stop on the way; tab_until's caller checks the target
         f = rec["focus"] or {}
-        if re.search(pattern, f.get("name", ""), re.I):
+        if re.search(pattern, f.get(field, ""), re.I):
             return rec
     return None
 
@@ -412,6 +413,30 @@ def drive(step, app, steps):
     if reached:
         step("activate test notification (Space)", ["space"],
              expect=[r"information: accessibility notification test"])
+    # Settings is modal: Shift+Tab wraps back to its search field, never into
+    # the main window. Then Appearance: its combo boxes are read with names.
+    start = len(steps)
+    search = tab_until(step, r"^entry$", "Shift+Tab back to search", 120,
+                       keys=("shift+Tab",), field="role")
+    left = [s["focus"]["name"] for s in steps[start:]
+            if re.search(r"source editor", (s["focus"] or {}).get("name", ""), re.I)]
+    steps.append({"step": "Shift+Tab stays in Settings and reaches its search field",
+                  "pass": search is not None and not left,
+                  "speech": search and search["speech"], "left_dialog_for": left})
+    if search:
+        step("filter pages: Appearance", ["ctrl+a"], text="Appearance", settle=2.5, expect=[])
+        page = tab_until(step, r"^appearance", "seek Appearance page", 20)
+        if page:
+            # The page content changes; Orca does not always repeat the state.
+            step("select Appearance page (Space)", ["space"], expect=[],
+                 expect_focus={"name": r"^appearance"})
+        combo = tab_until(step, r"^language", "seek Language combo box", 40)
+        named = combo is not None and (combo["focus"] or {}).get("role") == "combo box" \
+            and any(re.search(r"language.*combo box", s, re.I) for s in combo["speech"])
+        steps.append({"step": "Appearance combo box announced with its name ('Language')",
+                      "pass": named, "speech": combo and combo["speech"],
+                      "focus": combo and combo["focus"]})
+        log("PASS" if named else "FAIL", "Appearance combo box announced with its name")
     step("close Settings (Escape)", ["Escape"], expect=[r"source editor"],
          expect_focus={"name": r"source editor"})
 

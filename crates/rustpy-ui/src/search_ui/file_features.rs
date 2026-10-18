@@ -1,5 +1,6 @@
 //! Extended Find in Files controls and independently retained result profiles.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_search::ContextFilter;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Grouping {
@@ -176,7 +177,8 @@ impl FindInFiles {
                     ] {
                         ui.selectable_value(&mut self.options.context, context, context.label());
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Context"));
             ui.checkbox(&mut self.options.multiline, "Multiline");
             ui.label("Result limit:");
             ui.add(egui::DragValue::new(&mut self.options.max_results).range(1..=100_000));
@@ -224,7 +226,8 @@ impl FindInFiles {
                         for (name, _) in &self.features.named_scopes {
                             ui.selectable_value(&mut self.features.named_scope, name.clone(), name);
                         }
-                    });
+                    })
+                    .combo_named(crate::i18n::tr_static("Named scope"));
             }
             egui::ComboBox::from_id_salt("find_mask_history")
                 .selected_text("Mask history")
@@ -235,7 +238,8 @@ impl FindInFiles {
                             ui.close();
                         }
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Mask history"));
             ui.checkbox(&mut self.features.new_tab, "Open in new results tab");
         });
         if self.options.multiline {

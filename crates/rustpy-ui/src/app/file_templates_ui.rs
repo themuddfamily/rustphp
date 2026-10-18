@@ -3,6 +3,7 @@
 //! and the *File Header* include with the copyright notice), Tools › Save
 //! File as Template, and Settings › Editor › File and Code Templates.
 
+use crate::a11y::AccessibleCombo;
 use std::collections::BTreeMap;
 
 use super::*;
@@ -706,7 +707,7 @@ impl IdeApp {
                 );
                 if !st.templates.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.label("Template");
+                        let template_label = ui.label("Template");
                         let shown = if st.template.is_empty() {
                             "File (empty)".to_string()
                         } else {
@@ -728,7 +729,8 @@ impl IdeApp {
                                         picked = Some(name);
                                     }
                                 }
-                            });
+                            })
+                            .combo_labelled(&template_label);
                     });
                 }
                 let r = ui.add(egui::TextEdit::singleline(&mut st.name).desired_width(320.0));

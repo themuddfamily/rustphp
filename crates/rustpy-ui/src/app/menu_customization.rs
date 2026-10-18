@@ -1,5 +1,6 @@
 //! Ordered menu layouts use the existing command registry and contextual providers.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_settings::menus::{Entry, LOCATIONS};
 #[derive(Default)]
 pub(super) struct MenuCustomization {
@@ -205,7 +206,8 @@ impl IdeApp {
                         state.action.clear();
                     }
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Menu location"));
         let location = state.location.clone();
         let custom = self.settings.menus.overrides.contains_key(&location);
         if !custom {
@@ -344,7 +346,8 @@ impl IdeApp {
                         ui.selectable_value(&mut state.action, action.id().into(), action.text());
                     }
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Action"));
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
@@ -443,7 +446,8 @@ impl IdeApp {
                     ] {
                         ui.selectable_value(value, mode, tr(label));
                     }
-                });
+                })
+                .combo_named(tr(label).as_ref());
         }
         ui.checkbox(&mut p.subpixel_bgr, tr("BGR horizontal subpixel order"));
         ui.small(tr("Subpixel uses filtered RGB/BGR coverage from the font atlas. Use only with a matching horizontal-stripe display. Rotated, translucent text and transparent windows use grayscale; color emoji keep their colors."));
@@ -479,7 +483,8 @@ impl IdeApp {
                             crate::i18n::tr(placement),
                         );
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Image placement"));
             ui.checkbox(&mut p.background.editor, tr("Editor background"));
             ui.checkbox(&mut p.background.empty_frame, tr("Empty-frame background"));
             if self.menu_customization.background.loading() {

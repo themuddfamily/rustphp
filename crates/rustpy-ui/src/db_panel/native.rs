@@ -1,4 +1,5 @@
 //! Native key/document consumers. These owners never enter SQL transaction UI.
+use crate::a11y::AccessibleCombo;
 use rustpy_db::{
     native::{
         NativeEvent, NativeReply, NativeRequest, NativeSession, RedisMutation, RedisRecord,
@@ -1071,7 +1072,8 @@ impl NativeConsole {
                     for collection in &self.collections {
                         ui.selectable_value(&mut self.collection, collection.clone(), collection);
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Collection"));
         });
         ui.horizontal(|ui| {
             let label = ui.label("Collection");

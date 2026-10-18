@@ -1,5 +1,6 @@
 //! Hierarchy tool window: type (supertypes / subtypes), method and call hierarchies.
 
+use crate::a11y::AccessibleCombo;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -183,7 +184,8 @@ impl HierarchyPanel {
                             restore = Some(index);
                         }
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Hierarchy history"));
             let before = self.scope;
             egui::ComboBox::from_id_salt("hierarchy_scope")
                 .selected_text(format!("Scope: {:?}", self.scope))
@@ -195,7 +197,8 @@ impl HierarchyPanel {
                         "Base directory",
                     );
                     ui.selectable_value(&mut self.scope, HierarchyScope::File, "Base file");
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Scope"));
             if before != self.scope || ui.button("Refresh").clicked() {
                 events.push(HierarchyEvent::Refresh);
             }

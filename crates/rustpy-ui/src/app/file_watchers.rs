@@ -1,5 +1,6 @@
 //! Captured, serial watcher dispatch. All child ownership remains in RunPanel.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::external_tools::{self, Invocation};
 use rustpy_settings::{file_watchers::Level, FileWatcher};
 use std::{
@@ -682,13 +683,14 @@ fn watcher_form(ui: &mut egui::Ui, w: &mut FileWatcher, names: &[String], id: &s
         ui.text_edit_singleline(&mut w.name);
     });
     ui.horizontal(|ui| {
-        ui.label("Level");
+        let level_label = ui.label("Level");
         egui::ComboBox::from_id_salt((id, "level"))
             .selected_text(format!("{:?}", w.level))
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut w.level, Level::Project, "Project");
                 ui.selectable_value(&mut w.level, Level::Global, "Global");
-            });
+            })
+            .combo_labelled(&level_label);
     });
     ui.horizontal(|ui| {
         ui.label("File type");

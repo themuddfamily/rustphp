@@ -2,6 +2,7 @@
 //! debug console (roadmap §3.3); also the value trees of the Evaluate dialog
 //! and of the editor's value popup.
 
+use crate::a11y::AccessibleCombo;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -638,7 +639,8 @@ impl DebugPanel {
                                     };
                                     ui.selectable_value(&mut pick, Some(*id), label);
                                 }
-                            });
+                            })
+                            .combo_named(crate::i18n::tr_static("Thread"));
                         if let Some(t) = pick.filter(|t| Some(*t) != current) {
                             session.select_thread(t);
                         }

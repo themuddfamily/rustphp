@@ -1,5 +1,6 @@
 //! Explicit trace analysis and opt-in clipboard detection; never executes text.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::stack_trace::{self, Analysis, Resolution};
 use std::hash::{Hash, Hasher};
 #[derive(Default)]
@@ -263,7 +264,7 @@ impl IdeApp {
             egui::ComboBox::from_id_salt("stack-trace-thread").selected_text(view.thread.and_then(|index|view.parsed.threads.get(index)).map(|thread|thread.title.as_str()).unwrap_or("All threads")).show_ui(ui,|ui|{
                 ui.selectable_value(&mut view.thread,None,"All threads");
                 for(index,thread)in view.parsed.threads.iter().enumerate(){ui.selectable_value(&mut view.thread,Some(index),format!("{}{}",thread.title,thread.state.as_ref().map(|state|format!(" · {state}")).unwrap_or_default()));}
-            });
+            }).combo_named(crate::i18n::tr_static("Thread"));
             let frames:Vec<_>=view.parsed.frames.iter().enumerate().filter(|(_,frame)|view.thread.is_none_or(|thread|thread==frame.thread)).collect();
             egui::ScrollArea::both().id_salt("analyzed-stack-frames").max_height(340.0).show_rows(ui,ui.text_style_height(&egui::TextStyle::Monospace)+6.0,frames.len(),|ui,range|{
                 for visible in range{let(index,frame)=frames[visible];let text=&view.parsed.lines[frame.row];

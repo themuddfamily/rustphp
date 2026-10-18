@@ -1,5 +1,6 @@
 //! App ownership for editable diff tabs/windows and visual merge results.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::diff_view::{merge::MergeViewer, SideBySide};
 #[derive(Default)]
 pub(super) struct Workspace {
@@ -340,7 +341,8 @@ impl IdeApp {
                 ] {
                     ui.selectable_value(&mut options.ignore, value, format!("{value:?}"));
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Ignore"));
         egui::ComboBox::from_id_salt("default-diff-highlight")
             .selected_text(format!("Highlight {:?}", options.highlight))
             .show_ui(ui, |ui| {
@@ -353,7 +355,8 @@ impl IdeApp {
                 ] {
                     ui.selectable_value(&mut options.highlight, value, format!("{value:?}"));
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Highlight"));
         ui.separator();
         ui.label("External tools (program invoked directly; no shell)");
         ui.checkbox(

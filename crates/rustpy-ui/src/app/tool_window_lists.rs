@@ -1,5 +1,6 @@
 //! Tool-window list controls reuse canonical TODO, inspection and VCS ledgers.
 use super::*;
+use crate::a11y::AccessibleCombo;
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum TodoTab {
     Current,
@@ -114,7 +115,8 @@ impl IdeApp {
                     for (index, label) in ["Files", "Modules", "Packages"].into_iter().enumerate() {
                         ui.selectable_value(&mut self.tool_lists.grouping, index, label);
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Group by"));
             ui.checkbox(&mut self.tool_lists.flatten, "Flatten packages");
             ui.checkbox(&mut self.tool_lists.preview, "Preview");
             ui.checkbox(&mut self.tool_lists.follow, "Autoscroll to source");
@@ -155,7 +157,8 @@ impl IdeApp {
                             &pattern.regex,
                         );
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Pattern filter"));
             ui.checkbox(&mut self.settings.todo.comments, "Comments / prose");
             ui.checkbox(&mut self.settings.todo.strings, "Strings");
             ui.checkbox(&mut self.settings.todo.multiline, "Multiline");
@@ -410,7 +413,8 @@ impl IdeApp {
                     {
                         ui.selectable_value(&mut self.tool_lists.severity, index, label);
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Severity filter"));
             ui.checkbox(&mut self.tool_lists.problems_preview, "Preview");
             ui.checkbox(&mut self.tool_lists.problems_follow, "Autoscroll to source");
             if !self.bg.problems.show {

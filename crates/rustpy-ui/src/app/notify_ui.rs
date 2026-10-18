@@ -4,6 +4,7 @@
 //! Appearance & Behavior › Notifications page (popup type and log per group).
 
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::notifications::{NotificationAction, NotificationEvent, NotificationKind, KNOWN_GROUPS};
 use rustpy_settings::NotificationDisplay;
 
@@ -428,7 +429,7 @@ impl IdeApp {
                 for g in groups {
                     let n = &mut self.settings.notifications;
                     let mut row = n.group(&g);
-                    ui.label(crate::i18n::tr(&g));
+                    let group_label = ui.label(crate::i18n::tr(&g));
                     ui.add_enabled_ui(enabled, |ui| {
                         egui::ComboBox::from_id_salt(("notification_display", &g))
                             .selected_text(crate::i18n::tr_static(row.display.label()))
@@ -440,7 +441,8 @@ impl IdeApp {
                                         crate::i18n::tr_static(d.label()),
                                     );
                                 }
-                            });
+                            })
+                            .combo_labelled(&group_label);
                     });
                     ui.checkbox(&mut row.log, "");
                     ui.end_row();

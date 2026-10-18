@@ -3,6 +3,7 @@
 //! Get from VCS (git clone), Close Project.
 
 use super::*;
+use crate::a11y::AccessibleCombo;
 
 /// A small egui directory browser (no native dialogs, works under Xvfb).
 #[derive(Clone)]
@@ -613,6 +614,7 @@ impl IdeApp {
     fn new_project_template_options(&mut self, ui: &mut egui::Ui, state: &mut NewProjectState) {
         use rustpy_project::project_templates::TemplateEngine;
         fn engine(ui: &mut egui::Ui, id: &str, current: &mut TemplateEngine, django: bool) {
+            let label = ui.label("Template engine");
             egui::ComboBox::from_id_salt(id)
                 .selected_text(format!("{current:?}"))
                 .show_ui(ui, |ui| {
@@ -621,7 +623,8 @@ impl IdeApp {
                     }
                     ui.selectable_value(current, TemplateEngine::Jinja2, "Jinja2");
                     ui.selectable_value(current, TemplateEngine::None, "No templates");
-                });
+                })
+                .combo_labelled(&label);
         }
         let options = &mut state.template_options;
         match state.kind {
@@ -632,7 +635,6 @@ impl IdeApp {
                 });
                 ui.checkbox(&mut options.django_admin, "Enable Django admin");
                 ui.horizontal(|ui| {
-                    ui.label("Template engine");
                     engine(
                         ui,
                         "new_django_engine",
@@ -647,7 +649,6 @@ impl IdeApp {
             }
             ProjectKind::Flask => {
                 ui.horizontal(|ui| {
-                    ui.label("Template engine");
                     engine(
                         ui,
                         "new_flask_engine",
@@ -743,20 +744,21 @@ impl IdeApp {
                         ui.end_row();
                     });
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Project type").strong());
+                    let kind_label = ui.label(egui::RichText::new("Project type").strong());
                     egui::ComboBox::from_id_salt("new_project_kind")
                         .selected_text(st.kind.label())
                         .show_ui(ui, |ui| {
                             for kind in ProjectKind::all() {
                                 ui.selectable_value(&mut st.kind, *kind, kind.label());
                             }
-                        });
+                        })
+                        .combo_labelled(&kind_label);
                 });
                 self.new_project_template_options(ui, &mut st);
                 ui.label(egui::RichText::new("Parent directory").strong());
                 let _ = st.browser.ui(ui, &theme, false, 170.0);
                 ui.separator();
-                ui.label(egui::RichText::new("Interpreter type").strong());
+                let interpreter_type = ui.label(egui::RichText::new("Interpreter type").strong());
                 use rustpy_project::environment_manager::Manager;
                 let previous_manager = st.environment_manager.unwrap_or(if st.use_uv {
                     Manager::Uv
@@ -771,7 +773,8 @@ impl IdeApp {
                             for value in Manager::ALL {
                                 ui.selectable_value(&mut manager, value, value.name());
                             }
-                        });
+                        })
+                        .combo_labelled(&interpreter_type);
                     if manager != Manager::System {
                         ui.radio_value(&mut st.create_venv, true, "Create new environment");
                         ui.radio_value(&mut st.create_venv, false, "Existing environment");
@@ -818,7 +821,7 @@ impl IdeApp {
                     "Make interpreter available to all projects",
                 );
                 ui.horizontal(|ui| {
-                    ui.label(if st.create_venv {
+                    let interpreter_label = ui.label(if st.create_venv {
                         "Base interpreter:"
                     } else {
                         "Interpreter:"
@@ -849,7 +852,8 @@ impl IdeApp {
                                     st.base_interpreter = Some(i.path.clone());
                                 }
                             }
-                        });
+                        })
+                        .combo_labelled(&interpreter_label);
                 });
                 ui.horizontal(|ui| {
                     ui.label("Python executable");

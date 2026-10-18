@@ -1,5 +1,6 @@
 //! Profiler preferences and measured launch options.
 use super::*;
+use crate::a11y::AccessibleCombo;
 impl IdeApp {
     pub(super) fn profiler_options(&mut self) -> rustpy_run::profile::ProfileOptions {
         let settings = &self.settings.profiler;
@@ -38,14 +39,16 @@ impl IdeApp {
                     "vmprof".into(),
                     "vmprof (optional legacy sampling profiler)",
                 );
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Profiler"));
         ui.add_enabled_ui(settings.engine == "yappi", |ui| {
             egui::ComboBox::from_id_salt("profiler_clock")
                 .selected_text(&settings.clock)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut settings.clock, "wall".into(), "Wall time");
                     ui.selectable_value(&mut settings.clock, "cpu".into(), "CPU time");
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Clock type"));
             ui.checkbox(&mut settings.threads, "Profile all threads");
         });
         ui.checkbox(&mut settings.builtins, "Include built-in functions");

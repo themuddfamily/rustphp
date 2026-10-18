@@ -1,5 +1,6 @@
 //! Configuration organization, reusable defaults and ordered prerequisites.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_project::run_workflow::{BeforeLaunch, Task, Templates};
 
 pub(super) fn configuration_list(ui: &mut egui::Ui, theme: &UiTheme, store: &mut RunConfigStore) {
@@ -116,7 +117,7 @@ pub(super) fn templates_window(
         let mut key=ctx.data_mut(|data|data.get_temp::<String>(id.with("kind"))).unwrap_or_else(||ConfigurationType::Python.label().into());
         let mut labels=ConfigurationType::ALL.iter().map(|kind|kind.label().to_string()).collect::<Vec<_>>();
         labels.extend(templates.defaults.keys().cloned());labels.sort();labels.dedup();
-        egui::ComboBox::from_id_salt("template-kind").selected_text(&key).show_ui(ui,|ui|{for label in labels{ui.selectable_value(&mut key,label.clone(),label);}});
+        egui::ComboBox::from_id_salt("template-kind").selected_text(&key).show_ui(ui,|ui|{for label in labels{ui.selectable_value(&mut key,label.clone(),label);}}).combo_named(crate::i18n::tr_static("Configuration type"));
         ctx.data_mut(|data|data.insert_temp(id.with("kind"),key.clone()));
         let cfg=templates.defaults.entry(key.clone()).or_insert_with(||RunConfig{name:key.clone(),..rustpy_project::configuration_types::new_config(ConfigurationType::ALL.iter().copied().find(|kind|kind.label()==key).unwrap_or(ConfigurationType::Python),input.root,&[])});
         let form_id=id.with(("template-edit-state",&key));
@@ -235,7 +236,8 @@ pub(super) fn fields(ui: &mut egui::Ui, cfg: &mut RunConfig) -> bool {
                                     changed = true;
                                 }
                             }
-                        });
+                        })
+                        .combo_named(crate::i18n::tr_static("Before launch task"));
                     if ui.add_enabled(index > 0, egui::Button::new("↑")).clicked() {
                         movement = Some((index, index - 1));
                     }

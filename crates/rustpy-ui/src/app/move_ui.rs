@@ -1,5 +1,6 @@
 //! Move destinations and compatibility choices over the shared preview/Undo API.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_refactor::{
     movement::{self, MoveOptions},
     refactor2::{self, FileOp},
@@ -98,7 +99,7 @@ impl IdeApp {
         let mut cancel = false;
         egui::Window::new("Move To…").collapsible(false).resizable(true).default_width(680.0).open(&mut open).show(ctx,|ui|{
             ui.label(state.path.display().to_string());
-            egui::ComboBox::from_id_salt("move-operation").selected_text(kind_label(state.kind)).show_ui(ui,|ui|{for kind in [MoveKind::Symbol,MoveKind::Module,MoveKind::MakeFunction,MoveKind::MakeStatic,MoveKind::ViaParameter,MoveKind::ClassVariable,MoveKind::NestedFunction]{ui.selectable_value(&mut state.kind,kind,kind_label(kind));}});
+            egui::ComboBox::from_id_salt("move-operation").selected_text(kind_label(state.kind)).show_ui(ui,|ui|{for kind in [MoveKind::Symbol,MoveKind::Module,MoveKind::MakeFunction,MoveKind::MakeStatic,MoveKind::ViaParameter,MoveKind::ClassVariable,MoveKind::NestedFunction]{ui.selectable_value(&mut state.kind,kind,kind_label(kind));}}).combo_named(crate::i18n::tr_static("Move operation"));
             if !matches!(state.kind,MoveKind::ClassVariable|MoveKind::NestedFunction|MoveKind::ViaParameter){
                 ui.horizontal(|ui|{ui.label(if state.kind==MoveKind::Module{"Destination directory or full path:"}else{"Destination module (.py):"});ui.text_edit_singleline(&mut state.target);});
                 ui.collapsing("Browse destination",|ui|{if let Some(path)=state.browser.ui(ui,&self.theme,true,220.0){state.target=path.to_string_lossy().into_owned();}

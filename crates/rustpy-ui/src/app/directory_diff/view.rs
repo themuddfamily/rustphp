@@ -1,6 +1,7 @@
 //! Selectable inventory. File rows open through the existing live-buffer-aware diff route.
 use super::inventory::{Difference, Report};
 use super::job::DirectoryJob;
+use crate::a11y::AccessibleCombo;
 use rustpy_core::{CancellationToken, TaskManager};
 use std::path::PathBuf;
 
@@ -126,7 +127,8 @@ impl DirectoryDiff {
                         self.selected = None;
                     }
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Filter"));
         egui::ScrollArea::vertical()
             .max_height(400.0)
             .show(ui, |ui| {

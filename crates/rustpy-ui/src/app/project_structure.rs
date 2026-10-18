@@ -4,6 +4,7 @@
 //! structure is saved in the shareable `.rustpy/project.json`.
 
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_project::project::{ProjectModel, RootKind};
 
 /// Widget state of the Project Structure page (kept in egui memory).
@@ -630,7 +631,8 @@ fn sdk_language_controls(
                         format!("{label} — {}", path.display()),
                     );
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("SDK"));
         egui::ComboBox::from_id_salt((id, "language"))
             .selected_text(
                 level
@@ -642,7 +644,8 @@ fn sdk_language_controls(
                 for minor in 7..=15 {
                     ui.selectable_value(level, Some((3, minor)), format!("Python 3.{minor}"));
                 }
-            });
+            })
+            .combo_named(crate::i18n::tr_static("Language level"));
     });
     before != (sdk.clone(), *level)
 }

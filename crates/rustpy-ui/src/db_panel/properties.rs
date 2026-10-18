@@ -1,4 +1,5 @@
 use super::workspace::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_db::workspace::*;
 impl DatabaseWorkspace {
     pub(super) fn properties_ui(&mut self, ui: &mut egui::Ui) {
@@ -6,7 +7,7 @@ impl DatabaseWorkspace {
             return;
         }
         egui::CollapsingHeader::new("Data Source Properties → Options → Introspection").default_open(true).show(ui,|ui|{
-        ui.horizontal(|ui|{let name_label=ui.label("Name");ui.add(egui::TextEdit::singleline(&mut self.draft.name).id_salt("database-source-name")).labelled_by(name_label.id);egui::ComboBox::from_id_salt("database-dialect").selected_text(format!("{:?}",self.draft.dialect)).show_ui(ui,|ui|{for d in Dialect::ALL{ui.selectable_value(&mut self.draft.dialect,*d,format!("{d:?}"));}});ui.checkbox(&mut self.draft.ddl_only,"Offline DDL data source");});
+        ui.horizontal(|ui|{let name_label=ui.label("Name");ui.add(egui::TextEdit::singleline(&mut self.draft.name).id_salt("database-source-name")).labelled_by(name_label.id);egui::ComboBox::from_id_salt("database-dialect").selected_text(format!("{:?}",self.draft.dialect)).show_ui(ui,|ui|{for d in Dialect::ALL{ui.selectable_value(&mut self.draft.dialect,*d,format!("{d:?}"));}}).combo_named(crate::i18n::tr_static("Dialect"));ui.checkbox(&mut self.draft.ddl_only,"Offline DDL data source");});
         if self.draft.dialect==Dialect::Sqlite||self.draft.ddl_only{let mut file=self.draft.file.display().to_string();ui.horizontal(|ui|{let file_label=ui.label("File");if ui.add(egui::TextEdit::singleline(&mut file).id_salt("database-source-file")).labelled_by(file_label.id).changed(){self.draft.file=file.into();}});}else{
             let native=matches!(self.draft.dialect,Dialect::Mongo|Dialect::Redis);
             if native {

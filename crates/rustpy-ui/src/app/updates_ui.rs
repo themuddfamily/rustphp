@@ -10,6 +10,7 @@
 //! check off everywhere (for managed installations).
 
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustpy_settings::UpdateSettings;
 use rustpy_updates::{Channel, FetchError, Release, Version};
 
@@ -847,7 +848,7 @@ impl IdeApp {
         let mut check = false;
         ui.heading("Updates");
         ui.horizontal(|ui| {
-            ui.checkbox(
+            let check_label = ui.checkbox(
                 &mut self.settings.updates.check_automatically,
                 "Check IDE updates for:",
             );
@@ -861,7 +862,8 @@ impl IdeApp {
                                 self.settings.updates.channel = c.setting().to_string();
                             }
                         }
-                    });
+                    })
+                    .combo_labelled(&check_label);
             });
         });
         ui.label(egui::RichText::new("RustPy looks for a newer release on startup and then once a day. Early Access Program builds are previews of the next release.").color(theme.text_dim).small());

@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::a11y::Accessible as _;
+use crate::a11y::AccessibleCombo;
 use crate::editor::find::{self, FindOptions};
 
 const HISTORY_LIMIT: usize = 20;
@@ -543,7 +544,7 @@ impl IdeApp {
                             egui::Button::new(filter.label()).selected(self.find.filter == filter));
                         if response.clicked() { self.find.filter = filter; bar_click = true; ui.close(); }
                     }
-                });
+                }).combo_named(crate::i18n::tr_static("Context"));
                 if !supported && self.find.filter != find::SearchFilter::Anywhere {
                     ui.label(egui::RichText::new("Context filtering is unavailable for this language").color(theme.error));
                 }
