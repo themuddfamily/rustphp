@@ -28,7 +28,11 @@ fn downloads_verifies_and_stages_an_archive_update() {
     let repository = var("RUSTPY_ACCEPTANCE_UPDATE_REPOSITORY");
     let target = std::path::PathBuf::from(var("RUSTPY_ACCEPTANCE_UPDATE_TARGET"));
     let stage = std::path::PathBuf::from(var("RUSTPY_ACCEPTANCE_UPDATE_STAGE"));
-    assert!(target.is_file(), "{} is not an installed binary", target.display());
+    assert!(
+        target.is_file(),
+        "{} is not an installed binary",
+        target.display()
+    );
 
     let releases = fetch_releases(&releases_api_url(&repository).unwrap()).unwrap();
     let current = Version::parse("0.0.1").unwrap();
