@@ -160,11 +160,16 @@ impl IdeApp {
                                 };
                                 if ui
                                     .button(label)
-                                    .icon_hint(&format!(
-                                        "{} ({})",
-                                        action.text(),
-                                        self.keymap.shortcut_text(action)
-                                    ))
+                                    .icon_hint(&{
+                                        // Unbound or gesture-only (Shift Shift) actions have
+                                        // no shortcut text: no empty "()" in name or tooltip.
+                                        let keys = self.keymap.shortcut_text(action);
+                                        if keys.is_empty() {
+                                            action.text().to_string()
+                                        } else {
+                                            format!("{} ({keys})", action.text())
+                                        }
+                                    })
                                     .clicked()
                                 {
                                     pending.push(action);

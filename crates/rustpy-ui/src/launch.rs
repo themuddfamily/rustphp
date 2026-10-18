@@ -344,15 +344,37 @@ impl eframe::App for IdeShell {
         {
             self.waiting_ui(ui);
         } else {
+            // A frame drawn without the IDE (waiting_ui) drops egui's keyboard
+            // focus and replaces the whole accessibility tree, so a screen reader
+            // loses its place. The lease also loads the session store: allow a
+            // loaded machine more than 5 ms, and restore the focus afterwards.
+            let parked = egui::Id::new("rustpy-admission-parked-focus");
             match self
                 .admission
-                .acquire_shared(Instant::now() + Duration::from_millis(5))
+                .acquire_shared(Instant::now() + Duration::from_millis(25))
             {
                 Ok(lease) => {
+                    let ctx = ui.ctx().clone();
+                    if let Some(id) = ctx.data_mut(|data| {
+                        let id = data.get_temp::<egui::Id>(parked);
+                        data.remove::<egui::Id>(parked);
+                        id
+                    }) {
+                        if ctx.memory(|memory| memory.focused()).is_none() {
+                            ctx.memory_mut(|memory| memory.request_focus(id));
+                        }
+                    }
                     self.app.ui(ui, frame);
                     self.sync_project_registration_with_lease(&lease);
                 }
-                Err(_) => self.waiting_ui(ui),
+                Err(error) => {
+                    let ctx = ui.ctx().clone();
+                    if let Some(id) = ctx.memory(|memory| memory.focused()) {
+                        ctx.data_mut(|data| data.insert_temp(parked, id));
+                    }
+                    log::debug!("frame without shared window admission: {error}");
+                    self.waiting_ui(ui)
+                }
             }
         }
         self.request_global_quit();

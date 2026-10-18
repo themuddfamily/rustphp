@@ -59,7 +59,12 @@ pub(crate) fn editor(resp: &egui::Response, state: &EditorState, focused: bool) 
     });
     resp.ctx.accesskit_node_builder(resp.id, |node| {
         node.set_role(egui::accesskit::Role::Group);
-        node.set_description(status(state));
+        // While focused, the live region below speaks every caret move; a
+        // description changing in step made Orca speak each move twice
+        // (description-change of the focus plus the announcement).
+        if !focused {
+            node.set_description(status(state));
+        }
         if state.doc.is_read_only() {
             node.set_read_only();
         }

@@ -126,7 +126,7 @@ impl IdeApp {
         let mut changed = false;
         ui.horizontal(|ui| {
             let selected = self.settings.editor.project_view.view.clone();
-            egui::ComboBox::from_id_salt("project_view_kind")
+            let combo = egui::ComboBox::from_id_salt("project_view_kind")
                 .selected_text(&selected)
                 .show_ui(ui, |ui| {
                     for name in [
@@ -159,6 +159,7 @@ impl IdeApp {
                             .changed();
                     }
                 });
+            crate::a11y::name(ui.ctx(), combo.response.id, "Project view");
             ui.menu_button("View Options", |ui| {
                 let options = &mut self.settings.editor.project_view;
                 for (label, value) in [

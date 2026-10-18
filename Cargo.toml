@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
-exclude = ["vendor/eframe", "vendor/egui_glow"]
+exclude = ["vendor/eframe", "vendor/egui_glow", "vendor/accesskit_atspi_common"]
 
 [workspace.package]
 version = "0.1.0"
@@ -126,3 +126,5 @@ debug = 1
 [patch.crates-io]
 eframe = { path = "vendor/eframe" }
 egui_glow = { path = "vendor/egui_glow" }
+# Orca ignored re-shown widgets (editor tabs, focus after a dialog) as defunct.
+accesskit_atspi_common = { path = "vendor/accesskit_atspi_common" }
