@@ -284,3 +284,35 @@ fn schema_comparison_reports_changed_types_and_safe_designer_guards() {
     };
     assert!(crate::schema::sqlite_rebuild_preview(&constrained, &design).is_err());
 }
+
+#[test]
+fn oracle_odbc_addresses_the_server_through_dbq_ezconnect() {
+    let mut source = Source {
+        dialect: Dialect::Oracle,
+        driver: "Oracle 23 ODBC driver".into(),
+        host: "127.0.0.1".into(),
+        port: 15210,
+        database: "FREEPDB1".into(),
+        user: "rustpy".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        source.connection_string("pw").unwrap(),
+        "DBQ=//127.0.0.1:15210/FREEPDB1;Driver={Oracle 23 ODBC driver};PWD=pw;UID=rustpy;"
+    );
+    source.port = 0;
+    source.host = "::1".into();
+    assert!(source
+        .connection_string("")
+        .unwrap()
+        .contains("DBQ=//[::1]/FREEPDB1;"));
+    source.host.clear();
+    source.database = "ORCL_ALIAS".into();
+    assert!(source
+        .connection_string("")
+        .unwrap()
+        .contains("DBQ=ORCL_ALIAS;"));
+    source.options.insert("DBQ".into(), "explicit".into());
+    let explicit = source.connection_string("").unwrap();
+    assert!(explicit.contains("DBQ=explicit;") && !explicit.contains("ORCL_ALIAS"));
+}

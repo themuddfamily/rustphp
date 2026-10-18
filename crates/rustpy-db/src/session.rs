@@ -203,6 +203,19 @@ enum Backend {
     Odbc(OdbcConnection),
     Ddl(Vec<Object>),
 }
+/// Oracle's client converts CHAR/VARCHAR2 data through the NLS_LANG client
+/// character set even for SQL_C_WCHAR buffers; when NLS_LANG is unset the
+/// Unix default is US7ASCII and every non-ASCII character reads back as '?'.
+/// An explicit user NLS_LANG is respected; otherwise select AL32UTF8 once,
+/// before the driver creates its first OCI environment.
+fn oracle_client_charset() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if cfg!(unix) && std::env::var_os("NLS_LANG").is_none() {
+            std::env::set_var("NLS_LANG", ".AL32UTF8");
+        }
+    });
+}
 fn oracle_anonymous_block(sql: &str) -> bool {
     let first = sql
         .trim_start()
@@ -227,7 +240,7 @@ impl OdbcConnection {
             return Ok(version.clone());
         }
         let version_results = self.query(
-            "SELECT VERSION FROM PRODUCT_COMPONENT_VERSION WHERE PRODUCT LIKE 'Oracle Database%'",
+            "SELECT VERSION FROM PRODUCT_COMPONENT_VERSION WHERE PRODUCT LIKE 'Oracle%Database%'",
             2,
             timeout,
             cancel,
@@ -425,6 +438,9 @@ impl Backend {
             }
             Ok(Self::Sqlite(Box::new(c)))
         } else {
+            if source.dialect == Dialect::Oracle {
+                oracle_client_charset();
+            }
             let env = odbc_api::environment()?;
             let read_only_sql = if source.read_only {
                 Some(read_only_statement(source.dialect, true)?)
@@ -644,7 +660,11 @@ impl Backend {
                 // Servers such as SQL Server introspect every database the
                 // login can see (master/msdb sort first); search the connected
                 // database's tables before the bounded remainder.
-                if !source.database.is_empty() {
+                if source.dialect == Dialect::Oracle && !source.user.is_empty() {
+                    // Oracle has no catalogs; the login's own schema sorts
+                    // after dictionary-owning schemas (CTXSYS, MDSYS, ...).
+                    objects.sort_by_key(|o| !o.schema.eq_ignore_ascii_case(&source.user));
+                } else if !source.database.is_empty() {
                     objects.sort_by_key(|o| {
                         !o.catalog.is_empty() && !o.catalog.eq_ignore_ascii_case(&source.database)
                     });
@@ -819,6 +839,15 @@ impl Backend {
                         "PRAGMA read_uncommitted={}",
                         usize::from(level == "READ UNCOMMITTED")
                     )
+                } else if source.dialect == Dialect::Oracle {
+                    // Oracle's SET TRANSACTION only covers the current
+                    // transaction (and is lost under auto-commit); the session
+                    // default is ALTER SESSION. Oracle has no dirty or
+                    // repeatable-read level.
+                    if !matches!(level.as_str(), "READ COMMITTED" | "SERIALIZABLE") {
+                        bail!("Oracle supports READ COMMITTED and SERIALIZABLE isolation");
+                    }
+                    format!("ALTER SESSION SET ISOLATION_LEVEL = {level}")
                 } else {
                     format!("SET TRANSACTION ISOLATION LEVEL {level}")
                 };
@@ -1034,14 +1063,44 @@ impl Backend {
             }
             Self::Odbc(c) => {
                 let mut objects = vec![];
-                for row in c.tables("%", "%", "%", "")? {
+                // Oracle exposes thousands of dictionary tables (SYS, MDSYS,
+                // ...) and its driver answers SQLColumns/keys per table
+                // slowly; full introspection takes minutes. Without explicit
+                // source schemas, introspect the session's current schema.
+                let mut schemas = source.schemas.clone();
+                if source.dialect == Dialect::Oracle && schemas.is_empty() {
+                    let current = c.query(
+                        "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual",
+                        1,
+                        settings.timeout_seconds,
+                        cancel,
+                    )?;
+                    if let Some(schema) = current
+                        .iter()
+                        .flat_map(|result| result.rows.first())
+                        .flat_map(|row| row.first())
+                        .map(Value::display)
+                        .find(|schema| !schema.is_empty())
+                    {
+                        schemas.push(schema);
+                    }
+                }
+                let schemas = &schemas;
+                // Oracle has no catalogs and its driver rejects a "%"
+                // catalog pattern with a spurious HYT00 "Timeout expired".
+                let catalogs = if source.dialect == Dialect::Oracle {
+                    ""
+                } else {
+                    "%"
+                };
+                for row in c.tables(catalogs, "%", "%", "")? {
                     if cancel.load(Ordering::Acquire) {
                         bail!("Canceled");
                     }
                     let row = row?;
                     let catalog = row.catalog.as_str()?.unwrap_or("").to_string();
                     let schema = row.schema.as_str()?.unwrap_or("").to_string();
-                    if !source.schemas.is_empty() && !source.schemas.contains(&schema) {
+                    if !schemas.is_empty() && !schemas.contains(&schema) {
                         continue;
                     }
                     let name = row.table.as_str()?.unwrap_or("").to_string();
@@ -1071,6 +1130,30 @@ impl Backend {
                     if settings.timeout_seconds == 0 {
                         break;
                     }
+                    let mut warnings = vec![];
+                    let mut oracle_defaults = vec![];
+                    if source.dialect == Dialect::Oracle {
+                        // Oracle's driver leaves SQLColumns COLUMN_DEF empty;
+                        // the dictionary keeps defaults in a LONG column.
+                        let sql = format!(
+                            "SELECT COLUMN_NAME, DATA_DEFAULT FROM ALL_TAB_COLUMNS WHERE OWNER={} AND TABLE_NAME={} AND DEFAULT_LENGTH>0",
+                            dialect_literal(&Value::Text(object.schema.clone()), source.dialect)?,
+                            dialect_literal(&Value::Text(object.name.clone()), source.dialect)?,
+                        );
+                        match c.query(&sql, 1000, settings.timeout_seconds, cancel) {
+                            Ok(results) => {
+                                for row in results.iter().flat_map(|r| &r.rows) {
+                                    if let [name, default] = &row[..] {
+                                        let default = default.display().trim().to_string();
+                                        if !default.is_empty() {
+                                            oracle_defaults.push((name.display(), default));
+                                        }
+                                    }
+                                }
+                            }
+                            Err(e) => warnings.push(format!("Column defaults unavailable: {e}")),
+                        }
+                    }
                     let mut statement = c.preallocate()?;
                     let columns = read_catalog(statement.columns_cursor(
                         &object.catalog,
@@ -1079,15 +1162,22 @@ impl Backend {
                         "%",
                     )?)?;
                     for row in columns {
+                        let name = row.get(3).cloned().unwrap_or_default();
+                        let default =
+                            row.get(12).filter(|s| !s.is_empty()).cloned().or_else(|| {
+                                oracle_defaults
+                                    .iter()
+                                    .find(|(column, _)| *column == name)
+                                    .map(|(_, default)| default.clone())
+                            });
                         object.columns.push(Column {
-                            name: row.get(3).cloned().unwrap_or_default(),
+                            name,
                             data_type: row.get(5).cloned().unwrap_or_default(),
                             nullable: row.get(10).is_none_or(|v| v != "0"),
                             primary: false,
-                            default: row.get(12).filter(|s| !s.is_empty()).cloned(),
+                            default,
                         });
                     }
-                    let mut warnings = vec![];
                     let primary = (|| -> Result<Vec<Vec<String>>> {
                         read_catalog(statement.primary_keys_cursor(
                             Some(&object.catalog),
@@ -1181,9 +1271,9 @@ impl Backend {
                                     continue;
                                 }
                                 let schema = row[1].clone();
-                                if !source.schemas.is_empty()
+                                if !schemas.is_empty()
                                     && !schema.is_empty()
-                                    && !source.schemas.contains(&schema)
+                                    && !schemas.contains(&schema)
                                 {
                                     continue;
                                 }
@@ -1215,7 +1305,7 @@ impl Backend {
                                 Some(settings.timeout_seconds.clamp(1, 300)),
                             )?
                             .context("Provider routine metadata returned no result")?;
-                        crate::routine::signature_objects(read_catalog(cursor)?, &source.schemas)
+                        crate::routine::signature_objects(read_catalog(cursor)?, schemas)
                     })();
                     match signatures {
                         Ok(mut signatures) => {
