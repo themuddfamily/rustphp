@@ -25,6 +25,7 @@ pub(super) struct State {
     message: Option<String>,
     prompted: std::collections::HashSet<PathBuf>,
 }
+const LOCAL_PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 impl Default for State {
     fn default() -> Self {
         Self {
@@ -32,8 +33,9 @@ impl Default for State {
             open: false,
             manager: Manager::Virtualenv,
             existing: false,
-            executable: "python3".into(),
-            base: "python3".into(),
+            // On Windows `python3` is usually the Microsoft Store alias.
+            executable: LOCAL_PYTHON.into(),
+            base: LOCAL_PYTHON.into(),
             location: String::new(),
             version: "3.12".into(),
             name: String::new(),
