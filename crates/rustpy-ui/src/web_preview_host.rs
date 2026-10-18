@@ -23,6 +23,9 @@ pub struct Host {
     id: u64,
     #[cfg(feature = "native-web-preview")]
     view: Option<wry::WebView>,
+    /// Dropped after `view` (field order).
+    #[cfg(all(feature = "native-web-preview", windows))]
+    context: Option<wry::WebContext>,
     current_url: Option<String>,
     #[cfg(feature = "native-web-preview")]
     visible: std::cell::Cell<bool>,
@@ -87,6 +90,7 @@ impl Host {
         #[cfg(feature = "native-web-preview")]
         {
             self.reset();
+            #[cfg(target_os = "linux")]
             use wry::raw_window_handle::HasWindowHandle;
             #[cfg(target_os = "linux")]
             {
@@ -106,7 +110,23 @@ impl Host {
             let navigation = events.clone();
             let popup = events.clone();
             let title = events;
-            let mut builder = wry::WebViewBuilder::new()
+            // Without a data directory WebView2 keeps its profile in
+            // `<exe>.WebView2` beside the executable: unwritable under Program
+            // Files (the preview fails to start) and left behind in a per-user
+            // install folder after uninstall. Keep it with RustPy's rebuildable
+            // state instead (`--system-dir`/`RUSTPY_SYSTEM_DIR` honoured).
+            #[cfg(windows)]
+            let mut context = {
+                let directory = rustpy_settings::Settings::system_dir().join("webview2");
+                std::fs::create_dir_all(&directory)
+                    .map_err(|e| format!("Cannot create {}: {e}", directory.display()))?;
+                wry::WebContext::new(Some(directory))
+            };
+            #[cfg(windows)]
+            let builder = wry::WebViewBuilder::new_with_web_context(&mut context);
+            #[cfg(not(windows))]
+            let builder = wry::WebViewBuilder::new();
+            let mut builder = builder
                 .with_url(url)
                 .with_bounds(bounds(rect, scale))
                 .with_visible(false)
@@ -144,6 +164,10 @@ impl Host {
             static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             self.id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.view = Some(view);
+            #[cfg(windows)]
+            {
+                self.context = Some(context);
+            }
             self.current_url = Some(url.into());
             Ok(())
         }

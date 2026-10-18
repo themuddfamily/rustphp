@@ -87,9 +87,12 @@ mod todo_patterns;
 mod tool_tabs;
 #[cfg(test)]
 mod ui_snapshot;
-mod web_browser_workspace;
+// Public for the Windows acceptance helper (examples/windows_browser_acceptance.rs).
+#[doc(hidden)]
+pub mod web_browser_workspace;
 mod web_preview_host;
-mod web_preview_server;
+#[doc(hidden)]
+pub mod web_preview_server;
 
 /// Run as `GIT_ASKPASS`/`SSH_ASKPASS` by a git process of the IDE: forwards
 /// the prompt to the running IDE and returns the exit code (`None`: a normal
