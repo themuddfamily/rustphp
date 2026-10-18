@@ -431,7 +431,13 @@ pub fn candidate_paths_in(
                 continue;
             }
             for executable in python_files(&dir) {
-                push(executable, "system");
+                // A conda base/env activated through PATH is still a conda SDK.
+                let kind = if conda_prefix_of(&executable).is_some() {
+                    "conda"
+                } else {
+                    "system"
+                };
+                push(executable, kind);
             }
         }
     }
@@ -470,6 +476,20 @@ pub fn candidate_paths_in(
             }
         }
     }
+    // Conda installations outside HOME (`/opt/conda`, a custom Miniforge prefix)
+    // are located from the activation variables and `conda`/`mamba` on PATH,
+    // without running the tool; their `envs` and the configured envs dirs follow.
+    for root in conda_roots(env) {
+        push(root.join(conda_bin).join(conda_exe), "conda");
+        for e in sorted_children(&root.join("envs")) {
+            push(e.join(conda_bin).join(conda_exe), "conda");
+        }
+    }
+    for dir in conda_envs_dirs(home, env) {
+        for e in sorted_children(&dir) {
+            push(e.join(conda_bin).join(conda_exe), "conda");
+        }
+    }
     // Every environment conda knows about.
     if let Ok(list) = std::fs::read_to_string(home.join(".conda/environments.txt")) {
         for line in list
@@ -495,6 +515,84 @@ pub fn candidate_paths_in(
     }
     for (p, kind) in others {
         push(p, &kind);
+    }
+    out
+}
+
+/// The conda prefix owning `python` (`<prefix>/bin/python` with `conda-meta`).
+fn conda_prefix_of(python: &Path) -> Option<PathBuf> {
+    let dir = python.parent()?;
+    let prefix = if cfg!(windows) { dir } else { dir.parent()? };
+    prefix
+        .join("conda-meta")
+        .is_dir()
+        .then(|| prefix.to_path_buf())
+}
+
+/// Conda/mamba installation roots known from the environment, never by
+/// running a tool: `CONDA_EXE`, `CONDA_PYTHON_EXE`, `MAMBA_EXE`,
+/// `MAMBA_ROOT_PREFIX`, `CONDA_ROOT` and `conda`/`mamba` executables on PATH
+/// (`<root>/bin/conda` or `<root>/condabin/conda`).
+fn conda_roots(env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let mut tools: Vec<PathBuf> = ["CONDA_EXE", "CONDA_PYTHON_EXE", "MAMBA_EXE"]
+        .iter()
+        .filter_map(|k| env(k))
+        .map(PathBuf::from)
+        .collect();
+    if let Some(path) = env("PATH") {
+        for dir in std::env::split_paths(&path).filter(|d| d.is_absolute()) {
+            for name in ["conda", "mamba", "conda.exe", "mamba.exe"] {
+                let tool = dir.join(name);
+                if tool.is_file() {
+                    tools.push(tool);
+                }
+            }
+        }
+    }
+    // An explicit root prefix (micromamba) need not hold a base environment.
+    let mut out: Vec<PathBuf> = ["MAMBA_ROOT_PREFIX", "CONDA_ROOT"]
+        .iter()
+        .filter_map(|k| env(k))
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute() && root.is_dir())
+        .collect();
+    let mut roots = Vec::new();
+    for tool in tools {
+        // Follow a PATH symlink (e.g. ~/.local/bin/conda) to the real install.
+        let tool = tool.canonicalize().unwrap_or(tool);
+        let Some(dir) = tool.parent() else { continue };
+        let leaf = dir.file_name().unwrap_or_default().to_string_lossy();
+        let root = if matches!(leaf.as_ref(), "bin" | "condabin" | "Scripts") {
+            dir.parent()
+        } else {
+            Some(dir)
+        };
+        roots.extend(root.map(Path::to_path_buf));
+    }
+    for root in roots {
+        if root.is_absolute() && root.join("conda-meta").is_dir() && !out.contains(&root) {
+            out.push(root);
+        }
+    }
+    out
+}
+
+/// Conda env directories outside an installation root: `~/.conda/envs` and
+/// the `CONDA_ENVS_PATH`/`CONDA_ENVS_DIRS` lists.
+fn conda_envs_dirs(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for key in ["CONDA_ENVS_PATH", "CONDA_ENVS_DIRS"] {
+        if let Some(list) = env(key) {
+            for dir in std::env::split_paths(&list).filter(|d| d.is_absolute()) {
+                if !out.contains(&dir) {
+                    out.push(dir);
+                }
+            }
+        }
+    }
+    let user = home.join(".conda/envs");
+    if !out.contains(&user) {
+        out.push(user);
     }
     out
 }
@@ -748,6 +846,56 @@ mod tests {
             assert!(pos(&mine) < sys);
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn finds_conda_installs_outside_home_from_path_activation_and_envs_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let mk = |prefix: PathBuf| {
+            std::fs::create_dir_all(prefix.join("bin")).unwrap();
+            std::fs::create_dir_all(prefix.join("conda-meta")).unwrap();
+            std::fs::write(prefix.join("bin/python"), "").unwrap();
+            prefix.join("bin/python")
+        };
+        let base = dir.path().join("opt/forge");
+        let base_py = mk(base.clone());
+        std::fs::create_dir_all(base.join("condabin")).unwrap();
+        std::fs::write(base.join("condabin/conda"), "").unwrap();
+        let named = mk(base.join("envs/ml"));
+        let mamba = dir.path().join("micromamba");
+        let mamba_env = mk(mamba.join("envs/data"));
+        let user_env = mk(home.join(".conda/envs/user"));
+        let listed = dir.path().join("custom-envs");
+        let listed_env = mk(listed.join("tools"));
+        let not_conda = dir.path().join("plain");
+        std::fs::create_dir_all(not_conda.join("envs/x/bin")).unwrap();
+        std::fs::write(not_conda.join("envs/x/bin/python"), "").unwrap();
+        std::fs::create_dir_all(not_conda.join("bin")).unwrap();
+        std::fs::write(not_conda.join("bin/conda"), "").unwrap();
+        let path = std::env::join_paths([base.join("condabin"), not_conda.join("bin")])
+            .unwrap()
+            .into_string()
+            .unwrap();
+        let env = |k: &str| match k {
+            "PATH" => Some(path.clone()),
+            "MAMBA_ROOT_PREFIX" => Some(mamba.display().to_string()),
+            "CONDA_ENVS_PATH" => Some(listed.display().to_string()),
+            _ => None,
+        };
+        let c = dedup_candidates(candidate_paths_in(None, &home, &env));
+        let kind_of = |p: &Path| c.iter().find(|(q, _)| q == p).map(|(_, k)| k.clone());
+        for python in [&base_py, &named, &mamba_env, &user_env, &listed_env] {
+            assert_eq!(kind_of(python).as_deref(), Some("conda"), "{python:?}");
+        }
+        assert!(
+            kind_of(&not_conda.join("envs/x/bin/python")).is_none(),
+            "a `conda` file without conda-meta is not an installation root"
+        );
+        // An activated base found on PATH keeps its conda identity.
+        let env = |k: &str| (k == "PATH").then(|| base.join("bin").display().to_string());
+        let c = candidate_paths_in(None, &home, &env);
+        assert!(c.iter().any(|(p, k)| p == &base_py && k == "conda"));
     }
     #[cfg(unix)]
     #[test]

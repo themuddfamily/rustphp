@@ -114,35 +114,27 @@ fn configured_add_interpreter_widget_publishes_real_sdk_and_preserves_project_au
         python.starts_with(&sdk_root) && sdk_root.join("pyvenv.cfg").is_file(),
         "admit a genuine existing private venv, never a generated interpreter shim"
     );
-    // Admitted roots come from the environment (default: beneath TMPDIR), so
-    // the case needs no new top-level /tmp folders.
-    let admitted_root = |variable: &str, default: &str| {
-        std::env::var_os(variable)
+    // Admitted roots come from the environment and default to TMPDIR itself:
+    // no fixed /tmp paths or magic subdirectory names are required.
+    let admitted_root = |variable: &str| {
+        let root = std::env::var_os(variable)
             .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::temp_dir().join(default))
+            .unwrap_or_else(std::env::temp_dir);
+        root.canonicalize()
+            .unwrap_or_else(|e| panic!("admitted {variable} root {root:?}: {e}"))
     };
-    let phase = admitted_root(
-        "RUSTPY_APP_INTERPRETER_PHASE_ROOT",
-        "rustpy-tab-policy-source-preparation/row163",
-    )
-    .canonicalize()
-    .unwrap();
-    let cleanup = admitted_root("RUSTPY_APP_INTERPRETER_CLEANUP_ROOT", "rustpy-cleanup");
+    let phase = admitted_root("RUSTPY_APP_INTERPRETER_PHASE_ROOT");
+    let cleanup = admitted_root("RUSTPY_APP_INTERPRETER_CLEANUP_ROOT");
     assert!(
         sdk_root.canonicalize().unwrap().starts_with(&phase),
-        "SDK must be explicitly owned beneath row163"
+        "SDK must be explicitly owned beneath the admitted phase root"
     );
     let config = PathBuf::from(
         std::env::var_os("RUSTPY_CONFIG_DIR").expect("fresh private config directory required"),
     );
     assert!(config.is_absolute() && config.is_dir());
-    assert!(
-        config
-            .canonicalize()
-            .unwrap()
-            .starts_with(cleanup.canonicalize().unwrap_or(cleanup))
-            || config.canonicalize().unwrap().starts_with(&phase)
-    );
+    let config = config.canonicalize().unwrap();
+    assert!(config.starts_with(&cleanup) || config.starts_with(&phase));
     assert!(
         !registry_path().exists(),
         "run exactly this ignored case in its own fresh profile"
@@ -265,4 +257,138 @@ fn configured_add_interpreter_widget_publishes_real_sdk_and_preserves_project_au
         .unwrap();
     assert!(entry.projects.contains(&first) && !entry.projects.contains(&second));
     drop(old_project);
+}
+
+#[test]
+#[ignore = "requires RUSTPY_APP_INTERPRETER_MANAGER_ADMITTED=yes, an installed Conda/Pipenv/Hatch/PDM CLI, base Python, private provider caches and fresh private RUSTPY_CONFIG_DIR; run alone"]
+fn configured_add_interpreter_widget_creates_real_manager_environment() {
+    assert_eq!(
+        std::env::var("RUSTPY_APP_INTERPRETER_MANAGER_ADMITTED").as_deref(),
+        Ok("yes")
+    );
+    let selected = |key: &str| {
+        let path = PathBuf::from(std::env::var_os(key).unwrap_or_else(|| panic!("{key}")));
+        assert!(path.is_absolute() && path.is_file(), "{key}: {path:?}");
+        path
+    };
+    let manager = match std::env::var("RUSTPY_APP_INTERPRETER_MANAGER").as_deref() {
+        Ok("conda") => Manager::Conda,
+        Ok("pipenv") => Manager::Pipenv,
+        Ok("hatch") => Manager::Hatch,
+        Ok("pdm") => Manager::Pdm,
+        other => panic!("select conda/pipenv/hatch/pdm, got {other:?}"),
+    };
+    let executable = selected("RUSTPY_APP_INTERPRETER_MANAGER_EXECUTABLE");
+    let base = selected("RUSTPY_APP_INTERPRETER_BASE");
+    let temporary = std::env::temp_dir().canonicalize().unwrap();
+    let config = PathBuf::from(
+        std::env::var_os("RUSTPY_CONFIG_DIR").expect("fresh private config directory required"),
+    );
+    assert!(config.is_dir() && config.canonicalize().unwrap().starts_with(&temporary));
+    assert!(
+        !registry_path().exists(),
+        "run exactly this ignored case in its own fresh profile"
+    );
+    let roots = tempfile::Builder::new()
+        .prefix("configured-app-manager-λ-")
+        .tempdir()
+        .unwrap();
+    let project = roots.path().canonicalize().unwrap().join("managed project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("Pipfile"), "[packages]\n[dev-packages]\n").unwrap();
+    std::fs::write(
+        project.join("pyproject.toml"),
+        "[project]\nname='app-managed'\nversion='1.0'\nrequires-python='>=3.8'\ndependencies=[]\n[tool.hatch.envs.default]\nskip-install=true\n[tool.pdm]\ndistribution=false\n",
+    )
+    .unwrap();
+    let app = IdeApp::new(Settings::default(), Some(project.clone()));
+    let context = egui::Context::default();
+    crate::theme::install_fonts(&context);
+    context.enable_accesskit();
+    context.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut f = Fixture {
+        app,
+        context,
+        time: 0.0,
+        _roots: roots,
+    };
+    f.app.settings.trust_project(&project);
+    f.app.safe_mode = false;
+    f.app.open_interpreter_management();
+    // Conda validates the prefix leaf as an environment name (no spaces).
+    let location = project.join(if manager == Manager::Conda {
+        "condaenv"
+    } else {
+        ".venv"
+    });
+    {
+        let state = &mut f.app.interpreter_management;
+        state.manager = manager;
+        state.existing = false;
+        state.executable = executable.display().to_string();
+        state.base = base.display().to_string();
+        state.location = location.display().to_string();
+        state.version = std::env::var("RUSTPY_CONDA_PYTHON_VERSION").unwrap_or_default();
+        state.name = format!("{} SDK λ", manager.name());
+        state.shared = false;
+        state.install = false;
+    }
+    // Let the window finish its sizing pass so the click lands on the button.
+    for _ in 0..3 {
+        f.frame(Vec::new());
+    }
+    assert!(!f.app.project_safe_mode(), "trusted project");
+    assert!(!f.button("Create environment").is_disabled());
+    f.click("Create environment");
+    assert!(
+        f.app.interpreter_management.task.is_some(),
+        "the real Create environment button must submit the manager request: {:?}",
+        f.app.interpreter_management.message
+    );
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while f.app.interpreter_management.task.is_some() {
+        f.frame(Vec::new());
+        assert!(Instant::now() < deadline, "manager did not finish");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let interpreter = f
+        .app
+        .project
+        .as_ref()
+        .unwrap()
+        .interpreter
+        .clone()
+        .unwrap_or_else(|| {
+            panic!(
+                "real {} environment must be selected: {:?}",
+                manager.name(),
+                f.app.interpreter_management.message
+            )
+        });
+    assert!(!interpreter.version.is_empty() && !interpreter.sys_path.is_empty());
+    assert!(interpreter.path.is_file());
+    assert_ne!(interpreter.path, base, "a new environment, not the base");
+    let prefix = interpreter.prefix.canonicalize().unwrap();
+    assert!(prefix.starts_with(&temporary), "{prefix:?}");
+    if matches!(manager, Manager::Conda | Manager::Pipenv | Manager::Pdm) {
+        assert_eq!(prefix, location.canonicalize().unwrap());
+    }
+    assert_eq!(
+        rustpy_project::ProjectModel::load(&project).sdk.as_ref(),
+        Some(&interpreter.path)
+    );
+    let registry = Registry::load(&registry_path());
+    let entry = registry
+        .entries
+        .iter()
+        .find(|entry| entry.interpreter.path == interpreter.path)
+        .expect("registry entry");
+    assert_eq!(entry.name, format!("{} SDK λ", manager.name()));
+    assert!(entry.projects.contains(&project));
+    eprintln!(
+        "{} created {} ({})",
+        manager.name(),
+        interpreter.path.display(),
+        interpreter.version
+    );
 }
