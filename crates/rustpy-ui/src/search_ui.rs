@@ -1,6 +1,7 @@
 //! Navigation popups: Find in Files, Go to File, Recent Files, Search
 //! Everywhere (roadmap §2.7, §1.4).
 
+use crate::a11y::DialogWindow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -644,7 +645,7 @@ impl FindInFiles {
             .default_size([860.0, 560.0])
             .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 60.0))
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let resp = ui.add(popup_field(&mut self.query, 420.0, "Search for…"));
                     query_id = Some(resp.id);

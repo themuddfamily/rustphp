@@ -1,5 +1,6 @@
 //! Refactoring Undo confirmation captures the document and exact history state.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_text::{DocumentId, HistoryId};
 
 pub(super) struct UndoRequest {
@@ -96,7 +97,7 @@ impl IdeApp {
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label(format!("Undo '{}' in {}?", request.label, request.file));
                 ui.checkbox(&mut request.do_not_ask, "Do not ask again");
                 ui.horizontal(|ui| {

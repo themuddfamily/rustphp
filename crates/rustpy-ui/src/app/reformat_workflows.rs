@@ -1,6 +1,7 @@
 //! Captured Reformat File/directory workflows. Owned background candidates are
 //! published only through the common checked Preview/Undo transaction.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_core::{CancellationToken, TaskError, TaskHandle, TaskManager};
 use rustpy_format::{
     candidate::{external_command_output, FormatterLimits},
@@ -677,7 +678,7 @@ impl IdeApp {
         mut state: Box<ReformatState>,
     ) {
         let (mut open, mut go, mut cancel) = (true, false, false);
-        egui::Window::new("Reformat File / Directory").default_width(580.0).open(&mut open).show(ctx,|ui|{
+        egui::Window::new("Reformat File / Directory").default_width(580.0).open(&mut open).show_modal(ctx,|ui|{
             ui.label(state.path.display().to_string());
             ui.horizontal(|ui|{
                 ui.selectable_value(&mut state.choices.scope,Scope::File,"Whole file");

@@ -1,6 +1,7 @@
 //! Typed extraction choices; all edits pass through the shared refactoring transaction.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use rustpy_refactor::{
     extraction::{self, CallableDestination, CallableOptions},
     refactor2::MultiFileRefactoring,
@@ -116,7 +117,7 @@ impl IdeApp {
         let mut execute = false;
         let mut preview = false;
         let mut cancel = false;
-        egui::Window::new(title).collapsible(false).resizable(true).default_width(580.0).open(&mut open).show(ctx,|ui| {
+        egui::Window::new(title).collapsible(false).resizable(true).default_width(580.0).open(&mut open).show_modal(ctx,|ui| {
             ui.horizontal(|ui| {ui.label("Name:");ui.add_enabled(state.request!=ExtractRequest::Field,egui::TextEdit::singleline(&mut state.name));});
             match state.request {
                 ExtractRequest::Callable=>{

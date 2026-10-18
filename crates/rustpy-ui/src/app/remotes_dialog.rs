@@ -3,6 +3,7 @@
 //! `origin` from HTTPS to an SSH URL without the command line.
 
 use super::*;
+use crate::a11y::DialogWindow;
 
 struct RemoteEdit {
     original: String,
@@ -82,7 +83,7 @@ impl IdeApp {
         };
         let (mut open, mut close) = (true, false);
         let mut op: Option<RemoteOp> = None;
-        egui::Window::new("Git Remotes").id(egui::Id::new("git_remotes_dialog")).collapsible(false).resizable(true).default_width(640.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        egui::Window::new("Git Remotes").id(egui::Id::new("git_remotes_dialog")).collapsible(false).resizable(true).default_width(640.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
             if st.remotes.is_empty() {
                 ui.label(egui::RichText::new("No remotes. Add one below to push and fetch.").color(theme.text_dim));
             }

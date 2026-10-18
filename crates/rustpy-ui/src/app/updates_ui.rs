@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use rustpy_settings::UpdateSettings;
 use rustpy_updates::{Channel, FetchError, Release, Version};
 
@@ -291,7 +292,7 @@ impl IdeApp {
         if let Some((owner, _)) = &self.updates.install {
             egui::Window::new("Downloading IDE update")
                 .collapsible(false)
-                .show(ctx, |ui| {
+                .show_modeless(ctx, |ui| {
                     crate::a11y::spinner(ui);
                     ui.label(format!(
                         "{} MiB downloaded",
@@ -304,7 +305,7 @@ impl IdeApp {
         }
         let mut restart = false;
         if let Some(prepared) = &self.updates.prepared {
-            egui::Window::new("Update ready").collapsible(false).show(ctx, |ui| { ui.label(format!("RustPy {} has been verified and is ready to install.", prepared.version)); ui.label("Your usual save and running-process prompts appear before restarting. Installation errors are recorded beside the staged update."); if ui.button("Restart to update").clicked() { restart = true; } });
+            egui::Window::new("Update ready").collapsible(false).show_modeless(ctx, |ui| { ui.label(format!("RustPy {} has been verified and is ready to install.", prepared.version)); ui.label("Your usual save and running-process prompts appear before restarting. Installation errors are recorded beside the staged update."); if ui.button("Restart to update").clicked() { restart = true; } });
         }
         if restart {
             self.updates.restart_requested = true;
@@ -636,7 +637,7 @@ impl IdeApp {
         } else {
             win = win.default_width(440.0);
         }
-        win.show(ctx, |ui| match &window {
+        win.show_modal(ctx, |ui| match &window {
             UpdateWindow::Checking => {
                 ui.horizontal(|ui| {
                     crate::a11y::spinner(ui);
@@ -760,7 +761,7 @@ impl IdeApp {
             .resizable(false)
             .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -40.0))
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 ui.label(
                     egui::RichText::new(format!("RustPy {} available", release.version)).strong(),
                 );
@@ -806,7 +807,7 @@ impl IdeApp {
             .default_size([720.0, 520.0])
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 egui::Panel::bottom("rustpy_whats_new_buttons")
                     .show_separator_line(true)
                     .show(ui, |ui| {

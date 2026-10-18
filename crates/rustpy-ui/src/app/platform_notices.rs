@@ -2,6 +2,7 @@
 //! (see `launch::render_fallback`) and the Linux inotify watch limit, with
 //! PyCharm's "Show instructions" for raising it.
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::notifications::{NotificationAction, NotificationKind};
 
 /// The kernel setting that bounds the file watcher on Linux.
@@ -123,7 +124,7 @@ impl IdeApp {
             .collapsible(false)
             .resizable(false)
             .default_width(560.0)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label(inotify_instructions(current));
                 ui.separator();
                 for (label, text) in [

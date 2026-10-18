@@ -1,6 +1,7 @@
 //! Bounded asset worker and external-tool ownership, independent of dialog markers.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use crate::diff_view::{assets::Assets, SideBySide};
 pub(super) struct AssetWindow {
     left: PathBuf,
@@ -367,7 +368,7 @@ impl IdeApp {
         egui::Window::new("Compare images / binary / notebook cells")
             .open(&mut open)
             .default_size([1000.0, 650.0])
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 ui.label(format!(
                     "{} ↔ {}",
                     state.left.display(),

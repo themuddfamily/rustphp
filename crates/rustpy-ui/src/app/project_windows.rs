@@ -1,6 +1,7 @@
 //! Authenticated project-window discovery and exact, captured window activation.
 //! Registry verification and IPC run on retained TaskManager workers, never in paint.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_cli::window_registry::WindowInfo;
 use rustpy_core::{TaskError, TaskHandle, TaskManager};
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -332,7 +333,7 @@ impl IdeApp {
             .id(egui::Id::new("authenticated-project-windows"))
             .open(&mut open)
             .default_width(500.0)
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(480.0)
                     .show(ui, |ui| self.project_windows_menu(ui));

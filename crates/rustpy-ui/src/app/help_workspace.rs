@@ -1,5 +1,6 @@
 //! Native Help/onboarding UI. Activity is local stable action IDs, never telemetry.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_settings::help::Preferences;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Guide {
@@ -286,7 +287,7 @@ impl IdeApp {
             .id(egui::Id::new("rustpy_help_guide"))
             .open(&mut open)
             .default_size([780.0, 600.0])
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (label, page) in [
                         ("Welcome", Guide::Welcome),
@@ -367,7 +368,7 @@ impl IdeApp {
         let mut collect_usage = self.settings.diagnostics.collect_usage_statistics;
         let keymap = &self.keymap;
         let preferences = self.help_workspace.preferences.as_mut().unwrap();
-        egui::Window::new("Productivity Guide").open(&mut open).default_size([720.0,520.0]).show(ctx,|ui|{ui.label("Local counts of invoked action IDs. No document content, filenames, keypresses or usage data are sent anywhere.");ui.checkbox(&mut collect_usage,"Record local feature usage (Data Sharing setting)");if ui.checkbox(&mut preferences.shortcut_hints,"Show current keymap shortcut hints on action use").changed(){self.help_workspace.dirty=true;}ui.horizontal(|ui|{ui.label("Filter");ui.text_edit_singleline(&mut self.help_workspace.filter);if ui.button("Reset local counts").clicked(){reset=true;}});let mut counts=Action::ALL.iter().copied().map(|action|(action,preferences.counts.get(action.id()).copied().unwrap_or(0))).collect::<Vec<_>>();counts.sort_by_key(|(action,count)|(std::cmp::Reverse(*count),action.english_text()));egui::ScrollArea::vertical().show(ui,|ui|{for(action,count)in counts{if !action.text().to_lowercase().contains(&self.help_workspace.filter.to_lowercase()){continue;}ui.horizontal(|ui|{ui.label(format!("{count:>6}"));if ui.link(action.text()).clicked(){invoke=Some(action);}ui.label(keymap.shortcut_text(action));});}});});
+        egui::Window::new("Productivity Guide").open(&mut open).default_size([720.0,520.0]).show_modeless(ctx,|ui|{ui.label("Local counts of invoked action IDs. No document content, filenames, keypresses or usage data are sent anywhere.");ui.checkbox(&mut collect_usage,"Record local feature usage (Data Sharing setting)");if ui.checkbox(&mut preferences.shortcut_hints,"Show current keymap shortcut hints on action use").changed(){self.help_workspace.dirty=true;}ui.horizontal(|ui|{ui.label("Filter");ui.text_edit_singleline(&mut self.help_workspace.filter);if ui.button("Reset local counts").clicked(){reset=true;}});let mut counts=Action::ALL.iter().copied().map(|action|(action,preferences.counts.get(action.id()).copied().unwrap_or(0))).collect::<Vec<_>>();counts.sort_by_key(|(action,count)|(std::cmp::Reverse(*count),action.english_text()));egui::ScrollArea::vertical().show(ui,|ui|{for(action,count)in counts{if !action.text().to_lowercase().contains(&self.help_workspace.filter.to_lowercase()){continue;}ui.horizontal(|ui|{ui.label(format!("{count:>6}"));if ui.link(action.text()).clicked(){invoke=Some(action);}ui.label(keymap.shortcut_text(action));});}});});
         self.help_workspace.productivity = open;
         if collect_usage != self.settings.diagnostics.collect_usage_statistics {
             self.settings.diagnostics.collect_usage_statistics = collect_usage;
@@ -431,7 +432,7 @@ impl IdeApp {
         }
         let mut open = true;
         let mut action = None;
-        egui::Window::new("Getting Started tour").open(&mut open).default_width(440.0).anchor(Align2::RIGHT_TOP,Vec2::new(-24.0,72.0)).show(ctx,|ui|{ui.strong(format!("{} / {} — {}",index+1,TOUR.len(),step.title));ui.label(step.text);if rect.is_none(){ui.label("This panel is currently hidden or absent. Show Me opens the feature using its real action.");}ui.horizontal(|ui|{if ui.button("Show Me").clicked(){action=Some(step.action);}
+        egui::Window::new("Getting Started tour").open(&mut open).default_width(440.0).anchor(Align2::RIGHT_TOP,Vec2::new(-24.0,72.0)).show_modeless(ctx,|ui|{ui.strong(format!("{} / {} — {}",index+1,TOUR.len(),step.title));ui.label(step.text);if rect.is_none(){ui.label("This panel is currently hidden or absent. Show Me opens the feature using its real action.");}ui.horizontal(|ui|{if ui.button("Show Me").clicked(){action=Some(step.action);}
 if ui.add_enabled(index>0,egui::Button::new("Back")).clicked(){self.help_workspace.tour=Some(index-1);}
 if ui.button(if index+1==TOUR.len(){"Finish"}else{"Next"}).clicked(){self.help_workspace.tour=(index+1<TOUR.len()).then_some(index+1);}});});
         if !open {

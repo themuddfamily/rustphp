@@ -1,6 +1,7 @@
 //! Persistent changelist/shelf workspace, patch preview and commit checks.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 #[path = "task_context.rs"]
 mod task_context;
 use serde::{Deserialize, Serialize};
@@ -635,7 +636,7 @@ impl GitPanel {
         ))
         .open(&mut open)
         .default_width(1000.0)
-        .show(ui.ctx(), |ui| {
+        .show_modal(ui.ctx(), |ui| {
             ui.columns(3, |columns| {
                 for (column, (title, text)) in columns.iter_mut().zip([
                     ("Base", resolution.base.as_str()),
@@ -882,7 +883,7 @@ impl GitPanel {
         self.workspace_resolution_ui(ui, repo, events);
         if let Some(error) = self.commit_workspace.failure.clone() {
             let mut open = true;
-            egui::Window::new("Commit failed").open(&mut open).show(ui.ctx(),|ui|{ui.label(error);ui.label("Your changes and commit message are retained. See the Git Console for hook output.");if ui.button("Dismiss").clicked(){self.commit_workspace.failure=None;}});
+            egui::Window::new("Commit failed").open(&mut open).show_modal(ui.ctx(),|ui|{ui.label(error);ui.label("Your changes and commit message are retained. See the Git Console for hook output.");if ui.button("Dismiss").clicked(){self.commit_workspace.failure=None;}});
             if !open {
                 self.commit_workspace.failure = None;
             }

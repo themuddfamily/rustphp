@@ -425,7 +425,20 @@ impl NodeWrapper<'_> {
     }
 
     fn supports_text(&self) -> bool {
-        self.0.supports_text_ranges()
+        self.0.supports_text_ranges() || self.static_text().is_some()
+    }
+
+    /// RustPy patch: the selected value of a combo box, exposed as its
+    /// read-only text. Orca reads a closed combo box's value from the AT-SPI
+    /// Text interface ("Language, combo box, English"), but AccessKit only
+    /// implements Text for nodes with text runs, so the value egui sets was
+    /// never spoken.
+    pub(crate) fn static_text(&self) -> Option<String> {
+        if self.0.role() == Role::ComboBox && !self.0.supports_text_ranges() {
+            self.0.value()
+        } else {
+            None
+        }
     }
 
     fn supports_value(&self) -> bool {
@@ -700,8 +713,7 @@ impl PlatformNode {
         for<'a> F: FnOnce(Node<'a>, &'a Tree, &Context) -> Result<T>,
     {
         self.resolve_with_context(|node, tree, context| {
-            let wrapper = NodeWrapper(&node);
-            if wrapper.supports_text() {
+            if node.supports_text_ranges() {
                 f(node, tree, context)
             } else {
                 Err(Error::UnsupportedInterface)
@@ -735,6 +747,16 @@ impl PlatformNode {
         for<'a> F: FnOnce(Node<'a>) -> Result<T>,
     {
         self.resolve_for_text_with_context(|node, _, _| f(node))
+    }
+
+    /// RustPy patch: the read-only text of a node without text runs (a combo
+    /// box's value), see `NodeWrapper::static_text`.
+    fn static_text(&self) -> Result<Option<Vec<char>>> {
+        self.resolve(|node| {
+            Ok(NodeWrapper(&node)
+                .static_text()
+                .map(|text| text.chars().collect()))
+        })
     }
 
     fn do_action_internal<F>(&self, target: NodeId, f: F) -> Result<()>
@@ -1238,6 +1260,9 @@ impl PlatformNode {
     }
 
     pub fn character_count(&self) -> Result<i32> {
+        if let Some(text) = self.static_text()? {
+            return text.len().try_into().map_err(|_| Error::TooManyCharacters);
+        }
         self.resolve_for_text(|node| {
             node.document_range()
                 .end()
@@ -1248,6 +1273,9 @@ impl PlatformNode {
     }
 
     pub fn caret_offset(&self) -> Result<i32> {
+        if self.static_text()?.is_some() {
+            return Ok(-1);
+        }
         self.resolve_for_text(|node| {
             node.text_selection_focus().map_or(Ok(-1), |focus| {
                 focus
@@ -1263,6 +1291,20 @@ impl PlatformNode {
         offset: i32,
         granularity: Granularity,
     ) -> Result<(String, i32, i32)> {
+        if let Some(text) = self.static_text()? {
+            // One unit: the whole value (any granularity but a character).
+            let len = text.len() as i32;
+            if offset < 0 || offset > len {
+                return Err(Error::IndexOutOfRange);
+            }
+            return Ok(match granularity {
+                Granularity::Char if offset < len => {
+                    (text[offset as usize].to_string(), offset, offset + 1)
+                }
+                Granularity::Char => (String::new(), len, len),
+                _ => (text.iter().collect(), 0, len),
+            });
+        }
         self.resolve_for_text(|node| {
             let range = text_range_from_offset(&node, offset, granularity)?;
             let text = range.text();
@@ -1282,6 +1324,16 @@ impl PlatformNode {
     }
 
     pub fn text(&self, start_offset: i32, end_offset: i32) -> Result<String> {
+        if let Some(text) = self.static_text()? {
+            let len = text.len() as i32;
+            let end = if end_offset < 0 {
+                len
+            } else {
+                end_offset.min(len)
+            };
+            let start = start_offset.clamp(0, end);
+            return Ok(text[start as usize..end as usize].iter().collect());
+        }
         self.resolve_for_text(|node| {
             let range = text_range_from_offsets(&node, start_offset, end_offset)
                 .ok_or(Error::IndexOutOfRange)?;

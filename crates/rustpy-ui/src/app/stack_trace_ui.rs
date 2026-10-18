@@ -1,6 +1,7 @@
 //! Explicit trace analysis and opt-in clipboard detection; never executes text.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use crate::stack_trace::{self, Analysis, Resolution};
 use std::hash::{Hash, Hasher};
 #[derive(Default)]
@@ -248,7 +249,7 @@ impl IdeApp {
         let mut paste = false;
         let mut navigate = None;
         let mut preference_changed = false;
-        egui::Window::new("Analyze Stack Trace or Thread Dump").id(egui::Id::new("analyze-stack-trace")).default_size([900.0,680.0]).resizable(true).open(&mut open).show(ctx,|ui|{
+        egui::Window::new("Analyze Stack Trace or Thread Dump").id(egui::Id::new("analyze-stack-trace")).default_size([900.0,680.0]).resizable(true).open(&mut open).show_modal(ctx,|ui|{
             ui.horizontal(|ui|{ui.label(&view.origin);paste=ui.button("Paste from clipboard").clicked();analyze=ui.button("Analyze").clicked();});
             preference_changed=ui.checkbox(&mut self.settings.detect_clipboard_stack_traces,"Automatically detect clipboard traces when RustPy regains focus").changed();
             let response=egui::ScrollArea::vertical().id_salt("stack-trace-input").max_height(180.0).show(ui,|ui|ui.add(egui::TextEdit::multiline(&mut view.text).font(egui::TextStyle::Monospace).desired_rows(8).desired_width(f32::INFINITY).hint_text("Paste Python tracebacks, Java thread dumps, or native gdb/lldb stacks"))).inner;

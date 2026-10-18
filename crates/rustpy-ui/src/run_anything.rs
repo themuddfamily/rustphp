@@ -9,6 +9,7 @@
 //! the script, `pip …` uses the project interpreter, anything else runs as a
 //! process with the project's virtualenv on `PATH`.
 
+use crate::a11y::DialogWindow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -804,7 +805,7 @@ impl Launcher {
                     .collapsible(false)
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                    .show(ctx, |ui| {
+                    .show_modal(ctx, |ui| {
                         ui.label(format!("Value for $Prompt$ in '{}':", cfg.name));
                         let resp =
                             ui.add(egui::TextEdit::singleline(&mut input).desired_width(380.0));

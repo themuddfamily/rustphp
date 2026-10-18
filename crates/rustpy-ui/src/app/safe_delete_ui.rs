@@ -1,5 +1,6 @@
 //! Target-bound Safe Delete: one captured preview, one shared undoable transaction.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_core::vfs::{ContentRevision, ReadLimits, Vfs};
 use rustpy_refactor::{
     refactor2::FileOp,
@@ -143,7 +144,7 @@ impl IdeApp {
     pub(super) fn draw_safe_delete(&mut self, ctx: &egui::Context, state: Box<SafeDeleteState>) {
         let (mut open, mut accept, mut cancel) = (true, false, false);
         let plan = &state.plan;
-        egui::Window::new("Safe Delete").default_width(650.0).default_height(450.0).open(&mut open).show(ctx, |ui| {
+        egui::Window::new("Safe Delete").default_width(650.0).default_height(450.0).open(&mut open).show_modal(ctx, |ui| {
             ui.label(format!("Delete {} · {:?}", plan.name, plan.kind));
             ui.label(format!("{} unresolved usages · {} updated calls · {} file operations", plan.blockers.len(), plan.updated_calls, plan.operations.len()));
             egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {

@@ -1,5 +1,6 @@
 //! Ctrl+F1 description and severity-filtered F2 navigation of current diagnostics.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_core::{Diagnostic, Severity};
 
 #[derive(Default)]
@@ -182,7 +183,7 @@ impl IdeApp {
             .resizable(true)
             .default_width(460.0)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(280.0)
                     .show(ui, |ui| {

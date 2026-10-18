@@ -1,4 +1,5 @@
 //! Live thread and asyncio lanes with source-correlated execution/wait spans.
+use crate::a11y::DialogWindow;
 use crate::theme::UiTheme;
 use egui::{Color32, Sense, Vec2};
 use rustpy_run::concurrency::{ConcurrencyReport, ConcurrencyRun, Phase};
@@ -452,7 +453,7 @@ impl ConcurrencyPanel {
         })
         .collapsible(false)
         .open(&mut open)
-        .show(ctx, |ui| {
+        .show_modal(ctx, |ui| {
             ui.label("JSON report file path");
             ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(440.0));
             if ui

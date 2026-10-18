@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use crate::i18n::tr_static;
 use egui::FontId;
 use rustpy_highlight::{highlight_python, HighlightTag, TextStyle};
@@ -1176,7 +1177,7 @@ impl IdeApp {
             .default_width(320.0)
             .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0))
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut st.filter)
                         .hint_text("Type to filter")
@@ -1281,7 +1282,7 @@ impl IdeApp {
             .default_size(size)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label(&text);
                 ui.add_space(6.0);
                 if ui.button("OK").clicked()
@@ -1292,7 +1293,6 @@ impl IdeApp {
                     ok = true;
                 }
             });
-        crate::a11y::trap_window_focus(ctx, response.as_ref());
         if ok || !open {
             if let Some(response) = response {
                 self.dialog_workspace
@@ -1352,7 +1352,7 @@ impl IdeApp {
         let theme = self.theme.clone();
         let (mut ok, mut apply, mut cancel) = (false, false, false);
         let size = self.dialog_workspace.size("settings", [900., 600.]);
-        let response=egui::Window::new(tr_static("Settings")).id(egui::Id::new("Settings")).collapsible(false).resizable(true).default_size(size).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        let response=egui::Window::new(tr_static("Settings")).id(egui::Id::new("Settings")).collapsible(false).resizable(true).default_size(size).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
             ui.horizontal(|ui| {
                 let search = ui.add(egui::TextEdit::singleline(&mut self.settings_ui.search).hint_text(format!("🔍 {}", tr_static("Search settings"))).desired_width(220.0));
                 if opened {
@@ -1680,8 +1680,6 @@ impl IdeApp {
                 }
             });
         });
-        // Settings is modal: Tab and Shift+Tab cycle through its controls only.
-        crate::a11y::trap_window_focus(ctx, response.as_ref());
         if ok || apply || cancel || !open {
             if let Some(response) = response {
                 self.dialog_workspace

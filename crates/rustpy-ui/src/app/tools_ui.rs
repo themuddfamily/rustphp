@@ -3,6 +3,7 @@
 //! menus, and running a tool directly (no shell script) in the Run tool window.
 
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::external_tools::{self, MacroContext};
 use rustpy_settings::ExternalTool;
 
@@ -178,7 +179,7 @@ impl IdeApp {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label("Enter the value for $Prompt$:");
                 let r = ui.add(egui::TextEdit::singleline(&mut st.value).desired_width(360.0));
                 r.request_focus();

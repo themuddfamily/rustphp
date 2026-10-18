@@ -2,6 +2,7 @@
 //! Dialog subprocesses run only on TaskManager workers and remain retained
 //! through cancellation, project transitions and managed-quit retirement.
 use super::*;
+use crate::a11y::DialogWindow;
 use std::time::Duration;
 mod platform;
 use platform::Kind;
@@ -190,7 +191,7 @@ impl IdeApp {
         egui::Window::new("Open File or Project")
             .collapsible(false)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label("Choose what to open with the native dialog.");
                 ui.horizontal(|ui| {
                     if ui.button("File…").clicked() {
@@ -499,7 +500,7 @@ impl IdeApp {
             egui::Window::new(title)
                 .open(&mut open)
                 .default_width(680.)
-                .show(ctx, |ui| {
+                .show_modal(ctx, |ui| {
                     if let Some(error) = &state.error {
                         ui.colored_label(self.theme.warning, error);
                     }
@@ -566,7 +567,7 @@ impl IdeApp {
             let mut open = true;
             let mut confirm = false;
             let mut cancel = false;
-            egui::Window::new("Replace existing file?").open(&mut open).collapsible(false).show(ctx,|ui|{
+            egui::Window::new("Replace existing file?").open(&mut open).collapsible(false).show_modal(ctx,|ui|{
                 ui.label(format!("{} already exists. Replace it with a copy of the captured editor contents?",save.path.display()));
                 ui.horizontal(|ui|{if ui.button("Cancel").clicked(){cancel=true;}
 if ui.button("Replace").clicked(){confirm=true;}});

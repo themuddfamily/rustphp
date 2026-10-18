@@ -1,5 +1,6 @@
 //! Deployment options, owned transfer console and captured Remote Host operations.
 use super::*;
+use crate::a11y::DialogWindow;
 #[path = "deployment_targets.rs"]
 mod targets;
 #[derive(Default)]
@@ -24,7 +25,7 @@ impl DeployUi {
         egui::Window::new("File Transfer — Deployment Console")
             .open(&mut open)
             .default_size([720.0, 260.0])
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 for job in &self.jobs {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} · {}", job.label, job.owner.root.display()));
@@ -284,7 +285,7 @@ impl DeployUi {
         if let Some((root, server, remote, local, comparison)) = self.extra.remote_conflict.clone()
         {
             let mut choice = None;
-            egui::Window::new("Remote file changed").show(ctx, |ui| {
+            egui::Window::new("Remote file changed").show_modal(ctx, |ui| {
                 ui.colored_label(
                     theme.warning,
                     format!("{remote} changed since it was opened"),
@@ -310,7 +311,7 @@ impl DeployUi {
             let mut answer = None;
             egui::Window::new("Delete remote item?")
                 .collapsible(false)
-                .show(ctx, |ui| {
+                .show_modal(ctx, |ui| {
                     ui.colored_label(
                         theme.warning,
                         format!("Delete {path} from {}?", server.name),
@@ -346,7 +347,7 @@ impl DeployUi {
                 "Upload to…"
             })
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 for server in DeploymentConfig::load_or_default(&root).servers {
                     if ui.button(&server.name).clicked() {
                         choice = Some(server);
@@ -362,7 +363,7 @@ impl DeployUi {
         }
         if let Some((root, server, paths, warnings)) = self.extra.newer.clone() {
             let mut answer = None;
-            egui::Window::new("Newer deployed files").show(ctx, |ui| {
+            egui::Window::new("Newer deployed files").show_modal(ctx, |ui| {
                 ui.colored_label(
                     theme.warning,
                     "These deployed files are newer. Overwrite them?",

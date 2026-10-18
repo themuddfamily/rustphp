@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use rustpy_settings::tasks::{self, EditorContext, TaskStore, DEFAULT_TASK_ID};
 
 type IssueList = Vec<(String, String, String)>;
@@ -642,7 +643,7 @@ impl IdeApp {
             .default_width(560.0)
             .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 90.0))
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("open-task-server")
                         .selected_text(

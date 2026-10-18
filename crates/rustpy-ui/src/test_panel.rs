@@ -1,6 +1,7 @@
 //! Test Runner tool window (roadmap §3.4): tree of tests with live results,
 //! failure details with navigation, rerun / rerun failed, captured output.
 
+use crate::a11y::DialogWindow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -926,7 +927,7 @@ impl TestPanel {
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center())
         .open(&mut open)
-        .show(ctx, |ui| {
+        .show_modeless(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(id).color(theme.text_dim).small());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

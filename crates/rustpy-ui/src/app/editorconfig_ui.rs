@@ -1,5 +1,6 @@
 //! Effective configuration preview, source navigation and EditorConfig lookup.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_settings::editorconfig::{self, Resolution};
 
 pub(super) struct PreviewState {
@@ -132,7 +133,7 @@ impl IdeApp {
         let mut open = true;
         let mut refresh = false;
         let mut navigate = None;
-        egui::Window::new("EditorConfig Preview").open(&mut open).resizable(true).default_size([740.0, 520.0]).show(ctx, |ui| {
+        egui::Window::new("EditorConfig Preview").open(&mut open).resizable(true).default_size([740.0, 520.0]).show_modal(ctx, |ui| {
             ui.horizontal(|ui| { ui.label("Preview for file:"); ui.text_edit_singleline(&mut state.target); refresh = ui.button("Refresh").clicked(); });
             if !self.settings.editor.editorconfig_enabled { ui.colored_label(self.theme.warning, "EditorConfig is disabled; these settings take effect when enabled."); }
             if stale { ui.colored_label(self.theme.warning, "The captured configuration changed. Refresh to preview its current editor text."); }

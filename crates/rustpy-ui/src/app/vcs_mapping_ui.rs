@@ -1,5 +1,6 @@
 use super::settings_ui::SettingsPage;
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_vcs::mapping::{Detection, DetectionLimits, Detector, DirectoryMappings};
 use rustpy_vcs::provider::{Integration, Provider};
 
@@ -195,7 +196,7 @@ impl IdeApp {
             egui::Window::new("Unregistered VCS root detected")
                 .id(egui::Id::new("vcs_unregistered_roots"))
                 .resizable(false)
-                .show(ctx, |ui| self.vcs_roots_ui(ui));
+                .show_modeless(ctx, |ui| self.vcs_roots_ui(ui));
         }
         let candidate = self
             .active

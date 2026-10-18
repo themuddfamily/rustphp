@@ -4,6 +4,7 @@
 //! File as Template, and Settings › Editor › File and Code Templates.
 
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use std::collections::BTreeMap;
 
 use super::*;
@@ -699,7 +700,7 @@ impl IdeApp {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label(
                     egui::RichText::new(format!("in {}", st.dir.display()))
                         .color(theme.text_dim)

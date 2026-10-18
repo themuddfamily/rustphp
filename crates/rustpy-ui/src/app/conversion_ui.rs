@@ -1,6 +1,7 @@
 //! Convert refactorings use the shared stale-checked preview and grouped Undo.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use rustpy_refactor::conversions::{self, ConversionKind, ConversionOptions};
 pub(super) struct ConversionState {
     view: egui::Id,
@@ -40,7 +41,7 @@ impl IdeApp {
         let mut cancel = false;
         let mut preview = false;
         let mut apply = false;
-        egui::Window::new("Convert").open(&mut open).collapsible(false).default_width(560.0).show(ctx,|ui|{
+        egui::Window::new("Convert").open(&mut open).collapsible(false).default_width(560.0).show_modal(ctx,|ui|{
             egui::ComboBox::from_id_salt("conversion-kind").selected_text(state.options.kind.label()).show_ui(ui,|ui|{for kind in ConversionKind::ALL {ui.selectable_value(&mut state.options.kind,*kind,kind.label());}}).combo_named(crate::i18n::tr_static("Conversion"));
             match state.options.kind {
                 ConversionKind::LocalToField|ConversionKind::MethodFunction|ConversionKind::EncapsulateField|ConversionKind::ConstructorFactory|ConversionKind::IntroduceAlias=>{ui.label("Name (blank uses the suggested name)");ui.text_edit_singleline(&mut state.options.name);},

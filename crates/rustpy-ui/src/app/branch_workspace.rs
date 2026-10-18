@@ -1,5 +1,6 @@
 //! Branch workspace commands reuse shared mappings, operation locks and jobs.
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::git_panel::branch_workspace::{Command, Completion, Event};
 use rustpy_vcs::branches::LocalAction;
 impl IdeApp {
@@ -51,7 +52,7 @@ impl IdeApp {
             .default_width(600.0)
             .collapsible(false)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 if let Some(repo) = self
                     .project
                     .as_ref()

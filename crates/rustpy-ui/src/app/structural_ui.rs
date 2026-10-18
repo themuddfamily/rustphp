@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use rustpy_search::structural::{self, PatternOptions};
 
 pub(super) struct StructuralState {
@@ -192,7 +193,7 @@ impl IdeApp {
             .as_ref()
             .map(|p| p.root.clone())
             .unwrap_or_default();
-        egui::Window::new(if st.replace_mode { "Replace Structurally" } else { "Search Structurally" }).collapsible(false).resizable(true).default_size([900.0, 560.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        egui::Window::new(if st.replace_mode { "Replace Structurally" } else { "Search Structurally" }).collapsible(false).resizable(true).default_size([900.0, 560.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
             ui.horizontal(|ui| {
                 let template_label = ui.label("Template:");
                 egui::ComboBox::from_id_salt("ssr_templates").selected_text("Choose…").width(260.0).show_ui(ui, |ui| {

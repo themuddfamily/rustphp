@@ -1,5 +1,6 @@
 //! Explicit local captures and activity information for the running IDE.
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::diagnostic_tools::{self, Artifact, Kind};
 use rustpy_core::{TaskHandle, TaskManager};
 use std::time::{Duration, Instant};
@@ -227,7 +228,7 @@ impl IdeApp {
                     state.cpu_sample = Some((now, cpu));
                 }
             }
-            egui::Window::new(crate::i18n::tr_static("IDE Activity Monitor")).open(&mut state.monitor).default_width(700.0).show(ctx, |ui| {
+            egui::Window::new(crate::i18n::tr_static("IDE Activity Monitor")).open(&mut state.monitor).default_width(700.0).show_modeless(ctx, |ui| {
                 ui.label(state.process_cpu_percent.map(|percent|crate::i18n::tr_fmt("Process CPU: {percent}% (100% = one CPU core)",&[("percent",&format!("{percent:.1}"))])).unwrap_or_else(||crate::i18n::tr("Process CPU: waiting for an OS sample").into_owned()));
                 if let Some(bytes) = layout::resident_memory_bytes() { ui.label(crate::i18n::tr_fmt("Resident memory: {memory}",&[("memory",&layout::format_memory(bytes))])); }
                 ui.label(crate::i18n::tr_static("Worker CPU measures each task's own thread at progress checkpoints. Parallel helper threads and other IDE work are included in process CPU; they are not assigned to a task here."));
@@ -259,7 +260,7 @@ impl IdeApp {
             egui::Window::new(crate::i18n::tr_static("IDE Diagnostic Capture"))
                 .open(&mut open)
                 .default_width(580.0)
-                .show(ctx, |ui| {
+                .show_modeless(ctx, |ui| {
                     ui.label(&self.diagnostics_workspace.message);
                     if let Some((id, title)) = self.ide_capture_owner() {
                         crate::a11y::spinner(ui);
@@ -322,7 +323,7 @@ impl IdeApp {
             let state = &mut self.diagnostics_workspace;
             let mut open = true;
             let mut draft = None;
-            egui::Window::new(crate::i18n::tr_static("Report a RustPy issue")).open(&mut open).default_width(620.0).show(ctx, |ui| {
+            egui::Window::new(crate::i18n::tr_static("Report a RustPy issue")).open(&mut open).default_width(620.0).show_modeless(ctx, |ui| {
                 ui.label(crate::i18n::tr_static("Title")); ui.text_edit_singleline(&mut state.title);
                 ui.label(crate::i18n::tr_static("Steps to reproduce, expected behavior, and actual behavior"));
                 ui.add(egui::TextEdit::multiline(&mut state.description).desired_rows(12).desired_width(f32::INFINITY));

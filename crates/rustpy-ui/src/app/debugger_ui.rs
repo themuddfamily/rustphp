@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use crate::breakpoints::{properties_ui, BreakpointPopup, BreakpointsDialog, LineBp, Selection};
 use crate::debug_editor::quick_evaluate_expression;
 use crate::editor::view::InlineValue;
@@ -447,7 +448,7 @@ impl IdeApp {
             .resizable(false)
             .fixed_pos(popup.anchor)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 // A text field gives up its focus on Enter while it runs: look before.
                 let editing = ui.memory(|m| m.focused().is_some());
                 left_field = properties_ui(
@@ -582,7 +583,7 @@ impl IdeApp {
         let mut store = self.breakpoints.clone();
         let mut open = true;
         let mut jump: Option<(PathBuf, usize)> = None;
-        egui::Window::new("Breakpoints").collapsible(false).resizable(true).default_size([760.0, 440.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        egui::Window::new("Breakpoints").collapsible(false).resizable(true).default_size([760.0, 440.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut store.muted, "Mute breakpoints").on_hover_text("No breakpoint suspends or logs while muted");
                 ui.separator();

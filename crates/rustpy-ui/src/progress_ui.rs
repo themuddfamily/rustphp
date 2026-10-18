@@ -3,6 +3,7 @@
 //! button, "+N" when more run; a click lists every running task and the
 //! recently finished ones.
 
+use crate::a11y::DialogWindow;
 use std::time::Duration;
 
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Vec2};
@@ -220,7 +221,7 @@ pub fn tasks_popup(ctx: &egui::Context, theme: &UiTheme, manager: &TaskManager, 
         .default_width(440.0)
         .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -30.0))
         .open(&mut keep_open)
-        .show(ctx, |ui| {
+        .show_modeless(ctx, |ui| {
             ui.set_min_width(420.0);
             if running.is_empty() {
                 ui.label(RichText::new("No background tasks are running").color(theme.text_dim));

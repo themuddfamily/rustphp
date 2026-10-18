@@ -2,6 +2,7 @@
 //! from display labels or reapplied to a different tab after a popup opens.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use rustpy_refactor::generation::{
     self, ClassTarget, InheritedMethod, Property, Request, TestSubject,
 };
@@ -379,11 +380,13 @@ impl IdeApp {
         };
         let mut apply = false;
         let mut cancel = false;
+        // Editor-attached chooser: its keys are routed through the editor, so
+        // the editor must stay in the focus cycle.
         egui::Window::new("Generate")
             .id(egui::Id::new("generate_methods_selection"))
             .collapsible(false)
             .resizable(true)
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(420.0)
                     .show(ui, |ui| match &mut session.kind {

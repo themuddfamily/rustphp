@@ -49,6 +49,8 @@ fn frame(f: &mut Fixture, events: Vec<egui::Event>) -> TreeUpdate {
                 f.app.bottom_panel(ui);
             });
             f.app.dialogs(ui.ctx());
+            f.app.dialog_policy_windows(ui.ctx());
+            f.app.interpreter_management_frame(ui.ctx());
         },
     );
     let update = output.platform_output.accesskit_update.clone().unwrap();
@@ -212,5 +214,154 @@ fn tab_and_shift_tab_cycle_inside_the_settings_dialog() {
             if shift { "Shift+Tab" } else { "Tab" },
             order.len()
         );
+    }
+}
+
+/// A screen reader reads a combo box's current value with its name ("Language,
+/// combo box, English"): every Settings combo box carries the text it shows as
+/// its AccessKit value.
+#[test]
+fn settings_combo_boxes_expose_their_current_value() {
+    let mut f = fixture();
+    f.app.settings.appearance.language = "en".into();
+    f.app.settings_ui.page = SettingsPage::Appearance;
+    frame(&mut f, vec![]);
+    let combos = combo_boxes(&frame(&mut f, vec![]));
+    let language = combos
+        .iter()
+        .find(|(name, _)| name.contains("Language"))
+        .unwrap_or_else(|| panic!("the Language combo box is in the tree: {combos:?}"));
+    assert_eq!(
+        language.1, "English",
+        "the UI language combo box speaks its value"
+    );
+    let mut missing = Vec::new();
+    for (_, pages) in TREE {
+        for (title, page) in *pages {
+            f.app.settings_ui.page = *page;
+            f.app.dialog = Dialog::Settings;
+            frame(&mut f, vec![]);
+            f.app.dialog = Dialog::Settings;
+            for (name, value) in combo_boxes(&frame(&mut f, vec![])) {
+                if value.trim().is_empty() {
+                    missing.push(format!("{title}: {name}"));
+                }
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "Settings combo boxes without a current value:\n{}",
+        missing.join("\n")
+    );
+}
+
+/// Opens `dialog`, presses Tab (or Shift+Tab) repeatedly and checks that the
+/// keyboard focus never leaves the dialog's window: the dialog is the modal
+/// layer, Tab reaches its controls, and closing it releases the trap.
+fn assert_tab_stays_in_dialog(f: &mut Fixture, name: &str, open: impl Fn(&mut IdeApp)) {
+    for shift in [false, true] {
+        open(&mut f.app);
+        frame(f, vec![]);
+        frame(f, vec![]);
+        let layer = f
+            .ctx
+            .memory(|m| m.top_modal_layer())
+            .unwrap_or_else(|| panic!("{name} is shown as a modal dialog"));
+        let mut visited = std::collections::HashSet::new();
+        for _ in 0..40 {
+            frame(f, tab(shift));
+            frame(f, vec![]);
+            let Some(focused) = f.ctx.memory(|m| m.focused()) else {
+                continue;
+            };
+            let focused_layer = f.ctx.read_response(focused).map(|r| r.layer_id);
+            assert_eq!(
+                focused_layer,
+                Some(layer),
+                "{} moved the keyboard focus out of the modal {name} dialog",
+                if shift { "Shift+Tab" } else { "Tab" }
+            );
+            visited.insert(focused);
+        }
+        assert!(
+            !visited.is_empty(),
+            "{name}: Tab reaches the dialog's controls"
+        );
+        f.app.dialog = Dialog::None;
+        f.app.dialog_workspace.maintenance = false;
+        f.app.interpreter_management.open = false;
+        frame(f, vec![]);
+        frame(f, vec![]);
+        assert_eq!(
+            f.ctx.memory(|m| m.top_modal_layer()),
+            None,
+            "{name}: closing the dialog releases the focus trap"
+        );
+    }
+}
+
+/// Opens one dialog of the app.
+type Opener = Box<dyn Fn(&mut IdeApp)>;
+
+/// A representative set of the modal dialogs, each with focusable controls:
+/// Tab and Shift+Tab stay inside the dialog instead of reaching the editor or
+/// the tool windows behind it.
+#[test]
+fn tab_and_shift_tab_stay_inside_modal_dialogs() {
+    let mut f = fixture();
+    f.app.dialog = Dialog::None;
+    frame(&mut f, vec![]);
+    let root = f._root.path().to_path_buf();
+    let dialogs: Vec<(&str, Opener)> = vec![
+        (
+            "Go to Line",
+            Box::new(|app| app.dialog = Dialog::GoToLine(String::new())),
+        ),
+        (
+            "Unsaved Changes",
+            Box::new(|app| {
+                app.dialog = Dialog::ConfirmClose {
+                    tab: 0,
+                    then_exit: false,
+                }
+            }),
+        ),
+        (
+            "Rename file",
+            Box::new(move |app| {
+                app.dialog = Dialog::RenamePath {
+                    path: root.join("main.py"),
+                    name: "main.py".into(),
+                }
+            }),
+        ),
+        (
+            "Notice",
+            Box::new(|app| {
+                app.dialog = Dialog::Notice {
+                    title: "Notice".into(),
+                    text: "Something happened".into(),
+                    then: None,
+                }
+            }),
+        ),
+        ("About", Box::new(|app| app.dialog = Dialog::About)),
+        (
+            "Save Context",
+            Box::new(|app| app.dialog = Dialog::SaveContext(String::new())),
+        ),
+        ("Settings", Box::new(|app| app.dialog = Dialog::Settings)),
+        (
+            "Invalidate Caches",
+            Box::new(|app| app.dialog_workspace.maintenance = true),
+        ),
+        (
+            "Add Interpreter",
+            Box::new(|app| app.interpreter_management.open = true),
+        ),
+    ];
+    for (name, open) in dialogs {
+        assert_tab_stays_in_dialog(&mut f, name, open);
     }
 }

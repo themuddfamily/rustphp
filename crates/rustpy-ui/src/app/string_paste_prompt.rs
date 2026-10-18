@@ -1,5 +1,6 @@
 //! A captured clipboard choice is tied to one document incarnation and selection.
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::editor::{string_paste, Caret};
 
 pub(super) struct Prompt {
@@ -162,7 +163,7 @@ impl IdeApp {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label("Treat clipboard text as literal string content?");
                 ui.label(format!(
                     "Value preview: {}",

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 
 /// A small egui directory browser (no native dialogs, works under Xvfb).
 #[derive(Clone)]
@@ -564,7 +565,7 @@ impl IdeApp {
         let mut open = true;
         let mut chosen: Option<PathBuf> = None;
         let mut cancel = false;
-        egui::Window::new("Open File or Project").collapsible(false).resizable(true).default_size([640.0, 480.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        egui::Window::new("Open File or Project").collapsible(false).resizable(true).default_size([640.0, 480.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
             ui.label(egui::RichText::new("Choose a directory to open it as a project, or a file to open it in the editor.").color(theme.text_dim));
             if let Some(p) = browser.ui(ui, &theme, true, 340.0) {
                 chosen = Some(p);
@@ -720,7 +721,7 @@ impl IdeApp {
             .default_size(size)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 if ui.small_button("Help: project setup").clicked(){self.dialog_workspace.help=Some("# New Project\n\nChoose a writable parent and a unique project name. Interpreter and environment creation are explicit setup steps. Validation errors retain this dialog. Settings for New Projects supplies formatting and run templates; existing project files are never replaced by those defaults.".into());}
                 egui::Grid::new("newproj_grid")
                     .num_columns(2)
@@ -1272,7 +1273,7 @@ impl IdeApp {
         }
         let mut start = false;
         let mut github_picker = false;
-        egui::Window::new("Get from Version Control").collapsible(false).resizable(false).default_width(560.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        egui::Window::new("Get from Version Control").collapsible(false).resizable(false).default_width(560.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
             let running = st.job.is_some();
             if ui.add_enabled(!running,egui::Button::new("GitHub repositories…")).clicked(){github_picker=true;}
             ui.add_enabled_ui(!running, |ui| {

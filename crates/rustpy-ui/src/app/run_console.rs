@@ -1,5 +1,6 @@
 //! Shared Run/Services console actions and retained-output exports.
 use super::*;
+use crate::a11y::DialogWindow;
 #[derive(Default)]
 pub(super) struct State {
     export: Option<Export>,
@@ -25,7 +26,7 @@ impl IdeApp {
             .id(egui::Id::new("export-run-console"))
             .collapsible(false)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label("Save console output to:");
                 ui.add(egui::TextEdit::singleline(&mut export.path).desired_width(480.0));
                 if let Some(error) = &export.error {

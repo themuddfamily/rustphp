@@ -1,6 +1,7 @@
 //! Python Console tool window backed by `rustpy-console`: prompt with history and
 //! continuation, streamed output, variables pane with lazy expansion, completion.
 
+use crate::a11y::DialogWindow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -976,7 +977,7 @@ impl PythonConsole {
             let entries = self.history.entries().to_vec();
             egui::Window::new("Console history")
                 .open(&mut self.history_popup)
-                .show(ui.ctx(), |ui| {
+                .show_modeless(ui.ctx(), |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         for entry in entries.iter().rev() {
                             if ui.selectable_label(false, entry).clicked() {
@@ -992,7 +993,7 @@ impl PythonConsole {
             let mut saved = false;
             egui::Window::new(format!("Change value: {name}"))
                 .open(&mut open)
-                .show(ui.ctx(), |ui| {
+                .show_modal(ui.ctx(), |ui| {
                     ui.text_edit_multiline(&mut value);
                     if ui.button("Set value").clicked() {
                         if let Some(session) = &mut self.session {

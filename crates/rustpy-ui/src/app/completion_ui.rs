@@ -1,5 +1,6 @@
 //! Lookup presentation, selected-symbol help and context commit behavior.
 use super::*;
+use crate::a11y::DialogWindow;
 #[path = "prose_completion.rs"]
 mod prose_completion;
 
@@ -494,7 +495,7 @@ impl IdeApp {
             let window = egui::Window::new("Import options")
                 .open(&mut open)
                 .collapsible(false)
-                .show(ui.ctx(), |ui| {
+                .show_modeless(ui.ctx(), |ui| {
                     if options.is_empty() {
                         ui.label("Searching import options…");
                     }

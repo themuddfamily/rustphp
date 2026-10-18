@@ -1,6 +1,7 @@
 //! Installed LSP toolchains connected to shared documents and checked edit transactions.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use crate::web_language_protocol as protocol;
 use rustpy_run::language_server::{Client, Event};
 use serde_json::{json, Value};
@@ -1418,7 +1419,7 @@ impl IdeApp {
         let mut cancel = false;
         let mut launch = None;
         let mut diagnostic = None;
-        egui::Window::new("Web Development · Language Services").id(egui::Id::new("web_languages")).open(&mut open).resizable(true).default_width(850.0).show(ctx,|ui|{
+        egui::Window::new("Web Development · Language Services").id(egui::Id::new("web_languages")).open(&mut open).resizable(true).default_width(850.0).show_modal(ctx,|ui|{
  ui.horizontal_wrapped(|ui|{if ui.button("Start / restart active language").clicked(){start=true;}
 if ui.button("Stop language servers").clicked(){stop=true;}
 if ui.button("Toolchains / Settings…").clicked(){settings=true;}});

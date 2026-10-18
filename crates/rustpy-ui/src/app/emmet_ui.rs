@@ -1,5 +1,6 @@
 //! Captured, modal Emmet preview and surround; explicit custom abbreviation editor.
 use super::*;
+use crate::a11y::DialogWindow;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -322,7 +323,7 @@ impl IdeApp {
         .resizable(true)
         .default_width(620.)
         .open(&mut open)
-        .show(ctx, |ui| {
+        .show_modal(ctx, |ui| {
             ui.label("Abbreviation (filters: |c comments, |e escaped markup, |s single line)");
             ui.add(
                 egui::TextEdit::singleline(&mut preview.abbreviation)

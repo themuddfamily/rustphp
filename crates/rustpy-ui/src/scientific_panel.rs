@@ -1,5 +1,6 @@
 //! SciView retains immutable pages; the originating session owns evaluation.
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use serde_json::Value;
 use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -368,7 +369,7 @@ impl Workspace {
                     .open(&mut open)
                     .resizable(true)
                     .default_width(800.0)
-                    .show(ctx, |ui| events.extend(data_ui(ui, tab, index)));
+                    .show_modeless(ctx, |ui| events.extend(data_ui(ui, tab, index)));
                 tab.floating = open;
             }
         }

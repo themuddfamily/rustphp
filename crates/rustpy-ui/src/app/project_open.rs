@@ -5,6 +5,7 @@
 //! dropped after an explicit "Discard").
 
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_settings::OpenProjectIn;
 
 /// A question asked before a project opens.
@@ -291,7 +292,7 @@ impl IdeApp {
         } else {
             "Unsaved Changes"
         };
-        egui::Window::new(title).collapsible(false).resizable(false).default_width(500.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        egui::Window::new(title).collapsible(false).resizable(false).default_width(500.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
             if st.unsaved.is_empty() {
                 ui.label(format!("Open '{name}' in this window or in a new window?"));
                 ui.label(egui::RichText::new(st.root.display().to_string()).color(theme.text_dim).small());

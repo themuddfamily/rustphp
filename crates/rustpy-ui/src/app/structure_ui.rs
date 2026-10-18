@@ -1,5 +1,6 @@
 //! Shared physical outline and inherited-member model for all three consumers.
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::editor::syntax_support::{StructureItem, StructureKind as K};
 use rustpy_semantic::{classes::MemberKind, infer::Inferer};
 use std::collections::HashSet;
@@ -580,7 +581,7 @@ impl IdeApp {
             .default_size([460.0, 480.0])
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 controls(ui, &mut self.settings.editor.structure);
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut query)

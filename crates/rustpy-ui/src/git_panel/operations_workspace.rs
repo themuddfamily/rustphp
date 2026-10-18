@@ -1,5 +1,6 @@
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use crate::actions::Action;
 use rustpy_settings::vcs_operations::{FilePolicy, Settings};
 use rustpy_vcs::operations_workspace::{Merge, Pull, Rebase, Request, Reset};
@@ -1202,7 +1203,7 @@ impl GitPanel {
             .open(&mut open)
             .resizable(true)
             .default_size([1000.0, 650.0])
-            .show(ui.ctx(), |ui| {
+            .show_modeless(ui.ctx(), |ui| {
                 egui::ScrollArea::both().show(ui, |ui| {
                     state.ui(ui, theme, repo, &mut local_events);
                 });

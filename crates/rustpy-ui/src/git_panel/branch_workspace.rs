@@ -1,4 +1,5 @@
 //! Shared branch popup/tool-window tree. Commands carry explicit selections.
+use crate::a11y::DialogWindow;
 use crate::theme::UiTheme;
 use rustpy_settings::branches::BranchPreferences;
 use rustpy_vcs::{
@@ -486,7 +487,7 @@ impl Workspace {
             let mut open = true;
             egui::Window::new("Tags")
                 .open(&mut open)
-                .show(ui.ctx(), |ui| {
+                .show_modeless(ui.ctx(), |ui| {
                     if ui.button("Create tag…").clicked() {
                         self.form = Some(Form::new(FormKind::Tag, "HEAD".into()));
                     }

@@ -1,5 +1,6 @@
 //! Member selection is bound to its captured class, never the subsequently active tab.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_refactor::members::{self, Catalogue, Direction, Selection};
 
 pub(super) struct MemberState {
@@ -101,7 +102,7 @@ impl IdeApp {
     ) {
         let (mut open, mut go, mut cancel) = (true, false, false);
         let pull = state.kind == MemberRefactoring::PullUp;
-        egui::Window::new(if pull{"Pull Members Up"}else{"Push Members Down"}).default_width(650.0).resizable(true).open(&mut open).show(ctx,|ui|{
+        egui::Window::new(if pull{"Pull Members Up"}else{"Push Members Down"}).default_width(650.0).resizable(true).open(&mut open).show_modal(ctx,|ui|{
             ui.label(format!("{} · {}",state.catalogue.source.name,state.catalogue.file.path.display()));
             ui.label(if pull{"Select an actual superclass destination"}else{"Select the direct subclasses that will receive the members"});
             let destinations=if pull{&state.catalogue.bases}else{&state.catalogue.subclasses};

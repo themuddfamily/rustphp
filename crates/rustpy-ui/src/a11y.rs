@@ -100,6 +100,48 @@ pub fn trap_window_focus<R>(ctx: &egui::Context, window: Option<&egui::InnerResp
     }
 }
 
+/// How a window takes part in keyboard navigation. Every `egui::Window` in the
+/// UI is shown through one of these instead of a plain `show` (the source lint
+/// in the tests below rejects one that is not), so each new dialog decides
+/// whether it blocks the main window.
+pub trait DialogWindow {
+    /// Shows a modal dialog: while it is open, Tab / Shift+Tab and the pointer
+    /// stay inside it (and in popups or dialogs opened on top of it), as in a
+    /// native modal dialog. See [`trap_focus`].
+    fn show_modal<R>(
+        self,
+        ctx: &egui::Context,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> Option<egui::InnerResponse<Option<R>>>;
+    /// Shows a non-modal tool window, preview or popup that is used alongside
+    /// the main window: the keyboard can move between it and the IDE.
+    fn show_modeless<R>(
+        self,
+        ctx: &egui::Context,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> Option<egui::InnerResponse<Option<R>>>;
+}
+
+impl DialogWindow for egui::Window<'_> {
+    fn show_modal<R>(
+        self,
+        ctx: &egui::Context,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> Option<egui::InnerResponse<Option<R>>> {
+        let response = self.show(ctx, add_contents);
+        trap_window_focus(ctx, response.as_ref());
+        response
+    }
+
+    fn show_modeless<R>(
+        self,
+        ctx: &egui::Context,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> Option<egui::InnerResponse<Option<R>>> {
+        self.show(ctx, add_contents)
+    }
+}
+
 /// A button drawn with the painter (the × that closes a tab).
 pub fn button(resp: &egui::Response, label: &str) {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
@@ -661,6 +703,194 @@ mod tests {
             "from_id_salt(\"a\").show_ui(ui, |ui| {});\n    x.combo_named(\"b\");\n}\n"
         );
         assert_eq!(unnamed_combo_lines(later), vec![2]);
+    }
+
+    /// The text of `src[start..end]` with every bracketed group emptied, so
+    /// only the top level of a method chain remains:
+    /// `Window::new(…).open(…).show_modal(…)` → `Window::new().open().show_modal()`.
+    fn top_level(src: &str, start: usize, end: usize) -> String {
+        let mut out = String::new();
+        let mut i = start;
+        while i < end {
+            let c = src[i..].chars().next().unwrap();
+            out.push(c);
+            if matches!(c, '(' | '[' | '{') {
+                let mut j = i + 1;
+                loop {
+                    let e = statement_end(src, j);
+                    if e < src.len() && matches!(src.as_bytes()[e], b',' | b';') {
+                        j = e + 1;
+                    } else {
+                        i = e;
+                        break;
+                    }
+                }
+                continue;
+            }
+            i += c.len_utf8();
+        }
+        out
+    }
+
+    /// Windows in `src` (line numbers) not shown through [`DialogWindow`]:
+    /// the `Window::new` chain, or the variable it is bound to, must end in
+    /// `show_modal` or `show_modeless`, never a plain `show`.
+    fn unclassified_window_lines(src: &str) -> Vec<usize> {
+        let pattern = concat!("Window::", "new(");
+        let shown = |text: &str| {
+            (text.contains(".show_modal(") || text.contains(".show_modeless("))
+                && !text.contains(".show(")
+        };
+        src.match_indices(pattern)
+            .map(|(at, _)| at)
+            .filter(|&at| {
+                let line_start = src[..at].rfind('\n').map_or(0, |n| n + 1);
+                let prefix = src[line_start..at].trim_start();
+                if prefix.starts_with("//") {
+                    return false;
+                }
+                let chain = top_level(src, at, statement_end(src, at));
+                if shown(&chain) {
+                    return false;
+                }
+                // `let mut window = egui::Window::new(…)…;` shown later as `window.show_…`.
+                let binding = prefix
+                    .strip_prefix("let ")
+                    .map(|rest| rest.trim_start_matches("mut "))
+                    .and_then(|rest| rest.split('=').next())
+                    .map(str::trim)
+                    .filter(|name| {
+                        !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                    });
+                match binding {
+                    Some(name) => {
+                        let rest = &src[at..];
+                        let modal = format!("{name}.show_modal(");
+                        let modeless = format!("{name}.show_modeless(");
+                        let plain = format!("{name}.show(");
+                        !((rest.contains(&modal) || rest.contains(&modeless))
+                            && !rest.contains(&plain))
+                    }
+                    None => true,
+                }
+            })
+            .map(|at| src[..at].matches('\n').count() + 1)
+            .collect()
+    }
+
+    #[test]
+    fn window_lint_finds_windows_without_a_modality() {
+        let w = concat!("egui::Window::", "new");
+        let plain = format!(
+            "fn f(ctx: &Context) {{\n    {w}(\"a\").open(&mut o).show(ctx, |ui| {{ \
+             ScrollArea::new().show_modal(ui, |ui| {{}}); }});\n}}\n"
+        );
+        assert_eq!(unclassified_window_lines(&plain), vec![2]);
+        let classified = format!(
+            "fn f(ctx: &Context) {{\n    {w}(if x {{ \"a\" }} else {{ \"b\" }})\n        \
+             .show_modal(ctx, |ui| {{ ui.label(\")\"); }});\n    \
+             let r = {w}(\"b\").show_modeless(ctx, |ui| {{ x.show(ui) }});\n}}\n"
+        );
+        assert!(unclassified_window_lines(&classified).is_empty());
+        let bound = format!(
+            "fn f(ctx: &Context) {{\n    let mut win = {w}(\"a\");\n    win = win.open(&mut o);\n    \
+             win.show_modal(ctx, |ui| {{}});\n    let mut other = {w}(\"b\");\n    \
+             other.show(ctx, |ui| {{}});\n}}\n"
+        );
+        assert_eq!(unclassified_window_lines(&bound), vec![5]);
+    }
+
+    /// Every `egui::Window` in the UI sources says whether it is a modal dialog
+    /// (focus trapped inside it) or a non-modal tool window, so a new dialog
+    /// cannot silently let Tab wander into the main window behind it.
+    #[test]
+    fn every_window_declares_its_modality() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_sources(&root, &mut files);
+        files.sort();
+        let mut problems = Vec::new();
+        let mut modal = 0;
+        for file in files {
+            let src = std::fs::read_to_string(&file).unwrap();
+            modal += src.matches(".show_modal(").count();
+            for line in unclassified_window_lines(&src) {
+                problems.push(format!(
+                    "{}:{line}",
+                    file.strip_prefix(&root).unwrap().display()
+                ));
+            }
+        }
+        assert!(modal > 100, "the modal dialogs trap focus ({modal})");
+        assert!(
+            problems.is_empty(),
+            "windows shown without a modality (use .show_modal(ctx, …) for a dialog that \
+             blocks the main window, .show_modeless(ctx, …) for a tool window, from \
+             crate::a11y::DialogWindow):\n{}",
+            problems.join("\n")
+        );
+    }
+
+    /// A modal window keeps Tab inside it; a non-modal one leaves the widgets
+    /// behind it in the focus cycle.
+    #[test]
+    fn modal_windows_trap_tab_and_modeless_windows_do_not() {
+        for modal in [true, false] {
+            let ctx = egui::Context::default();
+            let mut layers = (None, None);
+            let tab = egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut focused_layers = std::collections::HashSet::new();
+            for pass in 0..12 {
+                let events = if pass > 1 { vec![tab.clone()] } else { vec![] };
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 600.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let main = ui.add(egui::Button::new("Main window button"));
+                        let _ = ui.button("Another main button");
+                        layers.0 = Some(main.layer_id);
+                        let window = egui::Window::new("Dialog").default_pos([300.0, 200.0]);
+                        let add = |ui: &mut egui::Ui| {
+                            let _ = ui.button("OK");
+                            let _ = ui.button("Cancel");
+                        };
+                        let shown = if modal {
+                            window.show_modal(ui.ctx(), add)
+                        } else {
+                            window.show_modeless(ui.ctx(), add)
+                        };
+                        layers.1 = shown.map(|r| r.response.layer_id);
+                    },
+                );
+                output.drop_without_applying_deltas();
+                if let Some(id) = ctx.memory(|m| m.focused()) {
+                    focused_layers.insert(ctx.read_response(id).map(|r| r.layer_id));
+                }
+            }
+            let (main, dialog) = (layers.0.unwrap(), layers.1.unwrap());
+            if modal {
+                assert_eq!(ctx.memory(|m| m.top_modal_layer()), Some(dialog));
+                assert_eq!(focused_layers, [Some(dialog)].into_iter().collect());
+            } else {
+                assert_eq!(ctx.memory(|m| m.top_modal_layer()), None);
+                assert!(
+                    focused_layers.contains(&Some(main)),
+                    "Tab reaches the main window past a non-modal window: {focused_layers:?}"
+                );
+            }
+        }
     }
 
     /// Every combo box built from an id salt in the UI sources has an

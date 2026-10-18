@@ -1,5 +1,6 @@
 //! Data-document commands reuse shared buffers, schema snapshots and tool runners.
 use super::*;
+use crate::a11y::DialogWindow;
 use rustpy_core::{TaskHandle, TaskManager};
 use rustpy_project::data_formats;
 #[derive(Default)]
@@ -218,7 +219,7 @@ impl IdeApp {
         let mut jump = None;
         egui::Window::new(format!("Data tools — {}",self.data_files.path.display()))
             .id(egui::Id::new("data_file_tools")).open(&mut open).resizable(true).default_width(900.0)
-            .show(ctx,|ui| {
+            .show_modal(ctx,|ui| {
                 if let Some((name,_))=&self.data_files.requirement {
                     ui.label(format!("Requirement: {name}"));
                     if ui.button("Install requirement").clicked(){command=Some(Command::InstallRequirement);}

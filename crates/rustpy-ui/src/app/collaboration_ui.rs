@@ -1,6 +1,7 @@
 //! UI authority owns editor mutations; the bounded transport cannot access disk,
 //! execute actions, resolve arbitrary paths or impersonate another participant.
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::collaboration::{Authority, Event, Message, Session, SharedDocument, MAX_TEXT};
 use std::collections::BTreeMap;
 #[derive(Default)]
@@ -593,7 +594,7 @@ impl IdeApp {
             return;
         }
         let mut open = true;
-        egui::Window::new("Code With Me").id(egui::Id::new("collaboration-session")).open(&mut open).default_width(560.0).show(ctx,|ui|{
+        egui::Window::new("Code With Me").id(egui::Id::new("collaboration-session")).open(&mut open).default_width(560.0).show_modeless(ctx,|ui|{
             ui.label("Only explicitly shared open text documents are transmitted. Guests cannot run code, browse the filesystem or control your terminal. Voice is not supported.");
             if !self.collaboration_running(){
                 ui.horizontal(|ui|{ui.label("Display name:");ui.text_edit_singleline(&mut self.collaboration.name);});

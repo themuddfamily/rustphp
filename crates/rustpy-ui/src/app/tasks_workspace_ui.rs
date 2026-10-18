@@ -1,6 +1,7 @@
 //! Tracker preferences, work items, close-task transaction and commit integration.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use rustpy_core::{TaskHandle, TaskManager};
 use rustpy_settings::tasks_workspace::{self as model, Tracker, TrackerKind, WorkItem};
 #[derive(Default)]
@@ -338,7 +339,7 @@ impl IdeApp {
         let mut close = false;
         let mut commit = false;
         let mut switch = None;
-        egui::Window::new(if self.task_workspace.close{"Close Active Task"}else{"Tasks, Trackers & Context Settings"}).open(&mut visible).default_size(Vec2::new(740.,650.)).show(ctx,|ui|{
+        egui::Window::new(if self.task_workspace.close{"Close Active Task"}else{"Tasks, Trackers & Context Settings"}).open(&mut visible).default_size(Vec2::new(740.,650.)).show_modal(ctx,|ui|{
             egui::ScrollArea::vertical().max_height(600.).show(ui,|ui|{
             let state=&mut self.task_workspace;
             if state.close {

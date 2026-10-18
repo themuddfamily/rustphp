@@ -1,6 +1,7 @@
 //! Custom profile management and context-bound two-stroke dispatch.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 
 #[derive(Default)]
 pub(super) struct KeymapWorkspace {
@@ -357,7 +358,7 @@ impl IdeApp {
                 .id(egui::Id::new("shared_keymap_action"))
                 .open(&mut open)
                 .collapsible(false)
-                .show(ui.ctx(), |ui| {
+                .show_modal(ui.ctx(), |ui| {
                     for &action in &self.keymap_workspace.choices {
                         if ui.button(action.text()).clicked() {
                             selected = Some(action);

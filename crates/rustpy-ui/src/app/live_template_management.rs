@@ -2,6 +2,7 @@
 //! existing editor/session pipeline.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use rustpy_templates::management::{self, ExpandKey};
 use rustpy_templates::TemplateVariable;
 
@@ -599,11 +600,13 @@ impl IdeApp {
             return;
         }
         let mut selected = None;
+        // Editor-attached chooser: its keys are routed through the editor, so
+        // the editor must stay in the focus cycle.
         egui::Window::new("Choose template variable")
             .id(egui::Id::new("live-template-variable-choices"))
             .collapsible(false)
             .resizable(false)
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 for (index, value) in values.iter().enumerate() {
                     if ui
                         .selectable_label(

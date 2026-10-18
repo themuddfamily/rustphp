@@ -1,6 +1,7 @@
 //! Stateful import choices retain the initiating document/version/caret.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use rustpy_analysis::intentions::import_actions::{self, ImportRequest};
 
 pub(super) struct ImportDialog {
@@ -143,7 +144,7 @@ impl IdeApp {
         })
         .collapsible(false)
         .resizable(false)
-        .show(ctx, |ui| {
+        .show_modal(ctx, |ui| {
             match &dialog.request {
                 ImportRequest::Alias { .. } => {
                     ui.label("Alias (references to this binding will be updated)");

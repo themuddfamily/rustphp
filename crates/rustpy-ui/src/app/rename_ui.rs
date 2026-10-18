@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::a11y::DialogWindow;
 use crate::refactor_preview::{GroupKind, PreviewItem, RefactorPreview};
 use rustpy_refactor::refactor2::FileOp;
 use rustpy_refactor::rename::{self, RenameConflict, RenamePlan};
@@ -559,7 +560,7 @@ impl IdeApp {
     pub(super) fn rename_dialog(&mut self, ctx: &egui::Context, mut st: Box<RenameDialogState>) {
         let theme = self.theme.clone();
         let (mut open, mut refactor, mut preview, mut cancel) = (true, false, false, false);
-        egui::Window::new("Rename").id(egui::Id::new("rename_dialog")).collapsible(false).resizable(false).default_width(440.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        egui::Window::new("Rename").id(egui::Id::new("rename_dialog")).collapsible(false).resizable(false).default_width(440.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
             ui.label(format!("Rename {} and its usages to:", st.what));
             let r = ui.add(egui::TextEdit::singleline(&mut st.name).desired_width(400.0));
             r.request_focus();
@@ -678,7 +679,7 @@ impl IdeApp {
             .default_size([780.0, 460.0])
             .default_pos(center - Vec2::new(390.0, 260.0))
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 ui.label(
                     egui::RichText::new(format!("Rename {} to '{}'", st.what, st.new_name))
                         .strong()
