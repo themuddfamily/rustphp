@@ -14,7 +14,11 @@ and per-project files is described in
 | Windows | `rustpy-<version>-windows-<arch>-setup.exe`, `…-portable.zip` | `packaging/windows/build.ps1` (Inno Setup) |
 | Windows, cross-built on Linux/WSL | `rustpy-windows-x86_64.zip` | `scripts/build-windows.sh` ([WINDOWS.md](../WINDOWS.md)) |
 | macOS | `RustPy.app`, `RustPy-<version>-<arch>.dmg` | `packaging/macos/build-app.sh` |
-| Linux, macOS, Windows | bare binaries (`.tar.gz`, `.zip`) | `.github/workflows/release.yml` on `v*` tags |
+| Fedora, RHEL, openSUSE | `rustpy-<version>-1.<arch>.rpm` | `packaging/linux/build-rpm.sh` (cargo-generate-rpm) |
+| Linux | `rustpy-<version>-linux-<arch>.tar.gz` (the updater's archive layout) | `packaging/linux/build-tar.sh` |
+| Linux sandboxes | Flatpak bundle, classic Snap | `packaging/linux/flatpak/build-flatpak.sh`, `packaging/linux/build-snap.sh` |
+| Windows | `rustpy-<version>-windows-<arch>.msi` | `packaging/windows/build-msi.ps1` (WiX v4/v5) |
+| Linux, macOS, Windows | all of the above, per architecture | `.github/workflows/release.yml` (manual; its jobs are disabled until a release operator enables them) |
 
 ```
 packaging/
@@ -47,7 +51,8 @@ opened at run time by winit and glutin: `libxkbcommon.so.0`; on X11 `libxkbcommo
 all. Python, Git and the other tools the IDE drives are found at run time, never bundled.
 
 The release profile keeps line-level debug info (`debug = 1`), so the scripts strip the
-packaged binary (about 200 MB before, 33 to 40 MB after): `strip --strip-debug` for the
+packaged binary (about 850 MB before, about 180 MB after `--strip-debug`; the compressed
+packages are 35 to 60 MB): `strip --strip-debug` for the
 AppImage and `install.sh`, which keeps symbol names for backtraces, and cargo-deb's
 `--strip-unneeded` for the `.deb`. Pass `--no-strip` to keep everything.
 
@@ -83,9 +88,9 @@ packaging/linux/build-appimage.sh --out dist   # write to dist/ instead of targe
 
 The script assembles `RustPy.AppDir`: `AppRun`, `usr/bin/rustpy`, the desktop file and the icon
 (in the AppDir root and under `usr/share`) and `.DirIcon`. It then looks for appimagetool in
-`$APPIMAGETOOL` and on `PATH`, and otherwise downloads the continuous build into the output
-directory once (`APPIMAGETOOL_URL` changes the source). The result is
-`RustPy-<version>-<arch>.AppImage` for the host architecture, about 14 MB. appimagetool
+`$APPIMAGETOOL` and on `PATH`, and otherwise downloads the continuous build into
+`<target dir>/appimagetool` once (`APPIMAGETOOL_URL` changes the source). The result is
+`RustPy-<version>-<arch>.AppImage` for the host architecture, about 55 MB. appimagetool
 validates the desktop file and downloads the AppImage runtime from GitHub. Because it runs with
 `APPIMAGE_EXTRACT_AND_RUN=1`, it works in containers and CI without FUSE. Users run the file
 directly after `chmod +x`. No libraries are bundled (see above).
@@ -165,14 +170,15 @@ The installer (`rustpy.iss`):
   administrator can choose to install for all users (Program Files and HKLM) instead;
 - creates the Start Menu shortcut and registers `rustpy.exe` under *App Paths*, so Win+R
   `rustpy` works;
-- offers three tasks, all unchecked by default:
+- offers these tasks, all unchecked by default:
   - a desktop shortcut;
-  - **Associate .py files**, which adds a `RustPy.py` ProgID to `.py\OpenWithProgids` and to
-    `Applications\rustpy.exe\SupportedTypes`. RustPy then appears in *Open with* and in
-    *Default apps*, and the current default handler (usually the Python launcher) stays the
-    default;
-  - an Explorer context menu entry, *Open Folder as RustPy Project*, on folders and on folder
-    backgrounds;
+  - adding the installation folder to the user's (or, for all users, the system) `PATH`;
+  - file associations for `.py`, `.pyw`, `.pyi` and `.ipynb`, each a `RustPy.<ext>` ProgID
+    under `<ext>\OpenWithProgids` and `Applications\rustpy.exe\SupportedTypes`. RustPy then
+    appears in *Open with* and in *Default apps*, and the current default handler (usually
+    the Python launcher) stays the default;
+  - Explorer context menu entries: *Open Folder as RustPy Project* on folders and folder
+    backgrounds, *Edit with RustPy* on files;
 - installs x64 builds on Windows on Arm as well (`x64compatible`). `-Target aarch64-…`
   produces a native arm64 installer;
 - removes everything it registered on uninstall, and leaves the settings in
@@ -246,8 +252,10 @@ shows the generic program icon for the executable itself. The installer's shortc
 
 1. Bump `version` in the root `Cargo.toml`. Run `cargo clippy --workspace --all-targets`,
    `cargo test --workspace` and the headless smoke test (`scripts/smoke.sh`).
-2. Tag `vX.Y.Z` and push the tag. `.github/workflows/release.yml` attaches the bare Linux and
-   macOS tarballs and the Windows zip to the GitHub release.
+2. Tag `vX.Y.Z`. `.github/workflows/release.yml` is a manual (`workflow_dispatch`) recipe
+   whose jobs are disabled (`if: ${{ false }}`) until a release operator enables them; it
+   builds the Linux archives and packages, the Windows installers and the macOS disk image and
+   writes their `SHA256SUMS`. The updater needs `SHA256SUMS` attached to the release.
 3. Build the packages on each platform with the scripts above and upload them, for example
    `gh release upload vX.Y.Z target/appimage/*.AppImage target/debian/*.deb`.
 4. Check them. Inspect the `.deb` with `dpkg-deb --info` and `--contents`. Install the setup

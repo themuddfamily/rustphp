@@ -57,7 +57,8 @@ archive="$CARGO_TARGET_DIR/rustpy-windows-x86_64.zip"
 mkdir -p "$package_dir"
 # Only remove files produced by this script, leaving other files alone.
 rm -f "$package_dir/rustpy.exe" "$package_dir/libgcc_s_seh-1.dll" \
-    "$package_dir/libstdc++-6.dll" "$package_dir/libwinpthread-1.dll"
+    "$package_dir/libstdc++-6.dll" "$package_dir/libwinpthread-1.dll" \
+    "$package_dir/THIRD-PARTY-NOTICES.txt"
 cp "$CARGO_TARGET_DIR/$target/release/rustpy.exe" "$package_dir/"
 x86_64-w64-mingw32-strip --strip-debug "$package_dir/rustpy.exe"
 
@@ -81,6 +82,10 @@ for ((i = 0; i < ${#files[@]}; i++)); do
         esac
     done <<< "$imports"
 done
+
+# The retained licenses and notices travel beside the executable (packaging/README.md).
+cp THIRD-PARTY-NOTICES.txt "$package_dir/"
+files+=("$package_dir/THIRD-PARTY-NOTICES.txt")
 
 rm -f "$archive"
 (cd "$package_dir" && zip -j "$archive" "${files[@]}")

@@ -30,7 +30,7 @@ jobs:
         run: |
           packaging/linux/build-tar.sh '${{ matrix.target }}'
           packaging/linux/build-appimage.sh --no-build --target '${{ matrix.target }}'
-          packaging/linux/build-deb.sh --no-build --target '${{ matrix.target }}'
+          packaging/linux/build-deb.sh --no-build --target '${{ matrix.target }}' -o target/debian
           packaging/linux/build-rpm.sh --no-build --target '${{ matrix.target }}'
       - name: Checksums
         run: python3 scripts/release-checksums.py target/dist target/appimage target/debian target/generate-rpm --output target/SHA256SUMS

@@ -17,6 +17,17 @@ fi
 stage="$(mktemp -d "$out/archive.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 install -m755 "$base/$target/release/rustpy" "$stage/rustpy"
+# The release profile keeps line-level debug info (debug = 1, ~850 MB); ship the binary
+# without it, as the other packages do. RUSTPY_NO_STRIP=1 keeps it.
+if [[ ${RUSTPY_NO_STRIP:-0} != 1 ]]; then
+  strip_tool="strip"
+  [[ $(uname -m) == "$arch" ]] || strip_tool="$arch-linux-gnu-strip"
+  if command -v "$strip_tool" >/dev/null 2>&1; then
+    "$strip_tool" --strip-debug "$stage/rustpy"
+  else
+    echo "build-tar: note: $strip_tool not found; the binary keeps its debug info" >&2
+  fi
+fi
 install -m644 THIRD-PARTY-NOTICES.txt "$stage/THIRD-PARTY-NOTICES.txt"
 install -m644 packaging/linux/rustpy.desktop packaging/linux/rustpy.svg packaging/linux/rustpy-mime.xml "$stage/"
 printf '%s\n' '#!/bin/sh' 'exec "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/rustpy" "$@"' > "$stage/charm"

@@ -880,7 +880,7 @@ mod tests {
 }
 
 #[cfg(windows)]
-#[link(name = "Kernel32")]
+#[link(name = "kernel32")]
 extern "system" {
     fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
 }

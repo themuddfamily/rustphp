@@ -53,6 +53,21 @@ if [[ ! -f $DEB ]]; then
   exit 1
 fi
 echo "Debian package: $DEB"
+# A cross build (e.g. --target aarch64-unknown-linux-gnu on an x86_64 host) without the
+# target architecture's libraries installed (dpkg --add-architecture arm64 plus the
+# libgtk-3-dev:arm64 ... packages) leaves dpkg-shlibdeps unable to resolve $auto. cargo-deb
+# then writes a package without libc6, WebKitGTK or OpenSSL dependencies, which installs
+# but cannot start. Refuse it unless RUSTPY_DEB_ALLOW_INCOMPLETE_DEPENDS=1.
+if command -v dpkg-deb >/dev/null 2>&1 && [[ ${RUSTPY_DEB_ALLOW_INCOMPLETE_DEPENDS:-0} != 1 ]]; then
+  if ! dpkg-deb --field "$DEB" Depends | grep -q 'libc6'; then
+    echo "build-deb: $DEB has no automatic (dpkg-shlibdeps) library dependencies:" >&2
+    echo "  Depends: $(dpkg-deb --field "$DEB" Depends)" >&2
+    echo "build-deb: install the target architecture's libraries or build on a native host" >&2
+    echo "build-deb: (RUSTPY_DEB_ALLOW_INCOMPLETE_DEPENDS=1 keeps the package anyway)" >&2
+    rm -f -- "$DEB"
+    exit 1
+  fi
+fi
 if command -v dpkg-deb >/dev/null 2>&1; then
   dpkg-deb --field "$DEB" Package Version Architecture Depends Recommends
   dpkg-deb --contents "$DEB" | awk '$NF !~ /\/$/ { print "  " $NF }'
