@@ -797,6 +797,14 @@ impl IdeApp {
                             ui.label("Arguments");
                             ui.text_edit_singleline(&mut profile.arguments);
                         });
+                        if cfg!(all(unix, not(target_os = "macos"))) {
+                            let detected = browser::detect_program(profile);
+                            ui.label(match (&detected, profile.program.contains('/')) {
+                                (Some(path), _) => format!("Detected: {}", path.display()),
+                                (None, true) => "Executable path used as configured".into(),
+                                (None, false) => "Not found on PATH".into(),
+                            });
+                        }
                         ui.label("$URL$ expands into one captured argument. No shell is used.");
                     }
                     if ui.button("Remove profile").clicked() {

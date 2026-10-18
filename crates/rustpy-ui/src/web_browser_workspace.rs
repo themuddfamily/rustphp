@@ -47,6 +47,8 @@ pub fn launch(profile: &Profile, url: &str) -> Result<Launch, String> {
         args.push(url);
     }
     let program = PathBuf::from(&profile.program);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let program = detect_program(profile).unwrap_or(program);
     #[cfg(windows)]
     let program = {
         let mut program = program;
@@ -73,6 +75,59 @@ pub fn launch(profile: &Profile, url: &str) -> Result<Launch, String> {
     };
     Ok(Launch::Program { program, args })
 }
+/// Linux/BSD package names differ by vendor and channel: Edge installs
+/// `microsoft-edge-stable` (the `microsoft-edge` alternative is optional),
+/// Debian ships `firefox-esr`, Fedora/Ubuntu ship `chromium(-browser)`. A bare
+/// configured name of a known browser kind is resolved on PATH, then against
+/// those channel names. Absolute or path-qualified programs are used verbatim.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn detect_program(profile: &Profile) -> Option<PathBuf> {
+    detect_program_in(profile, &std::env::var_os("PATH")?)
+}
+#[cfg(all(unix, not(target_os = "macos")))]
+fn detect_program_in(profile: &Profile, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    let configured = profile.program.trim();
+    if configured.is_empty() || configured.contains('/') {
+        return None;
+    }
+    let alternates: &[&str] = match profile.kind {
+        Kind::Chrome => &[
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+        ],
+        Kind::Edge => &[
+            "microsoft-edge",
+            "microsoft-edge-stable",
+            "microsoft-edge-beta",
+            "microsoft-edge-dev",
+        ],
+        Kind::Firefox => &["firefox", "firefox-esr"],
+        _ => &[],
+    };
+    let find = |name: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        std::env::split_paths(path)
+            .map(|dir| dir.join(name))
+            .find(|candidate| {
+                std::fs::metadata(candidate)
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            })
+    };
+    std::iter::once(configured)
+        .chain(
+            alternates
+                .iter()
+                .copied()
+                .filter(|name| *name != configured),
+        )
+        .find_map(find)
+}
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+pub fn detect_program(_profile: &Profile) -> Option<PathBuf> {
+    None
+}
 pub fn file_url(path: &std::path::Path) -> Result<String, String> {
     url::Url::from_file_path(path)
         .map(String::from)
@@ -96,6 +151,34 @@ mod tests {
         assert_eq!(args.len(), 2);
         assert_eq!(args[0], "--new-window");
         assert!(args[1].contains("&next=--private"));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn known_browser_kinds_resolve_vendor_channel_names_on_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let stable = dir.path().join("microsoft-edge-stable");
+        std::fs::write(&stable, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&stable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let found = |profile: &Profile| detect_program_in(profile, dir.path().as_os_str());
+        let edge = Profile::template(Kind::Edge);
+        assert_eq!(found(&edge), Some(stable.clone()), "channel package name");
+        let custom = Profile {
+            program: "microsoft-edge-stable".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            found(&custom),
+            Some(stable),
+            "custom bare names resolve on PATH"
+        );
+        let firefox = Profile::template(Kind::Firefox);
+        assert_eq!(found(&firefox), None, "absent kinds are not invented");
+        let absolute = Profile {
+            program: "/opt/does/not/exist".into(),
+            ..Profile::template(Kind::Edge)
+        };
+        assert_eq!(found(&absolute), None, "explicit paths are never rewritten");
     }
     #[test]
     fn active_and_credential_urls_are_rejected() {
