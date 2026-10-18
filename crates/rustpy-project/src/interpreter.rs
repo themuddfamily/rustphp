@@ -546,11 +546,14 @@ fn conda_roots(env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
             }
         }
     }
-    let mut roots: Vec<PathBuf> = ["MAMBA_ROOT_PREFIX", "CONDA_ROOT"]
+    // An explicit root prefix (micromamba) need not hold a base environment.
+    let mut out: Vec<PathBuf> = ["MAMBA_ROOT_PREFIX", "CONDA_ROOT"]
         .iter()
         .filter_map(|k| env(k))
         .map(PathBuf::from)
+        .filter(|root| root.is_absolute() && root.is_dir())
         .collect();
+    let mut roots = Vec::new();
     for tool in tools {
         // Follow a PATH symlink (e.g. ~/.local/bin/conda) to the real install.
         let tool = tool.canonicalize().unwrap_or(tool);
@@ -563,7 +566,6 @@ fn conda_roots(env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
         };
         roots.extend(root.map(Path::to_path_buf));
     }
-    let mut out: Vec<PathBuf> = Vec::new();
     for root in roots {
         if root.is_absolute() && root.join("conda-meta").is_dir() && !out.contains(&root) {
             out.push(root);
