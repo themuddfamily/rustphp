@@ -3279,6 +3279,7 @@ impl IdeApp {
                 kind: "ssh".into(),
                 target: String::new(),
                 python: "python3".into(),
+                remote_root: String::new(),
                 error: None,
             });
         }

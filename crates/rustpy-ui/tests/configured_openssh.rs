@@ -157,6 +157,7 @@ fn configured_real_openssh_sdk_sftp_host_key_and_owned_retirement() {
             target: target.destination(),
             python: python.to_string_lossy().into_owned(),
             project_root: root.into(),
+            remote_root: None,
             docker: None,
         };
         let rejected = discover_configured(std::slice::from_ref(&candidate), false, |_| {

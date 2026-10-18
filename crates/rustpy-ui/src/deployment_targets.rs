@@ -419,6 +419,11 @@ impl DeployUi {
                         &command,
                         &root,
                         if compose { "Compose" } else { "Docker image" },
+                        match (compose, args.path.as_str()) {
+                            (_, path) if !path.is_empty() => Some(path),
+                            (false, _) => Some("/work"),
+                            (true, _) => None,
+                        },
                     )?;
                     let mut probe = command;
                     probe.args.extend([

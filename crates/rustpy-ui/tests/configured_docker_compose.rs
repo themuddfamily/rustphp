@@ -318,6 +318,7 @@ time.sleep(300)"
         target: "sdk".into(),
         python: python.clone(),
         project_root: fixture.root.path().into(),
+        remote_root: None,
         docker: Some(DockerTransport {
             executable: cli.into(),
             resources: Some(DockerResources {

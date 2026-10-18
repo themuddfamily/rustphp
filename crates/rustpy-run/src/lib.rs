@@ -38,7 +38,7 @@ pub use rustpy_project::configuration_types::LegacyDockerBuildResources;
 pub use rustpy_project::interpreter::{
     discover_interpreters, discover_interpreters_with, Interpreter,
 };
-pub use rustpy_project::interpreter_remote::DockerResources;
+pub use rustpy_project::interpreter_remote::{path_mapping_script, DockerResources};
 pub use streamed::PythonCommand;
 
 pub mod language_server;

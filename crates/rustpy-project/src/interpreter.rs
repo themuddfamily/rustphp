@@ -149,6 +149,9 @@ pub fn decode_metadata(
 /// Hard limit for one interpreter introspection; the child is killed and
 /// reaped when it is exceeded.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+/// Remote transports pay for a connection per launch: `vagrant ssh` alone takes
+/// several seconds before the interpreter starts, a cold `docker run` likewise.
+pub const REMOTE_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// True for a Microsoft Store app-execution alias (`.../WindowsApps/python.exe`)
 /// seen from a Unix host such as WSL. These zero-byte reparse stubs often block
@@ -164,7 +167,7 @@ pub fn probe_detailed(path: &Path, kind: &str) -> Result<InterpreterMetadata, In
     probe_detailed_with_timeout(path, kind, PROBE_TIMEOUT)
 }
 
-fn probe_detailed_with_timeout(
+pub(crate) fn probe_detailed_with_timeout(
     path: &Path,
     kind: &str,
     timeout: Duration,

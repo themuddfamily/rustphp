@@ -21,6 +21,12 @@ pub struct RemoteCandidate {
     pub project_root: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker: Option<DockerTransport>,
+    /// Path mapping: the remote directory in which `project_root` is visible
+    /// (a Compose volume, a Vagrant synced folder, an SSH checkout). Docker image
+    /// interpreters mount the project there, `/work` when unset. Arguments and the
+    /// working directory under `project_root` are translated before launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_root: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DockerTransport {
@@ -144,6 +150,17 @@ impl DockerResources {
         ])
     }
 }
+/// Stands for the mapped working directory computed by the adapter at launch.
+/// NUL never survives candidate validation, so it cannot collide with a value.
+const WORKDIR: &str = "\0workdir";
+/// Interpreter environment that `docker run` / `docker exec` do not inherit.
+/// Without it a run's output stays block-buffered until the process exits.
+const FORWARDED_ENVIRONMENT: [&str; 4] = [
+    "PYTHONUNBUFFERED",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+    "PYTHONDONTWRITEBYTECODE",
+];
 fn docker_run_prefix(candidate: &RemoteCandidate) -> Result<Vec<String>, String> {
     let mut args = vec!["run".into(), "--rm".into(), "-i".into()];
     let resources = candidate
@@ -153,11 +170,15 @@ fn docker_run_prefix(candidate: &RemoteCandidate) -> Result<Vec<String>, String>
     if let Some(resources) = resources {
         args.extend(resources.container_args()?);
     }
+    for name in FORWARDED_ENVIRONMENT {
+        args.extend(["--env".into(), name.into()]);
+    }
+    let remote = candidate.mapped_root().unwrap_or_else(|| "/work".into());
     args.extend([
         "-v".into(),
-        format!("{}:/work", candidate.project_root.display()),
+        format!("{}:{remote}", candidate.project_root.display()),
         "-w".into(),
-        "/work".into(),
+        WORKDIR.into(),
         candidate.target.clone(),
     ]);
     if let Some(resources) = resources {
@@ -177,6 +198,12 @@ fn compose_exec_prefix(candidate: &RemoteCandidate) -> Result<Vec<String>, Strin
         resources.validate()?;
         args.extend(resources.environment_args());
     }
+    for name in FORWARDED_ENVIRONMENT {
+        args.extend(["--env".into(), name.into()]);
+    }
+    if candidate.mapped_root().is_some() {
+        args.extend(["--workdir".into(), WORKDIR.into()]);
+    }
     args.extend(["--".into(), candidate.target.clone()]);
     if let Some(resources) = resources {
         args.extend(resources.process_prefix()?);
@@ -187,7 +214,45 @@ impl RemoteCandidate {
     pub fn label(&self) -> String {
         format!("{:?}: {}", self.kind, self.target)
     }
+    /// The remote directory mapped to `project_root`, if any.
+    pub fn mapped_root(&self) -> Option<String> {
+        match &self.remote_root {
+            Some(root) if !root.trim().is_empty() => {
+                let trimmed = root.trim().trim_end_matches('/');
+                Some(if trimmed.is_empty() {
+                    "/".into()
+                } else {
+                    trimmed.into()
+                })
+            }
+            _ => (self.kind == RemoteKind::Docker).then(|| "/work".into()),
+        }
+    }
+    /// The remote spelling of a local path under `project_root` (path mapping).
+    pub fn map_path(&self, local: &Path) -> Option<String> {
+        let remote = self.mapped_root()?;
+        let relative = local.strip_prefix(&self.project_root).ok()?;
+        let mut mapped = remote.trim_end_matches('/').to_string();
+        for part in relative.components() {
+            mapped.push('/');
+            mapped.push_str(&part.as_os_str().to_string_lossy());
+        }
+        Some(if mapped.is_empty() {
+            "/".into()
+        } else {
+            mapped
+        })
+    }
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(remote) = &self.remote_root {
+            if !remote.trim().is_empty()
+                && (!remote.trim().starts_with('/')
+                    || remote.chars().any(char::is_control)
+                    || (matches!(self.kind, RemoteKind::Docker) && remote.contains([':', ','])))
+            {
+                return Err("The remote project path must be an absolute POSIX path".into());
+            }
+        }
         for value in [&self.target, &self.python] {
             if value.contains(['\0', '\n', '\r']) {
                 return Err("Target and Python must be single-line values".into());
@@ -261,6 +326,22 @@ fn quote(value: &str) -> String {
 const REMOTE_QUOTE_FUNCTION: &str = r#"remote_quote() { printf "'"; printf '%s' "$1" | sed "s/'/'\\\\''/g"; printf "'"; }
 "#;
 
+/// POSIX shell fragment translating the launch directory and every argument
+/// under `host` (a run's script, test targets, `--cov` paths) to `remote`.
+/// It sets `workdir` and rewrites `"$@"` in place without word splitting.
+pub fn path_mapping_script(host: &Path, remote: &str) -> String {
+    let host = host.to_string_lossy();
+    let host = host.trim_end_matches('/');
+    let remote_root = if remote.is_empty() { "/" } else { remote };
+    let remote_prefix = remote_root.trim_end_matches('/');
+    format!(
+        "host={}\nremote_root={}\nremote_prefix={}\nworkdir=$remote_root\ncase $caller in \"$host\"/*) workdir=$remote_prefix${{caller#\"$host\"}};; esac\nfor arg do\n  shift\n  case $arg in\n    \"$host\") arg=$remote_root;;\n    \"$host\"/*) arg=$remote_prefix${{arg#\"$host\"}};;\n  esac\n  set -- \"$@\" \"$arg\"\ndone\n",
+        quote(host),
+        quote(remote_root),
+        quote(remote_prefix)
+    )
+}
+
 /// A wrapper is the admitted transport adapter used by run, console and probes.
 /// No remote connection is performed while constructing it. Arguments remain
 /// arguments even when targets, project paths or Python paths contain spaces.
@@ -311,18 +392,38 @@ pub fn install_wrapper(candidate: &RemoteCandidate, directory: &Path) -> Result<
         which::which(tool).map_err(|_| format!("Required tool {tool} is not installed"))?
     };
     let mut script = format!(
-        "#!/bin/sh\ncd -- {} || exit 125\n",
+        "#!/bin/sh\ncaller=$PWD\ncd -- {} || exit 125\n",
         quote(&candidate.project_root.to_string_lossy())
     );
+    let mapped = candidate.mapped_root();
+    if let Some(remote) = &mapped {
+        script.push_str(&path_mapping_script(&candidate.project_root, remote));
+    }
     let program = std::iter::once(executable.to_string_lossy().into_owned())
         .chain(prefix)
-        .map(|v| quote(&v))
+        .map(|v| {
+            if v == WORKDIR {
+                "\"$workdir\"".into()
+            } else {
+                quote(&v)
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ");
     if shell_remote {
         // sed quotes each argv word for the one remote shell command ssh accepts.
         script.push_str(REMOTE_QUOTE_FUNCTION);
-        script.push_str(&format!("remote=$(remote_quote {})\nfor arg do remote=\"$remote $(remote_quote \"$arg\")\"; done\nexec {program} \"$remote\"\n", quote(&candidate.python)));
+        // The remote login shell neither starts in the mapped directory nor
+        // receives the interpreter environment of the run configuration.
+        script.push_str("launch='exec'\n");
+        if mapped.is_some() {
+            script.push_str("launch=\"cd -- $(remote_quote \"$workdir\") && exec\"\n");
+        }
+        script.push_str(&format!(
+            "assign=\nfor name in {}; do eval \"value=\\${{$name-}}\"; if [ -n \"$value\" ]; then assign=\"$assign $name=$(remote_quote \"$value\")\"; fi; done\nif [ -n \"$assign\" ]; then launch=\"$launch env$assign\"; fi\n",
+            FORWARDED_ENVIRONMENT.join(" ")
+        ));
+        script.push_str(&format!("remote=\"$launch $(remote_quote {})\"\nfor arg do remote=\"$remote $(remote_quote \"$arg\")\"; done\nexec {program} \"$remote\"\n", quote(&candidate.python)));
     } else {
         script.push_str(&format!(
             "exec {program} {} \"$@\"\n",
@@ -377,7 +478,8 @@ pub fn configured_candidates(directory: &Path, root: &Path) -> Vec<RemoteCandida
 }
 
 /// One outstanding explicit probe per process. Dropping the dialog revokes
-/// delivery; a timed subprocess already in flight is reaped within eight seconds.
+/// delivery; a timed subprocess already in flight is reaped at its probe timeout
+/// (eight seconds locally, `REMOTE_PROBE_TIMEOUT` through a remote transport).
 pub struct ProbeJob<T> {
     pub receiver: crossbeam_channel::Receiver<T>,
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -455,7 +557,12 @@ impl ProbeJob<Result<InterpreterMetadata, String>> {
         Self::start(move || {
             discover_configured(std::slice::from_ref(&candidate), true, |admitted| {
                 let path = install_wrapper(admitted, &directory)?;
-                super::interpreter::probe_detailed(&path, &admitted.label()).map_err(|e| e.label())
+                super::interpreter::probe_detailed_with_timeout(
+                    &path,
+                    &admitted.label(),
+                    super::interpreter::REMOTE_PROBE_TIMEOUT,
+                )
+                .map_err(|e| e.label())
             })
             .pop()
             .ok_or("No configured interpreter")?
@@ -491,25 +598,47 @@ fn install_windows_wrapper(
     let key = format!("{:x}", Sha256::digest(&bytes));
     std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let adapter = directory.join(format!("remote-{key}.py"));
-    let config = serde_json::json!({"tool":tool, "candidate":candidate, "docker_prefix":docker_run_prefix(candidate)?, "compose_prefix":compose_exec_prefix(candidate)?});
+    let config = serde_json::json!({"tool":tool, "candidate":candidate, "docker_prefix":docker_run_prefix(candidate)?, "compose_prefix":compose_exec_prefix(candidate)?, "mapped_root":candidate.mapped_root(), "workdir":WORKDIR, "forwarded":FORWARDED_ENVIRONMENT});
     let config_literal = serde_json::to_string(&config.to_string()).map_err(|e| e.to_string())?;
     let script = format!(
-        r#"import json, shlex, subprocess, sys
+        r#"import json, ntpath, os, shlex, subprocess, sys
 config = json.loads({config_literal})
 c = config['candidate']
 kind = c['kind']
 target = c['target']
-python = [c['python']] + sys.argv[1:]
+remote_root = config['mapped_root']
+host = c['project_root'].rstrip('\\/')
+def mapped(value):
+    if remote_root is None:
+        return value
+    if ntpath.normcase(value) == ntpath.normcase(host):
+        return remote_root
+    head = value[:len(host) + 1]
+    if ntpath.normcase(head[:-1]) == ntpath.normcase(host) and head[-1:] in ('\\', '/'):
+        return remote_root.rstrip('/') + '/' + value[len(host) + 1:].replace('\\', '/')
+    return value
+workdir = mapped(os.getcwd()) if remote_root is not None else None
+if workdir is not None and workdir == os.getcwd():
+    workdir = remote_root
+python = [c['python']] + [mapped(a) for a in sys.argv[1:]]
+def remote_command():
+    launch = ['cd', '--', workdir, '&&'] if workdir is not None else []
+    assign = [name + '=' + os.environ[name] for name in config['forwarded'] if os.environ.get(name)]
+    words = [shlex.quote(w) for w in python]
+    prefix = (shlex.join(launch[:3]) + ' && ' if launch else '') + 'exec ' + ('env ' + shlex.join(assign) + ' ' if assign else '')
+    return prefix + ' '.join(words)
+def resolved(prefix):
+    return [workdir if a == config['workdir'] else a for a in prefix]
 if kind == 'wsl':
     args = (['--distribution', target] if target else []) + ['--exec'] + python
 elif kind == 'ssh':
-    args = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=yes', '--', target, shlex.join(python)]
+    args = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=yes', '--', target, remote_command()]
 elif kind == 'docker':
-    args = config['docker_prefix'] + python
+    args = resolved(config['docker_prefix']) + python
 elif kind == 'compose':
-    args = config['compose_prefix'] + python
+    args = resolved(config['compose_prefix']) + python
 elif kind == 'vagrant':
-    args = ['ssh', target, '-c', shlex.join(python)]
+    args = ['ssh', target, '-c', remote_command()]
 else:
     raise SystemExit('Unsupported interpreter transport')
 raise SystemExit(subprocess.call([config['tool']] + args, cwd=c['project_root']))
@@ -628,6 +757,7 @@ mod tests {
             python: "/opt/Python Space/bin/python".into(),
             project_root: std::env::current_dir().unwrap(),
             docker: None,
+            remote_root: None,
         }
     }
     #[test]
@@ -733,6 +863,96 @@ mod tests {
             "remote shell must receive exact argv bytes"
         );
         assert!(!directory.path().join("INJECTED").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_and_compose_wrappers_map_project_paths_and_working_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let cli = directory.path().join("fake docker");
+        std::fs::write(&cli, "#!/bin/sh\nprintf '%s\\000' \"$@\"\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let project = directory.path().join("proj 'π'");
+        std::fs::create_dir_all(project.join("sub")).unwrap();
+        let run = |candidate: &RemoteCandidate, cwd: &Path| -> Vec<String> {
+            let wrapper = install_wrapper(candidate, &directory.path().join("adapters")).unwrap();
+            let output = std::process::Command::new(wrapper)
+                .args([
+                    project.join("sub/main.py").to_str().unwrap(),
+                    project.to_str().unwrap(),
+                    &format!("{}-other/x", project.display()),
+                    "two\nlines\n",
+                ])
+                .current_dir(cwd)
+                .env("PYTHONUNBUFFERED", "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .split_terminator('\0')
+                .map(str::to_owned)
+                .collect()
+        };
+        let mut candidate = RemoteCandidate {
+            kind: RemoteKind::Docker,
+            target: "image:tag".into(),
+            python: "python3".into(),
+            project_root: project.clone(),
+            docker: Some(DockerTransport {
+                executable: cli,
+                resources: None,
+            }),
+            remote_root: None,
+        };
+        let argv = run(&candidate, &project.join("sub"));
+        let tail = [
+            "image:tag".to_string(),
+            "python3".into(),
+            "/work/sub/main.py".into(),
+            "/work".into(),
+            format!("{}-other/x", project.display()),
+            "two\nlines\n".into(),
+        ];
+        assert!(argv.ends_with(&tail), "{argv:?}");
+        assert!(argv.contains(&format!("{}:/work", project.display())));
+        let workdir = argv.iter().position(|a| a == "-w").unwrap();
+        assert_eq!(argv[workdir + 1], "/work/sub");
+        assert!(argv.windows(2).any(|w| w == ["--env", "PYTHONUNBUFFERED"]));
+        // Launched outside the project, the container starts at the mapped root.
+        let argv = run(&candidate, directory.path());
+        assert_eq!(
+            argv[argv.iter().position(|a| a == "-w").unwrap() + 1],
+            "/work"
+        );
+
+        candidate.kind = RemoteKind::Compose;
+        candidate.target = "api".into();
+        candidate.remote_root = Some("/srv/app/".into());
+        let argv = run(&candidate, &project.join("sub"));
+        assert!(
+            argv.windows(2).any(|w| w == ["--workdir", "/srv/app/sub"]),
+            "{argv:?}"
+        );
+        assert!(argv.ends_with(&[
+            "api".to_string(),
+            "python3".into(),
+            "/srv/app/sub/main.py".into(),
+            "/srv/app".into(),
+            format!("{}-other/x", project.display()),
+            "two\nlines\n".into(),
+        ]));
+        // Compose without a mapping keeps the service's own working directory.
+        candidate.remote_root = None;
+        let argv = run(&candidate, &project.join("sub"));
+        assert!(!argv.iter().any(|a| a == "--workdir"));
+        assert!(argv.contains(&project.join("sub/main.py").to_string_lossy().into_owned()));
+        candidate.remote_root = Some("relative".into());
+        assert!(candidate.validate().is_err());
+        candidate.kind = RemoteKind::Docker;
+        candidate.remote_root = Some("/a:/b".into());
+        assert!(candidate.validate().is_err());
     }
 
     #[test]

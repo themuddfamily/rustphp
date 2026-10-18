@@ -742,6 +742,8 @@ enum Dialog {
         kind: String,
         target: String,
         python: String,
+        /// Remote directory where the project is visible (path mapping).
+        remote_root: String,
         error: Option<String>,
     },
     RenameModule {
@@ -6745,6 +6747,7 @@ impl IdeApp {
                     kind: "ssh".into(),
                     target: String::new(),
                     python: "python3".into(),
+                    remote_root: String::new(),
                     error: None,
                 }
             }
@@ -11702,6 +11705,7 @@ impl IdeApp {
                 mut kind,
                 mut target,
                 mut python,
+                mut remote_root,
                 error,
             } => {
                 let theme = self.theme.clone();
@@ -11727,6 +11731,13 @@ impl IdeApp {
                         ui.label(crate::i18n::tr_static("Python:"));
                         ui.add(egui::TextEdit::singleline(&mut python).hint_text("python3").desired_width(320.0));
                     });
+                    if kind != "wsl" {
+                        ui.horizontal(|ui| {
+                            ui.label(crate::i18n::tr_static("Remote project path:"));
+                            let hint = match kind.as_str() { "docker" => "/work", "vagrant" => "/vagrant", "compose" => crate::i18n::tr_static("service mount, e.g. /app"), _ => crate::i18n::tr_static("remote checkout (optional)") };
+                            ui.add(egui::TextEdit::singleline(&mut remote_root).hint_text(hint).desired_width(320.0));
+                        });
+                    }
                     ui.label(egui::RichText::new(crate::i18n::tr_static("A wrapper script forwards `python` invocations (run, console, tests) through ssh / docker run / wsl.exe; debugging needs the remote debugpy port and is not forwarded.")).color(theme.text_dim).small());
                     if let Some(e) = &error {
                         let message = if let Some(names) = e.strip_prefix("Registered distributions: ") {
@@ -11766,6 +11777,7 @@ impl IdeApp {
                                 kind,
                                 target,
                                 python,
+                                remote_root,
                                 error: Some(error),
                             }
                         }
@@ -11795,6 +11807,8 @@ impl IdeApp {
                         },
                         project_root: root.clone(),
                         docker: None,
+                        remote_root: Some(remote_root.trim().to_string())
+                            .filter(|r| !r.is_empty() && kind != "wsl"),
                     };
                     match DiscoveryJob::remote(
                         candidate,
@@ -11807,6 +11821,7 @@ impl IdeApp {
                                 kind,
                                 target,
                                 python,
+                                remote_root,
                                 error: Some(error),
                             }
                         }
@@ -11816,6 +11831,7 @@ impl IdeApp {
                         kind,
                         target,
                         python,
+                        remote_root,
                         error,
                     };
                 } else {
@@ -11830,6 +11846,7 @@ impl IdeApp {
                                 kind: "wsl".into(),
                                 target: names.first().cloned().unwrap_or_default(),
                                 python,
+                                remote_root: String::new(),
                                 error: Some(if names.is_empty() {
                                     crate::i18n::tr_static("No registered WSL distributions").into()
                                 } else {
@@ -11842,6 +11859,7 @@ impl IdeApp {
                                 kind: "wsl".into(),
                                 target: String::new(),
                                 python,
+                                remote_root: String::new(),
                                 error: Some(error),
                             }
                         }

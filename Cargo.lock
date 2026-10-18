@@ -5803,6 +5803,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "log",
+ "rustpy-packages",
+ "rustpy-project",
  "rustpy-run",
  "serde",
  "serde_json",
