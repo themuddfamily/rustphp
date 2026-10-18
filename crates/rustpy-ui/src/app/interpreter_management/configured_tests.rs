@@ -114,35 +114,27 @@ fn configured_add_interpreter_widget_publishes_real_sdk_and_preserves_project_au
         python.starts_with(&sdk_root) && sdk_root.join("pyvenv.cfg").is_file(),
         "admit a genuine existing private venv, never a generated interpreter shim"
     );
-    // Admitted roots come from the environment (default: beneath TMPDIR), so
-    // the case needs no new top-level /tmp folders.
-    let admitted_root = |variable: &str, default: &str| {
-        std::env::var_os(variable)
+    // Admitted roots come from the environment and default to TMPDIR itself:
+    // no fixed /tmp paths or magic subdirectory names are required.
+    let admitted_root = |variable: &str| {
+        let root = std::env::var_os(variable)
             .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::temp_dir().join(default))
+            .unwrap_or_else(std::env::temp_dir);
+        root.canonicalize()
+            .unwrap_or_else(|e| panic!("admitted {variable} root {root:?}: {e}"))
     };
-    let phase = admitted_root(
-        "RUSTPY_APP_INTERPRETER_PHASE_ROOT",
-        "rustpy-tab-policy-source-preparation/row163",
-    )
-    .canonicalize()
-    .unwrap();
-    let cleanup = admitted_root("RUSTPY_APP_INTERPRETER_CLEANUP_ROOT", "rustpy-cleanup");
+    let phase = admitted_root("RUSTPY_APP_INTERPRETER_PHASE_ROOT");
+    let cleanup = admitted_root("RUSTPY_APP_INTERPRETER_CLEANUP_ROOT");
     assert!(
         sdk_root.canonicalize().unwrap().starts_with(&phase),
-        "SDK must be explicitly owned beneath row163"
+        "SDK must be explicitly owned beneath the admitted phase root"
     );
     let config = PathBuf::from(
         std::env::var_os("RUSTPY_CONFIG_DIR").expect("fresh private config directory required"),
     );
     assert!(config.is_absolute() && config.is_dir());
-    assert!(
-        config
-            .canonicalize()
-            .unwrap()
-            .starts_with(cleanup.canonicalize().unwrap_or(cleanup))
-            || config.canonicalize().unwrap().starts_with(&phase)
-    );
+    let config = config.canonicalize().unwrap();
+    assert!(config.starts_with(&cleanup) || config.starts_with(&phase));
     assert!(
         !registry_path().exists(),
         "run exactly this ignored case in its own fresh profile"

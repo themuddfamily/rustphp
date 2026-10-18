@@ -303,6 +303,36 @@ pub fn plan(request: &Request) -> Result<Plan, String> {
     }
     Ok(out)
 }
+/// A failed manager step reports the tool's own diagnostic (its last stderr
+/// lines, else stdout) so the dialog shows e.g. Conda's "PackagesNotFound".
+fn failure_message(
+    program: &Path,
+    status: std::process::ExitStatus,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> String {
+    let name = program
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| program.display().to_string());
+    let pick = |bytes: &[u8]| {
+        let text = String::from_utf8_lossy(bytes);
+        let lines: Vec<&str> = text
+            .lines()
+            .map(str::trim_end)
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        lines[lines.len().saturating_sub(8)..].join("\n")
+    };
+    let detail = Some(pick(stderr))
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| pick(stdout));
+    if detail.is_empty() {
+        format!("{name} failed: {status}")
+    } else {
+        format!("{name} failed ({status}):\n{detail}")
+    }
+}
 #[derive(Clone, Debug)]
 pub enum Event {
     Progress(String),
@@ -337,13 +367,17 @@ impl Task {
                             .env_remove("CONDA_DEFAULT_ENV")
                             .envs(step.env.iter().cloned())
                             .current_dir(&request.root);
-                        let (stdout, _) = crate::native_skeleton::supervised_tool(
-                            &mut cmd,
-                            &worker_token,
-                            Duration::from_secs(600),
-                            4 * 1024 * 1024,
-                        )
-                        .map_err(|e| e.to_string())?;
+                        let (status, stdout, stderr) =
+                            crate::native_skeleton::supervise_tool_status(
+                                &mut cmd,
+                                &worker_token,
+                                Duration::from_secs(600),
+                                4 * 1024 * 1024,
+                            )
+                            .map_err(|e| e.to_string())?;
+                        if !status.success() {
+                            return Err(failure_message(&step.program, status, &stdout, &stderr));
+                        }
                         Ok(stdout)
                     };
                     for (index, step) in plan.commands.iter().enumerate() {
@@ -359,7 +393,15 @@ impl Task {
                         let output = run(&locate)?;
                         let value = String::from_utf8(output)
                             .map_err(|_| "Manager returned a non-UTF8 path")?;
-                        let located = PathBuf::from(value.trim());
+                        // Managers may print notices before the path; the
+                        // path is the last non-empty line.
+                        let located = PathBuf::from(
+                            value
+                                .lines()
+                                .map(str::trim)
+                                .rfind(|line| !line.is_empty())
+                                .unwrap_or_default(),
+                        );
                         if !located.is_absolute() {
                             return Err(
                                 "Manager did not return an absolute environment path".into()
@@ -564,6 +606,36 @@ mod tests {
         assert!(p.commands[0]
             .args
             .contains(&"--system-site-packages".into()));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn failed_manager_step_reports_the_tools_own_diagnostic() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let tool = root.path().join("conda");
+        std::fs::write(
+            &tool,
+            "#!/bin/sh\necho 'Collecting package metadata'\necho 'PackagesNotFoundError: python=9.9' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut r = request(root.path(), Manager::Conda);
+        r.executable = tool;
+        r.python_version = "9.9".into();
+        let task = Task::start(r, true).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let error = loop {
+            if let Some(Event::Finished(result)) = task.poll() {
+                break result.unwrap_err();
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(error.starts_with("conda failed"), "{error}");
+        assert!(
+            error.contains("PackagesNotFoundError: python=9.9"),
+            "{error}"
+        );
     }
     #[test]
     fn existing_and_system_never_install_or_create() {
