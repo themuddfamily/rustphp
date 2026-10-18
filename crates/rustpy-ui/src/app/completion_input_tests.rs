@@ -694,3 +694,34 @@ fn fast_python_typing_commits_only_real_prefix_matches_and_prefers_the_submodule
         format!("{source}value = os.path.")
     );
 }
+
+#[test]
+fn a_long_lookup_lays_out_only_the_rows_in_view() {
+    let source: String = (0..3000)
+        .map(|i| format!("value_{i:04} = {i}\n"))
+        .chain(std::iter::once("result = value_".to_string()))
+        .collect();
+    let (_root, mut app, ctx) = document("long_lookup.py", &source);
+    frame(&mut app, &ctx, 0.04, vec![ctrl_space()]);
+    frame(&mut app, &ctx, 0.08, vec![]);
+    frame(&mut app, &ctx, 0.5, vec![]);
+    assert!(app.completion.visible);
+    assert!(
+        app.completion.items.len() >= 3000,
+        "{}",
+        app.completion.items.len()
+    );
+    let output = window_frame(&mut app, &ctx, 0.6, vec![], true);
+    let painted = output
+        .shapes
+        .iter()
+        .filter(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(text)
+                if text.galley.text().starts_with("value_") && text.galley.text().len() == 10
+                    && clipped.clip_rect.max.y > 0.0)
+        })
+        .count();
+    output.drop_without_applying_deltas();
+    // The lookup shows ten rows; the editor paints a screenful of its lines.
+    assert!(painted < 120, "{painted} lookup rows laid out");
+}

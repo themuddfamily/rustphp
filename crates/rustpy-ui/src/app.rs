@@ -9430,6 +9430,17 @@ impl IdeApp {
         pos.x = pos.x.min(screen.right() - width - 4.0).max(screen.left());
         let mut clicked: Option<usize> = None;
         let mut hovered_item: Option<usize> = None;
+        // The typed prefix is the same for every row: slice the document once.
+        let prefix = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .map(|tab| {
+                tab.state.doc.slice(TextRange::new(
+                    self.completion.prefix_start,
+                    self.completion.caret,
+                ))
+            })
+            .unwrap_or_default();
         let area = egui::Area::new(ui.id().with("completion_popup"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
@@ -9444,123 +9455,139 @@ impl IdeApp {
                             .max_height(visible_rows as f32 * row_h)
                             .min_scrolled_height(visible_rows as f32 * row_h)
                             .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                // Rows abut: the viewport is sized for exactly
-                                // `visible_rows * row_h`, so inter-item spacing
-                                // would clip the last visible row.
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                for (idx, item) in items.iter().enumerate() {
-                                    let (rect, resp) = ui.allocate_exact_size(
-                                        Vec2::new(ui.available_width(), row_h),
-                                        Sense::click(),
-                                    );
-                                    resp.widget_info(|| {
-                                        egui::WidgetInfo::selected(
-                                            egui::WidgetType::SelectableLabel,
-                                            true,
-                                            idx == selected,
-                                            format!("{}, {}", item.label, item.detail),
-                                        )
-                                    });
-                                    if idx == selected {
-                                        ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
-                                        resp.scroll_to_me(None);
-                                    } else if resp.hovered() {
-                                        ui.painter().rect_filled(rect, 3.0, theme.hover_bg);
-                                    }
-                                    let (badge, color) = completion_badge(item.kind);
-                                    let icon = Rect::from_center_size(
-                                        Pos2::new(rect.left() + 12.0, rect.center().y),
-                                        Vec2::splat(14.0),
-                                    );
-                                    ui.painter().rect_filled(icon, 7.0, color);
-                                    ui.painter().text(
-                                        icon.center(),
-                                        Align2::CENTER_CENTER,
-                                        badge,
-                                        egui::FontId::proportional(9.0),
-                                        Color32::WHITE,
-                                    );
-                                    let text_color = if idx == selected {
-                                        Color32::WHITE
-                                    } else {
-                                        theme.text
-                                    };
-                                    let prefix = self
-                                        .active
-                                        .and_then(|i| self.tabs.get(i))
-                                        .map(|tab| {
-                                            tab.state.doc.slice(TextRange::new(
-                                                self.completion.prefix_start,
-                                                self.completion.caret,
-                                            ))
-                                        })
-                                        .unwrap_or_default();
-                                    let job = completion_ui::highlight_label(
-                                        &item.label,
-                                        &prefix,
-                                        text_color,
-                                        theme.accent,
-                                    );
-                                    let galley = ui.painter().layout_job(job);
-                                    ui.painter().galley(
-                                        Pos2::new(
-                                            rect.left() + 26.0,
-                                            rect.center().y - galley.size().y / 2.0,
-                                        ),
-                                        galley,
-                                        text_color,
-                                    );
-                                    if !item.detail.is_empty() {
-                                        let mut detail = item.detail.clone();
-                                        if !self.settings.completion.show_full_signatures
-                                            && detail.chars().count() > 48
-                                        {
-                                            detail = detail.chars().take(45).collect();
-                                            detail.push('…');
-                                        }
-                                        ui.painter().text(
-                                            Pos2::new(rect.right() - 6.0, rect.center().y),
-                                            Align2::RIGHT_CENTER,
-                                            detail,
-                                            egui::FontId::proportional(12.0),
-                                            if idx == selected {
-                                                Color32::from_gray(220)
-                                            } else {
-                                                theme.text_dim
-                                            },
+                            // Rows abut: the viewport is sized for exactly
+                            // `visible_rows * row_h`, so inter-item spacing
+                            // would clip the last visible row.
+                            .show_rows(
+                                ui,
+                                row_h,
+                                items.len() + usize::from(loading),
+                                |ui, range| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    // Only the rows in view are laid out: a lookup
+                                    // can hold thousands of items.
+                                    // The selection stays in view (as `scroll_to_me` did
+                                    // when every row was laid out).
+                                    if selected < items.len() && !range.contains(&selected) {
+                                        let top = ui.max_rect().top()
+                                            + (selected as f32 - range.start as f32) * row_h;
+                                        ui.scroll_to_rect(
+                                            Rect::from_min_size(
+                                                Pos2::new(ui.max_rect().left(), top),
+                                                Vec2::new(ui.available_width(), row_h),
+                                            ),
+                                            None,
                                         );
                                     }
-                                    if resp.clicked() {
-                                        clicked = Some(idx);
+                                    let shown =
+                                        range.start.min(items.len())..range.end.min(items.len());
+                                    for (idx, item) in items[shown.clone()]
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(k, item)| (shown.start + k, item))
+                                    {
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            Vec2::new(ui.available_width(), row_h),
+                                            Sense::click(),
+                                        );
+                                        resp.widget_info(|| {
+                                            egui::WidgetInfo::selected(
+                                                egui::WidgetType::SelectableLabel,
+                                                true,
+                                                idx == selected,
+                                                format!("{}, {}", item.label, item.detail),
+                                            )
+                                        });
+                                        if idx == selected {
+                                            ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
+                                            resp.scroll_to_me(None);
+                                        } else if resp.hovered() {
+                                            ui.painter().rect_filled(rect, 3.0, theme.hover_bg);
+                                        }
+                                        let (badge, color) = completion_badge(item.kind);
+                                        let icon = Rect::from_center_size(
+                                            Pos2::new(rect.left() + 12.0, rect.center().y),
+                                            Vec2::splat(14.0),
+                                        );
+                                        ui.painter().rect_filled(icon, 7.0, color);
+                                        ui.painter().text(
+                                            icon.center(),
+                                            Align2::CENTER_CENTER,
+                                            badge,
+                                            egui::FontId::proportional(9.0),
+                                            Color32::WHITE,
+                                        );
+                                        let text_color = if idx == selected {
+                                            Color32::WHITE
+                                        } else {
+                                            theme.text
+                                        };
+                                        let job = completion_ui::highlight_label(
+                                            &item.label,
+                                            &prefix,
+                                            text_color,
+                                            theme.accent,
+                                        );
+                                        let galley = ui.painter().layout_job(job);
+                                        ui.painter().galley(
+                                            Pos2::new(
+                                                rect.left() + 26.0,
+                                                rect.center().y - galley.size().y / 2.0,
+                                            ),
+                                            galley,
+                                            text_color,
+                                        );
+                                        if !item.detail.is_empty() {
+                                            let mut detail = item.detail.clone();
+                                            if !self.settings.completion.show_full_signatures
+                                                && detail.chars().count() > 48
+                                            {
+                                                detail = detail.chars().take(45).collect();
+                                                detail.push('…');
+                                            }
+                                            ui.painter().text(
+                                                Pos2::new(rect.right() - 6.0, rect.center().y),
+                                                Align2::RIGHT_CENTER,
+                                                detail,
+                                                egui::FontId::proportional(12.0),
+                                                if idx == selected {
+                                                    Color32::from_gray(220)
+                                                } else {
+                                                    theme.text_dim
+                                                },
+                                            );
+                                        }
+                                        if resp.clicked() {
+                                            clicked = Some(idx);
+                                        }
+                                        if resp.hovered() {
+                                            hovered_item = Some(idx);
+                                        }
                                     }
-                                    if resp.hovered() {
-                                        hovered_item = Some(idx);
-                                    }
-                                }
-                                // While a request runs past its short wait: a
-                                // loading row, replaced by the results.
-                                if loading {
-                                    let (rect, resp) = ui.allocate_exact_size(
-                                        Vec2::new(ui.available_width(), row_h),
-                                        Sense::hover(),
-                                    );
-                                    resp.widget_info(|| {
-                                        egui::WidgetInfo::labeled(
-                                            egui::WidgetType::Label,
-                                            true,
+                                    // While a request runs past its short wait: a
+                                    // loading row, replaced by the results.
+                                    if loading && range.contains(&items.len()) {
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            Vec2::new(ui.available_width(), row_h),
+                                            Sense::hover(),
+                                        );
+                                        resp.widget_info(|| {
+                                            egui::WidgetInfo::labeled(
+                                                egui::WidgetType::Label,
+                                                true,
+                                                "Searching…",
+                                            )
+                                        });
+                                        ui.painter().text(
+                                            Pos2::new(rect.left() + 26.0, rect.center().y),
+                                            Align2::LEFT_CENTER,
                                             "Searching…",
-                                        )
-                                    });
-                                    ui.painter().text(
-                                        Pos2::new(rect.left() + 26.0, rect.center().y),
-                                        Align2::LEFT_CENTER,
-                                        "Searching…",
-                                        egui::FontId::proportional(13.5),
-                                        theme.text_dim,
-                                    );
-                                }
-                            });
+                                            egui::FontId::proportional(13.5),
+                                            theme.text_dim,
+                                        );
+                                    }
+                                },
+                            );
                     });
             });
         area.response.widget_info(|| {
