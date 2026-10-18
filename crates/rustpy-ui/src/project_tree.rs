@@ -1340,13 +1340,11 @@ impl ProjectTree {
                     self.row(ui, theme, &style, row, &mut action, focused);
                 }
             });
-        let active = ui
-            .ctx()
-            .data_mut(|data| {
-                let active = data.get_temp::<egui::Id>(Self::active_row_key());
-                data.remove::<egui::Id>(Self::active_row_key());
-                active
-            });
+        let active = ui.ctx().data_mut(|data| {
+            let active = data.get_temp::<egui::Id>(Self::active_row_key());
+            data.remove::<egui::Id>(Self::active_row_key());
+            active
+        });
         crate::a11y::tree(ui.ctx(), focus.id, "Project", active);
         if ui.input(|input| input.pointer.any_released()) {
             self.drag_paths.clear();
