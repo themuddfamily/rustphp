@@ -151,6 +151,12 @@ fn validate_literal(s: &str) -> Result<()> {
     {
         return Ok(());
     }
+    // National character literals (N'...') keep non-ASCII text intact on
+    // providers such as SQL Server, where '...' uses the database code page.
+    let s = s
+        .strip_prefix(['N', 'n'])
+        .filter(|rest| rest.starts_with('\''))
+        .unwrap_or(s);
     if s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2 {
         let inner = &s[1..s.len() - 1];
         let mut chars = inner.chars();
@@ -161,7 +167,7 @@ fn validate_literal(s: &str) -> Result<()> {
         }
         return Ok(());
     }
-    bail!("Parameters accept SQL literals only: 'text', numbers, TRUE/FALSE or NULL")
+    bail!("Parameters accept SQL literals only: 'text', N'text', numbers, TRUE/FALSE or NULL")
 }
 pub fn source_from_url(text: &str, id: u64) -> Result<(Source, String)> {
     let url = url::Url::parse(text.trim())?;

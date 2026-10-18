@@ -636,13 +636,21 @@ impl Backend {
                 if needle.trim().is_empty() {
                     bail!("Enter search text");
                 }
-                let objects = self.catalog(source, settings, cancel)?;
-                let mut results = vec![];
-                for object in objects
+                let mut objects = self
+                    .catalog(source, settings, cancel)?
                     .into_iter()
                     .filter(|o| o.kind.eq_ignore_ascii_case("TABLE"))
-                    .take(100)
-                {
+                    .collect::<Vec<_>>();
+                // Servers such as SQL Server introspect every database the
+                // login can see (master/msdb sort first); search the connected
+                // database's tables before the bounded remainder.
+                if !source.database.is_empty() {
+                    objects.sort_by_key(|o| {
+                        !o.catalog.is_empty() && !o.catalog.eq_ignore_ascii_case(&source.database)
+                    });
+                }
+                let mut results = vec![];
+                for object in objects.into_iter().take(100) {
                     let cast = match source.dialect {
                         Dialect::Oracle => "VARCHAR2(4000)",
                         Dialect::SqlServer => "NVARCHAR(MAX)",
@@ -1474,6 +1482,7 @@ fn read_cell(
     cancel: &AtomicBool,
 ) -> Result<Value> {
     let mut bytes = Vec::new();
+    let mut wide = Vec::<u16>::new();
     let mut is_null = false;
     loop {
         if cancel.load(Ordering::Acquire) {
@@ -1488,15 +1497,17 @@ fn read_cell(
             };
             buffer.is_complete()
         } else {
-            let mut buffer = odbc_api::parameter::VarCharArray::<8192>::NULL;
+            // SQL_C_WCHAR: drivers convert to UTF-16 independently of the
+            // process locale (SQL_C_CHAR uses the driver's client code page).
+            let mut buffer = odbc_api::parameter::VarWCharArray::<4096>::NULL;
             row.get_data(column, &mut buffer)?;
-            match buffer.as_bytes() {
-                Some(chunk) => bytes.extend_from_slice(chunk),
+            match buffer.as_slice() {
+                Some(chunk) => wide.extend_from_slice(chunk),
                 None => is_null = true,
             };
             buffer.is_complete()
         };
-        if bytes.len() > 1024 * 1024 {
+        if bytes.len() + wide.len() * 2 > 1024 * 1024 {
             bail!("Cell exceeds 1 MiB; select a smaller substring or use a database-side export");
         }
         if complete || is_null {
@@ -1508,10 +1519,7 @@ fn read_cell(
     } else if binary {
         Value::Binary(bytes)
     } else {
-        Value::Text(
-            String::from_utf8(bytes)
-                .context("Driver text must be UTF-8; configure its client encoding")?,
-        )
+        Value::Text(String::from_utf16(&wide).context("Driver returned invalid UTF-16 text")?)
     })
 }
 

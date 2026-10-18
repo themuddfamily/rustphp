@@ -156,19 +156,32 @@ impl Source {
             }
         }
         pairs.insert("Driver".into(), self.driver.clone());
-        if !self.host.is_empty() {
-            pairs.insert(
-                "Server".into(),
-                if self.ssh.is_some() {
-                    "127.0.0.1".into()
-                } else {
-                    self.host.clone()
-                },
-            );
-        }
+        let host = if self.ssh.is_some() {
+            "127.0.0.1"
+        } else {
+            self.host.as_str()
+        };
         let port = self.ssh.as_ref().map(|s| s.local_port).unwrap_or(self.port);
-        if port > 0 {
-            pairs.insert("Port".into(), port.to_string());
+        if self.dialect == Dialect::SqlServer {
+            // Microsoft's SQL Server ODBC drivers ignore a Port attribute and
+            // silently dial 1433; the port must be part of Server (FreeTDS
+            // accepts the same `host,port` form). An explicit `host,port` or
+            // named instance (`host\instance`) is left as the user wrote it.
+            if !host.is_empty() {
+                let server = if port > 0 && !host.contains([',', '\\']) {
+                    format!("{host},{port}")
+                } else {
+                    host.to_string()
+                };
+                pairs.insert("Server".into(), server);
+            }
+        } else {
+            if !host.is_empty() {
+                pairs.insert("Server".into(), host.into());
+            }
+            if port > 0 {
+                pairs.insert("Port".into(), port.to_string());
+            }
         }
         if !self.database.is_empty() {
             pairs.insert("Database".into(), self.database.clone());

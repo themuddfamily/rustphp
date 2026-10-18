@@ -47,6 +47,45 @@ fn postgres_odbc_scalar_attributes_are_not_literal_braced_values() {
 }
 
 #[test]
+fn sqlserver_odbc_port_is_part_of_server_because_microsoft_drivers_ignore_port() {
+    let mut source = Source {
+        dialect: Dialect::SqlServer,
+        driver: "ODBC Driver 18 for SQL Server".into(),
+        host: "127.0.0.1".into(),
+        port: 14330,
+        database: "rustpy_disposable".into(),
+        user: "sa".into(),
+        ..Default::default()
+    };
+    source
+        .options
+        .insert("TrustServerCertificate".into(), "yes".into());
+    assert_eq!(source.connection_string("pw").unwrap(),
+        "Database=rustpy_disposable;Driver={ODBC Driver 18 for SQL Server};PWD=pw;Server=127.0.0.1,14330;TrustServerCertificate=yes;UID=sa;");
+    source.port = 0;
+    assert!(source
+        .connection_string("")
+        .unwrap()
+        .contains("Server=127.0.0.1;"));
+    source.port = 1433;
+    source.host = "db.example\\SQLEXPRESS".into();
+    let named = source.connection_string("").unwrap();
+    assert!(named.contains("Server=db.example\\SQLEXPRESS;") && !named.contains("Port="));
+    source.host = "db.example,1444".into();
+    assert!(source
+        .connection_string("")
+        .unwrap()
+        .contains("Server=db.example,1444;"));
+    source.host = "remote.example".into();
+    source.ssh = Some(Tunnel {
+        local_port: 40000,
+        ..Default::default()
+    });
+    let tunneled = source.connection_string("").unwrap();
+    assert!(tunneled.contains("Server=127.0.0.1,40000;") && !tunneled.contains("Port="));
+}
+
+#[test]
 fn odbc_special_values_remain_single_attributes_without_losing_whitespace() {
     let mut source = Source {
         dialect: Dialect::Postgres,
@@ -107,8 +146,19 @@ fn parameters_respect_literals_comments_dollar_quotes_casts_unicode_and_literal_
     let output = crate::injection::bind_user_parameters(source, ":", &params).unwrap();
     assert!(output.starts_with("SELECT 'O''Reilly', ':name', $$:name$$, [id:name], value::text"));
     assert!(output.contains("-- π :name"));
-    params.insert("name".into(), "1; DROP TABLE users".into());
-    assert!(crate::injection::bind_user_parameters(source, ":", &params).is_err());
+    params.insert("name".into(), "N'π ''x'''".into());
+    let output = crate::injection::bind_user_parameters(source, ":", &params).unwrap();
+    assert!(output.starts_with("SELECT N'π ''x''', ':name'"));
+    for invalid in [
+        "1; DROP TABLE users",
+        "N'a' + 'b'",
+        "N'unterminated",
+        "N1",
+        "NN'a'",
+    ] {
+        params.insert("name".into(), invalid.into());
+        assert!(crate::injection::bind_user_parameters(source, ":", &params).is_err());
+    }
 }
 #[test]
 fn composite_key_mutations_preserve_null_and_escape_mysql_backslashes() {

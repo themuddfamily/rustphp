@@ -105,7 +105,9 @@ pub fn invocation_with_prefix(
     }
     if routine.kind == RoutineKind::Procedure
         && matches!(dialect, Dialect::Mysql | Dialect::SqlServer)
-        && ordered.iter().any(|p| p.mode != ParameterMode::In)
+        && ordered
+            .iter()
+            .any(|p| p.mode != ParameterMode::In || sql_server_binary(dialect, p))
     {
         return output_invocation(dialect, &target, routine, &ordered, omit_defaulted, prefix);
     }
@@ -139,6 +141,11 @@ pub fn invocation_with_prefix(
         );
         let marker = format!("arg_{}", arg.ordinal);
         let mut value = format!("{prefix}{marker}");
+        if sql_server_binary(dialect, arg) {
+            // Parameter values are SQL literals ('text', numbers, NULL); SQL
+            // Server refuses implicit varchar-to-binary conversion.
+            value = format!("CONVERT({}, {value})", sql_server_type(arg)?);
+        }
         if matches!(dialect, Dialect::Postgres | Dialect::Redshift) && !arg.type_name.is_empty() {
             ensure!(
                 !arg.type_name.contains('\0') && !arg.type_schema.contains('\0'),
@@ -357,6 +364,23 @@ fn sql_server_type(arg: &RoutineParameter) -> Result<String> {
     Ok(ty)
 }
 
+/// SQL Server binary parameters cannot receive the text literals that routine
+/// parameter values are restricted to without an explicit CONVERT.
+fn sql_server_binary(dialect: Dialect, arg: &RoutineParameter) -> bool {
+    dialect == Dialect::SqlServer
+        && arg.mode != ParameterMode::Out
+        && matches!(
+            arg.data_type
+                .split('(')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "binary" | "varbinary"
+        )
+}
+
 fn output_invocation(
     dialect: Dialect,
     target: &str,
@@ -407,7 +431,17 @@ fn output_invocation(
             let ty = sql_server_type(arg)?;
             let variable = format!("@rustpy_arg_{}", arg.ordinal);
             if let Some(input) = input {
-                declarations.push(format!("{variable} {ty}"));
+                if sql_server_binary(dialect, arg) {
+                    // sp_executesql values must be constants and SQL Server
+                    // refuses implicit varchar-to-binary conversion, so a
+                    // text literal arrives as varchar and is converted to
+                    // its bytes inside the batch.
+                    let raw = format!("@rustpy_in_{}", arg.ordinal);
+                    declarations.push(format!("{raw} varchar(max)"));
+                    setup.push(format!("DECLARE {variable} {ty} = CONVERT({ty}, {raw})"));
+                } else {
+                    declarations.push(format!("{variable} {ty}"));
+                }
                 inputs.push(input);
             } else {
                 setup.push(format!("DECLARE {variable} {ty}"));
@@ -440,7 +474,9 @@ fn output_invocation(
         setup.join("; ")
     } else {
         setup.push(format!("EXEC {target} {}", args.join(", ")));
-        setup.push(format!("SELECT {}", outputs.join(", ")));
+        if !outputs.is_empty() {
+            setup.push(format!("SELECT {}", outputs.join(", ")));
+        }
         let literal = |s: &str| format!("N'{}'", s.replace('\'', "''"));
         let mut sql = format!("EXEC sys.sp_executesql {}", literal(&setup.join("; ")));
         if !inputs.is_empty() {
@@ -800,6 +836,41 @@ mod tests {
         output.ordinal = 2;
         let p = routine(RoutineKind::Procedure, vec![default, output]);
         assert!(invocation(Dialect::SqlServer, "dbo", "p", &p, true).is_err());
+    }
+
+    #[test]
+    fn sql_server_binary_inputs_convert_text_literals_explicitly() {
+        let mut bytes = arg(1, ParameterMode::In, false);
+        bytes.type_schema = "sys".into();
+        bytes.type_name = "varbinary".into();
+        bytes.data_type = "varbinary(16)".into();
+        let mut output = bytes.clone();
+        output.ordinal = 2;
+        output.mode = ParameterMode::InOut;
+        let values = [
+            ("arg_1".into(), "'AB'".into()),
+            ("arg_2".into(), "'CD'".into()),
+        ]
+        .into_iter()
+        .collect();
+        // In-only procedure: routed through the typed sp_executesql batch.
+        let p = routine(RoutineKind::Procedure, vec![bytes.clone()]);
+        let call = invocation_with_prefix(Dialect::SqlServer, "dbo", "p", &p, false, "@").unwrap();
+        assert_eq!(call.sql, "EXEC sys.sp_executesql N'DECLARE @rustpy_arg_1 varbinary(16) = CONVERT(varbinary(16), @rustpy_in_1); EXEC [dbo].[p] @rustpy_arg_1', N'@rustpy_in_1 varchar(max)', @arg_1");
+        let p = routine(RoutineKind::Procedure, vec![bytes.clone(), output]);
+        let call = invocation_with_prefix(Dialect::SqlServer, "dbo", "p", &p, false, "@").unwrap();
+        assert!(call.sql.contains("DECLARE @rustpy_arg_1 varbinary(16) = CONVERT(varbinary(16), @rustpy_in_1); DECLARE @rustpy_arg_2 varbinary(16) = CONVERT(varbinary(16), @rustpy_in_2); EXEC [dbo].[p] @rustpy_arg_1, @rustpy_arg_2 OUTPUT; SELECT @rustpy_arg_2 AS [arg_2]"));
+        assert!(call
+            .sql
+            .contains("N'@rustpy_in_1 varchar(max), @rustpy_in_2 varchar(max)'"));
+        let bound = crate::injection::bind_user_parameters(&call.sql, "@", &values).unwrap();
+        assert!(bound.ends_with(", 'AB', 'CD'"));
+        assert_eq!(crate::split_statements(&bound).len(), 1);
+        // Scalar function: an explicit CONVERT around the bound literal.
+        let mut f = routine(RoutineKind::Function, vec![bytes]);
+        f.result_shape = RoutineResultShape::Scalar;
+        let call = invocation_with_prefix(Dialect::SqlServer, "dbo", "f", &f, false, "@").unwrap();
+        assert_eq!(call.sql, "SELECT [dbo].[f](CONVERT(varbinary(16), @arg_1))");
     }
 
     #[test]
