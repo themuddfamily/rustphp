@@ -382,6 +382,43 @@ impl RunSession {
         env: &BTreeMap<String, String>,
         input: CommandInput,
     ) -> RunSession {
+        Self::spawn_owned(id, name, program, args, cwd, env, input, false)
+    }
+    /// Starts a Program configuration that launches an external GUI program,
+    /// such as a web browser for "Open in browser" and Open URL. Unlike
+    /// [`RunSession::spawn`] its standard input is empty, it never uses a
+    /// pseudoterminal, and the processes the program hands off to (Chromium's
+    /// browser processes after the launcher exits) keep running until they
+    /// exit or the session is stopped, which still ends the whole tree.
+    pub fn spawn_launcher(id: u64, cfg: &RunConfig, project_root: &Path) -> RunSession {
+        let (program, args, cwd, env) = Self::command_for(cfg, None, project_root);
+        let mut session = Self::spawn_owned(
+            id,
+            &cfg.name,
+            &program,
+            &args,
+            &cwd,
+            &env,
+            CommandInput {
+                stdin: Some(Stdio::null()),
+                inherit_environment: cfg.workflow.inherit_environment,
+            },
+            true,
+        );
+        session.config = Some(cfg.clone());
+        session
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_owned(
+        id: u64,
+        name: &str,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+        input: CommandInput,
+        launcher: bool,
+    ) -> RunSession {
         let CommandInput {
             stdin,
             inherit_environment,
@@ -449,7 +486,12 @@ impl RunSession {
         match cmd.spawn() {
             Ok(mut child) => {
                 session.launched = true;
-                let tree = match ProcessTree::new(&mut child) {
+                let owned = if launcher {
+                    ProcessTree::new_launcher(&mut child)
+                } else {
+                    ProcessTree::new(&mut child)
+                };
+                let tree = match owned {
                     Ok(tree) => Arc::new(tree),
                     Err(error) => {
                         let _ = child.kill();
@@ -1286,6 +1328,48 @@ mod tests {
             text.contains(r#"['/My Projects/a b.py', '$HOME;echo x|y', "it's"]"#),
             "{text}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launcher_session_keeps_hand_off_until_stop_and_run_session_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = RunConfig {
+            name: "Browser launcher: hand-off".into(),
+            kind: RunConfigKind::Program {
+                program: PathBuf::from("/bin/sh"),
+                args: vec![
+                    "-c".into(),
+                    "sleep 30 </dev/null >/dev/null 2>&1 & echo launched".into(),
+                ],
+            },
+            working_dir: Some(dir.path().to_path_buf()),
+            temporary: true,
+            ..Default::default()
+        };
+        // A Program run configuration ends its tree with the leader.
+        let mut plain = RunSession::spawn(1, &cfg, None, dir.path());
+        let start = Instant::now();
+        while plain.is_running() && start.elapsed().as_secs() < 20 {
+            plain.poll();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!plain.is_running(), "{}", plain.text());
+        // A launcher's hand-off (the real browser) outlives the launcher.
+        let mut launcher = RunSession::spawn_launcher(2, &cfg, dir.path());
+        while !launcher.text().contains("launched") && start.elapsed().as_secs() < 20 {
+            launcher.poll();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        launcher.poll();
+        assert!(launcher.is_running(), "{}", launcher.text());
+        launcher.stop();
+        while launcher.is_running() && start.elapsed().as_secs() < 30 {
+            launcher.poll();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!launcher.is_running(), "Stop must end the launcher's tree");
     }
 
     #[test]

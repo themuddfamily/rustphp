@@ -333,6 +333,7 @@ if ($br) {
     foreach ($run in @($br.open_in_browser)) {
         if ($run.skipped) { Skip "Open in browser with $($run.browser): $($run.skipped)"; continue }
         Check ($run.loaded -and $run.javascript -and $run.stylesheet) "Open in browser with $($run.browser): page from the preview host loaded, JavaScript ran, stylesheet applied ($($run.load_ms) ms) $($run.error)"
+        if (-not $run.loaded) { Note "  running before Stop: $($run.running_before_stop), status $($run.status); output: $(@($run.output_tail) -join ' | ')"; Note "  run run-chromium-diagnostic.ps1 for the launch details" }
         Check ($run.url_is_one_argument) "$($run.browser): the URL is passed as one argument"
         Start-Sleep -Seconds 1
         $left = Processes-Matching $run.profile_dir

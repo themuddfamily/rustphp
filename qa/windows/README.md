@@ -18,12 +18,35 @@ Run from a normal (non-admin) PowerShell window in the pack folder.
 
     powershell -ExecutionPolicy Bypass -File .\run-windows-acceptance.ps1
 
+## Chromium launch diagnostic
+
+Files: `run-chromium-diagnostic.ps1`, `windows_chromium_diagnostic.exe`
+(`crates/rustpy-ui/examples/windows_chromium_diagnostic.rs`); assembled alone
+by `qa/windows/assemble-chromium-diagnostic.sh <dir>` and also part of pack 2.
+
+    powershell -ExecutionPolicy Bypass -File .\run-chromium-diagnostic.ps1
+
+Launches Edge and Chrome headless (throw-away profiles under `%TEMP%`) in
+several ways: plain `CreateProcess` without a job (also with
+`--do-not-de-elevate` and with the ConPTY `TERM` variables), the external-tool
+`ProcessOwner` job, the Run tool's Program session with and without
+"Emulate terminal" (ConPTY), kill-on-close jobs with and without
+`JOB_OBJECT_LIMIT_BREAKAWAY_OK` that survive the first process's exit, and the
+launcher session that Open in browser / Open URL use. For each it records the
+page request and JavaScript beacon, the first process's exit code and time,
+every process of the run (by parent and by profile folder) with its job
+membership, and the tail of `chrome_debug.log`; everything is ended
+afterwards. `-Browsers edge`, `-Modes plain,launcher`, `-Timeout 30` and
+`-KeepTemp` narrow or extend it. Send back `chromium-diagnostic-summary.txt`
+and `chromium-diagnostic-report.json`.
+
 ## Pack 2: Add Interpreter flows, Web Browsers and Preview, MSI
 
-Files: `run-windows-acceptance-2.ps1`, `windows_interpreter_acceptance.exe`
+Files: `run-windows-acceptance-2.ps1`, `run-chromium-diagnostic.ps1`, `windows_interpreter_acceptance.exe`
 (`crates/rustpy-project/examples/windows_interpreter_acceptance.rs`),
 `windows_browser_acceptance.exe`
-(`crates/rustpy-ui/examples/windows_browser_acceptance.rs`), the release
+(`crates/rustpy-ui/examples/windows_browser_acceptance.rs`),
+`windows_chromium_diagnostic.exe`, the release
 `rustpy.exe` (its PDB only with `INCLUDE_PDB=1`), `rustpy.wxs`, `THIRD-PARTY-NOTICES.txt`,
 `pack-info.txt`.
 
@@ -60,7 +83,7 @@ Send back `windows-acceptance-2-summary.txt` (and `windows-acceptance-2-report.j
 2. **Web Browsers and Preview**: Edge/Chrome/Firefox detection compared with
    App Paths (HKCU/HKLM) and the install folders; "Open in browser": the
    real preview host serves a page that each installed browser loads headless
-   through RustPy's launch planner and Run session (the page's JavaScript and
+   through RustPy's launch planner and launcher Run session (the page's JavaScript and
    stylesheet report back to a local listener); Stop ends the browser's
    process tree; Open URL passes an address with spaces and an option-like
    query as one argument; refused URLs; with `-Gui`, the real `rustpy.exe`
