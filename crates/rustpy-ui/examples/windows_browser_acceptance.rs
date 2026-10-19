@@ -170,7 +170,7 @@ fn main() {
 
 /// Launches `url` with a headless private profile of `kind` exactly as the
 /// IDE does (launch plan, then a temporary Program run configuration in a
-/// `RunSession`), waits for the page's beacon, then stops the session.
+/// launcher `RunSession`), waits for the page's beacon, then stops the session.
 fn open_and_stop(
     kind: Kind,
     work: &Path,
@@ -236,7 +236,8 @@ fn open_and_stop(
         ..Default::default()
     };
     let started = Instant::now();
-    let mut session = rustpy_run::RunSession::spawn(1, &cfg, None, work);
+    // The IDE starts browsers as launcher sessions (see web_preview_ui.rs).
+    let mut session = rustpy_run::RunSession::spawn_launcher(1, &cfg, work);
     out["pid"] = json!(session.process_id());
     let deadline = started + Duration::from_secs(60);
     let hit = loop {

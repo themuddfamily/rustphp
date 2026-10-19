@@ -16,6 +16,10 @@ pub struct ProcessTree {
     owner: u64,
     pid: u32,
     pty: bool,
+    /// A launcher (an external GUI program such as a web browser) may hand
+    /// off to processes it started and exit: they keep running until they
+    /// exit or the owner is stopped instead of being ended with the leader.
+    launcher: bool,
     reaped: AtomicBool,
     stopping: AtomicBool,
     interrupted: AtomicBool,
@@ -47,18 +51,29 @@ impl ProcessTree {
     }
     /// Attach the owned group/job, resuming a Windows child only after attach.
     pub fn new(child: &mut Child) -> io::Result<Self> {
+        Self::attach(child, false)
+    }
+    /// [`Self::new`] for an external GUI program launcher such as a web
+    /// browser. Its descendants outlive the leader's exit (Chromium hands off
+    /// to the processes it starts) and the Windows job lets a process that
+    /// explicitly asks to break away do so; Stop/Drop still ends the job.
+    pub fn new_launcher(child: &mut Child) -> io::Result<Self> {
+        Self::attach(child, true)
+    }
+    fn attach(child: &mut Child, launcher: bool) -> io::Result<Self> {
         #[cfg(unix)]
         unix::verify_group(child.id())?;
         crate::orphan_guard::register(child.id());
         #[cfg(windows)]
         let job = {
             use std::os::windows::io::AsRawHandle;
-            windows::Job::attach_suspended(child.id(), child.as_raw_handle())?
+            windows::Job::attach_suspended(child.id(), child.as_raw_handle(), launcher)?
         };
         Ok(Self {
             owner: NEXT.fetch_add(1, Ordering::Relaxed),
             pid: child.id(),
             pty: false,
+            launcher,
             reaped: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             interrupted: AtomicBool::new(false),
@@ -81,11 +96,13 @@ impl ProcessTree {
             child
                 .as_raw_handle()
                 .ok_or_else(|| io::Error::other("PTY did not expose its owned process handle"))?,
+            false,
         )?;
         Ok(Self {
             owner: NEXT.fetch_add(1, Ordering::Relaxed),
             pid,
             pty: true,
+            launcher: false,
             reaped: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             interrupted: AtomicBool::new(false),
@@ -160,7 +177,10 @@ impl ProcessTree {
         }
         // The Unix leader is still waitable here. Its reserved PID pins PGID
         // until group cleanup, including helpers whose parent has just exited.
-        self.terminate_tree();
+        // A launcher's hand-off keeps running until it exits or is stopped.
+        if !self.launcher || self.stopping.load(Ordering::Acquire) {
+            self.terminate_tree();
+        }
         if !self.members_retired()? {
             return Ok(None);
         }
@@ -733,7 +753,7 @@ mod windows {
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
                 SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             },
             Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
         },
@@ -742,7 +762,11 @@ mod windows {
         handle: OwnedHandle,
     }
     impl Job {
-        pub(super) fn attach_suspended(pid: u32, process: RawHandle) -> io::Result<Self> {
+        pub(super) fn attach_suspended(
+            pid: u32,
+            process: RawHandle,
+            breakaway: bool,
+        ) -> io::Result<Self> {
             unsafe {
                 let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
                 if handle.is_null() {
@@ -752,7 +776,12 @@ mod windows {
                     handle: OwnedHandle::from_raw_handle(handle),
                 };
                 let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                    | if breakaway {
+                        JOB_OBJECT_LIMIT_BREAKAWAY_OK
+                    } else {
+                        0
+                    };
                 if SetInformationJobObject(
                     handle,
                     JobObjectExtendedLimitInformation,
@@ -931,6 +960,43 @@ mod retirement_tests {
             unrelated_alive,
             "retirement must not signal another owned group"
         );
+    }
+    #[test]
+    fn launcher_hand_off_outlives_its_leader_until_stopped() {
+        let marker = std::env::temp_dir().join(format!(
+            "rustpy-launcher-{}-{}.pid",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", FIXTURE, "--nocapture"])
+            .env("RUSTPY_TREE_RETIRE_FIXTURE", "parent")
+            .env("RUSTPY_TREE_RETIRE_PID", &marker)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        ProcessTree::prepare(&mut command);
+        let mut child = command.spawn().unwrap();
+        let owner = ProcessTree::new_launcher(&mut child).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !super::unix::exited_without_reap(owner.pid()).unwrap() {
+            assert!(Instant::now() < deadline, "fixture leader did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The leader exited after its hand-off started: the hand-off lives on.
+        for _ in 0..20 {
+            assert!(owner.poll(&mut child).unwrap().is_none());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(live(owner.pid()), "launcher hand-off ended with its leader");
+        owner.request_force();
+        while owner.poll(&mut child).unwrap().is_none() {
+            assert!(Instant::now() < deadline, "stopped launcher did not retire");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!live(owner.pid()));
+        let _ = std::fs::remove_file(marker);
     }
     #[test]
     fn killed_but_running_and_uninterruptible_members_are_not_retired() {

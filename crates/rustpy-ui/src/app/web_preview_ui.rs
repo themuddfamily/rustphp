@@ -291,7 +291,7 @@ impl IdeApp {
                 let id = self.next_session_id;
                 self.next_session_id += 1;
                 self.run_panel
-                    .add_session(RunSession::spawn(id, &cfg, None, &root));
+                    .add_session(RunSession::spawn_launcher(id, &cfg, &root));
                 self.set_status(format!("Opened URL with {}", profile.name));
             }
             Err(error) => self.set_status(error),
