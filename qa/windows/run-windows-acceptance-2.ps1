@@ -461,19 +461,28 @@ if (-not $wix) {
                     $rows += $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, [object[]]@([int]1))
                 }
                 [void]$view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null)
+                [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
                 return $rows
             }
             $sinfo = $db.GetType().InvokeMember('SummaryInformation', 'GetProperty', $null, $db, [object[]]@([int]0))
             $wordCount = [int]$sinfo.GetType().InvokeMember('Property', 'GetProperty', $null, $sinfo, [object[]]@([int]15))
             Check (($wordCount -band 8) -ne 0) "per-user package: no elevation required (Word Count $wordCount)"
-            $ext = & $query 'SELECT `Extension` FROM `Extension`'
-            Check ((@('py', 'pyi', 'ipynb') | Where-Object { $ext -notcontains $_ }).Count -eq 0) "file associations in the package: $($ext -join ', ')"
+            # Non-advertised ProgIds (Advertise is off) are written to the Registry
+            # table; there is no Extension table, so look for the class keys there.
+            $regKeys = @(& $query 'SELECT `Key` FROM `Registry`')
+            $ext = @('py', 'pyi', 'ipynb' | Where-Object { $e = $_; @($regKeys | Where-Object { $_ -match ('(^|\\)\.' + $e + '$') }).Count -gt 0 })
+            Check ($ext.Count -eq 3) "file associations in the package (Registry table class keys): .$($ext -join ', .')"
             $files = & $query 'SELECT `FileName` FROM `File`'
             Check (@($files | Where-Object { $_ -match 'rustpy\.exe' }).Count -eq 1) "rustpy.exe is in the File table ($($files -join ', '))"
             $shortcuts = & $query 'SELECT `Name` FROM `Shortcut`'
             Check (@($shortcuts).Count -ge 1) "Start menu shortcut in the package ($($shortcuts -join ', '))"
-            $db = $null; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($installer)
         } catch { Note "FAIL  could not inspect the MSI tables: $_"; $fails++ }
+        finally {
+            # Release Windows Installer's handle on the .msi so the temporary folder can be removed.
+            foreach ($o in @($sinfo, $db, $installer)) { if ($o) { try { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($o) } catch {} } }
+            $sinfo = $null; $db = $null; $installer = $null
+            [System.GC]::Collect(); [System.GC]::WaitForPendingFinalizers()
+        }
 
         # ---- per-user install / uninstall into the temporary folder ----
         $upgradeCode = '{418E653B-A5FC-4AA9-82F3-25A3AADF7EA4}'
