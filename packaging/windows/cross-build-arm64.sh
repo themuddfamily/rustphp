@@ -13,8 +13,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 triple=aarch64-pc-windows-msvc
-shim="$(mktemp -d "${TMPDIR:-/tmp}/rustpy-xwin-clang.XXXXXX")"
-trap 'rm -rf "$shim"' EXIT
+# The shim lives in the target dir, not a temp dir: cargo-xwin caches a
+# clang-cl symlink to whichever clang is first on PATH, so it must stay valid.
+shim="$(realpath -m "${CARGO_TARGET_DIR:-target}")/xwin-arm64-clang-shim"
+mkdir -p "$shim"
 real_clang="$(command -v clang)"
 cat > "$shim/clang" <<SHIM
 #!/usr/bin/env bash
