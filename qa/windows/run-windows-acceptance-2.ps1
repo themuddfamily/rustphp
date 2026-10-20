@@ -447,22 +447,24 @@ if (-not $wix) {
         # Inspect the package tables through Windows Installer itself.
         try {
             $installer = New-Object -ComObject WindowsInstaller.Installer
-            $db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($msiPath, 0))
+            # COM late binding rejects PowerShell-wrapped values (DISP_E_TYPEMISMATCH):
+            # pass plain [string]/[int] arguments.
+            $db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, [object[]]@([string]$msiPath, [int]0))
             $query = {
                 param($sql)
-                $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @($sql))
+                $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, [object[]]@([string]$sql))
                 [void]$view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
                 $rows = @()
                 while ($true) {
                     $rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
                     if (-not $rec) { break }
-                    $rows += $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, @(1))
+                    $rows += $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, [object[]]@([int]1))
                 }
                 [void]$view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null)
                 return $rows
             }
-            $sinfo = $db.GetType().InvokeMember('SummaryInformation', 'GetProperty', $null, $db, @(0))
-            $wordCount = [int]$sinfo.GetType().InvokeMember('Property', 'GetProperty', $null, $sinfo, @(15))
+            $sinfo = $db.GetType().InvokeMember('SummaryInformation', 'GetProperty', $null, $db, [object[]]@([int]0))
+            $wordCount = [int]$sinfo.GetType().InvokeMember('Property', 'GetProperty', $null, $sinfo, [object[]]@([int]15))
             Check (($wordCount -band 8) -ne 0) "per-user package: no elevation required (Word Count $wordCount)"
             $ext = & $query 'SELECT `Extension` FROM `Extension`'
             Check ((@('py', 'pyi', 'ipynb') | Where-Object { $ext -notcontains $_ }).Count -eq 0) "file associations in the package: $($ext -join ', ')"
