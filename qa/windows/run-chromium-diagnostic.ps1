@@ -106,6 +106,33 @@ function Processes-Matching([string]$text) {
     return @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($t) })
 }
 
+# An Image File Execution Options "Debugger" for a browser's image name
+# (MSEdgeRedirect registers one for msedge.exe) makes Windows start that
+# program instead of the browser. Returns the Debugger command line or $null.
+# With UseFilter set, a subkey whose FilterFullPath is $path applies first.
+function Get-IfeoRedirect([string]$image, [string[]]$paths) {
+    $key = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\$image"
+    try { $own = Get-ItemProperty -LiteralPath $key -ErrorAction Stop } catch { return $null }
+    if ($own.UseFilter) {
+        $want = @($paths | Where-Object { $_ } | ForEach-Object { "$_".Trim().Trim('"').Replace('/', '\').ToLowerInvariant() })
+        foreach ($sub in @(Get-ChildItem -LiteralPath $key -ErrorAction SilentlyContinue)) {
+            $v = Get-ItemProperty -LiteralPath $sub.PSPath -ErrorAction SilentlyContinue
+            if (-not $v -or -not "$($v.Debugger)".Trim() -or -not $v.FilterFullPath) { continue }
+            if ($want -contains "$($v.FilterFullPath)".Trim().Trim('"').Replace('/', '\').ToLowerInvariant()) { return "$($v.Debugger)".Trim() }
+        }
+    }
+    if ("$($own.Debugger)".Trim()) { return "$($own.Debugger)".Trim() }
+    return $null
+}
+function Redirect-Reason([string]$browser, [string]$debugger) {
+    $d = $debugger.Trim()
+    if ($d.StartsWith('"')) { $exe = $d.Substring(1).Split('"')[0] }
+    elseif ($d -match '^(.*?\.exe)') { $exe = $Matches[1] }
+    else { $exe = ($d -split '\s+')[0] }
+    $exe = Split-Path -Leaf $exe
+    return "$browser launches are redirected by $exe (Image File Execution Options); RustPy cannot open pages in $browser on this machine."
+}
+
 $exe = Join-Path $here 'windows_chromium_diagnostic.exe'
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('rustpy-chromium-diag-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
@@ -125,7 +152,13 @@ try {
         $version = $null
         if ($path) { try { $version = (Get-Item -LiteralPath $path.Trim('"') -ErrorAction Stop).VersionInfo.ProductVersion } catch {} }
         Note "$($b.Name): $(if ($path) { "$path ($version)" } else { 'not registered' })"
-        $fullReport["$($b.Name.ToLowerInvariant())_registered"] = [ordered]@{ path = $path; version = $version }
+        $image = if ($b.Name -eq 'Edge') { 'msedge.exe' } else { 'chrome.exe' }
+        $debugger = Get-IfeoRedirect $image @($(if ($path) { [Environment]::ExpandEnvironmentVariables($path.Trim('"')) }))
+        if ($debugger) {
+            Note "  Image File Execution Options Debugger for ${image}: $debugger"
+            Note "  SKIP  $(Redirect-Reason $b.Name $debugger)"
+        }
+        $fullReport["$($b.Name.ToLowerInvariant())_registered"] = [ordered]@{ path = $path; version = $version; ifeo_debugger = $debugger }
         # A browser already running for this user decides hand-off behaviour.
         $name = if ($b.Name -eq 'Edge') { 'msedge' } else { 'chrome' }
         $running = @(Get-Process -Name $name -ErrorAction SilentlyContinue).Count
@@ -151,6 +184,7 @@ try {
             Note ''
             Note ('{0,-8} {1,-24} {2,-6} {3,-6} {4,-9} {5,-10} {6,-6} {7,-6} {8}' -f 'browser', 'mode', 'page', 'js', 'load ms', 'leader', 'seen', 'alive', 'left')
             foreach ($run in $report.runs) {
+                if ($run.redirected_by) { Note ('{0,-8} SKIP  {1}' -f $run.browser, $run.skipped); continue }
                 if ($run.skipped) { Note ('{0,-8} skipped: {1}' -f $run.browser, $run.skipped); continue }
                 if ($run.error) { Note ('{0,-8} {1,-24} error: {2}' -f $run.browser, $run.mode, $run.error); continue }
                 $leader = if ($null -ne $run.leader_exit_code) { "$($run.leader_exit_code)@$($run.leader_exit_ms)" } else { 'running' }

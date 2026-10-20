@@ -284,8 +284,35 @@ Note ""
 
 # ============================================================================
 Note "== 2. Web Browsers and Preview =="
+# An Image File Execution Options "Debugger" for a browser's image name
+# (MSEdgeRedirect registers one for msedge.exe) makes Windows start that
+# program instead of the browser. Returns the Debugger command line or $null.
+# With UseFilter set, a subkey whose FilterFullPath is $path applies first.
+function Get-IfeoRedirect([string]$image, [string[]]$paths) {
+    $key = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\$image"
+    try { $own = Get-ItemProperty -LiteralPath $key -ErrorAction Stop } catch { return $null }
+    if ($own.UseFilter) {
+        $want = @($paths | Where-Object { $_ } | ForEach-Object { "$_".Trim().Trim('"').Replace('/', '\').ToLowerInvariant() })
+        foreach ($sub in @(Get-ChildItem -LiteralPath $key -ErrorAction SilentlyContinue)) {
+            $v = Get-ItemProperty -LiteralPath $sub.PSPath -ErrorAction SilentlyContinue
+            if (-not $v -or -not "$($v.Debugger)".Trim() -or -not $v.FilterFullPath) { continue }
+            if ($want -contains "$($v.FilterFullPath)".Trim().Trim('"').Replace('/', '\').ToLowerInvariant()) { return "$($v.Debugger)".Trim() }
+        }
+    }
+    if ("$($own.Debugger)".Trim()) { return "$($own.Debugger)".Trim() }
+    return $null
+}
+function Redirect-Reason([string]$browser, [string]$debugger) {
+    $d = $debugger.Trim()
+    if ($d.StartsWith('"')) { $exe = $d.Substring(1).Split('"')[0] }
+    elseif ($d -match '^(.*?\.exe)') { $exe = $Matches[1] }
+    else { $exe = ($d -split '\s+')[0] }
+    $exe = Split-Path -Leaf $exe
+    return "$browser launches are redirected by $exe (Image File Execution Options); RustPy cannot open pages in $browser on this machine."
+}
 $browsers = [ordered]@{ Edge = @('msedge.exe', 'Microsoft\Edge\Application\msedge.exe'); Chrome = @('chrome.exe', 'Google\Chrome\Application\chrome.exe'); Firefox = @('firefox.exe', 'Mozilla Firefox\firefox.exe') }
 $truth = @{}
+$redirects = [ordered]@{}
 foreach ($name in $browsers.Keys) {
     $image, $rel = $browsers[$name]
     $paths = @()
@@ -301,7 +328,14 @@ foreach ($name in $browsers.Keys) {
     }
     $truth[$name] = @($paths | Select-Object -Unique)
     Note ("Windows reports {0}: {1}" -f $name, $(if ($truth[$name].Count) { $truth[$name] -join '; ' } else { 'not installed' }))
+    $debugger = Get-IfeoRedirect $image $truth[$name]
+    if ($debugger) {
+        $redirects[$name] = Redirect-Reason $name $debugger
+        Note "  Image File Execution Options Debugger for ${image}: $debugger"
+        Note "  $($redirects[$name])"
+    }
 }
+$fullReport['ifeo_redirects'] = $redirects
 $wv2 = $null
 foreach ($k in 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}') {
     if (Test-Path -LiteralPath $k) { $v = (Get-Item -LiteralPath $k).GetValue('pv'); if ($v -and $v -ne '0.0.0.0') { $wv2 = $v } }
@@ -332,6 +366,7 @@ if ($br) {
     if ($br.preview_server_error) { Note "FAIL  preview host did not start: $($br.preview_server_error)"; $fails++ }
     foreach ($run in @($br.open_in_browser)) {
         if ($run.skipped) { Skip "Open in browser with $($run.browser): $($run.skipped)"; continue }
+        if ($redirects[$run.browser]) { Skip "Open in browser with $($run.browser): $($redirects[$run.browser])"; continue }
         Check ($run.loaded -and $run.javascript -and $run.stylesheet) "Open in browser with $($run.browser): page from the preview host loaded, JavaScript ran, stylesheet applied ($($run.load_ms) ms) $($run.error)"
         if (-not $run.loaded) { Note "  running before Stop: $($run.running_before_stop), status $($run.status); output: $(@($run.output_tail) -join ' | ')"; Note "  run run-chromium-diagnostic.ps1 for the launch details" }
         Check ($run.url_is_one_argument) "$($run.browser): the URL is passed as one argument"
@@ -340,13 +375,17 @@ if ($br) {
         Check ($run.stopped -and -not $left.Count) "$($run.browser): Stop ended the browser's process tree ($($left.Count) processes left, status $($run.status))"
         foreach ($p in $left) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {} }
     }
-    if ($br.open_url) {
+    if ($br.open_url -and $redirects[$br.open_url.browser]) {
+        Skip "Open URL with $($br.open_url.browser): $($redirects[$br.open_url.browser])"
+    } elseif ($br.open_url) {
         $u = $br.open_url
         Check ($u.loaded -and $u.request -eq $u.expected_target) "Open URL with $($u.browser): the browser requested exactly $($u.expected_target) (got $($u.request))"
         Start-Sleep -Seconds 1
         $left = Processes-Matching $u.profile_dir
         Check ($u.stopped -and -not $left.Count) "Open URL: Stop ended the browser ($($left.Count) processes left)"
         foreach ($p in $left) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {} }
+    } elseif ($br.open_url_skipped) { Skip "Open URL: $($br.open_url_skipped)"
+    } elseif ($redirects.Count) { Skip "Open URL: $(@($redirects.Values) -join ' ')"
     } else { Skip "Open URL: no supported browser installed" }
     if ($Gui) {
         $w = $br.webview2

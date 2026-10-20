@@ -272,6 +272,10 @@ impl IdeApp {
                 }
             }
             Ok(Launch::Program { program, args }) => {
+                // An IFEO Debugger (MSEdgeRedirect) starts instead of the
+                // browser: respected, but said instead of "Opened".
+                let redirect = browser::redirected_by(&program)
+                    .map(|debugger| browser::redirect_message(&profile.name, &debugger));
                 let root = self
                     .project
                     .as_ref()
@@ -292,7 +296,9 @@ impl IdeApp {
                 self.next_session_id += 1;
                 self.run_panel
                     .add_session(RunSession::spawn_launcher(id, &cfg, &root));
-                self.set_status(format!("Opened URL with {}", profile.name));
+                self.set_status(
+                    redirect.unwrap_or_else(|| format!("Opened URL with {}", profile.name)),
+                );
             }
             Err(error) => self.set_status(error),
         }
@@ -801,13 +807,27 @@ impl IdeApp {
                             ui.label("Arguments");
                             ui.text_edit_singleline(&mut profile.arguments);
                         });
-                        if cfg!(all(unix, not(target_os = "macos"))) {
-                            let detected = browser::detect_program(profile);
-                            ui.label(match (&detected, profile.program.contains('/')) {
+                        if cfg!(any(windows, all(unix, not(target_os = "macos")))) {
+                            let detected = browser::detect_cached(profile);
+                            let qualified = if cfg!(windows) {
+                                profile.program.contains(['/', '\\', ':'])
+                            } else {
+                                profile.program.contains('/')
+                            };
+                            ui.label(match (&detected.program, qualified) {
                                 (Some(path), _) => format!("Detected: {}", path.display()),
                                 (None, true) => "Executable path used as configured".into(),
+                                (None, false) if cfg!(windows) => {
+                                    "Not found in install folders, App Paths or PATH".into()
+                                }
                                 (None, false) => "Not found on PATH".into(),
                             });
+                            if let Some(debugger) = &detected.redirected_by {
+                                ui.colored_label(
+                                    ui.visuals().warn_fg_color,
+                                    browser::redirect_message(&profile.name, debugger),
+                                );
+                            }
                         }
                         ui.label("$URL$ expands into one captured argument. No shell is used.");
                     }
