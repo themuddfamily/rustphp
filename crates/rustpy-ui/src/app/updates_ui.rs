@@ -7,13 +7,26 @@
 //! automatically and never start a browser; in them `RUSTPY_UPDATE_FEED` stands in for the
 //! network: the path of a GitHub Releases API JSON file, or `offline`, `ratelimit` or
 //! `http:<status>` to act out a failure. `RUSTPY_NO_UPDATE_CHECK` switches the automatic
-//! check off everywhere (for managed installations).
+//! check off everywhere (for managed installations). Microsoft Store (MSIX) installations
+//! never check or download: the Store delivers their updates, and Check for Updates and the
+//! Settings page say so.
 
 use super::*;
 use crate::a11y::AccessibleCombo;
 use crate::a11y::DialogWindow;
 use rustpy_settings::UpdateSettings;
 use rustpy_updates::{Channel, FetchError, Release, Version};
+
+/// Whether a store owns this installation's updates (Microsoft Store / MSIX package),
+/// detected once per process.
+fn store_managed_updates() -> bool {
+    static MANAGED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MANAGED.get_or_init(|| {
+        rustpy_updates::Platform::current()
+            .install
+            .updates_managed_externally()
+    })
+}
 
 /// CHANGELOG.md of this build: What's New shows the section of the running version.
 const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
@@ -66,6 +79,8 @@ enum UpdateWindow {
     },
     /// The check could not complete: a calm explanation.
     Unavailable(String),
+    /// A Microsoft Store installation: the Store delivers updates.
+    StoreManaged,
 }
 
 /// Where Download leads: the installer or package for this platform, else the release page.
@@ -333,6 +348,7 @@ impl IdeApp {
         let now = unix_now();
         let automatic = self.settings.updates.check_automatically
             && !self.updates_headless()
+            && !store_managed_updates()
             && std::env::var_os("RUSTPY_NO_UPDATE_CHECK").is_none();
         if self
             .updates
@@ -352,6 +368,11 @@ impl IdeApp {
 
     /// Help › Check for Updates… (and the button on the Settings page).
     pub(super) fn check_for_updates(&mut self) {
+        if store_managed_updates() {
+            self.updates.notification = None;
+            self.updates.window = Some(UpdateWindow::StoreManaged);
+            return;
+        }
         self.updates.window = Some(UpdateWindow::Checking);
         self.updates.notification = None;
         match &mut self.updates.check {
@@ -669,6 +690,16 @@ impl IdeApp {
                     });
                 });
             }
+            UpdateWindow::StoreManaged => {
+                ui.label(rustpy_updates::STORE_UPDATES_MESSAGE);
+                ui.label(egui::RichText::new(format!("RustPy {current} · installed from the Microsoft Store")).color(theme.text_dim));
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("OK").clicked() {
+                        action = Some(UpdateAction::Close);
+                    }
+                });
+            }
             UpdateWindow::Unavailable(message) => {
                 ui.label("RustPy could not check for updates right now.");
                 ui.label(egui::RichText::new(message).color(theme.text_dim));
@@ -848,6 +879,19 @@ impl IdeApp {
         let checking = self.updates.check.is_some();
         let mut check = false;
         ui.heading("Updates");
+        if store_managed_updates() {
+            ui.label(rustpy_updates::STORE_UPDATES_MESSAGE);
+            ui.label(format!(
+                "Current version: RustPy {}",
+                rustpy_updates::CURRENT_VERSION
+            ));
+            ui.add_space(6.0);
+            ui.checkbox(
+                &mut self.settings.updates.show_whats_new,
+                "Show What's New after an IDE update",
+            );
+            return;
+        }
         ui.horizontal(|ui| {
             let check_label = ui.checkbox(
                 &mut self.settings.updates.check_automatically,

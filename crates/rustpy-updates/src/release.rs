@@ -233,6 +233,101 @@ pub enum InstallKind {
     AppBundle,
     /// A bare binary (`.tar.gz`), a source build or unknown.
     Archive,
+    /// Windows MSIX package (Microsoft Store or a sideloaded `.msix`): the package runs
+    /// from the read-only `WindowsApps` folder and the Store delivers its updates.
+    Store,
+}
+
+/// Shown instead of update downloads in a Microsoft Store (MSIX) installation.
+pub const STORE_UPDATES_MESSAGE: &str =
+    "Updates are managed by the Microsoft Store. Open the Store's Library page to get the latest RustPy.";
+
+impl InstallKind {
+    /// Stable lower-case name, as written in `rustpy-install.kind` and printed by
+    /// `rustpy --verbose --version`.
+    pub fn id(self) -> &'static str {
+        match self {
+            InstallKind::AppImage => "appimage",
+            InstallKind::Deb => "deb",
+            InstallKind::Rpm => "rpm",
+            InstallKind::Flatpak => "flatpak",
+            InstallKind::Snap => "snap",
+            InstallKind::Installer => "installer",
+            InstallKind::Msi => "msi",
+            InstallKind::Portable => "portable",
+            InstallKind::AppBundle => "app-bundle",
+            InstallKind::Archive => "archive",
+            InstallKind::Store => "msix",
+        }
+    }
+
+    /// The install kind named by the contents of a `rustpy-install.kind` marker
+    /// (`msi`, `msix` or `store`; surrounding whitespace and case are ignored).
+    pub fn from_marker(text: &str) -> Option<InstallKind> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "msi" => Some(InstallKind::Msi),
+            "msix" | "store" | "appx" => Some(InstallKind::Store),
+            _ => None,
+        }
+    }
+
+    /// Whether RustPy downloads and installs its own updates. Store-managed
+    /// installations (Flatpak, Snap, Microsoft Store) are updated by their store.
+    pub fn self_updates(self) -> bool {
+        !matches!(
+            self,
+            InstallKind::Flatpak | InstallKind::Snap | InstallKind::Store
+        )
+    }
+
+    /// Whether update checks are pointless because a store owns updates entirely
+    /// (the Microsoft Store forbids side-channel update prompts).
+    pub fn updates_managed_externally(self) -> bool {
+        self == InstallKind::Store
+    }
+}
+
+/// The Windows install kind from what can be observed: whether the process has MSIX
+/// package identity, the contents of `rustpy-install.kind` beside the executable (if it
+/// exists) and whether the Inno Setup uninstaller is there. Package identity wins: a
+/// packaged process is always the Store kind, whatever files sit beside it.
+pub fn windows_install_kind(
+    package_identity: bool,
+    marker: Option<&str>,
+    uninstaller: bool,
+) -> InstallKind {
+    if package_identity {
+        return InstallKind::Store;
+    }
+    match marker {
+        // An unreadable or unknown marker is the MSI's (older MSIs wrote `msi` only).
+        Some(text) => InstallKind::from_marker(text).unwrap_or(InstallKind::Msi),
+        None if uninstaller => InstallKind::Installer,
+        None => InstallKind::Portable,
+    }
+}
+
+/// Whether this process runs with MSIX package identity (installed from the Microsoft
+/// Store or a sideloaded `.msix`), by `GetCurrentPackageFullName`.
+#[cfg(windows)]
+pub fn has_package_identity() -> bool {
+    use windows_sys::Win32::Foundation::{APPMODEL_ERROR_NO_PACKAGE, ERROR_INSUFFICIENT_BUFFER};
+    use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+    let mut length = 0u32;
+    // SAFETY: a zero length with a null buffer only asks for the required length.
+    let status = unsafe { GetCurrentPackageFullName(&mut length, std::ptr::null_mut()) };
+    match status {
+        ERROR_INSUFFICIENT_BUFFER => true,
+        APPMODEL_ERROR_NO_PACKAGE => false,
+        // ERROR_SUCCESS cannot happen with a zero-length buffer; anything else is unknown.
+        other => other == 0,
+    }
+}
+
+/// Without Windows there is no MSIX package identity.
+#[cfg(not(windows))]
+pub fn has_package_identity() -> bool {
+    false
 }
 
 /// The platform a download must fit.
@@ -278,11 +373,22 @@ impl Platform {
                     InstallKind::Archive
                 }
             }
-            Os::Windows => match exe.as_ref().and_then(|e| e.parent()) {
-                Some(dir) if dir.join("rustpy-install.kind").exists() => InstallKind::Msi,
-                Some(dir) if dir.join("unins000.exe").exists() => InstallKind::Installer,
-                _ => InstallKind::Portable,
-            },
+            Os::Windows => {
+                let dir = exe.as_ref().and_then(|e| e.parent());
+                let marker = dir.and_then(|d| {
+                    let path = d.join("rustpy-install.kind");
+                    match std::fs::read_to_string(&path) {
+                        Ok(text) => Some(text),
+                        Err(_) if path.exists() => Some(String::new()),
+                        Err(_) => None,
+                    }
+                });
+                windows_install_kind(
+                    has_package_identity(),
+                    marker.as_deref(),
+                    dir.is_some_and(|d| d.join("unins000.exe").exists()),
+                )
+            }
             Os::MacOs
                 if exe
                     .as_ref()
@@ -300,8 +406,12 @@ impl Platform {
 /// publishes (`RustPy-0.2.0-x86_64.AppImage`, `rustpy_0.2.0-1_amd64.deb`,
 /// `rustpy-0.2.0-1.x86_64.rpm`, `rustpy-0.2.0-linux-x86_64.tar.gz`,
 /// `rustpy-0.2.0-windows-arm64-setup.exe`, `…-portable.zip`, `RustPy-0.2.0-universal.dmg`).
-/// `None` (open the release page instead) for Flatpak and Snap installs and when nothing fits.
+/// `None` (open the release page instead) for Flatpak and Snap installs and when nothing fits,
+/// and always for Microsoft Store installs (the Store delivers their updates).
 pub fn asset_for<'a>(release: &'a Release, platform: &Platform) -> Option<&'a Asset> {
+    if platform.install.updates_managed_externally() {
+        return None;
+    }
     let arch_words: &[&str] = match platform.arch {
         Arch::X86_64 => &["x86_64", "amd64", "x64"],
         Arch::Aarch64 => &["aarch64", "arm64"],
@@ -612,6 +722,84 @@ mod tests {
         }
         if cfg!(target_arch = "x86_64") {
             assert_eq!(p.arch, Arch::X86_64);
+        }
+    }
+
+    #[test]
+    fn install_kind_markers_and_ids_round_trip() {
+        assert_eq!(InstallKind::from_marker("msi\r\n"), Some(InstallKind::Msi));
+        assert_eq!(InstallKind::from_marker(" MSIX "), Some(InstallKind::Store));
+        assert_eq!(InstallKind::from_marker("store"), Some(InstallKind::Store));
+        assert_eq!(InstallKind::from_marker("portable"), None);
+        assert_eq!(
+            InstallKind::from_marker(InstallKind::Store.id()),
+            Some(InstallKind::Store)
+        );
+        assert_eq!(
+            InstallKind::from_marker(InstallKind::Msi.id()),
+            Some(InstallKind::Msi)
+        );
+    }
+
+    #[test]
+    fn windows_install_kind_prefers_package_identity_then_marker() {
+        // Package identity wins over everything beside the executable.
+        assert_eq!(windows_install_kind(true, None, false), InstallKind::Store);
+        assert_eq!(
+            windows_install_kind(true, Some("msi"), true),
+            InstallKind::Store
+        );
+        // Without identity the marker decides; an unknown or empty marker is the MSI's.
+        assert_eq!(
+            windows_install_kind(false, Some("msix"), false),
+            InstallKind::Store
+        );
+        assert_eq!(
+            windows_install_kind(false, Some("msi\r\n"), false),
+            InstallKind::Msi
+        );
+        assert_eq!(
+            windows_install_kind(false, Some(""), true),
+            InstallKind::Msi
+        );
+        assert_eq!(
+            windows_install_kind(false, None, true),
+            InstallKind::Installer
+        );
+        assert_eq!(
+            windows_install_kind(false, None, false),
+            InstallKind::Portable
+        );
+    }
+
+    #[test]
+    fn store_installs_never_self_update_or_download() {
+        assert!(!InstallKind::Store.self_updates());
+        assert!(InstallKind::Store.updates_managed_externally());
+        assert!(!InstallKind::Flatpak.updates_managed_externally());
+        assert!(InstallKind::Msi.self_updates() && InstallKind::Portable.self_updates());
+        let r = with_assets(&[
+            "rustpy-0.2.0-windows-x64.msi",
+            "rustpy-0.2.0-windows-x86_64-setup.exe",
+            "rustpy-0.2.0-windows-x86_64-portable.zip",
+        ]);
+        let store = Platform {
+            os: Os::Windows,
+            arch: Arch::X86_64,
+            install: InstallKind::Store,
+        };
+        assert!(asset_for(&r, &store).is_none());
+        let msi = Platform {
+            install: InstallKind::Msi,
+            ..store
+        };
+        assert!(asset_for(&r, &msi).is_some());
+    }
+
+    #[test]
+    fn no_package_identity_off_windows() {
+        if !cfg!(windows) {
+            assert!(!has_package_identity());
         }
     }
 }

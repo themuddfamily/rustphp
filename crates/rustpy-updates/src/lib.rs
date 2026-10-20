@@ -20,8 +20,8 @@ pub use fetch::{
     DEFAULT_REPOSITORY,
 };
 pub use release::{
-    asset_for, newest, parse_releases, update_for, Arch, Asset, Channel, InstallKind, Os, Platform,
-    Release,
+    asset_for, has_package_identity, newest, parse_releases, update_for, windows_install_kind,
+    Arch, Asset, Channel, InstallKind, Os, Platform, Release, STORE_UPDATES_MESSAGE,
 };
 pub use schedule::{check_due, Scheduler};
 pub use version::Version;

@@ -124,6 +124,9 @@ pub fn run_headless(
         }
         Command::Version => {
             let _ = out.write_all(help::version_text().as_bytes());
+            if _global.verbose {
+                let _ = out.write_all(help::version_details().as_bytes());
+            }
             0
         }
         Command::Completions(shell) => {
@@ -195,6 +198,13 @@ mod tests {
         assert!(out.contains("-allowDefaults"), "{out}");
         let (_, out, _) = headless(&["--version"]);
         assert_eq!(out, format!("RustPy {}\n", help::VERSION));
+        let (code, out, _) = headless(&["--verbose", "--version"]);
+        assert_eq!(code, Some(0));
+        assert!(
+            out.starts_with(&format!("RustPy {}\ninstall: ", help::VERSION))
+                && out.contains("\nupdates: "),
+            "{out}"
+        );
         let (_, out, _) = headless(&["completions", "bash"]);
         assert!(out.contains("complete -o filenames"), "{out}");
         assert_eq!(headless(&["proj"]).0, None, "the IDE is not headless");
