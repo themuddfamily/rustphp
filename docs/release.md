@@ -14,7 +14,8 @@ guards or add publication credentials as part of source completion.
    secrets, trust databases, account tokens and machine-specific paths are absent.
 4. Build only the authorized platform artifacts using [packaging recipes](../packaging/README.md).
    Native preview requires platform browser SDK/runtime dependencies. Linux packages,
-   Windows Inno/WiX and macOS bundle/DMG/sign/notary tools must be explicitly installed.
+   Windows Inno Setup and WiX 5.0.2 (with `WixToolset.UI.wixext/5.0.2`) and macOS
+   bundle/DMG/sign/notary tools must be explicitly installed.
    A cross-build is not native GUI, input, process-lifecycle or installer proof.
 5. Exercise fresh install, upgrade, rollback/recovery, launcher registration,
    file associations, uninstall/data preservation, and portable config separation

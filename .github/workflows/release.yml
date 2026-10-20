@@ -50,6 +50,11 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       # Inno Setup 6 and WiX must be provisioned on the runner explicitly.
+      - name: WiX 5.0.2 and its UI extension (MSI feature selection)
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2
       - shell: pwsh
         run: |
           packaging/windows/build.ps1 -Target '${{ matrix.target }}'
