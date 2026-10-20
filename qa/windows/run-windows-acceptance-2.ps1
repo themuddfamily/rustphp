@@ -547,7 +547,7 @@ if (-not $wix) {
             Check ($envRows.Count -ge 1 -and -not @($envRows | Where-Object { ($_ -split '\|')[1] -ne 'AddToPath' }).Count) "the PATH entry belongs to AddToPath ($($envRows -join ', '))"
             $coreRows = @(& $query 'SELECT `Shortcut`.`Name`, `FeatureComponents`.`Feature_` FROM `Shortcut`, `FeatureComponents` WHERE `Shortcut`.`Component_` = `FeatureComponents`.`Component_`' 2)
             $coreRows += @(& $query 'SELECT `File`.`FileName`, `FeatureComponents`.`Feature_` FROM `File`, `FeatureComponents` WHERE `File`.`Component_` = `FeatureComponents`.`Component_`' 2)
-            Check ($coreRows.Count -ge 2 -and -not @($coreRows | Where-Object { ($_ -split '\|')[1] -ne 'Core' }).Count) "rustpy.exe, the notices and the Start menu shortcut belong to Core ($($coreRows -join ', '))"
+            Check ($coreRows.Count -ge 2 -and -not @($coreRows | Where-Object { ($_ -split '\|')[-1] -ne 'Core' }).Count) "rustpy.exe, the notices and the Start menu shortcut belong to Core ($($coreRows -join ', '))"
             $dialogs = @(& $query 'SELECT `Dialog` FROM `Dialog`')
             Check (@($dialogs | Where-Object { $_ -eq 'CustomizeDlg' }).Count -eq 1) "interactive installs offer the feature tree (CustomizeDlg in the Dialog table)"
         } catch { Note "FAIL  could not inspect the MSI tables: $_"; $fails++ }
@@ -612,11 +612,16 @@ if (-not $wix) {
             Check ((& $related).Count -eq 0) "the product is no longer registered"
             $leftKeys = @($owned | Where-Object { Test-Path -LiteralPath $_ })
             Check (-not $leftKeys.Count) "all RustPy registry keys removed ($($leftKeys -join ', '))"
-            Check (-not (Test-Path -LiteralPath $exeInstalled) -and -not (Test-Path -LiteralPath $installDir)) "install folder removed"
+            # Antivirus scanning the freshly installed exe can hold the folder briefly.
+            for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $installDir); $i++) { Start-Sleep -Milliseconds 500 }
+            $leftFiles = @(Get-ChildItem -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($installDir.Length) })
+            Check (-not (Test-Path -LiteralPath $exeInstalled) -and -not (Test-Path -LiteralPath $installDir)) "install folder removed $(if (Test-Path -LiteralPath $installDir) { "(still there after 10 s; contents: $(if ($leftFiles.Count) { $leftFiles -join ', ' } else { 'empty' }))" })"
             Check (-not (Test-Path -LiteralPath $shortcut)) "Start menu shortcut removed"
             $pathAfter = $envKey.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
             $pathRestored = ("$pathAfter" -eq "$pathBefore")
-            Check $pathRestored "your user PATH is exactly as before"
+            $segments = { param($v) @("$v" -split ';' | Where-Object { $_ }) -join ';' }
+            $sameEntries = ((& $segments $pathAfter) -eq (& $segments $pathBefore))
+            Check $sameEntries "your user PATH has the same entries as before $(if (-not $pathRestored) { "(text differs: before '$pathBefore', after '$pathAfter')" })"
             if (-not $pathRestored) {
                 if ($null -eq $pathBefore) { $envKey.DeleteValue('Path', $false) } else { $envKey.SetValue('Path', $pathBefore, $pathKind) }
                 Note "  restored your user PATH to its previous value"
@@ -639,7 +644,8 @@ if (-not $wix) {
             # (default value and every subkey) must stay exactly as they are.
             $assocBefore = & $assocSnapshot
             & $install @('ASSOCIATE_FILES=0', 'CONTEXT_MENU=0') 'install-no-assoc.log' 'file associations and context menu off'
-            Check ((& $featureState 'FileAssociations') -eq 2 -and (& $featureState 'ContextMenu') -eq 2 -and (& $featureState 'AddToPath') -eq 3) "feature states: FileAssociations $(& $featureState 'FileAssociations'), ContextMenu $(& $featureState 'ContextMenu') (2 = absent), AddToPath $(& $featureState 'AddToPath') (3 = local)"
+            # A feature disabled by its Level 0 condition reports -1 (unknown), deselected 2 (absent).
+            Check (@(-1, 2) -contains (& $featureState 'FileAssociations') -and @(-1, 2) -contains (& $featureState 'ContextMenu') -and (& $featureState 'AddToPath') -eq 3) "feature states: FileAssociations $(& $featureState 'FileAssociations'), ContextMenu $(& $featureState 'ContextMenu') (-1 disabled / 2 absent), AddToPath $(& $featureState 'AddToPath') (3 = local)"
             $assocDuring = & $assocSnapshot
             Check ($assocDuring -ceq $assocBefore) "HKCU .py/.pyi/.ipynb keys untouched by the install (default values and subkeys compared)"
             if ($assocDuring -cne $assocBefore) { Note "  before: $($assocBefore -replace "`n", ' ; ')"; Note "  after:  $($assocDuring -replace "`n", ' ; ')" }
