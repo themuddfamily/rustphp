@@ -30,7 +30,9 @@ packaging/
 │   └── build-deb.sh        cargo-deb wrapper; the package metadata is in crates/rustpy/Cargo.toml
 ├── windows/
 │   ├── rustpy.iss          Inno Setup script
-│   └── build.ps1           release build, icon, portable zip and installer
+│   ├── build.ps1           release build, icon, portable zip and installer
+│   ├── rustpy.wxs          WiX v4/v5 MSI source (per user, feature tree)
+│   └── build-msi.ps1       MSI build (needs WiX and WixToolset.UI.wixext)
 └── macos/
     └── build-app.sh        RustPy.app (Info.plist, icon), signing, .dmg, notarization
 scripts/install.sh          per-user install from source (Linux)
@@ -187,6 +189,46 @@ To override the defaults, run `ISCC.exe` by hand with `/DMyAppVersion=…`, `/DB
 `/DOutDir=…`, `/DArch=x86_64|arm64` and `/DIconFile=…`. A `packaging\windows\rustpy.ico` next to
 the script is used automatically. You can also cross-build a portable zip of the Windows
 binary from Linux or WSL with `scripts/build-windows.sh` (see [WINDOWS.md](../WINDOWS.md)).
+
+### MSI (WiX)
+
+`build-msi.ps1 -Target x86_64-pc-windows-msvc` (or `aarch64-…`; `-NoBuild` reuses the
+release binary) builds `target\windows\rustpy-<version>-windows-<arch>.msi` from
+`rustpy.wxs`. It needs WiX 5.0.2 and the matching UI extension, both installed explicitly
+(the script never downloads tools):
+
+```powershell
+dotnet tool install --global wix --version 5.0.2
+wix extension add -g WixToolset.UI.wixext/5.0.2
+```
+
+The MSI installs per user into `%LOCALAPPDATA%\Programs\RustPy` without elevation. The
+interactive installer shows a feature tree (Welcome, features, Ready; no license page):
+
+| Feature | Contents | Default |
+|---|---|---|
+| `Core` | `rustpy.exe`, `THIRD-PARTY-NOTICES.txt`, install marker, Start menu shortcut, *Open with* registration (`Applications\rustpy.exe`) | required |
+| `FileAssociations` | `.py`, `.pyi`, `.ipynb` → `RustPy.Python`, `RustPy.PythonStub`, `RustPy.Notebook` | on |
+| `ContextMenu` | Explorer *Open with RustPy* (files), *Open Folder with RustPy* (folders, backgrounds) | on |
+| `AddToPath` | the install folder appended to the user `PATH` | on |
+
+Silent installs pick features with the standard properties, or with convenience properties
+that switch an optional feature off (feature level 0) whatever `ADDLOCAL` says:
+
+```powershell
+msiexec /i rustpy.msi /qn                                    # everything
+msiexec /i rustpy.msi /qn ADDLOCAL=Core                      # only the IDE and its shortcut
+msiexec /i rustpy.msi /qn ADDLOCAL=Core,ContextMenu,AddToPath  # no file associations
+msiexec /i rustpy.msi /qn ADDLOCAL=ALL REMOVE=FileAssociations # the same
+msiexec /i rustpy.msi /qn ASSOCIATE_FILES=0                  # the same
+msiexec /i rustpy.msi /qn ASSOCIATE_FILES=0 CONTEXT_MENU=0 ADD_TO_PATH=0
+msiexec /x rustpy.msi /qn                                    # uninstall
+```
+
+Upgrades keep the features chosen for the previous MSI version (`MajorUpgrade` migrates
+feature states); the first upgrade from an MSI without features installs the defaults.
+Features can be added or removed later with *Change* in *Installed apps*, or
+`msiexec /i rustpy.msi /qn ADDLOCAL=FileAssociations` / `REMOVE=FileAssociations`.
 
 ## macOS
 

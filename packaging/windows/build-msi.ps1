@@ -1,4 +1,7 @@
 # WiX v4/v5 SDK must be installed explicitly by the release operator; never bootstrap tools.
+# The feature-selection UI needs the matching UI extension, also installed explicitly:
+#   dotnet tool install --global wix --version 5.0.2
+#   wix extension add -g WixToolset.UI.wixext/5.0.2
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][string]$Target,[string]$OutDir="",[switch]$NoBuild)
 $ErrorActionPreference="Stop"
@@ -16,6 +19,8 @@ try {
  $BinDir=Join-Path $TargetDir "$Target\release"
  $Marker=Join-Path $OutDir "rustpy-install.kind"
  Set-Content -LiteralPath $Marker -Value 'msi' -Encoding Ascii
- & wix build (Join-Path $PSScriptRoot "rustpy.wxs") -arch $Arch -d "Version=$MsiVersion" -d "BinDir=$BinDir" -d "Marker=$Marker" -d "Notices=$(Join-Path $Root 'THIRD-PARTY-NOTICES.txt')" -o (Join-Path $OutDir "rustpy-$Version-windows-$Arch.msi")
+ $Extensions=(& wix extension list -g) -join "`n"
+ if($Extensions -notmatch 'WixToolset\.UI\.wixext'){throw "WixToolset.UI.wixext is not installed; run: wix extension add -g WixToolset.UI.wixext/5.0.2"}
+ & wix build (Join-Path $PSScriptRoot "rustpy.wxs") -ext WixToolset.UI.wixext -arch $Arch -d "Version=$MsiVersion" -d "BinDir=$BinDir" -d "Marker=$Marker" -d "Notices=$(Join-Path $Root 'THIRD-PARTY-NOTICES.txt')" -o (Join-Path $OutDir "rustpy-$Version-windows-$Arch.msi")
  if($LASTEXITCODE){throw "WiX failed"}
 } finally {Pop-Location}

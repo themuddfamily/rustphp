@@ -91,14 +91,24 @@ Send back `windows-acceptance-2-summary.txt` (and `windows-acceptance-2-report.j
    (`--action WebPreview.Open`), the page reports back with an Edge WebView2
    user agent, and WebView2's data stays in RustPy's system folder.
 3. **MSI**: when `wix` is installed, builds the MSI from `rustpy.wxs` and the
-   shipped `rustpy.exe`, runs ICE validation (`wix msi validate`), inspects
+   shipped `rustpy.exe` with the `WixToolset.UI.wixext` extension (a global
+   copy matching the WiX version, otherwise `wix extension add` into the
+   temporary folder only), runs ICE validation (`wix msi validate`), inspects
    the package tables through Windows Installer (per-user, associations,
-   shortcut), then installs it per user into the temporary folder and
-   uninstalls it, checking associations, context menu, PATH and shortcut
-   appear and are removed again. The install is skipped (with the manual
-   command printed) when a RustPy installation or per-user
-   `.py`/`.pyi`/`.ipynb` association already exists. Without WiX it prints
-   SKIP and the install command:
+   shortcut, the `Core` / `FileAssociations` / `ContextMenu` / `AddToPath`
+   features, their `ASSOCIATE_FILES` / `CONTEXT_MENU` / `ADD_TO_PATH`
+   conditions, which feature owns each resource, the feature-tree dialog).
+   It then installs it per user into the temporary folder with
+   `ASSOCIATE_FILES=0 CONTEXT_MENU=0`, checks rustpy.exe, the Start menu
+   shortcut, PATH and the feature states, that your `HKCU\Software\Classes`
+   `.py`/`.pyi`/`.ipynb` keys (default values and all subkeys) are unchanged
+   and that no RustPy ProgId or context-menu entry was added, uninstalls it
+   and checks everything is removed and the `.py` keys are identical to
+   before. A second, full install (associations and context menu on) runs
+   only when no per-user `.py`/`.pyi`/`.ipynb` association exists; both are
+   skipped (with the manual command printed) when a RustPy installation
+   already exists. An aborted run uninstalls the test MSI. Without WiX it
+   prints SKIP and the install command:
 
        dotnet tool install --global wix --version 5.0.2
 

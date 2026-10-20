@@ -18,11 +18,13 @@
 #   -KeepTemp           keep the temporary folder for inspection
 #
 # Everything happens in one folder under %TEMP% that is deleted at the end.
-# Browsers run headless with throw-away profiles. The MSI is installed per
-# user into that temporary folder and uninstalled again, only when no RustPy
-# installation or per-user .py/.pyi/.ipynb association exists (otherwise the
-# install step is skipped and the exact manual command is printed); any
-# registry or PATH difference left by the uninstall is reported and restored.
+# Browsers run headless with throw-away profiles. When no RustPy installation
+# exists, the MSI is installed per user into that temporary folder with the
+# file-association and context-menu features off (your .py/.pyi/.ipynb keys are
+# compared before and after) and uninstalled; a second, full install that
+# associates the files runs only when no per-user .py/.pyi/.ipynb association
+# exists (otherwise it is skipped and the exact manual command is printed). Any
+# registry or PATH difference left by an uninstall is reported and restored.
 # Results: windows-acceptance-2-summary.txt and windows-acceptance-2-report.json
 # next to this script; send the summary (or both files) back.
 
@@ -93,7 +95,7 @@ function Quote-Arg([string]$a) {
 # @{ Code; Out (string[]); Err (string[]) }.
 # Ground-truth Python calls print UTF-8 (paths contain a non-ASCII letter);
 # the RustPy helpers run with the environment unchanged (-AsIs).
-function Invoke-Tool([string]$file, [string[]]$arguments, [int]$timeoutMs = 120000, [switch]$AsIs) {
+function Invoke-Tool([string]$file, [string[]]$arguments, [int]$timeoutMs = 120000, [switch]$AsIs, [string]$WorkDir = '') {
     $saved = Save-ConsoleMode
     try {
         $info = New-Object System.Diagnostics.ProcessStartInfo
@@ -101,6 +103,7 @@ function Invoke-Tool([string]$file, [string[]]$arguments, [int]$timeoutMs = 1200
         $info.FileName = $file
         $info.Arguments = (($arguments | ForEach-Object { Quote-Arg $_ }) -join ' ')
         $info.UseShellExecute = $false
+        if ($WorkDir) { $info.WorkingDirectory = $WorkDir }
         $info.CreateNoWindow = $true
         $info.RedirectStandardInput = $true
         $info.RedirectStandardOutput = $true
@@ -128,6 +131,29 @@ function Invoke-Tool([string]$file, [string[]]$arguments, [int]$timeoutMs = 1200
     } finally {
         Restore-ConsoleMode $saved
     }
+}
+# One line per value of an HKCU key and all its subkeys (or "<absent>"), to prove
+# that an install/uninstall left a key exactly as it was.
+function Registry-Snapshot([string]$subKey) {
+    $lines = New-Object System.Collections.Generic.List[string]
+    $walk = {
+        param($key, $name)
+        foreach ($v in @($key.GetValueNames() | Sort-Object)) {
+            $kind = $key.GetValueKind($v)
+            $data = $key.GetValue($v, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            if ($data -is [array]) { $data = ($data | ForEach-Object { "$_" }) -join ',' }
+            $lines.Add("$name [$v] $kind = $data")
+        }
+        foreach ($s in @($key.GetSubKeyNames() | Sort-Object)) {
+            $child = $key.OpenSubKey($s)
+            if ($child) { try { $lines.Add("$name\$s <key>"); & $walk $child "$name\$s" } finally { $child.Close() } }
+            else { $lines.Add("$name\$s <unreadable>") }
+        }
+    }
+    $root = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($subKey)
+    if (-not $root) { return @("$subKey <absent>") }
+    try { $lines.Add("$subKey <key>"); & $walk $root $subKey } finally { $root.Close() }
+    return @($lines)
 }
 # Runs a pack helper that prints one JSON document; returns the parsed object.
 function Invoke-Helper([string]$name, [string[]]$arguments, [int]$timeoutMs) {
@@ -429,10 +455,22 @@ if (-not $wix) {
     $marker = Join-Path $msiDir 'rustpy-install.kind'
     Set-Content -LiteralPath $marker -Value 'msi' -Encoding Ascii
     $msiPath = Join-Path $msiDir "rustpy-$version-windows-x64.msi"
-    $build = Invoke-Tool $wix.Source @('build', $wxs, '-arch', 'x64', '-d', "Version=$version", '-d', "BinDir=$here", '-d', "Marker=$marker", '-d', "Notices=$notices", '-o', $msiPath) 600000
+    # The feature-selection UI comes from the WixToolset.UI.wixext extension, which must
+    # match the WiX version. Use a global copy when there is one; otherwise add it to the
+    # temporary folder only (wix extension add without -g), so nothing outside it changes.
+    $uiExt = 'WixToolset.UI.wixext'
+    $extVersion = if ($wixVersion -match '^(\d+\.\d+\.\d+)') { $Matches[1] } else { '5.0.2' }
+    $extList = Invoke-Tool $wix.Source @('extension', 'list', '-g')
+    if (@($extList.Out | Where-Object { $_ -match ([regex]::Escape($uiExt) + '\s+' + [regex]::Escape($extVersion)) }).Count) {
+        Note "WiX UI extension: $uiExt $extVersion (global)"
+    } else {
+        $extAdd = Invoke-Tool $wix.Source @('extension', 'add', "$uiExt/$extVersion") 600000 -WorkDir $msiDir
+        Check ($extAdd.Code -eq 0) "wix extension add $uiExt/$extVersion (into the temporary folder): exit $($extAdd.Code) $(($extAdd.Out + $extAdd.Err | Select-Object -Last 3) -join ' | ')"
+    }
+    $build = Invoke-Tool $wix.Source @('build', $wxs, '-ext', $uiExt, '-arch', 'x64', '-d', "Version=$version", '-d', "BinDir=$here", '-d', "Marker=$marker", '-d', "Notices=$notices", '-o', $msiPath) 600000 -WorkDir $msiDir
     $build.Out + $build.Err | Out-File -Encoding utf8 (Join-Path $msiDir 'build.txt')
     $built = ($build.Code -eq 0 -and (Test-Path -LiteralPath $msiPath))
-    Check $built "wix build rustpy.wxs -> $(Split-Path -Leaf $msiPath) (exit $($build.Code)) $(($build.Out + $build.Err | Select-Object -Last 4) -join ' | ')"
+    Check $built "wix build rustpy.wxs -ext $uiExt -> $(Split-Path -Leaf $msiPath) (exit $($build.Code)) $(($build.Out + $build.Err | Select-Object -Last 4) -join ' | ')"
     if (-not $built -and (($build.Out + $build.Err) -join ' ') -match 'EULA|OSMF') {
         Note "  this WiX release requires accepting its EULA; to stay on WiX 5 run:  dotnet tool update --global wix --version 5.0.2"
     }
@@ -445,20 +483,27 @@ if (-not $wix) {
         foreach ($l in ($iceErrors + $iceWarnings | Select-Object -First 15)) { Note "  $l" }
 
         # Inspect the package tables through Windows Installer itself.
+        $optional = @('FileAssociations', 'ContextMenu', 'AddToPath')
         try {
             $installer = New-Object -ComObject WindowsInstaller.Installer
             # COM late binding rejects PowerShell-wrapped values (DISP_E_TYPEMISMATCH):
             # pass plain [string]/[int] arguments.
             $db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, [object[]]@([string]$msiPath, [int]0))
+            # Returns one string per row: the first $cols columns joined with '|'.
             $query = {
-                param($sql)
+                param($sql, [int]$cols = 1)
                 $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, [object[]]@([string]$sql))
                 [void]$view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
                 $rows = @()
                 while ($true) {
                     $rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
                     if (-not $rec) { break }
-                    $rows += $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, [object[]]@([int]1))
+                    $vals = @()
+                    for ($i = 1; $i -le $cols; $i++) {
+                        $vals += [string]$rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, [object[]]@([int]$i))
+                    }
+                    [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($rec)
+                    $rows += ($vals -join '|')
                 }
                 [void]$view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null)
                 [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
@@ -476,6 +521,35 @@ if (-not $wix) {
             Check (@($files | Where-Object { $_ -match 'rustpy\.exe' }).Count -eq 1) "rustpy.exe is in the File table ($($files -join ', '))"
             $shortcuts = & $query 'SELECT `Name` FROM `Shortcut`'
             Check (@($shortcuts).Count -ge 1) "Start menu shortcut in the package ($($shortcuts -join ', '))"
+
+            # Features: a required Core (no "absent" choice) and three optional children.
+            $features = @{}
+            foreach ($r in @(& $query 'SELECT `Feature`, `Feature_Parent`, `Level`, `Attributes` FROM `Feature`' 4)) {
+                $f = $r -split '\|'; $features[$f[0]] = @{ Parent = $f[1]; Level = $f[2]; Attributes = [int]("0$($f[3])") }
+            }
+            Note "  Feature table: $(($features.Keys | Sort-Object | ForEach-Object { "$_(parent=$($features[$_].Parent), level=$($features[$_].Level), attributes=$($features[$_].Attributes))" }) -join '; ')"
+            $core = $features['Core']
+            Check ($core -and -not $core.Parent -and $core.Level -eq '1' -and ($core.Attributes -band 16)) "feature Core: top level, installed by default, cannot be deselected (UIDisallowAbsent)"
+            $badOptional = @($optional | Where-Object { $o = $features[$_]; -not ($o -and $o.Parent -eq 'Core' -and $o.Level -eq '1' -and -not ($o.Attributes -band 16)) })
+            Check (-not $badOptional.Count) "optional features under Core, on by default and deselectable: $($optional -join ', ') $(if ($badOptional.Count) { "(wrong: $($badOptional -join ', '))" })"
+            $conditions = @(& $query 'SELECT `Feature_`, `Level`, `Condition` FROM `Condition`' 3)
+            $props = @{ FileAssociations = 'ASSOCIATE_FILES'; ContextMenu = 'CONTEXT_MENU'; AddToPath = 'ADD_TO_PATH' }
+            $missingCond = @($optional | Where-Object { $o = $_; -not @($conditions | Where-Object { $c = $_ -split '\|'; $c[0] -eq $o -and $c[1] -eq '0' -and $c[2] -match $props[$o] }).Count })
+            Check (-not $missingCond.Count) "convenience properties disable the features (Condition table: $($conditions -join '; '))"
+            # Each resource belongs to the right feature.
+            $regFeat = @(& $query 'SELECT `Registry`.`Key`, `FeatureComponents`.`Feature_` FROM `Registry`, `FeatureComponents` WHERE `Registry`.`Component_` = `FeatureComponents`.`Component_`' 2)
+            $wrongAssoc = @($regFeat | Where-Object { $k, $f = $_ -split '\|'; ($k -match '(^|\\)(\.(py|pyi|ipynb)|RustPy\.(Python|PythonStub|Notebook))(\\|$)') -and $f -ne 'FileAssociations' })
+            $assocRows = @($regFeat | Where-Object { ($_ -split '\|')[0] -match '(^|\\)\.(py|pyi|ipynb)$' })
+            Check ($assocRows.Count -ge 3 -and -not $wrongAssoc.Count) "the .py/.pyi/.ipynb associations and ProgIds belong to FileAssociations $(if ($wrongAssoc.Count) { "(wrong: $($wrongAssoc -join ', '))" })"
+            $menuRows = @($regFeat | Where-Object { ($_ -split '\|')[0] -match '\\shell\\RustPy(\\|$)' })
+            Check ($menuRows.Count -ge 6 -and -not @($menuRows | Where-Object { ($_ -split '\|')[1] -ne 'ContextMenu' }).Count) "the Explorer context menu keys belong to ContextMenu ($($menuRows.Count) values)"
+            $envRows = @(& $query 'SELECT `Environment`.`Name`, `FeatureComponents`.`Feature_` FROM `Environment`, `FeatureComponents` WHERE `Environment`.`Component_` = `FeatureComponents`.`Component_`' 2)
+            Check ($envRows.Count -ge 1 -and -not @($envRows | Where-Object { ($_ -split '\|')[1] -ne 'AddToPath' }).Count) "the PATH entry belongs to AddToPath ($($envRows -join ', '))"
+            $coreRows = @(& $query 'SELECT `Shortcut`.`Name`, `FeatureComponents`.`Feature_` FROM `Shortcut`, `FeatureComponents` WHERE `Shortcut`.`Component_` = `FeatureComponents`.`Component_`' 2)
+            $coreRows += @(& $query 'SELECT `File`.`FileName`, `FeatureComponents`.`Feature_` FROM `File`, `FeatureComponents` WHERE `File`.`Component_` = `FeatureComponents`.`Component_`' 2)
+            Check ($coreRows.Count -ge 2 -and -not @($coreRows | Where-Object { ($_ -split '\|')[1] -ne 'Core' }).Count) "rustpy.exe, the notices and the Start menu shortcut belong to Core ($($coreRows -join ', '))"
+            $dialogs = @(& $query 'SELECT `Dialog` FROM `Dialog`')
+            Check (@($dialogs | Where-Object { $_ -eq 'CustomizeDlg' }).Count -eq 1) "interactive installs offer the feature tree (CustomizeDlg in the Dialog table)"
         } catch { Note "FAIL  could not inspect the MSI tables: $_"; $fails++ }
         finally {
             # Release Windows Installer's handle on the .msi so the temporary folder can be removed.
@@ -488,50 +562,56 @@ if (-not $wix) {
         $upgradeCode = '{418E653B-A5FC-4AA9-82F3-25A3AADF7EA4}'
         $installer = New-Object -ComObject WindowsInstaller.Installer
         $related = { @($installer.RelatedProducts($upgradeCode)) }
+        # Windows Installer feature state of the installed product: 3 local, 2 absent.
+        $featureState = {
+            param($feature)
+            $pc = @(& $related) | Select-Object -First 1
+            if (-not $pc) { return -1 }
+            return [int]$installer.GetType().InvokeMember('FeatureState', 'GetProperty', $null, $installer, [object[]]@([string]$pc, [string]$feature))
+        }
         $classes = 'HKCU:\Software\Classes'
-        $owned = @("HKCU:\Software\RustPy", "$classes\Applications\rustpy.exe", "$classes\*\shell\RustPy", "$classes\Directory\shell\RustPy", "$classes\Directory\Background\shell\RustPy", "$classes\RustPy.Python", "$classes\RustPy.PythonStub", "$classes\RustPy.Notebook")
+        $progIds = @("$classes\RustPy.Python", "$classes\RustPy.PythonStub", "$classes\RustPy.Notebook")
+        $menuKeys = @("$classes\*\shell\RustPy", "$classes\Directory\shell\RustPy", "$classes\Directory\Background\shell\RustPy")
+        $owned = @("HKCU:\Software\RustPy", "$classes\Applications\rustpy.exe") + $menuKeys + $progIds
         $assoc = @("$classes\.py", "$classes\.pyi", "$classes\.ipynb")
+        $assocSub = @('Software\Classes\.py', 'Software\Classes\.pyi', 'Software\Classes\.ipynb')
+        $assocSnapshot = { @($assocSub | ForEach-Object { Registry-Snapshot $_ }) -join "`n" }
         $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RustPy.lnk'
         $blockers = @()
         if ((& $related).Count) { $blockers += "a RustPy MSI is already installed" }
-        foreach ($k in $owned + $assoc) { if (Test-Path -LiteralPath $k) { $blockers += "$k exists" } }
+        foreach ($k in $owned) { if (Test-Path -LiteralPath $k) { $blockers += "$k exists" } }
         if (Test-Path -LiteralPath $shortcut) { $blockers += "$shortcut exists" }
+        $assocBlockers = @($assoc | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { "$_ exists" })
         $installDir = Join-Path $tmp 'msi-install\RustPy'
         $manual = "msiexec /i `"$msiPath`" /qn INSTALLFOLDER=`"$installDir`""
-        if ($SkipMsiInstall) {
-            Skip "MSI install/uninstall (-SkipMsiInstall). Manual test: $manual   then   msiexec /x `"$msiPath`" /qn"
-        } elseif ($blockers.Count) {
-            Skip "MSI install/uninstall: would touch your existing setup ($($blockers -join '; ')). Manual test: $manual   then   msiexec /x `"$msiPath`" /qn"
-        } else {
-            $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
-            $pathBefore = $envKey.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-            $pathKind = if ($null -ne $pathBefore) { $envKey.GetValueKind('Path') } else { $null }
-            $programs = Join-Path $env:LOCALAPPDATA 'Programs'
-            $programsExisted = Test-Path -LiteralPath $programs
-            $msiInstalled = $true
-            $inst = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msiPath`"", '/qn', '/norestart', "INSTALLFOLDER=`"$installDir`"", '/l*v', "`"$msiDir\install.log`"") -Wait -PassThru
-            Check ($inst.ExitCode -eq 0) "msiexec /i (per user, silent, into the temporary folder): exit $($inst.ExitCode)"
-            $exeInstalled = Join-Path $installDir 'rustpy.exe'
+        $manualNoAssoc = "$manual ASSOCIATE_FILES=0 CONTEXT_MENU=0"
+        $exeInstalled = Join-Path $installDir 'rustpy.exe'
+        # Installs with extra msiexec properties; checks what every install must create.
+        $install = {
+            param([string[]]$props, [string]$log, [string]$what)
+            $script:msiInstalled = $true
+            $inst = Start-Process msiexec.exe -ArgumentList (@('/i', "`"$msiPath`"", '/qn', '/norestart', "INSTALLFOLDER=`"$installDir`"") + $props + @('/l*v', "`"$msiDir\$log`"")) -Wait -PassThru
+            Check ($inst.ExitCode -eq 0) "msiexec /i $($props -join ' ') ($what; per user, silent, into the temporary folder): exit $($inst.ExitCode)"
             Check (Test-Path -LiteralPath $exeInstalled) "rustpy.exe installed at $exeInstalled"
             Check ((& $related).Count -eq 1) "the product is registered with Windows Installer"
+            Check ((& $featureState 'Core') -eq 3) "feature Core is installed (state $(& $featureState 'Core'))"
             $kind = (Get-ItemProperty -LiteralPath 'HKCU:\Software\RustPy' -ErrorAction SilentlyContinue).InstallKind
             Check ($kind -eq 'msi') "HKCU\Software\RustPy InstallKind = $kind"
-            $pyProg = (Get-Item -LiteralPath "$classes\.py" -ErrorAction SilentlyContinue).GetValue('')
-            Check ($pyProg -eq 'RustPy.Python') ".py is associated with RustPy.Python ($pyProg)"
-            $openCmd = (Get-Item -LiteralPath "$classes\RustPy.Python\shell\open\command" -ErrorAction SilentlyContinue).GetValue('')
-            Check ("$openCmd".ToLowerInvariant().Contains((Norm $exeInstalled))) ".py open command runs the installed rustpy.exe: $openCmd"
-            $ctx = (Get-Item -LiteralPath "$classes\*\shell\RustPy\command" -ErrorAction SilentlyContinue).GetValue('')
-            Check ("$ctx".ToLowerInvariant().Contains((Norm $exeInstalled))) "Explorer context menu 'Open with RustPy': $ctx"
-            $pathNow = $envKey.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-            Check ("$pathNow".ToLowerInvariant().Contains((Norm $installDir))) "the install folder was appended to your user PATH"
             Check (Test-Path -LiteralPath $shortcut) "Start menu shortcut created"
-
-            $un = Start-Process msiexec.exe -ArgumentList @('/x', "`"$msiPath`"", '/qn', '/norestart', '/l*v', "`"$msiDir\uninstall.log`"") -Wait -PassThru
+            $openWith = (Get-Item -LiteralPath "$classes\Applications\rustpy.exe\shell\open\command" -ErrorAction SilentlyContinue).GetValue('')
+            Check ("$openWith".ToLowerInvariant().Contains((Norm $exeInstalled))) "RustPy is registered for 'Open with' lists: $openWith"
+            $pathNow = $envKey.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            Check ("$pathNow".ToLowerInvariant().Contains((Norm $installDir))) "the install folder was appended to your user PATH (AddToPath state $(& $featureState 'AddToPath'))"
+        }
+        # Uninstalls and checks that everything is gone; restores PATH and leftovers.
+        $uninstall = {
+            param([string]$log)
+            $un = Start-Process msiexec.exe -ArgumentList @('/x', "`"$msiPath`"", '/qn', '/norestart', '/l*v', "`"$msiDir\$log`"") -Wait -PassThru
             Check ($un.ExitCode -eq 0) "msiexec /x: exit $($un.ExitCode)"
-            $msiInstalled = ($un.ExitCode -ne 0)
+            $script:msiInstalled = ($un.ExitCode -ne 0)
             Check ((& $related).Count -eq 0) "the product is no longer registered"
-            $leftKeys = @($owned + $assoc | Where-Object { Test-Path -LiteralPath $_ })
-            Check (-not $leftKeys.Count) "all RustPy registry keys and associations removed ($($leftKeys -join ', '))"
+            $leftKeys = @($owned | Where-Object { Test-Path -LiteralPath $_ })
+            Check (-not $leftKeys.Count) "all RustPy registry keys removed ($($leftKeys -join ', '))"
             Check (-not (Test-Path -LiteralPath $exeInstalled) -and -not (Test-Path -LiteralPath $installDir)) "install folder removed"
             Check (-not (Test-Path -LiteralPath $shortcut)) "Start menu shortcut removed"
             $pathAfter = $envKey.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
@@ -543,8 +623,54 @@ if (-not $wix) {
             }
             foreach ($k in $leftKeys) { Remove-Item -LiteralPath $k -Recurse -Force -ErrorAction SilentlyContinue; Note "  removed leftover $k" }
             if ($programsExisted -and -not (Test-Path -LiteralPath $programs)) { New-Item -ItemType Directory -Force $programs | Out-Null; Note "  re-created $programs" }
+        }
+        if ($SkipMsiInstall) {
+            Skip "MSI install/uninstall (-SkipMsiInstall). Manual test: $manualNoAssoc   then   msiexec /x `"$msiPath`" /qn"
+        } elseif ($blockers.Count) {
+            Skip "MSI install/uninstall: would touch your existing setup ($($blockers -join '; ')). Manual test: $manualNoAssoc   then   msiexec /x `"$msiPath`" /qn"
+        } else {
+            $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+            $pathBefore = $envKey.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $pathKind = if ($null -ne $pathBefore) { $envKey.GetValueKind('Path') } else { $null }
+            $programs = Join-Path $env:LOCALAPPDATA 'Programs'
+            $programsExisted = Test-Path -LiteralPath $programs
+
+            # (a) Associations and context menu deselected: your .py/.pyi/.ipynb keys
+            # (default value and every subkey) must stay exactly as they are.
+            $assocBefore = & $assocSnapshot
+            & $install @('ASSOCIATE_FILES=0', 'CONTEXT_MENU=0') 'install-no-assoc.log' 'file associations and context menu off'
+            Check ((& $featureState 'FileAssociations') -eq 2 -and (& $featureState 'ContextMenu') -eq 2 -and (& $featureState 'AddToPath') -eq 3) "feature states: FileAssociations $(& $featureState 'FileAssociations'), ContextMenu $(& $featureState 'ContextMenu') (2 = absent), AddToPath $(& $featureState 'AddToPath') (3 = local)"
+            $assocDuring = & $assocSnapshot
+            Check ($assocDuring -ceq $assocBefore) "HKCU .py/.pyi/.ipynb keys untouched by the install (default values and subkeys compared)"
+            if ($assocDuring -cne $assocBefore) { Note "  before: $($assocBefore -replace "`n", ' ; ')"; Note "  after:  $($assocDuring -replace "`n", ' ; ')" }
+            $presentProg = @($progIds | Where-Object { Test-Path -LiteralPath $_ })
+            Check (-not $presentProg.Count) "no RustPy ProgId registered ($($presentProg -join ', '))"
+            $presentMenu = @($menuKeys | Where-Object { Test-Path -LiteralPath $_ })
+            Check (-not $presentMenu.Count) "no Explorer context menu entry added ($($presentMenu -join ', '))"
+            & $uninstall 'uninstall-no-assoc.log'
+            Check ((& $assocSnapshot) -ceq $assocBefore) "HKCU .py/.pyi/.ipynb keys identical to before after the uninstall"
+
+            # (b) Default install with every feature: only when no per-user association exists.
+            if ($assocBlockers.Count) {
+                Skip "MSI install with file associations: would change your associations ($($assocBlockers -join '; ')). Manual test: $manual   then   msiexec /x `"$msiPath`" /qn"
+            } elseif (-not $msiInstalled) {
+                & $install @() 'install.log' 'all features'
+                Check ((& $featureState 'FileAssociations') -eq 3 -and (& $featureState 'ContextMenu') -eq 3) "feature states: FileAssociations $(& $featureState 'FileAssociations'), ContextMenu $(& $featureState 'ContextMenu') (3 = local)"
+                $pyProg = (Get-Item -LiteralPath "$classes\.py" -ErrorAction SilentlyContinue).GetValue('')
+                Check ($pyProg -eq 'RustPy.Python') ".py is associated with RustPy.Python ($pyProg)"
+                $openCmd = (Get-Item -LiteralPath "$classes\RustPy.Python\shell\open\command" -ErrorAction SilentlyContinue).GetValue('')
+                Check ("$openCmd".ToLowerInvariant().Contains((Norm $exeInstalled))) ".py open command runs the installed rustpy.exe: $openCmd"
+                $ctx = (Get-Item -LiteralPath "$classes\*\shell\RustPy\command" -ErrorAction SilentlyContinue).GetValue('')
+                Check ("$ctx".ToLowerInvariant().Contains((Norm $exeInstalled))) "Explorer context menu 'Open with RustPy': $ctx"
+                & $uninstall 'uninstall.log'
+                $leftAssoc = @($assoc | Where-Object { Test-Path -LiteralPath $_ })
+                Check (-not $leftAssoc.Count) "the .py/.pyi/.ipynb associations removed ($($leftAssoc -join ', '))"
+                foreach ($k in $leftAssoc) { Remove-Item -LiteralPath $k -Recurse -Force -ErrorAction SilentlyContinue; Note "  removed leftover $k" }
+            }
             $envKey.Close()
         }
+        foreach ($o in @($installer)) { if ($o) { try { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($o) } catch {} } }
+        $installer = $null
     }
 }
 Note ""
