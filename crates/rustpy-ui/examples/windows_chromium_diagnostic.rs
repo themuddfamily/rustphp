@@ -17,7 +17,7 @@
 mod win {
     use rustpy_run::process_owner::ProcessOwner;
     use rustpy_settings::web_browsers::{Kind, Profile};
-    use rustpy_ui::web_browser_workspace::detect_program;
+    use rustpy_ui::web_browser_workspace::{detect_program, redirect_message, redirected_by};
     use serde_json::{json, Value};
     use std::{
         collections::BTreeMap,
@@ -235,6 +235,14 @@ mod win {
                                  "configured": template.program}));
                 continue;
             };
+            // An Image File Execution Options Debugger (MSEdgeRedirect) runs
+            // instead of the browser in every mode: nothing to diagnose.
+            if let Some(debugger) = redirected_by(&program) {
+                runs.push(json!({"browser": browser, "program": program,
+                                 "redirected_by": debugger,
+                                 "skipped": redirect_message(&template.name, &debugger)}));
+                continue;
+            }
             for (mode, name, _) in MODES.iter().filter(|m| modes.contains(&m.0)) {
                 index += 1;
                 eprintln!("[{index}] {browser} {name}");
@@ -923,6 +931,12 @@ mod win {
         let mut by_browser: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
         for run in runs {
             let Some(mode) = run["mode"].as_str() else {
+                if let Some(reason) = run["skipped"].as_str() {
+                    out.insert(
+                        run["browser"].as_str().unwrap_or_default().to_string(),
+                        json!({"skipped": reason}),
+                    );
+                }
                 continue;
             };
             by_browser

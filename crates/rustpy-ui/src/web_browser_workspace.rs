@@ -1,6 +1,6 @@
 //! Pure browser launch and URL planning, shared by editor and Open URL consumers.
 use rustpy_settings::web_browsers::{Kind, Profile};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[derive(Debug, PartialEq, Eq)]
 pub enum Launch {
     System(String),
@@ -143,10 +143,7 @@ pub fn detect_program(profile: &Profile) -> Option<PathBuf> {
     } else {
         format!("{configured}.exe")
     };
-    let reg = std::env::var_os("SystemRoot")
-        .map(|root| PathBuf::from(root).join("System32").join("reg.exe"))
-        .filter(|reg| reg.is_file())
-        .unwrap_or_else(|| PathBuf::from("reg.exe"));
+    let reg = reg_exe();
     for hive in ["HKCU", "HKLM"] {
         let key =
             format!("{hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{image}");
@@ -170,6 +167,172 @@ pub fn detect_program(profile: &Profile) -> Option<PathBuf> {
 #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
 pub fn detect_program(_profile: &Profile) -> Option<PathBuf> {
     None
+}
+#[cfg(windows)]
+fn reg_exe() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join("System32").join("reg.exe"))
+        .filter(|reg| reg.is_file())
+        .unwrap_or_else(|| PathBuf::from("reg.exe"))
+}
+/// What the settings page shows for a browser entry: the resolved program
+/// and, on Windows, the Image File Execution Options `Debugger` that Windows
+/// starts instead of it (MSEdgeRedirect registers one for `msedge.exe`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Detected {
+    pub program: Option<PathBuf>,
+    pub redirected_by: Option<String>,
+}
+pub fn detect(profile: &Profile) -> Detected {
+    let program = detect_program(profile);
+    let configured = PathBuf::from(profile.program.trim().trim_matches('"'));
+    let redirected_by = redirected_by(program.as_deref().unwrap_or(&configured));
+    Detected {
+        program,
+        redirected_by,
+    }
+}
+/// [`detect`] for per-frame UI: Windows detection runs `reg.exe`, so results
+/// are kept per (kind, configured program) for the session there.
+pub fn detect_cached(profile: &Profile) -> Detected {
+    if !cfg!(windows) {
+        return detect(profile);
+    }
+    type Cache = std::sync::Mutex<std::collections::HashMap<(String, String), Detected>>;
+    static CACHE: std::sync::LazyLock<Cache> = std::sync::LazyLock::new(Default::default);
+    let key = (format!("{:?}", profile.kind), profile.program.clone());
+    if let Some(found) = CACHE.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
+        return found;
+    }
+    let found = detect(profile);
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.insert(key, found.clone());
+    }
+    found
+}
+/// The Image File Execution Options `Debugger` Windows runs in place of
+/// `program` (matched by image name, e.g. `msedge.exe`): `CreateProcess`
+/// then starts `<debugger> "<program>" <args>` instead. That is a deliberate
+/// system setting (MSEdgeRedirect hands Edge launches to the default
+/// browser); RustPy respects it and reports it.
+#[cfg(windows)]
+pub fn redirected_by(program: &Path) -> Option<String> {
+    let image = program.file_name()?.to_str()?;
+    let image = if image.to_ascii_lowercase().ends_with(".exe") {
+        image.to_string()
+    } else {
+        format!("{image}.exe")
+    };
+    let key = format!(
+        "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\{image}"
+    );
+    let output = rustpy_project::probe::probe_output(
+        &reg_exe(),
+        &["query", &key, "/s"],
+        std::time::Duration::from_secs(3),
+    )?;
+    ifeo_debugger(&String::from_utf8_lossy(&output), program)
+}
+#[cfg(not(windows))]
+pub fn redirected_by(_program: &Path) -> Option<String> {
+    None
+}
+/// The message shown when `browser`'s launches are redirected by `debugger`.
+pub fn redirect_message(browser: &str, debugger: &str) -> String {
+    format!(
+        "{browser} launches are redirected by {} (Image File Execution Options); \
+         RustPy cannot open pages in {browser} on this machine.",
+        debugger_name(debugger)
+    )
+}
+/// The file name of the program in an IFEO `Debugger` command line, which
+/// may be quoted and carry arguments.
+pub fn debugger_name(debugger: &str) -> String {
+    let debugger = debugger.trim();
+    let program = if let Some(rest) = debugger.strip_prefix('"') {
+        rest.split('"').next().unwrap_or(rest)
+    } else {
+        match debugger.to_ascii_lowercase().find(".exe") {
+            Some(end) => &debugger[..end + 4],
+            None => debugger.split_whitespace().next().unwrap_or(debugger),
+        }
+    };
+    program
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(program)
+        .to_string()
+}
+/// The `Debugger` of an IFEO image key as `reg query <key> /s` prints it.
+/// With a non-zero `UseFilter` on the image key, a direct subkey whose
+/// `FilterFullPath` names `program` applies first; otherwise (or when no
+/// filter matches) the image key's own `Debugger` does.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ifeo_debugger(output: &str, program: &Path) -> Option<String> {
+    let mut keys: Vec<(&str, Vec<(&str, &str)>)> = Vec::new();
+    for line in output.lines() {
+        if line.starts_with("HKEY_") {
+            keys.push((line.trim(), Vec::new()));
+        } else if let (Some((_, values)), Some(value)) = (keys.last_mut(), reg_value(line)) {
+            values.push(value);
+        }
+    }
+    let value = |values: &[(&str, &str)], name: &str| {
+        values
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, data)| data.trim_matches('\0').trim())
+            .filter(|data| !data.is_empty())
+            .map(str::to_string)
+    };
+    let ((root, own), subkeys) = keys.split_first()?;
+    let filtered = value(own, "UseFilter").is_some_and(|flag| {
+        let flag = flag.to_ascii_lowercase();
+        flag.strip_prefix("0x")
+            .map_or_else(
+                || flag.parse::<u64>().ok(),
+                |hex| u64::from_str_radix(hex, 16).ok(),
+            )
+            .is_some_and(|flag| flag != 0)
+    });
+    if filtered {
+        let normal = |path: &str| {
+            path.trim()
+                .trim_matches('"')
+                .replace('/', "\\")
+                .to_lowercase()
+        };
+        let wanted = normal(&program.to_string_lossy());
+        let direct = |key: &str| {
+            key.get(root.len()..)
+                .and_then(|rest| rest.strip_prefix('\\'))
+                .is_some_and(|name| !name.is_empty() && !name.contains('\\'))
+                && key[..root.len()].eq_ignore_ascii_case(root)
+        };
+        let matched = subkeys
+            .iter()
+            .filter(|(key, _)| direct(key))
+            .filter(|(_, values)| {
+                value(values, "FilterFullPath").is_some_and(|p| normal(&p) == wanted)
+            })
+            .find_map(|(_, values)| value(values, "Debugger"));
+        if matched.is_some() {
+            return matched;
+        }
+    }
+    value(own, "Debugger")
+}
+/// One `    Name    REG_TYPE    Data` line of `reg query` output.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn reg_value(line: &str) -> Option<(&str, &str)> {
+    if !line.starts_with("    ") {
+        return None;
+    }
+    let line = line.trim_start();
+    let at = line.find("    REG_")?;
+    let (name, rest) = (&line[..at], &line[at + 4..]);
+    let data = rest.find("    ").map_or("", |end| &rest[end..]);
+    Some((name, data.trim()))
 }
 /// The `(Default)` value of an App Paths key as `reg query <key> /ve` prints
 /// it: optionally quoted, `REG_EXPAND_SZ` values with `%VARIABLE%`s expanded.
@@ -313,6 +476,71 @@ mod tests {
             app_paths_default("    (Default)    REG_SZ    \r\n", |_| None),
             None
         );
+    }
+    #[test]
+    fn windows_ifeo_debugger_redirects_are_detected() {
+        let edge = Path::new("C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe");
+        let key = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\msedge.exe";
+        let plain = format!(
+            "\r\n{key}\r\n    Debugger    REG_SZ    \"C:\\Program Files\\MSEdgeRedirect\\MSEdgeRedirect.exe\"\r\n\r\n"
+        );
+        let debugger = ifeo_debugger(&plain, edge).unwrap();
+        assert_eq!(
+            debugger,
+            "\"C:\\Program Files\\MSEdgeRedirect\\MSEdgeRedirect.exe\""
+        );
+        assert_eq!(debugger_name(&debugger), "MSEdgeRedirect.exe");
+        assert_eq!(
+            redirect_message("Edge", &debugger),
+            "Edge launches are redirected by MSEdgeRedirect.exe (Image File Execution \
+             Options); RustPy cannot open pages in Edge on this machine."
+        );
+        // MSEdgeRedirect's filtered registration: the image key only sets
+        // UseFilter; a subkey names the exact Edge executable.
+        let filtered = format!(
+            "\r\n{key}\r\n    UseFilter    REG_DWORD    0x1\r\n\r\n\
+             {key}\\0\r\n    Debugger    REG_SZ    C:\\Program Files\\MSEdgeRedirect\\MSEdgeRedirect.exe --ifeo\r\n    \
+             FilterFullPath    REG_SZ    c:\\program files (x86)\\microsoft\\edge\\application\\MSEDGE.EXE\r\n\r\n\
+             {key}\\MSER\r\n    Debugger    REG_SZ    C:\\Other\\other.exe\r\n    \
+             FilterFullPath    REG_SZ    C:\\Elsewhere\\msedge.exe\r\n\r\n"
+        );
+        let debugger = ifeo_debugger(&filtered, edge).unwrap();
+        assert_eq!(
+            debugger,
+            "C:\\Program Files\\MSEdgeRedirect\\MSEdgeRedirect.exe --ifeo"
+        );
+        assert_eq!(debugger_name(&debugger), "MSEdgeRedirect.exe");
+        assert_eq!(
+            ifeo_debugger(&filtered, Path::new("C:\\Elsewhere\\msedge.exe")).as_deref(),
+            Some("C:\\Other\\other.exe")
+        );
+        assert_eq!(
+            ifeo_debugger(&filtered, Path::new("D:\\Portable\\msedge.exe")),
+            None,
+            "a filter for another path does not apply"
+        );
+        // Filters are ignored without UseFilter; nested keys are not filters.
+        let unfiltered = filtered.replace("0x1", "0x0");
+        assert_eq!(ifeo_debugger(&unfiltered, edge), None);
+        let nested = format!(
+            "{key}\r\n    UseFilter    REG_DWORD    0x1\r\n\r\n{key}\\0\\deeper\r\n    \
+             Debugger    REG_SZ    x.exe\r\n    FilterFullPath    REG_SZ    {}\r\n",
+            edge.display()
+        );
+        assert_eq!(ifeo_debugger(&nested, edge), None);
+        // Image keys with unrelated options, empty values or no key at all.
+        let options = format!(
+            "{key}\r\n    MitigationOptions    REG_BINARY    0001\r\n    Debugger    REG_SZ    \r\n"
+        );
+        assert_eq!(ifeo_debugger(&options, edge), None);
+        assert_eq!(
+            ifeo_debugger(
+                "ERROR: The system was unable to find the specified registry key or value.\r\n",
+                edge
+            ),
+            None
+        );
+        assert_eq!(debugger_name("C:\\Tools\\redirect"), "redirect");
     }
     #[test]
     fn active_and_credential_urls_are_rejected() {

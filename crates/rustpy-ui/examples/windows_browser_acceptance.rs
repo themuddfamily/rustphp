@@ -12,7 +12,9 @@
 //! about 20 seconds and closes itself).
 
 use rustpy_settings::web_browsers::{Kind, Profile};
-use rustpy_ui::web_browser_workspace::{launch, validated_url, Launch};
+use rustpy_ui::web_browser_workspace::{
+    launch, redirect_message, redirected_by, validated_url, Launch,
+};
 use rustpy_ui::web_preview_server::Server;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -79,6 +81,7 @@ fn main() {
                 "program": program,
                 "absolute": program.is_absolute(),
                 "exists": program.is_file(),
+                "redirected_by": redirected_by(&program),
             }),
             Ok(Launch::System(url)) => json!({"system": url}),
             Err(e) => json!({"error": e}),
@@ -125,11 +128,20 @@ fn main() {
     );
     let mut runs = Vec::new();
     let mut first_available = None;
+    let mut redirected = Vec::new();
     for kind in [Kind::Edge, Kind::Chrome, Kind::Firefox] {
         let name = Profile::template(kind).name;
         let exists = detection[&name]["exists"].as_bool().unwrap_or(false);
         if !exists {
             runs.push(json!({"browser": name, "skipped": "not installed"}));
+            continue;
+        }
+        // An Image File Execution Options Debugger (MSEdgeRedirect) starts
+        // instead of the browser: the user's choice, reported as a skip.
+        if let Some(debugger) = detection[&name]["redirected_by"].as_str() {
+            let reason = redirect_message(&name, debugger);
+            runs.push(json!({"browser": name, "skipped": reason, "redirected_by": debugger}));
+            redirected.push(reason);
             continue;
         }
         first_available.get_or_insert(kind);
@@ -149,6 +161,8 @@ fn main() {
         let mut run = open_and_stop(kind, &work, "open-url", &url, &seen, |path| path == target);
         run["expected_target"] = json!(target);
         report.insert("open_url".into(), run);
+    } else if !redirected.is_empty() {
+        report.insert("open_url_skipped".into(), json!(redirected.join(" ")));
     }
     drop(server);
 
