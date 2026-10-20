@@ -60,6 +60,36 @@ jobs:
           packaging/windows/build.ps1 -Target '${{ matrix.target }}'
           packaging/windows/build-msi.ps1 -Target '${{ matrix.target }}' -NoBuild
           Get-ChildItem target/windows -File | Where-Object Extension -in '.exe','.msi','.zip' | ForEach-Object { $h=(Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(); "$h  $($_.Name)" } | Set-Content target/windows/SHA256SUMS
+      # Microsoft Store package: unsigned (the Store signs it), identity placeholders from
+      # packaging/windows/msix/identity.env unless the RUSTPY_MSIX_* variables are set
+      # from the Partner Center product identity. makeappx comes with the runner's SDK.
+      - name: MSIX package (Microsoft Store)
+        shell: pwsh
+        run: packaging/windows/build-msix.ps1 -Target '${{ matrix.target }}' -NoBuild
+      - uses: actions/upload-artifact@v4
+        with:
+          name: msix-${{ matrix.target }}
+          path: target/msix/*.msix
+          if-no-files-found: error
+  msix-bundle:
+    if: ${{ false }}
+    needs: windows
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: msix-*
+          path: target/msix
+          merge-multiple: true
+      # x64 + arm64 in one .msixbundle, uploaded unsigned to Partner Center.
+      - shell: pwsh
+        run: packaging/windows/build-msix.ps1 -Bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: msixbundle
+          path: target/msix/*.msixbundle
+          if-no-files-found: error
   macos:
     if: ${{ false }}
     runs-on: macos-14

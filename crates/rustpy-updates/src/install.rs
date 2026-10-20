@@ -174,6 +174,9 @@ pub fn prepare(
     directory: &Path,
     owner: &UpdateOwner,
 ) -> Result<PreparedUpdate, String> {
+    if platform.install.updates_managed_externally() {
+        return Err(crate::STORE_UPDATES_MESSAGE.into());
+    }
     if platform.os == crate::Os::MacOs && platform.install != InstallKind::AppBundle {
         return Err("Install the macOS app bundle from the release page before using automatic installation".into());
     }
@@ -263,6 +266,10 @@ impl PreparedUpdate {
     /// Spawn a detached helper that waits for this process before replacing/installing.
     /// The caller must have already committed its coordinated quit transaction.
     pub fn launch_after_exit(&self) -> Result<(), String> {
+        // A packaged (MSIX) install lives in the read-only WindowsApps folder.
+        if self.install.updates_managed_externally() {
+            return Err(crate::STORE_UPDATES_MESSAGE.into());
+        }
         if self.sha256.len() != 64
             || !self.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
             || !self.artifact.is_file()
@@ -390,6 +397,33 @@ mod tests {
             "\"C:\\project folder\\\\\""
         );
         assert_eq!(windows_argument("a\"b"), "\"a\\\"b\"");
+    }
+    #[test]
+    fn store_installs_refuse_to_stage_or_install_updates() {
+        let release = crate::parse_releases(r#"[{"tag_name": "v9.0.0", "assets": [{"name": "rustpy-9.0.0-windows-x64.msi", "browser_download_url": "https://example.com/a.msi", "size": 1}, {"name": "SHA256SUMS", "browser_download_url": "https://example.com/SHA256SUMS", "size": 1}]}]"#).unwrap().remove(0);
+        let platform = Platform {
+            os: crate::Os::Windows,
+            arch: crate::Arch::X86_64,
+            install: InstallKind::Store,
+        };
+        let directory =
+            std::env::temp_dir().join(format!("rustpy-store-update-{}", std::process::id()));
+        let refused = prepare(&release, &platform, &directory, &UpdateOwner::default());
+        assert_eq!(refused.unwrap_err(), crate::STORE_UPDATES_MESSAGE);
+        assert!(!directory.exists(), "nothing is staged for a Store install");
+        let prepared = PreparedUpdate {
+            version: "9.0.0".into(),
+            artifact: directory.join("a.msi"),
+            executable: directory.join("rustpy.exe"),
+            install: InstallKind::Store,
+            arguments: Vec::new(),
+            binary: false,
+            sha256: "a".repeat(64),
+        };
+        assert_eq!(
+            prepared.launch_after_exit().unwrap_err(),
+            crate::STORE_UPDATES_MESSAGE
+        );
     }
 }
 

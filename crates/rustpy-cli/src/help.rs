@@ -6,6 +6,62 @@ pub fn version_text() -> String {
     format!("RustPy {VERSION}\n")
 }
 
+/// `rustpy --verbose --version`: how this copy was installed and its target, one
+/// `key: value` per line (`install: msix` for Microsoft Store / MSIX installs, whose
+/// updates come from the Store).
+pub fn version_details() -> String {
+    let platform = rustpy_updates::Platform::current();
+    version_details_for(
+        platform.install,
+        rustpy_updates::has_package_identity(),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+}
+
+fn version_details_for(
+    install: rustpy_updates::InstallKind,
+    package_identity: bool,
+    os: &str,
+    arch: &str,
+) -> String {
+    let updates = if install.updates_managed_externally() {
+        "Microsoft Store"
+    } else if install.self_updates() {
+        "RustPy"
+    } else {
+        "package manager"
+    };
+    format!(
+        "install: {}\npackage-identity: {}\nupdates: {updates}\ntarget: {os}-{arch}\n",
+        install.id(),
+        if package_identity { "yes" } else { "no" },
+    )
+}
+
+#[cfg(test)]
+mod version_detail_tests {
+    use super::*;
+    use rustpy_updates::InstallKind;
+
+    #[test]
+    fn verbose_version_reports_the_install_kind_and_update_owner() {
+        let store = version_details_for(InstallKind::Store, true, "windows", "x86_64");
+        assert_eq!(
+            store,
+            "install: msix\npackage-identity: yes\nupdates: Microsoft Store\ntarget: windows-x86_64\n"
+        );
+        let msi = version_details_for(InstallKind::Msi, false, "windows", "aarch64");
+        assert!(
+            msi.starts_with("install: msi\npackage-identity: no\nupdates: RustPy\n"),
+            "{msi}"
+        );
+        let snap = version_details_for(InstallKind::Snap, false, "linux", "x86_64");
+        assert!(snap.contains("updates: package manager"), "{snap}");
+        assert!(version_details().contains("package-identity: "));
+    }
+}
+
 const MAIN: &str = "\
 RustPy {version}: a PyCharm-like Python IDE
 

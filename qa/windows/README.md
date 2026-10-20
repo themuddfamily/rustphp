@@ -119,3 +119,45 @@ Send back `windows-acceptance-2-summary.txt` (and `windows-acceptance-2-report.j
     qa/windows/assemble-pack-2.sh <output dir>
 
 Never run the Windows executables from WSL; copy the folder to Windows.
+
+## MSIX pack: Microsoft Store package
+
+Files: `run-msix-acceptance.ps1`, `rustpy-<version>-windows-x64-test-signed.msix`,
+`rustpy-msix-test.cer` (the throw-away self-signed certificate the package is
+signed with; its subject is the manifest Publisher), `README.md`, `pack-info.txt`.
+
+    powershell -ExecutionPolicy Bypass -File .\run-msix-acceptance.ps1
+    powershell -ExecutionPolicy Bypass -File .\run-msix-acceptance.ps1 -Gui
+
+| Option | Effect |
+| --- | --- |
+| `-Gui` | also open the real RustPy window through the package for a few seconds (screenshot, then it closes itself) |
+| `-MachineCert` | trust the certificate in `LocalMachine\TrustedPeople` (elevated PowerShell) when Windows rejects it from `CurrentUser\TrustedPeople` with 0x800B0109 |
+| `-KeepInstalled` | leave the package and the certificate installed for manual checks (the removal commands are printed) |
+| `-Package <path>` | test another `.msix` |
+
+Sideloading a package needs its signer to be trusted. The script imports the
+test certificate into `CurrentUser\TrustedPeople` (never into a root store),
+installs the package for the current user with `Add-AppxPackage`, checks
+`Get-AppxPackage` (version, status, `WindowsApps` location), the manifest as
+Windows registered it (`.py`/`.pyi`/`.ipynb` file type associations, the
+`rustpy.exe` app execution alias, `runFullTrust`), that `Get-Command rustpy`
+finds the alias in `%LOCALAPPDATA%\Microsoft\WindowsApps`, and runs
+`rustpy --verbose --version` through the alias: it must print
+`install: msix`, `package-identity: yes` and `updates: Microsoft Store`
+(RustPy's own updater is off in Store installs). It then removes the package
+and the certificate, checks the alias is gone and that the default values of
+your `HKCU\Software\Classes\.py`/`.pyi`/`.ipynb` keys and the Explorer
+`UserChoice` keys are identical to before (a package only offers RustPy in
+"Open with" and Settings › Apps › Default apps). It refuses to run when a
+package with the same identity name is already installed. Send back
+`msix-acceptance-summary.txt` (and `msix-acceptance-report.json`).
+
+### Building the pack (Linux/WSL)
+
+    qa/windows/assemble-msix-pack.sh <output dir>          # x64; add arm64 for arm64
+
+It cross-builds `rustpy.exe` with cargo-xwin, packs it with makemsix
+(`packaging/windows/build-msix.sh --sign`; `BUILD_MAKEMSIX=1` builds makemsix
+first) and signs a copy with osslsigncode. Never run the Windows executables
+from WSL; copy the folder to Windows.

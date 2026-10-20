@@ -18,6 +18,7 @@ and per-project files is described in
 | Linux | `rustpy-<version>-linux-<arch>.tar.gz` (the updater's archive layout) | `packaging/linux/build-tar.sh` |
 | Linux sandboxes | Flatpak bundle, classic Snap | `packaging/linux/flatpak/build-flatpak.sh`, `packaging/linux/build-snap.sh` |
 | Windows | `rustpy-<version>-windows-<arch>.msi` | `packaging/windows/build-msi.ps1` (WiX v4/v5) |
+| Windows, Microsoft Store | `rustpy-<version>-windows-<arch>.msix`, `rustpy-<version>-windows.msixbundle` | `packaging/windows/build-msix.sh` (makemsix, Linux/WSL) or `build-msix.ps1` (makeappx, Windows) |
 | Linux, macOS, Windows | all of the above, per architecture | `.github/workflows/release.yml` (manual; its jobs are disabled until a release operator enables them) |
 
 ```
@@ -32,7 +33,10 @@ packaging/
 │   ├── rustpy.iss          Inno Setup script
 │   ├── build.ps1           release build, icon, portable zip and installer
 │   ├── rustpy.wxs          WiX v4/v5 MSI source (per user, feature tree)
-│   └── build-msi.ps1       MSI build (needs WiX and WixToolset.UI.wixext)
+│   ├── build-msi.ps1       MSI build (needs WiX and WixToolset.UI.wixext)
+│   ├── msix/               MSIX manifest template, identity placeholders, logos (Assets/)
+│   ├── build-msix.sh       MSIX from cross-built exes with makemsix; test signing with osslsigncode
+│   └── build-msix.ps1      MSIX and .msixbundle with makeappx; test signing with signtool
 └── macos/
     └── build-app.sh        RustPy.app (Info.plist, icon), signing, .dmg, notarization
 scripts/install.sh          per-user install from source (Linux)
@@ -230,6 +234,88 @@ feature states); the first upgrade from an MSI without features installs the def
 Features can be added or removed later with *Change* in *Installed apps*, or
 `msiexec /i rustpy.msi /qn ADDLOCAL=FileAssociations` / `REMOVE=FileAssociations`.
 
+### MSIX (Microsoft Store)
+
+The Store build is a full-trust desktop package (`runFullTrust`, entry point
+`Windows.FullTrustApplication`, `Windows.Desktop` 10.0.17763.0 or later) of the unmodified
+`rustpy.exe`, for x64 and arm64. The manifest template is
+`packaging/windows/msix/AppxManifest.xml.in`; the logos in `msix/Assets` are rendered from
+`packaging/linux/rustpy.svg` by `msix/generate-assets.py` (only unqualified sizes; scale
+and `targetsize` variants would need a `resources.pri` from makepri.exe).
+
+**Identity placeholders.** `packaging/windows/msix/identity.env` holds placeholder values
+until the Partner Center account exists. After reserving the app name, copy them from
+Partner Center › the app › *Product management › Product identity*:
+
+| identity.env | Manifest | Partner Center field |
+|---|---|---|
+| `IDENTITY_NAME` | `Package/Identity/Name` | *Package/Identity/Name* (e.g. `12345RustPy.RustPy`) |
+| `PUBLISHER` | `Package/Identity/Publisher` | *Package/Identity/Publisher* (`CN=<GUID>`) |
+| `PUBLISHER_DISPLAY_NAME` | `Package/Properties/PublisherDisplayName` | *Package/Properties/PublisherDisplayName* |
+| `DISPLAY_NAME` | `Properties/DisplayName`, `VisualElements/@DisplayName` | the reserved app name |
+
+Each can also be set without editing the file through `RUSTPY_MSIX_IDENTITY_NAME`,
+`RUSTPY_MSIX_PUBLISHER`, `RUSTPY_MSIX_PUBLISHER_DISPLAY_NAME` and
+`RUSTPY_MSIX_DISPLAY_NAME` (for example as CI variables). The package version is the
+`Cargo.toml` version as four parts with the last one 0 (`0.1.0` → `0.1.0.0`), which the
+Store requires; every submission needs a higher version than the last one.
+
+**Building on Linux/WSL** from the cargo-xwin cross builds:
+
+```sh
+cargo xwin build --release --target x86_64-pc-windows-msvc -p rustpy --features native-web-preview
+packaging/windows/cross-build-arm64.sh
+packaging/windows/build-msix.sh                    # every arch with a release rustpy.exe
+packaging/windows/build-msix.sh --arch x64 --sign  # plus a test-signed copy and its .cer
+```
+
+It needs Microsoft's `makemsix` from the [msix-packaging](https://github.com/microsoft/msix-packaging)
+SDK (`MAKEMSIX=/path/makemsix`, on `PATH`, or `--build-makemsix` to clone and build it into
+`target/msix-tools`; the SDK needs CMake 3.29+, the script uses a pip copy when the system
+one is older). makemsix writes the block map (SHA-256 per 64 KB block) and
+`[Content_Types].xml` and validates the manifest against the AppX schemas. On Linux it can
+only write flat bundles, so the `.msixbundle` comes from Windows.
+
+**Building on Windows** with the Windows SDK's makeappx.exe (as `release.yml` does):
+
+```powershell
+packaging\windows\build-msix.ps1 -Target x86_64-pc-windows-msvc -NoBuild
+packaging\windows\build-msix.ps1 -Target x86_64-pc-windows-msvc,aarch64-pc-windows-msvc -NoBuild -Bundle
+packaging\windows\build-msix.ps1 -Target x86_64-pc-windows-msvc -NoBuild -TestSign
+```
+
+**Signing.** Store submissions are uploaded **unsigned**: the Store re-signs them with the
+publisher certificate that matches `PUBLISHER`. Only sideloaded test packages need a
+signature: `--sign` / `-TestSign` create a throw-away self-signed code-signing certificate
+whose subject is exactly the manifest `Publisher`, sign a `*-test-signed.msix` copy
+(osslsigncode 2.6+ on Linux, `apt install osslsigncode`; signtool on Windows) and export
+`rustpy-msix-test.cer`. A tester trusts that certificate in `TrustedPeople` (never a root
+store) before `Add-AppxPackage`; `qa/windows/run-msix-acceptance.ps1` does this and removes
+it again.
+
+**Submission steps** (once the account exists): reserve the name; fill in
+`identity.env`; build the x64 and arm64 packages and the `.msixbundle` (or upload both
+`.msix` files); run the Windows App Certification Kit on a Windows PC
+(`appcert.exe test -appxpackagepath <bundle> -reportoutputpath report.xml`); create a
+submission, upload the bundle under *Packages*, declare the `runFullTrust` restricted
+capability and explain why (an IDE that runs interpreters, terminals and tools), fill in the
+listing (description, screenshots, real artwork if the logo changes), age rating and
+pricing, and submit for certification.
+
+**What differs from the MSI:**
+
+| | MSI | MSIX / Store |
+|---|---|---|
+| Install location | `%LOCALAPPDATA%\Programs\RustPy` | read-only `C:\Program Files\WindowsApps\<package>`; nothing is written beside `rustpy.exe` |
+| `rustpy` in terminals | install folder added to the user `PATH` | app execution alias `%LOCALAPPDATA%\Microsoft\WindowsApps\rustpy.exe` (that folder is on `PATH` by default); no `PATH` edit |
+| `.py`, `.pyi`, `.ipynb` | optional feature that registers RustPy ProgIds | declared file type associations: RustPy is offered in *Open with* and *Settings › Apps › Default apps*; Windows never lets a package take a type over |
+| Explorer *Open Folder with RustPy* | `ContextMenu` feature (registry verbs) | not available: packaged context menus (`desktop4`/`desktop5` `FileExplorerContextMenus`) require a COM `IExplorerCommand` shell-extension DLL, which RustPy does not ship |
+| Updates | RustPy's updater downloads the next `.msi` | the Store updates the package; RustPy detects package identity (`GetCurrentPackageFullName`, falling back to `rustpy-install.kind` = `msix`), never checks or downloads updates itself and says *Updates are managed by the Microsoft Store* in Help › Check for Updates and Settings › Updates |
+| Settings, caches, logs | `%APPDATA%\rustpy` | the same paths; Windows may redirect new `%APPDATA%` files of a packaged app into the package's private `LocalCache`, which is removed on uninstall |
+
+`rustpy --verbose --version` prints the detected install kind (`install: msix`,
+`package-identity: yes`, `updates: Microsoft Store`).
+
 ## macOS
 
 You need the Xcode command line tools for `codesign`, `lipo` and `hdiutil`; `sips`, `iconutil`
@@ -297,6 +383,8 @@ shows the generic program icon for the executable itself. The installer's shortc
    whose jobs are disabled (`if: ${{ false }}`) until a release operator enables them; it
    builds the Linux archives and packages, the Windows installers and the macOS disk image and
    writes their `SHA256SUMS`. The updater needs `SHA256SUMS` attached to the release.
+   Its `msix-bundle` job produces the unsigned `.msixbundle` for the Store submission
+   (see *MSIX (Microsoft Store)*), which is not attached to the GitHub release.
 3. Build the packages on each platform with the scripts above and upload them, for example
    `gh release upload vX.Y.Z target/appimage/*.AppImage target/debian/*.deb`.
 4. Check them. Inspect the `.deb` with `dpkg-deb --info` and `--contents`. Install the setup
