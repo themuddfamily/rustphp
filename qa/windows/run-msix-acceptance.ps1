@@ -73,14 +73,27 @@ function Invoke-Tool([string]$file, [string[]]$arguments, [int]$timeoutMs = 6000
     }
 }
 
+# True when a key and all its subkeys hold no values (Windows leaves such empty
+# .ext keys behind after removing a packaged app's file type entries).
+function Test-EmptyKey($key) {
+    if ($key.ValueCount) { return $false }
+    foreach ($n in $key.GetSubKeyNames()) {
+        $sub = $key.OpenSubKey($n)
+        try { if (-not (Test-EmptyKey $sub)) { return $false } } finally { $sub.Close() }
+    }
+    return $true
+}
+
 # Every value under the HKCU keys that decide what opens .py/.pyi/.ipynb ("<absent>"
-# when a key does not exist), to prove the package left the user's choice alone.
+# when a key does not exist or holds no values), to prove the package left the user's
+# choice alone.
 function Association-Snapshot {
     $lines = New-Object System.Collections.Generic.List[string]
     foreach ($ext in '.py', '.pyi', '.ipynb') {
         foreach ($sub in "Software\Classes\$ext", "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$ext\UserChoice") {
             $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($sub)
             if (-not $key) { $lines.Add("$sub <absent>"); continue }
+            if (Test-EmptyKey $key) { $key.Close(); $lines.Add("$sub <absent>"); continue }
             try {
                 foreach ($n in ($key.GetValueNames() | Sort-Object)) { $lines.Add("$sub [$n] = $($key.GetValue($n))") }
                 # Only the default verb matters here; OpenWithProgids lists every candidate
@@ -219,6 +232,18 @@ if ($KeepInstalled) {
     if ($imported) {
         Remove-Item -LiteralPath "$store\$($cert.Thumbprint)" -ErrorAction SilentlyContinue
         Check (-not (Test-Path "$store\$($cert.Thumbprint)")) "test certificate removed from $store"
+    }
+}
+# Remove empty .ext keys Windows left behind where none existed before the test.
+foreach ($ext in '.py', '.pyi', '.ipynb') {
+    $sub = "Software\Classes\$ext"
+    if ($assocBefore -notcontains "$sub <absent>") { continue }
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($sub)
+    if (-not $key) { continue }
+    $empty = Test-EmptyKey $key; $key.Close()
+    if ($empty) {
+        Remove-Item -LiteralPath "HKCU:\$sub" -Recurse -Force -ErrorAction SilentlyContinue
+        Note "  removed the empty HKCU\$sub key Windows left after uninstalling the package"
     }
 }
 $assocAfter = Association-Snapshot
