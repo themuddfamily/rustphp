@@ -317,7 +317,7 @@ pub fn discover_configured(
         .collect()
 }
 
-fn quote(value: &str) -> String {
+pub(crate) fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 

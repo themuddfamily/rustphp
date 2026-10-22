@@ -8,6 +8,7 @@ description = "RustPHP IDE: deployment to remote servers (local/mounted folders,
 
 [dependencies]
 rustphp-run.workspace = true
+rustphp-project.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 log.workspace = true
@@ -16,4 +17,3 @@ serde_json.workspace = true
 
 [dev-dependencies]
 rustphp-packages.workspace = true
-rustphp-project.workspace = true

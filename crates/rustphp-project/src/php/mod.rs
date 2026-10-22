@@ -1,0 +1,22 @@
+//! PHP CLI interpreters (roadmap §2.13): the model, local discovery, probing,
+//! remote targets with path mappings, and the project language level.
+
+pub mod discovery;
+pub mod language_level;
+pub mod model;
+pub mod probe;
+pub mod project_settings;
+pub mod remote;
+
+pub use discovery::{discover_local, discover_with, DiscoveredPhp, DiscoveryContext, HostOs};
+pub use language_level::PhpLanguageLevel;
+pub use model::{
+    project_store_path, shared_store_path, IniDirective, InterpreterScope, PhpInterpreter,
+    PhpInterpreterList, PhpInterpreters,
+};
+pub use probe::{probe, probe_state, InterpreterState, PhpDebugger, PhpInfo};
+pub use project_settings::PhpProjectSettings;
+pub use remote::{
+    CommandLine, ComposeMode, ComposeTarget, DockerTarget, PathMapping, PhpTarget, SshAuth,
+    SshTarget, VagrantTarget, WslTarget,
+};
