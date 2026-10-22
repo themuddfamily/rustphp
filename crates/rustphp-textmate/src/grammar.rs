@@ -235,6 +235,17 @@ impl Rule {
     }
 }
 
+/// One selector of the root grammar's `injections`: where it matches the
+/// scope stack, the candidates of `rule` are tried besides the innermost
+/// rule's own.
+#[derive(Debug)]
+pub(crate) struct Injection {
+    pub selector: crate::selector::Expr,
+    /// `L:` priority: wins ties with the innermost rule's patterns.
+    pub left: bool,
+    pub rule: RuleId,
+}
+
 /// A pattern of a grammar that cannot be translated for the `regex` crate
 /// (it is skipped while tokenizing).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,6 +267,9 @@ pub struct Grammar {
     pub(crate) rules: Vec<Rule>,
     pub(crate) patterns: Vec<Pattern>,
     pub(crate) root: RuleId,
+    /// The root grammar's injections (those of included grammars do not
+    /// apply, as in vscode-textmate).
+    pub(crate) injections: Vec<Injection>,
     dynamic: Mutex<HashMap<String, Option<Arc<Matcher>>>>,
 }
 
@@ -414,6 +428,17 @@ pub(crate) fn link<'a>(
         pattern_counts: HashMap::new(),
     };
     let root = linker.self_rule(0);
+    let mut injections = Vec::new();
+    for (selector, raw) in &base.injections {
+        let rule = linker.raw_rule(0, *raw, &[&base.repository]);
+        for parsed in crate::selector::parse(selector) {
+            injections.push(Injection {
+                selector: parsed.expr,
+                left: parsed.left,
+                rule,
+            });
+        }
+    }
     while let Some(job) = linker.jobs.pop_front() {
         linker.build(job);
     }
@@ -427,6 +452,7 @@ pub(crate) fn link<'a>(
         rules: linker.rules,
         patterns: linker.patterns,
         root,
+        injections,
         dynamic: Mutex::new(HashMap::new()),
     }
 }

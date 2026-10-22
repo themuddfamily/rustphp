@@ -1,0 +1,8 @@
+{% extends "base.html.twig" %}
+{% block content %}
+    <h1>{{ title|upper }}</h1>
+    {# a Twig comment #}
+    {% for item in items %}
+        <li>{{ item.name }}</li>
+    {% endfor %}
+{% endblock %}

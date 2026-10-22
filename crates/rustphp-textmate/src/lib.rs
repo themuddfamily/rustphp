@@ -35,7 +35,13 @@
 //! * **Highlighting**: [`scope_to_tag`] maps scopes to rustphp-highlight tag
 //!   names.
 //!
-//! Grammar injections (`injections`, `injectionSelector`) are not supported.
+//! * **Injections**: the root grammar's `injections` (scope selectors with
+//!   `-`, `|`, `,`, parentheses and `L:`/`R:` priorities) are tried wherever
+//!   their selector matches the scope stack, as in vscode-textmate. Grammars
+//!   injecting themselves into others (`injectionSelector` with VS Code's
+//!   `injectTo`) are not supported.
+//! * **Bundled grammars** ([`bundled`]): PHP, Blade and Twig (with the HTML,
+//!   CSS and JavaScript grammars they embed) are built in.
 //!
 //! ```
 //! use rustphp_textmate::{tokenize_line, Grammar, StackState};
@@ -57,6 +63,7 @@
 //! assert_eq!(tokens.last().unwrap().tag(), Some("Keyword"));
 //! ```
 
+pub mod bundled;
 mod grammar;
 mod matcher;
 mod onig;
@@ -64,6 +71,7 @@ mod plist;
 mod raw;
 mod registry;
 mod scope;
+mod selector;
 mod tokenizer;
 
 pub use grammar::{Grammar, UnsupportedPattern};

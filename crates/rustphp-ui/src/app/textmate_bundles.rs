@@ -2,6 +2,11 @@
 //! VS Code extensions highlight files RustPHP has no built-in highlighter for
 //! (plain text and unknown file types).
 //!
+//! Files no configured grammar claims fall back to the grammars bundled with
+//! RustPHP ([`rustphp_textmate::bundled`]): PHP (`.php`, `.phtml`, … and
+//! extension-less scripts starting with `<?php` or a `php` shebang), Blade
+//! (`.blade.php`) and Twig (`.twig`).
+//!
 //! The configured bundles are loaded into a [`Registry`] on a background
 //! thread whenever the list in the settings changes. An editor of such a file
 //! gets the grammar whose file associations match its name — the grammar's
@@ -741,6 +746,14 @@ impl TextMateBundles {
                 }
             }
         }
+        // A bundled grammar unless a configured one matches at least as
+        // specifically (scored like an extension association, so a bundle's
+        // `*.php` does not claim `*.blade.php`).
+        if let Some((language, extension)) = rustphp_textmate::bundled::match_file_name(file_name) {
+            if best.is_none_or(|(score, _)| score < 1_000 + extension.len()) {
+                return bundled_grammar(language);
+            }
+        }
         let scope = match best {
             Some((_, scope)) => scope.to_string(),
             // First-line detection only for files without an extension (scripts):
@@ -749,15 +762,21 @@ impl TextMateBundles {
             None => {
                 let line = first_line();
                 let line = line.trim_end_matches(['\r', '\n']);
-                match self
+                let configured = self
                     .loaded
                     .associations
                     .iter()
                     .rev()
                     .find(|a| a.first_line.iter().any(|re| re.is_match(line)))
-                {
-                    Some(assoc) => assoc.scope.clone(),
-                    None => self.loaded.registry.scope_for_first_line(line)?.to_string(),
+                    .map(|assoc| assoc.scope.as_str())
+                    .or_else(|| self.loaded.registry.scope_for_first_line(line));
+                match configured {
+                    Some(scope) => scope.to_string(),
+                    None => {
+                        return bundled_grammar(
+                            rustphp_textmate::bundled::language_for_first_line(line)?,
+                        );
+                    }
                 }
             }
         };
@@ -872,6 +891,16 @@ impl TextMateBundles {
     }
 }
 
+/// A grammar bundled with RustPHP and its language name.
+fn bundled_grammar(
+    language: rustphp_textmate::bundled::BundledLanguage,
+) -> Option<(Arc<Grammar>, String)> {
+    Some((
+        rustphp_textmate::bundled::grammar(language)?,
+        language.name.to_string(),
+    ))
+}
+
 /// The path of a bundle to add from the settings page's input.
 fn bundle_path_from_input(input: &str, existing: &[TextMateBundle]) -> Result<PathBuf, String> {
     let input = input.trim();
@@ -896,6 +925,19 @@ impl IdeApp {
     /// Loads the TextMate bundles when the list in the settings changed and
     /// gives open editors the grammars of the new set (every frame).
     pub(super) fn sync_textmate_bundles(&mut self, ctx: &egui::Context) {
+        // Parse and link the bundled PHP grammars off the UI thread, before
+        // the first PHP file needs them.
+        static WARM_BUNDLED: std::sync::Once = std::sync::Once::new();
+        WARM_BUNDLED.call_once(|| {
+            let spawned = std::thread::Builder::new()
+                .name("textmate-bundled".into())
+                .spawn(|| {
+                    rustphp_textmate::bundled::grammar(rustphp_textmate::bundled::PHP);
+                });
+            if let Err(e) = spawned {
+                log::warn!("cannot start loading the bundled TextMate grammars: {e}");
+            }
+        });
         self.settings_ui.textmate.set_plugin_grammars(
             crate::plugin_host::generation(),
             crate::plugin_host::textmate_grammars,
@@ -1614,6 +1656,52 @@ mod tests {
         bundles.requested = None;
         let started = bundles.sync(&list) || bundles.busy();
         assert!(started);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn php_blade_and_twig_fall_back_to_the_bundled_grammars() {
+        let none = loaded(&[]);
+        let php = Some(("text.html.php".to_string(), "PHP".to_string()));
+        assert_eq!(picked(&none, "/p/index.php", ""), php);
+        assert_eq!(picked(&none, "/p/legacy.PHTML", ""), php);
+        assert_eq!(
+            picked(&none, "/p/resources/views/welcome.blade.php", ""),
+            Some(("text.html.php.blade".into(), "Blade".into()))
+        );
+        assert_eq!(
+            picked(&none, "/p/templates/base.html.twig", ""),
+            Some(("text.html.twig".into(), "Twig".into()))
+        );
+        // Extension-less PHP scripts (Laravel's `artisan`) by their first line.
+        assert_eq!(picked(&none, "/p/artisan", "#!/usr/bin/env php"), php);
+        assert_eq!(picked(&none, "/p/bin/console", "<?php"), php);
+        assert_eq!(picked(&none, "/p/README", "<!DOCTYPE html>"), None);
+        assert_eq!(picked(&none, "/p/notes.txt", "<?php"), None);
+        // PHP editors (no built-in highlighter yet) get the grammar.
+        let state = EditorState::new(
+            Document::new("<?php echo $x;\n"),
+            Some(PathBuf::from("/p/index.php")),
+        );
+        let (found, name) = none.grammar_for(&state).unwrap();
+        assert_eq!(
+            (found.scope_name(), name.as_str()),
+            ("text.html.php", "PHP")
+        );
+        // A configured grammar for the same files takes precedence.
+        let dir = scratch("bundled-fallback");
+        let g = dir.join("myphp.tmLanguage.json");
+        write(&g, &grammar("source.myphp", "My PHP", &["php"], ""));
+        let mine = loaded(&[bundle(&g)]);
+        assert_eq!(
+            picked(&mine, "/p/index.php", ""),
+            Some(("source.myphp".into(), "My PHP".into()))
+        );
+        // Its `php` extension does not claim Blade templates.
+        assert_eq!(
+            picked(&mine, "/p/welcome.blade.php", "").map(|(scope, _)| scope),
+            Some("text.html.php.blade".into())
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 

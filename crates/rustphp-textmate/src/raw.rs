@@ -91,6 +91,9 @@ pub struct RawGrammar {
     pub(crate) rules: Vec<RawRule>,
     pub(crate) patterns: Vec<RawPattern>,
     pub(crate) repository: Repository,
+    /// `injections`: scope selector → rule (its `patterns` are tried
+    /// wherever the selector matches).
+    pub(crate) injections: Vec<(String, RawRuleId)>,
 }
 
 impl RawGrammar {
@@ -131,6 +134,15 @@ impl RawGrammar {
         let mut builder = Builder { rules: Vec::new() };
         let patterns = builder.patterns(obj.get("patterns"), 0);
         let repository = builder.repository(obj.get("repository"), 0);
+        let injections = match obj.get("injections") {
+            Some(Value::Object(entries)) => entries
+                .iter()
+                .filter_map(|(selector, item)| {
+                    Some((selector.clone(), builder.rule(item.as_object()?, 1)?))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         let file_types = match obj.get("fileTypes") {
             Some(Value::Array(items)) => items
                 .iter()
@@ -147,6 +159,7 @@ impl RawGrammar {
             rules: builder.rules,
             patterns,
             repository,
+            injections,
         })
     }
 

@@ -364,6 +364,18 @@ fn find_best(
             consider(&mut best, Candidate::End, end_hit(scanner), pos);
         }
     }
+    if !grammar.injections.is_empty() {
+        if let Some((injected, left)) = find_injection(grammar, scanner, work, pos, ctx) {
+            // Like vscode-textmate: an injection wins when it matches
+            // earlier, or at the same position with `L:` priority.
+            let wins = best.as_ref().is_none_or(|(_, b, _)| {
+                injected.1.start < b.start || (left && injected.1.start == b.start)
+            });
+            if wins {
+                best = Some(injected);
+            }
+        }
+    }
     // Only the winner's capture groups are computed: searching again from
     // its start finds the same match.
     let (candidate, hit, pattern) = best?;
@@ -371,6 +383,50 @@ fn find_best(
         .search(scanner.text, hit.raw_start, ctx, true)
         .unwrap_or(hit);
     Some((candidate, hit))
+}
+
+/// The earliest match among the patterns of the injections whose selector
+/// matches the current scopes (ties go to the earlier injection), and
+/// whether that injection has `L:` priority.
+fn find_injection<'g>(
+    grammar: &'g Grammar,
+    scanner: &mut Scanner<'_>,
+    work: &Work,
+    pos: usize,
+    ctx: SearchCtx,
+) -> Option<((Candidate, Hit, PatternRef<'g>), bool)> {
+    let scopes = work.scopes();
+    let mut best: Option<((Candidate, Hit, PatternRef<'g>), bool)> = None;
+    for injection in &grammar.injections {
+        if !injection.selector.matches(&scopes) {
+            continue;
+        }
+        let mut found = None;
+        for &id in grammar.candidates(injection.rule) {
+            let hit = begin_pattern(grammar, id).and_then(|p| {
+                Some((
+                    scanner.search(grammar, p, pos, ctx)?,
+                    PatternRef::Static(grammar.pattern(p)?),
+                ))
+            });
+            if consider(&mut found, Candidate::Rule(id), hit, pos) {
+                break;
+            }
+        }
+        let Some(found) = found else { continue };
+        if best
+            .as_ref()
+            .is_some_and(|((_, b, _), _)| found.1.start >= b.start)
+        {
+            continue;
+        }
+        let done = found.1.start == pos;
+        best = Some((found, injection.left));
+        if done {
+            break;
+        }
+    }
+    best
 }
 
 /// Tokenizes `text[line_pos..]` (vscode-textmate's `_tokenizeString`).

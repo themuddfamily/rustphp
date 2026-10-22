@@ -32,6 +32,8 @@ SOURCES = [
      'crates/rustphp-ui/assets/fonts/OFL.txt'),
     ('Noto Emoji font license',
      'crates/rustphp-ui/assets/fonts/OFL-NotoEmoji.txt'),
+    ('Bundled TextMate grammars (PHP, Blade, Twig, HTML, CSS, JavaScript)',
+     'crates/rustphp-textmate/grammars/NOTICE.txt'),
     ('Spelling vocabulary provenance and notice',
      'crates/rustphp-spell/NOTICE.md'),
     ('Solarized palette license',
