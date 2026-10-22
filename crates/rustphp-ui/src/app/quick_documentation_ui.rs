@@ -134,6 +134,28 @@ fn links(markdown: &str) -> Vec<(String, String)> {
     }
     result
 }
+/// Splits hover Markdown into its first fenced code block (the signature,
+/// without a `<?php` opener) and the remaining documentation.
+fn split_hover(contents: &str) -> (String, String) {
+    let Some(open) = contents.find("```") else {
+        return (String::new(), contents.trim().into());
+    };
+    let body = &contents[open + 3..];
+    let Some(close) = body.find("```") else {
+        return (String::new(), contents.trim().into());
+    };
+    let code = &body[..close];
+    let code = code.split_once('\n').map_or("", |(_, rest)| rest);
+    let signature = code
+        .lines()
+        .filter(|line| line.trim() != "<?php")
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned();
+    let rest = format!("{}{}", &contents[..open], &body[close + 3..]);
+    (signature, rest.trim().to_owned())
+}
 fn markdown(doc: &str) -> String {
     // Existing renderer detects Google/NumPy/reST/Epytext; retain Markdown links.
     let mut end = doc.len().min(128 * 1024);
@@ -258,6 +280,52 @@ impl IdeApp {
             self.tabs[i].state.primary().head(),
         ));
         self.documentation.push(entry);
+    }
+    /// Quick Documentation from a language server's hover (Markdown): a
+    /// leading code block becomes the signature, the rest the documentation.
+    pub(super) fn show_language_server_documentation(
+        &mut self,
+        i: usize,
+        offset: TextSize,
+        contents: &str,
+        origin: String,
+    ) {
+        let (signature, doc) = split_hover(contents);
+        let Some(path) = self.tabs[i].state.path.clone() else {
+            return;
+        };
+        let entry = Entry {
+            info: HoverInfo {
+                signature,
+                docstring: (!doc.trim().is_empty()).then_some(doc),
+                origin: Some(origin),
+                kind: None,
+            },
+            external: None,
+            path: path.clone(),
+            offset,
+            context: path,
+            context_text: self.tabs[i].state.doc.text().into(),
+            problems: crate::editor::diag_style::messages_at(
+                &self.tabs[i].state.diagnostics(),
+                offset,
+            ),
+            peps: vec![],
+            doc_owner: None,
+        };
+        self.documentation.unavailable = false;
+        self.quick_doc = Some(entry.info.clone());
+        self.docs.quick_doc_url = None;
+        self.quick_doc_at = Some((
+            self.tabs[i].view.id,
+            self.tabs[i].state.doc.version(),
+            self.tabs[i].state.primary().head(),
+        ));
+        self.documentation.push(entry);
+        if self.documentation.docked {
+            self.bottom = Some(BottomTool::Documentation);
+            self.quick_doc = None;
+        }
     }
     /// Root invokes after active View paints, using its actual hovered_offset.
     /// Never follows hidden/inactive editors or a modal; Root enforces keyboard/
@@ -715,6 +783,15 @@ impl IdeApp {
 pub(super) mod tests {
     use super::*;
     use crate::editor::Caret;
+    #[test]
+    fn language_server_hover_splits_signature_from_documentation() {
+        let (signature, doc) = split_hover(
+            "__Greeter::greet__\n\n```php\n<?php\npublic function greet(string $π): string { }\n```\n\nSays hello.",
+        );
+        assert_eq!(signature, "public function greet(string $π): string { }");
+        assert_eq!(doc, "__Greeter::greet__\n\n\n\nSays hello.");
+        assert_eq!(split_hover("plain"), (String::new(), "plain".into()));
+    }
     pub(in crate::app) fn fixture() -> (tempfile::TempDir, IdeApp, String) {
         let dir = tempfile::tempdir().unwrap();
         let source = "def first(π: str) -> str:\n    \"\"\"Go [Related second](python:second).\n\n    Args:\n        π (str): Unicode argument.\n    Returns:\n        str: Result.\n    \"\"\"\n    return π\ndef second():\n    \"\"\"Second documentation.\"\"\"\n    return 2\nfirst('a')\nlen([])\nasync def task():\n    await task()\n".to_owned();

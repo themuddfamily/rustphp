@@ -1,13 +1,96 @@
 //! Per-project PHP settings in `.rustphp/php.xml` (shared through VCS):
 //! language level, "Synchronize with composer.json" and the project's CLI
-//! interpreter. Unknown components and attributes are preserved on save, so
-//! later settings (include path, runtime extensions) can share the file.
+//! interpreter, the include path and the PHP runtime extensions. Unknown
+//! components and attributes are preserved on save.
 
 use super::language_level::PhpLanguageLevel;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const COMPONENT: &str = "PhpProjectSharedConfiguration";
 const INTERPRETER_COMPONENT: &str = "PhpInterpreterSelection";
+const INCLUDE_PATH_COMPONENT: &str = "PhpIncludePathManager";
+const RUNTIME_COMPONENT: &str = "PhpRuntimeConfiguration";
+/// Prefix of include-path entries inside the project.
+pub const PROJECT_DIR_MACRO: &str = "$PROJECT_DIR$";
+
+/// Extensions every PHP build has; always enabled for code insight.
+pub const CORE_EXTENSIONS: &[&str] = &[
+    "Core",
+    "date",
+    "hash",
+    "json",
+    "pcre",
+    "random",
+    "Reflection",
+    "SPL",
+    "standard",
+];
+
+/// Bundled stub extensions offered in Settings › PHP › PHP Runtime.
+pub const KNOWN_EXTENSIONS: &[&str] = &[
+    "amqp",
+    "apcu",
+    "bcmath",
+    "bz2",
+    "calendar",
+    "ctype",
+    "curl",
+    "dom",
+    "exif",
+    "fileinfo",
+    "filter",
+    "ftp",
+    "gd",
+    "gettext",
+    "gmp",
+    "iconv",
+    "igbinary",
+    "imagick",
+    "imap",
+    "intl",
+    "ldap",
+    "libxml",
+    "mbstring",
+    "memcached",
+    "mongodb",
+    "mysqli",
+    "mysqlnd",
+    "openssl",
+    "pcntl",
+    "pcov",
+    "PDO",
+    "pdo_mysql",
+    "pdo_pgsql",
+    "pdo_sqlite",
+    "pgsql",
+    "Phar",
+    "posix",
+    "readline",
+    "redis",
+    "session",
+    "shmop",
+    "SimpleXML",
+    "soap",
+    "sockets",
+    "sodium",
+    "sqlite3",
+    "swoole",
+    "sysvmsg",
+    "sysvsem",
+    "sysvshm",
+    "tidy",
+    "tokenizer",
+    "xdebug",
+    "xml",
+    "xmlreader",
+    "xmlwriter",
+    "xsl",
+    "yaml",
+    "Zend OPcache",
+    "zip",
+    "zlib",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhpProjectSettings {
@@ -17,6 +100,11 @@ pub struct PhpProjectSettings {
     pub synchronize_with_composer: bool,
     /// Name of the selected CLI interpreter (shared or project).
     pub interpreter: Option<String>,
+    /// Include path entries: absolute, or `$PROJECT_DIR$/…` inside the project.
+    pub include_path: Vec<String>,
+    /// PHP Runtime overrides: extension → enabled. Extensions without an
+    /// override follow detection (interpreter `php -m`, composer `ext-*`).
+    pub extensions: BTreeMap<String, bool>,
     document: Element,
 }
 
@@ -26,6 +114,8 @@ impl Default for PhpProjectSettings {
             language_level: PhpLanguageLevel::LATEST,
             synchronize_with_composer: true,
             interpreter: None,
+            include_path: Vec::new(),
+            extensions: BTreeMap::new(),
             document: Element::new("project"),
         }
     }
@@ -79,6 +169,33 @@ impl PhpProjectSettings {
             .and_then(|c| c.attr("interpreter_name"))
             .filter(|n| !n.is_empty())
             .map(str::to_string);
+        if let Some(component) = settings.document.component(INCLUDE_PATH_COMPONENT) {
+            settings.include_path = component
+                .children
+                .iter()
+                .filter(|c| c.name == "include_path")
+                .flat_map(|c| &c.children)
+                .filter(|c| c.name == "path")
+                .filter_map(|c| c.attr("value"))
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+                .collect();
+        }
+        if let Some(component) = settings.document.component(RUNTIME_COMPONENT) {
+            settings.extensions = component
+                .children
+                .iter()
+                .filter(|c| c.name == "extensions")
+                .flat_map(|c| &c.children)
+                .filter(|c| c.name == "extension")
+                .filter_map(|c| {
+                    Some((
+                        c.attr("name")?.to_string(),
+                        c.attr("enabled") != Some("false"),
+                    ))
+                })
+                .collect();
+        }
         Some(settings)
     }
 
@@ -102,6 +219,38 @@ impl PhpProjectSettings {
                 .children
                 .retain(|c| c.name != "component" || c.attr("name") != Some(INTERPRETER_COMPONENT)),
         }
+        let remove = |document: &mut Element, name: &str| {
+            document
+                .children
+                .retain(|c| c.name != "component" || c.attr("name") != Some(name))
+        };
+        if self.include_path.is_empty() {
+            remove(&mut document, INCLUDE_PATH_COMPONENT);
+        } else {
+            let mut list = Element::new("include_path");
+            for path in &self.include_path {
+                let mut entry = Element::new("path");
+                entry.set_attr("value", path);
+                list.children.push(entry);
+            }
+            let component = document.component_mut(INCLUDE_PATH_COMPONENT);
+            component.children.retain(|c| c.name != "include_path");
+            component.children.push(list);
+        }
+        if self.extensions.is_empty() {
+            remove(&mut document, RUNTIME_COMPONENT);
+        } else {
+            let mut list = Element::new("extensions");
+            for (name, enabled) in &self.extensions {
+                let mut entry = Element::new("extension");
+                entry.set_attr("name", name);
+                entry.set_attr("enabled", if *enabled { "true" } else { "false" });
+                list.children.push(entry);
+            }
+            let component = document.component_mut(RUNTIME_COMPONENT);
+            component.children.retain(|c| c.name != "extensions");
+            component.children.push(list);
+        }
         let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         document.write(&mut out, 0);
         out
@@ -120,6 +269,80 @@ impl PhpProjectSettings {
     pub fn effective_level(&self, project_root: &Path) -> PhpLanguageLevel {
         self.composer_level(project_root)
             .unwrap_or(self.language_level)
+    }
+
+    /// Include path entries as absolute directories.
+    pub fn include_path_dirs(&self, project_root: &Path) -> Vec<PathBuf> {
+        self.include_path
+            .iter()
+            .map(|entry| match entry.strip_prefix(PROJECT_DIR_MACRO) {
+                Some(rest) => {
+                    let mut path = project_root.to_path_buf();
+                    for part in rest.split(['/', '\\']).filter(|p| !p.is_empty()) {
+                        path.push(part);
+                    }
+                    path
+                }
+                None => PathBuf::from(entry),
+            })
+            .collect()
+    }
+
+    /// Adds a directory (stored with `$PROJECT_DIR$` inside the project);
+    /// false when it is listed already.
+    pub fn add_include_path(&mut self, project_root: &Path, dir: &Path) -> bool {
+        let entry = match dir.strip_prefix(project_root) {
+            Ok(rest) => {
+                let rest: Vec<String> = rest
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                if rest.is_empty() {
+                    PROJECT_DIR_MACRO.to_string()
+                } else {
+                    format!("{PROJECT_DIR_MACRO}/{}", rest.join("/"))
+                }
+            }
+            Err(_) => dir.to_string_lossy().into_owned(),
+        };
+        if self.include_path.contains(&entry) {
+            return false;
+        }
+        self.include_path.push(entry);
+        true
+    }
+
+    /// "Add from composer": the `include-path` entries of `composer.json` and
+    /// the installed package directories under `vendor`. Returns how many
+    /// entries were added.
+    pub fn add_include_path_from_composer(&mut self, project_root: &Path) -> usize {
+        let Some(autoload) = super::composer_autoload::ComposerAutoload::load(project_root) else {
+            return 0;
+        };
+        let mut dirs = autoload.include_path.clone();
+        dirs.extend(
+            super::composer_autoload::installed_package_dirs(&autoload.vendor_dir)
+                .into_iter()
+                .map(|(_, dir)| dir),
+        );
+        dirs.into_iter()
+            .filter(|dir| self.add_include_path(project_root, dir))
+            .count()
+    }
+
+    /// Extensions code insight uses: the core ones, those detected (interpreter
+    /// `php -m`, composer `ext-*`), adjusted by the PHP Runtime overrides.
+    pub fn effective_extensions(&self, detected: &[String]) -> BTreeSet<String> {
+        let mut out: BTreeSet<String> = CORE_EXTENSIONS.iter().map(|e| e.to_string()).collect();
+        out.extend(detected.iter().cloned());
+        for (name, enabled) in &self.extensions {
+            if *enabled {
+                out.insert(name.clone());
+            } else if !CORE_EXTENSIONS.contains(&name.as_str()) {
+                out.remove(name);
+            }
+        }
+        out
     }
 
     /// Stores the detected composer level (after `composer.json` changed);
@@ -358,5 +581,59 @@ mod tests {
         manual.synchronize_with_composer = false;
         manual.language_level = PhpLanguageLevel::Php56;
         assert_eq!(manual.effective_level(root), PhpLanguageLevel::Php56);
+    }
+
+    #[test]
+    fn include_path_and_runtime_extensions_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("vendor/composer")).unwrap();
+        std::fs::write(
+            root.join("composer.json"),
+            r#"{"include-path":["lib/"],"require":{"ext-intl":"*"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("vendor/composer/installed.json"),
+            r#"{"packages":[{"name":"psr/log","install-path":"../psr/log"}]}"#,
+        )
+        .unwrap();
+        let mut settings = PhpProjectSettings::default();
+        assert_eq!(settings.add_include_path_from_composer(root), 2);
+        assert_eq!(settings.add_include_path_from_composer(root), 0);
+        assert!(settings.add_include_path(root, Path::new("/usr/share/php")));
+        assert_eq!(
+            settings.include_path,
+            [
+                "$PROJECT_DIR$/lib",
+                "$PROJECT_DIR$/vendor/psr/log",
+                "/usr/share/php"
+            ]
+        );
+        assert_eq!(
+            settings.include_path_dirs(root)[1],
+            root.join("vendor").join("psr").join("log")
+        );
+        settings.extensions.insert("xdebug".into(), false);
+        settings.extensions.insert("redis".into(), true);
+        settings.extensions.insert("json".into(), false);
+        settings.save(root).unwrap();
+        let loaded = PhpProjectSettings::load(root);
+        assert_eq!(loaded.include_path, settings.include_path);
+        assert_eq!(loaded.extensions, settings.extensions);
+        let detected = vec!["intl".to_string(), "xdebug".to_string()];
+        let effective = loaded.effective_extensions(&detected);
+        assert!(effective.contains("intl") && effective.contains("redis"));
+        assert!(!effective.contains("xdebug"));
+        assert!(effective.contains("json"), "core extensions stay on");
+        // Clearing removes the components.
+        let mut cleared = loaded;
+        cleared.include_path.clear();
+        cleared.extensions.clear();
+        let xml = cleared.to_xml();
+        assert!(
+            !xml.contains(INCLUDE_PATH_COMPONENT) && !xml.contains(RUNTIME_COMPONENT),
+            "{xml}"
+        );
     }
 }

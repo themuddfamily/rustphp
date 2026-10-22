@@ -34,6 +34,7 @@ const TOOL_WINDOWS: &[(&str, Action)] = &[
     ("AI Assistant", Action::ToggleAiAssistant),
     ("Learn", Action::LearnIdeFeatures),
     ("Python Packages", Action::TogglePythonPackages),
+    ("Composer", Action::ToggleComposerView),
     ("Tests", Action::ToggleTestsView),
     ("Coverage", Action::ToggleCoverageView),
     ("Profiler", Action::ToggleProfilerView),
@@ -738,6 +739,9 @@ impl IdeApp {
 
     /// Go to Type Declaration (Ctrl+Shift+B).
     pub(super) fn go_to_type_declaration(&mut self) {
+        if self.web_type_definition() {
+            return;
+        }
         self.sync_analysis_now();
         let Some(i) = self.active else { return };
         let caret = self.tabs[i].state.primary().head();

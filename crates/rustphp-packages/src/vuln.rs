@@ -43,6 +43,54 @@ const DETAIL_THREADS: usize = 8;
 /// advisories beyond it are reported with their id only.
 pub const MAX_DETAIL_LOOKUPS: usize = 20;
 
+/// The OSV ecosystem a check queries: PyPI for Python packages, Packagist
+/// for Composer packages (`vendor/name`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Ecosystem {
+    PyPI,
+    Packagist,
+}
+
+impl Ecosystem {
+    /// The ecosystem's name in OSV documents and queries.
+    pub fn osv_name(self) -> &'static str {
+        match self {
+            Ecosystem::PyPI => "PyPI",
+            Ecosystem::Packagist => "Packagist",
+        }
+    }
+
+    /// The canonical package name: PEP 503 normalization for PyPI, lower
+    /// case for Packagist (whose names keep `_`, `.` and `-` apart).
+    pub fn normalize(self, name: &str) -> String {
+        match self {
+            Ecosystem::PyPI => normalize_name(name),
+            Ecosystem::Packagist => name.trim().to_ascii_lowercase(),
+        }
+    }
+
+    /// The version OSV is asked about: local labels (`1.0+cpu`) dropped;
+    /// for Packagist also a leading `v` (`v5.4.1`, as Symfony tags), and
+    /// branch versions (`dev-main`, `2.x-dev`) are not checked (`None`).
+    fn query_version(self, version: &str) -> Option<String> {
+        let version = version.trim().split('+').next().unwrap_or("").trim();
+        let version = match self {
+            Ecosystem::PyPI => version,
+            Ecosystem::Packagist => {
+                let lower = version.to_ascii_lowercase();
+                if lower.starts_with("dev-") || lower.ends_with("-dev") {
+                    return None;
+                }
+                version
+                    .strip_prefix(['v', 'V'])
+                    .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+                    .unwrap_or(version)
+            }
+        };
+        (!version.is_empty()).then(|| version.to_string())
+    }
+}
+
 /// One known vulnerability (OSV advisory) of a package.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Vulnerability {
@@ -553,7 +601,7 @@ fn best_reference(doc: &Value) -> Option<String> {
         .map(|(_, url)| url.to_string())
 }
 
-fn parse_advisory(json: &str) -> Option<Advisory> {
+fn parse_advisory(json: &str, ecosystem: Ecosystem) -> Option<Advisory> {
     let doc: Value = serde_json::from_str(json).ok()?;
     let id = str_at(&doc, "id").trim();
     if id.is_empty() {
@@ -577,10 +625,10 @@ fn parse_advisory(json: &str) -> Option<Advisory> {
         let Some(package) = entry.get("package") else {
             continue;
         };
-        if !str_at(package, "ecosystem").eq_ignore_ascii_case("PyPI") {
+        if !str_at(package, "ecosystem").eq_ignore_ascii_case(ecosystem.osv_name()) {
             continue;
         }
-        let name = normalize_name(str_at(package, "name"));
+        let name = ecosystem.normalize(str_at(package, "name"));
         let (ranges, fixed) = entry_ranges(entry);
         let index = match packages.iter().position(|p| p.name == name) {
             Some(i) => i,
@@ -623,7 +671,13 @@ fn parse_advisory(json: &str) -> Option<Advisory> {
 /// are skipped. The ranges are those of every PyPI package the advisory
 /// lists (the checks keep only the queried package's).
 pub fn parse_osv_vuln(json: &str) -> Option<Vulnerability> {
-    parse_advisory(json).map(|a| a.to_vulnerability(None))
+    parse_advisory(json, Ecosystem::PyPI).map(|a| a.to_vulnerability(None))
+}
+
+/// [`parse_osv_vuln`] for an advisory of another ecosystem (e.g. a
+/// Packagist `GHSA-*` entry).
+pub fn parse_osv_vuln_in(json: &str, ecosystem: Ecosystem) -> Option<Vulnerability> {
+    parse_advisory(json, ecosystem).map(|a| a.to_vulnerability(None))
 }
 
 // ---------------------------------------------------------------------------
@@ -678,21 +732,14 @@ fn describe(err: ureq::Error) -> anyhow::Error {
 /// blank input (OSV would answer a version-less query with every advisory of
 /// the package). Local version labels (`1.0+cpu`) are dropped: they denote
 /// the same release.
-fn query_key(name: &str, version: &str) -> Option<(String, String)> {
-    let name = normalize_name(name);
-    let version = version
-        .trim()
-        .split('+')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    (!name.is_empty() && !version.is_empty()).then_some((name, version))
+fn query_key(ecosystem: Ecosystem, name: &str, version: &str) -> Option<(String, String)> {
+    let name = ecosystem.normalize(name);
+    let version = ecosystem.query_version(version)?;
+    (!name.is_empty()).then_some((name, version))
 }
 
-fn query_json(name: &str, version: &str, page_token: Option<&str>) -> Value {
-    let mut query =
-        serde_json::json!({"package": {"name": name, "ecosystem": "PyPI"}, "version": version});
+fn query_json(ecosystem: Ecosystem, name: &str, version: &str, page_token: Option<&str>) -> Value {
+    let mut query = serde_json::json!({"package": {"name": name, "ecosystem": ecosystem.osv_name()}, "version": version});
     if let Some(token) = page_token {
         query["page_token"] = Value::from(token);
     }
@@ -716,7 +763,11 @@ fn post_batch(agent: &ureq::Agent, queries: Vec<Value>) -> Result<Vec<BatchResul
 }
 
 /// Advisory ids for every query key, in key order.
-fn query_osv_batch(agent: &ureq::Agent, keys: &[(String, String)]) -> Result<Vec<Vec<String>>> {
+fn query_osv_batch(
+    agent: &ureq::Agent,
+    ecosystem: Ecosystem,
+    keys: &[(String, String)],
+) -> Result<Vec<Vec<String>>> {
     let mut ids: Vec<Vec<String>> = Vec::with_capacity(keys.len());
     for chunk in keys.chunks(BATCH_SIZE) {
         let base = ids.len();
@@ -725,7 +776,7 @@ fn query_osv_batch(agent: &ureq::Agent, keys: &[(String, String)]) -> Result<Vec
             agent,
             chunk
                 .iter()
-                .map(|(name, version)| query_json(name, version, None))
+                .map(|(name, version)| query_json(ecosystem, name, version, None))
                 .collect(),
         )?
         .into_iter()
@@ -748,7 +799,9 @@ fn query_osv_batch(agent: &ureq::Agent, keys: &[(String, String)]) -> Result<Vec
             pages += 1;
             let queries = pending
                 .iter()
-                .map(|(k, token)| query_json(&keys[*k].0, &keys[*k].1, Some(token.as_str())))
+                .map(|(k, token)| {
+                    query_json(ecosystem, &keys[*k].0, &keys[*k].1, Some(token.as_str()))
+                })
                 .collect();
             let results = post_batch(agent, queries)?;
             let mut next = Vec::new();
@@ -768,7 +821,7 @@ fn query_osv_batch(agent: &ureq::Agent, keys: &[(String, String)]) -> Result<Vec
 }
 
 /// `GET /v1/vulns/{id}`; `Ok(None)` for unknown ids or unusable documents.
-fn fetch_advisory(agent: &ureq::Agent, id: &str) -> Result<Option<Advisory>> {
+fn fetch_advisory(agent: &ureq::Agent, id: &str, ecosystem: Ecosystem) -> Result<Option<Advisory>> {
     let valid = id.starts_with(|c: char| c.is_ascii_alphanumeric())
         && id
             .chars()
@@ -781,7 +834,7 @@ fn fetch_advisory(agent: &ureq::Agent, id: &str) -> Result<Option<Advisory>> {
         .set("Accept", "application/json")
         .call()
     {
-        Ok(resp) => Ok(parse_advisory(&read_body(resp)?)),
+        Ok(resp) => Ok(parse_advisory(&read_body(resp)?, ecosystem)),
         Err(ureq::Error::Status(404, _)) => Ok(None),
         Err(e) => Err(describe(e)),
     }
@@ -790,6 +843,7 @@ fn fetch_advisory(agent: &ureq::Agent, id: &str) -> Result<Option<Advisory>> {
 /// Worker loop: fetches ids from the shared queue until it is empty.
 fn drain_queue(
     agent: &ureq::Agent,
+    ecosystem: Ecosystem,
     queue: &Mutex<std::vec::IntoIter<String>>,
 ) -> Vec<(String, Advisory)> {
     let mut fetched = Vec::new();
@@ -797,7 +851,7 @@ fn drain_queue(
         // Own statement, so the lock is released before fetching.
         let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
         let Some(id) = next else { break };
-        match fetch_advisory(agent, &id) {
+        match fetch_advisory(agent, &id, ecosystem) {
             Ok(Some(advisory)) => fetched.push((id, advisory)),
             Ok(None) => log::warn!("OSV has no usable details for {id}"),
             Err(e) => log::warn!("cannot fetch OSV details for {id}: {e:#}"),
@@ -808,13 +862,17 @@ fn drain_queue(
 
 /// Fetches the given advisories on up to [`DETAIL_THREADS`] threads; failed
 /// lookups are logged and left out.
-fn fetch_concurrently(agent: &ureq::Agent, ids: Vec<String>) -> Vec<(String, Advisory)> {
+fn fetch_concurrently(
+    agent: &ureq::Agent,
+    ecosystem: Ecosystem,
+    ids: Vec<String>,
+) -> Vec<(String, Advisory)> {
     let workers = ids.len().min(DETAIL_THREADS);
     let queue = Mutex::new(ids.into_iter());
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
-            handles.push(scope.spawn(|| drain_queue(agent, &queue)));
+            handles.push(scope.spawn(|| drain_queue(agent, ecosystem, &queue)));
         }
         // A panicked worker (there should be none) only loses its own lookups.
         handles
@@ -860,7 +918,11 @@ fn round_robin(
 /// go first (they carry a summary and a reviewed severity, and name their
 /// `PYSEC-*` twin as an alias), except for packages without any; the second
 /// pass only looks up what the first one's aliases do not already cover.
-fn fetch_details(agent: &ureq::Agent, ids_per_key: &[Vec<String>]) -> HashMap<String, Advisory> {
+fn fetch_details(
+    agent: &ureq::Agent,
+    ecosystem: Ecosystem,
+    ids_per_key: &[Vec<String>],
+) -> HashMap<String, Advisory> {
     let mut requested: HashSet<String> = HashSet::new();
     let primary: Vec<Vec<String>> = ids_per_key
         .iter()
@@ -880,8 +942,9 @@ fn fetch_details(agent: &ureq::Agent, ids_per_key: &[Vec<String>]) -> HashMap<St
     let first = round_robin(&primary, MAX_DETAIL_LOOKUPS, |id| {
         requested.insert(id.to_string())
     });
-    let mut details: HashMap<String, Advisory> =
-        fetch_concurrently(agent, first).into_iter().collect();
+    let mut details: HashMap<String, Advisory> = fetch_concurrently(agent, ecosystem, first)
+        .into_iter()
+        .collect();
     let budget = MAX_DETAIL_LOOKUPS.saturating_sub(requested.len());
     let covered: HashSet<String> = details
         .values()
@@ -890,7 +953,7 @@ fn fetch_details(agent: &ureq::Agent, ids_per_key: &[Vec<String>]) -> HashMap<St
     let second = round_robin(ids_per_key, budget, |id| {
         !covered.contains(id) && requested.insert(id.to_string())
     });
-    details.extend(fetch_concurrently(agent, second));
+    details.extend(fetch_concurrently(agent, ecosystem, second));
     details
 }
 
@@ -958,13 +1021,16 @@ fn vulnerabilities_for(
 /// Runs the check, returning `(input index, vulnerabilities)` for the inputs
 /// with at least one known vulnerability, in input order. Identical queries
 /// are sent once.
-fn check_indexed(packages: &[(String, String)]) -> Result<Vec<(usize, Vec<Vulnerability>)>> {
+fn check_indexed(
+    ecosystem: Ecosystem,
+    packages: &[(String, String)],
+) -> Result<Vec<(usize, Vec<Vulnerability>)>> {
     let mut keys: Vec<(String, String)> = Vec::new();
     let mut slots: HashMap<(String, String), usize> = HashMap::new();
     let key_of_input: Vec<Option<usize>> = packages
         .iter()
         .map(|(name, version)| {
-            let key = query_key(name, version)?;
+            let key = query_key(ecosystem, name, version)?;
             Some(*slots.entry(key.clone()).or_insert_with(|| {
                 keys.push(key);
                 keys.len() - 1
@@ -975,8 +1041,8 @@ fn check_indexed(packages: &[(String, String)]) -> Result<Vec<(usize, Vec<Vulner
         return Ok(Vec::new());
     }
     let agent = agent();
-    let ids_per_key = query_osv_batch(&agent, &keys)?;
-    let details = fetch_details(&agent, &ids_per_key);
+    let ids_per_key = query_osv_batch(&agent, ecosystem, &keys)?;
+    let details = fetch_details(&agent, ecosystem, &ids_per_key);
     let reports: Vec<Vec<Vulnerability>> = keys
         .iter()
         .zip(&ids_per_key)
@@ -1004,7 +1070,18 @@ fn check_indexed(packages: &[(String, String)]) -> Result<Vec<(usize, Vec<Vulner
 pub fn check_vulnerabilities(
     packages: &[(String, String)],
 ) -> Result<Vec<(String, Vec<Vulnerability>)>> {
-    Ok(check_indexed(packages)?
+    check_vulnerabilities_in(Ecosystem::PyPI, packages)
+}
+
+/// [`check_vulnerabilities`] in another OSV ecosystem, e.g. Packagist for
+/// the packages of a `composer.lock` (`vendor/name`, versions as locked:
+/// a leading `v` is dropped and branch versions such as `dev-main` are
+/// skipped).
+pub fn check_vulnerabilities_in(
+    ecosystem: Ecosystem,
+    packages: &[(String, String)],
+) -> Result<Vec<(String, Vec<Vulnerability>)>> {
+    Ok(check_indexed(ecosystem, packages)?
         .into_iter()
         .map(|(i, vulns)| (packages[i].0.clone(), vulns))
         .collect())
@@ -1026,7 +1103,7 @@ pub fn check_requirements(
         .iter()
         .map(|(req, version)| (req.name.clone(), version.clone()))
         .collect();
-    Ok(check_indexed(&packages)?
+    Ok(check_indexed(Ecosystem::PyPI, &packages)?
         .into_iter()
         .map(|(i, vulns)| {
             let (req, version) = &targets[i];
@@ -1116,7 +1193,7 @@ mod tests {
     fn details_of(docs: &[&str]) -> HashMap<String, Advisory> {
         docs.iter()
             .map(|json| {
-                let a = parse_advisory(json).expect("fixture parses");
+                let a = parse_advisory(json, Ecosystem::PyPI).expect("fixture parses");
                 (a.id.clone(), a)
             })
             .collect()
@@ -1198,7 +1275,7 @@ mod tests {
         ] {
             assert_eq!(v.affects(version), affected, "{version}");
         }
-        let advisory = parse_advisory(GHSA_J8R2).unwrap();
+        let advisory = parse_advisory(GHSA_J8R2, Ecosystem::PyPI).unwrap();
         assert_eq!(advisory.aliases, ["CVE-2023-32681", "PYSEC-2023-74"]);
         assert!(!advisory.withdrawn);
         assert_eq!(advisory.packages.len(), 1);
@@ -1275,7 +1352,7 @@ mod tests {
             ]
         );
         assert_eq!(v.fixed_versions, ["0.9", "1.2", "2.1", "2.2"]);
-        let advisory = parse_advisory(MULTI_JSON).unwrap();
+        let advisory = parse_advisory(MULTI_JSON, Ecosystem::PyPI).unwrap();
         assert_eq!(advisory.aliases, ["CVE-2000-0001"]);
         // `Demo_Pkg` and `demo-pkg` are one package.
         let names: Vec<&str> = advisory.packages.iter().map(|p| p.name.as_str()).collect();
@@ -1389,9 +1466,12 @@ mod tests {
         assert_eq!(only_unknown.severity.as_deref(), Some("UNKNOWN"));
         // Withdrawn advisories still parse; the checks drop them.
         assert!(
-            parse_advisory(r#"{"id": "OSV-W", "withdrawn": "2024-01-01T00:00:00Z"}"#)
-                .unwrap()
-                .withdrawn
+            parse_advisory(
+                r#"{"id": "OSV-W", "withdrawn": "2024-01-01T00:00:00Z"}"#,
+                Ecosystem::PyPI
+            )
+            .unwrap()
+            .withdrawn
         );
         assert!(
             parse_osv_vuln(r#"{"id": "OSV-W", "withdrawn": "2024-01-01T00:00:00Z"}"#).is_some()
@@ -1572,22 +1652,33 @@ mod tests {
     #[test]
     fn builds_queries_without_touching_the_network_for_empty_input() {
         assert_eq!(
-            query_key("Requests", "2.19.0+cpu"),
+            query_key(Ecosystem::PyPI, "Requests", "2.19.0+cpu"),
             Some(("requests".to_string(), "2.19.0".to_string()))
         );
         assert_eq!(
-            query_key("Zope.Interface", " 6.0 "),
+            query_key(Ecosystem::PyPI, "Zope.Interface", " 6.0 "),
             Some(("zope-interface".to_string(), "6.0".to_string()))
         );
-        assert_eq!(query_key("", "1.0"), None);
-        assert_eq!(query_key("x", " "), None);
-        assert_eq!(query_key("x", "+local"), None);
+        assert_eq!(query_key(Ecosystem::PyPI, "", "1.0"), None);
+        assert_eq!(query_key(Ecosystem::PyPI, "x", " "), None);
+        assert_eq!(query_key(Ecosystem::PyPI, "x", "+local"), None);
+        // Packagist: names keep `_`/`.`, a `v` prefix is dropped, branches are skipped.
         assert_eq!(
-            query_json("requests", "2.19.0", None),
+            query_key(Ecosystem::Packagist, "Symfony/Http_Kernel", "v5.4.1"),
+            Some(("symfony/http_kernel".into(), "5.4.1".into()))
+        );
+        assert_eq!(query_key(Ecosystem::Packagist, "a/b", "dev-main"), None);
+        assert_eq!(query_key(Ecosystem::Packagist, "a/b", "2.x-dev"), None);
+        assert_eq!(
+            query_json(Ecosystem::Packagist, "a/b", "1.0", None)["package"]["ecosystem"],
+            "Packagist"
+        );
+        assert_eq!(
+            query_json(Ecosystem::PyPI, "requests", "2.19.0", None),
             serde_json::json!({"package": {"name": "requests", "ecosystem": "PyPI"}, "version": "2.19.0"})
         );
         assert_eq!(
-            query_json("requests", "2.19.0", Some("tok")),
+            query_json(Ecosystem::PyPI, "requests", "2.19.0", Some("tok")),
             serde_json::json!({"package": {"name": "requests", "ecosystem": "PyPI"}, "version": "2.19.0", "page_token": "tok"})
         );
         // No queries, no request.
@@ -1690,8 +1781,8 @@ mod tests {
 
     #[test]
     fn collapses_twins_whatever_their_order() {
-        let ghsa = parse_advisory(GHSA_X84V).unwrap();
-        let pysec = parse_advisory(PYSEC_2018_28).unwrap();
+        let ghsa = parse_advisory(GHSA_X84V, Ecosystem::PyPI).unwrap();
+        let pysec = parse_advisory(PYSEC_2018_28, Ecosystem::PyPI).unwrap();
         for list in [
             vec![ghsa.clone(), pysec.clone()],
             vec![pysec.clone(), ghsa.clone()],

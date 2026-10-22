@@ -1017,6 +1017,8 @@ pub struct Settings {
     pub menus: menus::Settings,
     pub accessibility: accessibility::AccessibilitySettings,
     pub web_development: web_development::WebDevelopment,
+    /// Settings › PHP › Language Server (the LSP stopgap for PHP code insight).
+    pub php_language_server: php_language_server::PhpLanguageServer,
     pub diagnostics: diagnostics::Settings,
     pub chrome: chrome::Settings,
     pub tool_window_layouts: tool_windows::Layouts,
@@ -2675,4 +2677,5 @@ pub mod platform;
 pub mod scientific;
 pub mod shared_indexes;
 
+pub mod php_language_server;
 pub mod web_development;

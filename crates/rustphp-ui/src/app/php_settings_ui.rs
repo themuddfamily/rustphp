@@ -8,9 +8,11 @@
 use super::*;
 use crate::a11y::AccessibleCombo;
 use crate::i18n::tr_static;
+use rustphp_project::php::composer_autoload::ComposerAutoload;
 use rustphp_project::php::probe::{
     parse_phpinfo, phpinfo_text, probe_in_background, PhpInfoSection,
 };
+use rustphp_project::php::project_settings::{CORE_EXTENSIONS, KNOWN_EXTENSIONS};
 use rustphp_project::php::{
     discover_local, ComposeMode, ComposeTarget, DockerTarget, IniDirective, InterpreterScope,
     InterpreterState, PathMapping, PhpInterpreter, PhpInterpreters, PhpLanguageLevel,
@@ -152,8 +154,8 @@ impl AddForm {
 pub(super) struct PhpSettingsPage {
     /// Project the lists were loaded for (`None`: no project open).
     loaded: Option<Option<PathBuf>>,
-    interpreters: PhpInterpreters,
-    project: PhpProjectSettings,
+    pub(super) interpreters: PhpInterpreters,
+    pub(super) project: PhpProjectSettings,
     selected: Option<usize>,
     states: BTreeMap<String, InterpreterState>,
     probing: Option<(String, crossbeam_channel::Receiver<InterpreterState>)>,
@@ -162,11 +164,13 @@ pub(super) struct PhpSettingsPage {
     add: Option<AddForm>,
     new_option: (String, String),
     new_mapping: (String, String),
+    new_include: String,
+    tab: PhpTab,
     message: Option<String>,
 }
 
 impl PhpSettingsPage {
-    fn ensure_loaded(&mut self, root: Option<&Path>) {
+    pub(super) fn ensure_loaded(&mut self, root: Option<&Path>) {
         let key = root.map(Path::to_path_buf);
         if self.loaded.as_ref() == Some(&key) {
             return;
@@ -746,18 +750,23 @@ impl IdeApp {
         }
     }
 
-    pub(super) fn page_php_language_level(&mut self, ui: &mut egui::Ui) {
+    /// Languages & Frameworks › PHP: language level, CLI interpreter,
+    /// include path, PHP runtime and the PSR-4 roots from composer.json.
+    pub(super) fn page_php(&mut self, ui: &mut egui::Ui) {
         let dim = self.theme.text_dim;
         let Some(root) = self.php_page_root() else {
-            ui.label(tr_static(
-                "Open a project to configure its PHP language level.",
-            ));
+            ui.label(tr_static("Open a project to configure its PHP settings."));
             return;
         };
         let page = &mut self.settings_ui.php;
         page.ensure_loaded(Some(&root));
-        ui.heading(tr_static("PHP Language Level"));
-        ui.label(egui::RichText::new(tr_static("Stored in .rustphp/php.xml and shared through version control. Code insight reports constructs newer than this level.")).color(dim));
+        ui.heading(tr_static("PHP"));
+        ui.label(
+            egui::RichText::new(tr_static(
+                "Stored in .rustphp/php.xml and shared through version control.",
+            ))
+            .color(dim),
+        );
         ui.add_space(6.0);
         let detected = rustphp_project::php::project_settings::detect_composer_level(&root);
         let mut changed = false;
@@ -806,11 +815,270 @@ impl IdeApp {
                 .color(dim),
             ),
         };
+        ui.add_space(6.0);
+        let mut open_interpreters = false;
+        ui.horizontal(|ui| {
+            let label = ui.label(tr_static("CLI interpreter:"));
+            let choice = page.project.interpreter.clone();
+            egui::ComboBox::from_id_salt("php_page_interpreter")
+                .selected_text(
+                    choice
+                        .clone()
+                        .unwrap_or_else(|| tr_static("<No interpreter>").to_string()),
+                )
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(choice.is_none(), tr_static("<No interpreter>"))
+                        .clicked()
+                    {
+                        page.project.interpreter = None;
+                        changed = true;
+                    }
+                    for interpreter in &page.interpreters.interpreters {
+                        if ui
+                            .selectable_label(
+                                choice.as_deref() == Some(interpreter.name.as_str()),
+                                &interpreter.name,
+                            )
+                            .clicked()
+                        {
+                            page.project.interpreter = Some(interpreter.name.clone());
+                            changed = true;
+                        }
+                    }
+                })
+                .response
+                .combo_labelled(&label);
+            open_interpreters = ui
+                .button("…")
+                .on_hover_text(tr_static("CLI Interpreters"))
+                .clicked();
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            for (tab, name) in [
+                (PhpTab::IncludePath, "Include Path"),
+                (PhpTab::Runtime, "PHP Runtime"),
+                (PhpTab::Roots, "PSR-4 Roots"),
+            ] {
+                ui.selectable_value(&mut page.tab, tab, tr_static(name));
+            }
+        });
+        ui.separator();
+        let mut sync_roots = false;
+        match page.tab {
+            PhpTab::IncludePath => {
+                ui.label(egui::RichText::new(tr_static("Directories outside the source roots whose classes and functions code insight knows (PEAR, shared libraries).")).color(dim));
+                let mut remove = None;
+                for (i, entry) in page.project.include_path.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.monospace(entry);
+                        if ui.small_button(tr_static("Remove")).clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = remove {
+                    page.project.include_path.remove(i);
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    let label = ui.label(tr_static("Directory:"));
+                    ui.add(egui::TextEdit::singleline(&mut page.new_include).hint_text("/usr/share/php").desired_width(280.0)).labelled_by(label.id);
+                    if ui.button(tr_static("Add")).clicked() && !page.new_include.trim().is_empty() {
+                        let dir = root.join(page.new_include.trim());
+                        changed |= page.project.add_include_path(&root, &dir);
+                        page.new_include.clear();
+                    }
+                    if ui.button(tr_static("Add from composer")).on_hover_text(tr_static("Adds composer.json include-path entries and the installed vendor packages")).clicked() {
+                        let added = page.project.add_include_path_from_composer(&root);
+                        page.message = Some(format!("{added} include path entries added"));
+                        changed |= added > 0;
+                    }
+                });
+            }
+            PhpTab::Runtime => {
+                let selected = page.project.interpreter.clone();
+                let mut detected: Vec<String> = selected
+                    .and_then(|name| match page.states.get(&name) {
+                        Some(InterpreterState::Valid(info)) => Some(info.extensions.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                if let Some(autoload) = ComposerAutoload::load(&root) {
+                    detected.extend(autoload.required_extensions);
+                }
+                ui.label(egui::RichText::new(tr_static("Extensions code insight knows. Detected from the project interpreter (after Reload PHP information) and composer.json ext-* requirements; ticks here override detection.")).color(dim));
+                let effective = page.project.effective_extensions(&detected);
+                let mut names: Vec<String> =
+                    KNOWN_EXTENSIONS.iter().map(|e| e.to_string()).collect();
+                names.extend(detected.iter().cloned());
+                names.sort_by_key(|n| n.to_ascii_lowercase());
+                names.dedup();
+                egui::ScrollArea::vertical()
+                    .id_salt("php_runtime")
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for name in names {
+                                let core = CORE_EXTENSIONS.contains(&name.as_str());
+                                let mut on = core || effective.contains(&name);
+                                let resp =
+                                    ui.add_enabled(!core, egui::Checkbox::new(&mut on, &name));
+                                if resp.changed() {
+                                    let default = detected.iter().any(|d| d == &name);
+                                    if on == default {
+                                        page.project.extensions.remove(&name);
+                                    } else {
+                                        page.project.extensions.insert(name.clone(), on);
+                                    }
+                                    changed = true;
+                                }
+                            }
+                        });
+                    });
+            }
+            PhpTab::Roots => {
+                ui.label(egui::RichText::new(tr_static("Sources and Test Sources roots carry a namespace prefix (Project view › Edit Properties…). composer.json autoload / autoload-dev PSR-4 entries set them; vendor is library code.")).color(dim));
+                let model = self
+                    .project
+                    .as_ref()
+                    .map(|p| p.tree.model())
+                    .unwrap_or_default();
+                egui::Grid::new("php_psr4_roots")
+                    .num_columns(3)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for (kind, roots) in [
+                            (tr_static("Sources"), &model.source_roots),
+                            (tr_static("Tests"), &model.test_roots),
+                        ] {
+                            for dir in roots {
+                                ui.label(
+                                    dir.strip_prefix(&root).unwrap_or(dir).display().to_string(),
+                                );
+                                ui.label(egui::RichText::new(kind).color(dim));
+                                ui.monospace(
+                                    model
+                                        .package_prefix(dir)
+                                        .map(|p| format!("{p}\\"))
+                                        .unwrap_or_default(),
+                                );
+                                ui.end_row();
+                            }
+                        }
+                        for dir in &model.library_roots {
+                            ui.label(dir.strip_prefix(&root).unwrap_or(dir).display().to_string());
+                            ui.label(egui::RichText::new(tr_static("Library")).color(dim));
+                            ui.label("");
+                            ui.end_row();
+                        }
+                    });
+                sync_roots = ui.button(tr_static("Set up from composer.json")).clicked();
+            }
+        }
+        let page = &mut self.settings_ui.php;
         if changed {
             page.save_project(&root);
         }
         if let Some(message) = &page.message {
             ui.label(egui::RichText::new(message).color(dim));
+        }
+        if open_interpreters {
+            self.settings_ui.page = super::settings_ui::SettingsPage::PhpInterpreters;
+        }
+        if sync_roots {
+            let message = self.sync_php_composer_roots(true);
+            self.settings_ui.php.message = Some(message);
+        }
+    }
+
+    /// Placeholder for a PHP settings page a later phase fills.
+    pub(super) fn page_php_section(&mut self, ui: &mut egui::Ui, section: PhpSection) {
+        let dim = self.theme.text_dim;
+        let title = section.title();
+        ui.heading(tr_static(title.rsplit(" › ").next().unwrap_or(title)));
+        ui.label(egui::RichText::new(tr_static(section.summary())).color(dim));
+    }
+
+    /// Applies composer.json PSR-4 autoload to the project structure (roots,
+    /// namespace prefixes, vendor as library). `explicit`: a user action, so
+    /// the outcome is reported even when nothing changed.
+    pub(super) fn sync_php_composer_roots(&mut self, explicit: bool) -> String {
+        let Some(project) = &self.project else {
+            return String::new();
+        };
+        let root = project.root.clone();
+        let Some(autoload) = ComposerAutoload::load(&root) else {
+            return tr_static("No readable composer.json").into();
+        };
+        let mut model = project.tree.model();
+        if !model.sync_composer_autoload(&autoload) {
+            return if explicit {
+                tr_static("PSR-4 roots are up to date").into()
+            } else {
+                String::new()
+            };
+        }
+        if self.apply_project_model(model) {
+            tr_static("PSR-4 roots set up from composer.json").into()
+        } else {
+            tr_static("The project structure could not be changed").into()
+        }
+    }
+}
+
+/// Tabs of the PHP page.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum PhpTab {
+    #[default]
+    IncludePath,
+    Runtime,
+    Roots,
+}
+
+/// PHP settings pages that later phases fill.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum PhpSection {
+    Composer,
+    Debug,
+    Servers,
+    TestFrameworks,
+    QualityTools,
+    Frameworks,
+    Blade,
+    Twig,
+    Smarty,
+    Phing,
+}
+
+impl PhpSection {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            PhpSection::Composer => "Languages & Frameworks › PHP › Composer",
+            PhpSection::Debug => "Languages & Frameworks › PHP › Debug",
+            PhpSection::Servers => "Languages & Frameworks › PHP › Servers",
+            PhpSection::TestFrameworks => "Languages & Frameworks › PHP › Test Frameworks",
+            PhpSection::QualityTools => "Languages & Frameworks › PHP › Quality Tools",
+            PhpSection::Frameworks => "Languages & Frameworks › PHP › Frameworks",
+            PhpSection::Blade => "Languages & Frameworks › PHP › Blade",
+            PhpSection::Twig => "Languages & Frameworks › PHP › Twig",
+            PhpSection::Smarty => "Languages & Frameworks › PHP › Smarty",
+            PhpSection::Phing => "Languages & Frameworks › PHP › Phing",
+        }
+    }
+    fn summary(self) -> &'static str {
+        match self {
+            PhpSection::Composer => "Composer executable, \"Synchronize IDE settings with composer.json\" and package libraries.",
+            PhpSection::Debug => "Xdebug and Zend Debugger ports and options, DBGp proxy, debug templates and step filters (phase 3).",
+            PhpSection::Servers => "Web servers with host, port, debugger and path mappings for web debugging (phase 3).",
+            PhpSection::TestFrameworks => "PHPUnit, Pest, Codeception and Behat configurations per interpreter (phase 3).",
+            PhpSection::QualityTools => "PHP_CodeSniffer, PHP CS Fixer, PHPStan, Psalm, PHP Mess Detector and Laravel Pint.",
+            PhpSection::Frameworks => "Laravel, Symfony, WordPress, Drupal and Joomla support.",
+            PhpSection::Blade => "Blade template directives and delimiters (phase 5).",
+            PhpSection::Twig => "Twig template delimiters and namespaces (phase 5).",
+            PhpSection::Smarty => "Smarty template delimiters and plugin directories (phase 5).",
+            PhpSection::Phing => "Phing build files and executable (optional).",
         }
     }
 }

@@ -1,0 +1,1203 @@
+//! `composer.json` editing support: schema-based completion (keys, enum
+//! values, package names and versions from Packagist, PSR-4 directories,
+//! script references) and validation (syntax, schema keys, package names,
+//! version constraints, PSR-4 prefixes and paths, script references).
+
+use std::ops::Range;
+use std::path::Path;
+
+use super::constraint::{recommended_constraint, ComposerVersion, Constraint, Stability};
+use super::manifest::{
+    is_platform_package, is_valid_package_name, json_members, json_position, JsonKind, JsonMember,
+    JsonPosition,
+};
+use super::packagist::Packagist;
+
+/// Top-level `composer.json` properties (Composer's schema) with a
+/// one-line description and the JSON type of their value.
+pub const ROOT_KEYS: &[(&str, &str, JsonKind)] = &[
+    ("name", "Package name, vendor/name", JsonKind::String),
+    ("description", "Short package description", JsonKind::String),
+    (
+        "version",
+        "Package version (usually inferred from VCS)",
+        JsonKind::String,
+    ),
+    (
+        "type",
+        "Package type: library, project, metapackage, composer-plugin",
+        JsonKind::String,
+    ),
+    ("keywords", "Keywords for searching", JsonKind::Array),
+    ("homepage", "Project homepage URL", JsonKind::String),
+    ("readme", "Path to the readme", JsonKind::String),
+    ("time", "Release date", JsonKind::String),
+    ("license", "SPDX license identifier(s)", JsonKind::String),
+    ("authors", "Package authors", JsonKind::Array),
+    (
+        "support",
+        "Support information (issues, source, docs, …)",
+        JsonKind::Object,
+    ),
+    ("funding", "Funding links", JsonKind::Array),
+    ("require", "Required packages", JsonKind::Object),
+    (
+        "require-dev",
+        "Packages required for development",
+        JsonKind::Object,
+    ),
+    (
+        "conflict",
+        "Packages that conflict with this one",
+        JsonKind::Object,
+    ),
+    ("replace", "Packages replaced by this one", JsonKind::Object),
+    (
+        "provide",
+        "Virtual packages provided by this one",
+        JsonKind::Object,
+    ),
+    ("suggest", "Suggested packages", JsonKind::Object),
+    (
+        "autoload",
+        "Autoload mapping (psr-4, psr-0, classmap, files)",
+        JsonKind::Object,
+    ),
+    (
+        "autoload-dev",
+        "Autoload mapping for development",
+        JsonKind::Object,
+    ),
+    ("include-path", "Legacy include paths", JsonKind::Array),
+    (
+        "target-dir",
+        "Deprecated installation target",
+        JsonKind::String,
+    ),
+    (
+        "minimum-stability",
+        "Minimum stability of packages: stable, RC, beta, alpha, dev",
+        JsonKind::String,
+    ),
+    (
+        "prefer-stable",
+        "Prefer stable packages when possible",
+        JsonKind::Bool,
+    ),
+    (
+        "repositories",
+        "Custom package repositories",
+        JsonKind::Array,
+    ),
+    ("config", "Composer configuration", JsonKind::Object),
+    ("scripts", "Scripts and event hooks", JsonKind::Object),
+    (
+        "scripts-descriptions",
+        "Descriptions of custom scripts",
+        JsonKind::Object,
+    ),
+    (
+        "scripts-aliases",
+        "Aliases of custom scripts",
+        JsonKind::Object,
+    ),
+    (
+        "extra",
+        "Extra data for scripts and plugins",
+        JsonKind::Object,
+    ),
+    (
+        "bin",
+        "Binaries to symlink into vendor/bin",
+        JsonKind::Array,
+    ),
+    ("archive", "Archive options", JsonKind::Object),
+    (
+        "abandoned",
+        "Marks the package as abandoned",
+        JsonKind::String,
+    ),
+    (
+        "non-feature-branches",
+        "Branch name patterns that are not feature branches",
+        JsonKind::Array,
+    ),
+    ("php-ext", "PHP extension packaging (PIE)", JsonKind::Object),
+    ("$schema", "JSON schema URL", JsonKind::String),
+];
+
+const AUTOLOAD_KEYS: &[&str] = &[
+    "psr-4",
+    "psr-0",
+    "classmap",
+    "files",
+    "exclude-from-classmap",
+];
+
+const CONFIG_KEYS: &[&str] = &[
+    "allow-plugins",
+    "apcu-autoloader",
+    "audit",
+    "autoloader-suffix",
+    "bin-compat",
+    "bin-dir",
+    "bump-after-update",
+    "cache-dir",
+    "classmap-authoritative",
+    "discard-changes",
+    "lock",
+    "notify-on-install",
+    "optimize-autoloader",
+    "platform",
+    "platform-check",
+    "preferred-install",
+    "prepend-autoloader",
+    "process-timeout",
+    "secure-http",
+    "sort-packages",
+    "use-include-path",
+    "vendor-dir",
+];
+
+/// Composer's script events.
+pub const SCRIPT_EVENTS: &[&str] = &[
+    "pre-install-cmd",
+    "post-install-cmd",
+    "pre-update-cmd",
+    "post-update-cmd",
+    "pre-status-cmd",
+    "post-status-cmd",
+    "pre-archive-cmd",
+    "post-archive-cmd",
+    "pre-autoload-dump",
+    "post-autoload-dump",
+    "post-root-package-install",
+    "post-create-project-cmd",
+    "pre-operations-exec",
+    "pre-package-install",
+    "post-package-install",
+    "pre-package-update",
+    "post-package-update",
+    "pre-package-uninstall",
+    "post-package-uninstall",
+];
+
+const PACKAGE_TYPES: &[&str] = &["library", "project", "metapackage", "composer-plugin"];
+
+const LICENSES: &[&str] = &[
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "GPL-2.0-only",
+    "GPL-2.0-or-later",
+    "GPL-3.0-only",
+    "GPL-3.0-or-later",
+    "LGPL-2.1-only",
+    "LGPL-3.0-or-later",
+    "MPL-2.0",
+    "ISC",
+    "proprietary",
+];
+
+const PLATFORM_PACKAGES: &[(&str, &str)] = &[
+    ("php", "The PHP version"),
+    ("php-64bit", "A 64-bit PHP"),
+    ("composer-runtime-api", "The Composer runtime API version"),
+    ("composer-plugin-api", "The Composer plugin API version"),
+    ("ext-ctype", "PHP extension"),
+    ("ext-curl", "PHP extension"),
+    ("ext-dom", "PHP extension"),
+    ("ext-fileinfo", "PHP extension"),
+    ("ext-gd", "PHP extension"),
+    ("ext-iconv", "PHP extension"),
+    ("ext-intl", "PHP extension"),
+    ("ext-json", "PHP extension"),
+    ("ext-libxml", "PHP extension"),
+    ("ext-mbstring", "PHP extension"),
+    ("ext-openssl", "PHP extension"),
+    ("ext-pcntl", "PHP extension"),
+    ("ext-pdo", "PHP extension"),
+    ("ext-pdo_mysql", "PHP extension"),
+    ("ext-pdo_pgsql", "PHP extension"),
+    ("ext-redis", "PHP extension"),
+    ("ext-simplexml", "PHP extension"),
+    ("ext-sodium", "PHP extension"),
+    ("ext-tokenizer", "PHP extension"),
+    ("ext-xml", "PHP extension"),
+    ("ext-zip", "PHP extension"),
+];
+
+const PHP_CONSTRAINTS: &[&str] = &["^8.1", "^8.2", "^8.3", "^8.4", ">=8.1", "^7.4 || ^8.0"];
+
+/// What a completion inserts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemKind {
+    Property,
+    Value,
+    Package,
+    Version,
+    Path,
+    Script,
+}
+
+/// A completion proposal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionItem {
+    pub label: String,
+    /// Replaces `range`.
+    pub insert: String,
+    pub detail: String,
+    pub kind: ItemKind,
+    pub range: Range<usize>,
+}
+
+/// Package names and versions for completion. The IDE passes a
+/// cache-only source on the UI thread and [`Packagist`] on workers.
+pub trait PackageSource {
+    /// `(name, description)` of packages matching `prefix`.
+    fn search(&self, prefix: &str) -> Vec<(String, String)>;
+    /// Versions of `package`, newest first.
+    fn versions(&self, package: &str) -> Vec<String>;
+}
+
+impl PackageSource for Packagist {
+    fn search(&self, prefix: &str) -> Vec<(String, String)> {
+        match Packagist::search(self, prefix, 20) {
+            Ok((hits, _)) => hits.into_iter().map(|h| (h.name, h.description)).collect(),
+            Err(e) => {
+                log::debug!("Packagist search for {prefix:?} failed: {e:#}");
+                Vec::new()
+            }
+        }
+    }
+
+    fn versions(&self, package: &str) -> Vec<String> {
+        Packagist::versions(self, package).unwrap_or_default()
+    }
+}
+
+/// A source that only reads the Packagist cache (never blocks on the
+/// network).
+pub struct CachedPackages<'a>(pub &'a Packagist);
+
+impl PackageSource for CachedPackages<'_> {
+    fn search(&self, prefix: &str) -> Vec<(String, String)> {
+        let names = self.0.cached_names();
+        super::packagist::rank_names(prefix, &names, 20)
+            .into_iter()
+            .map(|n| {
+                let d = self
+                    .0
+                    .cached_package(&n)
+                    .map(|p| p.description)
+                    .unwrap_or_default();
+                (n, d)
+            })
+            .collect()
+    }
+
+    fn versions(&self, package: &str) -> Vec<String> {
+        self.0
+            .cached_package(package)
+            .map(|p| p.versions)
+            .unwrap_or_default()
+    }
+}
+
+/// No package data (offline and nothing cached).
+pub struct NoPackages;
+
+impl PackageSource for NoPackages {
+    fn search(&self, _: &str) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    fn versions(&self, _: &str) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+fn is_requirement_section(key: &str) -> bool {
+    matches!(
+        key,
+        "require" | "require-dev" | "conflict" | "replace" | "provide" | "suggest"
+    )
+}
+
+/// Completion proposals at byte `offset` of a `composer.json`.
+pub fn complete(
+    text: &str,
+    offset: usize,
+    project: Option<&Path>,
+    packages: &dyn PackageSource,
+) -> Vec<CompletionItem> {
+    let Some(position) = json_position(text, offset) else {
+        return Vec::new();
+    };
+    let lower = |s: &str| s.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mk =
+        |label: String, insert: String, detail: String, kind: ItemKind, range: &Range<usize>| {
+            CompletionItem {
+                label,
+                insert,
+                detail,
+                kind,
+                range: range.clone(),
+            }
+        };
+    // Members already present in the enclosing object are not proposed again.
+    let members = json_members(text);
+    let siblings = |path: &[String]| -> Vec<String> {
+        members
+            .iter()
+            .filter(|m| m.path.len() == path.len() + 1 && m.path[..path.len()] == *path)
+            .map(|m| m.key().to_string())
+            .collect()
+    };
+    match &position {
+        JsonPosition::Key {
+            path,
+            prefix,
+            range,
+            quoted,
+        } => {
+            let present = siblings(path);
+            let key_insert = |key: &str, kind: JsonKind| -> String {
+                if *quoted {
+                    key.to_string()
+                } else {
+                    let value = match kind {
+                        JsonKind::Object => "{}",
+                        JsonKind::Array => "[]",
+                        JsonKind::Bool => "true",
+                        _ => "\"\"",
+                    };
+                    format!("\"{key}\": {value}")
+                }
+            };
+            let keys: Vec<(&str, String, JsonKind)> = match path.as_slice() {
+                [] => ROOT_KEYS
+                    .iter()
+                    .map(|(k, d, t)| (*k, d.to_string(), *t))
+                    .collect(),
+                [section] if is_requirement_section(section) => {
+                    let mut v: Vec<(String, String)> = PLATFORM_PACKAGES
+                        .iter()
+                        .filter(|(n, _)| n.starts_with(&lower(prefix)))
+                        .map(|(n, d)| (n.to_string(), d.to_string()))
+                        .collect();
+                    if prefix.len() >= 2 && !lower(prefix).starts_with("ext-") {
+                        v.extend(packages.search(prefix));
+                    }
+                    for (name, description) in v {
+                        if present.iter().any(|p| p.eq_ignore_ascii_case(&name))
+                            && !name.eq_ignore_ascii_case(prefix)
+                        {
+                            continue;
+                        }
+                        let insert = if *quoted {
+                            name.clone()
+                        } else {
+                            format!("\"{name}\": \"\"")
+                        };
+                        out.push(mk(name, insert, description, ItemKind::Package, range));
+                    }
+                    return dedup(out);
+                }
+                [a] if a == "autoload" || a == "autoload-dev" => AUTOLOAD_KEYS
+                    .iter()
+                    .map(|k| {
+                        let t = if matches!(*k, "psr-4" | "psr-0") {
+                            JsonKind::Object
+                        } else {
+                            JsonKind::Array
+                        };
+                        (*k, String::new(), t)
+                    })
+                    .collect(),
+                [c] if c == "config" => CONFIG_KEYS
+                    .iter()
+                    .map(|k| (*k, String::new(), JsonKind::String))
+                    .collect(),
+                [s] if s == "scripts" => SCRIPT_EVENTS
+                    .iter()
+                    .map(|k| (*k, "Script event".to_string(), JsonKind::String))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for (key, detail, kind) in keys {
+                if present.iter().any(|p| p == key) || !key.starts_with(prefix.as_str()) {
+                    continue;
+                }
+                out.push(mk(
+                    key.to_string(),
+                    key_insert(key, kind),
+                    detail,
+                    ItemKind::Property,
+                    range,
+                ));
+            }
+        }
+        JsonPosition::Value {
+            path,
+            prefix,
+            range,
+            quoted,
+        } => {
+            let wrap = |v: &str| {
+                if *quoted {
+                    v.to_string()
+                } else {
+                    format!("\"{v}\"")
+                }
+            };
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            match path.as_slice() {
+                ["type"] => {
+                    for t in PACKAGE_TYPES
+                        .iter()
+                        .filter(|t| t.starts_with(prefix.as_str()))
+                    {
+                        out.push(mk(
+                            t.to_string(),
+                            wrap(t),
+                            String::new(),
+                            ItemKind::Value,
+                            range,
+                        ));
+                    }
+                }
+                ["minimum-stability"] => {
+                    for s in Stability::NAMES
+                        .iter()
+                        .filter(|s| lower(s).starts_with(&lower(prefix)))
+                    {
+                        out.push(mk(
+                            s.to_string(),
+                            wrap(s),
+                            String::new(),
+                            ItemKind::Value,
+                            range,
+                        ));
+                    }
+                }
+                ["license"] => {
+                    for l in LICENSES
+                        .iter()
+                        .filter(|l| lower(l).starts_with(&lower(prefix)))
+                    {
+                        out.push(mk(
+                            l.to_string(),
+                            wrap(l),
+                            String::new(),
+                            ItemKind::Value,
+                            range,
+                        ));
+                    }
+                }
+                ["prefer-stable"] if !*quoted => {
+                    for b in ["true", "false"] {
+                        out.push(mk(
+                            b.into(),
+                            b.into(),
+                            String::new(),
+                            ItemKind::Value,
+                            range,
+                        ));
+                    }
+                }
+                [section, package] if is_requirement_section(section) && *section != "suggest" => {
+                    for (label, detail) in version_proposals(package, packages) {
+                        if label.starts_with(prefix.as_str()) || prefix.is_empty() {
+                            out.push(mk(
+                                label.clone(),
+                                wrap(&label),
+                                detail,
+                                ItemKind::Version,
+                                range,
+                            ));
+                        }
+                    }
+                }
+                [a, kind, _]
+                    if (*a == "autoload" || *a == "autoload-dev")
+                        && (*kind == "psr-4" || *kind == "psr-0") =>
+                {
+                    for dir in directories(project, prefix) {
+                        out.push(mk(
+                            dir.clone(),
+                            wrap(&dir),
+                            String::new(),
+                            ItemKind::Path,
+                            range,
+                        ));
+                    }
+                }
+                ["scripts", _] => {
+                    for s in script_references(&members, prefix) {
+                        out.push(mk(
+                            s.clone(),
+                            wrap(&s),
+                            "Script".into(),
+                            ItemKind::Script,
+                            range,
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        JsonPosition::Element {
+            path,
+            prefix,
+            range,
+            quoted,
+        } => {
+            let wrap = |v: &str| {
+                if *quoted {
+                    v.to_string()
+                } else {
+                    format!("\"{v}\"")
+                }
+            };
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            match path.as_slice() {
+                [a, ..] if *a == "autoload" || *a == "autoload-dev" => {
+                    for dir in directories(project, prefix) {
+                        out.push(mk(
+                            dir.clone(),
+                            wrap(&dir),
+                            String::new(),
+                            ItemKind::Path,
+                            range,
+                        ));
+                    }
+                }
+                ["scripts", _] => {
+                    for s in script_references(&members, prefix) {
+                        out.push(mk(
+                            s.clone(),
+                            wrap(&s),
+                            "Script".into(),
+                            ItemKind::Script,
+                            range,
+                        ));
+                    }
+                }
+                ["license"] => {
+                    for l in LICENSES
+                        .iter()
+                        .filter(|l| lower(l).starts_with(&lower(prefix)))
+                    {
+                        out.push(mk(
+                            l.to_string(),
+                            wrap(l),
+                            String::new(),
+                            ItemKind::Value,
+                            range,
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    dedup(out)
+}
+
+fn dedup(mut items: Vec<CompletionItem>) -> Vec<CompletionItem> {
+    let mut seen = std::collections::HashSet::new();
+    items.retain(|i| seen.insert(i.label.clone()));
+    items
+}
+
+/// Version proposals for a package: the recommended caret constraint of
+/// the latest stable release, the latest release of each earlier major
+/// line, then exact versions; platform packages get common constraints.
+pub fn version_proposals(package: &str, packages: &dyn PackageSource) -> Vec<(String, String)> {
+    if package.eq_ignore_ascii_case("php") {
+        return PHP_CONSTRAINTS
+            .iter()
+            .map(|c| (c.to_string(), "PHP version".into()))
+            .collect();
+    }
+    if is_platform_package(package) {
+        return vec![("*".into(), "Any version".into())];
+    }
+    let versions = packages.versions(package);
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut majors_seen = Vec::new();
+    for v in &versions {
+        let Some(parsed) = ComposerVersion::parse(v) else {
+            continue;
+        };
+        if !parsed.is_stable() {
+            continue;
+        }
+        let major = parsed.parts[0];
+        if majors_seen.contains(&major) || majors_seen.len() >= 4 {
+            continue;
+        }
+        majors_seen.push(major);
+        if let Some(c) = recommended_constraint(v) {
+            out.push((c, format!("latest {v}")));
+        }
+    }
+    for v in versions.iter().take(15) {
+        let exact = v.trim_start_matches(['v', 'V']).to_string();
+        if !out.iter().any(|(l, _)| *l == exact) {
+            out.push((exact, "exact version".into()));
+        }
+    }
+    out.push(("*".into(), "any version".into()));
+    out
+}
+
+/// Project directories (with a trailing `/`) under the typed prefix.
+fn directories(project: Option<&Path>, prefix: &str) -> Vec<String> {
+    let Some(project) = project else {
+        return Vec::new();
+    };
+    let (base, partial) = match prefix.rfind('/') {
+        Some(i) => (&prefix[..=i], &prefix[i + 1..]),
+        None => ("", prefix),
+    };
+    let mut out: Vec<String> = std::fs::read_dir(project.join(base))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| !n.starts_with('.') && n != "vendor" && n.starts_with(partial))
+        .map(|n| format!("{base}{n}/"))
+        .collect();
+    out.sort();
+    out
+}
+
+/// `@name` references to the other scripts (and Composer's `@php` /
+/// `@composer` / `@putenv` prefixes).
+fn script_references(members: &[JsonMember], prefix: &str) -> Vec<String> {
+    let mut out: Vec<String> = ["@php ", "@composer ", "@putenv "]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    out.extend(
+        members
+            .iter()
+            .filter(|m| m.path.len() == 2 && m.path[0] == "scripts")
+            .map(|m| format!("@{}", m.path[1])),
+    );
+    out.retain(|s| s.starts_with(prefix));
+    out
+}
+
+/// Problem severity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+/// A problem found in `composer.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManifestProblem {
+    pub range: Range<usize>,
+    pub message: String,
+    pub severity: Severity,
+}
+
+/// Validates a `composer.json` source; `project` enables PSR-4 path
+/// checks.
+pub fn validate(text: &str, project: Option<&Path>) -> Vec<ManifestProblem> {
+    let mut problems = Vec::new();
+    let mut add = |range: Range<usize>, message: String, severity: Severity| {
+        problems.push(ManifestProblem {
+            range,
+            message,
+            severity,
+        })
+    };
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Err(e) => {
+            let offset = line_col_offset(text, e.line(), e.column());
+            add(
+                offset..(offset + 1).min(text.len()).max(offset),
+                format!("Invalid JSON: {e}"),
+                Severity::Error,
+            );
+            return problems;
+        }
+        Ok(v) if !v.is_object() => {
+            add(
+                0..text.len().min(1),
+                "composer.json must contain a JSON object".into(),
+                Severity::Error,
+            );
+            return problems;
+        }
+        Ok(_) => {}
+    }
+    let members = json_members(text);
+    let at = |path: &[&str]| {
+        members
+            .iter()
+            .find(|m| m.path.iter().map(String::as_str).eq(path.iter().copied()))
+    };
+    for m in members.iter().filter(|m| m.path.len() == 1) {
+        let key = m.key();
+        match ROOT_KEYS.iter().find(|(k, _, _)| *k == key) {
+            None => add(
+                m.key_range.clone(),
+                format!("Unknown property `{key}`"),
+                Severity::Warning,
+            ),
+            Some((_, _, kind)) => {
+                let ok = m.kind == *kind
+                    || (key == "license" && m.kind == JsonKind::Array)
+                    || (key == "abandoned" && m.kind == JsonKind::Bool)
+                    || (key == "repositories" && m.kind == JsonKind::Object);
+                if !ok {
+                    add(
+                        m.value_range.clone(),
+                        format!("`{key}` must be {}", kind_name(*kind)),
+                        Severity::Error,
+                    );
+                }
+            }
+        }
+    }
+    if let Some(m) = at(&["name"]) {
+        if let Some(name) = &m.string_value {
+            if !is_valid_package_name(name) {
+                add(
+                    m.value_range.clone(),
+                    format!("`{name}` is not a valid package name (lower-case vendor/name)"),
+                    Severity::Error,
+                );
+            }
+        }
+    }
+    if let Some(m) = at(&["minimum-stability"]) {
+        if let Some(s) = &m.string_value {
+            if Stability::parse(s).is_none()
+                || matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "patch" | "pl" | "p" | "a" | "b"
+                )
+            {
+                add(
+                    m.value_range.clone(),
+                    format!("Invalid stability `{s}`: use stable, RC, beta, alpha or dev"),
+                    Severity::Error,
+                );
+            }
+        }
+    }
+    let mut seen_require: Vec<String> = Vec::new();
+    for section in ["require", "require-dev", "conflict", "replace", "provide"] {
+        for m in members
+            .iter()
+            .filter(|m| m.path.len() == 2 && m.path[0] == section)
+        {
+            let name = m.key();
+            if !is_platform_package(name) && !is_valid_package_name(name) {
+                let lower = name.to_ascii_lowercase();
+                let hint = if is_valid_package_name(&lower) {
+                    format!(" (did you mean `{lower}`?)")
+                } else {
+                    String::new()
+                };
+                add(
+                    m.key_range.clone(),
+                    format!("`{name}` is not a valid package name{hint}"),
+                    Severity::Error,
+                );
+            }
+            let Some(constraint) = &m.string_value else {
+                add(
+                    m.value_range.clone(),
+                    "The version constraint must be a string".into(),
+                    Severity::Error,
+                );
+                continue;
+            };
+            match Constraint::parse(constraint) {
+                Err(e) => add(m.value_range.clone(), format!("{e}"), Severity::Error),
+                Ok(_) if section == "require" || section == "require-dev" => {
+                    if let Some(message) = constraint_warning(constraint) {
+                        add(m.value_range.clone(), message, Severity::Warning);
+                    }
+                }
+                Ok(_) => {}
+            }
+            if section == "require" || section == "require-dev" {
+                let lower = name.to_ascii_lowercase();
+                if seen_require.contains(&lower) {
+                    add(
+                        m.key_range.clone(),
+                        format!("`{name}` is required in both require and require-dev"),
+                        Severity::Warning,
+                    );
+                }
+                seen_require.push(lower);
+            }
+        }
+    }
+    for autoload in ["autoload", "autoload-dev"] {
+        for kind in ["psr-4", "psr-0"] {
+            for m in members
+                .iter()
+                .filter(|m| m.path.len() == 3 && m.path[0] == autoload && m.path[1] == kind)
+            {
+                let prefix = m.key();
+                if kind == "psr-4" && !prefix.is_empty() && !prefix.ends_with('\\') {
+                    add(
+                        m.key_range.clone(),
+                        format!(
+                            "PSR-4 prefix `{prefix}` must end with a namespace separator (`\\\\`)"
+                        ),
+                        Severity::Error,
+                    );
+                }
+                let Some(project) = project else { continue };
+                let paths: Vec<(String, Range<usize>)> = match m.kind {
+                    JsonKind::String => vec![(
+                        m.string_value.clone().unwrap_or_default(),
+                        m.value_range.clone(),
+                    )],
+                    JsonKind::Array => array_strings(text, &m.value_range),
+                    _ => Vec::new(),
+                };
+                for (path, range) in paths {
+                    if !path.is_empty() && !project.join(&path).is_dir() {
+                        add(
+                            range,
+                            format!("Directory `{path}` does not exist"),
+                            Severity::Warning,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let script_names: Vec<String> = members
+        .iter()
+        .filter(|m| m.path.len() == 2 && m.path[0] == "scripts")
+        .map(|m| m.path[1].clone())
+        .collect();
+    for m in members
+        .iter()
+        .filter(|m| m.path.len() == 2 && m.path[0] == "scripts")
+    {
+        let refs: Vec<(String, Range<usize>)> = match m.kind {
+            JsonKind::String => vec![(
+                m.string_value.clone().unwrap_or_default(),
+                m.value_range.clone(),
+            )],
+            JsonKind::Array => array_strings(text, &m.value_range),
+            _ => Vec::new(),
+        };
+        for (command, range) in refs {
+            let Some(target) = command.strip_prefix('@') else {
+                continue;
+            };
+            let target = target.split_whitespace().next().unwrap_or("");
+            if matches!(target, "php" | "composer" | "putenv" | "additional_args")
+                || target.is_empty()
+            {
+                continue;
+            }
+            if !script_names.iter().any(|s| s == target) {
+                add(
+                    range,
+                    format!("Unknown script `@{target}`"),
+                    Severity::Warning,
+                );
+            }
+        }
+    }
+    problems
+}
+
+/// Composer's `validate` warnings: unbounded constraints.
+fn constraint_warning(constraint: &str) -> Option<String> {
+    let c = constraint.trim();
+    if c == "*" || c == "@dev" || c == "*@dev" {
+        return Some(
+            "Unbound version constraint `*`: it may install incompatible future versions".into(),
+        );
+    }
+    let unbounded = c.replace("||", "|").split('|').any(|alt| {
+        let parts: Vec<&str> = alt.split([',', ' ']).filter(|p| !p.is_empty()).collect();
+        parts
+            .iter()
+            .any(|p| p.starts_with(">=") || (p.starts_with('>') && !p.starts_with(">=")))
+            && !parts.iter().any(|p| p.starts_with('<'))
+    });
+    unbounded.then(|| format!("Unbound version constraint `{c}`: add an upper bound (e.g. `^`)"))
+}
+
+fn kind_name(kind: JsonKind) -> &'static str {
+    match kind {
+        JsonKind::Object => "an object",
+        JsonKind::Array => "an array",
+        JsonKind::String => "a string",
+        JsonKind::Number => "a number",
+        JsonKind::Bool => "a boolean",
+        JsonKind::Null => "null",
+        JsonKind::Invalid => "valid JSON",
+    }
+}
+
+/// The string elements of an array value with their ranges (quotes
+/// included).
+fn array_strings(text: &str, range: &Range<usize>) -> Vec<(String, Range<usize>)> {
+    let Some(slice) = text.get(range.clone()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let bytes = slice.as_bytes();
+    let mut i = 0;
+    let mut depth = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'[' | b'{' => depth += 1,
+            b']' | b'}' => depth -= 1,
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                let end = (i + 1).min(bytes.len());
+                if depth == 1 {
+                    let raw = &slice[start..end];
+                    if let Ok(s) = serde_json::from_str::<String>(raw) {
+                        out.push((s, range.start + start..range.start + end));
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+fn line_col_offset(text: &str, line: usize, column: usize) -> usize {
+    let mut offset = 0;
+    for (i, l) in text.split_inclusive('\n').enumerate() {
+        if i + 1 == line {
+            return (offset + column.saturating_sub(1)).min(text.len());
+        }
+        offset += l.len();
+    }
+    text.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fake;
+
+    impl PackageSource for Fake {
+        fn search(&self, prefix: &str) -> Vec<(String, String)> {
+            ["monolog/monolog", "psr/log"]
+                .iter()
+                .filter(|n| n.contains(prefix))
+                .map(|n| (n.to_string(), format!("{n} description")))
+                .collect()
+        }
+        fn versions(&self, package: &str) -> Vec<String> {
+            if package == "monolog/monolog" {
+                ["3.5.0", "3.4.0", "3.0.0-RC1", "2.9.2", "1.27.1"]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    fn complete_at(text_with_cursor: &str, project: Option<&Path>) -> Vec<CompletionItem> {
+        let offset = text_with_cursor.find('|').unwrap();
+        complete(
+            &text_with_cursor.replacen('|', "", 1),
+            offset,
+            project,
+            &Fake,
+        )
+    }
+
+    fn labels(items: &[CompletionItem]) -> Vec<&str> {
+        items.iter().map(|i| i.label.as_str()).collect()
+    }
+
+    #[test]
+    fn completes_root_keys_and_values() {
+        let items = complete_at("{\n  \"name\": \"a/b\",\n  \"re|\"\n}", None);
+        assert_eq!(
+            labels(&items),
+            [
+                "readme",
+                "require",
+                "require-dev",
+                "replace",
+                "repositories"
+            ]
+        );
+        assert_eq!(items[1].insert, "require");
+        // Without quotes the whole member is inserted.
+        let items = complete_at("{\n  \"name\": \"a/b\",\n  |\n}", None);
+        let req = items.iter().find(|i| i.label == "require").unwrap();
+        assert_eq!(req.insert, "\"require\": {}");
+        assert!(
+            !items.iter().any(|i| i.label == "name"),
+            "present keys are skipped"
+        );
+        assert_eq!(
+            labels(&complete_at(r#"{"type": "|"}"#, None)),
+            PACKAGE_TYPES
+        );
+        assert_eq!(
+            labels(&complete_at(r#"{"minimum-stability": "b|"}"#, None)),
+            ["beta"]
+        );
+        assert_eq!(
+            labels(&complete_at(r#"{"autoload": {"p|"}}"#, None)),
+            ["psr-4", "psr-0"]
+        );
+        assert!(labels(&complete_at(r#"{"scripts": {"post-a|"}}"#, None))
+            .contains(&"post-autoload-dump"));
+    }
+
+    #[test]
+    fn completes_packages_and_versions() {
+        let items = complete_at(r#"{"require": {"mono|"}}"#, None);
+        assert_eq!(labels(&items), ["monolog/monolog"]);
+        assert_eq!(items[0].detail, "monolog/monolog description");
+        let items = complete_at(r#"{"require": {"ext-mb|"}}"#, None);
+        assert_eq!(labels(&items), ["ext-mbstring"]);
+        let items = complete_at(r#"{"require": {"monolog/monolog": "|"}}"#, None);
+        assert_eq!(
+            &labels(&items)[..5],
+            ["^3.5", "^2.9", "^1.27", "3.5.0", "3.4.0"]
+        );
+        assert_eq!(items.last().unwrap().label, "*");
+        let items = complete_at(r#"{"require": {"php": "^8|"}}"#, None);
+        assert!(labels(&items).contains(&"^8.3"));
+        // Packages already required are not proposed again.
+        let items = complete_at(r#"{"require": {"monolog/monolog": "^3", "mono|"}}"#, None);
+        assert!(items.is_empty(), "{items:?}");
+    }
+
+    #[test]
+    fn completes_paths_and_script_references() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src/Domain")).unwrap();
+        std::fs::create_dir_all(dir.path().join("tests")).unwrap();
+        std::fs::create_dir_all(dir.path().join("vendor")).unwrap();
+        let items = complete_at(
+            r#"{"autoload": {"psr-4": {"App\\": "|"}}}"#,
+            Some(dir.path()),
+        );
+        assert_eq!(labels(&items), ["src/", "tests/"]);
+        let items = complete_at(
+            r#"{"autoload": {"psr-4": {"App\\": ["src/D|"]}}}"#,
+            Some(dir.path()),
+        );
+        assert_eq!(labels(&items), ["src/Domain/"]);
+        let items = complete_at(r#"{"scripts": {"test": "phpunit", "ci": ["@t|"]}}"#, None);
+        assert_eq!(labels(&items), ["@test"]);
+    }
+
+    fn messages(text: &str, project: Option<&Path>) -> Vec<(String, Severity, String)> {
+        validate(text, project)
+            .into_iter()
+            .map(|p| (text[p.range.clone()].to_string(), p.severity, p.message))
+            .collect()
+    }
+
+    #[test]
+    fn validates_syntax_schema_and_constraints() {
+        let syntax = validate("{\n  \"name\": \"a/b\",\n}", None);
+        assert_eq!(syntax.len(), 1);
+        assert!(syntax[0].message.starts_with("Invalid JSON"));
+        let found = messages(
+            r#"{
+  "name": "Acme/Demo",
+  "nmae": "x",
+  "require": {
+    "php": ">=8.1",
+    "Monolog/Monolog": "^3.0",
+    "psr/log": "^9 garbage",
+    "psr/container": "*",
+    "symfony/console": 5
+  },
+  "require-dev": { "psr/log": "^3" },
+  "minimum-stability": "beta2",
+  "prefer-stable": "yes"
+}"#,
+            None,
+        );
+        let has = |piece: &str, sev: Severity, text: &str| {
+            found
+                .iter()
+                .any(|(p, s, m)| p == piece && *s == sev && m.contains(text))
+        };
+        assert!(
+            has("\"Acme/Demo\"", Severity::Error, "not a valid package name"),
+            "{found:#?}"
+        );
+        assert!(has("\"nmae\"", Severity::Warning, "Unknown property"));
+        assert!(has("\">=8.1\"", Severity::Warning, "Unbound"));
+        assert!(has(
+            "\"Monolog/Monolog\"",
+            Severity::Error,
+            "did you mean `monolog/monolog`"
+        ));
+        assert!(has(
+            "\"^9 garbage\"",
+            Severity::Error,
+            "invalid version constraint"
+        ));
+        assert!(has("\"*\"", Severity::Warning, "Unbound"));
+        assert!(has("5", Severity::Error, "must be a string"));
+        assert!(has(
+            "\"psr/log\"",
+            Severity::Warning,
+            "both require and require-dev"
+        ));
+        assert!(has("\"beta2\"", Severity::Error, "Invalid stability"));
+        assert!(has("\"yes\"", Severity::Error, "must be a boolean"));
+        assert!(messages(
+            r#"{"require": {"php": "^8.1", "a/b": "^1.0 || ^2.0"}}"#,
+            None
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn validates_psr4_and_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        let found = messages(
+            r#"{
+  "autoload": { "psr-4": { "App": "src/", "Lib\\": ["src/", "lib/"] } },
+  "scripts": { "test": "phpunit", "ci": ["@test", "@lint", "@php -v"] }
+}"#,
+            Some(dir.path()),
+        );
+        assert_eq!(found.len(), 3, "{found:#?}");
+        assert!(found[0].0 == "\"App\"" && found[0].2.contains("must end with"));
+        assert!(found[1].0 == "\"lib/\"" && found[1].2.contains("does not exist"));
+        assert!(found[2].0 == "\"@lint\"" && found[2].2.contains("Unknown script"));
+    }
+}

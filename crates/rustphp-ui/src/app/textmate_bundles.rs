@@ -1678,15 +1678,21 @@ mod tests {
         assert_eq!(picked(&none, "/p/bin/console", "<?php"), php);
         assert_eq!(picked(&none, "/p/README", "<!DOCTYPE html>"), None);
         assert_eq!(picked(&none, "/p/notes.txt", "<?php"), None);
-        // PHP editors (no built-in highlighter yet) get the grammar.
+        // PHP editors use the native lexer, so the grammar steps aside for them.
         let state = EditorState::new(
             Document::new("<?php echo $x;\n"),
             Some(PathBuf::from("/p/index.php")),
         );
+        assert!(none.grammar_for(&state).is_none());
+        // Blade editors have no native highlighter and get the bundled grammar.
+        let state = EditorState::new(
+            Document::new("{{ $x }}\n"),
+            Some(PathBuf::from("/p/welcome.blade.php")),
+        );
         let (found, name) = none.grammar_for(&state).unwrap();
         assert_eq!(
             (found.scope_name(), name.as_str()),
-            ("text.html.php", "PHP")
+            ("text.html.php.blade", "Blade")
         );
         // A configured grammar for the same files takes precedence.
         let dir = scratch("bundled-fallback");
