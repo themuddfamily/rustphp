@@ -32,6 +32,9 @@ impl IdeApp {
             self.set_status(error);
             return true;
         }
+        if self.launch_php_configuration(cfg, mode) {
+            return true;
+        }
         match spec.kind {
             ConfigurationType::Compound => {
                 let configs = self

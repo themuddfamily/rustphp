@@ -703,6 +703,14 @@ impl RunPanel {
         for action in actions {
             match action {
                 ConsoleAction::OpenFile(path, line) => {
+                    // PHP: remote (container/server) paths map to project files.
+                    let path = session
+                        .config
+                        .as_ref()
+                        .map(rustphp_run::php::console_mapper)
+                        .filter(|mapper| !mapper.is_empty())
+                        .map(|mapper| mapper.map(&path))
+                        .unwrap_or(path);
                     if let Some(path) = tab
                         .external_links
                         .as_ref()

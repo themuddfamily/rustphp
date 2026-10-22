@@ -199,6 +199,7 @@ mod param_info;
 mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
+mod php_run_ui;
 mod plugin_runtime;
 mod plugin_scripting;
 mod plugin_vim;
@@ -1092,6 +1093,8 @@ pub struct IdeApp {
     pub screenshot_path: Option<PathBuf>,
     /// Smoke test: run the opened file on startup.
     pub run_on_start: bool,
+    /// PHP built-in servers waiting to be opened in the browser once they listen.
+    php_servers: Vec<rustphp_run::php::BuiltinServer>,
     /// Smoke test: open the terminal and type this command.
     pub terminal_on_start: Option<String>,
     startup_terminal_session: Option<u64>,
@@ -1355,6 +1358,7 @@ impl IdeApp {
             exit_requested: false,
             screenshot_path: None,
             run_on_start: false,
+            php_servers: Vec::new(),
             terminal_on_start: None,
             startup_terminal_session: None,
             tool_on_start: None,
@@ -2346,6 +2350,15 @@ impl IdeApp {
             }
             lines.extend(f.scenarios.iter().map(|s| s.line.saturating_sub(1)));
             return lines;
+        }
+        if tab
+            .state
+            .path
+            .as_deref()
+            .is_some_and(rustphp_run::php::is_php_script)
+        {
+            // PHP files: the ▶ on the `<?php` line runs the file (PHP Script).
+            return vec![rustphp_run::php::run_line(&tab.state.doc.text())];
         }
         if tab.state.language != Language::Python
             || tab
@@ -12960,6 +12973,7 @@ impl eframe::App for IdeApp {
         self.diagnostics_workspace_ui(&ctx);
         self.debug_log_settings_ui(&ctx);
         self.frame_count += 1;
+        self.poll_php_servers(&ctx);
         if self.run_on_start && self.frame_count == 3 {
             self.run_on_start = false;
             self.run_action(true);

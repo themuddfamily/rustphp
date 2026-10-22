@@ -2106,6 +2106,7 @@ impl ProjectTree {
                     .path
                     .extension()
                     .is_some_and(|extension| extension == "py" || extension == "pyw")
+                || rustphp_run::php::is_php_script(&entry.path)
             {
                 if let Some(stamp) = stamp {
                     let cache_id = egui::Id::new((
@@ -2122,7 +2123,8 @@ impl ProjectTree {
                             ui.data_mut(|data| data.insert_temp(cache_id, configuration.clone()));
                             configuration
                         });
-                    for context_action in crate::run_context::ContextAction::ALL {
+                    for &context_action in crate::run_context::ContextAction::for_path(&entry.path)
+                    {
                         let label = match context_action {
                             crate::run_context::ContextAction::Launch(mode) => {
                                 format!("{} '{}'", mode.label(), configuration.name)
