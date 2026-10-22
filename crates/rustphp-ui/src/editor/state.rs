@@ -3315,10 +3315,18 @@ mod php_language_tests {
             "a.php", "B.PHP", "v.phtml", "x.php3", "x.php4", "x.php5", "x.php7", "x.php8",
             "x.phps", "lib.inc",
         ] {
-            assert_eq!(Language::from_path(Path::new(name)), Language::Php, "{name}");
+            assert_eq!(
+                Language::from_path(Path::new(name)),
+                Language::Php,
+                "{name}"
+            );
         }
         for name in ["welcome.blade.php", "base.html.twig", "page.twig"] {
-            assert_eq!(Language::from_path(Path::new(name)), Language::Other, "{name}");
+            assert_eq!(
+                Language::from_path(Path::new(name)),
+                Language::Other,
+                "{name}"
+            );
         }
         assert_eq!(Language::Php.line_comment(), Some("//"));
         assert_eq!(Language::Php.block_comment(), Some(("/*", "*/")));

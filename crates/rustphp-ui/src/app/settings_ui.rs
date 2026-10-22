@@ -2761,7 +2761,6 @@ impl IdeApp {
             });
     }
 
-
     /// Colors and font style of the attribute selected in a color-scheme
     /// page's list (`settings_ui.scheme_tag`).
     pub(super) fn scheme_tag_editor(&mut self, ui: &mut egui::Ui) {
@@ -2822,8 +2821,7 @@ impl IdeApp {
             );
         } else {
             ui.label(
-                egui::RichText::new("Select an attribute to edit its colors")
-                    .color(theme.text_dim),
+                egui::RichText::new("Select an attribute to edit its colors").color(theme.text_dim),
             );
         }
     }
