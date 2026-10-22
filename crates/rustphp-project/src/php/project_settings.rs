@@ -113,8 +113,7 @@ impl PhpProjectSettings {
         if !self.synchronize_with_composer {
             return None;
         }
-        let text = std::fs::read_to_string(project_root.join("composer.json")).ok()?;
-        PhpLanguageLevel::from_composer_json(&text)
+        detect_composer_level(project_root)
     }
 
     /// The level analysis uses.
@@ -134,6 +133,12 @@ impl PhpProjectSettings {
             _ => false,
         }
     }
+}
+
+/// The level `composer.json` `require.php` allows, whatever the sync option.
+pub fn detect_composer_level(project_root: &Path) -> Option<PhpLanguageLevel> {
+    let text = std::fs::read_to_string(project_root.join("composer.json")).ok()?;
+    PhpLanguageLevel::from_composer_json(&text)
 }
 
 /// A minimal XML element: attributes and child elements (text is dropped).

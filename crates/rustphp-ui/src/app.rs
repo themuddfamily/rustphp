@@ -199,6 +199,7 @@ mod param_info;
 mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
+mod php_settings_ui;
 mod plugin_runtime;
 mod plugin_scripting;
 mod plugin_vim;

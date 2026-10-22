@@ -1,0 +1,876 @@
+//! Settings › PHP › CLI Interpreters and Settings › PHP › Language Level
+//! (rustphp's PHP page): the named interpreter list (shared and project),
+//! local discovery, adding local and remote (Docker, Docker Compose, WSL, SSH,
+//! Vagrant) interpreters, probe results with "Open php.ini" and
+//! "Show phpinfo", and the project language level with composer.json sync.
+//! Changes are written at once, like the Python interpreter page.
+
+use super::*;
+use crate::a11y::AccessibleCombo;
+use crate::i18n::tr_static;
+use rustphp_project::php::probe::{
+    parse_phpinfo, phpinfo_text, probe_in_background, PhpInfoSection,
+};
+use rustphp_project::php::{
+    discover_local, ComposeMode, ComposeTarget, DockerTarget, IniDirective, InterpreterScope,
+    InterpreterState, PathMapping, PhpInterpreter, PhpInterpreters, PhpLanguageLevel,
+    PhpProjectSettings, PhpTarget, SshAuth, SshTarget, VagrantTarget, WslTarget,
+};
+use std::collections::BTreeMap;
+
+/// A form row: label and hint.
+type FormField = Option<(&'static str, &'static str)>;
+
+/// The "Add interpreter" form.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum AddKind {
+    #[default]
+    Local,
+    Docker,
+    Compose,
+    Wsl,
+    Ssh,
+    Vagrant,
+}
+
+impl AddKind {
+    const ALL: [AddKind; 6] = [
+        AddKind::Local,
+        AddKind::Docker,
+        AddKind::Compose,
+        AddKind::Wsl,
+        AddKind::Ssh,
+        AddKind::Vagrant,
+    ];
+    fn label(self) -> &'static str {
+        match self {
+            AddKind::Local => "Local path",
+            AddKind::Docker => "Docker image",
+            AddKind::Compose => "Docker Compose service",
+            AddKind::Wsl => "WSL",
+            AddKind::Ssh => "SSH",
+            AddKind::Vagrant => "Vagrant",
+        }
+    }
+}
+
+#[derive(Default)]
+struct AddForm {
+    kind: AddKind,
+    name: String,
+    php: String,
+    /// Image, service, distribution, host or Vagrantfile directory.
+    target: String,
+    /// Compose files (one per line) / Docker network / SSH user.
+    extra: String,
+    /// Docker run options / Compose env files / SSH port / Vagrant machine.
+    options: String,
+    compose_run: bool,
+    project_scope: bool,
+}
+
+impl AddForm {
+    fn build(&self, root: &Path) -> Result<PhpInterpreter, String> {
+        let lines = |text: &str| -> Vec<PathBuf> {
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(|l| root.join(l))
+                .collect()
+        };
+        let some = |text: &str| (!text.trim().is_empty()).then(|| text.trim().to_string());
+        let php = if self.php.trim().is_empty() {
+            "php".to_string()
+        } else {
+            self.php.trim().to_string()
+        };
+        let target = match self.kind {
+            AddKind::Local => PhpTarget::Local,
+            AddKind::Docker => PhpTarget::Docker(DockerTarget {
+                image: self.target.trim().into(),
+                network: some(&self.extra),
+                run_options: self.options.trim().into(),
+                ..Default::default()
+            }),
+            AddKind::Compose => PhpTarget::Compose(ComposeTarget {
+                service: self.target.trim().into(),
+                compose_files: lines(&self.extra),
+                env_files: lines(&self.options),
+                mode: if self.compose_run {
+                    ComposeMode::Run
+                } else {
+                    ComposeMode::Exec
+                },
+                ..Default::default()
+            }),
+            AddKind::Wsl => PhpTarget::Wsl(WslTarget {
+                distribution: self.target.trim().into(),
+                user: None,
+            }),
+            AddKind::Ssh => PhpTarget::Ssh(SshTarget {
+                host: self.target.trim().into(),
+                user: self.extra.trim().into(),
+                port: if self.options.trim().is_empty() {
+                    22
+                } else {
+                    self.options
+                        .trim()
+                        .parse()
+                        .map_err(|_| "Enter a port number".to_string())?
+                },
+                ..Default::default()
+            }),
+            AddKind::Vagrant => PhpTarget::Vagrant(VagrantTarget {
+                vagrantfile_dir: if self.target.trim().is_empty() {
+                    root.to_path_buf()
+                } else {
+                    root.join(self.target.trim())
+                },
+                machine: some(&self.options),
+                provider: None,
+            }),
+        };
+        let name = if self.name.trim().is_empty() {
+            match &target {
+                PhpTarget::Local => format!("PHP ({php})"),
+                other => other.describe(),
+            }
+        } else {
+            self.name.trim().to_string()
+        };
+        let mut interpreter = PhpInterpreter::remote(name, target, php);
+        if self.project_scope {
+            interpreter.scope = InterpreterScope::Project;
+        }
+        interpreter.validate()?;
+        Ok(interpreter)
+    }
+}
+
+/// Page state that is not stored in `Settings`.
+#[derive(Default)]
+pub(super) struct PhpSettingsPage {
+    /// Project the lists were loaded for (`None`: no project open).
+    loaded: Option<Option<PathBuf>>,
+    interpreters: PhpInterpreters,
+    project: PhpProjectSettings,
+    selected: Option<usize>,
+    states: BTreeMap<String, InterpreterState>,
+    probing: Option<(String, crossbeam_channel::Receiver<InterpreterState>)>,
+    phpinfo: Option<(String, Result<Vec<PhpInfoSection>, String>)>,
+    phpinfo_rx: Option<(String, crossbeam_channel::Receiver<Result<String, String>>)>,
+    add: Option<AddForm>,
+    new_option: (String, String),
+    new_mapping: (String, String),
+    message: Option<String>,
+}
+
+impl PhpSettingsPage {
+    fn ensure_loaded(&mut self, root: Option<&Path>) {
+        let key = root.map(Path::to_path_buf);
+        if self.loaded.as_ref() == Some(&key) {
+            return;
+        }
+        *self = Self {
+            interpreters: PhpInterpreters::load(root),
+            project: root.map(PhpProjectSettings::load).unwrap_or_default(),
+            loaded: Some(key),
+            ..Self::default()
+        };
+    }
+    fn save_interpreters(&mut self, root: Option<&Path>) {
+        self.message = self
+            .interpreters
+            .save(root)
+            .err()
+            .map(|e| format!("Cannot save PHP interpreters: {e}"));
+    }
+    fn save_project(&mut self, root: &Path) {
+        self.message = self
+            .project
+            .save(root)
+            .err()
+            .map(|e| format!("Cannot save .rustphp/php.xml: {e}"));
+    }
+    fn poll(&mut self) {
+        if let Some((name, rx)) = &self.probing {
+            if let Ok(state) = rx.try_recv() {
+                self.states.insert(name.clone(), state);
+                self.probing = None;
+            }
+        }
+        if let Some((name, rx)) = &self.phpinfo_rx {
+            if let Ok(result) = rx.try_recv() {
+                self.phpinfo = Some((name.clone(), result.map(|text| parse_phpinfo(&text))));
+                self.phpinfo_rx = None;
+            }
+        }
+    }
+}
+
+impl IdeApp {
+    fn php_page_root(&self) -> Option<PathBuf> {
+        self.project.as_ref().map(|p| p.root.clone())
+    }
+
+    pub(super) fn page_php_interpreters(&mut self, ui: &mut egui::Ui) {
+        let root = self.php_page_root();
+        let safe_mode = self.project_safe_mode();
+        let dim = self.theme.text_dim;
+        let error = self.theme.error;
+        let page = &mut self.settings_ui.php;
+        page.ensure_loaded(root.as_deref());
+        page.poll();
+        if page.probing.is_some() || page.phpinfo_rx.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        let probe_root = root
+            .clone()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        ui.heading(tr_static("CLI Interpreters"));
+        ui.label(
+            egui::RichText::new(tr_static(
+                "Named PHP interpreters for running, testing and quality tools. Shared interpreters are visible in all projects; project interpreters are stored in .rustphp/php-interpreters.json.",
+            ))
+            .color(dim),
+        );
+        ui.add_space(6.0);
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            if ui.button(tr_static("Add…")).clicked() {
+                page.add = Some(AddForm::default());
+            }
+            if ui
+                .button(tr_static("Detect local interpreters"))
+                .on_hover_text(tr_static(
+                    "Looks in PATH, /usr/bin, /usr/local/bin, Homebrew, phpenv, phpbrew, asdf, mise, Herd, MAMP, XAMPP, WAMP, Laragon, Scoop and Chocolatey. Nothing is run.",
+                ))
+                .clicked()
+            {
+                let added = page.interpreters.add_discovered(&discover_local());
+                page.message = Some(format!("{added} interpreter(s) added"));
+                changed |= added > 0;
+            }
+            let selected = page.selected.filter(|i| *i < page.interpreters.interpreters.len());
+            if ui
+                .add_enabled(selected.is_some(), egui::Button::new(tr_static("Remove")))
+                .clicked()
+            {
+                if let Some(index) = selected {
+                    let removed = page.interpreters.interpreters.remove(index);
+                    page.states.remove(&removed.name);
+                    if page.project.interpreter.as_deref() == Some(removed.name.as_str()) {
+                        page.project.interpreter = None;
+                        if let Some(root) = &root {
+                            page.save_project(root);
+                        }
+                    }
+                    page.selected = None;
+                    changed = true;
+                }
+            }
+        });
+        if let Some(form) = &mut page.add {
+            let mut close = false;
+            let mut submit = false;
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    let label = ui.label(tr_static("Type:"));
+                    egui::ComboBox::from_id_salt("php_add_kind")
+                        .selected_text(tr_static(form.kind.label()))
+                        .show_ui(ui, |ui| {
+                            for kind in AddKind::ALL {
+                                ui.selectable_value(&mut form.kind, kind, tr_static(kind.label()));
+                            }
+                        })
+                        .response
+                        .combo_labelled(&label);
+                });
+                let field = |ui: &mut egui::Ui, label: &'static str, value: &mut String, hint: &str| {
+                    ui.horizontal(|ui| {
+                        let label = ui.label(tr_static(label));
+                        ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(320.0))
+                            .labelled_by(label.id);
+                    });
+                };
+                field(ui, "Name:", &mut form.name, "derived from the target");
+                let (target, extra, options): (FormField, FormField, FormField) = match form.kind {
+                    AddKind::Local => (None, None, None),
+                    AddKind::Docker => (Some(("Image:", "php:8.3-cli")), Some(("Network:", "default")), Some(("Run options:", "--add-host db:10.0.0.2"))),
+                    AddKind::Compose => (Some(("Service:", "app")), Some(("Compose files:", "docker-compose.yml"),), Some(("Env files:", ".env"))),
+                    AddKind::Wsl => (Some(("Distribution:", "default distribution")), None, None),
+                    AddKind::Ssh => (Some(("Host:", "example.com")), Some(("User:", "deploy")), Some(("Port:", "22"))),
+                    AddKind::Vagrant => (Some(("Vagrantfile directory:", "project root")), None, Some(("Machine:", "default"))),
+                };
+                field(
+                    ui,
+                    if form.kind == AddKind::Local { "PHP executable:" } else { "PHP executable on the target:" },
+                    &mut form.php,
+                    if form.kind == AddKind::Local { "/usr/bin/php" } else { "php" },
+                );
+                if let Some((label, hint)) = target {
+                    field(ui, label, &mut form.target, hint);
+                }
+                if let Some((label, hint)) = extra {
+                    field(ui, label, &mut form.extra, hint);
+                }
+                if let Some((label, hint)) = options {
+                    field(ui, label, &mut form.options, hint);
+                }
+                if form.kind == AddKind::Compose {
+                    ui.checkbox(&mut form.compose_run, tr_static("Always start a new container (docker compose run)"));
+                }
+                if form.kind == AddKind::Ssh {
+                    ui.label(egui::RichText::new(tr_static("Uses ssh-agent and ~/.ssh/config; a password is taken from the password safe entry shared with SFTP deployment servers.")).color(dim));
+                }
+                ui.checkbox(&mut form.project_scope, tr_static("Visible only for this project"));
+                ui.horizontal(|ui| {
+                    submit = ui.button(tr_static("Add")).clicked();
+                    close = ui.button(tr_static("Cancel")).clicked();
+                });
+            });
+            if submit {
+                if form.project_scope && root.is_none() {
+                    page.message = Some("Open a project to add a project interpreter".into());
+                } else {
+                    match form.build(&probe_root) {
+                        Ok(mut interpreter) => {
+                            interpreter.name = page.interpreters.unique_name(&interpreter.name);
+                            page.interpreters.interpreters.push(interpreter);
+                            page.selected = Some(page.interpreters.interpreters.len() - 1);
+                            page.message = None;
+                            changed = true;
+                            close = true;
+                        }
+                        Err(reason) => page.message = Some(reason),
+                    }
+                }
+            }
+            if close {
+                page.add = None;
+            }
+        }
+        ui.add_space(6.0);
+        let project_choice = page.project.interpreter.clone();
+        let mut choose: Option<Option<String>> = None;
+        egui::Grid::new("php_interpreters")
+            .num_columns(4)
+            .striped(true)
+            .spacing([12.0, 4.0])
+            .show(ui, |ui| {
+                for (index, interpreter) in page.interpreters.interpreters.iter().enumerate() {
+                    if ui
+                        .selectable_label(page.selected == Some(index), &interpreter.name)
+                        .clicked()
+                    {
+                        page.selected = Some(index);
+                    }
+                    ui.label(egui::RichText::new(interpreter.target.describe()).color(dim));
+                    ui.label(
+                        egui::RichText::new(match interpreter.scope {
+                            InterpreterScope::Shared => tr_static("Shared"),
+                            InterpreterScope::Project => tr_static("Project"),
+                        })
+                        .color(dim),
+                    );
+                    match page.states.get(&interpreter.name) {
+                        Some(InterpreterState::Valid(info)) => {
+                            ui.label(format!("PHP {}", info.version))
+                        }
+                        Some(InterpreterState::Invalid(_)) => ui.label(
+                            egui::RichText::new(tr_static("Invalid interpreter")).color(error),
+                        ),
+                        None => ui.label(""),
+                    };
+                    ui.end_row();
+                }
+            });
+        if page.interpreters.interpreters.is_empty() {
+            ui.label(
+                egui::RichText::new(tr_static(
+                    "No interpreters. Add one or detect local interpreters.",
+                ))
+                .color(dim),
+            );
+        }
+        if let Some(root) = &root {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let label = ui.label(tr_static("Project CLI interpreter:"));
+                egui::ComboBox::from_id_salt("php_project_interpreter")
+                    .selected_text(
+                        project_choice
+                            .clone()
+                            .unwrap_or_else(|| tr_static("<No interpreter>").to_string()),
+                    )
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(
+                                project_choice.is_none(),
+                                tr_static("<No interpreter>"),
+                            )
+                            .clicked()
+                        {
+                            choose = Some(None);
+                        }
+                        for interpreter in &page.interpreters.interpreters {
+                            if ui
+                                .selectable_label(
+                                    project_choice.as_deref() == Some(interpreter.name.as_str()),
+                                    &interpreter.name,
+                                )
+                                .clicked()
+                            {
+                                choose = Some(Some(interpreter.name.clone()));
+                            }
+                        }
+                    })
+                    .response
+                    .combo_labelled(&label);
+            });
+            if let Some(choice) = choose {
+                page.project.interpreter = choice;
+                page.save_project(root);
+            }
+        }
+        let mut open_ini: Option<PathBuf> = None;
+        if let Some(index) = page
+            .selected
+            .filter(|i| *i < page.interpreters.interpreters.len())
+        {
+            ui.add_space(8.0);
+            ui.separator();
+            let name = page.interpreters.interpreters[index].name.clone();
+            ui.strong(&name);
+            let probing = page.probing.is_some() || page.phpinfo_rx.is_some();
+            ui.horizontal(|ui| {
+                let can_probe = !safe_mode && !probing;
+                let reload = ui
+                    .add_enabled(
+                        can_probe,
+                        egui::Button::new(tr_static("Reload PHP information")),
+                    )
+                    .on_disabled_hover_text(tr_static("Trust the project to run its interpreters"));
+                if reload.clicked() {
+                    let interpreter = page.interpreters.interpreters[index].clone();
+                    page.probing = Some((
+                        name.clone(),
+                        probe_in_background(interpreter, probe_root.clone()),
+                    ));
+                }
+                if ui
+                    .add_enabled(can_probe, egui::Button::new(tr_static("Show phpinfo")))
+                    .clicked()
+                {
+                    let interpreter = page.interpreters.interpreters[index].clone();
+                    let (tx, rx) = crossbeam_channel::bounded(1);
+                    let dir = probe_root.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(phpinfo_text(&interpreter, &dir));
+                    });
+                    page.phpinfo_rx = Some((name.clone(), rx));
+                }
+                if probing {
+                    ui.spinner();
+                }
+            });
+            let interpreter = &mut page.interpreters.interpreters[index];
+            match page.states.get(&name) {
+                Some(InterpreterState::Valid(info)) => {
+                    egui::Grid::new("php_probe_info")
+                        .num_columns(2)
+                        .spacing([12.0, 2.0])
+                        .show(ui, |ui| {
+                            let row = |ui: &mut egui::Ui, key: &'static str, value: String| {
+                                ui.label(egui::RichText::new(tr_static(key)).color(dim));
+                                ui.label(value);
+                                ui.end_row();
+                            };
+                            row(
+                                ui,
+                                "PHP version:",
+                                format!(
+                                    "{} ({}{})",
+                                    info.version,
+                                    info.sapi,
+                                    if info.zts { ", ZTS" } else { "" }
+                                ),
+                            );
+                            row(
+                                ui,
+                                "Configuration file:",
+                                info.ini_loaded
+                                    .clone()
+                                    .unwrap_or_else(|| tr_static("(none)").into()),
+                            );
+                            row(
+                                ui,
+                                "Additional .ini files directory:",
+                                info.ini_scan_dir
+                                    .clone()
+                                    .unwrap_or_else(|| tr_static("(none)").into()),
+                            );
+                            row(
+                                ui,
+                                "Additional .ini files:",
+                                info.ini_scanned.len().to_string(),
+                            );
+                            row(ui, "Debugger:", info.debugger_label());
+                            row(
+                                ui,
+                                "Coverage:",
+                                match &info.pcov {
+                                    Some(pcov) => format!(
+                                        "PCOV {} (enabled: {})",
+                                        pcov.version,
+                                        pcov.enabled.as_deref().unwrap_or("?")
+                                    ),
+                                    None if info.xdebug.as_ref().is_some_and(|x| {
+                                        x.mode.as_deref().is_some_and(|m| m.contains("coverage"))
+                                    }) =>
+                                    {
+                                        "Xdebug".into()
+                                    }
+                                    None => tr_static("Not available").into(),
+                                },
+                            );
+                            row(ui, "Extensions:", info.extensions.join(", "));
+                        });
+                    if let Some(ini) = &info.ini_loaded {
+                        let local = !interpreter.target.is_remote();
+                        if ui
+                            .add_enabled(local, egui::Button::new(tr_static("Open php.ini")))
+                            .on_disabled_hover_text(tr_static(
+                                "The configuration file is on the remote target",
+                            ))
+                            .clicked()
+                        {
+                            open_ini = Some(PathBuf::from(ini));
+                        }
+                    }
+                }
+                Some(InterpreterState::Invalid(reason)) => {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{}: {reason}",
+                            tr_static("Invalid interpreter")
+                        ))
+                        .color(error),
+                    );
+                }
+                None => {
+                    ui.label(egui::RichText::new(tr_static("Not probed yet.")).color(dim));
+                }
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let label = ui.label(tr_static("PHP executable:"));
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut interpreter.php).desired_width(320.0))
+                    .labelled_by(label.id)
+                    .lost_focus();
+            });
+            ui.horizontal(|ui| {
+                let label = ui.label(tr_static("Configuration file (-c):"));
+                let mut file = interpreter.config_file.clone().unwrap_or_default();
+                if ui
+                    .add(egui::TextEdit::singleline(&mut file).desired_width(320.0))
+                    .labelled_by(label.id)
+                    .lost_focus()
+                {
+                    interpreter.config_file =
+                        (!file.trim().is_empty()).then(|| file.trim().to_string());
+                    changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                let label = ui.label(tr_static("Debugger extension:"));
+                let mut ext = interpreter.debugger_extension.clone().unwrap_or_default();
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut ext)
+                            .hint_text("xdebug.so")
+                            .desired_width(320.0),
+                    )
+                    .labelled_by(label.id)
+                    .lost_focus()
+                {
+                    interpreter.debugger_extension =
+                        (!ext.trim().is_empty()).then(|| ext.trim().to_string());
+                    changed = true;
+                }
+            });
+            ui.label(tr_static("Configuration options (-d):"));
+            let mut remove = None;
+            for (i, option) in interpreter.options.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.monospace(format!("{}={}", option.name, option.value));
+                    if ui.small_button(tr_static("Remove")).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                interpreter.options.remove(i);
+                changed = true;
+            }
+            ui.horizontal(|ui| {
+                let (name, value) = &mut page.new_option;
+                ui.add(
+                    egui::TextEdit::singleline(name)
+                        .hint_text("memory_limit")
+                        .desired_width(160.0),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(value)
+                        .hint_text("-1")
+                        .desired_width(160.0),
+                );
+                if ui.button(tr_static("Add option")).clicked() && !name.trim().is_empty() {
+                    interpreter
+                        .options
+                        .push(IniDirective::new(name.trim(), value.trim()));
+                    *name = String::new();
+                    *value = String::new();
+                    changed = true;
+                }
+            });
+            if interpreter.target.is_remote() {
+                ui.label(tr_static("Path mappings (local → remote):"));
+                for mapping in interpreter.target.implicit_mappings(&probe_root) {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} → {} ({})",
+                            mapping.local.display(),
+                            mapping.remote,
+                            tr_static("automatic")
+                        ))
+                        .color(dim),
+                    );
+                }
+                let mut remove = None;
+                for (i, mapping) in interpreter.path_mappings.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.monospace(format!("{} → {}", mapping.local.display(), mapping.remote));
+                        if ui.small_button(tr_static("Remove")).clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = remove {
+                    interpreter.path_mappings.remove(i);
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    let (local, remote) = &mut page.new_mapping;
+                    ui.add(
+                        egui::TextEdit::singleline(local)
+                            .hint_text("local directory")
+                            .desired_width(200.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(remote)
+                            .hint_text("/var/www/html")
+                            .desired_width(200.0),
+                    );
+                    if ui.button(tr_static("Add mapping")).clicked()
+                        && !local.trim().is_empty()
+                        && remote.trim().starts_with('/')
+                    {
+                        interpreter.path_mappings.push(PathMapping::new(
+                            probe_root.join(local.trim()),
+                            remote.trim(),
+                        ));
+                        *local = String::new();
+                        *remote = String::new();
+                        changed = true;
+                    }
+                });
+                if let PhpTarget::Ssh(ssh) = &mut interpreter.target {
+                    let mut password = matches!(ssh.auth, SshAuth::Password);
+                    if ui
+                        .checkbox(
+                            &mut password,
+                            tr_static("Password authentication (password safe)"),
+                        )
+                        .changed()
+                    {
+                        ssh.auth = if password {
+                            SshAuth::Password
+                        } else {
+                            SshAuth::Agent
+                        };
+                        changed = true;
+                    }
+                }
+            }
+            if let Some((info_name, result)) = &page.phpinfo {
+                if *info_name == name {
+                    ui.add_space(6.0);
+                    ui.strong(tr_static("phpinfo()"));
+                    match result {
+                        Ok(sections) => {
+                            egui::ScrollArea::vertical()
+                                .id_salt("phpinfo")
+                                .max_height(320.0)
+                                .show(ui, |ui| {
+                                    for section in sections {
+                                        egui::CollapsingHeader::new(&section.title)
+                                            .id_salt(("phpinfo", &section.title))
+                                            .show(ui, |ui| {
+                                                for row in &section.rows {
+                                                    ui.monospace(row.join("  │  "));
+                                                }
+                                            });
+                                    }
+                                });
+                        }
+                        Err(reason) => {
+                            ui.label(egui::RichText::new(reason).color(error));
+                        }
+                    }
+                }
+            }
+        }
+        if changed {
+            page.save_interpreters(root.as_deref());
+        }
+        if let Some(message) = &page.message {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(message).color(dim));
+        }
+        if let Some(ini) = open_ini {
+            self.open_file(&ini);
+        }
+    }
+
+    pub(super) fn page_php_language_level(&mut self, ui: &mut egui::Ui) {
+        let dim = self.theme.text_dim;
+        let Some(root) = self.php_page_root() else {
+            ui.label(tr_static(
+                "Open a project to configure its PHP language level.",
+            ));
+            return;
+        };
+        let page = &mut self.settings_ui.php;
+        page.ensure_loaded(Some(&root));
+        ui.heading(tr_static("PHP Language Level"));
+        ui.label(egui::RichText::new(tr_static("Stored in .rustphp/php.xml and shared through version control. Code insight reports constructs newer than this level.")).color(dim));
+        ui.add_space(6.0);
+        let detected = rustphp_project::php::project_settings::detect_composer_level(&root);
+        let mut changed = false;
+        let syncing = page.project.synchronize_with_composer && detected.is_some();
+        ui.add_enabled_ui(!syncing, |ui| {
+            ui.horizontal(|ui| {
+                let label = ui.label(tr_static("PHP language level:"));
+                let current = page.project.effective_level(&root);
+                egui::ComboBox::from_id_salt("php_language_level")
+                    .selected_text(current.label())
+                    .show_ui(ui, |ui| {
+                        for level in PhpLanguageLevel::ALL.iter().rev() {
+                            if ui
+                                .selectable_label(current == *level, level.label())
+                                .clicked()
+                            {
+                                page.project.language_level = *level;
+                                changed = true;
+                            }
+                        }
+                    })
+                    .response
+                    .combo_labelled(&label);
+            });
+        });
+        let sync = ui.checkbox(
+            &mut page.project.synchronize_with_composer,
+            tr_static("Synchronize with composer.json"),
+        );
+        if sync.changed() {
+            page.project.synchronize(&root);
+            changed = true;
+        }
+        match detected {
+            Some(level) => ui.label(
+                egui::RichText::new(format!(
+                    "{} {level}",
+                    tr_static("composer.json require.php allows PHP")
+                ))
+                .color(dim),
+            ),
+            None => ui.label(
+                egui::RichText::new(tr_static(
+                    "composer.json declares no require.php constraint.",
+                ))
+                .color(dim),
+            ),
+        };
+        if changed {
+            page.save_project(&root);
+        }
+        if let Some(message) = &page.message {
+            ui.label(egui::RichText::new(message).color(dim));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_form_builds_each_target() {
+        let root = Path::new("/home/u/app");
+        let local = AddForm {
+            php: "/usr/bin/php8.4".into(),
+            ..Default::default()
+        };
+        let built = local.build(root).unwrap();
+        assert_eq!(built.target, PhpTarget::Local);
+        assert_eq!(built.name, "PHP (/usr/bin/php8.4)");
+        let compose = AddForm {
+            kind: AddKind::Compose,
+            target: "app".into(),
+            extra: "docker-compose.yml\ndocker-compose.dev.yml".into(),
+            options: ".env".into(),
+            compose_run: true,
+            project_scope: true,
+            ..Default::default()
+        };
+        let built = compose.build(root).unwrap();
+        assert_eq!(built.scope, InterpreterScope::Project);
+        let PhpTarget::Compose(target) = &built.target else {
+            panic!("{built:?}")
+        };
+        assert_eq!(target.mode, ComposeMode::Run);
+        assert_eq!(
+            target.compose_files,
+            [
+                root.join("docker-compose.yml"),
+                root.join("docker-compose.dev.yml")
+            ]
+        );
+        let ssh = AddForm {
+            kind: AddKind::Ssh,
+            target: "example.com".into(),
+            extra: "deploy".into(),
+            options: "2222".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            ssh.build(root).unwrap().name,
+            "SSH: deploy@example.com:2222"
+        );
+        let bad_port = AddForm {
+            options: "x".into(),
+            ..ssh
+        };
+        assert!(bad_port.build(root).is_err());
+        let docker = AddForm {
+            kind: AddKind::Docker,
+            ..Default::default()
+        };
+        assert!(docker.build(root).is_err(), "an image is required");
+    }
+}
