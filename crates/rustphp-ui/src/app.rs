@@ -253,6 +253,7 @@ mod save_pipeline_tests;
 mod save_synchronization;
 mod save_ui;
 mod scheme_editor;
+mod scheme_php_pages;
 mod scientific_ui;
 mod scope_ui;
 #[cfg(test)]

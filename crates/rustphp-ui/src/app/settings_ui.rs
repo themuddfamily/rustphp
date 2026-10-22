@@ -37,6 +37,11 @@ pub(super) enum SettingsPage {
     SchemeDiff,
     SchemeFileTypes,
     SchemeVcs,
+    /// Editor › Color Scheme › PHP / PHPDoc / Blade / Twig.
+    SchemePhp,
+    SchemePhpDoc,
+    SchemeBlade,
+    SchemeTwig,
     EditorAppearance,
     AutoImport,
     Breadcrumbs,
@@ -131,6 +136,18 @@ impl SettingsPage {
     pub(super) fn available(self) -> bool {
         crate::PYTHON || !self.python_only()
     }
+    /// Pages whose attribute lists edit the color scheme being configured.
+    pub(super) fn edits_scheme(self) -> bool {
+        matches!(
+            self,
+            SettingsPage::ColorScheme
+                | SettingsPage::SchemePhp
+                | SettingsPage::SchemePhpDoc
+                | SettingsPage::SchemeBlade
+                | SettingsPage::SchemeTwig
+        )
+    }
+
     /// The page header (`Group › Page`) in the UI language.
     pub(super) fn title(self) -> &'static str {
         tr_static(match self {
@@ -150,6 +167,10 @@ impl SettingsPage {
             SettingsPage::SchemeDiff => "Editor › Color Scheme › Diff & Merge",
             SettingsPage::SchemeFileTypes => "Editor › Color Scheme › User-Defined File Types",
             SettingsPage::SchemeVcs => "Editor › Color Scheme › Version Control",
+            SettingsPage::SchemePhp => "Editor › Color Scheme › PHP",
+            SettingsPage::SchemePhpDoc => "Editor › Color Scheme › PHPDoc",
+            SettingsPage::SchemeBlade => "Editor › Color Scheme › Blade",
+            SettingsPage::SchemeTwig => "Editor › Color Scheme › Twig",
 
             SettingsPage::EditorAppearance => "Editor › General › Appearance",
             SettingsPage::AutoImport => "Editor › General › Auto Import",
@@ -269,6 +290,10 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
                 SettingsPage::SchemeFileTypes,
             ),
             ("Color Scheme/Version Control", SettingsPage::SchemeVcs),
+            ("Color Scheme/PHP", SettingsPage::SchemePhp),
+            ("Color Scheme/PHPDoc", SettingsPage::SchemePhpDoc),
+            ("Color Scheme/Blade", SettingsPage::SchemeBlade),
+            ("Color Scheme/Twig", SettingsPage::SchemeTwig),
             ("General/Appearance", SettingsPage::EditorAppearance),
             ("General/Auto Import", SettingsPage::AutoImport),
             ("General/Breadcrumbs", SettingsPage::Breadcrumbs),
@@ -708,7 +733,11 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 b.enable_ligatures,
             )
         }
-        SettingsPage::ColorScheme => {
+        SettingsPage::ColorScheme
+        | SettingsPage::SchemePhp
+        | SettingsPage::SchemePhpDoc
+        | SettingsPage::SchemeBlade
+        | SettingsPage::SchemeTwig => {
             a.color_scheme != b.color_scheme
                 || a.preferences.scheme_fonts != b.preferences.scheme_fonts
                 || a.rainbow_brackets != b.rainbow_brackets
@@ -932,7 +961,13 @@ fn user_scheme_names() -> Vec<String> {
     out
 }
 
-fn tag_label(tag: HighlightTag) -> String {
+pub(super) fn tag_label(tag: HighlightTag) -> String {
+    if let Some((_, _, name)) = rustphp_highlight::PHP_ATTRIBUTE_KEYS
+        .iter()
+        .find(|(_, t, _)| *t == tag)
+    {
+        return name.replace("//", " › ");
+    }
     let s = format!("{tag:?}");
     // CamelCase → words
     let mut out = String::new();
@@ -1382,7 +1417,7 @@ impl IdeApp {
                                 || s.settings.tool_window_layouts
                                     != self.settings.tool_window_layouts))
                         || page_modified(*p, &s.settings, &self.settings)
-                        || (*p == SettingsPage::ColorScheme && s.scheme != self.scheme)
+                        || (p.edits_scheme() && s.scheme != self.scheme)
                 })
                 .collect(),
             None => Vec::new(),
@@ -1485,6 +1520,10 @@ impl IdeApp {
                     SettingsPage::SchemeDiff => self.editor_color_section(ui,"Diff & Merge"),
                     SettingsPage::SchemeFileTypes => self.editor_color_section(ui,"User-Defined File Types"),
                     SettingsPage::SchemeVcs => self.editor_color_section(ui,"Version Control"),
+                    SettingsPage::SchemePhp => self.page_scheme_language(ui, super::scheme_php_pages::LanguagePage::Php),
+                    SettingsPage::SchemePhpDoc => self.page_scheme_language(ui, super::scheme_php_pages::LanguagePage::PhpDoc),
+                    SettingsPage::SchemeBlade => self.page_scheme_language(ui, super::scheme_php_pages::LanguagePage::Blade),
+                    SettingsPage::SchemeTwig => self.page_scheme_language(ui, super::scheme_php_pages::LanguagePage::Twig),
                     SettingsPage::EditorGeneral => self.page_editor_general(ui),
                     SettingsPage::EditorFont => self.page_editor_font(ui, ctx),
                     SettingsPage::ColorScheme => self.page_color_scheme(ui),
@@ -2652,9 +2691,18 @@ impl IdeApp {
     }
 
     fn scheme_preview(&self, ui: &mut egui::Ui) {
+        self.scheme_preview_of(ui, PREVIEW, highlight_python(PREVIEW));
+    }
+
+    /// Renders `source` with `spans` in the scheme being edited.
+    pub(super) fn scheme_preview_of(
+        &self,
+        ui: &mut egui::Ui,
+        source: &str,
+        spans: Vec<rustphp_highlight::Span>,
+    ) {
         let scheme = &self.scheme;
         let font_size = self.settings.editor.font_size.max(8.0);
-        let spans = highlight_python(PREVIEW);
         let mut job = egui::text::LayoutJob::default();
         job.wrap.max_width = f32::INFINITY;
         let fg = rgb(scheme.editor.foreground);
@@ -2663,7 +2711,7 @@ impl IdeApp {
             let (a, b) = (usize::from(s.range.start()), usize::from(s.range.end()));
             if a > pos {
                 job.append(
-                    &PREVIEW[pos..a],
+                    &source[pos..a],
                     0.0,
                     egui::TextFormat {
                         font_id: FontId::new(font_size, crate::theme::mono_family(false, false)),
@@ -2675,7 +2723,7 @@ impl IdeApp {
             let st = scheme.style(s.tag);
             let color = st.fg.map(rgb).unwrap_or(fg);
             job.append(
-                &PREVIEW[a..b],
+                &source[a..b],
                 0.0,
                 egui::TextFormat {
                     font_id: FontId::new(font_size, crate::theme::mono_family(st.bold, false)),
@@ -2692,9 +2740,9 @@ impl IdeApp {
             );
             pos = b;
         }
-        if pos < PREVIEW.len() {
+        if pos < source.len() {
             job.append(
-                &PREVIEW[pos..],
+                &source[pos..],
                 0.0,
                 egui::TextFormat {
                     font_id: FontId::new(font_size, crate::theme::mono_family(false, false)),
@@ -2711,6 +2759,73 @@ impl IdeApp {
                 ui.set_min_width(ui.available_width());
                 ui.label(job);
             });
+    }
+
+
+    /// Colors and font style of the attribute selected in a color-scheme
+    /// page's list (`settings_ui.scheme_tag`).
+    pub(super) fn scheme_tag_editor(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme.clone();
+        if let Some(tag) = self.settings_ui.scheme_tag {
+            let mut st: TextStyle = self.scheme.style(tag);
+            ui.label(egui::RichText::new(tag_label(tag)).strong());
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                let mut has_fg = st.fg.is_some();
+                if ui.checkbox(&mut has_fg, "Foreground").changed() {
+                    st.fg = if has_fg {
+                        Some(self.scheme.editor.foreground)
+                    } else {
+                        None
+                    };
+                    changed = true;
+                }
+                if let Some(c) = st.fg {
+                    let mut rgbv = [c.0, c.1, c.2];
+                    if ui.color_edit_button_srgb(&mut rgbv).changed() {
+                        st.fg = Some(rustphp_highlight::Rgb(rgbv[0], rgbv[1], rgbv[2]));
+                        changed = true;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                let mut has_bg = st.bg.is_some();
+                if ui.checkbox(&mut has_bg, "Background").changed() {
+                    st.bg = if has_bg {
+                        Some(self.scheme.editor.background)
+                    } else {
+                        None
+                    };
+                    changed = true;
+                }
+                if let Some(c) = st.bg {
+                    let mut rgbv = [c.0, c.1, c.2];
+                    if ui.color_edit_button_srgb(&mut rgbv).changed() {
+                        st.bg = Some(rustphp_highlight::Rgb(rgbv[0], rgbv[1], rgbv[2]));
+                        changed = true;
+                    }
+                }
+            });
+            changed |= ui.checkbox(&mut st.bold, "Bold").changed();
+            changed |= ui.checkbox(&mut st.italic, "Italic").changed();
+            changed |= ui.checkbox(&mut st.underline, "Underline").changed();
+            if changed {
+                self.scheme.inherits.remove(&tag);
+                self.scheme.styles.insert(tag, st);
+            }
+            ui.label(
+                egui::RichText::new(
+                    "Changes apply immediately; use Save As… to keep them as a custom scheme.",
+                )
+                .color(theme.text_dim)
+                .small(),
+            );
+        } else {
+            ui.label(
+                egui::RichText::new("Select an attribute to edit its colors")
+                    .color(theme.text_dim),
+            );
+        }
     }
 
     pub(super) fn page_color_scheme(&mut self, ui: &mut egui::Ui) {
@@ -2804,6 +2919,8 @@ impl IdeApp {
                     .iter()
                     .map(|(_, tag)| *tag),
             );
+            // PHP attributes have their own PHP / PHPDoc pages.
+            tags.retain(|tag| rustphp_highlight::php_attribute_page(*tag).is_none());
             tags.sort();
             tags.dedup();
             egui::ScrollArea::vertical()
@@ -2825,66 +2942,7 @@ impl IdeApp {
                     }
                 });
             let ui = &mut cols[1];
-            if let Some(tag) = self.settings_ui.scheme_tag {
-                let mut st: TextStyle = self.scheme.style(tag);
-                ui.label(egui::RichText::new(tag_label(tag)).strong());
-                let mut changed = false;
-                ui.horizontal(|ui| {
-                    let mut has_fg = st.fg.is_some();
-                    if ui.checkbox(&mut has_fg, "Foreground").changed() {
-                        st.fg = if has_fg {
-                            Some(self.scheme.editor.foreground)
-                        } else {
-                            None
-                        };
-                        changed = true;
-                    }
-                    if let Some(c) = st.fg {
-                        let mut rgbv = [c.0, c.1, c.2];
-                        if ui.color_edit_button_srgb(&mut rgbv).changed() {
-                            st.fg = Some(rustphp_highlight::Rgb(rgbv[0], rgbv[1], rgbv[2]));
-                            changed = true;
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    let mut has_bg = st.bg.is_some();
-                    if ui.checkbox(&mut has_bg, "Background").changed() {
-                        st.bg = if has_bg {
-                            Some(self.scheme.editor.background)
-                        } else {
-                            None
-                        };
-                        changed = true;
-                    }
-                    if let Some(c) = st.bg {
-                        let mut rgbv = [c.0, c.1, c.2];
-                        if ui.color_edit_button_srgb(&mut rgbv).changed() {
-                            st.bg = Some(rustphp_highlight::Rgb(rgbv[0], rgbv[1], rgbv[2]));
-                            changed = true;
-                        }
-                    }
-                });
-                changed |= ui.checkbox(&mut st.bold, "Bold").changed();
-                changed |= ui.checkbox(&mut st.italic, "Italic").changed();
-                changed |= ui.checkbox(&mut st.underline, "Underline").changed();
-                if changed {
-                    self.scheme.inherits.remove(&tag);
-                    self.scheme.styles.insert(tag, st);
-                }
-                ui.label(
-                    egui::RichText::new(
-                        "Changes apply immediately; use Save As… to keep them as a custom scheme.",
-                    )
-                    .color(theme.text_dim)
-                    .small(),
-                );
-            } else {
-                ui.label(
-                    egui::RichText::new("Select an attribute to edit its colors")
-                        .color(theme.text_dim),
-                );
-            }
+            self.scheme_tag_editor(ui);
             ui.separator();
             ui.label(egui::RichText::new("Editor colors").strong());
             let ed = &mut self.scheme.editor;
