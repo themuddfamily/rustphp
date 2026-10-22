@@ -330,7 +330,7 @@ pub fn load_profile_file(path: &Path) -> Result<Profile, String> {
         return Ok(legacy);
     }
     let value: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("{source}: not a PyCharm profile (.xml) or JSON: {e}"))?;
+        .map_err(|e| format!("{source}: not a rustphp inspection profile (.xml) or JSON: {e}"))?;
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().replace('_', " "))

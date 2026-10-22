@@ -16,7 +16,17 @@ export WAYLAND_DISPLAY=
 unset WAYLAND_DISPLAY
 export WINIT_UNIX_BACKEND=x11
 export LIBGL_ALWAYS_SOFTWARE=1
-export RUSTPHP_CONFIG_DIR="${RUSTPHP_CONFIG_DIR:-/tmp/rustphp-smoke-config}"
+# Default configuration directory: inside the shared RustPHP work root when it
+# exists (no new top-level folder in /tmp), otherwise in the user's cache.
+if [ -z "${RUSTPHP_CONFIG_DIR:-}" ]; then
+    if [ -d /tmp/rustpy-work ]; then
+        RUSTPHP_CONFIG_DIR=/tmp/rustpy-work/tmp/rustphp-smoke-config
+    else
+        RUSTPHP_CONFIG_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/rustphp-smoke-config"
+    fi
+fi
+mkdir -p "$RUSTPHP_CONFIG_DIR"
+export RUSTPHP_CONFIG_DIR
 if [ -z "${RUSTPHP_SMOKE_UNTRUSTED:-}" ]; then
     export RUSTPHP_TRUST_ALL=1
 else

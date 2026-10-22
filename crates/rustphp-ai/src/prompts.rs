@@ -25,7 +25,7 @@ const MAX_COMMIT_CHARS: usize = 1_000;
 /// Room kept for the truncation marker so results stay within the limit.
 const MARKER_RESERVE: usize = 80;
 
-const ROLE: &str = "You are the AI Assistant built into RustPHP, a Python IDE.";
+const ROLE: &str = "You are the AI Assistant built into RustPHP, a PHP IDE.";
 const MARKDOWN: &str = "Write in GitHub-flavored Markdown. Put code in fenced code blocks tagged with their language (for example ```python): the IDE offers to insert a block at the caret or to replace the selection with it, so make each block complete and ready to paste. Be direct and concise.";
 const TRUNCATION: &str = "Very large inputs are shortened in the middle, and a line like `[… 1234 characters omitted …]` marks the cut; if the missing part matters for your answer, say so.";
 

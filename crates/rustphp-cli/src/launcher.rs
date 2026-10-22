@@ -1,6 +1,6 @@
 //! `rustphp install-launcher` and Tools › Create Command-line Launcher…: a small
-//! script on the `PATH` that starts this RustPHP binary, like PyCharm's
-//! "Create Command-line Launcher" (`charm`).
+//! script on the `PATH` that starts this RustPHP binary, like rustphp's
+//! "Create Command-line Launcher" (`pstorm`).
 
 use std::path::{Path, PathBuf};
 
@@ -241,8 +241,8 @@ mod tests {
             dir.path().join(script_name())
         );
         assert_eq!(
-            script_path(Some(&dir.path().join("charm"))).unwrap(),
-            dir.path().join("charm")
+            script_path(Some(&dir.path().join("pstorm"))).unwrap(),
+            dir.path().join("pstorm")
         );
         let trailing = format!(
             "{}{}",
