@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Builds RustPy-<version>-<arch>.AppImage from target/release/rustpy.
+# Builds RustPHP-<version>-<arch>.AppImage from target/release/rustphp.
 #
 # Usage: packaging/linux/build-appimage.sh [--no-build] [--no-strip] [--target TRIPLE] [--out DIR]
 #   --no-build        package the existing release binary instead of running
-#                     `cargo build --locked --release -p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}"` first
+#                     `cargo build --locked --release -p rustphp --features "${RUSTPHP_RELEASE_FEATURES-native-web-preview}"` first
 #   --no-strip        keep the debug info (the release profile has debug = 1)
-#   --target TRIPLE   package target/TRIPLE/release/rustpy (e.g. aarch64-unknown-linux-gnu)
+#   --target TRIPLE   package target/TRIPLE/release/rustphp (e.g. aarch64-unknown-linux-gnu)
 #                     for that architecture; appimagetool still runs on the host
 #   --out DIR         output directory (default: <target dir>/appimage)
 #
-# Steps: build -> assemble DIR/RustPy.AppDir (AppRun, rustpy.desktop, rustpy.svg,
-# .DirIcon, usr/bin/rustpy, usr/share/applications, usr/share/icons, the AppStream
+# Steps: build -> assemble DIR/RustPHP.AppDir (AppRun, rustphp.desktop, rustphp.svg,
+# .DirIcon, usr/bin/rustphp, usr/share/applications, usr/share/icons, the AppStream
 # metadata in usr/share/metainfo) -> find appimagetool ($APPIMAGETOOL, then PATH, then a
-# copy downloaded once into <target dir>/appimagetool) -> DIR/RustPy-<version>-<arch>.AppImage for the host
+# copy downloaded once into <target dir>/appimagetool) -> DIR/RustPHP-<version>-<arch>.AppImage for the host
 # architecture or the --target one.
 #
 # Environment:
@@ -26,7 +26,7 @@
 # (libodbc.so.2; Debian/Ubuntu libodbc2), even without native-web-preview.
 # Building requires unixodbc-dev, not just the installed runtime package.
 # The default native-web-preview feature additionally requires GTK3 and
-# WebKitGTK 4.1 on the host; set RUSTPY_RELEASE_FEATURES='' for a build without it.
+# WebKitGTK 4.1 on the host; set RUSTPHP_RELEASE_FEATURES='' for a build without it.
 set -euo pipefail
 
 usage() { sed -n '2,/^set -euo pipefail$/{/^set /d;s/^# \{0,1\}//;p;}' "$0"; }
@@ -77,39 +77,39 @@ if [[ -n $TARGET ]]; then
 fi
 
 if ((BUILD)); then
-  cargo build --locked --release -p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}" ${TARGET:+--target "$TARGET"}
+  cargo build --locked --release -p rustphp --features "${RUSTPHP_RELEASE_FEATURES-native-web-preview}" ${TARGET:+--target "$TARGET"}
 fi
-BIN="$TARGET_DIR/${TARGET:+$TARGET/}release/rustpy"
+BIN="$TARGET_DIR/${TARGET:+$TARGET/}release/rustphp"
 [[ -x $BIN ]] || die "release binary not found: $BIN (run without --no-build)"
 
 # --- AppDir -----------------------------------------------------------------
-APPDIR="$OUT/RustPy.AppDir"
+APPDIR="$OUT/RustPHP.AppDir"
 rm -rf -- "$APPDIR"
 install -d "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps" "$APPDIR/usr/share/metainfo"
-install -m 755 "$BIN" "$APPDIR/usr/bin/rustpy"
-install -Dm644 THIRD-PARTY-NOTICES.txt "$APPDIR/usr/share/doc/rustpy/THIRD-PARTY-NOTICES.txt"
+install -m 755 "$BIN" "$APPDIR/usr/bin/rustphp"
+install -Dm644 THIRD-PARTY-NOTICES.txt "$APPDIR/usr/share/doc/rustphp/THIRD-PARTY-NOTICES.txt"
 STRIP_TOOL="strip"
 if [[ $ARCH != "$HOST_ARCH" ]]; then
   STRIP_TOOL="${TARGET%%-*}-linux-gnu-strip"
 fi
 if ((STRIP)) && command -v "$STRIP_TOOL" >/dev/null 2>&1; then
-  "$STRIP_TOOL" --strip-debug "$APPDIR/usr/bin/rustpy"
+  "$STRIP_TOOL" --strip-debug "$APPDIR/usr/bin/rustphp"
 elif ((STRIP)); then
   echo "build-appimage: note: $STRIP_TOOL not found; the binary keeps its debug info" >&2
 fi
-install -m 644 packaging/linux/rustpy.desktop "$APPDIR/usr/share/applications/rustpy.desktop"
-install -m 644 packaging/linux/rustpy.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/rustpy.svg"
-# AppStream metadata for AppImage catalogs (its launchable is rustpy.desktop).
-install -m 644 packaging/linux/dev.rustpy.RustPy.metainfo.xml "$APPDIR/usr/share/metainfo/dev.rustpy.RustPy.metainfo.xml"
+install -m 644 packaging/linux/rustphp.desktop "$APPDIR/usr/share/applications/rustphp.desktop"
+install -m 644 packaging/linux/rustphp.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/rustphp.svg"
+# AppStream metadata for AppImage catalogs (its launchable is rustphp.desktop).
+install -m 644 packaging/linux/dev.rustphp.RustPHP.metainfo.xml "$APPDIR/usr/share/metainfo/dev.rustphp.RustPHP.metainfo.xml"
 # appimagetool wants the desktop file, and the icon named by its Icon= key, in the AppDir root.
-install -m 644 packaging/linux/rustpy.desktop "$APPDIR/rustpy.desktop"
-install -m 644 packaging/linux/rustpy.svg "$APPDIR/rustpy.svg"
-ln -s rustpy.svg "$APPDIR/.DirIcon"
+install -m 644 packaging/linux/rustphp.desktop "$APPDIR/rustphp.desktop"
+install -m 644 packaging/linux/rustphp.svg "$APPDIR/rustphp.svg"
+ln -s rustphp.svg "$APPDIR/.DirIcon"
 cat > "$APPDIR/AppRun" <<'APPRUN'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
 export PATH="$HERE/usr/bin:$PATH"
-exec "$HERE/usr/bin/rustpy" "$@"
+exec "$HERE/usr/bin/rustphp" "$@"
 APPRUN
 chmod 755 "$APPDIR/AppRun"
 
@@ -140,7 +140,7 @@ fi
 
 # APPIMAGE_EXTRACT_AND_RUN lets an AppImage-packaged appimagetool run without FUSE
 # (containers, CI). appimagetool also downloads the AppImage runtime from GitHub.
-OUTFILE="$OUT/RustPy-$VERSION-$ARCH.AppImage"
+OUTFILE="$OUT/RustPHP-$VERSION-$ARCH.AppImage"
 rm -f -- "$OUTFILE"
 ARCH="$ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --no-appstream "$APPDIR" "$OUTFILE"
 echo "AppImage: $OUTFILE"

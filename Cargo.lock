@@ -5623,37 +5623,37 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy"
+name = "rustphp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "log",
- "rustpy-cli",
- "rustpy-core",
- "rustpy-lsp",
- "rustpy-run",
- "rustpy-settings",
- "rustpy-ui",
+ "rustphp-cli",
+ "rustphp-core",
+ "rustphp-lsp",
+ "rustphp-run",
+ "rustphp-settings",
+ "rustphp-ui",
  "tempfile",
  "which",
 ]
 
 [[package]]
-name = "rustpy-ai"
+name = "rustphp-ai"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
  "log",
  "pulldown-cmark",
- "rustpy-net",
+ "rustphp-net",
  "serde",
  "serde_json",
  "ureq",
 ]
 
 [[package]]
-name = "rustpy-analysis"
+name = "rustphp-analysis"
 version = "0.1.0"
 dependencies = [
  "jsonschema",
@@ -5662,19 +5662,19 @@ dependencies = [
  "rayon",
  "regex",
  "rustc-hash 2.1.3",
- "rustpy-core",
- "rustpy-format",
- "rustpy-grammar",
- "rustpy-http",
- "rustpy-packages",
- "rustpy-project",
- "rustpy-refactor",
- "rustpy-regex",
- "rustpy-search",
- "rustpy-semantic",
- "rustpy-settings",
- "rustpy-spell",
- "rustpy-syntax",
+ "rustphp-core",
+ "rustphp-format",
+ "rustphp-grammar",
+ "rustphp-http",
+ "rustphp-packages",
+ "rustphp-project",
+ "rustphp-refactor",
+ "rustphp-regex",
+ "rustphp-search",
+ "rustphp-semantic",
+ "rustphp-settings",
+ "rustphp-spell",
+ "rustphp-syntax",
  "serde_json",
  "smol_str 0.3.6",
  "tempfile",
@@ -5682,7 +5682,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-cli"
+name = "rustphp-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -5695,23 +5695,23 @@ dependencies = [
  "libc",
  "log",
  "regex",
- "rustpy-analysis",
- "rustpy-core",
- "rustpy-format",
- "rustpy-grammar",
- "rustpy-http",
- "rustpy-net",
- "rustpy-project",
- "rustpy-regex",
- "rustpy-run",
- "rustpy-search",
- "rustpy-semantic",
- "rustpy-settings",
- "rustpy-spell",
- "rustpy-test",
- "rustpy-text",
- "rustpy-updates",
- "rustpy-vcs",
+ "rustphp-analysis",
+ "rustphp-core",
+ "rustphp-format",
+ "rustphp-grammar",
+ "rustphp-http",
+ "rustphp-net",
+ "rustphp-project",
+ "rustphp-regex",
+ "rustphp-run",
+ "rustphp-search",
+ "rustphp-semantic",
+ "rustphp-settings",
+ "rustphp-spell",
+ "rustphp-test",
+ "rustphp-text",
+ "rustphp-updates",
+ "rustphp-vcs",
  "serde",
  "serde_json",
  "tar",
@@ -5721,14 +5721,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-console"
+name = "rustphp-console"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
  "log",
- "rustpy-core",
- "rustpy-debug",
+ "rustphp-core",
+ "rustphp-debug",
  "serde",
  "serde_json",
  "tempfile",
@@ -5736,7 +5736,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-core"
+name = "rustphp-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -5757,7 +5757,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-db"
+name = "rustphp-db"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -5768,8 +5768,8 @@ dependencies = [
  "redis",
  "rusqlite",
  "rustls",
- "rustpy-core",
- "rustpy-net",
+ "rustphp-core",
+ "rustphp-net",
  "serde",
  "serde_json",
  "tempfile",
@@ -5778,7 +5778,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-debug"
+name = "rustphp-debug"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -5786,11 +5786,11 @@ dependencies = [
  "getrandom 0.3.4",
  "log",
  "roxmltree 0.21.1",
- "rustpy-core",
- "rustpy-project",
- "rustpy-run",
- "rustpy-settings",
- "rustpy-text",
+ "rustphp-core",
+ "rustphp-project",
+ "rustphp-run",
+ "rustphp-settings",
+ "rustphp-text",
  "serde",
  "serde_json",
  "tempfile",
@@ -5798,47 +5798,47 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-deploy"
+name = "rustphp-deploy"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "log",
- "rustpy-packages",
- "rustpy-project",
- "rustpy-run",
+ "rustphp-packages",
+ "rustphp-project",
+ "rustphp-run",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]
 
 [[package]]
-name = "rustpy-docker"
+name = "rustphp-docker"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "rustpy-core",
- "rustpy-run",
- "rustpy-settings",
+ "rustphp-core",
+ "rustphp-run",
+ "rustphp-settings",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "rustpy-emmet"
+name = "rustphp-emmet"
 version = "0.1.0"
 
 [[package]]
-name = "rustpy-format"
+name = "rustphp-format"
 version = "0.1.0"
 dependencies = [
  "libc",
  "pretty_assertions",
- "rustpy-core",
- "rustpy-highlight",
- "rustpy-semantic",
- "rustpy-settings",
- "rustpy-syntax",
- "rustpy-text",
+ "rustphp-core",
+ "rustphp-highlight",
+ "rustphp-semantic",
+ "rustphp-settings",
+ "rustphp-syntax",
+ "rustphp-text",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5849,34 +5849,34 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-gherkin"
+name = "rustphp-gherkin"
 version = "0.1.0"
 dependencies = [
  "pretty_assertions",
  "regex",
- "rustpy-syntax",
+ "rustphp-syntax",
  "serde",
 ]
 
 [[package]]
-name = "rustpy-grammar"
+name = "rustphp-grammar"
 version = "0.1.0"
 dependencies = [
- "rustpy-syntax",
+ "rustphp-syntax",
 ]
 
 [[package]]
-name = "rustpy-highlight"
+name = "rustphp-highlight"
 version = "0.1.0"
 dependencies = [
  "rustc-hash 2.1.3",
- "rustpy-core",
- "rustpy-syntax",
+ "rustphp-core",
+ "rustphp-syntax",
  "serde",
 ]
 
 [[package]]
-name = "rustpy-http"
+name = "rustphp-http"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -5886,8 +5886,8 @@ dependencies = [
  "hmac 0.12.1",
  "log",
  "md-5 0.10.6",
- "rustpy-core",
- "rustpy-net",
+ "rustphp-core",
+ "rustphp-net",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -5899,7 +5899,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-i18n"
+name = "rustphp-i18n"
 version = "0.1.0"
 dependencies = [
  "chrono",
@@ -5914,16 +5914,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-index"
+name = "rustphp-index"
 version = "0.1.0"
 dependencies = [
  "flate2",
  "libc",
  "log",
  "rustc-hash 2.1.3",
- "rustpy-search",
- "rustpy-syntax",
- "rustpy-text",
+ "rustphp-search",
+ "rustphp-syntax",
+ "rustphp-text",
  "serde",
  "serde_json",
  "siphasher",
@@ -5931,7 +5931,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-lsp"
+name = "rustphp-lsp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -5942,22 +5942,22 @@ dependencies = [
  "notify",
  "parking_lot",
  "rustc-hash 2.1.3",
- "rustpy-analysis",
- "rustpy-core",
- "rustpy-format",
- "rustpy-grammar",
- "rustpy-highlight",
- "rustpy-project",
- "rustpy-refactor",
- "rustpy-regex",
- "rustpy-search",
- "rustpy-semantic",
- "rustpy-settings",
- "rustpy-spell",
- "rustpy-syntax",
- "rustpy-templates",
- "rustpy-text",
- "rustpy-vcs",
+ "rustphp-analysis",
+ "rustphp-core",
+ "rustphp-format",
+ "rustphp-grammar",
+ "rustphp-highlight",
+ "rustphp-project",
+ "rustphp-refactor",
+ "rustphp-regex",
+ "rustphp-search",
+ "rustphp-semantic",
+ "rustphp-settings",
+ "rustphp-spell",
+ "rustphp-syntax",
+ "rustphp-templates",
+ "rustphp-text",
+ "rustphp-vcs",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5966,7 +5966,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-net"
+name = "rustphp-net"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
@@ -5974,7 +5974,7 @@ dependencies = [
  "libc",
  "log",
  "ring",
- "rustpy-settings",
+ "rustphp-settings",
  "serde_json",
  "tempfile",
  "ureq",
@@ -5984,7 +5984,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-notebook"
+name = "rustphp-notebook"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -5992,9 +5992,9 @@ dependencies = [
  "libc",
  "log",
  "pulldown-cmark",
- "rustpy-console",
- "rustpy-core",
- "rustpy-debug",
+ "rustphp-console",
+ "rustphp-core",
+ "rustphp-debug",
  "serde",
  "serde_json",
  "tempfile",
@@ -6003,15 +6003,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-packages"
+name = "rustphp-packages"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
  "log",
  "pep508_rs",
- "rustpy-core",
- "rustpy-net",
+ "rustphp-core",
+ "rustphp-net",
  "serde",
  "serde_json",
  "tempfile",
@@ -6021,15 +6021,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-plugins"
+name = "rustphp-plugins"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
- "rustpy-highlight",
- "rustpy-net",
- "rustpy-settings",
- "rustpy-templates",
+ "rustphp-highlight",
+ "rustphp-net",
+ "rustphp-settings",
+ "rustphp-templates",
  "serde",
  "serde_json",
  "tempfile",
@@ -6040,7 +6040,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-project"
+name = "rustphp-project"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -6049,10 +6049,10 @@ dependencies = [
  "ignore",
  "libc",
  "log",
- "rustpy-core",
- "rustpy-net",
- "rustpy-settings",
- "rustpy-syntax",
+ "rustphp-core",
+ "rustphp-net",
+ "rustphp-settings",
+ "rustphp-syntax",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6063,32 +6063,32 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-refactor"
+name = "rustphp-refactor"
 version = "0.1.0"
 dependencies = [
  "pretty_assertions",
- "rustpy-core",
- "rustpy-search",
- "rustpy-semantic",
- "rustpy-syntax",
- "rustpy-text",
+ "rustphp-core",
+ "rustphp-search",
+ "rustphp-semantic",
+ "rustphp-syntax",
+ "rustphp-text",
  "tempfile",
 ]
 
 [[package]]
-name = "rustpy-regex"
+name = "rustphp-regex"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "rustpy-core",
- "rustpy-syntax",
+ "rustphp-core",
+ "rustphp-syntax",
  "serde",
  "serde_json",
  "which",
 ]
 
 [[package]]
-name = "rustpy-run"
+name = "rustphp-run"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -6098,8 +6098,8 @@ dependencies = [
  "once_cell",
  "portable-pty",
  "regex",
- "rustpy-core",
- "rustpy-project",
+ "rustphp-core",
+ "rustphp-project",
  "serde",
  "serde_json",
  "tempfile",
@@ -6108,32 +6108,32 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-search"
+name = "rustphp-search"
 version = "0.1.0"
 dependencies = [
  "once_cell",
  "rayon",
  "regex",
- "rustpy-core",
- "rustpy-project",
- "rustpy-semantic",
- "rustpy-settings",
- "rustpy-syntax",
- "rustpy-text",
+ "rustphp-core",
+ "rustphp-project",
+ "rustphp-semantic",
+ "rustphp-settings",
+ "rustphp-syntax",
+ "rustphp-text",
  "serde",
  "serde_json",
  "tempfile",
 ]
 
 [[package]]
-name = "rustpy-secrets"
+name = "rustphp-secrets"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "libc",
  "log",
  "ring",
- "rustpy-settings",
+ "rustphp-settings",
  "serde",
  "serde_json",
  "tempfile",
@@ -6142,7 +6142,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-semantic"
+name = "rustphp-semantic"
 version = "0.1.0"
 dependencies = [
  "indexmap",
@@ -6153,10 +6153,10 @@ dependencies = [
  "rayon",
  "regex",
  "rustc-hash 2.1.3",
- "rustpy-core",
- "rustpy-index",
- "rustpy-syntax",
- "rustpy-text",
+ "rustphp-core",
+ "rustphp-index",
+ "rustphp-syntax",
+ "rustphp-text",
  "serde",
  "serde_json",
  "smol_str 0.3.6",
@@ -6165,7 +6165,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-settings"
+name = "rustphp-settings"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -6173,7 +6173,7 @@ dependencies = [
  "indexmap",
  "libc",
  "log",
- "rustpy-core",
+ "rustphp-core",
  "serde",
  "serde_json",
  "tempfile",
@@ -6181,24 +6181,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-spell"
+name = "rustphp-spell"
 version = "0.1.0"
 dependencies = [
- "rustpy-core",
- "rustpy-syntax",
+ "rustphp-core",
+ "rustphp-syntax",
  "serde",
  "tempfile",
 ]
 
 [[package]]
-name = "rustpy-syntax"
+name = "rustphp-syntax"
 version = "0.1.0"
 dependencies = [
  "insta",
  "pretty_assertions",
  "rowan",
  "rustc-hash 2.1.3",
- "rustpy-core",
+ "rustphp-core",
  "serde",
  "serde_json",
  "smol_str 0.3.6",
@@ -6210,43 +6210,43 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-templates"
+name = "rustphp-templates"
 version = "0.1.0"
 dependencies = [
  "chrono",
  "once_cell",
  "regex",
- "rustpy-core",
- "rustpy-syntax",
+ "rustphp-core",
+ "rustphp-syntax",
  "serde",
  "serde_json",
  "tempfile",
 ]
 
 [[package]]
-name = "rustpy-terminal"
+name = "rustphp-terminal"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "log",
  "parking_lot",
  "portable-pty",
- "rustpy-run",
+ "rustphp-run",
  "vt100",
 ]
 
 [[package]]
-name = "rustpy-test"
+name = "rustphp-test"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "getrandom 0.3.4",
  "ignore",
  "log",
- "rustpy-core",
- "rustpy-gherkin",
- "rustpy-run",
- "rustpy-syntax",
+ "rustphp-core",
+ "rustphp-gherkin",
+ "rustphp-run",
+ "rustphp-syntax",
  "serde",
  "serde_json",
  "tempfile",
@@ -6255,13 +6255,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-text"
+name = "rustphp-text"
 version = "0.1.0"
 dependencies = [
  "memchr",
  "pretty_assertions",
  "ropey",
- "rustpy-core",
+ "rustphp-core",
  "serde",
  "thiserror 2.0.21",
  "unicode-segmentation",
@@ -6269,18 +6269,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-textmate"
+name = "rustphp-textmate"
 version = "0.1.0"
 dependencies = [
  "log",
  "regex",
- "rustpy-highlight",
+ "rustphp-highlight",
  "serde_json",
  "thiserror 2.0.21",
 ]
 
 [[package]]
-name = "rustpy-ui"
+name = "rustphp-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -6312,45 +6312,45 @@ dependencies = [
  "resvg",
  "roxmltree 0.20.0",
  "rustc-hash 2.1.3",
- "rustpy-ai",
- "rustpy-analysis",
- "rustpy-cli",
- "rustpy-console",
- "rustpy-core",
- "rustpy-db",
- "rustpy-debug",
- "rustpy-deploy",
- "rustpy-docker",
- "rustpy-emmet",
- "rustpy-format",
- "rustpy-gherkin",
- "rustpy-grammar",
- "rustpy-highlight",
- "rustpy-http",
- "rustpy-i18n",
- "rustpy-index",
- "rustpy-lsp",
- "rustpy-net",
- "rustpy-notebook",
- "rustpy-packages",
- "rustpy-plugins",
- "rustpy-project",
- "rustpy-refactor",
- "rustpy-regex",
- "rustpy-run",
- "rustpy-search",
- "rustpy-secrets",
- "rustpy-semantic",
- "rustpy-settings",
- "rustpy-spell",
- "rustpy-syntax",
- "rustpy-templates",
- "rustpy-terminal",
- "rustpy-test",
- "rustpy-text",
- "rustpy-textmate",
- "rustpy-updates",
- "rustpy-vcs",
+ "rustphp-ai",
+ "rustphp-analysis",
+ "rustphp-cli",
+ "rustphp-console",
+ "rustphp-core",
+ "rustphp-db",
+ "rustphp-debug",
+ "rustphp-deploy",
+ "rustphp-docker",
+ "rustphp-emmet",
+ "rustphp-format",
+ "rustphp-gherkin",
+ "rustphp-grammar",
+ "rustphp-highlight",
+ "rustphp-http",
+ "rustphp-i18n",
+ "rustphp-index",
+ "rustphp-lsp",
+ "rustphp-net",
+ "rustphp-notebook",
+ "rustphp-packages",
+ "rustphp-plugins",
+ "rustphp-project",
+ "rustphp-refactor",
+ "rustphp-regex",
+ "rustphp-run",
+ "rustphp-search",
+ "rustphp-secrets",
+ "rustphp-semantic",
+ "rustphp-settings",
+ "rustphp-spell",
+ "rustphp-syntax",
+ "rustphp-templates",
+ "rustphp-terminal",
+ "rustphp-test",
+ "rustphp-text",
+ "rustphp-textmate",
+ "rustphp-updates",
+ "rustphp-vcs",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6371,11 +6371,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-updates"
+name = "rustphp-updates"
 version = "0.1.0"
 dependencies = [
  "log",
- "rustpy-net",
+ "rustphp-net",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6385,7 +6385,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-vcs"
+name = "rustphp-vcs"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -6396,10 +6396,10 @@ dependencies = [
  "log",
  "regex",
  "roxmltree 0.20.0",
- "rustpy-core",
- "rustpy-net",
- "rustpy-secrets",
- "rustpy-settings",
+ "rustphp-core",
+ "rustphp-net",
+ "rustphp-secrets",
+ "rustphp-settings",
  "serde",
  "serde_json",
  "sha1 0.10.7",

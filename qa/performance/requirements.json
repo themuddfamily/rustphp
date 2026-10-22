@@ -43,7 +43,7 @@
     "memory": {
       "files": 100000,
       "sampling_ms": 50,
-      "consumer": "Linux /proc verified RustPy PID and descendants; wrapper/Xvfb RSS retained only as separate whole-tree safety evidence",
+      "consumer": "Linux /proc verified RustPHP PID and descendants; wrapper/Xvfb RSS retained only as separate whole-tree safety evidence",
       "peak_app_tree_rss_bytes_exclusive": 1000000000
     },
     "cancellation": {
@@ -111,10 +111,10 @@
     "whole acceptance requires all native stages, five cold starts, existing targeted source suites and the explicit remaining controlled UI/network/platform evidence"
   ],
   "native_execution": {
-    "route": "scripts/smoke.sh only (RUSTPY_SMOKE_PROFILE selects debug/release)",
+    "route": "scripts/smoke.sh only (RUSTPHP_SMOKE_PROFILE selects debug/release)",
     "display": "private Xvfb created by wrapper; real DISPLAY removed",
-    "trust": "RUSTPY_SMOKE_UNTRUSTED=1; only generated canonical project trusted via isolated settings",
-    "binary": "actual ./target/<profile>/rustpy SHA must match --binary/--release-binary and verified /proc trace-PID executable",
+    "trust": "RUSTPHP_SMOKE_UNTRUSTED=1; only generated canonical project trusted via isolated settings",
+    "binary": "actual ./target/<profile>/rustphp SHA must match --binary/--release-binary and verified /proc trace-PID executable",
     "native_seconds": "60..900 wrapper timeout; capture after min(seconds-20,90)s once the input script finished, deadline seconds-5; unreached mark steps fail",
     "million_seconds": "separate nonGUI 30..3600, default 300",
     "trace": "--trace-max-rows (default 1000000) with explicit trace_truncated failure; --trace-count-only kinds (default frame) are counted only",

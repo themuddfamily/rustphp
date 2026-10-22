@@ -1,4 +1,4 @@
-RustPy — native database dependency additions
+RustPHP — native database dependency additions
 ============================================
 
 Prepared from the 56 external Cargo.lock package additions in a6e93349 and
@@ -19,7 +19,7 @@ declare Apache-2.0 in their published Cargo.toml but the cached crate payloads
 contain no LICENSE or NOTICE files. The already-retained standard Apache-2.0
 agreement is included below for those declarations; no package-specific NOTICE
 or copyright statement is invented. mongocrypt is optional (in-use-encryption
-is not enabled by RustPy's explicit MongoDB feature set).
+is not enabled by RustPHP's explicit MongoDB feature set).
 
 
 

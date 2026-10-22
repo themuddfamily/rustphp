@@ -42,5 +42,5 @@ and Rustup automatic installation, and preserves the shared target. Provision
 reviewed dependencies, toolchains and the advisory database separately; a missing
 tool or corpus is a gate failure. Never grow tracked fuzz seeds in place.
 Native GUI captures must go through the unchanged `scripts/smoke.sh` Xvfb path,
-with isolated fixture settings and `RUSTPY_SMOKE_UNTRUSTED=1`; its fixed debug
+with isolated fixture settings and `RUSTPHP_SMOKE_UNTRUSTED=1`; its fixed debug
 binary and software renderer are not hardware-rendering acceptance evidence.

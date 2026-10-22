@@ -1,0 +1,15 @@
+[package]
+name = "rustphp-spell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPHP IDE: spell checking of identifiers, comments, strings and plain text (bundled English dictionary, user dictionaries, camel-case splitting, suggestions)"
+
+[dependencies]
+rustphp-core.workspace = true
+rustphp-syntax.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

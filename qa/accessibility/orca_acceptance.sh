@@ -11,8 +11,8 @@
 # goes to the ALSA null device (nothing is played). Orca's spoken output is
 # taken from its debug log ("SPEECH OUTPUT:" lines).
 #
-#   TMPDIR=/tmp/rustpy-work/tmp qa/accessibility/orca_acceptance.sh
-#   RUSTPY_A11Y_PROFILE=release   use target/release/rustpy (default debug)
+#   TMPDIR=/tmp/rustphp-work/tmp qa/accessibility/orca_acceptance.sh
+#   RUSTPHP_A11Y_PROFILE=release   use target/release/rustphp (default debug)
 #
 # Results: $TMPDIR/orca-*/report.json, orca-debug.out, atspi-tree.txt.
 set -euo pipefail

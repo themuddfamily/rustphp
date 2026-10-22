@@ -1,4 +1,4 @@
-# rustpy ui snapshot: project_view
+# rustphp ui snapshot: project_view
 # screen 320x400 @1x, theme "Dark"
 clip [0,0 320,400]
 rect [0,0 320,400] fill=#3c3f41

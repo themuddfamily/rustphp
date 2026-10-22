@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Builds RustPy MSIX packages (Microsoft Store / sideloading) on Linux or WSL from
-# cross-built rustpy.exe files, with Microsoft's makemsix (msix-packaging SDK).
+# Builds RustPHP MSIX packages (Microsoft Store / sideloading) on Linux or WSL from
+# cross-built rustphp.exe files, with Microsoft's makemsix (msix-packaging SDK).
 #
 # Usage: packaging/windows/build-msix.sh [options]
 #   --arch x64|arm64     package this architecture (repeatable; default: every arch whose
-#                        rustpy.exe exists under $CARGO_TARGET_DIR/<triple>/release)
-#   --exe ARCH=PATH      use this rustpy.exe for ARCH instead (e.g. --exe x64=/x/rustpy.exe)
+#                        rustphp.exe exists under $CARGO_TARGET_DIR/<triple>/release)
+#   --exe ARCH=PATH      use this rustphp.exe for ARCH instead (e.g. --exe x64=/x/rustphp.exe)
 #   --out DIR            output directory (default: $CARGO_TARGET_DIR/msix)
 #   --sign               also write *-test-signed.msix signed with a throw-away self-signed
 #                        certificate whose subject is the manifest Publisher (local testing
 #                        only; the Store signs submissions itself) and export it as
-#                        rustpy-msix-test.cer next to the packages
+#                        rustphp-msix-test.cer next to the packages
 #   --build-makemsix     clone and build makemsix into $MSIX_TOOLS_DIR when it is missing
 #   -h | --help
 #
@@ -19,17 +19,17 @@
 # bundle; Partner Center equally accepts the per-architecture .msix files in one submission.
 #
 # Inputs (cross-build them first, see packaging/README.md):
-#   x64:   cargo xwin build --release --target x86_64-pc-windows-msvc -p rustpy --features native-web-preview
+#   x64:   cargo xwin build --release --target x86_64-pc-windows-msvc -p rustphp --features native-web-preview
 #   arm64: packaging/windows/cross-build-arm64.sh
 # Tools: makemsix ($MAKEMSIX, PATH, or $MSIX_TOOLS_DIR/msix-packaging/.vs/bin/makemsix;
 #        default MSIX_TOOLS_DIR=$CARGO_TARGET_DIR/msix-tools); --sign needs openssl and
 #        osslsigncode >= 2.6 (apt install osslsigncode).
 # Identity placeholders: packaging/windows/msix/identity.env, overridable per value with
-# RUSTPY_MSIX_IDENTITY_NAME, RUSTPY_MSIX_PUBLISHER, RUSTPY_MSIX_PUBLISHER_DISPLAY_NAME and
-# RUSTPY_MSIX_DISPLAY_NAME.
+# RUSTPHP_MSIX_IDENTITY_NAME, RUSTPHP_MSIX_PUBLISHER, RUSTPHP_MSIX_PUBLISHER_DISPLAY_NAME and
+# RUSTPHP_MSIX_DISPLAY_NAME.
 #
-# Outputs: rustpy-<version>-windows-<arch>.msix (unsigned: upload these to Partner Center),
-# and with --sign *-test-signed.msix and rustpy-msix-test.cer.
+# Outputs: rustphp-<version>-windows-<arch>.msix (unsigned: upload these to Partner Center),
+# and with --sign *-test-signed.msix and rustphp-msix-test.cer.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
@@ -53,12 +53,12 @@ while [ $# -gt 0 ]; do
 done
 
 triple() { case "$1" in x64) echo x86_64-pc-windows-msvc ;; arm64) echo aarch64-pc-windows-msvc ;; *) echo "build-msix: unsupported arch $1" >&2; exit 2 ;; esac; }
-exe_for() { if [ -n "${exes[$1]:-}" ]; then echo "${exes[$1]}"; else echo "$target_dir/$(triple "$1")/release/rustpy.exe"; fi; }
+exe_for() { if [ -n "${exes[$1]:-}" ]; then echo "${exes[$1]}"; else echo "$target_dir/$(triple "$1")/release/rustphp.exe"; fi; }
 if [ ${#archs[@]} -eq 0 ]; then
     for a in x64 arm64; do [ -f "$(exe_for "$a")" ] && archs+=("$a"); done
     for a in "${!exes[@]}"; do [[ " ${archs[*]} " == *" $a "* ]] || archs+=("$a"); done
 fi
-[ ${#archs[@]} -gt 0 ] || { echo "build-msix: no rustpy.exe found; cross-build it first or pass --exe" >&2; exit 1; }
+[ ${#archs[@]} -gt 0 ] || { echo "build-msix: no rustphp.exe found; cross-build it first or pass --exe" >&2; exit 1; }
 
 # --- version: workspace version, prerelease/build suffix dropped, four parts, last 0 ---
 cargo_version="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\(.*\)"/\1/p}' "$root/Cargo.toml" | head -n1)"
@@ -74,7 +74,7 @@ while IFS= read -r line; do
     id["${line%%=*}"]="${line#*=}"
 done < "$here/msix/identity.env"
 for key in IDENTITY_NAME PUBLISHER PUBLISHER_DISPLAY_NAME DISPLAY_NAME; do
-    var="RUSTPY_MSIX_$key"
+    var="RUSTPHP_MSIX_$key"
     [ -n "${!var:-}" ] && id[$key]="${!var}"
     [ -n "${id[$key]:-}" ] || { echo "build-msix: $key is empty" >&2; exit 1; }
 done
@@ -115,10 +115,10 @@ for arch in "${archs[@]}"; do
     stage="$out/stage-$arch"
     rm -rf "$stage"
     mkdir -p "$stage/Assets"
-    cp "$exe" "$stage/rustpy.exe"
+    cp "$exe" "$stage/rustphp.exe"
     cp "$root/THIRD-PARTY-NOTICES.txt" "$stage/"
     # Fallback install-kind marker; package identity (GetCurrentPackageFullName) wins.
-    printf 'msix\r\n' > "$stage/rustpy-install.kind"
+    printf 'msix\r\n' > "$stage/rustphp-install.kind"
     cp "$here/msix/Assets/"*.png "$stage/Assets/"
     sed -e "s|@IDENTITY_NAME@|$(sed_escape "$(xml_escape "${id[IDENTITY_NAME]}")")|g" \
         -e "s|@PUBLISHER@|$(sed_escape "$(xml_escape "${id[PUBLISHER]}")")|g" \
@@ -127,7 +127,7 @@ for arch in "${archs[@]}"; do
         -e "s|@VERSION@|$msix_version|g" -e "s|@ARCH@|$arch|g" \
         "$here/msix/AppxManifest.xml.in" > "$stage/AppxManifest.xml"
     if grep -q '@[A-Z_]*@' "$stage/AppxManifest.xml"; then echo "build-msix: unsubstituted placeholder" >&2; exit 1; fi
-    package="$out/rustpy-$cargo_version-windows-$arch.msix"
+    package="$out/rustphp-$cargo_version-windows-$arch.msix"
     rm -f "$package"
     "$makemsix" pack -d "$stage" -p "$package" >/dev/null
     echo "built $package ($msix_version, ${id[IDENTITY_NAME]}, ${id[PUBLISHER]})"
@@ -136,16 +136,16 @@ done
 
 if [ "$sign" = 1 ]; then
     command -v osslsigncode >/dev/null || { echo "build-msix: --sign needs osslsigncode (apt install osslsigncode)" >&2; exit 1; }
-    key="$out/rustpy-msix-test.key" crt="$out/rustpy-msix-test.pem" cer="$out/rustpy-msix-test.cer"
+    key="$out/rustphp-msix-test.key" crt="$out/rustphp-msix-test.pem" cer="$out/rustphp-msix-test.cer"
     # Reuse the certificate while its subject still matches the Publisher.
     subject="/$(printf '%s' "${id[PUBLISHER]}" | sed -e 's/, */\//g')"
-    if [ ! -f "$key" ] || [ ! -f "$crt" ] || [ "$(cat "$out/rustpy-msix-test.subject" 2>/dev/null)" != "${id[PUBLISHER]}" ]; then
+    if [ ! -f "$key" ] || [ ! -f "$crt" ] || [ "$(cat "$out/rustphp-msix-test.subject" 2>/dev/null)" != "${id[PUBLISHER]}" ]; then
         openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 365 -keyout "$key" -out "$crt" \
             -subj "$subject" \
             -addext "basicConstraints=critical,CA:FALSE" \
             -addext "keyUsage=critical,digitalSignature" \
             -addext "extendedKeyUsage=codeSigning" 2>/dev/null
-        printf '%s' "${id[PUBLISHER]}" > "$out/rustpy-msix-test.subject"
+        printf '%s' "${id[PUBLISHER]}" > "$out/rustphp-msix-test.subject"
     fi
     openssl x509 -in "$crt" -outform DER -out "$cer"
     for package in "${packages[@]}"; do

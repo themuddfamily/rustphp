@@ -1,17 +1,17 @@
 # Command-line launcher
 
-Run `rustpy install-launcher` or **Tools → Create Command-line Launcher…** to
-install a script for the current RustPy executable. An explicit filename chooses
-another shim name, for example `rustpy install-launcher ~/.local/bin/charm`
+Run `rustphp install-launcher` or **Tools → Create Command-line Launcher…** to
+install a script for the current RustPHP executable. An explicit filename chooses
+another shim name, for example `rustphp install-launcher ~/.local/bin/charm`
 (`charm.cmd` on Windows). Both names accept the same arguments. Existing unrelated
 files require `--force`. Ensure the reported launcher directory is on `PATH`.
 
 ```sh
-rustpy project/
-rustpy --line 42 --column 7 project/main.py
-rustpy --wait project/main.py
-rustpy diff before.py after.py
-rustpy merge theirs.py ours.py base.py resolved.py
+rustphp project/
+rustphp --line 42 --column 7 project/main.py
+rustphp --wait project/main.py
+rustphp diff before.py after.py
+rustphp merge theirs.py ours.py base.py resolved.py
 ```
 
 File requests go to the existing instance for the configuration directory.
@@ -28,12 +28,12 @@ It creates no window and forwards no GUI request. `format`, `inspect`, `test`,
 already run without a window; the guard is optional for these commands.
 
 ```sh
-rustpy --headless format -r -s style.xml src tests
-rustpy --headless format -r -dry src
-rustpy --headless inspect . 'Project Default' reports -d src -v2 -format sarif
-rustpy --headless test --project . --framework pytest --json --junit results.xml -- -q
-rustpy --headless test --project . --framework unittest tests
-rustpy --headless http requests.http --env staging --json
+rustphp --headless format -r -s style.xml src tests
+rustphp --headless format -r -dry src
+rustphp --headless inspect . 'Project Default' reports -d src -v2 -format sarif
+rustphp --headless test --project . --framework pytest --json --junit results.xml -- -q
+rustphp --headless test --project . --framework unittest tests
+rustphp --headless http requests.http --env staging --json
 ```
 
 Formatting accepts `-s`/`-settings`, `-r`/`-R`, `-m`/`-mask`, `-charset`,
@@ -44,7 +44,7 @@ for its report and exit-status policy.
 
 ### Tests
 
-`test` runs the same `rustpy-test` reporter and result protocol as the IDE.
+`test` runs the same `rustphp-test` reporter and result protocol as the IDE.
 Targets use paths or node IDs such as `tests/test_math.py::TestMath::test_add`.
 No targets means the project suite. `--project DIR` defaults to the current
 directory. Arguments following `--` are exact framework argv, including embedded
@@ -91,28 +91,28 @@ buffered reporter events are drained with a bounded post-stop wait.
 
 ## Editor integration and directories
 
-`rustpy lsp` speaks LSP over stdin/stdout; logs go to stderr or the log file.
+`rustphp lsp` speaks LSP over stdin/stdout; logs go to stderr or the log file.
 `--disable-plugins` disables user-installed extensions. `--config-dir`,
 `--system-dir` and `--log-dir` override their respective directories before
 settings or services load. Their environment equivalents are
-`RUSTPY_CONFIG_DIR`, `RUSTPY_SYSTEM_DIR` and `RUSTPY_LOG_DIR`.
+`RUSTPHP_CONFIG_DIR`, `RUSTPHP_SYSTEM_DIR` and `RUSTPHP_LOG_DIR`.
 
 ## Shell completions
 
 ```sh
-rustpy completions bash > ~/.local/share/bash-completion/completions/rustpy
-rustpy completions zsh > "${fpath[1]}/_rustpy"
-rustpy completions fish > ~/.config/fish/completions/rustpy.fish
-rustpy completions powershell >> "$PROFILE"
+rustphp completions bash > ~/.local/share/bash-completion/completions/rustphp
+rustphp completions zsh > "${fpath[1]}/_rustphp"
+rustphp completions fish > ~/.config/fish/completions/rustphp.fish
+rustphp completions powershell >> "$PROFILE"
 ```
 
 All four scripts include HTTP and CI test commands and `--headless`. After
 installing a custom `charm` shim, register or rename its shell completion as
-appropriate for that shell. `rustpy help COMMAND` prints the full command help.
+appropriate for that shell. `rustphp help COMMAND` prints the full command help.
 
 Implementation fixtures for headless refusal, exact argv, JUnit escaping,
 settings, actual unittest protocol and timeout ownership are authored in the
 CLI/test crates. Execution and platform verification are deferred to the final
 verification stage.
-The optional launcher-process fixture uses `RUSTPY_CLI_EXE` to locate the built
+The optional launcher-process fixture uses `RUSTPHP_CLI_EXE` to locate the built
 binary and verifies SIGTERM cancellation without display-server variables.

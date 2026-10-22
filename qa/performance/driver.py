@@ -2,17 +2,17 @@
 """Final acceptance driver. Default prints a plan; only --execute starts work.
 
 Examples (FINAL GATE ONLY, not feature implementation):
-  python3 qa/performance/driver.py native10k --binary ./target/debug/rustpy --output "$TMPDIR/perf-10k" --execute
-  python3 qa/performance/driver.py native10k --profile both --binary ./target/debug/rustpy --release-binary ./target/release/rustpy --output "$TMPDIR/perf-10k" --execute
-  python3 qa/performance/driver.py memory100k --binary ./target/debug/rustpy --output "$TMPDIR/perf-100k" --seconds 110 --execute
-  python3 qa/performance/driver.py largefile --binary ./target/debug/rustpy --output "$TMPDIR/perf-large" --execute
+  python3 qa/performance/driver.py native10k --binary ./target/debug/rustphp --output "$TMPDIR/perf-10k" --execute
+  python3 qa/performance/driver.py native10k --profile both --binary ./target/debug/rustphp --release-binary ./target/release/rustphp --output "$TMPDIR/perf-10k" --execute
+  python3 qa/performance/driver.py memory100k --binary ./target/debug/rustphp --output "$TMPDIR/perf-100k" --seconds 110 --execute
+  python3 qa/performance/driver.py largefile --binary ./target/debug/rustphp --output "$TMPDIR/perf-large" --execute
   python3 qa/performance/driver.py million --output "$TMPDIR/perf-million" --seconds 300 --execute
 Native GUI execution is ONLY through scripts/smoke.sh and its private Xvfb;
-inherited real DISPLAY is removed. smoke.sh launches ./target/<profile>/rustpy
-(RUSTPY_SMOKE_PROFILE) with a forced software renderer; --profile both measures
+inherited real DISPLAY is removed. smoke.sh launches ./target/<profile>/rustphp
+(RUSTPHP_SMOKE_PROFILE) with a forced software renderer; --profile both measures
 the debug and release builds and labels the release result as the one the
 roadmap latency targets apply to. Hardware acceptance is unavailable here.
-The capture waits for the whole input script (RUSTPY_SMOKE_AWAIT_SCRIPT) up to
+The capture waits for the whole input script (RUSTPHP_SMOKE_AWAIT_SCRIPT) up to
 --seconds; script steps that never ran are reported as "not reached" (fail).
 --cores is the CPU-affinity cap (default 10, the shared PC's current cap) and
 --workers the background analysis worker count (default cores-1, the IDE's
@@ -45,7 +45,7 @@ MILLION_TEST = "million_line_parallel_project_analysis_retains_all_diagnostics_w
 
 
 def smoke_binary(profile):
-    return ROOT / "target" / profile / "rustpy"
+    return ROOT / "target" / profile / "rustphp"
 
 
 def native_contract(seconds, renderer):
@@ -79,14 +79,14 @@ def measured_binary(requested, actual):
 
 def smoke_environment(environment, delay, profile="debug", timeout=120, deadline=None):
     env = environment.copy()
-    env["RUSTPY_SMOKE_DELAY"] = str(delay)
-    env["RUSTPY_SMOKE_UNTRUSTED"] = "1"
-    env["RUSTPY_SMOKE_PROFILE"] = profile
-    env["RUSTPY_SMOKE_TIMEOUT"] = str(int(timeout))
+    env["RUSTPHP_SMOKE_DELAY"] = str(delay)
+    env["RUSTPHP_SMOKE_UNTRUSTED"] = "1"
+    env["RUSTPHP_SMOKE_PROFILE"] = profile
+    env["RUSTPHP_SMOKE_TIMEOUT"] = str(int(timeout))
     if deadline is not None:
-        env["RUSTPY_SMOKE_AWAIT_SCRIPT"] = "1"
-        env["RUSTPY_SMOKE_DEADLINE"] = str(deadline)
-    for key in ("RUSTPY_TRUST_ALL","DISPLAY","WAYLAND_DISPLAY"):
+        env["RUSTPHP_SMOKE_AWAIT_SCRIPT"] = "1"
+        env["RUSTPHP_SMOKE_DEADLINE"] = str(deadline)
+    for key in ("RUSTPHP_TRUST_ALL","DISPLAY","WAYLAND_DISPLAY"):
         env.pop(key,None)
     return env
 
@@ -104,7 +104,7 @@ def controls(output, cores=2, workers=1):
     if not os.environ.get("CARGO_TARGET_DIR") or not target.is_dir():
         raise ValueError("set existing shared CARGO_TARGET_DIR; no alternate build cache")
     if not os.environ.get("TMPDIR") or not temporary.is_dir() or temporary.resolve().parent == Path("/tmp"):
-        raise ValueError("set an existing isolated TMPDIR nested inside an existing RustPy temporary root")
+        raise ValueError("set an existing isolated TMPDIR nested inside an existing RustPHP temporary root")
     if not output.resolve().is_relative_to(temporary.resolve()) or output.resolve() == temporary.resolve():
         raise ValueError("output must be a child of the isolated TMPDIR")
     if not output.is_dir() or any(output.iterdir()):
@@ -118,7 +118,7 @@ def controls(output, cores=2, workers=1):
         os.nice(10-os.getpriority(os.PRIO_PROCESS,0))
     env = os.environ.copy()
     env.update(CARGO_BUILD_JOBS=str(cores), RAYON_NUM_THREADS=str(cores), RUST_TEST_THREADS=str(cores),
-               RUSTPY_BACKGROUND_THREADS=str(workers))
+               RUSTPHP_BACKGROUND_THREADS=str(workers))
     return env, cpus
 
 
@@ -217,12 +217,12 @@ def trace_pid(trace):
 
 def identify_app(pid, wrapper_pid, parents, expected_sha):
     if pid not in descendants(wrapper_pid,parents) or pid == wrapper_pid:
-        raise ValueError("trace PID is not a RustPy descendant of the owned smoke wrapper")
+        raise ValueError("trace PID is not a RustPHP descendant of the owned smoke wrapper")
     executable = Path(f"/proc/{pid}/exe")
     if hashlib.sha256(executable.read_bytes()).hexdigest() != expected_sha:
         raise ValueError("trace process executable SHA does not match the measured smoke binary")
     # Linux process birth, rounded down to its kernel clock tick. This keeps
-    # cold RustPy launch distinct from Xvfb/wrapper startup (also retained).
+    # cold RustPHP launch distinct from Xvfb/wrapper startup (also retained).
     fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()
     born_ticks = int(fields[19])
     clock_hz = os.sysconf("SC_CLK_TCK")
@@ -260,7 +260,7 @@ def build_million(output, env):
     rustc easily exceeds the 1 GB whole-tree safety limit, which is a limit
     on the measured workload, not on its build.
     """
-    command = ["cargo","test","--locked","--release","-p","rustpy-analysis","--test","million_line_project","--no-run","--message-format=json"]
+    command = ["cargo","test","--locked","--release","-p","rustphp-analysis","--test","million_line_project","--no-run","--message-format=json"]
     with (output/"build.jsonl").open("wb") as stdout, (output/"build.log").open("wb") as stderr:
         built = subprocess.run(command,cwd=ROOT,env=env,stdout=stdout,stderr=stderr)
     if built.returncode != 0:
@@ -309,7 +309,7 @@ def run(args):
 
 def base_metadata(args, env, cpus, workers):
     return dict(schema=1, stage=args.stage, renderer=args.renderer, cpus=cpus, workers=workers, nice=os.getpriority(os.PRIO_PROCESS,0),
-                caps={k:env[k] for k in ("CARGO_BUILD_JOBS","RAYON_NUM_THREADS","RUST_TEST_THREADS","RUSTPY_BACKGROUND_THREADS")},
+                caps={k:env[k] for k in ("CARGO_BUILD_JOBS","RAYON_NUM_THREADS","RUST_TEST_THREADS","RUSTPHP_BACKGROUND_THREADS")},
                 memory_limit_bytes=args.memory_limit_bytes, peak_tree_rss_bytes=0, peak_app_rss_bytes=0, peak_app_tree_rss_bytes=0,
                 app_pid=None, app_pid_verified=False, timed_out=False)
 
@@ -345,7 +345,7 @@ def run_native(args, output, env, cpus, workers, profile):
     env = dict(env)
     project, active, script, inventory, marks = prepare(output,args.stage,args.step_scale)
     metadata.update(inventory=inventory, script_steps=marks, step_scale=args.step_scale)
-    for key, directory in (("RUSTPY_CONFIG_DIR","config"),("RUSTPY_SYSTEM_DIR","system"),("RUSTPY_LOG_DIR","logs")):
+    for key, directory in (("RUSTPHP_CONFIG_DIR","config"),("RUSTPHP_SYSTEM_DIR","system"),("RUSTPHP_LOG_DIR","logs")):
         (output/directory).mkdir()
         env[key] = str(output/directory)
     # Trust only the generated canonical fixture, using the IDE-owned
@@ -354,9 +354,9 @@ def run_native(args, output, env, cpus, workers, profile):
                 "updates":{"check_automatically":False,"download_automatically":False},
                 "diagnostics":{"collect_usage_statistics":False}}
     (output/"config"/"settings.json").write_text(json.dumps(settings,indent=2))
-    env["RUSTPY_PERFORMANCE_TRACE"] = str(output/"trace.jsonl")
-    env["RUSTPY_PERFORMANCE_TRACE_MAX_ROWS"] = str(args.trace_max_rows)
-    env["RUSTPY_PERFORMANCE_TRACE_COUNT_ONLY"] = args.trace_count_only
+    env["RUSTPHP_PERFORMANCE_TRACE"] = str(output/"trace.jsonl")
+    env["RUSTPHP_PERFORMANCE_TRACE_MAX_ROWS"] = str(args.trace_max_rows)
+    env["RUSTPHP_PERFORMANCE_TRACE_COUNT_ONLY"] = args.trace_count_only
     env = smoke_environment(env,delay,profile,args.seconds,deadline)
     command = smoke_command(project,active,script,output)
     metadata.update(binary_sha256=binary_sha, binary_path=str(binary), profile=profile,
@@ -434,14 +434,14 @@ def supervise(command, output, env, metadata, seconds, memory_limit, project=Non
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("stage",choices=("native10k","memory100k","largefile","million"))
-    parser.add_argument("--binary",type=Path,help="centrally built debug binary (must match ./target/debug/rustpy)")
-    parser.add_argument("--release-binary",type=Path,help="centrally built release binary (must match ./target/release/rustpy)")
+    parser.add_argument("--binary",type=Path,help="centrally built debug binary (must match ./target/debug/rustphp)")
+    parser.add_argument("--release-binary",type=Path,help="centrally built release binary (must match ./target/release/rustphp)")
     parser.add_argument("--profile",choices=("debug","release","both"),default="debug",help=f"native build profile(s) measured; roadmap targets apply to {ROADMAP_TARGET_PROFILE}")
     parser.add_argument("--output",type=Path,required=True)
     parser.add_argument("--renderer",choices=("gpu","software"),default="software")
     parser.add_argument("--seconds",type=int,help="native run budget (60..900, default 90) or million test limit (30..3600, default 300)")
     parser.add_argument("--cores",type=int,default=DEFAULT_CORES,help="CPU affinity cap for the driver and everything it starts")
-    parser.add_argument("--workers",type=int,help="background analysis workers (RUSTPY_BACKGROUND_THREADS); default cores-1")
+    parser.add_argument("--workers",type=int,help="background analysis workers (RUSTPHP_BACKGROUND_THREADS); default cores-1")
     parser.add_argument("--memory-limit-bytes",type=int,default=1_000_000_000,help="whole-process-tree safety watchdog")
     parser.add_argument("--test-binary",type=Path,help="million: prebuilt million_line_project test binary (skips the build)")
     parser.add_argument("--step-scale",type=float,default=1.0,help="multiplies every wait in the native input script")
@@ -479,7 +479,7 @@ if __name__ == "__main__":
 
 # Final additional source-contract commands (same inherited resource controls):
 # python3 -m unittest discover -s qa/performance -p 'test_*.py'
-# cargo test --locked --release -p rustpy-ui -p rustpy-index -p rustpy-analysis --lib
+# cargo test --locked --release -p rustphp-ui -p rustphp-index -p rustphp-analysis --lib
 # Run the native10k driver five times into distinct empty nested output dirs for
 # cold-start evidence (--profile both), then memory100k and largefile, all
 # through smoke.sh. Hardware/native platforms remain unavailable through this

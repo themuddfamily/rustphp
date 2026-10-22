@@ -73,9 +73,9 @@ class QualityAdmissionContracts(unittest.TestCase):
         from unittest.mock import patch
         recipe = load('quality_admission', ROOT / 'scripts/quality.py')
         with patch.object(Path, 'is_dir', return_value=True):
-            for path in ('/tmp','/tmp/rustpy-existing','/root/profile','/tmp/unrelated/child'):
+            for path in ('/tmp','/tmp/rustphp-existing','/root/profile','/tmp/unrelated/child'):
                 with self.assertRaises(ValueError): recipe.allocated_temporary(path)
-            self.assertEqual(recipe.allocated_temporary('/tmp/rustpy-existing/final'),Path('/tmp/rustpy-existing/final'))
+            self.assertEqual(recipe.allocated_temporary('/tmp/rustphp-existing/final'),Path('/tmp/rustphp-existing/final'))
 
     def test_each_declared_corpus_root_must_contribute_inputs(self):
         from unittest.mock import patch
@@ -93,24 +93,24 @@ class QualityAdmissionContracts(unittest.TestCase):
         from unittest.mock import patch
         recipe = load('quality_fuzz_admission', ROOT / 'scripts/quality.py')
         with patch.object(Path,'mkdir'):
-            command = recipe.fuzz_arguments(recipe.STAGES['fuzz'],Path('/tmp/rustpy-root/final/gate'))
+            command = recipe.fuzz_arguments(recipe.STAGES['fuzz'],Path('/tmp/rustphp-root/final/gate'))
         first = command[command.index('--')+1]
         second = command[command.index('--')+2]
-        self.assertEqual(first,'/tmp/rustpy-root/final/gate/fuzz-corpus')
+        self.assertEqual(first,'/tmp/rustphp-root/final/gate/fuzz-corpus')
         self.assertEqual(second,str(ROOT/'qa/fuzz/corpus/python'))
-        self.assertIn('-artifact_prefix=/tmp/rustpy-root/final/gate/fuzz-artifacts/',command)
+        self.assertIn('-artifact_prefix=/tmp/rustphp-root/final/gate/fuzz-artifacts/',command)
 
     def test_offline_app_paths_and_caps_override_real_user_environment(self):
         from unittest.mock import patch
         recipe = load('quality_environment', ROOT / 'scripts/quality.py')
-        before=dict(RUSTPY_CONFIG_DIR='/root/real-profile',CARGO_TARGET_DIR='/existing/shared-target',RAYON_NUM_THREADS='64',RUSTPY_TRUST_ALL='1')
+        before=dict(RUSTPHP_CONFIG_DIR='/root/real-profile',CARGO_TARGET_DIR='/existing/shared-target',RAYON_NUM_THREADS='64',RUSTPHP_TRUST_ALL='1')
         with patch.object(Path,'mkdir'):
-            after=recipe.gate_environment(before,Path('/tmp/rustpy-root/final/gate'))
-        self.assertEqual(after['RUSTPY_CONFIG_DIR'],'/tmp/rustpy-root/final/gate/config')
+            after=recipe.gate_environment(before,Path('/tmp/rustphp-root/final/gate'))
+        self.assertEqual(after['RUSTPHP_CONFIG_DIR'],'/tmp/rustphp-root/final/gate/config')
         self.assertEqual(after['CARGO_TARGET_DIR'],before['CARGO_TARGET_DIR'])
         self.assertEqual(after['CARGO_NET_OFFLINE'],'true')
         self.assertEqual(after['RUSTUP_AUTO_INSTALL'],'0')
-        self.assertNotIn('RUSTPY_TRUST_ALL',after)
+        self.assertNotIn('RUSTPHP_TRUST_ALL',after)
         for key in ('CARGO_BUILD_JOBS','RAYON_NUM_THREADS','RUST_TEST_THREADS'):
             self.assertEqual(after[key],'2')
         self.assertEqual(before['RAYON_NUM_THREADS'],'64')

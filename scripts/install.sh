@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Builds RustPy in release mode and installs it for the current user (no root needed):
-#   <prefix>/bin/rustpy
-#   <prefix>/share/applications/rustpy.desktop   (Exec/TryExec use the installed binary)
-#   <prefix>/share/icons/hicolor/scalable/apps/rustpy.svg
-#   <prefix>/share/doc/rustpy/THIRD-PARTY-NOTICES.txt
+# Builds RustPHP in release mode and installs it for the current user (no root needed):
+#   <prefix>/bin/rustphp
+#   <prefix>/share/applications/rustphp.desktop   (Exec/TryExec use the installed binary)
+#   <prefix>/share/icons/hicolor/scalable/apps/rustphp.svg
+#   <prefix>/share/doc/rustphp/THIRD-PARTY-NOTICES.txt
 #
 # Usage: scripts/install.sh [--prefix DIR] [--no-build] [--no-strip] [--uninstall]
 #   --prefix DIR  install prefix (default: $PREFIX, otherwise ~/.local)
 #   --no-build    install the existing release binary instead of running
-#                 `cargo build --locked --release -p rustpy` first
+#                 `cargo build --locked --release -p rustphp` first
 #   --no-strip    keep the debug info (the release profile has debug = 1)
 #   --uninstall   remove those installed files again (settings are kept)
 #
@@ -76,46 +76,46 @@ desktop_exec_arg() {
 }
 
 if ((UNINSTALL)); then
-  rm -f -- "$BIN_DIR/rustpy" "$APP_DIR/rustpy.desktop" "$ICON_DIR/rustpy.svg" "$PREFIX/share/doc/rustpy/THIRD-PARTY-NOTICES.txt"
+  rm -f -- "$BIN_DIR/rustphp" "$APP_DIR/rustphp.desktop" "$ICON_DIR/rustphp.svg" "$PREFIX/share/doc/rustphp/THIRD-PARTY-NOTICES.txt"
   refresh_caches
-  echo "Removed RustPy from $PREFIX (settings in ~/.config/rustpy or \$RUSTPY_CONFIG_DIR are kept)."
+  echo "Removed RustPHP from $PREFIX (settings in ~/.config/rustphp or \$RUSTPHP_CONFIG_DIR are kept)."
   exit 0
 fi
 
 if ((BUILD)); then
-  cargo build --locked --release -p rustpy
+  cargo build --locked --release -p rustphp
 fi
-BIN="$TARGET_DIR/release/rustpy"
+BIN="$TARGET_DIR/release/rustphp"
 [[ -x $BIN ]] || die "release binary not found: $BIN (run without --no-build)"
 
 install -d "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
-install -m 755 "$BIN" "$BIN_DIR/rustpy"
-install -Dm644 THIRD-PARTY-NOTICES.txt "$PREFIX/share/doc/rustpy/THIRD-PARTY-NOTICES.txt"
+install -m 755 "$BIN" "$BIN_DIR/rustphp"
+install -Dm644 THIRD-PARTY-NOTICES.txt "$PREFIX/share/doc/rustphp/THIRD-PARTY-NOTICES.txt"
 if ((STRIP)) && command -v strip >/dev/null 2>&1; then
-  strip --strip-debug "$BIN_DIR/rustpy"
+  strip --strip-debug "$BIN_DIR/rustphp"
 fi
-install -m 644 packaging/linux/rustpy.svg "$ICON_DIR/rustpy.svg"
+install -m 644 packaging/linux/rustphp.svg "$ICON_DIR/rustphp.svg"
 
 # The desktop entry points at the installed binary, so launchers work even when
 # <prefix>/bin is not on the PATH of the desktop session.
-exec_arg="$(desktop_exec_arg "$BIN_DIR/rustpy")"
-try_exec="${BIN_DIR//\\/\\\\}/rustpy"
-tmp="$(mktemp "$APP_DIR/.rustpy.desktop.XXXXXX")"
+exec_arg="$(desktop_exec_arg "$BIN_DIR/rustphp")"
+try_exec="${BIN_DIR//\\/\\\\}/rustphp"
+tmp="$(mktemp "$APP_DIR/.rustphp.desktop.XXXXXX")"
 while IFS= read -r line || [[ -n $line ]]; do
   case "$line" in
-    Exec=rustpy*) printf 'Exec=%s%s\n' "$exec_arg" "${line#Exec=rustpy}" ;;
+    Exec=rustphp*) printf 'Exec=%s%s\n' "$exec_arg" "${line#Exec=rustphp}" ;;
     TryExec=*) printf 'TryExec=%s\n' "$try_exec" ;;
     *) printf '%s\n' "$line" ;;
   esac
-done < packaging/linux/rustpy.desktop > "$tmp"
+done < packaging/linux/rustphp.desktop > "$tmp"
 chmod 644 "$tmp"
-mv -f -- "$tmp" "$APP_DIR/rustpy.desktop"
+mv -f -- "$tmp" "$APP_DIR/rustphp.desktop"
 refresh_caches
 
-echo "Installed $BIN_DIR/rustpy"
-echo "          $APP_DIR/rustpy.desktop"
-echo "          $ICON_DIR/rustpy.svg"
+echo "Installed $BIN_DIR/rustphp"
+echo "          $APP_DIR/rustphp.desktop"
+echo "          $ICON_DIR/rustphp.svg"
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
-  *) echo "Note: $BIN_DIR is not on your PATH; add it (e.g. export PATH=\"$BIN_DIR:\$PATH\" in ~/.profile) to run 'rustpy' from a terminal." ;;
+  *) echo "Note: $BIN_DIR is not on your PATH; add it (e.g. export PATH=\"$BIN_DIR:\$PATH\" in ~/.profile) to run 'rustphp' from a terminal." ;;
 esac

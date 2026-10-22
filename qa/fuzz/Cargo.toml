@@ -1,5 +1,5 @@
 [package]
-name = "rustpy-fuzz"
+name = "rustphp-fuzz"
 version = "0.1.0"
 edition = "2021"
 publish = false
@@ -8,8 +8,8 @@ cargo-fuzz = true
 [workspace]
 [dependencies]
 libfuzzer-sys = "0.4"
-rustpy-syntax = { path = "../../crates/rustpy-syntax" }
-rustpy-format = { path = "../../crates/rustpy-format" }
+rustphp-syntax = { path = "../../crates/rustphp-syntax" }
+rustphp-format = { path = "../../crates/rustphp-format" }
 [[bin]]
 name = "python"
 path = "fuzz_targets/python.rs"

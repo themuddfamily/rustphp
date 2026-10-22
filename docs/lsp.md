@@ -1,23 +1,23 @@
-# Language server (`rustpy lsp`)
+# Language server (`rustphp lsp`)
 
-`rustpy lsp` runs RustPy's Python intelligence as a [Language Server Protocol][lsp] server over
+`rustphp lsp` runs RustPHP's Python intelligence as a [Language Server Protocol][lsp] server over
 stdin/stdout, so editors such as Neovim, Helix, VS Code or Emacs get the same inspections,
 completion, navigation, refactoring and formatting as the IDE. It opens no window.
 
 ```sh
-rustpy lsp            # speaks LSP 3.17 on stdin/stdout
-rustpy lsp --verbose  # also logs every message (debug level) to stderr and the log file
+rustphp lsp            # speaks LSP 3.17 on stdin/stdout
+rustphp lsp --verbose  # also logs every message (debug level) to stderr and the log file
 ```
 
 Only protocol messages are written to stdout. Log lines go to stderr and to the IDE log,
-`<config>/log/rustpy.log` (see [configuration-directories.md](configuration-directories.md));
+`<config>/log/rustphp.log` (see [configuration-directories.md](configuration-directories.md));
 `RUST_LOG` sets the level as for the IDE.
 
 [lsp]: https://microsoft.github.io/language-server-protocol/
 
 ## Features
 
-| LSP request | What RustPy does (PyCharm name) |
+| LSP request | What RustPHP does (PyCharm name) |
 |---|---|
 | `publishDiagnostics` | Syntax errors and the IDE's inspections for open files: unresolved references and imports, unused imports and variables, argument lists, type checker, PEP 8, compatibility with the interpreter version, code smells, security, naming, docstring/signature mismatches, regular-expression errors, and spelling and grammar when they are enabled. Sent 0.3 s after the last change, like the editor. |
 | `completion`, `completionItem/resolve` | Basic completion (names in scope, members after `.`, imports, keywords, overridable methods after `def`), filtered and ranked like the editor's lookup; names from other project modules and the standard library with their import (the editor's second Ctrl+Space) once three characters are typed; live templates and postfix templates as snippets. Resolve adds the Quick Documentation of the item. |
@@ -47,7 +47,7 @@ supported (UTF-8 is preferred when the client offers it).
 
 Diagnostics use the inspection ids as codes (`PyUnresolvedReferences`, `PyUnusedImports`,
 `PEP8:E302`, `PyArgumentList`, `SpellCheckingInspection`, `syntax`, …) with `source`
-`RustPy`. Severities map as follows: Error → Error, Warning → Warning, Weak Warning and Typo →
+`RustPHP`. Severities map as follows: Error → Error, Warning → Warning, Weak Warning and Typo →
 Information, Information → Hint. Unused imports and locals, unreachable code and redundant
 parentheses are tagged *unnecessary*, so editors grey them out like PyCharm does. As in the
 IDE, a `# noqa` or `# noinspection` comment silences the inspections of its line (unresolved
@@ -57,7 +57,7 @@ references and syntax errors are still reported).
 
 Each workspace folder is a content root, like a project opened in the IDE. When the editor
 opens a single file without a workspace, the file's folder becomes the project. From each
-folder's `.rustpy/workspace.json` the server also takes the *Sources Roots* (added to import
+folder's `.rustphp/workspace.json` the server also takes the *Sources Roots* (added to import
 resolution) and the *Excluded* folders (left out of Find Usages, Rename and Go to Symbol), and
 the interpreter the IDE chose for the project.
 
@@ -65,7 +65,7 @@ The interpreter supplies `site-packages`, the Python version (for compatibility 
 stub version branches) and `sys.platform`. It is found as in the IDE: the project's recorded
 choice, otherwise a virtual environment, otherwise the first interpreter found. Finding it runs
 each candidate once, so the project's own environments (`.venv`, `venv`, …) are run only when
-the IDE trusts the project (Trust Project, *Trusted Locations*, or `RUSTPY_TRUST_ALL`). For a
+the IDE trusts the project (Trust Project, *Trusted Locations*, or `RUSTPHP_TRUST_ALL`). For a
 project that is not trusted, an in-project virtual environment is still used, read from disk
 without running anything: its `pyvenv.cfg` gives the version and its `site-packages` folder
 is searched. The editor's log (`window/logMessage`) says which interpreter is used.
@@ -105,7 +105,7 @@ Editors can pass `initializationOptions`:
 | `diagnosticsDelay` | Milliseconds between the last change and the diagnostics run (default 300). |
 
 `workspace/didChangeConfiguration` accepts the same object, either directly or under a
-`rustpy` key; it is merged over the initialization options. Changing `interpreter` searches
+`rustphp` key; it is merged over the initialization options. Changing `interpreter` searches
 again; any change re-checks the open files.
 
 ## Formatting
@@ -123,30 +123,30 @@ is trusted; otherwise, and for range formatting, the builtin formatter is used.
 
 ## Stubs
 
-Standard-library definitions live in typeshed stubs bundled into RustPy. To let the editor open
-them, the server writes the stubs it navigates to into a cache directory: `rustpy/typeshed` in
+Standard-library definitions live in typeshed stubs bundled into RustPHP. To let the editor open
+them, the server writes the stubs it navigates to into a cache directory: `rustphp/typeshed` in
 the user cache directory (`$XDG_CACHE_HOME` or `~/.cache` on Linux, `~/Library/Caches` on macOS,
-`%LOCALAPPDATA%` on Windows), or `$RUSTPY_CONFIG_DIR/cache/typeshed` when `RUSTPY_CONFIG_DIR` is
+`%LOCALAPPDATA%` on Windows), or `$RUSTPHP_CONFIG_DIR/cache/typeshed` when `RUSTPHP_CONFIG_DIR` is
 set. Requests on
 an opened stub resolve inside the standard library, as in the IDE's read-only stub tabs. The
 directory is safe to delete.
 
 ## Editor setup
 
-Put `rustpy` on your `PATH` (or use the full path to the binary) in the examples below.
+Put `rustphp` on your `PATH` (or use the full path to the binary) in the examples below.
 
 ### Neovim
 
 Neovim 0.11 or newer:
 
 ```lua
-vim.lsp.config('rustpy', {
-  cmd = { 'rustpy', 'lsp' },
+vim.lsp.config('rustphp', {
+  cmd = { 'rustphp', 'lsp' },
   filetypes = { 'python' },
-  root_markers = { 'pyproject.toml', 'setup.py', 'setup.cfg', 'requirements.txt', '.rustpy', '.git' },
+  root_markers = { 'pyproject.toml', 'setup.py', 'setup.cfg', 'requirements.txt', '.rustphp', '.git' },
   init_options = { diagnosticsDelay = 300 },
 })
-vim.lsp.enable('rustpy')
+vim.lsp.enable('rustphp')
 ```
 
 Neovim 0.10:
@@ -156,9 +156,9 @@ vim.api.nvim_create_autocmd('FileType', {
   pattern = 'python',
   callback = function(args)
     vim.lsp.start({
-      name = 'rustpy',
-      cmd = { 'rustpy', 'lsp' },
-      root_dir = vim.fs.root(args.buf, { 'pyproject.toml', 'setup.py', '.rustpy', '.git' }),
+      name = 'rustphp',
+      cmd = { 'rustphp', 'lsp' },
+      root_dir = vim.fs.root(args.buf, { 'pyproject.toml', 'setup.py', '.rustphp', '.git' }),
     })
   end,
 })
@@ -172,15 +172,15 @@ plus `@lsp.type.selfParameter` for `self` and `cls`.
 In `~/.config/helix/languages.toml`:
 
 ```toml
-[language-server.rustpy]
-command = "rustpy"
+[language-server.rustphp]
+command = "rustphp"
 args = ["lsp"]
 # Sent as initializationOptions:
 config = { diagnosticsDelay = 300, settings = { inspections = { spelling = false } } }
 
 [[language]]
 name = "python"
-language-servers = ["rustpy"]
+language-servers = ["rustphp"]
 ```
 
 ### VS Code
@@ -197,9 +197,9 @@ let client;
 
 exports.activate = function () {
   client = new LanguageClient(
-    'rustpy',
-    'RustPy',
-    { command: 'rustpy', args: ['lsp'] },
+    'rustphp',
+    'RustPHP',
+    { command: 'rustphp', args: ['lsp'] },
     {
       documentSelector: [{ scheme: 'file', language: 'python' }],
       initializationOptions: { diagnosticsDelay: 300 },
@@ -222,7 +222,7 @@ diagnostics and completions.
 (with-eval-after-load 'eglot
   (add-to-list 'eglot-server-programs
                '((python-mode python-ts-mode)
-                 . ("rustpy" "lsp" :initializationOptions (:diagnosticsDelay 300)))))
+                 . ("rustphp" "lsp" :initializationOptions (:diagnosticsDelay 300)))))
 ```
 
 Then `M-x eglot` in a Python buffer (or add `eglot-ensure` to `python-mode-hook`).

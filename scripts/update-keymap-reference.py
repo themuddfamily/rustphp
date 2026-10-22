@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Generate the built-in keymap reference from declarative action metadata.
-This reads Rust source only; it does not launch RustPy or resolve user keymaps.
+This reads Rust source only; it does not launch RustPHP or resolve user keymaps.
 """
 import re
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 HEADER = """# Keymap reference
 
-This table is generated from `crates/rustpy-ui/src/actions.rs`. It lists built-in
+This table is generated from `crates/rustphp-ui/src/actions.rs`. It lists built-in
 base bindings, including unbound actions. Settings › Keymap, the selected parent
 map, plugins and user overrides determine the effective bindings. Find Action
 shows the current binding; macOS and alternative parent maps can differ. Search
@@ -16,7 +16,7 @@ in their active context, and editor input/IME must not be treated as a global ch
 
 To change a binding, select an action in Settings › Keymap, add keyboard/mouse
 shortcuts, and resolve displayed conflicts. Duplicate or export a map before
-large changes. The bundled map assets live in `crates/rustpy-ui/assets/keymaps/`.
+large changes. The bundled map assets live in `crates/rustphp-ui/assets/keymaps/`.
 Regenerate this reference with `python3 scripts/update-keymap-reference.py` after
 changing base action metadata.
 
@@ -33,4 +33,4 @@ def render(source):
         raise ValueError("no action metadata found; update generator for source schema")
     return HEADER + ''.join(rows)
 if __name__ == '__main__':
-    (ROOT / 'docs/keymap.md').write_text(render((ROOT / 'crates/rustpy-ui/src/actions.rs').read_text()), encoding='utf-8')
+    (ROOT / 'docs/keymap.md').write_text(render((ROOT / 'crates/rustphp-ui/src/actions.rs').read_text()), encoding='utf-8')

@@ -1,4 +1,4 @@
-# Build RustPy for Windows from WSL
+# Build RustPHP for Windows from WSL
 
 Build a native 64-bit Windows executable entirely inside WSL or Linux using
 Rust and MinGW. The build uses Linux tools and does not require Visual Studio,
@@ -26,7 +26,7 @@ and [MinGW setup instructions](https://www.mingw-w64.org/getting-started/debian/
 From this repository in WSL:
 
 ```bash
-cd /root/rustpy
+cd /root/rustphp
 ./scripts/build-windows.sh
 ```
 
@@ -34,15 +34,15 @@ Adjust the repository path if your checkout is elsewhere. The first build
 takes longer while Cargo downloads and compiles dependencies. Later builds
 reuse the compiled dependencies.
 
-The script builds the `rustpy` package in release mode for
+The script builds the `rustphp` package in release mode for
 `x86_64-pc-windows-gnu`, removes debug information from the packaged copy, and
 creates these outputs:
 
 | Path | Contents |
 | --- | --- |
-| `target/windows-portable/rustpy.exe` | Windows executable ready to copy |
-| `target/rustpy-windows-x86_64.zip` | Portable distribution containing the executable and any required MinGW runtime DLLs |
-| `target/x86_64-pc-windows-gnu/release/rustpy.exe` | Original release executable with debug information |
+| `target/windows-portable/rustphp.exe` | Windows executable ready to copy |
+| `target/rustphp-windows-x86_64.zip` | Portable distribution containing the executable and any required MinGW runtime DLLs |
+| `target/x86_64-pc-windows-gnu/release/rustphp.exe` | Original release executable with debug information |
 
 If `CARGO_TARGET_DIR` is set, the outputs go under that directory instead of
 `target`. The script reports the output paths and imported DLLs when it finishes.
@@ -50,14 +50,14 @@ Run `./scripts/build-windows.sh --help` for setup and usage information.
 
 ## Run the program on Windows
 
-Copy the ZIP to a Windows folder, extract it, and double-click `rustpy.exe`.
+Copy the ZIP to a Windows folder, extract it, and double-click `rustphp.exe`.
 Windows release builds open the GUI without an accompanying console window.
 Debug builds retain the console for development. Release logs are written to
-`log/rustpy.log` under the configuration directory.
+`log/rustphp.log` under the configuration directory.
 For example, copy it into your Windows Downloads folder from WSL:
 
 ```bash
-cp target/rustpy-windows-x86_64.zip /mnt/c/Users/YOUR_NAME/Downloads/
+cp target/rustphp-windows-x86_64.zip /mnt/c/Users/YOUR_NAME/Downloads/
 ```
 
 Replace `YOUR_NAME` with your Windows account folder name. Keep any DLLs in
@@ -70,7 +70,7 @@ the ZIP does not bundle Python. Features that invoke external tools, such as
 Git, need those tools available on Windows as well.
 
 The executable can run without an installer, but settings and logs normally
-live under the user's configuration directory. Set `RUSTPY_CONFIG_DIR` to a
+live under the user's configuration directory. Set `RUSTPHP_CONFIG_DIR` to a
 writable directory before launching if you need a different settings location.
 The ZIP is a portable executable package; it does not create Start menu
 shortcuts or an uninstaller.
@@ -88,9 +88,9 @@ before running this workflow on GitHub.
 These checks run entirely inside WSL:
 
 ```bash
-file target/windows-portable/rustpy.exe
-unzip -t target/rustpy-windows-x86_64.zip
-x86_64-w64-mingw32-objdump -p target/windows-portable/rustpy.exe |
+file target/windows-portable/rustphp.exe
+unzip -t target/rustphp-windows-x86_64.zip
+x86_64-w64-mingw32-objdump -p target/windows-portable/rustphp.exe |
     awk '/DLL Name:/ {print $3}'
 ```
 

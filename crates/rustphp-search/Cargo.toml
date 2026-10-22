@@ -1,0 +1,23 @@
+[package]
+name = "rustphp-search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPHP IDE: find in files, file finder, structural search and fuzzy matching"
+
+[dependencies]
+rustphp-core.workspace = true
+rustphp-text.workspace = true
+rustphp-settings.workspace = true
+rustphp-semantic.workspace = true
+rustphp-syntax.workspace = true
+rustphp-project.workspace = true
+regex.workspace = true
+once_cell.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rayon = "1"
+
+[dev-dependencies]
+tempfile.workspace = true

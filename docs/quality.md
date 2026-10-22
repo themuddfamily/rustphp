@@ -8,13 +8,13 @@ the orchestrator remains valid for its exact revision; it does not cover later s
 | Requirement | Existing or newly authored entry point | Remaining proof |
 |---|---|---|
 | Unit tests per crate | Workspace `cargo test`; inline `#[test]` and crate `tests/` | Run every crate, report counts/ignored tests; a crate with no executable tests is a coverage gap |
-| CPython/parser corpus | `rustpy-syntax/tests/corpus.rs`; CPython oracle and mutation tests | Provision pinned CPython Lib/test and popular-package sources; record accepted/rejected/skipped counts |
+| CPython/parser corpus | `rustphp-syntax/tests/corpus.rs`; CPython oracle and mutation tests | Provision pinned CPython Lib/test and popular-package sources; record accepted/rejected/skipped counts |
 | Typeshed/popular valid sources | `qa/tests/parser_sources.rs` includes `.py` and `.pyi`, no silent empty success | Provision pinned valid-source roots; triage every parse/encoding failure |
-| Inference conformance subset | `qa/tests/typing_conformance.rs`; extensive `rustpy-semantic/tests/` controls | Execute subset and maintained semantic suite; no full upstream-conformance claim |
+| Inference conformance subset | `qa/tests/typing_conformance.rs`; extensive `rustphp-semantic/tests/` controls | Execute subset and maintained semantic suite; no full upstream-conformance claim |
 | Inspection goldens | Semantic inspection tests, syntax support JSON goldens, TextMate token goldens | Compare diagnostic code/severity/range/quick-fix outputs, review updates |
-| Formatter | `rustpy-format/tests/black_corpus.rs`, pinned manifest/provenance and formatter unit fixtures | Run full corpus, idempotency and range/comment/import checks; retain Black-version provenance |
-| Refactoring | `rustpy-refactor` fixtures and UI connected editor/refactor tests | Execute stale/read-only/multi-file/undo controls |
-| UI snapshots/behavior | Headless egui `rustpy-ui` connected fixtures (`Context::run_ui`), accessibility/tree tests; golden paint digests (`rustpy-ui/src/ui_snapshot.rs`, `app/ui_snapshot_tests.rs`, `qa/goldens/ui/`) | Generate and review the first goldens, then run with `RUSTPY_REQUIRE_SNAPSHOTS=1`; native scripted screenshots and visual review on each platform |
+| Formatter | `rustphp-format/tests/black_corpus.rs`, pinned manifest/provenance and formatter unit fixtures | Run full corpus, idempotency and range/comment/import checks; retain Black-version provenance |
+| Refactoring | `rustphp-refactor` fixtures and UI connected editor/refactor tests | Execute stale/read-only/multi-file/undo controls |
+| UI snapshots/behavior | Headless egui `rustphp-ui` connected fixtures (`Context::run_ui`), accessibility/tree tests; golden paint digests (`rustphp-ui/src/ui_snapshot.rs`, `app/ui_snapshot_tests.rs`, `qa/goldens/ui/`) | Generate and review the first goldens, then run with `RUSTPHP_REQUIRE_SNAPSHOTS=1`; native scripted screenshots and visual review on each platform |
 | Fuzzing | `qa/fuzz/fuzz_targets/python.rs`: lexer/parser/lossless/formatter-idempotency; seed corpus | Provision nightly/cargo-fuzz; bounded serial run, triage/minimize crashes; not exhaustive proof |
 | Benchmarks | `qa/benches/editor_pipeline.rs`, Criterion lexer/parser/formatter sizes | Record release hardware/toolchain/baseline/noise; million-line gate separately deferred |
 | Platform matrix | Disabled CI Linux/Windows/macOS source recipe; release architecture recipes | Actual native builds and GUI/input/process/keyring/font/browser checks on supported platforms |
@@ -28,18 +28,18 @@ source integration; its counts refer only to the source used for generation.
 
 ## Resource envelope
 
-Use the existing shared `CARGO_TARGET_DIR=/tmp/rustpy-insight3-fix/target` and an
-**already allocated** isolated `TMPDIR` inside the existing RustPy temporary root.
-Do not copy caches or make another top-level RustPy folder. Keep all gates serial.
+Use the existing shared `CARGO_TARGET_DIR=/tmp/rustphp-insight3-fix/target` and an
+**already allocated** isolated `TMPDIR` inside the existing RustPHP temporary root.
+Do not copy caches or make another top-level RustPHP folder. Keep all gates serial.
 Linux execution through `scripts/quality.py` selects at most two CPUs from the
 current allowed affinity, lowers priority, and exports two Cargo jobs, Rayon workers
 and Rust test threads. It refuses execution if the existing target/temp directories
 are absent. Its default mode only prints the command.
 
 ```sh
-export CARGO_TARGET_DIR=/tmp/rustpy-insight3-fix/target
+export CARGO_TARGET_DIR=/tmp/rustphp-insight3-fix/target
 # Set this to the already allocated final-verification directory, not /tmp itself.
-export TMPDIR=/path/inside/existing-rustpy-root/final-verification
+export TMPDIR=/path/inside/existing-rustphp-root/final-verification
 python3 scripts/quality.py fmt
 # Execute only in the authorized final verification stage:
 python3 scripts/quality.py fmt --execute
@@ -69,20 +69,20 @@ add versions absent from the workspace build. These locks do not prove execution
 Run the following serially under the same resource limits and shared target:
 
 ```sh
-cargo test --offline --locked --manifest-path vendor/eframe/Cargo.toml --no-default-features --features default_fonts,glow,wayland,x11,persistence,accesskit --lib --config 'patch.crates-io.egui_glow.path="/root/rustpy/vendor/egui_glow"' -- --test-threads=2
+cargo test --offline --locked --manifest-path vendor/eframe/Cargo.toml --no-default-features --features default_fonts,glow,wayland,x11,persistence,accesskit --lib --config 'patch.crates-io.egui_glow.path="/root/rustphp/vendor/egui_glow"' -- --test-threads=2
 cargo test --offline --locked --manifest-path vendor/egui_glow/Cargo.toml --no-default-features --features wayland,x11 --lib -- --test-threads=2
 ```
 
 The local egui_glow patch is required: standalone vendor commands do not inherit
 the parent workspace's patch table. Adjust its absolute path for another checkout.
 
-For valid corpora, set `RUSTPY_VALID_CORPUS_DIRS` using the platform PATH separator,
-including vendored `crates/rustpy-semantic/typeshed/stdlib` and explicitly selected
+For valid corpora, set `RUSTPHP_VALID_CORPUS_DIRS` using the platform PATH separator,
+including vendored `crates/rustphp-semantic/typeshed/stdlib` and explicitly selected
 valid package/test roots, then run `python3 scripts/quality.py corpus --execute`.
 The valid-source harness treats non-UTF8 as a reported failure; source-codec and
 CPython-oracle gates classify those cases separately. Do not point it blindly at
 CPython intentionally invalid fixtures and then suppress errors. For the existing
-oracle gates set `RUSTPY_CORPUS_DIRS` and `RUSTPY_CORPUS_PYTHON`, and run `python3 scripts/quality.py oracle-valid --execute` and
+oracle gates set `RUSTPHP_CORPUS_DIRS` and `RUSTPHP_CORPUS_PYTHON`, and run `python3 scripts/quality.py oracle-valid --execute` and
 `python3 scripts/quality.py oracle-mutation --execute` under the same resource envelope.
 Its `corpus_perf_100k_lines` and any million-line workload remain performance gates.
 Record corpus repository revisions, interpreter version and every exclusion. Empty roots/files, zero parsed sources or zero mutants fail the ignored
@@ -99,13 +99,13 @@ regression threshold without a measured baseline.
 ## Native and integration gates
 
 Headless egui is not a native-window test. Linux GUI acceptance uses
-`scripts/smoke.sh`: it creates a private Xvfb, launches `./target/debug/rustpy`
-(or `./target/release/rustpy` with `RUSTPY_SMOKE_PROFILE=release`) and forces
+`scripts/smoke.sh`: it creates a private Xvfb, launches `./target/debug/rustphp`
+(or `./target/release/rustphp` with `RUSTPHP_SMOKE_PROFILE=release`) and forces
 `LIBGL_ALWAYS_SOFTWARE=1`. Do not use an external/real `DISPLAY` or bypass the
 wrapper with the shared-target binary. Its defaults (debug binary, 120 s timeout,
-fixed capture delay) are unchanged; `RUSTPY_SMOKE_TIMEOUT`, `RUSTPY_SMOKE_AWAIT_SCRIPT`
-and `RUSTPY_SMOKE_DEADLINE` are opt-in for long scripted measurements.
-Set isolated config/temp directories inside the existing RustPy temporary
+fixed capture delay) are unchanged; `RUSTPHP_SMOKE_TIMEOUT`, `RUSTPHP_SMOKE_AWAIT_SCRIPT`
+and `RUSTPHP_SMOKE_DEADLINE` are opt-in for long scripted measurements.
+Set isolated config/temp directories inside the existing RustPHP temporary
 root and remove inherited `DISPLAY` and `WAYLAND_DISPLAY` from the child environment;
 the wrapper creates its own display. Before capture, the actual fixed-path binary's
 SHA must match the centrally verified build/`--binary` identity; the performance
@@ -119,7 +119,7 @@ reason to change the wrapper or claim another binary was measured.
 
 - **Cores and workers.** `--cores` is the CPU-affinity cap of the driver and all
   children (default 10, the shared PC's current cap); `--workers` sets the
-  background analysis pool via `RUSTPY_BACKGROUND_THREADS` (default cores − 1, the
+  background analysis pool via `RUSTPHP_BACKGROUND_THREADS` (default cores − 1, the
   IDE's own reservation of one core for the UI thread). The roadmap asks for
   "parallel analysis across cores" without naming a core count, so the million-line
   target is measured with the multi-core default; a 2-core run leaves one worker
@@ -151,7 +151,7 @@ the exact scale/theme/font configuration. This path is **software-only**: hardwa
 GPU/native presentation requests are explicitly unavailable here and require a
 separately authorized native-platform path. A requested renderer is not evidence
 of the adapter that actually rendered the frames.
-`RUSTPY_SMOKE_UNTRUSTED=1` exercises Safe Mode; default smoke mode explicitly trusts
+`RUSTPHP_SMOKE_UNTRUSTED=1` exercises Safe Mode; default smoke mode explicitly trusts
 the fixture project and must never target an arbitrary real checkout.
 
 Windows/macOS require their native runner, input/display system and platform process

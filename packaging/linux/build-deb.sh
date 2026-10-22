@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Builds a Debian/Ubuntu package with cargo-deb (https://github.com/kornelski/cargo-deb)
-# from the [package.metadata.deb] section of crates/rustpy/Cargo.toml:
-#   /usr/bin/rustpy
-#   /usr/share/applications/rustpy.desktop
-#   /usr/share/icons/hicolor/scalable/apps/rustpy.svg
+# from the [package.metadata.deb] section of crates/rustphp/Cargo.toml:
+#   /usr/bin/rustphp
+#   /usr/share/applications/rustphp.desktop
+#   /usr/share/icons/hicolor/scalable/apps/rustphp.svg
 # Depends: libgtk-3-0 | libxkbcommon0 and libodbc2, plus dpkg-shlibdeps ($auto).
 #
 # Usage: packaging/linux/build-deb.sh [cargo-deb options...]
-#   e.g. --no-build (package the existing target/release/rustpy),
+#   e.g. --no-build (package the existing target/release/rustphp),
 #        --target aarch64-unknown-linux-gnu, --deb-revision 2, -o DIR
 #   (`cargo deb --help` lists them all). The script adds --locked and --strip (the
 #   release profile keeps debug info, which cargo-deb would otherwise ship) unless
@@ -16,12 +16,12 @@
 # Requires cargo-deb (installed with `cargo install cargo-deb --locked` when missing)
 # and dpkg-dev, whose dpkg-shlibdeps computes the $auto library dependencies.
 # Source builds also need unixodbc-dev; libodbc2 supplies the installed runtime.
-# Output: target/debian/rustpy_<version>-1_<arch>.deb (the path is printed at the end).
+# Output: target/debian/rustphp_<version>-1_<arch>.deb (the path is printed at the end).
 set -euo pipefail
 
 usage() { sed -n '2,/^set -euo pipefail$/{/^set /d;s/^# \{0,1\}//;p;}' "$0"; }
 
-ARGS=(-p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}")
+ARGS=(-p rustphp --features "${RUSTPHP_RELEASE_FEATURES-native-web-preview}")
 add_locked=1
 add_strip=1
 for arg in "$@"; do
@@ -45,7 +45,7 @@ if ! command -v dpkg-shlibdeps >/dev/null 2>&1; then
   echo "build-deb: warning: dpkg-shlibdeps (package dpkg-dev) is missing; the \$auto library dependencies will be left out" >&2
 fi
 
-# cargo-deb runs `cargo build --release -p rustpy` itself unless --no-build is given
+# cargo-deb runs `cargo build --release -p rustphp` itself unless --no-build is given
 # and prints the path of the package as the last line on stdout.
 DEB="$(cargo deb "${ARGS[@]}" "$@" | tail -n 1)"
 if [[ ! -f $DEB ]]; then
@@ -57,13 +57,13 @@ echo "Debian package: $DEB"
 # target architecture's libraries installed (dpkg --add-architecture arm64 plus the
 # libgtk-3-dev:arm64 ... packages) leaves dpkg-shlibdeps unable to resolve $auto. cargo-deb
 # then writes a package without libc6, WebKitGTK or OpenSSL dependencies, which installs
-# but cannot start. Refuse it unless RUSTPY_DEB_ALLOW_INCOMPLETE_DEPENDS=1.
-if command -v dpkg-deb >/dev/null 2>&1 && [[ ${RUSTPY_DEB_ALLOW_INCOMPLETE_DEPENDS:-0} != 1 ]]; then
+# but cannot start. Refuse it unless RUSTPHP_DEB_ALLOW_INCOMPLETE_DEPENDS=1.
+if command -v dpkg-deb >/dev/null 2>&1 && [[ ${RUSTPHP_DEB_ALLOW_INCOMPLETE_DEPENDS:-0} != 1 ]]; then
   if ! dpkg-deb --field "$DEB" Depends | grep -q 'libc6'; then
     echo "build-deb: $DEB has no automatic (dpkg-shlibdeps) library dependencies:" >&2
     echo "  Depends: $(dpkg-deb --field "$DEB" Depends)" >&2
     echo "build-deb: install the target architecture's libraries or build on a native host" >&2
-    echo "build-deb: (RUSTPY_DEB_ALLOW_INCOMPLETE_DEPENDS=1 keeps the package anyway)" >&2
+    echo "build-deb: (RUSTPHP_DEB_ALLOW_INCOMPLETE_DEPENDS=1 keeps the package anyway)" >&2
     rm -f -- "$DEB"
     exit 1
   fi

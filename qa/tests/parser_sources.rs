@@ -23,7 +23,7 @@ fn collect(root: &Path, files: &mut Vec<PathBuf>) {
 #[test]
 #[ignore = "requires explicitly provisioned, valid-source corpus roots"]
 fn declared_valid_corpora_are_lossless_and_error_free() {
-    let roots = std::env::var_os("RUSTPY_VALID_CORPUS_DIRS").expect("set valid .py/.pyi roots; intentionally invalid CPython fixtures belong to the existing CPython-oracle gate");
+    let roots = std::env::var_os("RUSTPHP_VALID_CORPUS_DIRS").expect("set valid .py/.pyi roots; intentionally invalid CPython fixtures belong to the existing CPython-oracle gate");
     let mut files = Vec::new();
     for root in std::env::split_paths(&roots) {
         let metadata = std::fs::symlink_metadata(&root).expect("declared corpus root exists");
@@ -53,7 +53,7 @@ fn declared_valid_corpora_are_lossless_and_error_free() {
             ));
             continue;
         };
-        let parsed = rustpy_syntax::parse(source);
+        let parsed = rustphp_syntax::parse(source);
         if parsed.syntax_node().text() != source || !parsed.errors().is_empty() {
             failures.push(format!("{}: {:?}", path.display(), parsed.errors()));
         }

@@ -1,0 +1,25 @@
+[package]
+name = "rustphp-debug"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPHP IDE: Debug Adapter Protocol client for debugpy"
+
+[dependencies]
+rustphp-project.workspace = true
+rustphp-core.workspace = true
+rustphp-settings.workspace = true
+rustphp-run.workspace = true
+rustphp-text.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+crossbeam-channel.workspace = true
+log.workspace = true
+anyhow.workspace = true
+getrandom.workspace = true
+roxmltree = "0.21.1"
+
+[dev-dependencies]
+tempfile.workspace = true
+which.workspace = true

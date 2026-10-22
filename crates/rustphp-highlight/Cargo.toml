@@ -1,0 +1,13 @@
+[package]
+name = "rustphp-highlight"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPHP IDE: highlight"
+
+[dependencies]
+rustphp-core.workspace = true
+rustphp-syntax.workspace = true
+serde.workspace = true
+rustc-hash.workspace = true

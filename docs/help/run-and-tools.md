@@ -19,7 +19,7 @@ The debugger uses debugpy and the Debug Adapter Protocol. Breakpoints, frames,
 variables, watches and evaluation depend on the selected Python and adapter.
 Attach targets a real process and may be restricted by OS permissions or Python
 injection support. Installing or configuring debugpy is an explicit operation.
-Tests use pytest or unittest and their result protocol; the headless `rustpy test`
+Tests use pytest or unittest and their result protocol; the headless `rustphp test`
 command supplies CI exit status and optional structured/JUnit results. Coverage,
 profiler, concurrency analysis and thread-dump tools have their own captured targets
 and cancellation lifecycles. None is evidence of performance until measured.

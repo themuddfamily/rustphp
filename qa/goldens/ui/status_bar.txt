@@ -1,4 +1,4 @@
-# rustpy ui snapshot: status_bar
+# rustphp ui snapshot: status_bar
 # screen 1000x120 @1x, theme "Dark"
 clip [0,94 1000,120]
 rect [0,95 1000,120] fill=#3c3f41

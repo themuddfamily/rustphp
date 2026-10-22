@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Cross-builds the Windows arm64 rustpy.exe from Linux/WSL with cargo-xwin.
+# Cross-builds the Windows arm64 rustphp.exe from Linux/WSL with cargo-xwin.
 # Usage: packaging/windows/cross-build-arm64.sh [extra cargo args]
-# Output: $CARGO_TARGET_DIR/aarch64-pc-windows-msvc/release/rustpy.exe
+# Output: $CARGO_TARGET_DIR/aarch64-pc-windows-msvc/release/rustphp.exe
 #
 # Two C dependencies need help when cross-compiling (native MSVC builds in
 # release.yml need neither):
@@ -28,5 +28,5 @@ chmod +x "$shim/clang"
 export PATH="$shim:$PATH"
 # cc-rs reads the hyphenated CFLAGS_<triple> first; bash cannot export that name.
 env "CFLAGS_${triple}=-D_InterlockedAdd64(a,b)=(_InterlockedExchangeAdd64((a),(b))+(b))" \
-    cargo xwin build --release -j"${CARGO_BUILD_JOBS:-2}" --target "$triple" -p rustpy --features native-web-preview "$@"
-file "${CARGO_TARGET_DIR:-target}/$triple/release/rustpy.exe" 2>/dev/null || true
+    cargo xwin build --release -j"${CARGO_BUILD_JOBS:-2}" --target "$triple" -p rustphp --features native-web-preview "$@"
+file "${CARGO_TARGET_DIR:-target}/$triple/release/rustphp.exe" 2>/dev/null || true

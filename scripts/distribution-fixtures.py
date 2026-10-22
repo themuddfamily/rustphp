@@ -10,10 +10,10 @@ class DistributionContracts(unittest.TestCase):
         self.assertNotIn('softprops/action-gh-release', workflow)
         self.assertIn('if: ${{ false }}', workflow)
     def test_msi_associations_are_quoted(self):
-        source = (ROOT / 'packaging/windows/rustpy.wxs').read_text()
+        source = (ROOT / 'packaging/windows/rustphp.wxs').read_text()
         for suffix in ('py', 'pyi', 'ipynb'):
             self.assertIn(f'Extension Id="{suffix}"', source)
-        self.assertIn('&quot;[#RustPyExe]&quot; &quot;%1&quot;', source)
+        self.assertIn('&quot;[#RustPHPExe]&quot; &quot;%1&quot;', source)
     def test_archive_and_launcher_contract(self):
         self.assertIn('tar -C "$stage"', (ROOT / 'packaging/linux/build-tar.sh').read_text())
         self.assertIn('Contents/bin/charm', (ROOT / 'packaging/macos/build-app.sh').read_text())

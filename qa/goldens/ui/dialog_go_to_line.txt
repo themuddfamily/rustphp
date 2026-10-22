@@ -1,4 +1,4 @@
-# rustpy ui snapshot: dialog_go_to_line
+# rustphp ui snapshot: dialog_go_to_line
 # screen 800x500 @1x, theme "Dark"
 clip [0,0 800,500]
 rect [240,215 580,326] fill=#00000060 radius=4,4,4,4

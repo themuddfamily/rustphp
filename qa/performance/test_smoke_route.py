@@ -12,22 +12,22 @@ class SmokeRouteContracts(unittest.TestCase):
     def test_only_unchanged_wrapper_is_the_native_entrypoint(self):
         command = smoke_command(Path('/fixture'),Path('/fixture/a.py'),Path('/evidence/input'),Path('/evidence'))
         self.assertTrue(command[0].endswith('/scripts/smoke.sh'))
-        self.assertNotIn('rustpy',command[1:])
+        self.assertNotIn('rustphp',command[1:])
         self.assertIn('--input-script',command)
 
     def test_inherited_desktop_and_broad_trust_are_removed(self):
-        before = dict(DISPLAY=':0',WAYLAND_DISPLAY='real-desktop',RUSTPY_TRUST_ALL='1',RUSTPY_CONFIG_DIR='/isolated/config')
+        before = dict(DISPLAY=':0',WAYLAND_DISPLAY='real-desktop',RUSTPHP_TRUST_ALL='1',RUSTPHP_CONFIG_DIR='/isolated/config')
         after = smoke_environment(before,70,'release',300,295)
         self.assertNotIn('DISPLAY',after)
         self.assertNotIn('WAYLAND_DISPLAY',after)
-        self.assertNotIn('RUSTPY_TRUST_ALL',after)
-        self.assertEqual(after['RUSTPY_SMOKE_UNTRUSTED'],'1')
-        self.assertEqual(after['RUSTPY_SMOKE_DELAY'],'70')
+        self.assertNotIn('RUSTPHP_TRUST_ALL',after)
+        self.assertEqual(after['RUSTPHP_SMOKE_UNTRUSTED'],'1')
+        self.assertEqual(after['RUSTPHP_SMOKE_DELAY'],'70')
         self.assertEqual(before['DISPLAY'],':0')
-        self.assertEqual(after['RUSTPY_SMOKE_PROFILE'],'release')
-        self.assertEqual(after['RUSTPY_SMOKE_TIMEOUT'],'300')
-        self.assertEqual(after['RUSTPY_SMOKE_AWAIT_SCRIPT'],'1')
-        self.assertEqual(after['RUSTPY_SMOKE_DEADLINE'],'295')
+        self.assertEqual(after['RUSTPHP_SMOKE_PROFILE'],'release')
+        self.assertEqual(after['RUSTPHP_SMOKE_TIMEOUT'],'300')
+        self.assertEqual(after['RUSTPHP_SMOKE_AWAIT_SCRIPT'],'1')
+        self.assertEqual(after['RUSTPHP_SMOKE_DEADLINE'],'295')
 
     def test_native_budget_is_configurable_and_capture_waits_within_it(self):
         self.assertEqual(native_contract(90,'software'),(70,85))
@@ -37,10 +37,10 @@ class SmokeRouteContracts(unittest.TestCase):
 
     def test_smoke_wrapper_selects_profile_binary_and_timeout(self):
         text = SMOKE.read_text()
-        self.assertIn('RUSTPY_SMOKE_PROFILE:-debug',text)
-        self.assertIn('RUSTPY_SMOKE_TIMEOUT:-120',text)
+        self.assertIn('RUSTPHP_SMOKE_PROFILE:-debug',text)
+        self.assertIn('RUSTPHP_SMOKE_TIMEOUT:-120',text)
         self.assertIn('xvfb-run',text)
-        self.assertTrue(str(smoke_binary('release')).endswith('target/release/rustpy'))
+        self.assertTrue(str(smoke_binary('release')).endswith('target/release/rustphp'))
 
     def test_worker_count_and_core_cap_are_explicit(self):
         self.assertEqual(worker_plan(10),(10,9))
@@ -66,7 +66,7 @@ class SmokeRouteContracts(unittest.TestCase):
         self.assertEqual(marks,['start','navigate','save','end'])
 
     def test_million_runs_the_built_test_executable_not_cargo(self):
-        messages = [json.dumps(dict(reason='compiler-artifact',target=dict(name='rustpy_analysis',kind=['lib']),executable=None)),
+        messages = [json.dumps(dict(reason='compiler-artifact',target=dict(name='rustphp_analysis',kind=['lib']),executable=None)),
                     'not json',
                     json.dumps(dict(reason='compiler-artifact',target=dict(name='million_line_project',kind=['test']),executable='/t/release/deps/million_line_project-abc')),
                     json.dumps(dict(reason='build-finished',success=True))]
@@ -101,7 +101,7 @@ class SmokeRouteContracts(unittest.TestCase):
         self.assertEqual(digest,hashlib.sha256(b'actual-smoke-debug').hexdigest())
 
     def test_app_tree_excludes_wrapper_xvfb_but_safety_tree_includes_them(self):
-        # xvfb-run -> Xvfb sibling and timeout -> actual RustPy -> owned helper.
+        # xvfb-run -> Xvfb sibling and timeout -> actual RustPHP -> owned helper.
         parents={10:1,11:10,12:10,13:12,14:13,90:1}
         resident={10:10,11:500,12:10,13:100,14:30,90:9999}
         self.assertEqual(descendants(13,parents),{13,14})

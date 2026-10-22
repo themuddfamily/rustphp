@@ -1,4 +1,4 @@
-# rustpy ui snapshot: settings_editor_folding
+# rustphp ui snapshot: settings_editor_folding
 # screen 1200x860 @1x, theme "Dark"
 clip [0,0 1200,860]
 rect [160,150 1060,750] fill=#00000060 radius=4,4,4,4

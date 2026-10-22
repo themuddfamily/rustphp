@@ -589,7 +589,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
 
 [[package]]
-name = "rustpy-core"
+name = "rustphp-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -610,16 +610,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-format"
+name = "rustphp-format"
 version = "0.1.0"
 dependencies = [
  "libc",
- "rustpy-core",
- "rustpy-highlight",
- "rustpy-semantic",
- "rustpy-settings",
- "rustpy-syntax",
- "rustpy-text",
+ "rustphp-core",
+ "rustphp-highlight",
+ "rustphp-semantic",
+ "rustphp-settings",
+ "rustphp-syntax",
+ "rustphp-text",
  "similar",
  "thiserror 2.0.21",
  "windows-sys 0.59.0",
@@ -627,41 +627,41 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-fuzz"
+name = "rustphp-fuzz"
 version = "0.1.0"
 dependencies = [
  "libfuzzer-sys",
- "rustpy-format",
- "rustpy-syntax",
+ "rustphp-format",
+ "rustphp-syntax",
 ]
 
 [[package]]
-name = "rustpy-highlight"
+name = "rustphp-highlight"
 version = "0.1.0"
 dependencies = [
  "rustc-hash 2.1.3",
- "rustpy-core",
- "rustpy-syntax",
+ "rustphp-core",
+ "rustphp-syntax",
  "serde",
 ]
 
 [[package]]
-name = "rustpy-index"
+name = "rustphp-index"
 version = "0.1.0"
 dependencies = [
  "flate2",
  "libc",
  "log",
  "rustc-hash 2.1.3",
- "rustpy-syntax",
- "rustpy-text",
+ "rustphp-syntax",
+ "rustphp-text",
  "serde",
  "serde_json",
  "siphasher",
 ]
 
 [[package]]
-name = "rustpy-semantic"
+name = "rustphp-semantic"
 version = "0.1.0"
 dependencies = [
  "indexmap",
@@ -671,10 +671,10 @@ dependencies = [
  "rayon",
  "regex",
  "rustc-hash 2.1.3",
- "rustpy-core",
- "rustpy-index",
- "rustpy-syntax",
- "rustpy-text",
+ "rustphp-core",
+ "rustphp-index",
+ "rustphp-syntax",
+ "rustphp-text",
  "serde",
  "serde_json",
  "smol_str",
@@ -682,7 +682,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-settings"
+name = "rustphp-settings"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -690,19 +690,19 @@ dependencies = [
  "indexmap",
  "libc",
  "log",
- "rustpy-core",
+ "rustphp-core",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
-name = "rustpy-syntax"
+name = "rustphp-syntax"
 version = "0.1.0"
 dependencies = [
  "rowan",
  "rustc-hash 2.1.3",
- "rustpy-core",
+ "rustphp-core",
  "serde",
  "smol_str",
  "thiserror 2.0.21",
@@ -712,12 +712,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustpy-text"
+name = "rustphp-text"
 version = "0.1.0"
 dependencies = [
  "memchr",
  "ropey",
- "rustpy-core",
+ "rustphp-core",
  "serde",
  "thiserror 2.0.21",
  "unicode-segmentation",

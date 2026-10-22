@@ -428,7 +428,7 @@ impl NodeWrapper<'_> {
         self.0.supports_text_ranges() || self.static_text().is_some()
     }
 
-    /// RustPy patch: the selected value of a combo box, exposed as its
+    /// RustPHP patch: the selected value of a combo box, exposed as its
     /// read-only text. Orca reads a closed combo box's value from the AT-SPI
     /// Text interface ("Language, combo box, English"), but AccessKit only
     /// implements Text for nodes with text runs, so the value egui sets was
@@ -749,7 +749,7 @@ impl PlatformNode {
         self.resolve_for_text_with_context(|node, _, _| f(node))
     }
 
-    /// RustPy patch: the read-only text of a node without text runs (a combo
+    /// RustPHP patch: the read-only text of a node without text runs (a combo
     /// box's value), see `NodeWrapper::static_text`.
     fn static_text(&self) -> Result<Option<Vec<char>>> {
         self.resolve(|node| {

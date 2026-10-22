@@ -16,10 +16,10 @@ STAGES = {
     "clippy": ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"],
     "unit": ["cargo", "test", "--locked", "--workspace", "--no-fail-fast", "--", "--test-threads=2"],
     "docs": ["cargo", "test", "--locked", "--workspace", "--doc", "--", "--test-threads=2"],
-    "build": ["cargo", "build", "--locked", "-p", "rustpy", "--bin", "rustpy"],
+    "build": ["cargo", "build", "--locked", "-p", "rustphp", "--bin", "rustphp"],
     "qa": ["cargo", "test", "--locked", "--manifest-path", "qa/Cargo.toml", "--", "--test-threads=2"],
-    "oracle-valid": ["cargo", "test", "--locked", "-p", "rustpy-syntax", "--test", "corpus", "corpus_stdlib_parses_without_errors", "--", "--ignored", "--test-threads=1"],
-    "oracle-mutation": ["cargo", "test", "--locked", "-p", "rustpy-syntax", "--test", "corpus", "corpus_mutated_sources_never_panic", "--", "--ignored", "--test-threads=1"],
+    "oracle-valid": ["cargo", "test", "--locked", "-p", "rustphp-syntax", "--test", "corpus", "corpus_stdlib_parses_without_errors", "--", "--ignored", "--test-threads=1"],
+    "oracle-mutation": ["cargo", "test", "--locked", "-p", "rustphp-syntax", "--test", "corpus", "corpus_mutated_sources_never_panic", "--", "--ignored", "--test-threads=1"],
     "corpus": ["cargo", "test", "--locked", "--manifest-path", "qa/Cargo.toml", "--test", "parser_sources", "--", "--ignored", "--test-threads=1"],
     "deny": ["cargo", "deny", "--frozen", "--config", "qa/deny.toml", "check"],
     "bench": ["cargo", "bench", "--locked", "--manifest-path", "qa/Cargo.toml", "--bench", "editor_pipeline"],
@@ -29,10 +29,10 @@ STAGES = {
 
 def allocated_temporary(value):
     path = Path(value).resolve()
-    # Only an existing nested directory under one already allocated RustPy root
+    # Only an existing nested directory under one already allocated RustPHP root
     # qualifies. /tmp itself, a top-level root and the user's profile fail closed.
-    if not path.is_dir() or not any(parent.parent == Path("/tmp") and "rustpy" in parent.name.lower() for parent in path.parents):
-        raise ValueError("TMPDIR must already exist inside an existing top-level RustPy temporary root, not /tmp or a user profile")
+    if not path.is_dir() or not any(parent.parent == Path("/tmp") and "rustphp" in parent.name.lower() for parent in path.parents):
+        raise ValueError("TMPDIR must already exist inside an existing top-level RustPHP temporary root, not /tmp or a user profile")
     return path
 
 
@@ -65,9 +65,9 @@ def gate_environment(environment, gate_directory):
         env[key] = "2"
     env["CARGO_NET_OFFLINE"] = "true"
     env["RUSTUP_AUTO_INSTALL"] = "0"
-    env.pop("RUSTPY_TRUST_ALL",None)
+    env.pop("RUSTPHP_TRUST_ALL",None)
     env["CARGO_TARGET_DIR"] = str(Path(env["CARGO_TARGET_DIR"]).resolve())
-    for key, name in (("RUSTPY_CONFIG_DIR","config"),("RUSTPY_SYSTEM_DIR","system"),("RUSTPY_LOG_DIR","logs"),("XDG_CONFIG_HOME","xdg-config"),("XDG_CACHE_HOME","xdg-cache"),("XDG_DATA_HOME","xdg-data"),("XDG_STATE_HOME","xdg-state")):
+    for key, name in (("RUSTPHP_CONFIG_DIR","config"),("RUSTPHP_SYSTEM_DIR","system"),("RUSTPHP_LOG_DIR","logs"),("XDG_CONFIG_HOME","xdg-config"),("XDG_CACHE_HOME","xdg-cache"),("XDG_DATA_HOME","xdg-data"),("XDG_STATE_HOME","xdg-state")):
         directory = gate_directory/name
         directory.mkdir()
         env[key] = str(directory)
@@ -103,18 +103,18 @@ def main():
     target = os.environ.get("CARGO_TARGET_DIR")
     temporary = os.environ.get("TMPDIR")
     if not target or not temporary:
-        parser.error("set existing shared CARGO_TARGET_DIR and isolated TMPDIR inside the existing RustPy temporary root")
+        parser.error("set existing shared CARGO_TARGET_DIR and isolated TMPDIR inside the existing RustPHP temporary root")
     if not Path(target).is_dir():
         parser.error("shared target directory must already exist")
     try:
         temporary = allocated_temporary(temporary)
         if args.stage == "corpus":
-            admitted_corpus(os.environ.get("RUSTPY_VALID_CORPUS_DIRS"))
+            admitted_corpus(os.environ.get("RUSTPHP_VALID_CORPUS_DIRS"))
         if args.stage.startswith("oracle-"):
-            admitted_corpus(os.environ.get("RUSTPY_CORPUS_DIRS"), (".py",))
-            python = os.environ.get("RUSTPY_CORPUS_PYTHON")
+            admitted_corpus(os.environ.get("RUSTPHP_CORPUS_DIRS"), (".py",))
+            python = os.environ.get("RUSTPHP_CORPUS_PYTHON")
             if not python or shutil.which(python) is None:
-                raise ValueError("set RUSTPY_CORPUS_PYTHON to an existing explicitly provisioned interpreter")
+                raise ValueError("set RUSTPHP_CORPUS_PYTHON to an existing explicitly provisioned interpreter")
         if args.stage == "fuzz":
             admitted_corpus(str(ROOT/"qa/fuzz/corpus/python"))
     except ValueError as error:

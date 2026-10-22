@@ -13,7 +13,7 @@ Ubuntu Light: Copyright 2011 Canonical Ltd. Licensed under the Ubuntu Font Licen
 Noto Emoji: Copyright 2013 Google Inc. All Rights Reserved.
 Noto is a trademark of Google Inc.
 Hack and emoji-icon-font copyright statements are retained with their licenses.
-These font licenses apply to the embedded font software, not to RustPy code or
+These font licenses apply to the embedded font software, not to RustPHP code or
 documents rendered with the fonts. Original font names and license terms remain
 unchanged. The fonts are not sold separately.
 Official terms: https://openfontlicense.org/open-font-license-official-text/

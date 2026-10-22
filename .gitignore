@@ -1,7 +1,7 @@
 /target
 **/*.rs.bk
 *.pdb
-/.rustpy/workspace.json
+/.rustphp/workspace.json
 *.swp
 .DS_Store
 .claude/

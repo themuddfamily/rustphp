@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  RustPy MSIX manifest template (Microsoft Store and sideloaded .msix).
+  RustPHP MSIX manifest template (Microsoft Store and sideloaded .msix).
   build-msix.sh / build-msix.ps1 substitute the @...@ placeholders; the identity values come
-  from identity.env (or RUSTPY_MSIX_* environment variables) and must be replaced with the
+  from identity.env (or RUSTPHP_MSIX_* environment variables) and must be replaced with the
   values Partner Center shows under Product management > Product identity before a Store
   submission:
     @IDENTITY_NAME@           Package/Identity/Name
@@ -11,9 +11,9 @@
     @DISPLAY_NAME@            the reserved app name
   @VERSION@ is the Cargo.toml version as four parts (0.1.0 -> 0.1.0.0; the Store requires
   the fourth part to be 0) and @ARCH@ is x64 or arm64.
-  Full-trust desktop app: rustpy.exe runs unmodified with the runFullTrust capability.
+  Full-trust desktop app: rustphp.exe runs unmodified with the runFullTrust capability.
   No Explorer folder context menu: desktop4/desktop5 FileExplorerContextMenus require a COM
-  IExplorerCommand handler, which RustPy does not ship (see packaging/README.md).
+  IExplorerCommand handler, which RustPHP does not ship (see packaging/README.md).
 -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -33,7 +33,7 @@
     <DisplayName>@DISPLAY_NAME@</DisplayName>
     <PublisherDisplayName>@PUBLISHER_DISPLAY_NAME@</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
-    <Description>RustPy: a fast Python IDE written in Rust.</Description>
+    <Description>RustPHP: a fast Python IDE written in Rust.</Description>
   </Properties>
 
   <Dependencies>
@@ -45,10 +45,10 @@
   </Resources>
 
   <Applications>
-    <Application Id="RustPy" Executable="rustpy.exe" EntryPoint="Windows.FullTrustApplication">
+    <Application Id="RustPHP" Executable="rustphp.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         DisplayName="@DISPLAY_NAME@"
-        Description="RustPy Python IDE"
+        Description="RustPHP Python IDE"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">
@@ -56,7 +56,7 @@
           Wide310x150Logo="Assets\Wide310x150Logo.png"
           Square71x71Logo="Assets\Square71x71Logo.png"
           Square310x310Logo="Assets\Square310x310Logo.png"
-          ShortName="RustPy">
+          ShortName="RustPHP">
           <uap:ShowNameOnTiles>
             <uap:ShowOn Tile="square150x150Logo" />
             <uap:ShowOn Tile="wide310x150Logo" />
@@ -66,7 +66,7 @@
         <uap:SplashScreen Image="Assets\SplashScreen.png" />
       </uap:VisualElements>
       <Extensions>
-        <!-- Associations are only offered: Windows asks, or the user picks RustPy in
+        <!-- Associations are only offered: Windows asks, or the user picks RustPHP in
              Settings > Apps > Default apps. A package never takes them over. -->
         <uap:Extension Category="windows.fileTypeAssociation">
           <uap:FileTypeAssociation Name="python">
@@ -95,11 +95,11 @@
             </uap:SupportedFileTypes>
           </uap:FileTypeAssociation>
         </uap:Extension>
-        <!-- `rustpy` in any terminal: %LOCALAPPDATA%\Microsoft\WindowsApps\rustpy.exe
+        <!-- `rustphp` in any terminal: %LOCALAPPDATA%\Microsoft\WindowsApps\rustphp.exe
              (replaces the MSI's PATH entry). -->
-        <uap5:Extension Category="windows.appExecutionAlias" Executable="rustpy.exe" EntryPoint="Windows.FullTrustApplication">
+        <uap5:Extension Category="windows.appExecutionAlias" Executable="rustphp.exe" EntryPoint="Windows.FullTrustApplication">
           <uap5:AppExecutionAlias>
-            <uap5:ExecutionAlias Alias="rustpy.exe" />
+            <uap5:ExecutionAlias Alias="rustphp.exe" />
           </uap5:AppExecutionAlias>
         </uap5:Extension>
       </Extensions>

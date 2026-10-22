@@ -1,19 +1,19 @@
 # Architecture
 
-RustPy is a Rust workspace with a desktop egui application and headless CLI/LSP
+RustPHP is a Rust workspace with a desktop egui application and headless CLI/LSP
 entry points. The source tree, rather than this guide, defines exact API names.
 
 | Boundary | Authority |
 |---|---|
-| `rustpy-text`, `rustpy-core` | Rope document, edit transactions, undo, file identity, cancellation and shared primitives |
-| `rustpy-syntax` | Lossless tokens/CST, parser diagnostics and language syntax support |
-| `rustpy-semantic`, `rustpy-analysis` | Project-aware scopes, inference, inspections, completion/navigation/refactoring and bounded analysis work |
-| `rustpy-highlight`, `rustpy-textmate`, `rustpy-format` | Display spans/schemes, contributed grammars, source formatting/import policies |
-| `rustpy-project`, `rustpy-index`, `rustpy-search` | Content roots and SDKs, persistent/shared indexes and scoped search |
-| `rustpy-settings`, `rustpy-secrets`, `rustpy-net` | Serializable preferences, machine/project scope, credential storage and HTTP trust/proxy policy |
-| `rustpy-run`, `rustpy-debug`, `rustpy-test` | Owned children/PTYs, DAP, tests/coverage/profiling/concurrency, cancellation/drain/reap |
-| `rustpy-ui` | Editor state/view mapping, window/dialog/tool-window state and explicit dispatch into backends |
-| `rustpy-cli`, `rustpy-lsp`, `rustpy` | Argument/IPC/headless policy, language-server transport and binary startup |
+| `rustphp-text`, `rustphp-core` | Rope document, edit transactions, undo, file identity, cancellation and shared primitives |
+| `rustphp-syntax` | Lossless tokens/CST, parser diagnostics and language syntax support |
+| `rustphp-semantic`, `rustphp-analysis` | Project-aware scopes, inference, inspections, completion/navigation/refactoring and bounded analysis work |
+| `rustphp-highlight`, `rustphp-textmate`, `rustphp-format` | Display spans/schemes, contributed grammars, source formatting/import policies |
+| `rustphp-project`, `rustphp-index`, `rustphp-search` | Content roots and SDKs, persistent/shared indexes and scoped search |
+| `rustphp-settings`, `rustphp-secrets`, `rustphp-net` | Serializable preferences, machine/project scope, credential storage and HTTP trust/proxy policy |
+| `rustphp-run`, `rustphp-debug`, `rustphp-test` | Owned children/PTYs, DAP, tests/coverage/profiling/concurrency, cancellation/drain/reap |
+| `rustphp-ui` | Editor state/view mapping, window/dialog/tool-window state and explicit dispatch into backends |
+| `rustphp-cli`, `rustphp-lsp`, `rustphp` | Argument/IPC/headless policy, language-server transport and binary startup |
 | Integration crates | VCS, terminal/console, packages, deployment, database, Docker, HTTP, AI, notebook and plugin protocols |
 
 The document owns source text; a rendered row, folded/wrapped line or preview is

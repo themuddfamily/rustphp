@@ -1,4 +1,4 @@
-# RustPy Windows acceptance: the MSIX (Microsoft Store) package.
+# RustPHP Windows acceptance: the MSIX (Microsoft Store) package.
 #
 # Run from a normal (non-admin) PowerShell window in the folder holding this
 # script, the test-signed package and its certificate:
@@ -6,12 +6,12 @@
 #   powershell -ExecutionPolicy Bypass -File .\run-msix-acceptance.ps1
 #
 # Files (from packaging/windows/build-msix.sh --sign, see qa/windows/README.md):
-#   rustpy-<version>-windows-x64-test-signed.msix   (or -arm64-)
-#   rustpy-msix-test.cer                             the throw-away signing certificate
+#   rustphp-<version>-windows-x64-test-signed.msix   (or -arm64-)
+#   rustphp-msix-test.cer                             the throw-away signing certificate
 #
 # Options:
 #   -Package <path>     the .msix to test (default: the newest *-test-signed.msix here)
-#   -Gui                also open the real RustPy window through the package for a few
+#   -Gui                also open the real RustPHP window through the package for a few
 #                       seconds (it takes a screenshot and closes itself)
 #   -MachineCert        trust the certificate in LocalMachine\TrustedPeople instead of
 #                       CurrentUser\TrustedPeople (needs an elevated PowerShell; use it
@@ -20,12 +20,12 @@
 #
 # What it does: trusts the test certificate (in TrustedPeople only, never as a root
 # authority), installs the package for the current user with Add-AppxPackage, checks
-# Get-AppxPackage, the `rustpy` app execution alias and the declared file associations,
-# runs `rustpy --verbose --version` through the alias to prove the process has package
+# Get-AppxPackage, the `rustphp` app execution alias and the declared file associations,
+# runs `rustphp --verbose --version` through the alias to prove the process has package
 # identity and reports install kind msix (Store-managed updates), then removes the
 # package and the certificate again and verifies that nothing is left. Your .py, .pyi
 # and .ipynb associations are compared before and after: installing a package only
-# offers RustPy in "Open with" and Settings > Default apps, it never takes a type over.
+# offers RustPHP in "Open with" and Settings > Default apps, it never takes a type over.
 # Results: msix-acceptance-summary.txt and msix-acceptance-report.json next to this
 # script; send the summary (or both files) back.
 
@@ -104,7 +104,7 @@ function Association-Snapshot {
     return , $lines.ToArray()
 }
 
-Note "RustPy MSIX acceptance  $(Get-Date -Format s)"
+Note "RustPHP MSIX acceptance  $(Get-Date -Format s)"
 Note "Windows: $([Environment]::OSVersion.VersionString) $env:PROCESSOR_ARCHITECTURE"
 
 # ---------------------------------------------------------------------------
@@ -112,9 +112,9 @@ Note "== 1. Package and certificate =="
 if (-not $Package) {
     $Package = Get-ChildItem $here -Filter '*-test-signed.msix' | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
 }
-$cerPath = Join-Path $here 'rustpy-msix-test.cer'
+$cerPath = Join-Path $here 'rustphp-msix-test.cer'
 if (-not $Package -or -not (Test-Path $Package) -or -not (Test-Path $cerPath)) {
-    Note "FAIL  a *-test-signed.msix and rustpy-msix-test.cer must be next to this script"
+    Note "FAIL  a *-test-signed.msix and rustphp-msix-test.cer must be next to this script"
     $summary | Set-Content -Encoding utf8 (Join-Path $here 'msix-acceptance-summary.txt')
     exit 1
 }
@@ -144,7 +144,7 @@ if ($existing.Count) {
     exit 1
 }
 $assocBefore = Association-Snapshot
-$aliasPath = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\rustpy.exe'
+$aliasPath = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\rustphp.exe'
 $aliasBefore = Test-Path $aliasPath
 if ($aliasBefore) { Note "note: $aliasPath already exists before the install (another package owns the alias?)" }
 
@@ -178,7 +178,7 @@ if ($installed) {
     Check ($installed.Version -eq $identity.Version) "Get-AppxPackage reports version $($installed.Version)"
     Check ("$($installed.Status)" -eq 'Ok') "package status $($installed.Status)"
     Check ("$($installed.InstallLocation)" -match '\\WindowsApps\\') "installed under WindowsApps ($($installed.InstallLocation))"
-    Check (Test-Path (Join-Path $installed.InstallLocation 'rustpy.exe')) "rustpy.exe is in the package"
+    Check (Test-Path (Join-Path $installed.InstallLocation 'rustphp.exe')) "rustphp.exe is in the package"
 
     # --- manifest declarations (as Windows registered them) ---
     $m = Get-AppxPackageManifest -Package $installed.PackageFullName
@@ -186,37 +186,37 @@ if ($installed) {
     $types = @($exts | Where-Object Category -eq 'windows.fileTypeAssociation' | ForEach-Object { $_.FileTypeAssociation.SupportedFileTypes.FileType } | ForEach-Object { "$_".Trim() })
     foreach ($t in '.py', '.pyi', '.ipynb') { Check ($types -contains $t) "file type association declared for $t" }
     $aliases = @($exts | Where-Object Category -eq 'windows.appExecutionAlias' | ForEach-Object { $_.AppExecutionAlias.ExecutionAlias.Alias })
-    Check ($aliases -contains 'rustpy.exe') "app execution alias rustpy.exe declared"
+    Check ($aliases -contains 'rustphp.exe') "app execution alias rustphp.exe declared"
     Check (@($m.Package.Capabilities.Capability | ForEach-Object { $_.Name }) -contains 'runFullTrust') "runFullTrust capability"
 
     # --- alias ---
     Check (Test-Path $aliasPath) "alias $aliasPath exists"
-    $cmd = @(Get-Command rustpy -All -ErrorAction SilentlyContinue | Where-Object { "$($_.Source)" -like '*\Microsoft\WindowsApps\rustpy.exe' })
-    Check ($cmd.Count -gt 0) "Get-Command rustpy resolves the alias ($(@(Get-Command rustpy -All -ErrorAction SilentlyContinue | ForEach-Object Source) -join '; '))"
+    $cmd = @(Get-Command rustphp -All -ErrorAction SilentlyContinue | Where-Object { "$($_.Source)" -like '*\Microsoft\WindowsApps\rustphp.exe' })
+    Check ($cmd.Count -gt 0) "Get-Command rustphp resolves the alias ($(@(Get-Command rustphp -All -ErrorAction SilentlyContinue | ForEach-Object Source) -join '; '))"
 
     # --- package identity and install kind, through the alias ---
     $v = Invoke-Tool $aliasPath @('--verbose', '--version')
     $report.version_output = $v.Out
-    Note "rustpy --verbose --version (exit $($v.Code)): $($v.Out -join ' | ')"
-    Check ($v.Code -eq 0 -and ($v.Out -match '^RustPy ').Count) "rustpy --version runs through the alias"
-    Check (($v.Out -contains 'install: msix')) "RustPy reports install kind msix"
-    Check (($v.Out -contains 'package-identity: yes')) "RustPy runs with package identity (GetCurrentPackageFullName)"
+    Note "rustphp --verbose --version (exit $($v.Code)): $($v.Out -join ' | ')"
+    Check ($v.Code -eq 0 -and ($v.Out -match '^RustPHP ').Count) "rustphp --version runs through the alias"
+    Check (($v.Out -contains 'install: msix')) "RustPHP reports install kind msix"
+    Check (($v.Out -contains 'package-identity: yes')) "RustPHP runs with package identity (GetCurrentPackageFullName)"
     Check (($v.Out -contains 'updates: Microsoft Store')) "self-update is off: updates are managed by the Microsoft Store"
 
     if ($Gui) {
-        $tmp = Join-Path $env:TEMP "rustpy-msix-acceptance-$PID"
+        $tmp = Join-Path $env:TEMP "rustphp-msix-acceptance-$PID"
         New-Item -ItemType Directory -Force $tmp | Out-Null
         $shot = Join-Path $tmp 'msix-window.png'
         $g = Invoke-Tool $aliasPath @('--screenshot', $shot) 120000 @{
-            RUSTPY_CONFIG_DIR = (Join-Path $tmp 'config'); RUSTPY_SYSTEM_DIR = (Join-Path $tmp 'system')
-            RUSTPY_SMOKE_DELAY = '3'; RUSTPY_SMOKE_DEADLINE = '60'
+            RUSTPHP_CONFIG_DIR = (Join-Path $tmp 'config'); RUSTPHP_SYSTEM_DIR = (Join-Path $tmp 'system')
+            RUSTPHP_SMOKE_DELAY = '3'; RUSTPHP_SMOKE_DEADLINE = '60'
         }
-        Check ($g.Code -eq 0 -and (Test-Path $shot)) "the RustPy window opened from the package and closed itself (exit $($g.Code), screenshot $(if (Test-Path $shot) { (Get-Item $shot).Length } else { 'missing' }) bytes) $($g.Err | Select-Object -Last 2)"
+        Check ($g.Code -eq 0 -and (Test-Path $shot)) "the RustPHP window opened from the package and closed itself (exit $($g.Code), screenshot $(if (Test-Path $shot) { (Get-Item $shot).Length } else { 'missing' }) bytes) $($g.Err | Select-Object -Last 2)"
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     } else {
-        Skip "RustPy window under package identity (run again with -Gui; it opens for a few seconds)"
+        Skip "RustPHP window under package identity (run again with -Gui; it opens for a few seconds)"
     }
-    Get-Process rustpy -ErrorAction SilentlyContinue | Where-Object { "$($_.Path)" -like "$($installed.InstallLocation)*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-Process rustphp -ErrorAction SilentlyContinue | Where-Object { "$($_.Path)" -like "$($installed.InstallLocation)*" } | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
 # ---------------------------------------------------------------------------
@@ -227,7 +227,7 @@ if ($KeepInstalled) {
     if ($installed) {
         try { Remove-AppxPackage -Package $installed.PackageFullName -ErrorAction Stop } catch { Note "FAIL  Remove-AppxPackage: $_"; $fails++ }
         Check (-not @(Get-AppxPackage -Name $identity.Name -ErrorAction SilentlyContinue).Count) "Get-AppxPackage no longer lists $($identity.Name)"
-        Check ((Test-Path $aliasPath) -eq $aliasBefore) "the rustpy alias is gone again"
+        Check ((Test-Path $aliasPath) -eq $aliasBefore) "the rustphp alias is gone again"
     }
     if ($imported) {
         Remove-Item -LiteralPath "$store\$($cert.Thumbprint)" -ErrorAction SilentlyContinue

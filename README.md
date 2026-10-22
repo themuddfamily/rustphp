@@ -1,6 +1,6 @@
-# RustPy
+# RustPHP
 
-RustPy is a Python IDE written from scratch in Rust with an
+RustPHP is a Python IDE written from scratch in Rust with an
 [egui](https://github.com/emilk/egui) user interface. [roadmap.md](roadmap.md) lists every feature and marks it done (`[x]`), partial (`[~]`) or
 open (`[ ]`); its status log records what changed.
 
@@ -33,7 +33,7 @@ open (`[ ]`); its status log records what changed.
 - **Data science and BDD:** Jupyter notebook editor (cells, outputs, images, kernel), SciView table
   viewer for console variables, Gherkin `.feature` files with step navigation and behave runs.
 - **Proofreading and web:** spelling and grammar checks, Emmet abbreviations in HTML/CSS/templates.
-- **Other editors:** `rustpy lsp` serves the same inspections, completion, navigation, rename and
+- **Other editors:** `rustphp lsp` serves the same inspections, completion, navigation, rename and
   formatting to Neovim, Helix, VS Code or Emacs over the Language Server Protocol; see
   [docs/lsp.md](docs/lsp.md).
 - **AI Assistant:** chat with editor context, AI actions (explain, refactor, tests, docstrings,
@@ -74,7 +74,7 @@ Database-specific ODBC drivers are separate requirements for ODBC connections.
 Useful command-line options: `--open-file <file>` opens a file, `--verbose` enables debug
 logging, and `--welcome` starts on the welcome screen. Settings, logs and per-project files are
 described in [docs/configuration-directories.md](docs/configuration-directories.md); set
-`RUSTPY_CONFIG_DIR` to use a separate configuration directory. The UI language follows the
+`RUSTPHP_CONFIG_DIR` to use a separate configuration directory. The UI language follows the
 locale environment variables (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`); Windows and macOS
 apps usually get none of them, so there it starts in English. Settings › Appearance › Language
 picks another one. Chinese, Japanese and Korean need a system CJK font such as Noto Sans CJK
@@ -90,25 +90,25 @@ The workspace is split into crates under [crates/](crates):
 
 | Crate | Purpose |
 |---|---|
-| `rustpy` | Binary entry point and logging |
-| `rustpy-ui` | The egui application: editor, tool windows, dialogs, settings |
-| `rustpy-syntax` | Lossless Python lexer and parser (rowan CST) |
-| `rustpy-semantic` | Scopes, module resolution, type inference, inspections, refactorings, completion |
-| `rustpy-highlight` | Syntax highlighters for Python and other languages, color schemes |
-| `rustpy-text` | Rope-backed documents with undo/redo |
-| `rustpy-format` | Black / PEP 8 style formatter |
-| `rustpy-run`, `rustpy-debug`, `rustpy-test` | Run configurations and processes, debugpy (DAP) client, test runners, coverage and profiler |
-| `rustpy-console`, `rustpy-terminal` | Python Console backend, embedded PTY terminal |
-| `rustpy-vcs` | Git integration (libgit2) |
-| `rustpy-packages`, `rustpy-http`, `rustpy-db`, `rustpy-docker` | pip/PyPI/OSV, HTTP client, SQLite tools, Docker CLI |
-| `rustpy-search`, `rustpy-templates`, `rustpy-regex`, `rustpy-grammar` | Find in files, live templates, regex injection, grammar checks |
-| `rustpy-index` | Persistent symbol indexes of interpreter libraries and projects, shared index bundles |
-| `rustpy-ai` | AI Assistant backend (Anthropic and compatible Chat Completions, streaming) |
-| `rustpy-i18n` | UI translations (Simplified Chinese, Japanese, Korean, German, French, Spanish, Brazilian Portuguese, Russian), plural rules, system locale and CJK font lookup |
-| `rustpy-plugins` | Declarative plugins (Settings › Plugins): manifests, install/enable/uninstall, Marketplace catalog, contributed templates, schemes, keymaps, tools |
-| `rustpy-net`, `rustpy-secrets` | HTTP proxy and certificate trust for the IDE's own HTTP(S) requests, password safe |
-| `rustpy-lsp` | Language server (`rustpy lsp`) exposing the engine to other editors |
-| `rustpy-settings`, `rustpy-core` | Settings and project files, shared types |
+| `rustphp` | Binary entry point and logging |
+| `rustphp-ui` | The egui application: editor, tool windows, dialogs, settings |
+| `rustphp-syntax` | Lossless Python lexer and parser (rowan CST) |
+| `rustphp-semantic` | Scopes, module resolution, type inference, inspections, refactorings, completion |
+| `rustphp-highlight` | Syntax highlighters for Python and other languages, color schemes |
+| `rustphp-text` | Rope-backed documents with undo/redo |
+| `rustphp-format` | Black / PEP 8 style formatter |
+| `rustphp-run`, `rustphp-debug`, `rustphp-test` | Run configurations and processes, debugpy (DAP) client, test runners, coverage and profiler |
+| `rustphp-console`, `rustphp-terminal` | Python Console backend, embedded PTY terminal |
+| `rustphp-vcs` | Git integration (libgit2) |
+| `rustphp-packages`, `rustphp-http`, `rustphp-db`, `rustphp-docker` | pip/PyPI/OSV, HTTP client, SQLite tools, Docker CLI |
+| `rustphp-search`, `rustphp-templates`, `rustphp-regex`, `rustphp-grammar` | Find in files, live templates, regex injection, grammar checks |
+| `rustphp-index` | Persistent symbol indexes of interpreter libraries and projects, shared index bundles |
+| `rustphp-ai` | AI Assistant backend (Anthropic and compatible Chat Completions, streaming) |
+| `rustphp-i18n` | UI translations (Simplified Chinese, Japanese, Korean, German, French, Spanish, Brazilian Portuguese, Russian), plural rules, system locale and CJK font lookup |
+| `rustphp-plugins` | Declarative plugins (Settings › Plugins): manifests, install/enable/uninstall, Marketplace catalog, contributed templates, schemes, keymaps, tools |
+| `rustphp-net`, `rustphp-secrets` | HTTP proxy and certificate trust for the IDE's own HTTP(S) requests, password safe |
+| `rustphp-lsp` | Language server (`rustphp lsp`) exposing the engine to other editors |
+| `rustphp-settings`, `rustphp-core` | Settings and project files, shared types |
 
 Checks run by CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)):
 
@@ -123,16 +123,16 @@ cargo test --workspace
 never open a window on your desktop:
 
 ```bash
-RUSTPY_CONFIG_DIR=$(mktemp -d) RUSTPY_SMOKE_DELAY=5 \
+RUSTPHP_CONFIG_DIR=$(mktemp -d) RUSTPHP_SMOKE_DELAY=5 \
   scripts/smoke.sh <project-dir> --open-file main.py --input-script steps.txt --screenshot out.png
 ```
 
 `--action <ActionId>` runs IDE actions and `--tool <name>` opens tool windows. `--input-script`
 replays mouse and keyboard input (`click`, `dclick`, `rclick`, `drag`, `key S ctrl`, `type text`,
-`paste`, `wait`); see [crates/rustpy-ui/src/input_script.rs](crates/rustpy-ui/src/input_script.rs).
+`paste`, `wait`); see [crates/rustphp-ui/src/input_script.rs](crates/rustphp-ui/src/input_script.rs).
 
 ## License
 
 The crates declare the Apache-2.0 license in their manifests. Bundled third-party assets keep
-their own licenses: rustphp Mono (SIL OFL, `crates/rustpy-ui/assets/fonts/OFL.txt`) and
-typeshed stubs (Apache-2.0/MIT, `crates/rustpy-semantic/typeshed/LICENSE`).
+their own licenses: rustphp Mono (SIL OFL, `crates/rustphp-ui/assets/fonts/OFL.txt`) and
+typeshed stubs (Apache-2.0/MIT, `crates/rustphp-semantic/typeshed/LICENSE`).

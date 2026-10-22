@@ -3,7 +3,7 @@
 # "## [X.Y.Z]" heading (also "## X.Y.Z" or "## vX.Y.Z", with or without " - date") up to the
 # next "## " heading, without trailing link definitions. Falls back to the section of the
 # release a pre-release leads to (0.3.0 for 0.3.0-eap.1), then to "## [Unreleased]". The IDE's
-# What's New page uses the same lookup (crates/rustpy-updates/src/changelog.rs).
+# What's New page uses the same lookup (crates/rustphp-updates/src/changelog.rs).
 #
 # Usage: scripts/release-notes.sh VERSION [CHANGELOG]
 #   VERSION    e.g. 0.2.0, v0.2.0 or 0.3.0-eap.1

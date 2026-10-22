@@ -1,22 +1,22 @@
 <#
 .SYNOPSIS
-    Builds RustPy MSIX packages (Microsoft Store / sideloading) on Windows with makeappx.exe
+    Builds RustPHP MSIX packages (Microsoft Store / sideloading) on Windows with makeappx.exe
     from the Windows 10/11 SDK, optionally an .msixbundle of several architectures.
 
 .DESCRIPTION
     powershell -ExecutionPolicy Bypass -File packaging\windows\build-msix.ps1 -Target x86_64-pc-windows-msvc -NoBuild
 
     The package identity comes from packaging\windows\msix\identity.env (placeholders until
-    the Partner Center account exists), overridable with the RUSTPY_MSIX_IDENTITY_NAME,
-    RUSTPY_MSIX_PUBLISHER, RUSTPY_MSIX_PUBLISHER_DISPLAY_NAME and RUSTPY_MSIX_DISPLAY_NAME
+    the Partner Center account exists), overridable with the RUSTPHP_MSIX_IDENTITY_NAME,
+    RUSTPHP_MSIX_PUBLISHER, RUSTPHP_MSIX_PUBLISHER_DISPLAY_NAME and RUSTPHP_MSIX_DISPLAY_NAME
     environment variables. Store submissions are uploaded unsigned: the Store signs them.
     -TestSign signs a copy with a throw-away self-signed certificate (subject = Publisher)
-    for local sideloading and exports it as rustpy-msix-test.cer.
+    for local sideloading and exports it as rustphp-msix-test.cer.
 
     Outputs in <target dir>\msix (CARGO_TARGET_DIR is honoured):
-        rustpy-<version>-windows-<arch>.msix
-        rustpy-<version>-windows.msixbundle            (-Bundle)
-        rustpy-<version>-windows-<arch>-test-signed.msix, rustpy-msix-test.cer   (-TestSign)
+        rustphp-<version>-windows-<arch>.msix
+        rustphp-<version>-windows.msixbundle            (-Bundle)
+        rustphp-<version>-windows-<arch>-test-signed.msix, rustphp-msix-test.cer   (-TestSign)
 
 .PARAMETER Target
     One or more Rust target triples (x86_64-pc-windows-msvc, aarch64-pc-windows-msvc).
@@ -65,7 +65,7 @@ foreach ($l in Get-Content (Join-Path $Msix "identity.env")) {
     $Identity[$k.Trim()] = $v
 }
 foreach ($k in 'IDENTITY_NAME', 'PUBLISHER', 'PUBLISHER_DISPLAY_NAME', 'DISPLAY_NAME') {
-    $override = [Environment]::GetEnvironmentVariable("RUSTPY_MSIX_$k")
+    $override = [Environment]::GetEnvironmentVariable("RUSTPHP_MSIX_$k")
     if ($override) { $Identity[$k] = $override }
     if (-not $Identity[$k]) { throw "$k is empty" }
 }
@@ -91,18 +91,18 @@ try {
     foreach ($t in $Target) {
         $Arch = switch ($t) { "x86_64-pc-windows-msvc" { "x64" } "aarch64-pc-windows-msvc" { "arm64" } default { throw "Unsupported MSIX target $t" } }
         if (-not $NoBuild) {
-            & cargo build --locked --release -p rustpy --target $t --features native-web-preview
+            & cargo build --locked --release -p rustphp --target $t --features native-web-preview
             if ($LASTEXITCODE) { throw "Cargo failed" }
         }
-        $Exe = Join-Path $TargetDir "$t\release\rustpy.exe"
+        $Exe = Join-Path $TargetDir "$t\release\rustphp.exe"
         if (-not (Test-Path $Exe)) { throw "$Exe not found" }
         $Stage = Join-Path $OutDir "stage-$Arch"
         if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
         New-Item -ItemType Directory -Force (Join-Path $Stage "Assets") | Out-Null
-        Copy-Item $Exe (Join-Path $Stage "rustpy.exe")
+        Copy-Item $Exe (Join-Path $Stage "rustphp.exe")
         Copy-Item (Join-Path $Root "THIRD-PARTY-NOTICES.txt") $Stage
         # Fallback install-kind marker; package identity (GetCurrentPackageFullName) wins.
-        Set-Content -LiteralPath (Join-Path $Stage "rustpy-install.kind") -Value 'msix' -Encoding Ascii
+        Set-Content -LiteralPath (Join-Path $Stage "rustphp-install.kind") -Value 'msix' -Encoding Ascii
         Copy-Item (Join-Path $Msix "Assets\*.png") (Join-Path $Stage "Assets")
         $Manifest = (Get-Content -Raw (Join-Path $Msix "AppxManifest.xml.in")).
             Replace('@IDENTITY_NAME@', (Xml $Identity['IDENTITY_NAME'])).
@@ -112,7 +112,7 @@ try {
             Replace('@VERSION@', $MsixVersion).Replace('@ARCH@', $Arch)
         if ($Manifest -match '@[A-Z_]+@') { throw "Unsubstituted placeholder in AppxManifest.xml" }
         [IO.File]::WriteAllText((Join-Path $Stage "AppxManifest.xml"), $Manifest, (New-Object Text.UTF8Encoding $false))
-        $Package = Join-Path $OutDir "rustpy-$Version-windows-$Arch.msix"
+        $Package = Join-Path $OutDir "rustphp-$Version-windows-$Arch.msix"
         & $MakeAppx pack /o /h SHA256 /d $Stage /p $Package
         if ($LASTEXITCODE) { throw "makeappx pack failed" }
         $Packages += $Package
@@ -123,9 +123,9 @@ if ($Bundle) {
     $BundleInput = Join-Path $OutDir "bundle-input"
     if (Test-Path $BundleInput) { Remove-Item -Recurse -Force $BundleInput }
     New-Item -ItemType Directory -Force $BundleInput | Out-Null
-    Get-ChildItem $OutDir -Filter "rustpy-$Version-windows-*.msix" | Where-Object Name -notmatch 'test-signed' |
+    Get-ChildItem $OutDir -Filter "rustphp-$Version-windows-*.msix" | Where-Object Name -notmatch 'test-signed' |
         ForEach-Object { Copy-Item $_.FullName $BundleInput }
-    $BundlePath = Join-Path $OutDir "rustpy-$Version-windows.msixbundle"
+    $BundlePath = Join-Path $OutDir "rustphp-$Version-windows.msixbundle"
     & $MakeAppx bundle /o /bv $MsixVersion /d $BundleInput /p $BundlePath
     if ($LASTEXITCODE) { throw "makeappx bundle failed" }
     Remove-Item -Recurse -Force $BundleInput
@@ -135,10 +135,10 @@ if ($TestSign) {
     $SignTool = Find-SdkTool "signtool.exe"
     # Throw-away certificate in the user's store only for the time of signing.
     $cert = New-SelfSignedCertificate -Type Custom -Subject $Identity['PUBLISHER'] -KeyUsage DigitalSignature `
-        -FriendlyName "RustPy MSIX test signing" -CertStoreLocation "Cert:\CurrentUser\My" `
+        -FriendlyName "RustPHP MSIX test signing" -CertStoreLocation "Cert:\CurrentUser\My" `
         -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}") -NotAfter (Get-Date).AddDays(30)
     try {
-        Export-Certificate -Cert $cert -FilePath (Join-Path $OutDir "rustpy-msix-test.cer") | Out-Null
+        Export-Certificate -Cert $cert -FilePath (Join-Path $OutDir "rustphp-msix-test.cer") | Out-Null
         foreach ($p in $Packages) {
             $Signed = $p -replace '\.msix$', '-test-signed.msix'
             Copy-Item $p $Signed -Force

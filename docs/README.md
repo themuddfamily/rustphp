@@ -1,4 +1,4 @@
-# RustPy help
+# RustPHP help
 
 This guide follows the IDE's workflows and Settings tree. Feature implementation
 and feature verification are different: consult the repository roadmap for the
@@ -17,7 +17,7 @@ claim that every platform or optional integration has passed final verification.
 | Configuration, caches and per-project files | [Configuration directories](configuration-directories.md) |
 | Scientific cells and tables | [Scientific mode](scientific-mode.md) |
 | Share interpreter-library indexes | [Shared indexes](shared-indexes.md) |
-| Use RustPy analysis in another editor | [LSP](lsp.md) |
+| Use RustPHP analysis in another editor | [LSP](lsp.md) |
 | Understand crate boundaries and lifecycle authority | [Architecture](architecture.md) |
 | Contribute source and fixtures | [Contributing](contributing.md) |
 | Reproduce the deferred final verification gates | [Quality gates](quality.md) |

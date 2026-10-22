@@ -1,0 +1,19 @@
+[package]
+name = "rustphp-deploy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPHP IDE: deployment to remote servers (local/mounted folders, SFTP via ssh/scp, rsync, FTP via curl), path mappings and sync planning"
+
+[dependencies]
+rustphp-run.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+rustphp-packages.workspace = true
+rustphp-project.workspace = true

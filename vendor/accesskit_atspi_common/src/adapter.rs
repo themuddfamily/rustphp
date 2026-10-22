@@ -58,7 +58,7 @@ impl<'a> AdapterChangeHandler<'a> {
         let wrapper = NodeWrapper(node);
         let interfaces = wrapper.interfaces();
         self.adapter.register_interfaces(node.id(), interfaces);
-        // RustPy patch: egui reuses a widget's id when it is shown again (an
+        // RustPHP patch: egui reuses a widget's id when it is shown again (an
         // editor tab, a closed dialog's owner, a re-opened tool window). The
         // `defunct` state emitted by `remove_node` stays in each client's
         // libatspi state cache for that object path, and Orca then ignores

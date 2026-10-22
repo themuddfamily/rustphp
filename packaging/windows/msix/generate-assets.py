@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Renders the MSIX visual assets in packaging/windows/msix/Assets from the RustPy logo.
+"""Renders the MSIX visual assets in packaging/windows/msix/Assets from the RustPHP logo.
 
-Source: packaging/linux/rustpy.svg rendered by ImageMagick (`magick`) when it is installed,
-otherwise the 256 px image of packaging/windows/rustpy.ico. Needs Pillow. The outputs are
+Source: packaging/linux/rustphp.svg rendered by ImageMagick (`magick`) when it is installed,
+otherwise the 256 px image of packaging/windows/rustphp.ico. Needs Pillow. The outputs are
 committed, so the package build (Linux or the Windows CI runner) does not need either tool;
 run this again after the logo changes:
 
@@ -22,8 +22,8 @@ from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-SVG = ROOT / "packaging/linux/rustpy.svg"
-ICO = ROOT / "packaging/windows/rustpy.ico"
+SVG = ROOT / "packaging/linux/rustphp.svg"
+ICO = ROOT / "packaging/windows/rustphp.ico"
 OUT = HERE / "Assets"
 
 # name -> (width, height, logo share of the shorter side)

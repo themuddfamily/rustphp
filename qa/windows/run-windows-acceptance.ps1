@@ -1,4 +1,4 @@
-# RustPy Windows acceptance: interpreter discovery through the Windows registry,
+# RustPHP Windows acceptance: interpreter discovery through the Windows registry,
 # the py launcher, and WSL distributions.
 #
 # Run from a normal (non-admin) PowerShell window in the folder holding this
@@ -10,7 +10,7 @@
 #
 # It changes nothing on the machine. It reads the registry, runs `py -0p`,
 # `wsl --list`, and `python3 --version` inside each WSL distribution, then
-# runs RustPy's real discovery code and compares. Results are written to
+# runs RustPHP's real discovery code and compares. Results are written to
 # windows-acceptance-report.json and windows-acceptance-summary.txt next to
 # this script; send the summary (or both files) back.
 
@@ -35,9 +35,9 @@ function Norm($p) {
 # wsl.exe attached to this console can leave it without newline auto-return
 # (later lines "staircase"). Every external tool runs with redirected streams
 # and a hidden console of its own, and the console mode is restored after
-# RustPy's own run as well.
+# RustPHP's own run as well.
 try {
-    Add-Type -Namespace RustPyQa -Name ConsoleMode -MemberDefinition @'
+    Add-Type -Namespace RustPHPQa -Name ConsoleMode -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetStdHandle(int n);
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool GetConsoleMode(System.IntPtr h, out uint mode);
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool SetConsoleMode(System.IntPtr h, uint mode);
@@ -49,13 +49,13 @@ function Save-ConsoleMode {
     $modes = @{}
     foreach ($n in -10, -11, -12) {
         $m = [uint32]0
-        if ([RustPyQa.ConsoleMode]::GetConsoleMode([RustPyQa.ConsoleMode]::GetStdHandle($n), [ref]$m)) { $modes[$n] = $m }
+        if ([RustPHPQa.ConsoleMode]::GetConsoleMode([RustPHPQa.ConsoleMode]::GetStdHandle($n), [ref]$m)) { $modes[$n] = $m }
     }
     return $modes
 }
 function Restore-ConsoleMode($modes) {
     if (-not $modes) { return }
-    foreach ($n in $modes.Keys) { [void][RustPyQa.ConsoleMode]::SetConsoleMode([RustPyQa.ConsoleMode]::GetStdHandle($n), $modes[$n]) }
+    foreach ($n in $modes.Keys) { [void][RustPHPQa.ConsoleMode]::SetConsoleMode([RustPHPQa.ConsoleMode]::GetStdHandle($n), $modes[$n]) }
 }
 function Quote-Arg([string]$a) {
     if ($a -and $a -notmatch '[\s"]') { return $a }
@@ -96,7 +96,7 @@ function Invoke-Captured([string]$file, [string[]]$arguments, [int]$timeoutMs = 
     }
 }
 
-Note "RustPy Windows acceptance  $(Get-Date -Format s)"
+Note "RustPHP Windows acceptance  $(Get-Date -Format s)"
 Note "Windows $([System.Environment]::OSVersion.VersionString)"
 Note ""
 
@@ -144,18 +144,18 @@ foreach ($d in $probeDistros) {
 }
 Note ""
 
-# --- RustPy's real discovery -------------------------------------------------
+# --- RustPHP's real discovery -------------------------------------------------
 if (-not (Test-Path $exe)) { Note "FAIL  windows_acceptance.exe not found next to this script"; exit 1 }
 $exeArgs = @(); foreach ($d in $probeDistros) { $exeArgs += '--distro'; $exeArgs += $d }
-Note "Running RustPy discovery (can take up to a few minutes with several WSL distributions)..."
+Note "Running RustPHP discovery (can take up to a few minutes with several WSL distributions)..."
 $savedMode = Save-ConsoleMode
 $json = & $exe @exeArgs 2>"$here\windows-acceptance-stderr.txt"
 Restore-ConsoleMode $savedMode
 $json | Out-File -Encoding utf8 "$here\windows-acceptance-report.json"
 try { $report = $json | Out-String | ConvertFrom-Json } catch {
-    Note "FAIL  could not parse RustPy's report (see windows-acceptance-stderr.txt)"; exit 1
+    Note "FAIL  could not parse RustPHP's report (see windows-acceptance-stderr.txt)"; exit 1
 }
-Note "RustPy discovery took $($report.discovery_ms) ms and found $(@($report.discovered).Count) interpreters:"
+Note "RustPHP discovery took $($report.discovery_ms) ms and found $(@($report.discovered).Count) interpreters:"
 foreach ($i in $report.discovered) { Note ("  {0,-8} {1,-22} {2}" -f $i.version, $i.kind, $i.path) }
 Note ""
 
@@ -173,12 +173,12 @@ foreach ($p in $registry) { Check ($found.ContainsKey((Norm $p))) "registry inte
 Note "== WSL =="
 if ($wsl) {
     $theirs = @($report.wsl_registrations)
-    Check (($theirs -join '|') -eq ($wslTruth -join '|')) "WSL distributions listed: RustPy [$($theirs -join ', ')] vs Windows [$($wslTruth -join ', ')]"
+    Check (($theirs -join '|') -eq ($wslTruth -join '|')) "WSL distributions listed: RustPHP [$($theirs -join ', ')] vs Windows [$($wslTruth -join ', ')]"
     foreach ($probe in $report.wsl_probes) {
         $truth = $wslPython[$probe.distro]
         if ($truth -match 'Python (\d+\.\d+\.\d+)') {
             $want = $Matches[1]
-            Check ($probe.ok -and $probe.version -eq $want) "WSL '$($probe.distro)' python3 probed: RustPy $($probe.version) $($probe.error) vs $want ($($probe.ms) ms)"
+            Check ($probe.ok -and $probe.version -eq $want) "WSL '$($probe.distro)' python3 probed: RustPHP $($probe.version) $($probe.error) vs $want ($($probe.ms) ms)"
         } else {
             # Invalid for the right reason: the remote python3 is missing or
             # failed, never a local spawn/adapter failure (e.g. cmd refusing
@@ -186,7 +186,7 @@ if ($wsl) {
             $err = "$($probe.error)"
             $local = $err -match 'Spawn\(|batch file|transport adapter|Required tool|is a batch file'
             $remote = $err -match 'python3|not found|No such file|\(Failed\)'
-            Check ((-not $probe.ok) -and (-not $local) -and $remote) "WSL '$($probe.distro)' has no python3 ($truth) and RustPy reports the missing remote interpreter, not a local launch failure: $err"
+            Check ((-not $probe.ok) -and (-not $local) -and $remote) "WSL '$($probe.distro)' has no python3 ($truth) and RustPHP reports the missing remote interpreter, not a local launch failure: $err"
         }
     }
 } else { Note "SKIP  WSL not installed" }

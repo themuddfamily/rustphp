@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Builds the RustPy Flatpak (dev.rustpy.RustPy) with flatpak-builder and installs it for the
+# Builds the RustPHP Flatpak (dev.rustphp.RustPHP) with flatpak-builder and installs it for the
 # current user.
 #
 # Usage: packaging/linux/flatpak/build-flatpak.sh [--sources-only] [--no-install] [--bundle]
 #                                                 [flatpak-builder options...]
 #   --sources-only  only (re)generate packaging/linux/flatpak/cargo-sources.json
 #   --no-install    build into target/flatpak/repo without installing
-#   --bundle        also write target/flatpak/RustPy-<version>-<arch>.flatpak, a single-file
-#                   bundle for `flatpak install --user RustPy-....flatpak`
+#   --bundle        also write target/flatpak/RustPHP-<version>-<arch>.flatpak, a single-file
+#                   bundle for `flatpak install --user RustPHP-....flatpak`
 #
 # Steps:
 #   1. cargo-sources.json: flatpak-cargo-generator.py from flatpak-builder-tools (downloaded
@@ -48,7 +48,7 @@ done
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$ROOT"
-APP_ID=dev.rustpy.RustPy
+APP_ID=dev.rustphp.RustPHP
 MANIFEST="packaging/linux/flatpak/$APP_ID.yml"
 SOURCES="packaging/linux/flatpak/cargo-sources.json"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
@@ -99,7 +99,7 @@ if ((INSTALL)); then
 fi
 flatpak-builder "${ARGS[@]}" ${EXTRA[@]+"${EXTRA[@]}"} "$WORK/build-dir" "$MANIFEST"
 if ((BUNDLE)); then
-  BUNDLE_FILE="$WORK/RustPy-$VERSION-$ARCH.flatpak"
+  BUNDLE_FILE="$WORK/RustPHP-$VERSION-$ARCH.flatpak"
   flatpak build-bundle --arch="$ARCH" "$WORK/repo" "$BUNDLE_FILE" "$APP_ID"
   echo "Flatpak bundle: $BUNDLE_FILE"
 fi

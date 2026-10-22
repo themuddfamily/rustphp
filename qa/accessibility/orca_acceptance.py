@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless Orca + AT-SPI acceptance for RustPy's AccessKit tree (Linux).
+"""Headless Orca + AT-SPI acceptance for RustPHP's AccessKit tree (Linux).
 
 Run through `qa/accessibility/orca_acceptance.sh`, which supplies a private
 D-Bus session (dbus-run-session), so neither the user's display nor the
@@ -11,7 +11,7 @@ user's accessibility bus is touched. This script then:
    ScreenReaderEnabled) and starts Orca with a private preference
    directory and `--debug-file`; Orca talks to a private speech-dispatcher
    whose audio goes to the ALSA "null" device (nothing is played);
-3. starts RustPy on a fixture project and drives it with real X key events
+3. starts RustPHP on a fixture project and drives it with real X key events
    (xdotool, the path a keyboard-only user takes);
 4. after each step, records what Orca spoke (the `SPEECH OUTPUT:` lines of
    its debug log) and what AT-SPI reports as focused (role, name, states);
@@ -196,8 +196,8 @@ def main():
         LIBGL_ALWAYS_SOFTWARE="1",
         NO_AT_BRIDGE="0",
         GTK_USE_PORTAL="0",
-        RUSTPY_CONFIG_DIR=str(run / "config"),
-        RUSTPY_TRUST_ALL="1",
+        RUSTPHP_CONFIG_DIR=str(run / "config"),
+        RUSTPHP_TRUST_ALL="1",
     )
     # Speech goes to speech-dispatcher, whose audio goes nowhere.
     (home / ".config/speech-dispatcher/speechd.conf").write_text(
@@ -262,16 +262,16 @@ def main():
         "def greet(name):\n    return 'Hello ' + name\n\n\nprint(greet('Orca'))\n")
     (proj / "util.py").write_text("VALUE = 42\n")
     (proj / "pkg" / "__init__.py").write_text("")
-    profile = os.environ.get("RUSTPY_A11Y_PROFILE", "debug")
-    binary = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / profile / "rustpy"
+    profile = os.environ.get("RUSTPHP_A11Y_PROFILE", "debug")
+    binary = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / profile / "rustphp"
     ide = spawn([str(binary), str(proj), "--open-file", str(proj / "main.py")],
-                env=env, cwd=str(proj), stdout=open(run / "rustpy.log", "w"),
+                env=env, cwd=str(proj), stdout=open(run / "rustphp.log", "w"),
                 stderr=subprocess.STDOUT)
-    app = wait_for(lambda: find_app(r"rustpy"), 120, 0.5)
+    app = wait_for(lambda: find_app(r"rustphp"), 120, 0.5)
     if not app:
-        log("FAIL: RustPy never registered on the AT-SPI bus")
+        log("FAIL: RustPHP never registered on the AT-SPI bus")
         return 2
-    log("rustpy registered:", name_of(app))
+    log("rustphp registered:", name_of(app))
 
     def x(*args):
         return subprocess.run(["xdotool", *args], env=env, capture_output=True,
@@ -322,7 +322,7 @@ def main():
             elapsed = time.time() - start
             if (ok_speech and ok_focus and elapsed >= settle) or elapsed >= timeout:
                 break
-        if os.environ.get("RUSTPY_A11Y_SHOTS"):
+        if os.environ.get("RUSTPHP_A11Y_SHOTS"):
             shots = run / "shots"
             shots.mkdir(exist_ok=True)
             png = shots / f"{len(steps):03d}-{re.sub(r'[^A-Za-z0-9]+', '-', label)[:40]}.png"
@@ -341,7 +341,7 @@ def main():
     try:
         drive(step, app, steps)
     except IdeExited as e:
-        tail = (run / "rustpy.log").read_text(errors="replace")[-2000:]
+        tail = (run / "rustphp.log").read_text(errors="replace")[-2000:]
         steps.append({"step": f"IDE exited before '{e}'", "pass": False, "log_tail": tail})
         log("FAIL: IDE exited:", tail)
         app = None
@@ -363,7 +363,7 @@ def tab_until(step, pattern, label, limit=80, keys=("Tab",), field="name"):
 
 def drive(step, app, steps):
     step("startup: window and initial focus", settle=3, timeout=30,
-         expect=[r"rustpy|main\.py|source editor"])
+         expect=[r"rustphp|main\.py|source editor"])
     # Editor: Escape returns focus to the editor from anywhere.
     step("focus editor", ["Escape"], expect=[],
          expect_focus={"role": r"panel", "name": r"source editor: main\.py"})

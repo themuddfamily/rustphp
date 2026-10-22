@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-    Builds the RustPy Windows release artifacts: a portable zip and, when Inno Setup 6 is
-    installed, the installer compiled from packaging\windows\rustpy.iss.
+    Builds the RustPHP Windows release artifacts: a portable zip and, when Inno Setup 6 is
+    installed, the installer compiled from packaging\windows\rustphp.iss.
 
 .DESCRIPTION
     Run from any directory (the script finds the repository root itself):
@@ -9,17 +9,17 @@
         powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
 
     Steps:
-      1. cargo build --locked --release -p rustpy (skipped with -NoBuild)
-      2. rustpy.ico rendered from packaging\linux\rustpy.svg when ImageMagick ("magick")
-         is installed; otherwise the installer uses the committed packaging\windows\rustpy.ico
-      3. the portable zip: rustpy.exe, rustpy-portable.cmd (keeps the settings in a
+      1. cargo build --locked --release -p rustphp (skipped with -NoBuild)
+      2. rustphp.ico rendered from packaging\linux\rustphp.svg when ImageMagick ("magick")
+         is installed; otherwise the installer uses the committed packaging\windows\rustphp.ico
+      3. the portable zip: rustphp.exe, rustphp-portable.cmd (keeps the settings in a
          "config" folder next to the executable) and README.txt
       4. the installer, when ISCC.exe is found: $env:ISCC, "Inno Setup 6" under
          Program Files, Program Files (x86) or %LOCALAPPDATA%\Programs, or PATH
 
     Outputs in <target dir>\windows (CARGO_TARGET_DIR is honoured):
-        rustpy-<version>-windows-<arch>-portable.zip
-        rustpy-<version>-windows-<arch>-setup.exe
+        rustphp-<version>-windows-<arch>-portable.zip
+        rustphp-<version>-windows-<arch>-setup.exe
 
 .PARAMETER NoBuild
     Package the existing release binary instead of building it.
@@ -81,7 +81,7 @@ foreach ($Line in Get-Content -LiteralPath (Join-Path $Root "Cargo.toml")) {
 }
 if (-not $Version) { throw "cannot read the [workspace.package] version from Cargo.toml" }
 
-# Installer architecture: rustpy.iss supports x86_64 and arm64.
+# Installer architecture: rustphp.iss supports x86_64 and arm64.
 if ($Target) {
     if ($Target -like "x86_64-*") { $Arch = "x86_64" }
     elseif ($Target -like "aarch64-*") { $Arch = "arm64" }
@@ -105,28 +105,28 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 # --- 1. release binary -------------------------------------------------------
 if (-not $NoBuild) {
-    $CargoArgs = @("build", "--locked", "--release", "-p", "rustpy", "--features", "native-web-preview")
+    $CargoArgs = @("build", "--locked", "--release", "-p", "rustphp", "--features", "native-web-preview")
     if ($Target) { $CargoArgs += @("--target", $Target) }
     Invoke-Tool "cargo" $CargoArgs
 }
-$Exe = Join-Path $ReleaseDir "rustpy.exe"
+$Exe = Join-Path $ReleaseDir "rustphp.exe"
 if (-not (Test-Path -LiteralPath $Exe)) { throw "release binary not found: $Exe (run without -NoBuild)" }
 
 # --- 2. icon (optional, needs ImageMagick) -----------------------------------
 $IconFile = ""
 $Magick = Get-Command "magick" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($Magick) {
-    $IconFile = Join-Path $OutDir "rustpy.ico"
-    $Svg = Join-Path $Root "packaging\linux\rustpy.svg"
+    $IconFile = Join-Path $OutDir "rustphp.ico"
+    $Svg = Join-Path $Root "packaging\linux\rustphp.svg"
     try {
         Invoke-Tool $Magick.Path @("-background", "none", "-density", "384", $Svg, "-define", "icon:auto-resize=256,128,64,48,32,16", $IconFile)
     } catch {
-        Write-Warning "could not render rustpy.ico with ImageMagick: $_"
+        Write-Warning "could not render rustphp.ico with ImageMagick: $_"
         $IconFile = ""
     }
 } else {
-    # rustpy.iss then picks up packaging\windows\rustpy.ico (committed, rendered from the SVG).
-    Write-Host "ImageMagick (magick) not found: the installer uses packaging\windows\rustpy.ico"
+    # rustphp.iss then picks up packaging\windows\rustphp.ico (committed, rendered from the SVG).
+    Write-Host "ImageMagick (magick) not found: the installer uses packaging\windows\rustphp.ico"
 }
 
 # --- 3. portable zip ---------------------------------------------------------
@@ -136,26 +136,26 @@ if (-not $SkipZip) {
     New-Item -ItemType Directory -Path $Stage | Out-Null
     Copy-Item -LiteralPath $Exe -Destination $Stage
     Copy-Item -LiteralPath (Join-Path $Root "THIRD-PARTY-NOTICES.txt") -Destination $Stage
-    Set-Content -LiteralPath (Join-Path $Stage "rustpy-portable.cmd") -Encoding Ascii -Value @(
+    Set-Content -LiteralPath (Join-Path $Stage "rustphp-portable.cmd") -Encoding Ascii -Value @(
         '@echo off',
-        'rem Starts RustPy with its settings in the "config" folder next to this file.',
-        'set "RUSTPY_CONFIG_DIR=%~dp0config"',
-        'start "" "%~dp0rustpy.exe" %*'
+        'rem Starts RustPHP with its settings in the "config" folder next to this file.',
+        'set "RUSTPHP_CONFIG_DIR=%~dp0config"',
+        'start "" "%~dp0rustphp.exe" %*'
     )
     Set-Content -LiteralPath (Join-Path $Stage "README.txt") -Encoding Ascii -Value @(
-        "RustPy $Version for Windows ($Arch), portable build",
+        "RustPHP $Version for Windows ($Arch), portable build",
         "",
-        "rustpy.exe            starts the IDE; settings, logs and local history go to",
-        "                      %APPDATA%\rustpy (or to RUSTPY_CONFIG_DIR when it is set).",
-        "rustpy-portable.cmd   starts the IDE with RUSTPY_CONFIG_DIR set to the 'config'",
+        "rustphp.exe            starts the IDE; settings, logs and local history go to",
+        "                      %APPDATA%\rustphp (or to RUSTPHP_CONFIG_DIR when it is set).",
+        "rustphp-portable.cmd   starts the IDE with RUSTPHP_CONFIG_DIR set to the 'config'",
         "                      folder next to it, so the settings travel with this folder.",
         "                      (The window size and position are still remembered in",
-        "                      %APPDATA%\rustpy\data.)",
+        "                      %APPDATA%\rustphp\data.)",
         "",
         "Python is not included: install it from https://www.python.org/ or the Microsoft",
         "Store, then pick the interpreter in Settings > Project > Python Interpreter."
     )
-    $Zip = Join-Path $OutDir "rustpy-$Version-windows-$Arch-portable.zip"
+    $Zip = Join-Path $OutDir "rustphp-$Version-windows-$Arch-portable.zip"
     if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force }
     Compress-Archive -Path (Join-Path $Stage "*") -DestinationPath $Zip
     Write-Host "Portable zip: $Zip"
@@ -183,8 +183,8 @@ if (-not $SkipInstaller) {
     } else {
         $IsccArgs = @("/DMyAppVersion=$Version", "/DBinDir=$ReleaseDir", "/DOutDir=$OutDir", "/DArch=$Arch")
         if ($IconFile) { $IsccArgs += "/DIconFile=$IconFile" }
-        $IsccArgs += (Join-Path $PSScriptRoot "rustpy.iss")
+        $IsccArgs += (Join-Path $PSScriptRoot "rustphp.iss")
         Invoke-Tool $Iscc $IsccArgs
-        Write-Host "Installer: $(Join-Path $OutDir "rustpy-$Version-windows-$Arch-setup.exe")"
+        Write-Host "Installer: $(Join-Path $OutDir "rustphp-$Version-windows-$Arch-setup.exe")"
     }
 }

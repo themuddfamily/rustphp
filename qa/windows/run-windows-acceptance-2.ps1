@@ -1,4 +1,4 @@
-# RustPy Windows acceptance, pack 2: the Add Interpreter dialog's environment
+# RustPHP Windows acceptance, pack 2: the Add Interpreter dialog's environment
 # flows, Web Browsers and Preview (detection, Open in browser, Open URL,
 # WebView2 built-in preview) and the MSI package.
 #
@@ -12,13 +12,13 @@
 #                                     (default: C:\Python314\python.exe when it
 #                                     exists, else the py launcher's default)
 #   -Distro Ubuntu      also add that WSL distribution's python3 as an interpreter
-#   -Gui                also open the real RustPy window (about 20 s, closes
+#   -Gui                also open the real RustPHP window (about 20 s, closes
 #                       itself) to check the WebView2 built-in preview
 #   -SkipMsiInstall     build and validate the MSI but do not install it
 #   -KeepTemp           keep the temporary folder for inspection
 #
 # Everything happens in one folder under %TEMP% that is deleted at the end.
-# Browsers run headless with throw-away profiles. When no RustPy installation
+# Browsers run headless with throw-away profiles. When no RustPHP installation
 # exists, the MSI is installed per user into that temporary folder with the
 # file-association and context-menu features off (your .py/.pyi/.ipynb keys are
 # compared before and after) and uninstalled; a second, full install that
@@ -65,7 +65,7 @@ function Under($child, $parent) {
 # Console-mode guard (wsl.exe and some tools leave the console without
 # newline auto-return; see run-windows-acceptance.ps1).
 try {
-    Add-Type -Namespace RustPyQa2 -Name ConsoleMode -MemberDefinition @'
+    Add-Type -Namespace RustPHPQa2 -Name ConsoleMode -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetStdHandle(int n);
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool GetConsoleMode(System.IntPtr h, out uint mode);
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool SetConsoleMode(System.IntPtr h, uint mode);
@@ -78,14 +78,14 @@ function Save-ConsoleMode {
     try {
         foreach ($n in -10, -11, -12) {
             $m = [uint32]0
-            if ([RustPyQa2.ConsoleMode]::GetConsoleMode([RustPyQa2.ConsoleMode]::GetStdHandle($n), [ref]$m)) { $modes[$n] = $m }
+            if ([RustPHPQa2.ConsoleMode]::GetConsoleMode([RustPHPQa2.ConsoleMode]::GetStdHandle($n), [ref]$m)) { $modes[$n] = $m }
         }
     } catch {}
     return $modes
 }
 function Restore-ConsoleMode($modes) {
     if (-not $modes) { return }
-    try { foreach ($n in $modes.Keys) { [void][RustPyQa2.ConsoleMode]::SetConsoleMode([RustPyQa2.ConsoleMode]::GetStdHandle($n), $modes[$n]) } } catch {}
+    try { foreach ($n in $modes.Keys) { [void][RustPHPQa2.ConsoleMode]::SetConsoleMode([RustPHPQa2.ConsoleMode]::GetStdHandle($n), $modes[$n]) } } catch {}
 }
 function Quote-Arg([string]$a) {
     if ($a -and $a -notmatch '[\s"]') { return $a }
@@ -94,7 +94,7 @@ function Quote-Arg([string]$a) {
 # Runs a tool with redirected streams and no console of its own; returns
 # @{ Code; Out (string[]); Err (string[]) }.
 # Ground-truth Python calls print UTF-8 (paths contain a non-ASCII letter);
-# the RustPy helpers run with the environment unchanged (-AsIs).
+# the RustPHP helpers run with the environment unchanged (-AsIs).
 function Invoke-Tool([string]$file, [string[]]$arguments, [int]$timeoutMs = 120000, [switch]$AsIs, [string]$WorkDir = '') {
     $saved = Save-ConsoleMode
     try {
@@ -191,18 +191,18 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 # %LOCALAPPDATA%\Temp rather than %TEMP%, which can be an 8.3 short path.
 $tempRoot = Join-Path $env:LOCALAPPDATA 'Temp'
 if (-not (Test-Path -LiteralPath $tempRoot)) { $tempRoot = [System.IO.Path]::GetTempPath() }
-$tmp = Join-Path $tempRoot "rustpy-acceptance-2-$stamp-$PID"
+$tmp = Join-Path $tempRoot "rustphp-acceptance-2-$stamp-$PID"
 New-Item -ItemType Directory -Force $tmp | Out-Null
 
-Note "RustPy Windows acceptance 2  $(Get-Date -Format s)"
+Note "RustPHP Windows acceptance 2  $(Get-Date -Format s)"
 Note "Windows $([System.Environment]::OSVersion.VersionString)"
 $packInfo = Join-Path $here 'pack-info.txt'
 if (Test-Path $packInfo) { foreach ($l in Get-Content $packInfo) { Note "pack: $l" } }
 Note "temporary folder: $tmp"
 Note ""
 
-# The user's own RustPy catalogue must not change (the helpers use the temp folder).
-$userCatalogue = Join-Path $env:APPDATA 'rustpy\interpreter-registry.json'
+# The user's own RustPHP catalogue must not change (the helpers use the temp folder).
+$userCatalogue = Join-Path $env:APPDATA 'rustphp\interpreter-registry.json'
 $catalogueBefore = if (Test-Path -LiteralPath $userCatalogue) { (Get-Item -LiteralPath $userCatalogue).LastWriteTimeUtc.Ticks } else { 0 }
 
 $msiInstalled = $false
@@ -224,7 +224,7 @@ if (-not $Python -or -not (Test-Path -LiteralPath $Python)) {
     Note "base interpreter: $Python ($baseVersion)"
     $helperArgs = @('--work', (Join-Path $tmp 'interp'), '--base', $Python)
     if ($Distro) { $helperArgs += @('--distro', $Distro) }
-    Note "Creating environments through RustPy's environment manager (a minute or two)..."
+    Note "Creating environments through RustPHP's environment manager (a minute or two)..."
     $ir = Invoke-Helper 'windows_interpreter_acceptance.exe' $helperArgs 1800000
     $fullReport['interpreters'] = $ir
     if ($ir) {
@@ -241,14 +241,14 @@ if (-not $Python -or -not (Test-Path -LiteralPath $Python)) {
         $cfg = Read-Cfg $venv
         Check ((Same $cfg['home'] (Split-Path -Parent $Python)) -and $cfg['include-system-site-packages'] -eq 'false') "pyvenv.cfg: home = $($cfg['home']), include-system-site-packages = $($cfg['include-system-site-packages'])"
         if (Test-Path -LiteralPath $venvPy) {
-            $imp = Invoke-Tool $venvPy @('-c', 'import rustpy_win_probe as m;print(m.VALUE);print(m.__file__)') 60000
+            $imp = Invoke-Tool $venvPy @('-c', 'import rustphp_win_probe as m;print(m.VALUE);print(m.__file__)') 60000
             Check (($imp.Out | Select-Object -First 1) -eq '42' -and (Under ($imp.Out | Select-Object -Last 1) $venv)) "offline wheel from requirements.txt installed into the environment: $($imp.Out -join ' ') $($imp.Err -join ' ')"
-            $show = Invoke-Tool $venvPy @('-m', 'pip', 'show', 'rustpy-win-probe') 120000
-            Check (($show.Out -contains 'Version: 1.0')) "pip show rustpy-win-probe reports Version: 1.0"
+            $show = Invoke-Tool $venvPy @('-m', 'pip', 'show', 'rustphp-win-probe') 120000
+            Check (($show.Out -contains 'Version: 1.0')) "pip show rustphp-win-probe reports Version: 1.0"
             $pv = Invoke-Tool $venvPy @('-m', 'pip', '--version') 120000
             $pvLine = "$($pv.Out | Select-Object -First 1)"
             Check ($pv.Code -eq 0 -and $pvLine -match '^pip \d' -and ($pvLine.ToLowerInvariant().Contains((Norm $venv)))) "pip --version runs from the environment: $pvLine"
-            Check ("$($s.pip_version.stdout)".Trim() -eq $pvLine.Trim()) "RustPy saw the same pip: $($s.pip_version.stdout)"
+            Check ("$($s.pip_version.stdout)".Trim() -eq $pvLine.Trim()) "RustPHP saw the same pip: $($s.pip_version.stdout)"
         }
 
         $s = Step $ir 'existing_virtualenv'
@@ -257,7 +257,7 @@ if (-not $Python -or -not (Test-Path -LiteralPath $Python)) {
         foreach ($sys in @($ir.system_interpreters)) {
             $p = $sys.name.Substring(7)
             $truth = Python-Version $p
-            Check ($sys.ok -and $sys.interpreter.version -eq $truth) "System interpreter / Reload paths: $p -> RustPy $($sys.interpreter.version) vs Windows $truth $($sys.error)"
+            Check ($sys.ok -and $sys.interpreter.version -eq $truth) "System interpreter / Reload paths: $p -> RustPHP $($sys.interpreter.version) vs Windows $truth $($sys.error)"
         }
         if (-not @($ir.system_interpreters).Count) { Note "FAIL  no system interpreter discovered"; $fails++ }
 
@@ -305,7 +305,7 @@ if (-not $Python -or -not (Test-Path -LiteralPath $Python)) {
     }
 }
 $catalogueAfter = if (Test-Path -LiteralPath $userCatalogue) { (Get-Item -LiteralPath $userCatalogue).LastWriteTimeUtc.Ticks } else { 0 }
-Check ($catalogueBefore -eq $catalogueAfter) "your own RustPy interpreter catalogue ($userCatalogue) was not touched"
+Check ($catalogueBefore -eq $catalogueAfter) "your own RustPHP interpreter catalogue ($userCatalogue) was not touched"
 Note ""
 
 # ============================================================================
@@ -334,7 +334,7 @@ function Redirect-Reason([string]$browser, [string]$debugger) {
     elseif ($d -match '^(.*?\.exe)') { $exe = $Matches[1] }
     else { $exe = ($d -split '\s+')[0] }
     $exe = Split-Path -Leaf $exe
-    return "$browser launches are redirected by $exe (Image File Execution Options); RustPy cannot open pages in $browser on this machine."
+    return "$browser launches are redirected by $exe (Image File Execution Options); RustPHP cannot open pages in $browser on this machine."
 }
 $browsers = [ordered]@{ Edge = @('msedge.exe', 'Microsoft\Edge\Application\msedge.exe'); Chrome = @('chrome.exe', 'Google\Chrome\Application\chrome.exe'); Firefox = @('firefox.exe', 'Mozilla Firefox\firefox.exe') }
 $truth = @{}
@@ -368,12 +368,12 @@ foreach ($k in 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F301722
 }
 Note "WebView2 runtime: $(if ($wv2) { $wv2 } else { 'not found' })"
 
-$rustpyExe = Join-Path $here 'rustpy.exe'
+$rustphpExe = Join-Path $here 'rustphp.exe'
 $bArgs = @('--work', (Join-Path $tmp 'browser'))
 if ($Gui) {
-    if (Test-Path $rustpyExe) { $bArgs += @('--gui', $rustpyExe) } else { Note "FAIL  -Gui needs rustpy.exe next to this script"; $fails++ }
+    if (Test-Path $rustphpExe) { $bArgs += @('--gui', $rustphpExe) } else { Note "FAIL  -Gui needs rustphp.exe next to this script"; $fails++ }
 }
-Note "Opening pages in headless browsers through RustPy's launcher$(if ($Gui) { ' and the RustPy window (WebView2 preview, ~20 s)' })..."
+Note "Opening pages in headless browsers through RustPHP's launcher$(if ($Gui) { ' and the RustPHP window (WebView2 preview, ~20 s)' })..."
 Note "(each browser has 60 s to load the page and 20 s to stop; the whole step is capped at 5 minutes)"
 $br = Invoke-Helper 'windows_browser_acceptance.exe' $bArgs 300000
 $fullReport['browsers'] = $br
@@ -382,9 +382,9 @@ if ($br) {
         $d = $br.detection.$name
         if ($truth[$name].Count) {
             $hit = $false; foreach ($t in $truth[$name]) { if (Same $t $d.program) { $hit = $true } }
-            Check ($d.exists -and $hit) "$name detected: RustPy resolves '$($d.configured)' to $($d.program)"
+            Check ($d.exists -and $hit) "$name detected: RustPHP resolves '$($d.configured)' to $($d.program)"
         } else {
-            Check (-not $d.exists) "$name not installed and RustPy does not invent it ($($d.program))"
+            Check (-not $d.exists) "$name not installed and RustPHP does not invent it ($($d.program))"
         }
     }
     Check ("$($br.system_plan)".StartsWith('Ok(System(')) "System browser entry hands the URL to Windows: $($br.system_plan)"
@@ -416,17 +416,17 @@ if ($br) {
     if ($Gui) {
         $w = $br.webview2
         if (-not $wv2) { Note "note: WebView2 runtime not found in the registry; the preview needs it" }
-        Check ($w.loaded -and $w.javascript -and $w.stylesheet) "WebView2 built-in preview in the RustPy window loaded the page, ran JavaScript, applied CSS ($($w.load_ms) ms, UA: $($w.user_agent)) $($w.error)"
+        Check ($w.loaded -and $w.javascript -and $w.stylesheet) "WebView2 built-in preview in the RustPHP window loaded the page, ran JavaScript, applied CSS ($($w.load_ms) ms, UA: $($w.user_agent)) $($w.error)"
         Check ("$($w.user_agent)" -match 'Edg/') "the built-in preview is the Edge WebView2 engine"
-        Check ($w.user_data_in_system_dir -and -not $w.user_data_beside_exe) "WebView2 keeps its data in RustPy's system folder, not beside rustpy.exe"
-        Check (-not $w.killed_after_timeout) "the RustPy window closed itself after the check (exit $($w.exit))"
+        Check ($w.user_data_in_system_dir -and -not $w.user_data_beside_exe) "WebView2 keeps its data in RustPHP's system folder, not beside rustphp.exe"
+        Check (-not $w.killed_after_timeout) "the RustPHP window closed itself after the check (exit $($w.exit))"
         if (-not $w.loaded) { foreach ($l in @($w.log)) { Note "  log: $l" } }
         $orphans = Processes-Matching (Join-Path $tmp 'browser')
-        $orphans = @($orphans | Where-Object { $_.Name -match 'rustpy|msedgewebview2' })
-        Check (-not $orphans.Count) "no RustPy or WebView2 process left ($($orphans.Count))"
+        $orphans = @($orphans | Where-Object { $_.Name -match 'rustphp|msedgewebview2' })
+        Check (-not $orphans.Count) "no RustPHP or WebView2 process left ($($orphans.Count))"
         foreach ($p in $orphans) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {} }
     } else {
-        Skip "WebView2 built-in preview (run again with -Gui; it opens the RustPy window for about 20 seconds)"
+        Skip "WebView2 built-in preview (run again with -Gui; it opens the RustPHP window for about 20 seconds)"
     }
 }
 Note ""
@@ -435,7 +435,7 @@ Note ""
 Note "== 3. MSI package =="
 $wix = Get-Command wix -ErrorAction SilentlyContinue
 $dotnet = Get-Command dotnet -ErrorAction SilentlyContinue
-$wxs = Join-Path $here 'rustpy.wxs'
+$wxs = Join-Path $here 'rustphp.wxs'
 $notices = Join-Path $here 'THIRD-PARTY-NOTICES.txt'
 if (-not $wix) {
     if ($dotnet) {
@@ -443,8 +443,8 @@ if (-not $wix) {
     } else {
         Skip "WiX and the .NET SDK are not installed. Install them with:  winget install Microsoft.DotNet.SDK.8   then   dotnet tool install --global wix --version 5.0.2   (new PowerShell window, then run this script again)"
     }
-} elseif (-not (Test-Path $rustpyExe) -or -not (Test-Path $wxs)) {
-    Note "FAIL  rustpy.exe or rustpy.wxs missing from the pack"; $fails++
+} elseif (-not (Test-Path $rustphpExe) -or -not (Test-Path $wxs)) {
+    Note "FAIL  rustphp.exe or rustphp.wxs missing from the pack"; $fails++
 } else {
     $wixVersion = "$((Invoke-Tool $wix.Source @('--version')).Out | Select-Object -First 1)"
     Note "WiX: $($wix.Source) $wixVersion"
@@ -452,9 +452,9 @@ if (-not $wix) {
     if (Test-Path $packInfo) { foreach ($l in Get-Content $packInfo) { if ($l -match '^version:\s*(\S+)') { $version = ($Matches[1] -split '[-+]')[0] } } }
     $msiDir = Join-Path $tmp 'msi'
     New-Item -ItemType Directory -Force $msiDir | Out-Null
-    $marker = Join-Path $msiDir 'rustpy-install.kind'
+    $marker = Join-Path $msiDir 'rustphp-install.kind'
     Set-Content -LiteralPath $marker -Value 'msi' -Encoding Ascii
-    $msiPath = Join-Path $msiDir "rustpy-$version-windows-x64.msi"
+    $msiPath = Join-Path $msiDir "rustphp-$version-windows-x64.msi"
     # The feature-selection UI comes from the WixToolset.UI.wixext extension, which must
     # match the WiX version. Use a global copy when there is one; otherwise add it to the
     # temporary folder only (wix extension add without -g), so nothing outside it changes.
@@ -470,7 +470,7 @@ if (-not $wix) {
     $build = Invoke-Tool $wix.Source @('build', $wxs, '-ext', $uiExt, '-arch', 'x64', '-d', "Version=$version", '-d', "BinDir=$here", '-d', "Marker=$marker", '-d', "Notices=$notices", '-o', $msiPath) 600000 -WorkDir $msiDir
     $build.Out + $build.Err | Out-File -Encoding utf8 (Join-Path $msiDir 'build.txt')
     $built = ($build.Code -eq 0 -and (Test-Path -LiteralPath $msiPath))
-    Check $built "wix build rustpy.wxs -ext $uiExt -> $(Split-Path -Leaf $msiPath) (exit $($build.Code)) $(($build.Out + $build.Err | Select-Object -Last 4) -join ' | ')"
+    Check $built "wix build rustphp.wxs -ext $uiExt -> $(Split-Path -Leaf $msiPath) (exit $($build.Code)) $(($build.Out + $build.Err | Select-Object -Last 4) -join ' | ')"
     if (-not $built -and (($build.Out + $build.Err) -join ' ') -match 'EULA|OSMF') {
         Note "  this WiX release requires accepting its EULA; to stay on WiX 5 run:  dotnet tool update --global wix --version 5.0.2"
     }
@@ -518,7 +518,7 @@ if (-not $wix) {
             $ext = @('py', 'pyi', 'ipynb' | Where-Object { $e = $_; @($regKeys | Where-Object { $_ -match ('(^|\\)\.' + $e + '$') }).Count -gt 0 })
             Check ($ext.Count -eq 3) "file associations in the package (Registry table class keys): .$($ext -join ', .')"
             $files = & $query 'SELECT `FileName` FROM `File`'
-            Check (@($files | Where-Object { $_ -match 'rustpy\.exe' }).Count -eq 1) "rustpy.exe is in the File table ($($files -join ', '))"
+            Check (@($files | Where-Object { $_ -match 'rustphp\.exe' }).Count -eq 1) "rustphp.exe is in the File table ($($files -join ', '))"
             $shortcuts = & $query 'SELECT `Name` FROM `Shortcut`'
             Check (@($shortcuts).Count -ge 1) "Start menu shortcut in the package ($($shortcuts -join ', '))"
 
@@ -538,16 +538,16 @@ if (-not $wix) {
             Check (-not $missingCond.Count) "convenience properties disable the features (Condition table: $($conditions -join '; '))"
             # Each resource belongs to the right feature.
             $regFeat = @(& $query 'SELECT `Registry`.`Key`, `FeatureComponents`.`Feature_` FROM `Registry`, `FeatureComponents` WHERE `Registry`.`Component_` = `FeatureComponents`.`Component_`' 2)
-            $wrongAssoc = @($regFeat | Where-Object { $k, $f = $_ -split '\|'; ($k -match '(^|\\)(\.(py|pyi|ipynb)|RustPy\.(Python|PythonStub|Notebook))(\\|$)') -and $f -ne 'FileAssociations' })
+            $wrongAssoc = @($regFeat | Where-Object { $k, $f = $_ -split '\|'; ($k -match '(^|\\)(\.(py|pyi|ipynb)|RustPHP\.(Python|PythonStub|Notebook))(\\|$)') -and $f -ne 'FileAssociations' })
             $assocRows = @($regFeat | Where-Object { ($_ -split '\|')[0] -match '(^|\\)\.(py|pyi|ipynb)$' })
             Check ($assocRows.Count -ge 3 -and -not $wrongAssoc.Count) "the .py/.pyi/.ipynb associations and ProgIds belong to FileAssociations $(if ($wrongAssoc.Count) { "(wrong: $($wrongAssoc -join ', '))" })"
-            $menuRows = @($regFeat | Where-Object { ($_ -split '\|')[0] -match '\\shell\\RustPy(\\|$)' })
+            $menuRows = @($regFeat | Where-Object { ($_ -split '\|')[0] -match '\\shell\\RustPHP(\\|$)' })
             Check ($menuRows.Count -ge 6 -and -not @($menuRows | Where-Object { ($_ -split '\|')[1] -ne 'ContextMenu' }).Count) "the Explorer context menu keys belong to ContextMenu ($($menuRows.Count) values)"
             $envRows = @(& $query 'SELECT `Environment`.`Name`, `FeatureComponents`.`Feature_` FROM `Environment`, `FeatureComponents` WHERE `Environment`.`Component_` = `FeatureComponents`.`Component_`' 2)
             Check ($envRows.Count -ge 1 -and -not @($envRows | Where-Object { ($_ -split '\|')[1] -ne 'AddToPath' }).Count) "the PATH entry belongs to AddToPath ($($envRows -join ', '))"
             $coreRows = @(& $query 'SELECT `Shortcut`.`Name`, `FeatureComponents`.`Feature_` FROM `Shortcut`, `FeatureComponents` WHERE `Shortcut`.`Component_` = `FeatureComponents`.`Component_`' 2)
             $coreRows += @(& $query 'SELECT `File`.`FileName`, `FeatureComponents`.`Feature_` FROM `File`, `FeatureComponents` WHERE `File`.`Component_` = `FeatureComponents`.`Component_`' 2)
-            Check ($coreRows.Count -ge 2 -and -not @($coreRows | Where-Object { ($_ -split '\|')[-1] -ne 'Core' }).Count) "rustpy.exe, the notices and the Start menu shortcut belong to Core ($($coreRows -join ', '))"
+            Check ($coreRows.Count -ge 2 -and -not @($coreRows | Where-Object { ($_ -split '\|')[-1] -ne 'Core' }).Count) "rustphp.exe, the notices and the Start menu shortcut belong to Core ($($coreRows -join ', '))"
             $dialogs = @(& $query 'SELECT `Dialog` FROM `Dialog`')
             Check (@($dialogs | Where-Object { $_ -eq 'CustomizeDlg' }).Count -eq 1) "interactive installs offer the feature tree (CustomizeDlg in the Dialog table)"
         } catch { Note "FAIL  could not inspect the MSI tables: $_"; $fails++ }
@@ -559,7 +559,7 @@ if (-not $wix) {
         }
 
         # ---- per-user install / uninstall into the temporary folder ----
-        $upgradeCode = '{418E653B-A5FC-4AA9-82F3-25A3AADF7EA4}'
+        $upgradeCode = '{F1F533A1-AFA3-4A00-9383-6475058107D9}'
         $installer = New-Object -ComObject WindowsInstaller.Installer
         $related = { @($installer.RelatedProducts($upgradeCode)) }
         # Windows Installer feature state of the installed product: 3 local, 2 absent.
@@ -570,36 +570,36 @@ if (-not $wix) {
             return [int]$installer.GetType().InvokeMember('FeatureState', 'GetProperty', $null, $installer, [object[]]@([string]$pc, [string]$feature))
         }
         $classes = 'HKCU:\Software\Classes'
-        $progIds = @("$classes\RustPy.Python", "$classes\RustPy.PythonStub", "$classes\RustPy.Notebook")
-        $menuKeys = @("$classes\*\shell\RustPy", "$classes\Directory\shell\RustPy", "$classes\Directory\Background\shell\RustPy")
-        $owned = @("HKCU:\Software\RustPy", "$classes\Applications\rustpy.exe") + $menuKeys + $progIds
+        $progIds = @("$classes\RustPHP.Python", "$classes\RustPHP.PythonStub", "$classes\RustPHP.Notebook")
+        $menuKeys = @("$classes\*\shell\RustPHP", "$classes\Directory\shell\RustPHP", "$classes\Directory\Background\shell\RustPHP")
+        $owned = @("HKCU:\Software\RustPHP", "$classes\Applications\rustphp.exe") + $menuKeys + $progIds
         $assoc = @("$classes\.py", "$classes\.pyi", "$classes\.ipynb")
         $assocSub = @('Software\Classes\.py', 'Software\Classes\.pyi', 'Software\Classes\.ipynb')
         $assocSnapshot = { @($assocSub | ForEach-Object { Registry-Snapshot $_ }) -join "`n" }
-        $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RustPy.lnk'
+        $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RustPHP.lnk'
         $blockers = @()
-        if ((& $related).Count) { $blockers += "a RustPy MSI is already installed" }
+        if ((& $related).Count) { $blockers += "a RustPHP MSI is already installed" }
         foreach ($k in $owned) { if (Test-Path -LiteralPath $k) { $blockers += "$k exists" } }
         if (Test-Path -LiteralPath $shortcut) { $blockers += "$shortcut exists" }
         $assocBlockers = @($assoc | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { "$_ exists" })
-        $installDir = Join-Path $tmp 'msi-install\RustPy'
+        $installDir = Join-Path $tmp 'msi-install\RustPHP'
         $manual = "msiexec /i `"$msiPath`" /qn INSTALLFOLDER=`"$installDir`""
         $manualNoAssoc = "$manual ASSOCIATE_FILES=0 CONTEXT_MENU=0"
-        $exeInstalled = Join-Path $installDir 'rustpy.exe'
+        $exeInstalled = Join-Path $installDir 'rustphp.exe'
         # Installs with extra msiexec properties; checks what every install must create.
         $install = {
             param([string[]]$props, [string]$log, [string]$what)
             $script:msiInstalled = $true
             $inst = Start-Process msiexec.exe -ArgumentList (@('/i', "`"$msiPath`"", '/qn', '/norestart', "INSTALLFOLDER=`"$installDir`"") + $props + @('/l*v', "`"$msiDir\$log`"")) -Wait -PassThru
             Check ($inst.ExitCode -eq 0) "msiexec /i $($props -join ' ') ($what; per user, silent, into the temporary folder): exit $($inst.ExitCode)"
-            Check (Test-Path -LiteralPath $exeInstalled) "rustpy.exe installed at $exeInstalled"
+            Check (Test-Path -LiteralPath $exeInstalled) "rustphp.exe installed at $exeInstalled"
             Check ((& $related).Count -eq 1) "the product is registered with Windows Installer"
             Check ((& $featureState 'Core') -eq 3) "feature Core is installed (state $(& $featureState 'Core'))"
-            $kind = (Get-ItemProperty -LiteralPath 'HKCU:\Software\RustPy' -ErrorAction SilentlyContinue).InstallKind
-            Check ($kind -eq 'msi') "HKCU\Software\RustPy InstallKind = $kind"
+            $kind = (Get-ItemProperty -LiteralPath 'HKCU:\Software\RustPHP' -ErrorAction SilentlyContinue).InstallKind
+            Check ($kind -eq 'msi') "HKCU\Software\RustPHP InstallKind = $kind"
             Check (Test-Path -LiteralPath $shortcut) "Start menu shortcut created"
-            $openWith = (Get-Item -LiteralPath "$classes\Applications\rustpy.exe\shell\open\command" -ErrorAction SilentlyContinue).GetValue('')
-            Check ("$openWith".ToLowerInvariant().Contains((Norm $exeInstalled))) "RustPy is registered for 'Open with' lists: $openWith"
+            $openWith = (Get-Item -LiteralPath "$classes\Applications\rustphp.exe\shell\open\command" -ErrorAction SilentlyContinue).GetValue('')
+            Check ("$openWith".ToLowerInvariant().Contains((Norm $exeInstalled))) "RustPHP is registered for 'Open with' lists: $openWith"
             $pathNow = $envKey.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
             Check ("$pathNow".ToLowerInvariant().Contains((Norm $installDir))) "the install folder was appended to your user PATH (AddToPath state $(& $featureState 'AddToPath'))"
         }
@@ -611,7 +611,7 @@ if (-not $wix) {
             $script:msiInstalled = ($un.ExitCode -ne 0)
             Check ((& $related).Count -eq 0) "the product is no longer registered"
             $leftKeys = @($owned | Where-Object { Test-Path -LiteralPath $_ })
-            Check (-not $leftKeys.Count) "all RustPy registry keys removed ($($leftKeys -join ', '))"
+            Check (-not $leftKeys.Count) "all RustPHP registry keys removed ($($leftKeys -join ', '))"
             # Antivirus scanning the freshly installed exe can hold the folder briefly.
             for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $installDir); $i++) { Start-Sleep -Milliseconds 500 }
             $leftFiles = @(Get-ChildItem -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($installDir.Length) })
@@ -650,7 +650,7 @@ if (-not $wix) {
             Check ($assocDuring -ceq $assocBefore) "HKCU .py/.pyi/.ipynb keys untouched by the install (default values and subkeys compared)"
             if ($assocDuring -cne $assocBefore) { Note "  before: $($assocBefore -replace "`n", ' ; ')"; Note "  after:  $($assocDuring -replace "`n", ' ; ')" }
             $presentProg = @($progIds | Where-Object { Test-Path -LiteralPath $_ })
-            Check (-not $presentProg.Count) "no RustPy ProgId registered ($($presentProg -join ', '))"
+            Check (-not $presentProg.Count) "no RustPHP ProgId registered ($($presentProg -join ', '))"
             $presentMenu = @($menuKeys | Where-Object { Test-Path -LiteralPath $_ })
             Check (-not $presentMenu.Count) "no Explorer context menu entry added ($($presentMenu -join ', '))"
             & $uninstall 'uninstall-no-assoc.log'
@@ -663,11 +663,11 @@ if (-not $wix) {
                 & $install @() 'install.log' 'all features'
                 Check ((& $featureState 'FileAssociations') -eq 3 -and (& $featureState 'ContextMenu') -eq 3) "feature states: FileAssociations $(& $featureState 'FileAssociations'), ContextMenu $(& $featureState 'ContextMenu') (3 = local)"
                 $pyProg = (Get-Item -LiteralPath "$classes\.py" -ErrorAction SilentlyContinue).GetValue('')
-                Check ($pyProg -eq 'RustPy.Python') ".py is associated with RustPy.Python ($pyProg)"
-                $openCmd = (Get-Item -LiteralPath "$classes\RustPy.Python\shell\open\command" -ErrorAction SilentlyContinue).GetValue('')
-                Check ("$openCmd".ToLowerInvariant().Contains((Norm $exeInstalled))) ".py open command runs the installed rustpy.exe: $openCmd"
-                $ctx = (Get-Item -LiteralPath "$classes\*\shell\RustPy\command" -ErrorAction SilentlyContinue).GetValue('')
-                Check ("$ctx".ToLowerInvariant().Contains((Norm $exeInstalled))) "Explorer context menu 'Open with RustPy': $ctx"
+                Check ($pyProg -eq 'RustPHP.Python') ".py is associated with RustPHP.Python ($pyProg)"
+                $openCmd = (Get-Item -LiteralPath "$classes\RustPHP.Python\shell\open\command" -ErrorAction SilentlyContinue).GetValue('')
+                Check ("$openCmd".ToLowerInvariant().Contains((Norm $exeInstalled))) ".py open command runs the installed rustphp.exe: $openCmd"
+                $ctx = (Get-Item -LiteralPath "$classes\*\shell\RustPHP\command" -ErrorAction SilentlyContinue).GetValue('')
+                Check ("$ctx".ToLowerInvariant().Contains((Norm $exeInstalled))) "Explorer context menu 'Open with RustPHP': $ctx"
                 & $uninstall 'uninstall.log'
                 $leftAssoc = @($assoc | Where-Object { Test-Path -LiteralPath $_ })
                 Check (-not $leftAssoc.Count) "the .py/.pyi/.ipynb associations removed ($($leftAssoc -join ', '))"

@@ -1,29 +1,29 @@
 #!/usr/bin/env bash
 # Builds an RPM package (Fedora, RHEL, openSUSE) with cargo-generate-rpm
 # (https://github.com/cat-in-136/cargo-generate-rpm) from the [package.metadata.generate-rpm]
-# section of crates/rustpy/Cargo.toml:
-#   /usr/bin/rustpy
-#   /usr/share/applications/rustpy.desktop
-#   /usr/share/icons/hicolor/scalable/apps/rustpy.svg
-#   /usr/share/metainfo/dev.rustpy.RustPy.metainfo.xml
-#   /usr/share/mime/packages/rustpy.xml
+# section of crates/rustphp/Cargo.toml:
+#   /usr/bin/rustphp
+#   /usr/share/applications/rustphp.desktop
+#   /usr/share/icons/hicolor/scalable/apps/rustphp.svg
+#   /usr/share/metainfo/dev.rustphp.RustPHP.metainfo.xml
+#   /usr/share/mime/packages/rustphp.xml
 # Requires: libxkbcommon.so.0, libodbc.so.2 and other linked libraries.
 # Source builds need unixODBC-devel; the runtime must provide libodbc.so.2.
 # Recommends: python3, libxkbcommon-x11, libEGL or libGL.
 #
 # Usage: packaging/linux/build-rpm.sh [--no-build] [--no-strip] [--target TRIPLE] [--out DIR]
 #   --no-build        package the existing release binary instead of running
-#                     `cargo build --locked --release -p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}"` first
+#                     `cargo build --locked --release -p rustphp --features "${RUSTPHP_RELEASE_FEATURES-native-web-preview}"` first
 #   --no-strip        keep the debug info (the release profile has debug = 1)
-#   --target TRIPLE   package target/TRIPLE/release/rustpy, e.g. aarch64-unknown-linux-gnu
+#   --target TRIPLE   package target/TRIPLE/release/rustphp, e.g. aarch64-unknown-linux-gnu
 #   --out DIR         output directory (default: <target dir>/generate-rpm)
 #
 # The binary is copied to <target dir>/rpm-staging and stripped there, so
-# target/release/rustpy keeps its debug info. A pre-release version such as 0.3.0-eap.1
+# target/release/rustphp keeps its debug info. A pre-release version such as 0.3.0-eap.1
 # becomes the RPM version 0.3.0~eap.1, which sorts before 0.3.0.
 #
 # Requires cargo-generate-rpm (installed with `cargo install cargo-generate-rpm --locked`
-# when missing); rpm is not needed. Output: DIR/rustpy-<version>-1.<arch>.rpm (printed at
+# when missing); rpm is not needed. Output: DIR/rustphp-<version>-1.<arch>.rpm (printed at
 # the end). CARGO_TARGET_DIR is honoured.
 set -euo pipefail
 
@@ -71,25 +71,25 @@ fi
 
 if ((BUILD)); then
   if [[ -n $TARGET ]]; then
-    cargo build --locked --release -p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}" --target "$TARGET"
+    cargo build --locked --release -p rustphp --features "${RUSTPHP_RELEASE_FEATURES-native-web-preview}" --target "$TARGET"
   else
-    cargo build --locked --release -p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}"
+    cargo build --locked --release -p rustphp --features "${RUSTPHP_RELEASE_FEATURES-native-web-preview}"
   fi
 fi
 if [[ -n $TARGET ]]; then
-  BIN="$TARGET_DIR/$TARGET/release/rustpy"
+  BIN="$TARGET_DIR/$TARGET/release/rustphp"
 else
-  BIN="$TARGET_DIR/release/rustpy"
+  BIN="$TARGET_DIR/release/rustphp"
 fi
 [[ -x $BIN ]] || die "release binary not found: $BIN (run without --no-build)"
 
-# cargo-generate-rpm reads `target/release/rustpy` from --target-dir: point it at a staging
+# cargo-generate-rpm reads `target/release/rustphp` from --target-dir: point it at a staging
 # directory with a stripped copy.
 STAGE="$TARGET_DIR/rpm-staging"
 STAGE_BIN_DIR="$STAGE/${TARGET:+$TARGET/}release"
 rm -rf -- "$STAGE"
 install -d "$STAGE_BIN_DIR"
-install -m 755 "$BIN" "$STAGE_BIN_DIR/rustpy"
+install -m 755 "$BIN" "$STAGE_BIN_DIR/rustphp"
 if ((STRIP)); then
   STRIP_TOOL="strip"
   case "$TARGET" in
@@ -97,13 +97,13 @@ if ((STRIP)); then
     x86_64-*) [[ $(uname -m) == x86_64 ]] || STRIP_TOOL=x86_64-linux-gnu-strip ;;
   esac
   if command -v "$STRIP_TOOL" >/dev/null 2>&1; then
-    "$STRIP_TOOL" --strip-debug "$STAGE_BIN_DIR/rustpy"
+    "$STRIP_TOOL" --strip-debug "$STAGE_BIN_DIR/rustphp"
   else
     echo "build-rpm: note: $STRIP_TOOL not found; packaging the binary with its debug info" >&2
   fi
 fi
 
-ARGS=(-p crates/rustpy --target-dir "$STAGE" -o "$OUT")
+ARGS=(-p crates/rustphp --target-dir "$STAGE" -o "$OUT")
 if [[ -n $TARGET ]]; then
   ARGS+=(--target "$TARGET")
   ARCH="${TARGET%%-*}"
@@ -117,7 +117,7 @@ if [[ $RPM_VERSION != "$VERSION" ]]; then
   ARGS+=("--metadata-overwrite=$STAGE/version.toml")
 fi
 mkdir -p -- "$OUT"
-RPM="$OUT/rustpy-$RPM_VERSION-1.$ARCH.rpm"
+RPM="$OUT/rustphp-$RPM_VERSION-1.$ARCH.rpm"
 rm -f -- "$RPM"
 cargo generate-rpm "${ARGS[@]}"
 [[ -f $RPM ]] || die "cargo generate-rpm did not write $RPM"

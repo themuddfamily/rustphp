@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """usage: scripts/dev/merge_struct_fields.py FILE PREFIX  (run from the repository root during a merge)
 
-Example: scripts/dev/merge_struct_fields.py crates/rustpy-ui/src/app.rs "let mut app = Self {"
+Example: scripts/dev/merge_struct_fields.py crates/rustphp-ui/src/app.rs "let mut app = Self {"
 
 Resolves a conflict hunk whose sides are each one line starting with PREFIX (e.g. a struct
 literal `let mut app = Self {`), by three-way merging the comma-separated `field: value` list

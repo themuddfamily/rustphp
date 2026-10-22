@@ -23,10 +23,10 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Native graphics and embedded WebKitGTK dependencies
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev unixodbc-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm dpkg-dev
-      - run: cargo build --locked --release -p rustpy --target ${{ matrix.target }} --features native-web-preview
+      - run: cargo build --locked --release -p rustphp --target ${{ matrix.target }} --features native-web-preview
       - name: Linux archive and native packages
         env:
-          RUSTPY_NO_BUILD: '1'
+          RUSTPHP_NO_BUILD: '1'
         run: |
           packaging/linux/build-tar.sh '${{ matrix.target }}'
           packaging/linux/build-appimage.sh --no-build --target '${{ matrix.target }}'
@@ -61,7 +61,7 @@ jobs:
           packaging/windows/build-msi.ps1 -Target '${{ matrix.target }}' -NoBuild
           Get-ChildItem target/windows -File | Where-Object Extension -in '.exe','.msi','.zip' | ForEach-Object { $h=(Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(); "$h  $($_.Name)" } | Set-Content target/windows/SHA256SUMS
       # Microsoft Store package: unsigned (the Store signs it), identity placeholders from
-      # packaging/windows/msix/identity.env unless the RUSTPY_MSIX_* variables are set
+      # packaging/windows/msix/identity.env unless the RUSTPHP_MSIX_* variables are set
       # from the Partner Center product identity. makeappx comes with the runner's SDK.
       - name: MSIX package (Microsoft Store)
         shell: pwsh

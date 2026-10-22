@@ -15,12 +15,12 @@ if(-not $OutDir){$OutDir=Join-Path $TargetDir "windows"}
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 Push-Location $Root
 try {
- if(-not $NoBuild){ & cargo build --locked --release -p rustpy --target $Target --features native-web-preview; if($LASTEXITCODE){throw "Cargo failed"} }
+ if(-not $NoBuild){ & cargo build --locked --release -p rustphp --target $Target --features native-web-preview; if($LASTEXITCODE){throw "Cargo failed"} }
  $BinDir=Join-Path $TargetDir "$Target\release"
- $Marker=Join-Path $OutDir "rustpy-install.kind"
+ $Marker=Join-Path $OutDir "rustphp-install.kind"
  Set-Content -LiteralPath $Marker -Value 'msi' -Encoding Ascii
  $Extensions=(& wix extension list -g) -join "`n"
  if($Extensions -notmatch 'WixToolset\.UI\.wixext'){throw "WixToolset.UI.wixext is not installed; run: wix extension add -g WixToolset.UI.wixext/5.0.2"}
- & wix build (Join-Path $PSScriptRoot "rustpy.wxs") -ext WixToolset.UI.wixext -arch $Arch -d "Version=$MsiVersion" -d "BinDir=$BinDir" -d "Marker=$Marker" -d "Notices=$(Join-Path $Root 'THIRD-PARTY-NOTICES.txt')" -o (Join-Path $OutDir "rustpy-$Version-windows-$Arch.msi")
+ & wix build (Join-Path $PSScriptRoot "rustphp.wxs") -ext WixToolset.UI.wixext -arch $Arch -d "Version=$MsiVersion" -d "BinDir=$BinDir" -d "Marker=$Marker" -d "Notices=$(Join-Path $Root 'THIRD-PARTY-NOTICES.txt')" -o (Join-Path $OutDir "rustphp-$Version-windows-$Arch.msi")
  if($LASTEXITCODE){throw "WiX failed"}
 } finally {Pop-Location}

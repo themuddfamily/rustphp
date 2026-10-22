@@ -1,7 +1,7 @@
 //! Original, bounded fixtures inspired by typing-spec categories. Not a claim
 //! to pass the complete upstream typing conformance suite.
-use rustpy_semantic::{db::Analysis, infer::Inferer};
-use rustpy_syntax::ast::{self, AstNode};
+use rustphp_semantic::{db::Analysis, infer::Inferer};
+use rustphp_syntax::ast::{self, AstNode};
 use std::path::Path;
 fn infer(source: &str) -> String {
     let db = Analysis::for_project(Path::new("/quality-conformance"));

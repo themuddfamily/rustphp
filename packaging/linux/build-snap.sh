@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds rustpy_<version>_<arch>.snap with snapcraft from packaging/linux/snap/snapcraft.yaml
+# Builds rustphp_<version>_<arch>.snap with snapcraft from packaging/linux/snap/snapcraft.yaml
 # (classic confinement, base core24).
 #
 # Usage: packaging/linux/build-snap.sh [--out DIR] [snapcraft options...]
@@ -10,7 +10,7 @@
 # snapcraft expects snap/snapcraft.yaml in the project root, so the script stages a copy of
 # the repository (without target/ and .git) in <target dir>/snap-staging with the file
 # there, and runs snapcraft in it. Install the result with
-#   sudo snap install --classic --dangerous <target dir>/snap/rustpy_<version>_<arch>.snap
+#   sudo snap install --classic --dangerous <target dir>/snap/rustphp_<version>_<arch>.snap
 #
 # Requires snapcraft (`sudo snap install snapcraft --classic`). CARGO_TARGET_DIR is honoured.
 set -euo pipefail

@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=RustPHP
+GenericName=Python IDE
+Comment=PyCharm-like Python IDE written in Rust
+Exec=rustphp %f
+TryExec=rustphp
+Icon=rustphp
+Terminal=false
+Categories=Development;IDE;
+Keywords=Python;IDE;Editor;Debugger;Jupyter;Rust;
+MimeType=text/x-python;text/x-python3;application/x-ipynb+json;
+StartupNotify=true
+StartupWMClass=rustphp
+Actions=new-empty-window;
+
+[Desktop Action new-empty-window]
+Name=New Empty Window
+Exec=rustphp --welcome

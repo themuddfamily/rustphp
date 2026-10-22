@@ -1,6 +1,6 @@
 # Getting started
 
-Open a directory from the welcome screen or pass it to the launcher. RustPy
+Open a directory from the welcome screen or pass it to the launcher. RustPHP
 tracks the project root separately from interpreter libraries, VCS roots and
 module content roots. Project Structure defines module SDK/language overrides;
 a run configuration can explicitly override the interpreter again.

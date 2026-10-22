@@ -1,0 +1,40 @@
+[package]
+name = "rustphp-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPHP IDE: Language Server Protocol server exposing the Python intelligence to other editors (`rustphp lsp`)"
+
+[dependencies]
+rustphp-core.workspace = true
+rustphp-text.workspace = true
+rustphp-syntax.workspace = true
+rustphp-semantic.workspace = true
+rustphp-analysis.workspace = true
+rustphp-refactor.workspace = true
+rustphp-format.workspace = true
+rustphp-search.workspace = true
+rustphp-highlight.workspace = true
+rustphp-settings.workspace = true
+rustphp-project.workspace = true
+rustphp-vcs.workspace = true
+rustphp-regex.workspace = true
+rustphp-spell.workspace = true
+rustphp-grammar.workspace = true
+rustphp-templates.workspace = true
+lsp-server.workspace = true
+lsp-types.workspace = true
+url.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+crossbeam-channel.workspace = true
+notify.workspace = true
+parking_lot.workspace = true
+rustc-hash.workspace = true
+log.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

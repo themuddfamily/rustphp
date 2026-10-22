@@ -1,4 +1,4 @@
-use rustpy_semantic::{db::Analysis, features::diagnostics};
+use rustphp_semantic::{db::Analysis, features::diagnostics};
 use std::path::Path;
 #[test]
 fn unresolved_reference_has_stable_identity_severity_range_and_message() {

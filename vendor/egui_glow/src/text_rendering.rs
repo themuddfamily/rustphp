@@ -14,7 +14,7 @@ struct Controls {
     editors: std::collections::HashSet<usize>,
 }
 fn key(ctx: &Context) -> egui::Id {
-    egui::Id::new(("rustpy-text-coverage", ctx.viewport_id()))
+    egui::Id::new(("rustphp-text-coverage", ctx.viewport_id()))
 }
 /// Start a viewport frame. Editor rectangles are registered as they are painted.
 pub fn begin_frame(ctx: &Context, ide: u8, editor: u8) {
@@ -68,9 +68,9 @@ pub fn prepare_shapes_for_viewport(
     mut shapes: Vec<ClippedShape>,
     opaque: bool,
 ) -> Vec<ClippedShape> {
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new("rustpy-glow-text-coverage"), true));
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("rustphp-glow-text-coverage"), true));
     let mut controls = ctx
-        .data(|data| data.get_temp::<Controls>(egui::Id::new(("rustpy-text-coverage", viewport))))
+        .data(|data| data.get_temp::<Controls>(egui::Id::new(("rustphp-text-coverage", viewport))))
         .unwrap_or_default();
     if !opaque {
         if controls.ide >= 2 {
@@ -184,7 +184,7 @@ mod tests {
         begin_frame(&ctx, 0, 0);
         ctx.data_mut(|data| {
             data.insert_temp(
-                egui::Id::new(("rustpy-text-coverage", child)),
+                egui::Id::new(("rustphp-text-coverage", child)),
                 Controls {
                     ide: 1,
                     ..Default::default()
@@ -213,7 +213,7 @@ mod tests {
         );
         assert_eq!(
             ctx.data(|data| data.get_temp::<Controls>(egui::Id::new((
-                "rustpy-text-coverage",
+                "rustphp-text-coverage",
                 egui::ViewportId::ROOT
             ))))
             .unwrap()

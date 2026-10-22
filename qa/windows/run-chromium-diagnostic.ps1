@@ -1,4 +1,4 @@
-# RustPy Windows diagnostic: why "Open in browser" with Edge/Chrome loads
+# RustPHP Windows diagnostic: why "Open in browser" with Edge/Chrome loads
 # nothing. Launches the same headless browser command in several ways (plain,
 # job objects with and without breakaway, the Run tool's session, ConPTY, the
 # fixed launcher session) and records, for each, whether the page was
@@ -39,7 +39,7 @@ function Note($line) { $summary.Add($line); Write-Host $line }
 # Console-mode guard: a child that leaves the console in another mode must
 # not break this window's line output.
 try {
-    Add-Type -Namespace RustPyQaDiag -Name ConsoleMode -MemberDefinition @'
+    Add-Type -Namespace RustPHPQaDiag -Name ConsoleMode -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetStdHandle(int n);
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool GetConsoleMode(System.IntPtr h, out uint mode);
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool SetConsoleMode(System.IntPtr h, uint mode);
@@ -52,14 +52,14 @@ function Save-ConsoleMode {
     try {
         foreach ($n in -10, -11, -12) {
             $m = [uint32]0
-            if ([RustPyQaDiag.ConsoleMode]::GetConsoleMode([RustPyQaDiag.ConsoleMode]::GetStdHandle($n), [ref]$m)) { $saved[$n] = $m }
+            if ([RustPHPQaDiag.ConsoleMode]::GetConsoleMode([RustPHPQaDiag.ConsoleMode]::GetStdHandle($n), [ref]$m)) { $saved[$n] = $m }
         }
     } catch {}
     return $saved
 }
 function Restore-ConsoleMode($saved) {
     if (-not $saved) { return }
-    try { foreach ($n in $saved.Keys) { [void][RustPyQaDiag.ConsoleMode]::SetConsoleMode([RustPyQaDiag.ConsoleMode]::GetStdHandle($n), $saved[$n]) } } catch {}
+    try { foreach ($n in $saved.Keys) { [void][RustPHPQaDiag.ConsoleMode]::SetConsoleMode([RustPHPQaDiag.ConsoleMode]::GetStdHandle($n), $saved[$n]) } } catch {}
 }
 function Quote-Arg([string]$a) {
     if ($a -and $a -notmatch '[\s"]') { return $a }
@@ -130,18 +130,18 @@ function Redirect-Reason([string]$browser, [string]$debugger) {
     elseif ($d -match '^(.*?\.exe)') { $exe = $Matches[1] }
     else { $exe = ($d -split '\s+')[0] }
     $exe = Split-Path -Leaf $exe
-    return "$browser launches are redirected by $exe (Image File Execution Options); RustPy cannot open pages in $browser on this machine."
+    return "$browser launches are redirected by $exe (Image File Execution Options); RustPHP cannot open pages in $browser on this machine."
 }
 
 $exe = Join-Path $here 'windows_chromium_diagnostic.exe'
-$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('rustpy-chromium-diag-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('rustphp-chromium-diag-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 $saved = Save-ConsoleMode
 try {
     $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
     $identity = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     $isAdmin = $identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    Note "RustPy Chromium launch diagnostic  $(Get-Date -Format s)"
+    Note "RustPHP Chromium launch diagnostic  $(Get-Date -Format s)"
     Note "Windows: $($os.Caption) $($os.Version) build $($os.BuildNumber); PowerShell $($PSVersionTable.PSVersion); elevated: $isAdmin"
     $fullReport.windows = [ordered]@{ caption = $os.Caption; version = $os.Version; build = $os.BuildNumber; elevated = $isAdmin }
     foreach ($b in @(

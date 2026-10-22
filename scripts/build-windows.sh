@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compile and package RustPy using Linux tools only.
+# Cross-compile and package RustPHP using Linux tools only.
 set -euo pipefail
 
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
@@ -15,10 +15,10 @@ One-time setup on Ubuntu/Debian:
   rustup target add x86_64-pc-windows-gnu
 
 Output (under CARGO_TARGET_DIR, or target/ by default):
-  windows-portable/rustpy.exe
-  rustpy-windows-x86_64.zip
+  windows-portable/rustphp.exe
+  rustphp-windows-x86_64.zip
 
-Extract the ZIP and run rustpy.exe on Windows. Python is needed to run Python
+Extract the ZIP and run rustphp.exe on Windows. Python is needed to run Python
 projects. Settings are stored in the user configuration directory; this does
 not bundle Python or make settings travel with the executable.
 EOF
@@ -50,20 +50,20 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc
 export AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
 
-cargo build --locked --release -p rustpy --target "$target"
+cargo build --locked --release -p rustphp --target "$target"
 
 package_dir="$CARGO_TARGET_DIR/windows-portable"
-archive="$CARGO_TARGET_DIR/rustpy-windows-x86_64.zip"
+archive="$CARGO_TARGET_DIR/rustphp-windows-x86_64.zip"
 mkdir -p "$package_dir"
 # Only remove files produced by this script, leaving other files alone.
-rm -f "$package_dir/rustpy.exe" "$package_dir/libgcc_s_seh-1.dll" \
+rm -f "$package_dir/rustphp.exe" "$package_dir/libgcc_s_seh-1.dll" \
     "$package_dir/libstdc++-6.dll" "$package_dir/libwinpthread-1.dll" \
     "$package_dir/THIRD-PARTY-NOTICES.txt"
-cp "$CARGO_TARGET_DIR/$target/release/rustpy.exe" "$package_dir/"
-x86_64-w64-mingw32-strip --strip-debug "$package_dir/rustpy.exe"
+cp "$CARGO_TARGET_DIR/$target/release/rustphp.exe" "$package_dir/"
+x86_64-w64-mingw32-strip --strip-debug "$package_dir/rustphp.exe"
 
 # Include MinGW runtime DLLs when imported, including their own dependencies.
-files=("$package_dir/rustpy.exe")
+files=("$package_dir/rustphp.exe")
 for ((i = 0; i < ${#files[@]}; i++)); do
     imports=$(x86_64-w64-mingw32-objdump -p "${files[i]}" | awk '/DLL Name:/ {print $3}')
     while read -r dll; do
@@ -89,7 +89,7 @@ files+=("$package_dir/THIRD-PARTY-NOTICES.txt")
 
 rm -f "$archive"
 (cd "$package_dir" && zip -j "$archive" "${files[@]}")
-echo "Windows executable: $package_dir/rustpy.exe"
+echo "Windows executable: $package_dir/rustphp.exe"
 echo "Portable ZIP: $archive"
 echo 'Imported DLLs:'
-x86_64-w64-mingw32-objdump -p "$package_dir/rustpy.exe" | awk '/DLL Name:/ {print "  " $3}'
+x86_64-w64-mingw32-objdump -p "$package_dir/rustphp.exe" | awk '/DLL Name:/ {print "  " $3}'

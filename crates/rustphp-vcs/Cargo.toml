@@ -1,0 +1,30 @@
+[package]
+name = "rustphp-vcs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPHP IDE: Git integration"
+
+[dependencies]
+rustphp-core.workspace = true
+rustphp-settings.workspace = true
+rustphp-net.workspace = true
+url.workspace = true
+rustphp-secrets.workspace = true
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+serde_json.workspace = true
+git2 = { workspace = true, features = ["ssh", "https"] }
+similar.workspace = true
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+roxmltree = "=0.20.0"
+chrono.workspace = true
+regex.workspace = true
+base64 = "=0.22.1"
+hmac = "=0.12.1"
+sha1 = "=0.10.7"
+
+[dev-dependencies]
+tempfile.workspace = true
