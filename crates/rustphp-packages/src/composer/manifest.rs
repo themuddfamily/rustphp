@@ -75,13 +75,18 @@ impl ComposerJson {
             obj.get(key)
                 .and_then(Value::as_object)
                 .map(|m| {
-                    m.iter()
+                    // Sorted, so the order does not depend on whether a crate in the build enables
+                    // serde_json's `preserve_order`.
+                    let mut pairs: Vec<(String, String)> = m
+                        .iter()
                         .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
-                        .collect()
+                        .collect();
+                    pairs.sort();
+                    pairs
                 })
                 .unwrap_or_default()
         };
-        let scripts = obj
+        let mut scripts: Vec<Script> = obj
             .get("scripts")
             .and_then(Value::as_object)
             .map(|m| {
@@ -101,6 +106,7 @@ impl ComposerJson {
                     .collect()
             })
             .unwrap_or_default();
+        scripts.sort_by(|a, b| a.name.cmp(&b.name));
         let mut psr4 = Vec::new();
         for (key, dev) in [("autoload", false), ("autoload-dev", true)] {
             let Some(map) = obj
@@ -127,6 +133,7 @@ impl ComposerJson {
                 });
             }
         }
+        psr4.sort_by(|a, b| (a.dev, &a.prefix).cmp(&(b.dev, &b.prefix)));
         Ok(ComposerJson {
             name: string("name"),
             description: string("description"),
