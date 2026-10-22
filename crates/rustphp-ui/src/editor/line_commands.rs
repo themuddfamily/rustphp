@@ -7,7 +7,7 @@ use rustphp_core::{Position, TextRange, TextSize};
 use rustphp_text::util::{indent_width, leading_whitespace, make_indent};
 use rustphp_text::Edit;
 
-use super::state::{map_offset, Caret, EditOptions, EditorState, LastOp};
+use super::state::{map_offset, Caret, EditOptions, EditorState, Language, LastOp};
 
 fn ts(n: usize) -> TextSize {
     TextSize::new(n as u32)
@@ -115,7 +115,17 @@ impl EditorState {
     /// language's block comment, or removes the block comment around it.
     /// Languages without block comments (Python) fall back to line comments.
     pub fn toggle_block_comment(&mut self) {
-        let Some((open, close)) = self.language.block_comment() else {
+        // PHP: a declaration line gets a PHPDoc stub; HTML regions use `<!-- -->`.
+        if self.language == Language::Php && self.php_insert_phpdoc_above() {
+            return;
+        }
+        let html = self.language == Language::Php && self.php_line_comment_prefix().is_none();
+        let block = if html {
+            Some(("<!--", "-->"))
+        } else {
+            self.language.block_comment()
+        };
+        let Some((open, close)) = block else {
             self.toggle_line_comment();
             return;
         };

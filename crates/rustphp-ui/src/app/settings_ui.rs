@@ -46,6 +46,8 @@ pub(super) enum SettingsPage {
     AutoImport,
     Breadcrumbs,
     SmartKeys,
+    /// Editor › General › Smart Keys › PHP.
+    SmartKeysPhp,
     EditorConsole,
     EditorTabs,
     GutterIcons,
@@ -176,6 +178,7 @@ impl SettingsPage {
             SettingsPage::AutoImport => "Editor › General › Auto Import",
             SettingsPage::Breadcrumbs => "Editor › General › Breadcrumbs",
             SettingsPage::SmartKeys => "Editor › General › Smart Keys",
+            SettingsPage::SmartKeysPhp => "Editor › General › Smart Keys › PHP",
             SettingsPage::EditorConsole => "Editor › General › Console",
             SettingsPage::EditorTabs => "Editor › General › Editor Tabs",
             SettingsPage::GutterIcons => "Editor › General › Gutter Icons",
@@ -298,6 +301,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("General/Auto Import", SettingsPage::AutoImport),
             ("General/Breadcrumbs", SettingsPage::Breadcrumbs),
             ("General/Smart Keys", SettingsPage::SmartKeys),
+            ("General/Smart Keys/PHP", SettingsPage::SmartKeysPhp),
             ("General/Console", SettingsPage::EditorConsole),
             ("General/Editor Tabs", SettingsPage::EditorTabs),
             ("General/Gutter Icons", SettingsPage::GutterIcons),
@@ -655,6 +659,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         | SettingsPage::AutoImport
         | SettingsPage::Breadcrumbs
         | SettingsPage::SmartKeys
+        | SettingsPage::SmartKeysPhp
         | SettingsPage::EditorConsole
         | SettingsPage::EditorTabs
         | SettingsPage::GutterIcons
@@ -1512,6 +1517,7 @@ impl IdeApp {
                     SettingsPage::Scopes => self.scope_settings_page(ui),
                     SettingsPage::EditorAppearance | SettingsPage::AutoImport | SettingsPage::Breadcrumbs | SettingsPage::SmartKeys | SettingsPage::EditorConsole | SettingsPage::EditorTabs | SettingsPage::GutterIcons | SettingsPage::PostfixCompletion | SettingsPage::FileEncodings | SettingsPage::FileTypes | SettingsPage::Copyright | SettingsPage::Duplicates | SettingsPage::Images | SettingsPage::LanguageInjections | SettingsPage::CodeVision | SettingsPage::StickyLines | SettingsPage::Emmet => self.editor_preferences_page(ui, self.settings_ui.page),
                     SettingsPage::EditorCodeEditing => self.editor_preferences_page(ui,SettingsPage::SmartKeys),
+                    SettingsPage::SmartKeysPhp => self.page_smart_keys_php(ui),
                     SettingsPage::EditorFolding => self.editor_folding_preferences(ui),
                     SettingsPage::SchemeGeneral => self.editor_color_section(ui,"General"),
                     SettingsPage::SchemeDefaults => self.editor_color_section(ui,"Language Defaults"),

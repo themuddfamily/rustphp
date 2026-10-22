@@ -6259,6 +6259,7 @@ dependencies = [
 name = "rustphp-text"
 version = "0.1.0"
 dependencies = [
+ "encoding_rs",
  "memchr",
  "pretty_assertions",
  "ropey",

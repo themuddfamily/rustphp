@@ -22,6 +22,8 @@ pub mod line_commands;
 pub mod method_separators;
 pub mod navigation_scroll;
 mod paste_format;
+pub mod php_editing;
+pub mod php_folding;
 pub mod paste_indent;
 pub(crate) mod preferences;
 pub mod python_indent;
