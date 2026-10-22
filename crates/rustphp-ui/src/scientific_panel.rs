@@ -6,7 +6,11 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
     Console(u64),
-    Debug { session: u64, epoch: u64 },
+    Debug {
+        session: u64,
+        epoch: u64,
+    },
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     Notebook(String),
     Snapshot,
 }

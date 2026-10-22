@@ -140,7 +140,9 @@ impl IdeApp {
                 restartable: true,
             });
         }
+        #[cfg(feature = "python")]
         let mut kernels = std::collections::HashSet::new();
+        #[cfg(feature = "python")]
         for tab in &self.tabs {
             if let Some(notebook) = &tab.notebook {
                 if let Some((id, state)) = notebook.service_snapshot() {

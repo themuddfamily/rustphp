@@ -219,7 +219,9 @@ impl IdeApp {
             self.interpreter_management.open = false;
             return;
         };
-        if self.interpreter_management.prompted.insert(root.clone()) && !root.join(".venv").exists()
+        if crate::PYTHON
+            && self.interpreter_management.prompted.insert(root.clone())
+            && !root.join(".venv").exists()
         {
             if let Some((_, manifest)) = manager::suggested_manager(&root) {
                 self.notify(

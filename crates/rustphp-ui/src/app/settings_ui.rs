@@ -103,9 +103,34 @@ pub(super) enum SettingsPage {
     WindowChrome,
     DataSharing,
     PathVariables,
+    PhpInterpreters,
+    PhpLanguageLevel,
 }
 
 impl SettingsPage {
+    /// Pages that only configure Python subsystems (interpreters, consoles,
+    /// SciView, Jupyter, Python frameworks and tools).
+    pub(super) fn python_only(self) -> bool {
+        matches!(
+            self,
+            SettingsPage::Interpreter
+                | SettingsPage::PythonStubs
+                | SettingsPage::PythonTools
+                | SettingsPage::PythonConsole
+                | SettingsPage::Scientific
+                | SettingsPage::Jupyter
+                | SettingsPage::Frameworks
+                | SettingsPage::ExternalDocumentation
+                | SettingsPage::Concurrency
+                | SettingsPage::Debugger
+                | SettingsPage::Coverage
+                | SettingsPage::Profiler
+        )
+    }
+    /// Whether this build shows the page (Python pages need the `python` feature).
+    pub(super) fn available(self) -> bool {
+        crate::PYTHON || !self.python_only()
+    }
     /// The page header (`Group › Page`) in the UI language.
     pub(super) fn title(self) -> &'static str {
         tr_static(match self {
@@ -145,7 +170,8 @@ impl SettingsPage {
             SettingsPage::Emmet => "Editor › Emmet",
 
             SettingsPage::EditorFont => "Editor › Font",
-            SettingsPage::ColorScheme => "Editor › Color Scheme › Python",
+            SettingsPage::ColorScheme if crate::PYTHON => "Editor › Color Scheme › Python",
+            SettingsPage::ColorScheme => "Editor › Color Scheme",
             SettingsPage::CodeStyle => "Editor › Code Style",
             SettingsPage::InlayHints => "Editor › Inlay Hints",
             SettingsPage::ReaderMode => "Editor › Reader Mode",
@@ -196,6 +222,8 @@ impl SettingsPage {
             SettingsPage::WindowChrome => "Appearance & Behavior › Menus, Toolbars and Window",
             SettingsPage::DataSharing => "Appearance & Behavior › System Settings › Data Sharing",
             SettingsPage::PathVariables => "Appearance & Behavior › Path Variables",
+            SettingsPage::PhpInterpreters => "PHP › CLI Interpreters",
+            SettingsPage::PhpLanguageLevel => "PHP › Language Level",
         })
     }
 }
@@ -283,6 +311,13 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("Python Interpreter", SettingsPage::Interpreter),
             ("Python Stubs", SettingsPage::PythonStubs),
             ("Project Structure", SettingsPage::ProjectStructure),
+        ],
+    ),
+    (
+        "PHP",
+        &[
+            ("CLI Interpreters", SettingsPage::PhpInterpreters),
+            ("Language Level", SettingsPage::PhpLanguageLevel),
         ],
     ),
     (
@@ -428,6 +463,8 @@ pub(super) struct SettingsUi {
     pub netsec: super::netsec_ui::NetsecUi,
     /// Appearance & Behavior › Path Variables.
     pub path_variables: super::path_variables_ui::PathVariablesPage,
+    /// PHP › CLI Interpreters and Language Level.
+    pub php: super::php_settings_ui::PhpSettingsPage,
 }
 
 /// What the Settings dialog can change in place: restored on Cancel.
@@ -808,6 +845,8 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::StartupTasks
         | SettingsPage::LiveTemplates
         | SettingsPage::Interpreter
+        | SettingsPage::PhpInterpreters
+        | SettingsPage::PhpLanguageLevel
         | SettingsPage::ProjectStructure
         | SettingsPage::FileTemplates => false,
     }
@@ -1323,6 +1362,9 @@ impl IdeApp {
             self.settings_ui.message = None;
             self.end_shortcut_capture();
         }
+        if !self.settings_ui.page.available() {
+            self.settings_ui.page = SettingsPage::Appearance;
+        }
         let frame = self.frame_count;
         let modified: Vec<SettingsPage> = match &self.settings_ui.snapshot {
             Some(s) => TREE
@@ -1368,7 +1410,7 @@ impl IdeApp {
                     let filter = self.settings_ui.search.trim().to_lowercase();
                     for (group, pages) in TREE {
                         if !filter.is_empty()&&self.dialog_workspace.prefs.search_sections.contains(*group){continue;}
-                        let visible: Vec<&(&str, SettingsPage)> = pages.iter().filter(|(name, page)| crate::i18n::matches_filter(name, &filter) || crate::i18n::matches_filter(group, &filter)||self.settings_option_matches(*page,&filter)).collect();
+                        let visible: Vec<&(&str, SettingsPage)> = pages.iter().filter(|(_, page)| page.available()).filter(|(name, page)| crate::i18n::matches_filter(name, &filter) || crate::i18n::matches_filter(group, &filter)||self.settings_option_matches(*page,&filter)).collect();
                         if visible.is_empty() {
                             continue;
                         }
@@ -1677,6 +1719,8 @@ impl IdeApp {
                     SettingsPage::WindowChrome => self.window_chrome_settings(ui),
                     SettingsPage::DataSharing => self.data_sharing_settings_page(ui),
                     SettingsPage::PathVariables => self.page_path_variables(ui),
+                    SettingsPage::PhpInterpreters => self.page_php_interpreters(ui),
+                    SettingsPage::PhpLanguageLevel => self.page_php_language_level(ui),
                 }
             });
         });
@@ -3889,6 +3933,26 @@ mod tests {
                 TREE.iter()
                     .any(|(_, pages)| pages.iter().any(|(_, p)| *p == page)),
                 "{page:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn python_settings_pages_follow_the_python_feature() {
+        for page in [
+            SettingsPage::Interpreter,
+            SettingsPage::PythonConsole,
+            SettingsPage::Jupyter,
+            SettingsPage::Scientific,
+        ] {
+            assert!(page.python_only(), "{page:?}");
+            assert_eq!(page.available(), crate::PYTHON, "{page:?}");
+        }
+        // Every group keeps at least one page in the PHP-only build.
+        for (group, pages) in TREE {
+            assert!(
+                pages.iter().any(|(_, page)| !page.python_only()),
+                "{group} would be empty without Python"
             );
         }
     }

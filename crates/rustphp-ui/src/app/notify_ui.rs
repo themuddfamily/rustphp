@@ -152,6 +152,10 @@ impl IdeApp {
 
     /// Something needs an interpreter and the project has none.
     pub(super) fn notify_no_interpreter(&mut self) {
+        if !crate::PYTHON {
+            self.set_status("No interpreter configured");
+            return;
+        }
         self.notify(
             NotificationKind::Warning,
             "Python Interpreter",
@@ -212,6 +216,9 @@ impl IdeApp {
     /// A pip task of the Python Packages tool window that failed. A New Project
     /// setup waiting for its `pip install -r` reports the failure itself.
     fn poll_package_failures(&mut self) {
+        if !crate::PYTHON {
+            return;
+        }
         if let Some(files) = self.packages_panel.take_lock_notification() {
             self.notify(
                 NotificationKind::Info,

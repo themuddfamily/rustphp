@@ -308,7 +308,9 @@ impl IdeApp {
             self.reconcile_external_changes();
         }
     }
+    #[cfg_attr(not(feature = "python"), allow(unused_variables))]
     pub(super) fn refresh_notebook_from_document(&mut self, i: usize) {
+        #[cfg(feature = "python")]
         if self.tabs[i].notebook.is_some() {
             if let Ok(model) = self.tabs[i]
                 .state

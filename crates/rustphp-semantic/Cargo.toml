@@ -7,6 +7,12 @@ rust-version.workspace = true
 description = "RustPHP IDE: scopes, name resolution, module index, type inference"
 build = "build.rs"
 
+[features]
+default = ["typeshed"]
+# Embeds the bundled typeshed Python stubs (~30 MB). Python-only; the default
+# `rustphp` binary leaves it off (see the `python` feature of rustphp-ui).
+typeshed = []
+
 [dependencies]
 rustphp-core.workspace = true
 rustphp-syntax.workspace = true

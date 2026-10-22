@@ -42,3 +42,7 @@ tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[dev-dependencies]
+# Python fixtures resolve builtins through the bundled typeshed stubs.
+rustphp-semantic = { workspace = true, features = ["typeshed"] }

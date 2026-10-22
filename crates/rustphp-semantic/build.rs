@@ -7,8 +7,13 @@ fn main() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let stdlib = Path::new(&manifest).join("typeshed").join("stdlib");
     println!("cargo:rerun-if-changed={}", stdlib.display());
+    // Without the `typeshed` feature (the PHP-only default `rustphp` build) no
+    // stubs are embedded: the tables below stay empty.
+    let embed = std::env::var_os("CARGO_FEATURE_TYPESHED").is_some();
     let mut files = Vec::new();
-    collect(&stdlib, &stdlib, &mut files);
+    if embed {
+        collect(&stdlib, &stdlib, &mut files);
+    }
     files.sort();
     let mut out = String::new();
     writeln!(
@@ -31,7 +36,9 @@ fn main() {
     let third_party = Path::new(&manifest).join("typeshed").join("stubs");
     println!("cargo:rerun-if-changed={}", third_party.display());
     let mut third_files = Vec::new();
-    collect(&third_party, &third_party, &mut third_files);
+    if embed {
+        collect(&third_party, &third_party, &mut third_files);
+    }
     third_files.sort();
     writeln!(out, "pub static TYPESHED_THIRD_PARTY: &[(&str, &str)] = &[").unwrap();
     for rel in &third_files {

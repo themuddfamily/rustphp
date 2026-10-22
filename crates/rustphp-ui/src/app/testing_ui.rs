@@ -233,6 +233,9 @@ impl IdeApp {
         }
         if project_safe_mode {
             self.test_panel.suspend_automatic_runs();
+        } else if !crate::PYTHON {
+            // The test-framework probe looks for Python runners (pytest,
+            // unittest, nose); the PHP-only build has none to detect yet.
         } else if let Some((root, interpreter)) = self.project.as_ref().map(|project| {
             (
                 project.root.clone(),

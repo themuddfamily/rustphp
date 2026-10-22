@@ -1,0 +1,656 @@
+//! Named PHP CLI interpreters (Settings › PHP › CLI Interpreter) and their
+//! persistence: shared ones in the IDE configuration, project ones in the
+//! project's `.rustphp` directory.
+
+use super::remote::{
+    map_to_local, map_to_remote, remote_command_line, CommandLine, PathMapping, PhpTarget,
+    RemoteLaunch,
+};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// Visibility of an interpreter definition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterpreterScope {
+    /// Available in every project ("Visible for all projects").
+    #[default]
+    Shared,
+    /// Stored with and visible in one project only.
+    Project,
+}
+
+/// One `-d name=value` configuration option.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IniDirective {
+    pub name: String,
+    pub value: String,
+}
+
+impl IniDirective {
+    pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            value: value.into(),
+        }
+    }
+}
+
+/// A configured PHP CLI interpreter.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhpInterpreter {
+    /// Unique display name (`PHP 8.4`, `Docker php:8.3-cli`).
+    pub name: String,
+    /// PHP executable: a local path, or the path on the remote target.
+    pub php: String,
+    #[serde(default, skip)]
+    pub scope: InterpreterScope,
+    pub target: PhpTarget,
+    /// Additional `-d` configuration options.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<IniDirective>,
+    /// `-c` configuration file (path on the target).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_file: Option<String>,
+    /// Debugger extension loaded only for debug sessions (`-dzend_extension=`),
+    /// so ordinary runs stay fast.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debugger_extension: Option<String>,
+    /// Explicit path mappings (in addition to the target's implicit ones).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_mappings: Vec<PathMapping>,
+}
+
+impl PhpInterpreter {
+    pub fn local(name: impl Into<String>, php: impl Into<PathBuf>) -> Self {
+        Self {
+            name: name.into(),
+            php: php.into().to_string_lossy().into_owned(),
+            scope: InterpreterScope::Shared,
+            target: PhpTarget::Local,
+            options: Vec::new(),
+            config_file: None,
+            debugger_extension: None,
+            path_mappings: Vec::new(),
+        }
+    }
+
+    pub fn remote(name: impl Into<String>, target: PhpTarget, php: impl Into<String>) -> Self {
+        Self {
+            target,
+            php: php.into(),
+            ..Self::local(name, "")
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("Enter an interpreter name".into());
+        }
+        if self.php.trim().is_empty() || self.php.starts_with('-') {
+            return Err("Choose a PHP executable".into());
+        }
+        if self.php.chars().any(char::is_control) {
+            return Err("The PHP executable must be a single-line value".into());
+        }
+        if !self.target.is_remote() && !Path::new(&self.php).is_absolute() {
+            return Err("Choose an absolute PHP executable path".into());
+        }
+        for option in &self.options {
+            if option.name.trim().is_empty()
+                || option.name.contains('=')
+                || option.name.chars().any(char::is_whitespace)
+            {
+                return Err(format!(
+                    "Invalid configuration option name {:?}",
+                    option.name
+                ));
+            }
+        }
+        self.target.validate()
+    }
+
+    /// Implicit target mappings followed by the explicit ones.
+    pub fn mappings(&self, project_root: &Path) -> Vec<PathMapping> {
+        let mut mappings = self.target.implicit_mappings(project_root);
+        mappings.extend(self.path_mappings.iter().cloned());
+        mappings
+    }
+
+    /// Local → target path (identity for a local interpreter).
+    pub fn map_to_remote(&self, project_root: &Path, local: &Path) -> Option<String> {
+        if !self.target.is_remote() {
+            return Some(local.to_string_lossy().into_owned());
+        }
+        map_to_remote(&self.mappings(project_root), local)
+    }
+
+    /// Target → local path (identity for a local interpreter).
+    pub fn map_to_local(&self, project_root: &Path, remote: &str) -> Option<PathBuf> {
+        if !self.target.is_remote() {
+            return Some(PathBuf::from(remote));
+        }
+        map_to_local(&self.mappings(project_root), remote)
+    }
+
+    /// `php -c … -d …` before the caller's arguments.
+    pub fn php_prefix(&self, debug: bool) -> Vec<String> {
+        let mut argv = vec![self.php.clone()];
+        if let Some(file) = self.config_file.as_deref().filter(|f| !f.is_empty()) {
+            argv.extend(["-c".into(), file.into()]);
+        }
+        if debug {
+            if let Some(ext) = self.debugger_extension.as_deref().filter(|e| !e.is_empty()) {
+                argv.extend(["-d".into(), format!("zend_extension={ext}")]);
+            }
+        }
+        for option in &self.options {
+            argv.extend(["-d".into(), format!("{}={}", option.name, option.value)]);
+        }
+        argv
+    }
+
+    /// The local process running `php <args>` on this interpreter. Arguments
+    /// and the working directory under a mapped root are translated to the
+    /// target's paths.
+    pub fn command_line(
+        &self,
+        project_root: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+    ) -> Result<CommandLine, String> {
+        self.command_line_with(project_root, args, cwd, false)
+    }
+
+    /// [`Self::command_line`] for a debug session (loads the debugger extension).
+    pub fn command_line_with(
+        &self,
+        project_root: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+        debug: bool,
+    ) -> Result<CommandLine, String> {
+        self.validate()?;
+        let remote = self.target.is_remote();
+        let mappings = self.mappings(project_root);
+        let mut php_argv = self.php_prefix(debug);
+        php_argv.extend(args.iter().map(|arg| {
+            if remote && Path::new(arg).is_absolute() {
+                map_to_remote(&mappings, Path::new(arg)).unwrap_or_else(|| arg.clone())
+            } else {
+                arg.clone()
+            }
+        }));
+        let remote_cwd = if remote {
+            cwd.and_then(|dir| map_to_remote(&mappings, dir))
+        } else {
+            None
+        };
+        remote_command_line(
+            &self.target,
+            RemoteLaunch {
+                php_argv,
+                remote_cwd,
+                project_root,
+                local_cwd: cwd,
+            },
+        )
+    }
+}
+
+/// A list of interpreters in one storage location.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhpInterpreterList {
+    #[serde(default)]
+    pub interpreters: Vec<PhpInterpreter>,
+}
+
+impl PhpInterpreterList {
+    pub fn load(path: &Path, scope: InterpreterScope) -> Self {
+        let mut list: Self = std::fs::read(path)
+            .ok()
+            .filter(|bytes| bytes.len() <= 4 << 20)
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        for interpreter in &mut list.interpreters {
+            interpreter.scope = scope;
+        }
+        list
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let temp = path.with_extension("json.tmp");
+        std::fs::write(&temp, json + "\n")?;
+        std::fs::rename(temp, path)
+    }
+}
+
+/// Shared interpreters: `<config>/php/interpreters.json`.
+pub fn shared_store_path() -> PathBuf {
+    rustphp_settings::Settings::config_dir()
+        .join("php")
+        .join("interpreters.json")
+}
+
+/// Project interpreters: `<project>/.rustphp/php-interpreters.json`.
+pub fn project_store_path(project_root: &Path) -> PathBuf {
+    project_root.join(".rustphp").join("php-interpreters.json")
+}
+
+/// Shared and project interpreters together, as listed in Settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhpInterpreters {
+    pub interpreters: Vec<PhpInterpreter>,
+}
+
+impl PhpInterpreters {
+    /// Loads from explicit locations (tests, settings import).
+    pub fn load_from(shared: &Path, project: Option<&Path>) -> Self {
+        let mut interpreters =
+            PhpInterpreterList::load(shared, InterpreterScope::Shared).interpreters;
+        if let Some(project) = project {
+            for interpreter in
+                PhpInterpreterList::load(project, InterpreterScope::Project).interpreters
+            {
+                if !interpreters.iter().any(|i| i.name == interpreter.name) {
+                    interpreters.push(interpreter);
+                }
+            }
+        }
+        Self { interpreters }
+    }
+
+    pub fn load(project_root: Option<&Path>) -> Self {
+        let project = project_root.map(project_store_path);
+        Self::load_from(&shared_store_path(), project.as_deref())
+    }
+
+    pub fn save_to(&self, shared: &Path, project: Option<&Path>) -> std::io::Result<()> {
+        let pick = |scope| PhpInterpreterList {
+            interpreters: self
+                .interpreters
+                .iter()
+                .filter(|i| i.scope == scope)
+                .cloned()
+                .collect(),
+        };
+        pick(InterpreterScope::Shared).save(shared)?;
+        if let Some(project) = project {
+            let list = pick(InterpreterScope::Project);
+            if list.interpreters.is_empty() && !project.exists() {
+                return Ok(());
+            }
+            list.save(project)?;
+        }
+        Ok(())
+    }
+
+    pub fn save(&self, project_root: Option<&Path>) -> std::io::Result<()> {
+        let project = project_root.map(project_store_path);
+        self.save_to(&shared_store_path(), project.as_deref())
+    }
+
+    pub fn find(&self, name: &str) -> Option<&PhpInterpreter> {
+        self.interpreters.iter().find(|i| i.name == name)
+    }
+
+    /// A name not used yet: `PHP 8.4`, `PHP 8.4 (2)`, …
+    pub fn unique_name(&self, base: &str) -> String {
+        if self.find(base).is_none() {
+            return base.to_string();
+        }
+        (2..)
+            .map(|n| format!("{base} ({n})"))
+            .find(|name| self.find(name).is_none())
+            .expect("unbounded")
+    }
+
+    /// Adds discovered local binaries that are not configured yet; returns
+    /// how many were added. Names come from the binary (`php8.3`) until a probe
+    /// supplies the version.
+    pub fn add_discovered(&mut self, found: &[super::discovery::DiscoveredPhp]) -> usize {
+        let mut added = 0;
+        for php in found {
+            let path = php.path.to_string_lossy();
+            if self
+                .interpreters
+                .iter()
+                .any(|i| !i.target.is_remote() && i.php == path)
+            {
+                continue;
+            }
+            let stem = php
+                .path
+                .file_name()
+                .map(|s| s.to_string_lossy().trim_end_matches(".exe").to_string())
+                .unwrap_or_else(|| "php".into());
+            let name = self.unique_name(&format!("{stem} ({})", php.origin));
+            self.interpreters
+                .push(PhpInterpreter::local(name, &php.path));
+            added += 1;
+        }
+        added
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::remote::*;
+    use super::*;
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn line(i: &PhpInterpreter, a: &[&str], cwd: Option<&str>) -> CommandLine {
+        i.command_line(Path::new("/home/u/app"), &args(a), cwd.map(Path::new))
+            .unwrap()
+    }
+
+    #[test]
+    fn local_interpreter_passes_config_and_options() {
+        let mut php = PhpInterpreter::local("PHP 8.4", "/usr/bin/php8.4");
+        php.config_file = Some("/etc/php/custom.ini".into());
+        php.options = vec![IniDirective::new("memory_limit", "-1")];
+        php.debugger_extension = Some("xdebug.so".into());
+        let run = line(&php, &["/home/u/app/index.php"], Some("/home/u/app"));
+        assert_eq!(run.program, PathBuf::from("/usr/bin/php8.4"));
+        assert_eq!(
+            run.args,
+            args(&[
+                "-c",
+                "/etc/php/custom.ini",
+                "-d",
+                "memory_limit=-1",
+                "/home/u/app/index.php"
+            ])
+        );
+        assert_eq!(run.cwd, Some(PathBuf::from("/home/u/app")));
+        let debug = php
+            .command_line_with(Path::new("/home/u/app"), &[], None, true)
+            .unwrap();
+        assert_eq!(debug.args[2..4], args(&["-d", "zend_extension=xdebug.so"]));
+    }
+
+    #[test]
+    fn docker_run_mounts_the_project_and_maps_paths() {
+        let target = PhpTarget::Docker(DockerTarget {
+            image: "php:8.3-cli".into(),
+            docker: None,
+            network: Some("backend".into()),
+            volumes: vec!["/data:/data:ro".into()],
+            run_options: "--add-host db:10.0.0.2 -e 'APP_ENV=test'".into(),
+        });
+        let php = PhpInterpreter::remote("Docker", target, "php");
+        let run = line(
+            &php,
+            &["/home/u/app/bin/run.php", "-v"],
+            Some("/home/u/app/bin"),
+        );
+        assert_eq!(run.program, PathBuf::from("docker"));
+        assert_eq!(
+            run.args,
+            args(&[
+                "run",
+                "--rm",
+                "-i",
+                "--network",
+                "backend",
+                "-v",
+                "/home/u/app:/opt/project",
+                "-v",
+                "/data:/data:ro",
+                "-w",
+                "/opt/project/bin",
+                "--add-host",
+                "db:10.0.0.2",
+                "-e",
+                "APP_ENV=test",
+                "--entrypoint=",
+                "php:8.3-cli",
+                "php",
+                "/opt/project/bin/run.php",
+                "-v"
+            ])
+        );
+        assert_eq!(
+            php.map_to_local(Path::new("/home/u/app"), "/opt/project/src/A.php"),
+            Some(PathBuf::from("/home/u/app/src/A.php"))
+        );
+    }
+
+    #[test]
+    fn compose_exec_and_run_with_files_and_env_files() {
+        let mut compose = ComposeTarget {
+            service: "app".into(),
+            compose_files: vec![
+                "/home/u/app/docker-compose.yml".into(),
+                "/home/u/app/docker-compose.dev.yml".into(),
+            ],
+            project_name: Some("shop".into()),
+            mode: ComposeMode::Exec,
+            env_files: vec!["/home/u/app/.env.docker".into()],
+            docker: Some("/usr/bin/docker".into()),
+        };
+        let mut php = PhpInterpreter::remote("Compose", PhpTarget::Compose(compose.clone()), "php");
+        php.path_mappings = vec![PathMapping::new("/home/u/app", "/var/www/html")];
+        let exec = line(&php, &["/home/u/app/artisan", "list"], Some("/home/u/app"));
+        assert_eq!(exec.program, PathBuf::from("/usr/bin/docker"));
+        assert_eq!(
+            exec.args,
+            args(&[
+                "compose",
+                "-f",
+                "/home/u/app/docker-compose.yml",
+                "-f",
+                "/home/u/app/docker-compose.dev.yml",
+                "-p",
+                "shop",
+                "--env-file",
+                "/home/u/app/.env.docker",
+                "exec",
+                "-T",
+                "-w",
+                "/var/www/html",
+                "--",
+                "app",
+                "php",
+                "/var/www/html/artisan",
+                "list"
+            ])
+        );
+        assert_eq!(exec.cwd, Some(PathBuf::from("/home/u/app")));
+        compose.mode = ComposeMode::Run;
+        compose.compose_files.clear();
+        compose.env_files.clear();
+        compose.project_name = None;
+        php.target = PhpTarget::Compose(compose);
+        let run = line(&php, &["-v"], None);
+        assert_eq!(
+            run.args,
+            args(&[
+                "compose",
+                "run",
+                "--rm",
+                "-T",
+                "--no-deps",
+                "--",
+                "app",
+                "php",
+                "-v"
+            ])
+        );
+    }
+
+    #[test]
+    fn wsl_maps_windows_drives() {
+        let php = PhpInterpreter::remote(
+            "WSL",
+            PhpTarget::Wsl(WslTarget {
+                distribution: "Ubuntu-24.04".into(),
+                user: Some("dev".into()),
+            }),
+            "/usr/bin/php",
+        );
+        let root = Path::new(r"C:\work\app");
+        let run = php.command_line(root, &[], Some(root)).unwrap();
+        assert_eq!(run.program, PathBuf::from("wsl.exe"));
+        assert_eq!(
+            run.args,
+            args(&[
+                "--distribution",
+                "Ubuntu-24.04",
+                "--user",
+                "dev",
+                "--cd",
+                "/mnt/c/work/app",
+                "--exec",
+                "/usr/bin/php"
+            ])
+        );
+    }
+
+    #[test]
+    fn ssh_quotes_one_remote_command_and_uses_the_password_safe_key() {
+        let mut ssh = SshTarget {
+            host: "build.example.com".into(),
+            port: 2222,
+            user: "deploy".into(),
+            auth: SshAuth::KeyPair {
+                key_file: "/home/u/.ssh/id_ed25519".into(),
+            },
+            jump_host: Some("bastion".into()),
+            ..Default::default()
+        };
+        let mut php = PhpInterpreter::remote("SSH", PhpTarget::Ssh(ssh.clone()), "/usr/bin/php");
+        php.path_mappings = vec![PathMapping::new("/home/u/app", "/srv/app")];
+        let run = line(
+            &php,
+            &["-r", "echo 'hi';", "/home/u/app/x y.php"],
+            Some("/home/u/app"),
+        );
+        assert_eq!(run.program, PathBuf::from("ssh"));
+        assert_eq!(
+            run.args,
+            args(&[
+                "-p",
+                "2222",
+                "-J",
+                "bastion",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "IdentitiesOnly=yes",
+                "-i",
+                "/home/u/.ssh/id_ed25519",
+                "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-T",
+                "--",
+                "deploy@build.example.com",
+                r#"cd '/srv/app' && exec '/usr/bin/php' '-r' 'echo '\''hi'\'';' '/srv/app/x y.php'"#
+            ])
+        );
+        assert_eq!(run.password_key, None);
+        ssh.auth = SshAuth::Password;
+        php.target = PhpTarget::Ssh(ssh);
+        let run = line(&php, &["-v"], None);
+        assert!(run.args.contains(&"BatchMode=no".to_string()));
+        assert_eq!(
+            run.password_key.as_deref(),
+            Some("deployment/sftp://deploy@build.example.com:2222")
+        );
+    }
+
+    #[test]
+    fn vagrant_runs_from_the_vagrantfile_directory() {
+        let php = PhpInterpreter::remote(
+            "Vagrant",
+            PhpTarget::Vagrant(VagrantTarget {
+                vagrantfile_dir: "/home/u/app".into(),
+                machine: Some("web".into()),
+                provider: Some("libvirt".into()),
+            }),
+            "php",
+        );
+        let run = line(&php, &["/home/u/app/index.php"], Some("/home/u/app/public"));
+        assert_eq!(run.program, PathBuf::from("vagrant"));
+        assert_eq!(
+            run.args,
+            args(&[
+                "ssh",
+                "web",
+                "-c",
+                "cd '/vagrant/public' && exec 'php' '/vagrant/index.php'",
+                "--",
+                "-T"
+            ])
+        );
+        assert_eq!(run.cwd, Some(PathBuf::from("/home/u/app")));
+        assert_eq!(
+            run.env,
+            [(
+                "VAGRANT_DEFAULT_PROVIDER".to_string(),
+                "libvirt".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn invalid_definitions_are_rejected() {
+        assert!(PhpInterpreter::local("", "/usr/bin/php")
+            .validate()
+            .is_err());
+        assert!(PhpInterpreter::local("x", "php").validate().is_err());
+        let docker = PhpInterpreter::remote("d", PhpTarget::Docker(DockerTarget::default()), "php");
+        assert!(docker.validate().is_err());
+        let mut bad = PhpInterpreter::local("x", "/usr/bin/php");
+        bad.options = vec![IniDirective::new("a=b", "c")];
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn shared_and_project_lists_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("config/php/interpreters.json");
+        let project = dir.path().join("app/.rustphp/php-interpreters.json");
+        let mut all = PhpInterpreters::default();
+        all.interpreters
+            .push(PhpInterpreter::local("PHP 8.4", "/usr/bin/php8.4"));
+        let mut docker = PhpInterpreter::remote(
+            "Docker",
+            PhpTarget::Docker(DockerTarget {
+                image: "php:8.3-cli".into(),
+                ..Default::default()
+            }),
+            "php",
+        );
+        docker.scope = InterpreterScope::Project;
+        docker.options = vec![IniDirective::new("display_errors", "1")];
+        all.interpreters.push(docker);
+        all.save_to(&shared, Some(&project)).unwrap();
+        let loaded = PhpInterpreters::load_from(&shared, Some(&project));
+        assert_eq!(loaded, all);
+        assert_eq!(loaded.unique_name("PHP 8.4"), "PHP 8.4 (2)");
+        let shared_only = PhpInterpreters::load_from(&shared, None);
+        assert_eq!(shared_only.interpreters.len(), 1);
+    }
+
+    #[test]
+    fn discovered_binaries_are_added_once() {
+        let mut all = PhpInterpreters::default();
+        let found = [super::super::discovery::DiscoveredPhp {
+            path: "/usr/bin/php8.3".into(),
+            origin: "system".into(),
+        }];
+        assert_eq!(all.add_discovered(&found), 1);
+        assert_eq!(all.add_discovered(&found), 0);
+        assert_eq!(all.interpreters[0].name, "php8.3 (system)");
+    }
+}

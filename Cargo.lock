@@ -6052,6 +6052,7 @@ dependencies = [
  "log",
  "rustphp-core",
  "rustphp-net",
+ "rustphp-secrets",
  "rustphp-settings",
  "rustphp-syntax",
  "serde",

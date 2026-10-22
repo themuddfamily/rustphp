@@ -133,6 +133,7 @@ impl IdeApp {
                     .iter()
                     .map(|(tool, action)| (StripeTool::Bottom(*tool), tool.title(), *action)),
             )
+            .filter(|(_, _, action)| action.available())
             .filter(|(tool, _, _)| {
                 Self::stripe_id(*tool).is_some_and(|id| {
                     let p = self.layout.tools.saved.placement(&id);

@@ -19,7 +19,22 @@ pub(super) fn generation_defaults(mut set: TemplateSet) -> TemplateSet {
             set.templates.push((template, Origin::Builtin));
         }
     }
+    if !crate::PYTHON {
+        // The PHP-only build offers no Python file templates (the user's own
+        // templates stay, whatever their language).
+        set.templates
+            .retain(|(template, origin)| *origin != Origin::Builtin || !python_template(template));
+    }
     set
+}
+
+/// Builtin templates that create Python sources, notebooks or packaging files.
+pub(super) fn python_template(template: &FileTemplate) -> bool {
+    matches!(template.extension.as_str(), "py" | "pyi" | "pyw" | "ipynb")
+        || matches!(
+            template.name.as_str(),
+            "pyproject.toml" | "requirements.txt"
+        )
 }
 
 pub(super) fn template_groups(set: &TemplateSet) -> Vec<(String, Vec<String>)> {
