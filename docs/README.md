@@ -19,6 +19,7 @@ claim that every platform or optional integration has passed final verification.
 | Share interpreter-library indexes | [Shared indexes](shared-indexes.md) |
 | Use RustPHP analysis in another editor | [LSP](lsp.md) |
 | Understand crate boundaries and lifecycle authority | [Architecture](architecture.md) |
+| See how each crate is retargeted from Python to PHP | [PHP retargeting plan](php-retargeting.md) |
 | Contribute source and fixtures | [Contributing](contributing.md) |
 | Reproduce the deferred final verification gates | [Quality gates](quality.md) |
 | Prepare an authorized release | [Release checklist](release.md) |
