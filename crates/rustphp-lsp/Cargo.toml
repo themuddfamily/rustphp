@@ -37,4 +37,6 @@ log.workspace = true
 anyhow.workspace = true
 
 [dev-dependencies]
+# Python fixtures resolve builtins through the bundled typeshed stubs.
+rustphp-semantic = { workspace = true, features = ["typeshed"] }
 tempfile.workspace = true

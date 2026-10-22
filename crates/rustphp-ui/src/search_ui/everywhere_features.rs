@@ -418,6 +418,9 @@ impl SearchEverywhere {
             EverywhereTab::All | EverywhereTab::Settings | EverywhereTab::Actions
         ) {
             for &(label, page) in SETTINGS {
+                if !crate::PYTHON && page == "interpreter" {
+                    continue;
+                }
                 if let Some(score) = match_score(label, query) {
                     items.push(NavItem::Extra {
                         item: ExtraItem {
@@ -446,7 +449,7 @@ impl SearchEverywhere {
             }
             for action in Action::ALL
                 .iter()
-                .filter(|action| action.id().contains("Toggle"))
+                .filter(|action| action.available() && action.id().contains("Toggle"))
             {
                 if let Some(score) = match_score(action.english_text(), query) {
                     items.push(NavItem::Action {

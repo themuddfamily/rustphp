@@ -111,8 +111,7 @@ impl IdeApp {
     ) {
         let theme = self.theme.clone();
         let q = query.to_lowercase();
-        let mut choices: Vec<(String, String)> = scratches::LANGUAGES
-            .iter()
+        let mut choices: Vec<(String, String)> = scratches::offered_languages()
             .map(|(name, ext)| (name.to_string(), ext.to_string()))
             .collect();
         choices.extend(self.settings_ui.textmate.scratch_languages());

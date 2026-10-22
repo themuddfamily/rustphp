@@ -163,6 +163,14 @@ pub fn change_language(path: &Path, ext: &str) -> io::Result<PathBuf> {
     Ok(target)
 }
 
+/// The scratch languages this build offers: the Python family (Python,
+/// Cython, requirements) only with the `python` feature.
+pub fn offered_languages() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    LANGUAGES
+        .iter()
+        .filter(|(_, ext)| crate::PYTHON || !matches!(*ext, "py" | "pyx" | "requirements"))
+}
+
 /// The language name of a scratch file's extension (for menus).
 pub fn language_of(path: &Path) -> &'static str {
     if crate::editor::Language::from_path(path) == crate::editor::Language::Requirements {
@@ -317,6 +325,15 @@ fn replace_cursor(from: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn python_scratch_languages_follow_the_python_feature() {
+        let offered: Vec<_> = super::offered_languages().map(|(_, ext)| *ext).collect();
+        assert_eq!(offered.contains(&"py"), crate::PYTHON);
+        assert_eq!(offered.contains(&"pyx"), crate::PYTHON);
+        for ext in ["txt", "md", "json", "sql", "html", "css", "js"] {
+            assert!(offered.contains(&ext), "{ext}");
+        }
+    }
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {

@@ -1570,8 +1570,7 @@ impl ProjectTree {
                     .extension()
                     .and_then(|e| e.to_str())
                     .unwrap_or("");
-                let mut languages: Vec<_> = crate::scratches::LANGUAGES
-                    .iter()
+                let mut languages: Vec<_> = crate::scratches::offered_languages()
                     .map(|(name, ext)| (name.to_string(), ext.to_string()))
                     .collect();
                 languages.extend_from_slice(custom_languages);
@@ -2076,7 +2075,7 @@ impl ProjectTree {
                     }
                 }
                 ui.separator();
-                if ui.button("Python Package").clicked() {
+                if crate::PYTHON && ui.button("Python Package").clicked() {
                     *action = Some(TreeAction::NewPackage(dir_for_new.clone()));
                     ui.close();
                 }

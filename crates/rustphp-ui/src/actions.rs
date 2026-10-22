@@ -576,6 +576,55 @@ impl Action {
             _ => None,
         }
     }
+
+    /// Commands that only make sense for Python (consoles, packages,
+    /// notebooks, SciView, Django, docstrings, Python-only refactorings).
+    pub fn is_python_only(self) -> bool {
+        matches!(
+            self,
+            Self::BuildSphinxDocs
+                | Self::RunDocutilsTask
+                | Self::Frameworks
+                | Self::RunManageTask
+                | Self::AddRemoteInterpreter
+                | Self::GenerateNativeStub
+                | Self::GenerateDocstring
+                | Self::ShowDjangoDiagram
+                | Self::RunDoctests
+                | Self::RunWithConcurrencyDiagram
+                | Self::ToggleConcurrencyView
+                | Self::InstallRequirements
+                | Self::ConvertToDataclass
+                | Self::AddTypeHints
+                | Self::IntroduceTypeAlias
+                | Self::InlineTypeAlias
+                | Self::ConvertToPackage
+                | Self::ConvertToModule
+                | Self::GoToSourceOrStub
+                | Self::NextDocstringSection
+                | Self::PreviousDocstringSection
+                | Self::TogglePythonConsole
+                | Self::TogglePythonPackages
+                | Self::ManagePythonPackages
+                | Self::RunSetupPyTask
+                | Self::BuildPythonDistribution
+                | Self::ShowPythonDependencies
+                | Self::ExecuteInConsole
+                | Self::RunFileInConsole
+                | Self::RunCell
+                | Self::RunCellsAbove
+                | Self::DebugCell
+                | Self::ToggleSciView
+                | Self::ToggleScientificMode
+                | Self::RunCellAndAdvance
+        )
+    }
+
+    /// Whether this build offers the action: Python-only actions exist only
+    /// with the `python` feature (menus, Find Action, keymaps and dispatch).
+    pub fn available(self) -> bool {
+        crate::PYTHON || !self.is_python_only()
+    }
 }
 
 impl fmt::Display for Action {
@@ -1445,6 +1494,18 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), Action::ALL.len());
+    }
+
+    #[test]
+    fn python_only_actions_follow_the_python_feature() {
+        assert!(Action::TogglePythonConsole.is_python_only());
+        assert!(Action::ToggleSciView.is_python_only());
+        assert!(!Action::ToggleTerminal.is_python_only());
+        assert_eq!(Action::TogglePythonConsole.available(), crate::PYTHON);
+        assert!(Action::ALL
+            .iter()
+            .filter(|a| !a.is_python_only())
+            .all(|a| a.available()));
     }
 
     #[test]
