@@ -1,0 +1,422 @@
+//! End-to-end tests against a real `php` with Xdebug (skipped when either is
+//! missing). Xdebug may be installed but disabled: it is loaded with
+//! `-dzend_extension=xdebug` only for these runs.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use rustphp_debug::php::backend::{BackendEvent, BreakpointRequest, Resume};
+use rustphp_debug::php::launch::{
+    debug_environment, xdebug_available, xdebug_extension_to_load, DebuggerKind,
+};
+use rustphp_debug::php::{DbgpBackend, DbgpOptions, DebugBackend, PathMapper, XdebugListener};
+use rustphp_project::php::remote::PathMapping;
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/php_fixtures/app.php")
+}
+
+fn php() -> Option<PathBuf> {
+    let php = which::which("php").ok()?;
+    xdebug_available(&php).then_some(php)
+}
+
+struct Run {
+    backend: DbgpBackend,
+    child: ChildGuard,
+}
+
+fn start(script: &Path, mapper: PathMapper, options: DbgpOptions) -> Option<Run> {
+    let Some(php) = php() else {
+        eprintln!("skipped: php with Xdebug not available");
+        return None;
+    };
+    let listener = XdebugListener::start(&[0], true, 4).unwrap();
+    let env = debug_environment(
+        DebuggerKind::Xdebug3,
+        "127.0.0.1",
+        listener.port(),
+        "RUSTPHP-TEST",
+        xdebug_extension_to_load(&php).as_deref(),
+    );
+    let child = Command::new(&php)
+        .args(&env.php_args)
+        .arg(script)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let incoming = listener
+        .next_timeout(Duration::from_secs(20))
+        .expect("Xdebug connected");
+    assert_eq!(
+        incoming.connection.init.idekey.as_deref(),
+        Some("RUSTPHP-TEST")
+    );
+    let backend = DbgpBackend::new(incoming.connection, mapper, options).unwrap();
+    Some(Run {
+        backend,
+        child: ChildGuard(child),
+    })
+}
+
+fn wait_stop(backend: &mut DbgpBackend) -> String {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        for event in backend.poll_events(Duration::from_millis(100)) {
+            match event {
+                BackendEvent::Stopped { reason, .. } => return reason,
+                BackendEvent::Terminated => panic!("terminated before stopping"),
+                _ => {}
+            }
+        }
+    }
+    panic!("no stop");
+}
+
+fn top_line(backend: &mut DbgpBackend) -> (String, usize) {
+    let frames = backend.stack().unwrap();
+    (frames[0].name.clone(), frames[0].line)
+}
+
+fn bp(line: usize) -> BreakpointRequest {
+    BreakpointRequest {
+        line,
+        ..Default::default()
+    }
+}
+
+fn locals(backend: &mut DbgpBackend, frame: i64) -> Vec<rustphp_debug::php::backend::VariableInfo> {
+    let scopes = backend.scopes(frame).unwrap();
+    assert_eq!(scopes[0].name, "Locals");
+    backend.variables(scopes[0].reference).unwrap()
+}
+
+#[test]
+fn breakpoint_stack_variables_paging_and_eval() {
+    let script = fixture();
+    let Some(mut run) = start(&script, PathMapper::default(), DbgpOptions::default()) else {
+        return;
+    };
+    let b = &mut run.backend;
+    let results = b.set_breakpoints(&script, &[bp(14)]);
+    assert!(results[0].verified);
+    b.configuration_done().unwrap();
+    assert_eq!(wait_stop(b), "breakpoint");
+    let frames = b.stack().unwrap();
+    assert_eq!((frames[0].name.as_str(), frames[0].line), ("compute", 14));
+    assert_eq!(frames[0].path.as_deref(), Some(script.as_path()));
+    assert_eq!(frames[1].name, "{main}");
+    let vars = locals(b, frames[0].id);
+    let get = |vars: &[rustphp_debug::php::backend::VariableInfo], name: &str| {
+        vars.iter()
+            .find(|v| v.name == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} in {vars:?}"))
+    };
+    assert_eq!(get(&vars, "$x").value, "21");
+    let arr = get(&vars, "$arr");
+    assert_eq!(arr.value, "array(3)");
+    let children = b.variables(arr.reference).unwrap();
+    assert_eq!(get(&children, "s").value, "\"héllo\"");
+    let k = get(&children, "k");
+    let deep = b.variables(k.reference).unwrap();
+    assert_eq!(deep.len(), 3);
+    let nested = b.variables(get(&deep, "2").reference).unwrap();
+    assert_eq!(get(&nested, "deep").value, "true");
+    let object = get(&children, "o");
+    assert_eq!(object.kind, "Point");
+    let members = b.variables(object.reference).unwrap();
+    assert_eq!(get(&members, "x").value, "1");
+    assert_eq!(get(&members, "label").value, "\"pt\"");
+    assert_eq!(get(&members, "tags").value, "array(2)");
+    assert_eq!(get(&members, "next").value, "null");
+    // 250 elements arrive over several pages.
+    let big = get(&vars, "$big");
+    let items = b.variables(big.reference).unwrap();
+    assert_eq!(items.len(), 250);
+    assert_eq!(items[249].value, "250");
+    // Eval and errors.
+    assert_eq!(
+        b.evaluate("$x + 100", Some(1), "repl").unwrap().value,
+        "121"
+    );
+    assert_eq!(
+        b.evaluate("$arr['s']", Some(1), "watch").unwrap().value,
+        "\"héllo\""
+    );
+    let watched = b.evaluate("$arr['o']", Some(1), "watch").unwrap();
+    assert!(watched.reference > 0);
+    assert!(b.evaluate("nosuchfn()", Some(1), "repl").is_err());
+    // Variables of the caller frame.
+    let main_vars = locals(b, frames[1].id);
+    assert!(main_vars.iter().any(|v| v.name == "$result"));
+    // Set a value.
+    let scopes = b.scopes(1).unwrap();
+    let changed = b.set_variable(scopes[0].reference, "$x", "40").unwrap();
+    assert_eq!(changed.value, "40");
+    b.resume(Resume::Continue).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut ended = false;
+    while !ended && Instant::now() < deadline {
+        ended = b
+            .poll_events(Duration::from_millis(100))
+            .contains(&BackendEvent::Terminated);
+    }
+    assert!(ended);
+    let output = run.child.0.wait_with_output_ref();
+    // $x was set to 40: inner(40) = 81, + 45.
+    assert!(output.contains("result=126"), "{output}");
+}
+
+trait WaitOutput {
+    fn wait_with_output_ref(&mut self) -> String;
+}
+
+impl WaitOutput for Child {
+    fn wait_with_output_ref(&mut self) -> String {
+        use std::io::Read;
+        let mut out = String::new();
+        if let Some(stdout) = self.stdout.as_mut() {
+            let _ = stdout.read_to_string(&mut out);
+        }
+        let _ = self.wait();
+        out
+    }
+}
+
+#[test]
+fn stepping_over_into_and_out() {
+    let script = fixture();
+    let Some(mut run) = start(&script, PathMapper::default(), DbgpOptions::default()) else {
+        return;
+    };
+    let b = &mut run.backend;
+    b.set_breakpoints(&script, &[bp(14)]);
+    b.configuration_done().unwrap();
+    wait_stop(b);
+    b.resume(Resume::StepInto).unwrap();
+    assert_eq!(wait_stop(b), "step");
+    assert_eq!(top_line(b), ("inner".into(), 6));
+    b.resume(Resume::StepOver).unwrap();
+    wait_stop(b);
+    assert_eq!(top_line(b), ("inner".into(), 7));
+    b.resume(Resume::StepOut).unwrap();
+    wait_stop(b);
+    let (name, line) = top_line(b);
+    assert_eq!(name, "compute");
+    assert!((14..=15).contains(&line), "{line}");
+    b.disconnect(true);
+}
+
+#[test]
+fn conditional_and_hit_count_breakpoints() {
+    let script = fixture();
+    let Some(mut run) = start(&script, PathMapper::default(), DbgpOptions::default()) else {
+        return;
+    };
+    let b = &mut run.backend;
+    b.set_breakpoints(
+        &script,
+        &[BreakpointRequest {
+            line: 17,
+            condition: Some("$i == 7".into()),
+            ..Default::default()
+        }],
+    );
+    b.configuration_done().unwrap();
+    wait_stop(b);
+    assert_eq!(b.evaluate("$i", Some(1), "watch").unwrap().value, "7");
+    // Replace it with a hit-count breakpoint: the 2nd hit from now.
+    b.set_breakpoints(
+        &script,
+        &[BreakpointRequest {
+            line: 17,
+            hit_condition: Some("== 2".into()),
+            ..Default::default()
+        }],
+    );
+    b.resume(Resume::Continue).unwrap();
+    wait_stop(b);
+    assert_eq!(b.evaluate("$i", Some(1), "watch").unwrap().value, "9");
+    b.disconnect(true);
+}
+
+#[test]
+fn logpoints_print_without_stopping() {
+    let script = fixture();
+    let Some(mut run) = start(&script, PathMapper::default(), DbgpOptions::default()) else {
+        return;
+    };
+    let b = &mut run.backend;
+    b.set_breakpoints(
+        &script,
+        &[BreakpointRequest {
+            line: 7,
+            log_message: Some("double={$double}".into()),
+            ..Default::default()
+        }],
+    );
+    b.configuration_done().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut output = String::new();
+    let mut ended = false;
+    while !ended && Instant::now() < deadline {
+        for event in b.poll_events(Duration::from_millis(100)) {
+            match event {
+                BackendEvent::Output { text, .. } => output.push_str(&text),
+                BackendEvent::Stopped { .. } => panic!("a logpoint stopped"),
+                BackendEvent::Terminated => ended = true,
+                _ => {}
+            }
+        }
+    }
+    assert!(ended);
+    assert_eq!(output, "double=42\n");
+}
+
+#[test]
+fn path_mappings_translate_both_ways() {
+    let Some(_) = php() else {
+        return;
+    };
+    // The engine runs the copy under `remote/`; the IDE has it under `local/`.
+    let dir = tempfile::tempdir().unwrap();
+    let remote = dir.path().join("remote");
+    let local = dir.path().join("local");
+    std::fs::create_dir_all(&remote).unwrap();
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::copy(fixture(), remote.join("app.php")).unwrap();
+    std::fs::copy(fixture(), local.join("app.php")).unwrap();
+    let mapper = PathMapper::new(vec![PathMapping::new(&local, remote.to_string_lossy())]);
+    let Some(mut run) = start(&remote.join("app.php"), mapper, DbgpOptions::default()) else {
+        return;
+    };
+    let b = &mut run.backend;
+    let local_file = local.join("app.php");
+    assert!(b.set_breakpoints(&local_file, &[bp(6)])[0].verified);
+    b.configuration_done().unwrap();
+    wait_stop(b);
+    let frames = b.stack().unwrap();
+    assert_eq!(frames[0].path.as_deref(), Some(local_file.as_path()));
+    assert_eq!(frames[0].line, 6);
+    b.disconnect(true);
+}
+
+#[test]
+fn break_at_first_line_and_stop() {
+    let script = fixture();
+    let options = DbgpOptions {
+        break_at_first_line: true,
+        ..Default::default()
+    };
+    let Some(mut run) = start(&script, PathMapper::default(), options) else {
+        return;
+    };
+    let b = &mut run.backend;
+    b.configuration_done().unwrap();
+    assert_eq!(wait_stop(b), "entry");
+    assert_eq!(top_line(b).0, "{main}");
+    // Stop ends the script before it prints anything.
+    b.disconnect(true);
+    let output = run.child.0.wait_with_output_ref();
+    assert!(!output.contains("finished"), "{output}");
+}
+
+#[test]
+fn exception_breakpoints_stop_on_throw() {
+    let Some(_) = php() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("throw.php");
+    std::fs::write(
+        &script,
+        "<?php\nfunction f() {\n    throw new RuntimeException('boom');\n}\ntry { f(); } catch (Exception $e) { echo 'caught'; }\n",
+    )
+    .unwrap();
+    let Some(mut run) = start(&script, PathMapper::default(), DbgpOptions::default()) else {
+        return;
+    };
+    let b = &mut run.backend;
+    b.set_exception_breakpoints(&["Exception".into()]).unwrap();
+    b.configuration_done().unwrap();
+    assert_eq!(wait_stop(b), "exception");
+    let (id, description) = b.exception_info().unwrap();
+    assert_eq!(id, "RuntimeException");
+    assert_eq!(description, "boom");
+    assert_eq!(top_line(b), ("f".into(), 3));
+    b.disconnect(true);
+}
+
+/// Through the DAP bridge with the IDE's own debugger client.
+#[test]
+fn debug_session_drives_php_through_the_dap_bridge() {
+    let script = fixture();
+    let Some(run) = start(&script, PathMapper::default(), DbgpOptions::default()) else {
+        return;
+    };
+    let Run {
+        backend,
+        child: _child,
+    } = run;
+    let port = rustphp_debug::php::start_bridge(Box::new(backend), "app.php".into()).unwrap();
+    let mut breakpoints = std::collections::HashMap::new();
+    breakpoints.insert(script.clone(), vec![rustphp_debug::Breakpoint::new(14)]);
+    let mut session = rustphp_debug::DebugSession::attach_adapter(
+        "127.0.0.1",
+        port,
+        Default::default(),
+        breakpoints,
+        "php",
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut requested = false;
+    loop {
+        if Instant::now() >= deadline {
+            let errors = session.take_errors();
+            panic!("state {:?}, errors {errors:?}", session.state);
+        }
+        session.poll();
+        if session.is_stopped() && !session.frames.is_empty() && !session.scopes.is_empty() {
+            if !requested {
+                let reference = session.scopes[0].variables_reference;
+                session.request_variables(reference);
+                requested = true;
+            }
+            let reference = session.scopes[0].variables_reference;
+            if let Some(vars) = session.variables.get(&reference) {
+                assert!(
+                    vars.iter().any(|v| v.name == "$x" && v.value == "21"),
+                    "{vars:?}"
+                );
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(session.frames[0].name, "compute");
+    assert_eq!(session.frames[0].line, 14);
+    session.step_over();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        session.poll();
+        if session.is_stopped() && session.frames.first().is_some_and(|f| f.line == 15) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no step: {:?}", session.state);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    session.stop();
+}
+
+struct ChildGuard(Child);
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}

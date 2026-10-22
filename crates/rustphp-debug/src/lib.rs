@@ -5,6 +5,7 @@ pub mod backend_workspace;
 mod bootstrap;
 pub mod dap;
 pub mod model;
+pub mod php;
 mod port;
 pub mod protocol;
 pub mod session;
