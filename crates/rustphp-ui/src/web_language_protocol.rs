@@ -103,13 +103,176 @@ pub fn language(path: &std::path::Path) -> Option<(&'static str, &'static str)> 
         "json" | "jsonc" => ("json", "json"),
         "vue" => ("vue", "vue"),
         "svelte" => ("svelte", "svelte"),
+        "php" | "phtml" => ("php", "php"),
         _ => return None,
     })
 }
+/// Start of the identifier ending at `end` (PHP variables keep their `$`).
+pub fn word_start(source: &str, end: usize, dollar: bool) -> usize {
+    let end = rustphp_core::floor_char_boundary(source, end);
+    let start = source[..end]
+        .rfind(|c: char| !rustphp_core::is_ident_continue(c))
+        .map_or(0, |at| {
+            at + source[at..].chars().next().map_or(0, char::len_utf8)
+        });
+    if dollar && source[..start].ends_with('$') {
+        start - 1
+    } else {
+        start
+    }
+}
+
+/// Byte offset of UTF-16 column `character` within `line` (clamped to its end).
+fn utf16_column(line: &str, character: usize) -> usize {
+    let mut units = 0;
+    for (at, c) in line.char_indices() {
+        if units >= character {
+            return at;
+        }
+        units += c.len_utf16();
+    }
+    line.len()
+}
+
+/// Decodes `textDocument/semanticTokens` relative data (5 integers per token)
+/// into byte ranges and token type names from the server's legend. Tokens
+/// outside the text are rejected rather than clamped.
+pub fn semantic_tokens(
+    source: &str,
+    data: &[Value],
+    types: &[String],
+) -> Result<Vec<(TextRange, String)>, String> {
+    if !data.len().is_multiple_of(5) || data.len() > 5 * 200_000 {
+        return Err("Malformed semantic token data".into());
+    }
+    let starts = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(at, _)| at + 1))
+        .collect::<Vec<_>>();
+    let line_text = |line: usize| {
+        let start = starts[line];
+        let end = starts.get(line + 1).map_or(source.len(), |next| next - 1);
+        &source[start..end]
+    };
+    let mut out = Vec::with_capacity(data.len() / 5);
+    let (mut line, mut column) = (0usize, 0usize);
+    for token in data.chunks(5) {
+        let number = |index: usize| -> Result<usize, String> {
+            token[index]
+                .as_u64()
+                .map(|value| value as usize)
+                .ok_or_else(|| "Semantic token field is not a number".into())
+        };
+        let delta_line = number(0)?;
+        let delta_start = number(1)?;
+        line = line
+            .checked_add(delta_line)
+            .ok_or("Semantic token overflow")?;
+        column = if delta_line == 0 {
+            column + delta_start
+        } else {
+            delta_start
+        };
+        if line >= starts.len() {
+            return Err("Semantic token outside document".into());
+        }
+        let text = line_text(line);
+        let start = utf16_column(text, column);
+        let end = utf16_column(text, column + number(2)?);
+        let Some(kind) = types.get(number(3)?) else {
+            continue;
+        };
+        if end > start {
+            out.push((
+                TextRange::new(
+                    TextSize::new((starts[line] + start) as u32),
+                    TextSize::new((starts[line] + end) as u32),
+                ),
+                kind.clone(),
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// Byte ranges of a signature's parameters inside its label: string labels
+/// are found left to right, `[start, end]` labels are UTF-16 offsets.
+pub fn parameter_ranges(label: &str, parameters: &[Value]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut from = label.find('(').map_or(0, |at| at + 1);
+    for parameter in parameters {
+        let range = match &parameter["label"] {
+            Value::String(text) if !text.is_empty() => label[from..]
+                .find(text.as_str())
+                .map(|at| (from + at, from + at + text.len())),
+            Value::Array(pair) if pair.len() == 2 => match (pair[0].as_u64(), pair[1].as_u64()) {
+                (Some(start), Some(end)) if start <= end => Some((
+                    utf16_column(label, start as usize),
+                    utf16_column(label, end as usize),
+                )),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(range) = range else {
+            out.push((from, from));
+            continue;
+        };
+        from = range.1;
+        out.push(range);
+    }
+    out
+}
+
 #[cfg(test)]
 mod fixtures {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn semantic_tokens_decode_relative_utf16_positions_into_byte_ranges() {
+        let source = "<?php\n$π = new Foo();\nfoo();\n";
+        let types = vec!["variable".to_string(), "class".into(), "function".into()];
+        // `$π` (line 1, col 0, len 2), `Foo` (col 9), `foo` (line 2, col 0)
+        let data = [1, 0, 2, 0, 0, 0, 9, 3, 1, 0, 1, 0, 3, 2, 0]
+            .into_iter()
+            .map(|value| json!(value))
+            .collect::<Vec<_>>();
+        let tokens = semantic_tokens(source, &data, &types).unwrap();
+        let texts = tokens
+            .iter()
+            .map(|(range, kind)| (&source[*range], kind.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            vec![("$π", "variable"), ("Foo", "class"), ("foo", "function")]
+        );
+        assert!(semantic_tokens(source, &data[..4], &types).is_err());
+        assert!(semantic_tokens(
+            source,
+            &[json!(9), json!(0), json!(1), json!(0), json!(0)],
+            &types
+        )
+        .is_err());
+    }
+    #[test]
+    fn signature_parameter_labels_map_to_label_byte_ranges() {
+        let label = "greet(string $π, int $count = 1): string";
+        let ranges = parameter_ranges(
+            label,
+            &[json!({"label":"string $π"}), json!({"label":[17, 31]})],
+        );
+        assert_eq!(&label[ranges[0].0..ranges[0].1], "string $π");
+        assert_eq!(&label[ranges[1].0..ranges[1].1], "int $count = 1");
+    }
+    #[test]
+    fn php_word_start_keeps_the_variable_sigil() {
+        assert_eq!(word_start("echo $value", 11, true), 5);
+        assert_eq!(word_start("echo $value", 11, false), 6);
+        assert_eq!(word_start("new Foo", 7, true), 4);
+        assert_eq!(
+            language(std::path::Path::new("index.php")),
+            Some(("php", "php"))
+        );
+    }
     #[test]
     fn utf16_offsets_preserve_astral_and_crlf_boundaries() {
         let source = "π😀x\r\nnext";
