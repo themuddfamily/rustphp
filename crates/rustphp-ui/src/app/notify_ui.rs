@@ -263,6 +263,8 @@ impl IdeApp {
             "todo" => settings_ui::SettingsPage::Todo,
             "accessibility" => settings_ui::SettingsPage::Accessibility,
             "path-variables" => settings_ui::SettingsPage::PathVariables,
+            "php" => settings_ui::SettingsPage::Php,
+            "php-interpreters" => settings_ui::SettingsPage::PhpInterpreters,
             _ => settings_ui::SettingsPage::Appearance,
         };
         self.dialog = Dialog::Settings;

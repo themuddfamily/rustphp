@@ -116,6 +116,15 @@ pub struct ProjectModel {
     pub namespace_packages: Vec<PathBuf>,
     /// Left out of the file index, search, navigation and refactoring.
     pub excluded: Vec<PathBuf>,
+    /// PSR-4 namespace prefix of a Sources or Test Sources root ("Edit
+    /// Properties" on the root; `App` for `src/` mapped by `"App\\": "src/"`).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub package_prefixes: std::collections::BTreeMap<PathBuf, String>,
+    /// Indexed for navigation and completion but treated as library code,
+    /// not project code (Composer's `vendor`): no inspections, not a
+    /// refactoring or New Class target.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub library_roots: Vec<PathBuf>,
 }
 
 impl ProjectModel {
@@ -354,6 +363,9 @@ impl ProjectModel {
         for k in RootKind::ALL {
             self.dirs_mut(k).retain(|d| d != dir);
         }
+        if !kind.is_some_and(RootKind::is_import_root) {
+            self.package_prefixes.remove(dir);
+        }
         if let Some(k) = kind {
             let list = self.dirs_mut(k);
             list.push(dir.to_path_buf());
@@ -404,6 +416,97 @@ impl ProjectModel {
         for k in RootKind::ALL {
             self.dirs_mut(k).retain(|d| !d.starts_with(dir));
         }
+        self.package_prefixes.retain(|d, _| !d.starts_with(dir));
+        self.library_roots.retain(|d| !d.starts_with(dir));
+    }
+
+    /// The namespace prefix of a Sources or Test Sources root.
+    pub fn package_prefix(&self, root: &Path) -> Option<&str> {
+        self.package_prefixes.get(root).map(String::as_str)
+    }
+
+    /// Sets ("Edit Properties") or clears (empty) a root's namespace prefix.
+    /// Only Sources and Test Sources roots carry one; false otherwise.
+    pub fn set_package_prefix(&mut self, root: &Path, prefix: &str) -> bool {
+        if !self.kind_of(root).is_some_and(RootKind::is_import_root) {
+            return false;
+        }
+        let prefix = prefix.trim().trim_matches('\\');
+        if prefix.is_empty() {
+            self.package_prefixes.remove(root);
+        } else {
+            self.package_prefixes
+                .insert(root.to_path_buf(), prefix.to_string());
+        }
+        true
+    }
+
+    /// The PHP namespace of classes in `dir`: the prefix of the innermost
+    /// Sources/Test Sources root containing it plus the sub-directories
+    /// (`src/Http/Controllers` under `App` → `App\\Http\\Controllers`).
+    /// `None` outside every root.
+    pub fn namespace_for_dir(&self, dir: &Path) -> Option<String> {
+        let root = self
+            .source_roots
+            .iter()
+            .chain(&self.test_roots)
+            .filter(|root| dir.starts_with(root))
+            .max_by_key(|root| root.components().count())?;
+        let mut parts: Vec<String> = self
+            .package_prefix(root)
+            .filter(|p| !p.is_empty())
+            .map(|p| vec![p.to_string()])
+            .unwrap_or_default();
+        for part in dir.strip_prefix(root).ok()?.components() {
+            parts.push(part.as_os_str().to_string_lossy().into_owned());
+        }
+        Some(parts.join("\\"))
+    }
+
+    /// Inside a library root (Composer `vendor`).
+    pub fn is_library(&self, path: &Path) -> bool {
+        self.library_roots.iter().any(|root| path.starts_with(root))
+    }
+
+    /// Project code: not excluded and not library code.
+    pub fn is_project_code(&self, path: &Path) -> bool {
+        !self.is_library(path) && !self.excluded.iter().any(|root| path.starts_with(root))
+    }
+
+    /// Applies `composer.json` autoload: PSR-4 directories become Sources
+    /// (`autoload`) or Test Sources (`autoload-dev`) roots with their namespace
+    /// prefix, and the vendor directory a library root (no longer excluded).
+    /// Folders the user marked otherwise keep their mark. Returns whether
+    /// anything changed.
+    pub fn sync_composer_autoload(
+        &mut self,
+        autoload: &crate::php::composer_autoload::ComposerAutoload,
+    ) -> bool {
+        let before = self.clone();
+        for root in &autoload.psr4 {
+            let kind = if root.dev {
+                RootKind::Tests
+            } else {
+                RootKind::Sources
+            };
+            match self.kind_of(&root.path) {
+                None => self.mark(&root.path, Some(kind)),
+                Some(k) if k.is_import_root() => {}
+                Some(_) => continue,
+            }
+            if self.package_prefix(&root.path).is_none() && !root.prefix.is_empty() {
+                self.set_package_prefix(&root.path, &root.prefix);
+            }
+        }
+        let vendor = &autoload.vendor_dir;
+        if self.kind_of(vendor) == Some(RootKind::Excluded) {
+            self.mark(vendor, None);
+        }
+        if !self.library_roots.contains(vendor) {
+            self.library_roots.push(vendor.clone());
+            self.library_roots.sort();
+        }
+        *self != before
     }
 
     /// Directories imports resolve from (and `PYTHONPATH` lists): the project
@@ -480,6 +583,10 @@ impl ProjectModel {
             list.sort();
             list.dedup();
         }
+        self.package_prefixes = std::mem::take(&mut self.package_prefixes)
+            .into_iter()
+            .map(|(root, prefix)| (resolve(project, &root), prefix))
+            .collect();
         self
     }
 
@@ -506,10 +613,14 @@ impl ProjectModel {
             list.sort();
             list.dedup();
         }
+        m.package_prefixes = std::mem::take(&mut m.package_prefixes)
+            .into_iter()
+            .map(|(root, prefix)| (relativize(project, &root), prefix))
+            .collect();
         m
     }
 
-    fn lists_mut(&mut self) -> [&mut Vec<PathBuf>; 7] {
+    fn lists_mut(&mut self) -> [&mut Vec<PathBuf>; 8] {
         [
             &mut self.content_roots,
             &mut self.source_roots,
@@ -518,6 +629,7 @@ impl ProjectModel {
             &mut self.template_dirs,
             &mut self.namespace_packages,
             &mut self.excluded,
+            &mut self.library_roots,
         ]
     }
 }
@@ -1106,5 +1218,59 @@ mod path_variable_tests {
             vec!["PV_NOT_DEFINED".to_string()]
         );
         assert!(undefined_path_variables(&project, &|name| name == "PV_NOT_DEFINED").is_empty());
+    }
+
+    #[test]
+    fn psr4_roots_from_composer_autoload_with_prefixes_and_vendor_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        std::fs::write(
+            project.join("composer.json"),
+            r#"{"autoload":{"psr-4":{"App\\":"src/"}},"autoload-dev":{"psr-4":{"App\\Tests\\":"tests/"}}}"#,
+        )
+        .unwrap();
+        let autoload = crate::php::composer_autoload::ComposerAutoload::load(project).unwrap();
+        let mut model = ProjectModel::default();
+        model.mark(&project.join("vendor"), Some(RootKind::Excluded));
+        assert!(model.sync_composer_autoload(&autoload));
+        assert!(!model.sync_composer_autoload(&autoload), "idempotent");
+        let src = project.join("src");
+        let tests = project.join("tests");
+        assert_eq!(model.kind_of(&src), Some(RootKind::Sources));
+        assert_eq!(model.kind_of(&tests), Some(RootKind::Tests));
+        assert_eq!(model.package_prefix(&src), Some("App"));
+        assert_eq!(model.package_prefix(&tests), Some("App\\Tests"));
+        assert_eq!(model.kind_of(&project.join("vendor")), None);
+        assert!(model.is_library(&project.join("vendor/psr/log/src/Logger.php")));
+        assert!(!model.is_project_code(&project.join("vendor/x")));
+        assert!(model.is_project_code(&src.join("A.php")));
+        assert_eq!(
+            model
+                .namespace_for_dir(&src.join("Http").join("Controllers"))
+                .as_deref(),
+            Some("App\\Http\\Controllers")
+        );
+        assert_eq!(
+            model.namespace_for_dir(&tests).as_deref(),
+            Some("App\\Tests")
+        );
+        assert_eq!(model.namespace_for_dir(&project.join("other")), None);
+        // "Edit Properties" overrides, and survives a later sync.
+        assert!(model.set_package_prefix(&src, "\\Acme\\"));
+        assert!(!model.sync_composer_autoload(&autoload));
+        assert_eq!(model.package_prefix(&src), Some("Acme"));
+        assert!(!model.set_package_prefix(&project.join("vendor"), "X"));
+        // Stored relative, read back absolute.
+        model.save(project).unwrap();
+        let text = std::fs::read_to_string(ProjectModel::path_for(project)).unwrap();
+        assert!(text.contains("\"src\": \"Acme\""), "{text}");
+        assert!(text.contains("\"library_roots\""), "{text}");
+        let loaded = ProjectModel::load(project);
+        assert_eq!(loaded.package_prefix(&src), Some("Acme"));
+        assert_eq!(loaded.library_roots, [project.join("vendor")]);
+        // Unmarking a root drops its prefix.
+        let mut unmarked = loaded;
+        unmarked.mark(&src, None);
+        assert_eq!(unmarked.package_prefix(&src), None);
     }
 }
