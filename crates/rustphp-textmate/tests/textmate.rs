@@ -827,3 +827,40 @@ fn tag_names_are_rustphp_highlight_tags() {
         assert_eq!(format!("{tag:?}"), name);
     }
 }
+
+#[test]
+fn root_grammar_injections_follow_selectors_and_priorities() {
+    let grammar = Grammar::from_json(
+        r#"{
+            "scopeName": "source.inj",
+            "patterns": [
+                { "begin": "\"", "end": "\"", "name": "string.quoted.inj",
+                  "patterns": [ { "match": "\\$\\w+", "name": "variable.own.inj" } ] },
+                { "match": "\\bkw\\b", "name": "keyword.inj" }
+            ],
+            "injections": {
+                "source.inj - string": { "patterns": [ { "match": "@\\w+", "name": "entity.name.tag.inj" } ] },
+                "L:string.quoted.inj": { "patterns": [ { "match": "\\$\\w+", "name": "variable.injected.inj" } ] },
+                "R:source.inj": { "patterns": [ { "match": "kw", "name": "invalid.inj" } ] }
+            }
+        }"#,
+    )
+    .unwrap();
+    let line = "kw @tag \"a $v @no\" xkw";
+    let tokens = lines(&grammar, line);
+    let line = &tokens[0];
+    // The grammar's own pattern wins a tie with a default/`R:` injection.
+    assert_eq!(scopes(line, "kw"), ["keyword.inj"]);
+    // Injected where the selector matches …
+    assert_eq!(scopes(line, "@tag"), ["entity.name.tag.inj"]);
+    // … but not inside strings (`- string`).
+    assert_eq!(scopes(line, " @no"), ["string.quoted.inj"]);
+    // `L:` wins the tie with the string's own `$v` pattern.
+    assert_eq!(
+        scopes(line, "$v"),
+        ["string.quoted.inj", "variable.injected.inj"]
+    );
+    // An injection that matches earlier than any own pattern wins.
+    assert_eq!(line.last().unwrap().0, "kw");
+    assert_eq!(line.last().unwrap().1, ["invalid.inj"]);
+}

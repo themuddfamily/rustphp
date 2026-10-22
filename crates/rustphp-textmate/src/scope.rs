@@ -30,6 +30,12 @@ const RULES: &[(&str, &str)] = &[
     ("punctuation.definition.decorator", "Decorator"),
     ("storage.type.annotation", "Decorator"),
     ("punctuation.definition.annotation", "Decorator"),
+    // Template delimiters (`<?php`, `?>`, Twig's `{{ }}` / `{% %}`, Blade's
+    // `{{ }}` / `{!! !!}`) read as keywords, like rustphp's PHP tags.
+    ("punctuation.section.embedded", "Keyword"),
+    ("punctuation.section.tag.twig", "Keyword"),
+    ("support.function.construct.begin.blade", "Keyword"),
+    ("support.function.construct.end.blade", "Keyword"),
     // Word-like operators read as keywords (`new`, `typeof`, `sizeof`, …).
     ("keyword.operator.new", "Keyword"),
     ("keyword.operator.expression", "Keyword"),
@@ -63,6 +69,11 @@ const RULES: &[(&str, &str)] = &[
     ("entity.name.section", "Heading"),
 ];
 
+/// Scopes of code embedded in another language (`<?php … ?>` inside an
+/// HTML attribute string, `${…}` in a JavaScript template string): the
+/// enclosing scopes do not color what is inside.
+const PLAIN: &[&str] = &["meta.embedded"];
+
 /// Whether `scope` is `prefix` or a sub-scope of it.
 fn has_prefix(scope: &str, prefix: &str) -> bool {
     scope
@@ -84,13 +95,23 @@ fn has_prefix(scope: &str, prefix: &str) -> bool {
 /// `keyword.operator.new` too, decorator punctuation and annotations as
 /// decorators, other `entity.name.<kind>` type names as classes, attribute
 /// and object keys as keys, and `entity.name.section` as a heading.
+/// Template delimiters (`punctuation.section.embedded`, Twig and Blade tag
+/// punctuation) are keywords, and a `meta.embedded` scope stops the search:
+/// embedded code inside a string is not a string.
 pub fn scope_to_tag(scopes: &[String]) -> Option<&'static str> {
-    scopes.iter().rev().find_map(|scope| {
-        RULES
-            .iter()
-            .find(|(prefix, _)| has_prefix(scope, prefix))
-            .map(|(_, tag)| *tag)
-    })
+    scopes
+        .iter()
+        .rev()
+        .find_map(|scope| {
+            if PLAIN.iter().any(|prefix| has_prefix(scope, prefix)) {
+                return Some(None);
+            }
+            RULES
+                .iter()
+                .find(|(prefix, _)| has_prefix(scope, prefix))
+                .map(|(_, tag)| Some(*tag))
+        })
+        .flatten()
 }
 
 #[cfg(test)]
@@ -201,6 +222,55 @@ mod tests {
             "punctuation.definition.comment.c",
         ];
         assert_eq!(tag(&s), Some("Comment"));
+    }
+
+    #[test]
+    fn template_delimiters_and_embedded_code() {
+        let attr = [
+            "text.html.php",
+            "meta.tag.structure.body.start.html",
+            "string.quoted.double.html",
+            "meta.embedded.line.php",
+        ];
+        let with = |extra: &[&str]| {
+            let mut s = attr.to_vec();
+            s.extend_from_slice(extra);
+            tag(&s)
+        };
+        assert_eq!(
+            with(&["punctuation.section.embedded.begin.php"]),
+            Some("Keyword")
+        );
+        assert_eq!(
+            with(&["punctuation.section.embedded.end.php", "source.php"]),
+            Some("Keyword")
+        );
+        assert_eq!(with(&["source.php"]), None);
+        assert_eq!(
+            with(&["source.php", "variable.other.php"]),
+            Some("Variable")
+        );
+        assert_eq!(
+            tag(&[
+                "text.html.twig",
+                "meta.tag.template.value.twig",
+                "punctuation.section.tag.twig"
+            ]),
+            Some("Keyword")
+        );
+        assert_eq!(
+            tag(&[
+                "text.html.php.blade",
+                "meta.function.echo.blade",
+                "support.function.construct.begin.blade"
+            ]),
+            Some("Keyword")
+        );
+        // Other `support.function.construct` scopes stay builtins (`echo`).
+        assert_eq!(
+            tag(&["source.php", "support.function.construct.output.php"]),
+            Some("Builtin")
+        );
     }
 
     #[test]
