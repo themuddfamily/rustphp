@@ -55,28 +55,72 @@ pub(super) fn parse_directives(text: &str) -> Vec<PhpDirective> {
         .collect()
 }
 
-fn interpreter_rows(ui: &mut egui::Ui, spec: &mut ConfigurationSpec) -> bool {
-    let mut changed = false;
-    let mut path = spec.executable.display().to_string();
-    ui.label("PHP interpreter");
-    if ui
-        .add(
-            egui::TextEdit::singleline(&mut path)
-                .desired_width(FIELD_WIDTH)
-                .hint_text("php on PATH (or /usr/bin/php8.4)"),
-        )
-        .changed()
-    {
-        spec.executable = path.into();
-        changed = true;
+/// Label of the interpreter choice: a configured name, an explicit executable, or the project default.
+pub(super) fn interpreter_choice(spec: &ConfigurationSpec) -> String {
+    if !spec.php.interpreter_id.trim().is_empty() {
+        spec.php.interpreter_id.clone()
+    } else if !spec.executable.as_os_str().is_empty() {
+        format!("Executable: {}", spec.executable.display())
+    } else {
+        PROJECT_DEFAULT.into()
     }
+}
+
+const PROJECT_DEFAULT: &str = "Project Default (Settings › PHP)";
+
+fn interpreter_rows(ui: &mut egui::Ui, spec: &mut ConfigurationSpec, names: &[String]) -> bool {
+    let mut changed = false;
+    let label = ui.label("Interpreter");
+    let missing = !spec.php.interpreter_id.trim().is_empty()
+        && !names
+            .iter()
+            .any(|name| name == spec.php.interpreter_id.trim());
+    egui::ComboBox::from_id_salt("php_interpreter")
+        .selected_text(interpreter_choice(spec))
+        .width(FIELD_WIDTH)
+        .show_ui(ui, |ui| {
+            let default =
+                spec.php.interpreter_id.is_empty() && spec.executable.as_os_str().is_empty();
+            if ui.selectable_label(default, PROJECT_DEFAULT).clicked() {
+                spec.php.interpreter_id.clear();
+                spec.executable = PathBuf::new();
+                changed = true;
+            }
+            for name in names {
+                if ui
+                    .selectable_label(&spec.php.interpreter_id == name, name)
+                    .clicked()
+                {
+                    spec.php.interpreter_id = name.clone();
+                    changed = true;
+                }
+            }
+        })
+        .combo_labelled(&label);
     ui.end_row();
-    changed |= text_row(
-        ui,
-        "Configured interpreter id",
-        &mut spec.php.interpreter_id,
-        "blank: the executable above",
-    );
+    if missing {
+        ui.label("");
+        ui.label(
+            egui::RichText::new("This interpreter is not configured (Settings › PHP)").small(),
+        );
+        ui.end_row();
+    }
+    if spec.php.interpreter_id.trim().is_empty() {
+        let mut path = spec.executable.display().to_string();
+        ui.label("PHP executable");
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut path)
+                    .desired_width(FIELD_WIDTH)
+                    .hint_text("blank: the project interpreter, else php on PATH"),
+            )
+            .changed()
+        {
+            spec.executable = path.into();
+            changed = true;
+        }
+        ui.end_row();
+    }
     changed |= directives_row(ui, &mut spec.php.directives);
     changed
 }
@@ -130,7 +174,11 @@ fn server_rows(ui: &mut egui::Ui, spec: &mut ConfigurationSpec) -> bool {
 }
 
 /// The PHP type's own fields; `true` when something changed.
-pub(super) fn fields(ui: &mut egui::Ui, spec: &mut ConfigurationSpec) -> bool {
+pub(super) fn fields(
+    ui: &mut egui::Ui,
+    spec: &mut ConfigurationSpec,
+    interpreters: &[String],
+) -> bool {
     let mut changed = false;
     egui::Grid::new("php_configuration_options")
         .num_columns(2)
@@ -144,7 +192,7 @@ pub(super) fn fields(ui: &mut egui::Ui, spec: &mut ConfigurationSpec) -> bool {
                     "index.php or an absolute path",
                 );
                 changed |= arguments_row(ui, spec, "Arguments");
-                changed |= interpreter_rows(ui, spec);
+                changed |= interpreter_rows(ui, spec, interpreters);
                 changed |= xdebug_rows(ui, spec);
             }
             ConfigurationType::PhpBuiltInServer => {
@@ -166,7 +214,7 @@ pub(super) fn fields(ui: &mut egui::Ui, spec: &mut ConfigurationSpec) -> bool {
                     &mut spec.php.router_script,
                     "optional, e.g. public/router.php",
                 );
-                changed |= interpreter_rows(ui, spec);
+                changed |= interpreter_rows(ui, spec, interpreters);
                 changed |= xdebug_rows(ui, spec);
                 ui.label("On start");
                 changed |= ui
@@ -225,6 +273,16 @@ pub(super) fn fields(ui: &mut egui::Ui, spec: &mut ConfigurationSpec) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interpreter_choice_labels() {
+        let mut spec = ConfigurationSpec::new(ConfigurationType::PhpScript);
+        assert_eq!(interpreter_choice(&spec), PROJECT_DEFAULT);
+        spec.executable = "/usr/bin/php8.4".into();
+        assert_eq!(interpreter_choice(&spec), "Executable: /usr/bin/php8.4");
+        spec.php.interpreter_id = "PHP 8.4".into();
+        assert_eq!(interpreter_choice(&spec), "PHP 8.4");
+    }
 
     #[test]
     fn directives_parse_with_or_without_the_d_prefix() {

@@ -351,12 +351,20 @@ fn relative(root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// The PHP Script configuration of a PHP file; scratches run from the
+/// project root with the project's Composer autoloader prepended.
+pub fn php_config(root: &Path, path: &Path) -> RunConfig {
+    if !root.as_os_str().is_empty() && crate::scratches::is_scratch(path) {
+        rustphp_run::php::scratch_config(path, root)
+    } else {
+        rustphp_run::php::script_config(path)
+    }
+}
+
 /// The configuration a ▶ target runs.
 pub fn config_for_target(root: &Path, path: &Path, target: &GutterTarget) -> RunConfig {
     match target {
-        GutterTarget::Script if rustphp_run::php::is_php_script(path) => {
-            rustphp_run::php::script_config(path)
-        }
+        GutterTarget::Script if rustphp_run::php::is_php_script(path) => php_config(root, path),
         GutterTarget::Script => RunConfig::for_script(path),
         GutterTarget::Test { id, .. } => test_config(id, root),
         GutterTarget::Doctest => doctest_config(path),
@@ -376,7 +384,7 @@ pub fn config_for_target(root: &Path, path: &Path, target: &GutterTarget) -> Run
 /// otherwise the file as a script.
 pub fn file_config(root: &Path, path: &Path, text: &str) -> RunConfig {
     if rustphp_run::php::is_php_script(path) {
-        return rustphp_run::php::script_config(path);
+        return php_config(root, path);
     }
     if rustphp_test::is_test_file_in(root, path) && !located_tests(root, path, text).is_empty() {
         return RunConfig::for_pytest(&relative(root, path), root);
@@ -388,7 +396,7 @@ pub fn file_config(root: &Path, path: &Path, text: &str) -> RunConfig {
 /// around the caret, else the file's tests (test files), else the script.
 pub fn context_config(root: &Path, path: &Path, text: &str, caret_line0: usize) -> RunConfig {
     if rustphp_run::php::is_php_script(path) {
-        return rustphp_run::php::script_config(path);
+        return php_config(root, path);
     }
     let starts = line_starts(text);
     let parse = rustphp_syntax::parse(text);
@@ -493,6 +501,11 @@ pub(crate) mod tests {
                     if program == Path::new("php") && args == &[path.to_string_lossy().into_owned()]
             ));
         }
+        // PHP scratches run from the project root.
+        let scratch = crate::scratches::scratch_dir().join("scratch_7.php");
+        let cfg = config_for_target(root, &scratch, &GutterTarget::Script);
+        assert_eq!(cfg.working_dir.as_deref(), Some(root));
+        assert_eq!(cfg.name, "scratch_7.php");
         assert_eq!(ContextAction::for_path(&path).len(), 4);
         assert_eq!(ContextAction::for_path(Path::new("/p/a.py")).len(), 7);
     }

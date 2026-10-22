@@ -107,6 +107,10 @@ impl IdeApp {
             self.set_status("Save the file before opening browser preview");
             return;
         }
+        if rustphp_run::php::is_php_script(&path) {
+            self.open_php_preview(&path, profile, embedded);
+            return;
+        }
         let markdown_file = matches!(
             path.extension()
                 .and_then(|extension| extension.to_str())
@@ -559,6 +563,7 @@ impl IdeApp {
         }
     }
     pub(super) fn web_preview_saved(&mut self, path: &Path) {
+        self.php_preview_saved(path);
         let Some(server) = &self.web_preview.server else {
             return;
         };

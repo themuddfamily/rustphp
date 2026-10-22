@@ -12,6 +12,107 @@ const PHP_DEBUG_P3: &str = "PHP debugging (Xdebug DBGp client) is not available 
      enable \"Use Xdebug\" and Run to pass the debug directives";
 
 impl IdeApp {
+    /// The PHP interpreters of the open project (Settings › PHP › CLI Interpreter).
+    pub(super) fn php_registry(&self) -> rustphp_run::php::PhpInterpreterRegistry {
+        self.project
+            .as_ref()
+            .map(|project| rustphp_run::php::PhpInterpreterRegistry::load(&project.root))
+            .unwrap_or_default()
+    }
+
+    /// Binds a lowered PHP launch to its interpreter; the second value maps
+    /// remote paths in its console output back to project files.
+    pub(super) fn bind_php_launch(
+        &self,
+        cfg: RunConfig,
+    ) -> Result<(RunConfig, Option<rustphp_run::php::PathMapper>), String> {
+        if !cfg
+            .type_options
+            .as_ref()
+            .is_some_and(|spec| spec.kind.is_php())
+        {
+            return Ok((cfg, None));
+        }
+        let bound = rustphp_run::php::bind_launch(cfg, &self.php_registry(), &self.project_root())?;
+        let mapper = (!bound.mapper.is_empty()).then_some(bound.mapper);
+        Ok((bound.config, mapper))
+    }
+
+    /// "Open in browser" for a PHP file: the default deployment server's web
+    /// URL when one is configured, else the project served by the PHP built-in
+    /// server (live reload on save).
+    pub(super) fn open_php_preview(
+        &mut self,
+        path: &Path,
+        profile: Option<String>,
+        embedded: bool,
+    ) {
+        if self.project_safe_mode() {
+            self.set_status("Trust the project before serving PHP previews");
+            return;
+        }
+        let root = self
+            .project
+            .as_ref()
+            .filter(|project| path.starts_with(&project.root))
+            .map(|project| project.root.clone())
+            .or_else(|| path.parent().map(Path::to_path_buf));
+        let Some(root) = root else {
+            return;
+        };
+        if let Some(url) = rustphp_deploy::DeploymentConfig::load_or_default(&root)
+            .default_server_entry()
+            .and_then(|server| rustphp_deploy::web_url(server, &root, path))
+        {
+            self.open_web_url(&url, profile, embedded);
+            return;
+        }
+        let reload = self.settings.web_browsers.reload_on_save;
+        let canonical = root.canonicalize().unwrap_or(root.clone());
+        let reuse = self
+            .php_preview
+            .as_mut()
+            .is_some_and(|server| server.root == canonical && server.running());
+        if !reuse {
+            self.php_preview = None;
+            let runtime = rustphp_run::php::select_runtime(
+                &rustphp_project::configuration_types::ConfigurationSpec::new(
+                    ConfigurationType::PhpBuiltInServer,
+                ),
+                &self.php_registry(),
+            );
+            // Remote interpreters cannot serve the local loopback: use local PHP.
+            let (php, options) = runtime
+                .ok()
+                .as_ref()
+                .and_then(rustphp_run::php::local_php)
+                .unwrap_or_else(|| ("php".into(), Vec::new()));
+            let state = rustphp_settings::Settings::system_dir()
+                .join("php-preview")
+                .join(std::process::id().to_string());
+            match rustphp_run::php::PreviewServer::start(&php, &options, &root, &state, reload) {
+                Ok(server) => self.php_preview = Some(server),
+                Err(error) => {
+                    self.set_status(format!("Cannot serve the PHP preview: {error}"));
+                    return;
+                }
+            }
+        }
+        let url = self.php_preview.as_ref().map(|server| server.url(path));
+        match url {
+            Some(Ok(url)) => self.open_web_url(&url, profile, embedded),
+            Some(Err(error)) => self.set_status(error),
+            None => {}
+        }
+    }
+
+    /// A saved file reloads PHP preview pages.
+    pub(super) fn php_preview_saved(&mut self, path: &Path) {
+        if let Some(server) = &mut self.php_preview {
+            server.note_saved(path);
+        }
+    }
+
     /// Launches the PHP configuration types that are not a process, and
     /// answers Debug for PHP processes. Returns true when `cfg` was consumed.
     pub(super) fn launch_php_configuration(
@@ -160,7 +261,36 @@ mod tests {
         }
         let dir = crate::run_context::tests::ScratchDir::new("php-run");
         let script = dir.0.join("hello.php");
-        std::fs::write(&script, "<?php\necho 'hello ', PHP_SAPI, \"\\n\";\n").unwrap();
+        std::fs::write(
+            &script,
+            "<?php\necho 'hello ', PHP_SAPI, ' memory=', ini_get('memory_limit'), \"\\n\";\n",
+        )
+        .unwrap();
+        // The project interpreter (.rustphp/php.xml + project interpreters) runs it.
+        let php = String::from_utf8(
+            std::process::Command::new("sh")
+                .args(["-c", "command -v php"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let mut interpreter =
+            rustphp_project::php::PhpInterpreter::local("Project PHP", php.trim());
+        interpreter
+            .options
+            .push(rustphp_project::php::IniDirective::new(
+                "memory_limit",
+                "55M",
+            ));
+        rustphp_project::php::PhpInterpreterList {
+            interpreters: vec![interpreter],
+        }
+        .save(&rustphp_project::php::project_store_path(&dir.0))
+        .unwrap();
+        let mut settings = rustphp_project::php::PhpProjectSettings::default();
+        settings.interpreter = Some("Project PHP".into());
+        settings.save(&dir.0).unwrap();
         let mut app = app_with_project(&dir.0);
         app.launch_path(&script, RunMode::Debug);
         assert!(app.run_panel.sessions.is_empty(), "debugging is P3");
@@ -181,7 +311,11 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         session.poll();
-        assert!(session.text().contains("hello cli"), "{}", session.text());
+        assert!(
+            session.text().contains("hello cli memory=55M"),
+            "{}",
+            session.text()
+        );
         assert!(session.command_line.contains("hello.php"));
         // The temporary configuration is reused, not duplicated, on the next run.
         app.launch_path(&script, RunMode::Run);
@@ -196,6 +330,49 @@ mod tests {
         for session in &mut app.run_panel.sessions {
             session.stop();
         }
+        let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    #[test]
+    fn open_in_browser_serves_php_files_through_the_builtin_server() {
+        if std::process::Command::new("php")
+            .arg("-v")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let dir = crate::run_context::tests::ScratchDir::new("php-preview");
+        let page = dir.0.join("index.php");
+        std::fs::write(&page, "<html><body><?= 6 * 7 ?></body></html>").unwrap();
+        let mut app = app_with_project(&dir.0);
+        // The built-in browser view: no external browser process in tests.
+        app.settings.web_browsers.default = rustphp_settings::web_browsers::DefaultBrowser::BuiltIn;
+        app.open_web_file(&page, None, false);
+        let server = app.php_preview.as_ref().expect("a PHP preview server");
+        let url = server.url(&page).unwrap();
+        assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("/index.php"));
+        let port = server.port;
+        let response = {
+            use std::io::{Read, Write};
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(stream, "GET /index.php HTTP/1.0\r\nHost: localhost\r\n\r\n").unwrap();
+            let mut text = String::new();
+            let _ = stream.read_to_string(&mut text);
+            text
+        };
+        assert!(response.contains("<body>42<script>"), "{response}");
+        // Saving reloads; opening again reuses the server.
+        app.web_preview_saved(&page);
+        assert_eq!(app.php_preview.as_ref().unwrap().revision(), 2);
+        app.open_web_file(&page, None, false);
+        assert_eq!(app.php_preview.as_ref().unwrap().port, port);
+        app.php_preview = None;
+        assert!(!rustphp_run::php::is_listening(
+            "127.0.0.1",
+            port,
+            std::time::Duration::from_millis(200)
+        ));
         let _ = std::fs::remove_dir_all(&dir.0);
     }
 }

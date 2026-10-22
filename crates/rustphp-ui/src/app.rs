@@ -1117,6 +1117,8 @@ pub struct IdeApp {
     pub run_on_start: bool,
     /// PHP built-in servers waiting to be opened in the browser once they listen.
     php_servers: Vec<rustphp_run::php::BuiltinServer>,
+    /// The PHP built-in server behind "Open in browser" for `.php` files.
+    php_preview: Option<rustphp_run::php::PreviewServer>,
     /// Smoke test: open the terminal and type this command.
     pub terminal_on_start: Option<String>,
     startup_terminal_session: Option<u64>,
@@ -1381,6 +1383,7 @@ impl IdeApp {
             screenshot_path: None,
             run_on_start: false,
             php_servers: Vec::new(),
+            php_preview: None,
             terminal_on_start: None,
             startup_terminal_session: None,
             tool_on_start: None,

@@ -143,13 +143,15 @@ fn runs_a_php_script_with_directives_and_arguments() {
         spec.arguments = vec!["a b".into(), "$HOME".into()];
     }
     cfg.parameters = "tail".into();
-    php::bind_interpreter(&mut cfg, &php::PathInterpreter);
     let lowered = cfg
         .type_options
         .as_ref()
         .unwrap()
         .materialize_at(&cfg, dir.path())
         .unwrap();
+    let lowered = php::bind_launch(lowered, &php::PathInterpreter, dir.path())
+        .unwrap()
+        .config;
     let mut session = RunSession::spawn(1, &lowered, None, dir.path());
     wait_exit(&mut session);
     let text = session.text();
@@ -254,4 +256,123 @@ fn starts_queries_and_stops_the_builtin_server() {
         !php::is_listening("127.0.0.1", port, Duration::from_millis(200)),
         "the server stopped"
     );
+}
+
+fn which_php() -> Option<PathBuf> {
+    let output = std::process::Command::new("sh")
+        .args(["-c", "command -v php"])
+        .output()
+        .ok()?;
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+#[test]
+fn scratch_runs_with_the_project_interpreter_and_autoloader() {
+    let Some(php_path) = which_php() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    // A Composer-style autoloader for a project class.
+    std::fs::create_dir_all(root.join("vendor")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/Greeter.php"),
+        "<?php\nnamespace App;\nfinal class Greeter { public static function hi(): string { return 'hi from App\\\\Greeter'; } }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("vendor/autoload.php"),
+        "<?php\nspl_autoload_register(function ($c) { $f = __DIR__ . '/../src/' . substr($c, 4) . '.php'; if (is_file($f)) require $f; });\n",
+    )
+    .unwrap();
+    let scratches = root.join("scratches");
+    std::fs::create_dir(&scratches).unwrap();
+    let scratch = scratches.join("scratch.php");
+    std::fs::write(
+        &scratch,
+        "<?php\necho \\App\\Greeter::hi(), ' memory=', ini_get('memory_limit'), ' cwd=', getcwd(), \"\\n\";\n",
+    )
+    .unwrap();
+    // The project interpreter carries its own -d option.
+    let mut interpreter = rustphp_project::php::PhpInterpreter::local("PHP local", &php_path);
+    interpreter
+        .options
+        .push(rustphp_project::php::IniDirective::new(
+            "memory_limit",
+            "99M",
+        ));
+    let mut registry = php::PhpInterpreterRegistry::default();
+    registry.interpreters.interpreters.push(interpreter);
+    registry.project = Some("PHP local".into());
+    let cfg = php::scratch_config(&scratch, &root);
+    let lowered = cfg
+        .type_options
+        .as_ref()
+        .unwrap()
+        .materialize_at(&cfg, &root)
+        .unwrap();
+    let bound = php::bind_launch(lowered, &registry, &root).unwrap();
+    let mut session = RunSession::spawn(3, &bound.config, None, &root);
+    wait_exit(&mut session);
+    let text = session.text();
+    assert!(text.contains("hi from App\\Greeter"), "{text}");
+    assert!(text.contains("memory=99M"), "{text}");
+    assert!(text.contains(&format!("cwd={}", root.display())), "{text}");
+}
+
+#[test]
+fn preview_serves_php_pages_and_reloads_on_save() {
+    let Some(php_path) = which_php() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("site");
+    std::fs::create_dir_all(root.join("sub dir")).unwrap();
+    std::fs::write(
+        root.join("sub dir/page.php"),
+        "<?php $title = 'Preview'; ?><html><body><h1><?= $title ?> <?= basename($_SERVER['SCRIPT_NAME']) ?></h1></body></html>\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("style.css"), "h1{}").unwrap();
+    std::fs::write(
+        root.join("api.php"),
+        "<?php header('Content-Type: application/json'); echo json_encode(['ok' => true]);\n",
+    )
+    .unwrap();
+    let state = dir.path().join("state");
+    let mut server =
+        php::PreviewServer::start(&php_path, &[], &root, &state, true).expect("server starts");
+    let url = server.url(&root.join("sub dir/page.php")).unwrap();
+    assert_eq!(
+        url,
+        format!("http://127.0.0.1:{}/sub%20dir/page.php", server.port)
+    );
+    let page = http_get(server.port, "/sub%20dir/page.php");
+    assert!(page.contains("<h1>Preview page.php</h1>"), "{page}");
+    assert!(
+        page.contains("_rustphp/revision"),
+        "live reload injected: {page}"
+    );
+    assert!(page.find("<script>").unwrap() < page.find("</body>").unwrap());
+    let json = http_get(server.port, "/api.php");
+    assert!(
+        json.contains("{\"ok\":true}") && !json.contains("<script>"),
+        "{json}"
+    );
+    assert!(http_get(server.port, "/style.css").contains("h1{}"));
+    assert!(http_get(server.port, "/_rustphp/revision").ends_with("\r\n\r\n1"));
+    server.note_saved(&root.join("sub dir/page.php"));
+    assert!(http_get(server.port, "/_rustphp/revision").ends_with("\r\n\r\n2"));
+    server.note_saved(Path::new("/elsewhere/x.php"));
+    assert_eq!(server.revision(), 2);
+    let port = server.port;
+    drop(server);
+    assert!(!php::is_listening(
+        "127.0.0.1",
+        port,
+        Duration::from_millis(200)
+    ));
+    assert!(!state.exists(), "state removed with the server");
 }
