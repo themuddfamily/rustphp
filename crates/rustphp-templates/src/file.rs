@@ -390,7 +390,7 @@ pub fn builtin_templates() -> Vec<FileTemplate> {
 }
 
 /// The builtin includes: *File Header* (the copyright notice when Settings ›
-/// Editor › Code Style › "Add to new Python files" is on).
+/// Editor › Code Style › "Add copyright to new file headers" is on).
 pub fn builtin_includes() -> Vec<FileTemplate> {
     vec![FileTemplate::new(
         FILE_HEADER,

@@ -449,14 +449,24 @@ impl IdeApp {
             let name = page.interpreters.interpreters[index].name.clone();
             ui.strong(&name);
             let probing = page.probing.is_some() || page.phpinfo_rx.is_some();
+            // PHP trust rules: an untrusted project never runs its own
+            // interpreters (project-local binaries, project-stored or remote
+            // targets); shared system interpreters can still be probed.
+            let allowed = rustphp_project::php::trust::may_run_interpreter(
+                &page.interpreters.interpreters[index],
+                &probe_root,
+                !safe_mode,
+            );
             ui.horizontal(|ui| {
-                let can_probe = !safe_mode && !probing;
+                let can_probe = allowed.is_ok() && !probing;
                 let reload = ui
                     .add_enabled(
                         can_probe,
                         egui::Button::new(tr_static("Reload PHP information")),
                     )
-                    .on_disabled_hover_text(tr_static("Trust the project to run its interpreters"));
+                    .on_disabled_hover_text(tr_static(allowed.err().unwrap_or(
+                        "Trust the project to run its interpreters",
+                    )));
                 if reload.clicked() {
                     let interpreter = page.interpreters.interpreters[index].clone();
                     page.probing = Some((

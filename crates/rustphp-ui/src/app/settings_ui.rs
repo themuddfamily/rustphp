@@ -3203,7 +3203,11 @@ impl IdeApp {
             self.settings.editor.inlay_type_hints,
         );
         self.additional_inlay_preferences(ui);
-        ui.heading("Python");
+        ui.heading(if crate::PYTHON {
+            "Python"
+        } else {
+            "Parameter and type hints"
+        });
         ui.checkbox(
             &mut self.settings.editor.inlay_parameter_hints,
             "Parameter names at call sites",

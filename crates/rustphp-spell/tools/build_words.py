@@ -6,11 +6,14 @@ Sources
 * ``words_alpha.txt`` from https://github.com/dwyl/english-words (Unlicense):
   kept are the words of length 2..=20 that consist of lowercase ASCII letters
   only, minus a short list of well-known misspellings that the list contains.
-* Identifier parts harvested from the typeshed stdlib stubs bundled with
-  ``rustphp-semantic`` (Apache-2.0): every identifier is split like
+* Identifier parts harvested from rustphp/rustphp-stubs (Apache-2.0), the
+  declarations of PHP's core and extension API: the names of functions,
+  classes, interfaces, traits, enums, methods and constants are split like
   ``rustphp_spell::split_identifier`` does and the lowercase parts that are not
-  English words are added, so that standard-library API vocabulary such as
-  ``argv``, ``abspath`` or ``getcwd`` is never reported as a typo.
+  English words are added, so that PHP API vocabulary such as ``strlen``,
+  ``mbstring``, ``preg`` or ``stdclass`` is never reported as a typo.
+  (RustPy harvested the Python typeshed stubs instead; ``--typeshed DIR``
+  still adds them on request.)
 
 Output format ("front coding")
 ------------------------------
@@ -21,7 +24,9 @@ is the rest of the word. Words only contain lowercase ASCII letters, so the
 prefix-length character is unambiguous. ``Dictionary::bundled()`` decodes this
 at first use.
 
-Usage: ``python3 tools/build_words.py [--words words_alpha.txt] [--typeshed DIR] [--out FILE]``
+Usage: ``python3 tools/build_words.py --stubs rustphp-stubs [--words words_alpha.txt] [--typeshed DIR] [--out FILE]``
+
+The stubs revision used for the bundled list is recorded in ``NOTICE.md``.
 """
 
 from __future__ import annotations
@@ -62,11 +67,24 @@ refered relevent resistence rythm seige sence seperate simular stoped succes
 succesful succesfully suprise tabel tatoo tigger tommorow underate unforseen
 untill wich wierd withing
 """.split()
+) | set(
+    # Identifier parts in rustphp-stubs that read as misspellings of common
+    # words (from abbreviations or glued suffixes such as `contextj`).
+    """
+contextj coverager displayp excludeos greates headeri producev senfile
+spliti strcut teh timedout
+""".split()
 )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CRATE = os.path.dirname(HERE)
-DEFAULT_TYPESHED = os.path.join(CRATE, "..", "rustphp-semantic", "typeshed", "stdlib")
+# Top-level rustphp-stubs directories that are not PHP API declarations.
+STUBS_SKIP = {".git", ".github", "tests", "meta"}
+DECL_RE = re.compile(
+    r"\b(?:function\s*&?\s*|(?:class|interface|trait|enum)\s+|const\s+(?:[A-Za-z_\\|?]+\s+)?)"
+    r"([A-Za-z_][A-Za-z0-9_]*)"
+    r"|\bdefine\s*\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]"
+)
 
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 PART_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[A-Z]+")
@@ -123,6 +141,34 @@ def harvest_typeshed(root: str) -> set[str]:
     return names
 
 
+def harvest_stubs(root: str) -> set[str]:
+    """Identifier parts of the declarations in rustphp-stubs."""
+    names: set[str] = set()
+    if not os.path.isdir(root):
+        sys.exit(f"rustphp-stubs directory {root} not found")
+    for dirpath, dirs, files in os.walk(root):
+        if dirpath == root:
+            dirs[:] = [d for d in dirs if d not in STUBS_SKIP]
+        for name in files:
+            if not name.endswith(".php"):
+                continue
+            try:
+                with open(os.path.join(dirpath, name), encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            # Declarations only: drop comments (PHPDoc included) first.
+            text = re.sub(r"/\*[\s\S]*?\*/", "", text)
+            text = re.sub(r"(?m)(?://|#(?!\[)).*$", "", text)
+            for m in DECL_RE.finditer(text):
+                ident = m.group(1) or m.group(2)
+                for part in split_ident(ident):
+                    w = part.lower()
+                    if MIN_LEN <= len(w) <= MAX_LEN:
+                        names.add(w)
+    return names
+
+
 def front_code(words: list[str]) -> str:
     out = []
     prev = ""
@@ -140,19 +186,22 @@ def front_code(words: list[str]) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--words", help="local copy of words_alpha.txt (downloaded when omitted)")
-    ap.add_argument("--typeshed", default=DEFAULT_TYPESHED, help="typeshed stdlib directory to harvest")
+    ap.add_argument("--stubs", required=True, help="rustphp/rustphp-stubs checkout to harvest")
+    ap.add_argument("--typeshed", help="also harvest a typeshed stdlib directory (Python names)")
     ap.add_argument("--out", default=os.path.join(CRATE, "src", "words.txt"))
     args = ap.parse_args()
 
     english = load_english(args.words) - KNOWN_MISSPELLINGS
-    stdlib = harvest_typeshed(args.typeshed) - KNOWN_MISSPELLINGS
-    extra = stdlib - english
+    stdlib = harvest_stubs(args.stubs)
+    if args.typeshed:
+        stdlib |= harvest_typeshed(args.typeshed)
+    extra = (stdlib - KNOWN_MISSPELLINGS) - english
     words = sorted(english | extra)
     encoded = front_code(words)
     with open(args.out, "w", encoding="utf-8", newline="\n") as f:
         f.write(encoded)
     print(
-        f"{len(words)} words ({len(english)} English + {len(extra)} stdlib names), "
+        f"{len(words)} words ({len(english)} English + {len(extra)} PHP API names), "
         f"{len(encoded.encode())} bytes -> {args.out}",
         file=sys.stderr,
     )

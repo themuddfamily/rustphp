@@ -299,8 +299,8 @@ mod tests {
             "function",
             "parameter",
             "getcwd",
-            "argv",
-            "abspath",
+            "strlen",
+            "mysqli",
         ] {
             assert!(b.contains(w), "{w:?}");
         }

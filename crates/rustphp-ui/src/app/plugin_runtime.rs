@@ -779,7 +779,7 @@ impl IdeApp {
 
 fn plugin_language(language: &str) -> Option<Language> {
     Some(match language.to_ascii_lowercase().as_str() {
-        "python" => Language::Python,
+        "python" if crate::PYTHON => Language::Python,
         "json" => Language::Json,
         "yaml" => Language::Yaml,
         "toml" => Language::Toml,

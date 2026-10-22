@@ -752,6 +752,10 @@ fn mask_link_destinations(line: &mut [u8]) {
     }
 }
 
+#[path = "check_php.rs"]
+mod php;
+pub use php::check_php;
+
 #[cfg(test)]
 mod tests {
     use super::*;

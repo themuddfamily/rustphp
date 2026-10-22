@@ -35,3 +35,20 @@ fn python_only_commands_are_not_available_without_the_python_feature() {
     // Formatting did not touch the Python file.
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "x=1\n");
 }
+
+#[test]
+fn help_does_not_list_python_only_commands_without_the_python_feature() {
+    for args in [vec!["--help"], vec!["help", "inspect"], vec!["lsp", "--help"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rustphp"))
+            .args(&args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+        let help = String::from_utf8_lossy(&output.stdout);
+        assert!(help.contains("rustphp diff <left>"), "{args:?}: {help}");
+        for hidden in ["rustphp lsp", "rustphp format", "rustphp inspect"] {
+            assert!(!help.contains(hidden), "{args:?} lists {hidden}: {help}");
+        }
+    }
+}
