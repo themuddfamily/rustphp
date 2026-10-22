@@ -26,6 +26,7 @@ pub mod jinja;
 pub mod json;
 pub mod jsx;
 pub mod markdown;
+pub mod php;
 pub mod python;
 pub mod requirements;
 pub mod rst;
@@ -44,6 +45,7 @@ pub use jinja::highlight_jinja;
 pub use json::highlight_json;
 pub use jsx::highlight_jsx;
 pub use markdown::highlight_markdown;
+pub use php::highlight_php;
 pub use python::{highlight_python, highlight_python_with_parse};
 pub use requirements::highlight_requirements;
 pub use rst::highlight_rst;
@@ -138,10 +140,14 @@ pub struct Span {
 /// Dispatches to the highlighter for `language` (case-insensitive name such as
 /// `"python"`, `"json"`, `"yaml"`, `"toml"`, `"ini"`, `"markdown"`, `"html"`,
 /// `"xml"`, `"css"`, `"javascript"`, `"typescript"`, `"shell"`, `"rst"`,
-/// `"requirements"`, `"dockerfile"`, `"sql"`). Unknown names yield no spans.
+/// `"requirements"`, `"dockerfile"`, `"sql"`, `"php"` and the other PHP
+/// extensions such as `"phtml"`). Unknown names yield no spans.
 pub fn highlight_for(language: &str, src: &str) -> Vec<Span> {
     match language.trim().to_ascii_lowercase().as_str() {
         "python" | "py" | "pyi" => highlight_python(src),
+        "php" | "phtml" | "php3" | "php4" | "php5" | "php7" | "php8" | "phps" | "inc" => {
+            highlight_php(src)
+        }
         "json" | "jsonc" | "json5" | "ipynb" => highlight_json(src),
         "yaml" | "yml" => highlight_yaml(src),
         "toml" => highlight_toml(src),
@@ -186,6 +192,9 @@ mod tests {
         assert!(!highlight_for("TypeScript", "const x: number = 1;").is_empty());
         assert!(!highlight_for("Dockerfile", "FROM scratch\n").is_empty());
         assert!(!highlight_for("sql", "SELECT 1;").is_empty());
+        for ext in rustphp_syntax::php::PHP_FILE_EXTENSIONS {
+            assert!(!highlight_for(ext, "<?php echo 1;").is_empty(), "{ext}");
+        }
         assert!(highlight_for("brainfuck", "+++").is_empty());
         assert!(highlight_for("", "x").is_empty());
     }
@@ -194,6 +203,7 @@ mod tests {
     fn every_language_handles_empty_and_garbage() {
         let names = [
             "python",
+            "php",
             "json",
             "yaml",
             "toml",
