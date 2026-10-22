@@ -13382,7 +13382,7 @@ fn file_template(kind: &str, file_name: &str) -> String {
 
 const HELP_TEXT: &str = r#"# RustPHP Help
 
-RustPHP is a PyCharm-style IDE written in Rust. The workspace is organized as in PyCharm:
+RustPHP is a rustphp-style IDE written in Rust. The workspace is organized as in rustphp:
 
 - **Project tool window** (left): files, Structure, Bookmarks. Right-click a file or folder for New / Run / Rename / Delete.
 - **Editor** (center): syntax highlighting, completion (`Ctrl+Space`), parameter info (`Ctrl+P`), quick documentation (`Ctrl+Q`), intentions and quick fixes (`Alt+Enter`), refactorings (`Ctrl+Alt+Shift+T`), live templates (`Tab`), inlay hints, sticky lines, soft wrap, splits.

@@ -1,11 +1,14 @@
 # RustPHP
 
-RustPHP is a Python IDE written from scratch in Rust with an
-[egui](https://github.com/emilk/egui) user interface. [roadmap.md](roadmap.md) lists every feature and marks it done (`[x]`), partial (`[~]`) or
-open (`[ ]`); its status log records what changed.
+RustPHP is a PHP IDE modelled on rustphp rustphp, written in Rust with an
+[egui](https://github.com/emilk/egui) user interface. It was forked from the RustPy
+Python IDE at commit 52d68af3. [roadmap.md](roadmap.md) lists every rustphp-parity
+feature and marks it done (`[x]`), partial (`[~]`) or open (`[ ]`).
 
-> Status: active development. Most day-to-day editing, navigation, refactoring, run/debug, test,
-> VCS and tool-window features work; many advanced options are still partial. Expect rough edges.
+> Status: early fork. The language-neutral platform inherited from RustPy (editor, navigation,
+> VCS, terminal, tool windows, settings) works; PHP language support is still being built, and
+> the Python-specific features listed below are RustPy's and are being moved behind cargo
+> features. The roadmap is the source of truth for what is done.
 
 ![Editor](docs/images/editor.png)
 

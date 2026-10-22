@@ -1336,7 +1336,7 @@ mod tests {
         assert_eq!(
             active_title(&app).as_deref(),
             Some("dnd.py"),
-            "PyCharm never switches files when another tab closes"
+            "rustphp never switches files when another tab closes"
         );
         // A tab right of the active one.
         app.open_file(&paths[3]);
