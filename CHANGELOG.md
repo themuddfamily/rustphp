@@ -12,6 +12,14 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
 
 ## [Unreleased]
 
+### Changed
+
+- RustPHP is forked from RustPy (a PyCharm-like Python IDE) at 52d68af3 and renamed: the
+  `rustphp` binary, the `rustphp` configuration directory and `.rustphp` project folders.
+  RustPy's configuration directory is never read; to bring RustPy settings over, export them
+  in RustPy (File › Manage IDE Settings › Export Settings) and import that file in RustPHP.
+  The entries below were written for RustPy and still describe its Python features.
+
 ### Added
 
 - **Help › Check for Updates…** looks for a newer release on GitHub and shows its release

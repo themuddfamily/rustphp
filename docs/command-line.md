@@ -2,8 +2,8 @@
 
 Run `rustphp install-launcher` or **Tools → Create Command-line Launcher…** to
 install a script for the current RustPHP executable. An explicit filename chooses
-another shim name, for example `rustphp install-launcher ~/.local/bin/charm`
-(`charm.cmd` on Windows). Both names accept the same arguments. Existing unrelated
+another shim name, for example `rustphp install-launcher ~/.local/bin/pstorm`
+(`pstorm.cmd` on Windows). Both names accept the same arguments. Existing unrelated
 files require `--force`. Ensure the reported launcher directory is on `PATH`.
 
 ```sh
@@ -107,7 +107,7 @@ rustphp completions powershell >> "$PROFILE"
 ```
 
 All four scripts include HTTP and CI test commands and `--headless`. After
-installing a custom `charm` shim, register or rename its shell completion as
+installing a custom `pstorm` shim, register or rename its shell completion as
 appropriate for that shell. `rustphp help COMMAND` prints the full command help.
 
 Implementation fixtures for headless refusal, exact argv, JUnit escaping,
