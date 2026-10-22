@@ -103,6 +103,8 @@ pub(super) enum SettingsPage {
     WindowChrome,
     DataSharing,
     PathVariables,
+    PhpInterpreters,
+    PhpLanguageLevel,
 }
 
 impl SettingsPage {
@@ -220,6 +222,8 @@ impl SettingsPage {
             SettingsPage::WindowChrome => "Appearance & Behavior › Menus, Toolbars and Window",
             SettingsPage::DataSharing => "Appearance & Behavior › System Settings › Data Sharing",
             SettingsPage::PathVariables => "Appearance & Behavior › Path Variables",
+            SettingsPage::PhpInterpreters => "PHP › CLI Interpreters",
+            SettingsPage::PhpLanguageLevel => "PHP › Language Level",
         })
     }
 }
@@ -307,6 +311,13 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("Python Interpreter", SettingsPage::Interpreter),
             ("Python Stubs", SettingsPage::PythonStubs),
             ("Project Structure", SettingsPage::ProjectStructure),
+        ],
+    ),
+    (
+        "PHP",
+        &[
+            ("CLI Interpreters", SettingsPage::PhpInterpreters),
+            ("Language Level", SettingsPage::PhpLanguageLevel),
         ],
     ),
     (
@@ -452,6 +463,8 @@ pub(super) struct SettingsUi {
     pub netsec: super::netsec_ui::NetsecUi,
     /// Appearance & Behavior › Path Variables.
     pub path_variables: super::path_variables_ui::PathVariablesPage,
+    /// PHP › CLI Interpreters and Language Level.
+    pub php: super::php_settings_ui::PhpSettingsPage,
 }
 
 /// What the Settings dialog can change in place: restored on Cancel.
@@ -832,6 +845,8 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::StartupTasks
         | SettingsPage::LiveTemplates
         | SettingsPage::Interpreter
+        | SettingsPage::PhpInterpreters
+        | SettingsPage::PhpLanguageLevel
         | SettingsPage::ProjectStructure
         | SettingsPage::FileTemplates => false,
     }
@@ -1704,6 +1719,8 @@ impl IdeApp {
                     SettingsPage::WindowChrome => self.window_chrome_settings(ui),
                     SettingsPage::DataSharing => self.data_sharing_settings_page(ui),
                     SettingsPage::PathVariables => self.page_path_variables(ui),
+                    SettingsPage::PhpInterpreters => self.page_php_interpreters(ui),
+                    SettingsPage::PhpLanguageLevel => self.page_php_language_level(ui),
                 }
             });
         });
