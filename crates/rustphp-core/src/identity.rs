@@ -114,7 +114,8 @@ pub fn mime_types() -> Vec<&'static str> {
 }
 
 /// The project types listed by the Welcome screen and New Project, as
-/// `(name, description)`. Copy only for now: the project generators are a later roadmap item.
+/// `(name, description)`. Each opens New Project on the matching generator
+/// (`rustphp_project::php::project_types::PhpProjectType::from_welcome_name`).
 pub const PHP_PROJECT_TYPES: &[(&str, &str)] = &[
     ("Empty PHP Project", "A folder with an index.php"),
     ("Composer Project", "composer.json and PSR-4 autoloading"),

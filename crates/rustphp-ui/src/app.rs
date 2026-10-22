@@ -203,6 +203,8 @@ mod param_info;
 mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
+mod php_new_class_ui;
+mod php_project_ui;
 mod php_settings_ui;
 mod php_status;
 mod plugin_runtime;
@@ -656,6 +658,10 @@ enum LeftTool {
 }
 
 enum Dialog {
+    /// New › PHP Class / Interface / Trait / Enum.
+    NewPhpClass(Box<php_new_class_ui::NewPhpClassState>),
+    /// New Project › PHP project types.
+    NewPhpProject(Box<php_project_ui::NewPhpProjectState>),
     /// Project view › Edit Properties… of a source root: (root, package prefix).
     RootProperties(PathBuf, String),
     Frameworks,
@@ -3775,6 +3781,7 @@ impl IdeApp {
             Language::Html => "html",
             Language::JavaScript => "javascript",
             Language::Template => "django",
+            Language::Php => "php",
             _ => "other",
         };
         templates::management::context_at(
@@ -3805,7 +3812,12 @@ impl IdeApp {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "untitled.py".into());
-        let (class_name, function_name) = {
+        let php = (tab.state.language == Language::Php).then(|| {
+            templates::php_context::php_scope_at(&tab.state.doc.text(), usize::from(at))
+        });
+        let (class_name, function_name) = if let Some(scope) = &php {
+            (scope.class_name.clone(), scope.function_name.clone())
+        } else {
             let crumbs = crate::editor::syntax_support::breadcrumbs(tab.state.syntax(), at);
             let class_name = crumbs
                 .iter()
@@ -3828,6 +3840,7 @@ impl IdeApp {
             user: std::env::var("USER").unwrap_or_else(|_| "user".into()),
             clipboard,
             line_number: line + 1,
+            namespace: php.and_then(|scope| scope.namespace),
         }
     }
 
@@ -6869,10 +6882,7 @@ impl IdeApp {
                     .unwrap_or_else(|| PathBuf::from("/"));
                 self.open_path_chooser(start);
             }
-            NewProject => {
-                let start = self.project_creation_directory();
-                self.dialog = Dialog::NewProject(Box::new(NewProjectState::new(start)));
-            }
+            NewProject => self.open_new_project_dialog(None),
             CloseProject => self.close_project(),
             GetFromVcs => {
                 let dir = self.project_creation_directory();
@@ -10605,6 +10615,8 @@ impl IdeApp {
             Dialog::EncodingReload(request) => self.encoding_reload_dialog(ctx, request),
             Dialog::DataFiles => self.data_files_dialog(ctx),
             Dialog::Frameworks => self.frameworks_dialog(ctx),
+            Dialog::NewPhpClass(st) => self.new_php_class_dialog(ctx, st),
+            Dialog::NewPhpProject(st) => self.new_php_project_dialog(ctx, st),
             Dialog::RootProperties(dir, prefix) => self.root_properties_dialog(ctx, dir, prefix),
             Dialog::WebLanguages => self.web_languages_dialog(ctx),
             Dialog::None => {}

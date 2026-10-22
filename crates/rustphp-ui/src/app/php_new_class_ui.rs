@@ -1,0 +1,378 @@
+//! New › PHP Class / Interface / Trait / Enum (rustphp's "Create New PHP
+//! Class" dialog): name, namespace pre-filled from the PSR-4 root of the
+//! target directory (with completion from the project's namespaces), file
+//! name, directory following the namespace, parent class, interfaces and
+//! template. Creating makes the PSR-4 directories and opens the file.
+
+use super::*;
+use crate::a11y::AccessibleCombo;
+use crate::i18n::tr_static;
+use rustphp_project::php::new_class::{self as nc, ClassKind, NewClassRequest};
+
+pub(super) struct NewPhpClassState {
+    pub request: NewClassRequest,
+    pub interfaces: String,
+    /// Directory the file goes to; follows the namespace until edited.
+    pub directory: String,
+    pub directory_edited: bool,
+    pub file_name: String,
+    pub file_name_edited: bool,
+    /// Template used for the kind (defaults to the bundled one).
+    pub template: String,
+    pub suggestions: Vec<String>,
+    pub focused: bool,
+    pub error: Option<String>,
+}
+
+impl IdeApp {
+    /// Opens the dialog for `dir` (Project view › New › PHP Class).
+    pub(super) fn open_new_php_class(&mut self, dir: PathBuf, kind: ClassKind) {
+        let model = self
+            .project
+            .as_ref()
+            .map(|p| p.tree.model())
+            .unwrap_or_default();
+        let namespace = model.namespace_for_dir(&dir).unwrap_or_default();
+        self.dialog = Dialog::NewPhpClass(Box::new(NewPhpClassState {
+            request: NewClassRequest {
+                kind,
+                namespace,
+                ..Default::default()
+            },
+            interfaces: String::new(),
+            directory: dir.display().to_string(),
+            directory_edited: false,
+            file_name: String::new(),
+            file_name_edited: false,
+            template: kind.template().into(),
+            suggestions: nc::namespace_suggestions(&model),
+            focused: false,
+            error: None,
+        }));
+    }
+
+    pub(super) fn new_php_class_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        mut st: Box<NewPhpClassState>,
+    ) {
+        let theme = self.theme.clone();
+        let templates: Vec<String> = self
+            .template_set()
+            .templates
+            .iter()
+            .filter(|(t, _)| t.enabled && t.extension == "php")
+            .map(|(t, _)| t.name.clone())
+            .collect();
+        let model = self
+            .project
+            .as_ref()
+            .map(|p| p.tree.model())
+            .unwrap_or_default();
+        let mut open = true;
+        let mut create = false;
+        let mut cancel = false;
+        egui::Window::new(tr_static("Create New PHP Class"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut open)
+            .show_modal(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    for kind in ClassKind::ALL {
+                        if ui
+                            .selectable_label(st.request.kind == kind, tr_static(kind.label()))
+                            .clicked()
+                            && st.request.kind != kind
+                        {
+                            if st.template == st.request.kind.template() {
+                                st.template = kind.template().into();
+                            }
+                            st.request.kind = kind;
+                        }
+                    }
+                });
+                let before_namespace = st.request.namespace.clone();
+                egui::Grid::new("new_php_class_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        let label = ui.label(tr_static("Name:"));
+                        let name = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut st.request.name)
+                                    .desired_width(320.0),
+                            )
+                            .labelled_by(label.id);
+                        if !st.focused {
+                            name.request_focus();
+                            st.focused = true;
+                        }
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && name.lost_focus() {
+                            create = true;
+                        }
+                        ui.end_row();
+                        let label = ui.label(tr_static("Namespace:"));
+                        let namespace = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut st.request.namespace)
+                                    .desired_width(320.0),
+                            )
+                            .labelled_by(label.id);
+                        ui.end_row();
+                        // Namespace completion: matches of the typed text below the field.
+                        if namespace.has_focus() {
+                            let typed = st
+                                .request
+                                .namespace
+                                .trim()
+                                .trim_start_matches('\\')
+                                .to_ascii_lowercase();
+                            let matches: Vec<String> = st
+                                .suggestions
+                                .iter()
+                                .filter(|s| {
+                                    s.to_ascii_lowercase().starts_with(&typed)
+                                        && s.len() > typed.len()
+                                })
+                                .take(8)
+                                .cloned()
+                                .collect();
+                            if !matches.is_empty() {
+                                ui.label("");
+                                ui.vertical(|ui| {
+                                    for suggestion in matches {
+                                        if ui.small_button(&suggestion).clicked() {
+                                            st.request.namespace = suggestion;
+                                        }
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        }
+                        let label = ui.label(tr_static("File name:"));
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut st.file_name)
+                                    .hint_text(st.request.file_name())
+                                    .desired_width(320.0),
+                            )
+                            .labelled_by(label.id)
+                            .changed()
+                        {
+                            st.file_name_edited = !st.file_name.trim().is_empty();
+                        }
+                        ui.end_row();
+                        let label = ui.label(tr_static("Directory:"));
+                        if ui
+                            .add(egui::TextEdit::singleline(&mut st.directory).desired_width(320.0))
+                            .labelled_by(label.id)
+                            .changed()
+                        {
+                            st.directory_edited = true;
+                        }
+                        ui.end_row();
+                        if matches!(st.request.kind, ClassKind::Class | ClassKind::Interface) {
+                            let label =
+                                ui.label(tr_static(if st.request.kind == ClassKind::Interface {
+                                    "Extends:"
+                                } else {
+                                    "Parent class:"
+                                }));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut st.request.parent)
+                                    .desired_width(320.0),
+                            )
+                            .labelled_by(label.id);
+                            ui.end_row();
+                        }
+                        if matches!(st.request.kind, ClassKind::Class | ClassKind::Enum) {
+                            let label = ui.label(tr_static("Interfaces:"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut st.interfaces)
+                                    .hint_text("Countable, \\JsonSerializable")
+                                    .desired_width(320.0),
+                            )
+                            .labelled_by(label.id);
+                            ui.end_row();
+                        }
+                        if st.request.kind == ClassKind::Enum {
+                            let label = ui.label(tr_static("Backed type:"));
+                            egui::ComboBox::from_id_salt("php_enum_backed")
+                                .selected_text(if st.request.backed_type.is_empty() {
+                                    tr_static("Pure enum")
+                                } else {
+                                    st.request.backed_type.as_str()
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut st.request.backed_type,
+                                        String::new(),
+                                        tr_static("Pure enum"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut st.request.backed_type,
+                                        "string".into(),
+                                        "string",
+                                    );
+                                    ui.selectable_value(
+                                        &mut st.request.backed_type,
+                                        "int".into(),
+                                        "int",
+                                    );
+                                })
+                                .response
+                                .combo_labelled(&label);
+                            ui.end_row();
+                        }
+                        let label = ui.label(tr_static("Template:"));
+                        egui::ComboBox::from_id_salt("php_class_template")
+                            .selected_text(st.template.clone())
+                            .show_ui(ui, |ui| {
+                                for name in &templates {
+                                    ui.selectable_value(&mut st.template, name.clone(), name);
+                                }
+                            })
+                            .response
+                            .combo_labelled(&label);
+                        ui.end_row();
+                    });
+                if st.request.kind == ClassKind::Class {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut st.request.is_abstract, tr_static("Abstract"));
+                        ui.checkbox(&mut st.request.is_final, tr_static("Final"));
+                    });
+                }
+                if let Some(e) = &st.error {
+                    ui.colored_label(theme.error, e);
+                }
+                ui.horizontal(|ui| {
+                    create |= ui.button(tr_static("OK")).clicked();
+                    cancel = ui.button(tr_static("Cancel")).clicked();
+                });
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    cancel = true;
+                }
+                if st.request.namespace != before_namespace && !st.directory_edited {
+                    if let Some(dir) = nc::directory_for_namespace(&model, &st.request.namespace) {
+                        st.directory = dir.display().to_string();
+                    }
+                }
+            });
+        if create {
+            match self.create_php_class(&st) {
+                Ok(()) => {
+                    self.focus_editor = true;
+                    return;
+                }
+                Err(e) => st.error = Some(e),
+            }
+        }
+        if open && !cancel {
+            self.dialog = Dialog::NewPhpClass(st);
+        } else {
+            self.focus_editor = true;
+        }
+    }
+
+    pub(super) fn create_php_class(&mut self, st: &NewPhpClassState) -> Result<(), String> {
+        let mut request = st.request.clone();
+        request.interfaces = nc::split_names(&st.interfaces);
+        request.validate()?;
+        let dir = PathBuf::from(st.directory.trim());
+        if !dir.is_absolute() {
+            return Err("Choose an absolute directory".into());
+        }
+        if let Some(project) = &self.project {
+            if !dir.starts_with(&project.root) {
+                return Err("The directory must be inside the project".into());
+            }
+        }
+        let file_name = if st.file_name_edited && !st.file_name.trim().is_empty() {
+            st.file_name.trim().to_string()
+        } else {
+            request.file_name()
+        };
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+        let created = self.create_from_template_with(
+            &dir,
+            &st.template,
+            &file_name,
+            &request.template_vars(),
+        )?;
+        let path = created.path.clone();
+        if let Some(p) = &mut self.project {
+            p.tree.invalidate_all();
+            for ancestor in dir.ancestors().take_while(|a| a.starts_with(&p.root)) {
+                p.tree.expanded.insert(ancestor.to_path_buf());
+            }
+        }
+        self.open_file(&path);
+        self.vcs_file_created(&path);
+        self.start_file_template_fields(&created);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_php_class_creates_the_psr4_file_and_opens_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(
+            root.join("composer.json"),
+            r#"{"autoload":{"psr-4":{"App\\":"src/"}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("src/Http")).unwrap();
+        let mut app = IdeApp::new(
+            Settings {
+                reopen_last_project: false,
+                ..Default::default()
+            },
+            None,
+        );
+        app.open_project(&root);
+        app.open_new_php_class(root.join("src/Http"), ClassKind::Class);
+        let Dialog::NewPhpClass(mut st) = std::mem::replace(&mut app.dialog, Dialog::None) else {
+            panic!("dialog not open");
+        };
+        assert_eq!(st.request.namespace, "App\\Http");
+        assert!(st.suggestions.contains(&"App\\Http".to_string()));
+        st.request.name = "OrderController".into();
+        // A deeper namespace moves the file to the matching PSR-4 directory.
+        st.request.namespace = "App\\Http\\Controllers".into();
+        st.directory = root.join("src/Http/Controllers").display().to_string();
+        st.request.parent = "Controller".into();
+        st.interfaces = "Countable".into();
+        st.request.is_final = true;
+        app.create_php_class(&st).unwrap();
+        let path = root.join("src/Http/Controllers/OrderController.php");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("namespace App\\Http\\Controllers;"), "{text}");
+        assert!(
+            text.contains("final class OrderController extends Controller implements Countable"),
+            "{text}"
+        );
+        assert!(app
+            .tabs
+            .iter()
+            .any(|tab| tab.state.path.as_deref() == Some(path.as_path())));
+        // The plain New › PHP File flow also fills NAMESPACE.
+        let created = app
+            .create_from_template(&root.join("src/Http"), "PHP Interface", "Repo")
+            .unwrap();
+        let text = std::fs::read_to_string(created.path).unwrap();
+        assert!(
+            text.contains("namespace App\\Http;\n\ninterface Repo"),
+            "{text}"
+        );
+        // An invalid name is refused.
+        st.request.name = "class".into();
+        assert!(app.create_php_class(&st).is_err());
+    }
+}

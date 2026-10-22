@@ -6,6 +6,9 @@ pub mod file;
 pub mod file_live;
 pub mod live;
 pub mod management;
+pub mod php_context;
+pub mod php_file;
+pub mod php_live;
 pub mod postfix;
 
 pub use live::{

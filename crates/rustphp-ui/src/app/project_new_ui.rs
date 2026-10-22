@@ -149,6 +149,11 @@ impl IdeApp {
     }
 
     pub(super) fn project_new_template(&mut self, dir: PathBuf, name: String) {
+        // New › PHP Class / Interface / Trait / Enum open the class dialog.
+        if let Some(kind) = rustphp_project::php::new_class::ClassKind::from_template(&name) {
+            self.open_new_php_class(dir, kind);
+            return;
+        }
         self.open_new_file_dialog(dir, name);
     }
 
