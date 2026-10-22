@@ -127,10 +127,9 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
-    #[cfg(feature = "python")]
     #[test]
     fn project_docstring_style_and_doc_analysis_policy_apply_to_real_consumers() {
         let directory = tempfile::tempdir().unwrap();

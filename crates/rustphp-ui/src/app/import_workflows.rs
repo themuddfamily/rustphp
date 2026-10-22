@@ -456,6 +456,7 @@ pub(super) fn static_import_candidates(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "python")]
     use crate::editor::Caret;
     fn app(source: &str) -> (tempfile::TempDir, IdeApp, PathBuf) {
         let directory = tempfile::tempdir().unwrap();
