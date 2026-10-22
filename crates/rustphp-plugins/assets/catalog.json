@@ -7,7 +7,7 @@
       "description": "The Solarized Dark (Plugin) editor color scheme and a few Python live templates (bp, logger, todo). Source: crates/rustphp-plugins/examples/solarized-theme.",
       "vendor": "RustPHP Examples",
       "download_url": "https://plugins.example.com/com.example.solarized-theme/1.0.0.rpplugin",
-      "sha256": "0dc420cef3c30a7a2067658f758c840dfffdf7b1074b3fb0c086139f31cd848f",
+      "sha256": "997d1ed7ed87ca23992fc1074d4afbdd3c8f73e710196d8b7ee55a0094d5106e",
       "homepage": "https://github.com/altercation/solarized",
       "tags": ["theme", "color scheme", "live templates"],
       "min_ide_version": "0.1.0"
@@ -19,7 +19,7 @@
       "description": "Emacs-style shortcuts layered over the Default keymap; chord sequences such as Ctrl+X Ctrl+S are approximated by single chords (Alt+W, Ctrl+Y, Ctrl+G, Alt+X). Source: crates/rustphp-plugins/examples/emacs-keymap.",
       "vendor": "RustPHP Examples",
       "download_url": "https://plugins.example.com/com.example.emacs-keymap/0.3.1.rpplugin",
-      "sha256": "6b30ee118dcce634033a83b8bb55e14213ef4b3e82de979db2a7dae38354d06f",
+      "sha256": "6670d380e8f708c82aa2d7ee1d1d95717af84f6b0c93ba6de2f0af13226d1cfb",
       "homepage": "https://example.com/rustphp-plugins/emacs-keymap",
       "tags": ["keymap", "shortcuts"]
     },
@@ -31,7 +31,7 @@
       "description": "File templates for pytest modules and conftest.py, fixture live templates, and a \"pytest current file\" external tool. Source: crates/rustphp-plugins/examples/pytest-kit.",
       "vendor": "RustPHP Examples",
       "download_url": "https://plugins.example.com/com.example.pytest-kit/2.1.0.rpplugin",
-      "sha256": "90e1354558e609e4fe0545ee15e05c0dff23a11aab627be6479b63b988c0e3c3",
+      "sha256": "2827f047ad2329fecec61413ab6ee55eb4d47a9be4353029f5d03344922b1c49",
       "homepage": "https://example.com/rustphp-plugins/pytest-kit",
       "tags": ["testing", "pytest", "file templates", "external tools"]
     },
@@ -43,7 +43,7 @@
       "description": "Read-only CSV table with source editing fallback. Source: crates/rustphp-plugins/examples/csv-table.",
       "vendor": "RustPHP",
       "download_url": "https://plugins.example.com/org.rustphp.csv-table/1.0.0.rpplugin",
-      "sha256": "717e12d07e7e4e568bf8b1bb8e2fc7d7f58fb0a3bd2136c12599a8d4e68892dd",
+      "sha256": "f8ce7b3e4294094f05a25846f71f10fbcc0178a995d61b6d57853b45d869746d",
       "homepage": "https://example.com/rustphp-plugins/csv-table",
       "tags": [
         "csv",

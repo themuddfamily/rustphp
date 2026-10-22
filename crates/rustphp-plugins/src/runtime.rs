@@ -572,10 +572,11 @@ mod fixtures {
             1, 12, 2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7e,
         ]);
         wasm.extend_from_slice(&[3, 3, 2, 0, 1, 5, 3, 1, 0, 1]);
-        let mut exports = vec![3, 12];
-        exports.extend_from_slice(b"rustphp_alloc");
-        exports.extend_from_slice(&[0, 0, 13]);
-        exports.extend_from_slice(b"rustphp_invoke");
+        let (alloc_name, invoke_name) = (b"rustphp_alloc", b"rustphp_invoke");
+        let mut exports = vec![3, alloc_name.len() as u8];
+        exports.extend_from_slice(alloc_name);
+        exports.extend_from_slice(&[0, 0, invoke_name.len() as u8]);
+        exports.extend_from_slice(invoke_name);
         exports.extend_from_slice(&[0, 1, 6]);
         exports.extend_from_slice(b"memory");
         exports.extend_from_slice(&[2, 0]);

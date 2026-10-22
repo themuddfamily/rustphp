@@ -622,7 +622,7 @@ mod tests {
         let info = CertificateInfo::from_der(&der);
         assert_eq!(info.parse_error, None);
         assert_eq!(info.subject.common_name(), Some("localhost"));
-        assert_eq!(info.subject.organization(), Some("RustPHP Test"));
+        assert_eq!(info.subject.organization(), Some("RustPy Test"));
         assert_eq!(info.subject.get("C"), Some("DE"));
         assert!(info.self_signed);
         assert!(!info.is_ca);
@@ -636,7 +636,7 @@ mod tests {
         assert_eq!(info.display_name(), "localhost");
         assert_eq!(
             info.subject.to_string(),
-            "CN=localhost, O=RustPHP Test, C=DE"
+            "CN=localhost, O=RustPy Test, C=DE"
         );
         // Valid from 2026 for 100 years: the end date needs GeneralizedTime.
         let (nb, na) = (info.not_before.unwrap(), info.not_after.unwrap());
@@ -653,11 +653,11 @@ mod tests {
     fn parses_ca_and_leaf_certificates() {
         let ca = CertificateInfo::from_der(&pem_to_der(CA_PEM));
         assert!(ca.is_ca && ca.self_signed, "{ca:?}");
-        assert_eq!(ca.subject.common_name(), Some("RustPHP Test CA"));
+        assert_eq!(ca.subject.common_name(), Some("RustPy Test CA"));
         let leaf = CertificateInfo::from_der(&pem_to_der(LEAF_PEM));
         assert!(!leaf.is_ca && !leaf.self_signed);
-        assert_eq!(leaf.issuer.common_name(), Some("RustPHP Test CA"));
-        assert_eq!(leaf.issuer_name(), "RustPHP Test CA");
+        assert_eq!(leaf.issuer.common_name(), Some("RustPy Test CA"));
+        assert_eq!(leaf.issuer_name(), "RustPy Test CA");
         assert_eq!(leaf.dns_names, vec!["leaf.test".to_string()]);
         assert_eq!(leaf.alt_names_text(), "DNS: leaf.test");
     }

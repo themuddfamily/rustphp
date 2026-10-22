@@ -1,5 +1,6 @@
 //! Test certificates (generated with openssl for these tests only; the private
-//! keys protect nothing). Valid until 2126 (`RSA_PEM`: 2049).
+//! keys protect nothing). Valid until 2126 (`RSA_PEM`: 2049). They predate the
+//! RustPHP fork, so their subjects still name the organisation "RustPy Test".
 
 pub(crate) const SELF_SIGNED_PEM: &str = "-----BEGIN CERTIFICATE-----
 MIICDDCCAbOgAwIBAgIUZ7m3Ggad1AQZIPaeV8vEBDRP6KYwCgYIKoZIzj0EAwIw

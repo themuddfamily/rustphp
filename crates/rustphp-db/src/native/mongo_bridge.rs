@@ -246,8 +246,9 @@ mod tests {
         }
     }
     fn script(password: &str, target: &str, port: u16) -> Script {
-        let mut bytes = vec![5, 1, 2, 1, 6];
-        bytes.extend_from_slice(b"rustphp");
+        let user = b"rustphp";
+        let mut bytes = vec![5, 1, 2, 1, user.len() as u8];
+        bytes.extend_from_slice(user);
         bytes.push(password.len() as u8);
         bytes.extend_from_slice(password.as_bytes());
         bytes.extend_from_slice(&[5, 1, 0, 3]);

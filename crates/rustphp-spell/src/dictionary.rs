@@ -357,8 +357,12 @@ mod tests {
 
     #[test]
     fn user_words() {
-        let mut d =
-            Dictionary::bundled().with_user_words(&words(&["PyCharm", "rustphp", " ", "two words"]));
+        let mut d = Dictionary::bundled().with_user_words(&words(&[
+            "PyCharm",
+            "rustphp",
+            " ",
+            "two words",
+        ]));
         assert_eq!(d.user_word_count(), 2);
         assert!(d.contains("pycharm"));
         assert!(d.contains("PYCHARM"));
@@ -370,7 +374,7 @@ mod tests {
         assert!(d.contains("Frobnicator"));
         // Suggestions keep the user's capitals.
         assert_eq!(d.suggest("pycharn", 1), ["PyCharm"]);
-        assert_eq!(d.suggest("Rustpi", 1), ["Rustphp"]);
+        assert_eq!(d.suggest("Rustphq", 1), ["Rustphp"]);
     }
 
     #[test]
