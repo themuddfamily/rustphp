@@ -284,10 +284,9 @@ mod tests {
             "é - ü",
             &"(".repeat(500),
         ] {
-            let _ = parse(src)
-                .iter()
-                .map(|s| s.expr.matches(&scopes("a b")))
-                .count();
+            for selector in parse(src) {
+                selector.expr.matches(&scopes("a b"));
+            }
         }
         assert_eq!(matches("-", "a"), [(false, false)]);
     }
