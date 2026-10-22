@@ -234,6 +234,7 @@ impl IdeApp {
                 }
             }
             Some(TreeAction::MarkAs(path, kind)) => self.mark_directory(&path, kind),
+            Some(TreeAction::EditRootProperties(path)) => self.open_root_properties(&path),
             Some(TreeAction::RevealInFiles(path)) => {
                 let dir = if path.is_dir() {
                     path.clone()

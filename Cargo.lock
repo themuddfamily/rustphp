@@ -6104,6 +6104,7 @@ dependencies = [
  "rustphp-project",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "which",
  "windows-sys 0.61.2",

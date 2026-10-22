@@ -739,6 +739,9 @@ impl IdeApp {
 
     /// Go to Type Declaration (Ctrl+Shift+B).
     pub(super) fn go_to_type_declaration(&mut self) {
+        if self.web_type_definition() {
+            return;
+        }
         self.sync_analysis_now();
         let Some(i) = self.active else { return };
         let caret = self.tabs[i].state.primary().head();

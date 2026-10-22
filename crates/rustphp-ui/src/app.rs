@@ -206,6 +206,7 @@ mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
 mod php_settings_ui;
+mod php_status;
 mod plugin_runtime;
 mod plugin_scripting;
 mod plugin_vim;
@@ -255,6 +256,7 @@ mod save_pipeline_tests;
 mod save_synchronization;
 mod save_ui;
 mod scheme_editor;
+mod scheme_php_pages;
 mod scientific_ui;
 mod scope_ui;
 #[cfg(test)]
@@ -658,6 +660,8 @@ enum LeftTool {
 }
 
 enum Dialog {
+    /// Project view › Edit Properties… of a source root: (root, package prefix).
+    RootProperties(PathBuf, String),
     Frameworks,
     WebLanguages,
     OpenWebUrl,
@@ -937,6 +941,9 @@ pub struct IdeApp {
     detached_bounds: Option<rustphp_settings::LogicalScreenBounds>,
     detached_bounds_pending: bool,
     settings_ui: settings_ui::SettingsUi,
+    /// DBGp port while the IDE listens for PHP debug connections (phase 3);
+    /// shown by the "php-debug" status widget.
+    php_debug_listening: Option<u16>,
     dialog_workspace: dialog_workspace::State,
     shortcuts_applied: bool,
     /// Remembered active tab (view id) per editor group.
@@ -1256,6 +1263,7 @@ impl IdeApp {
             detached_bounds_pending: false,
             group_active: [None, None],
             settings_ui: settings_ui::SettingsUi::default(),
+            php_debug_listening: None,
             dialog_workspace: Default::default(),
             shortcuts_applied: false,
             exec_point: None,
@@ -5429,6 +5437,9 @@ impl IdeApp {
             return;
         }
         let Some(fix) = fixes.get(idx) else { return };
+        if self.web_apply_intention(&fix.title, at) {
+            return;
+        }
         if self.apply_intention_management(idx) {
             return;
         }
@@ -5511,6 +5522,9 @@ impl IdeApp {
 
     /// Ctrl+P / auto: parameter info for the call around the caret.
     fn update_param_info(&mut self, explicit: bool) {
+        if self.web_signature_help(explicit) {
+            return;
+        }
         self.update_parameter_info(explicit);
     }
 
@@ -7178,6 +7192,7 @@ impl IdeApp {
             TypeHierarchy => self.show_hierarchy(HierarchyKind::Subtypes),
             MethodHierarchy => self.show_hierarchy(HierarchyKind::Method),
             CallHierarchy => self.show_hierarchy(HierarchyKind::Callers),
+            GotoImplementation if self.web_implementation() => {}
             GotoImplementation => {
                 self.sync_analysis_now();
                 let Some(i) = self.active else { return };
@@ -10626,6 +10641,7 @@ impl IdeApp {
             Dialog::EncodingReload(request) => self.encoding_reload_dialog(ctx, request),
             Dialog::DataFiles => self.data_files_dialog(ctx),
             Dialog::Frameworks => self.frameworks_dialog(ctx),
+            Dialog::RootProperties(dir, prefix) => self.root_properties_dialog(ctx, dir, prefix),
             Dialog::WebLanguages => self.web_languages_dialog(ctx),
             Dialog::None => {}
             Dialog::StringPaste(prompt) => self.draw_string_paste(ctx, prompt),
