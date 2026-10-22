@@ -34,6 +34,40 @@ pub enum RunConfigKind {
         program: PathBuf,
         args: Vec<String>,
     },
+    /// A `composer.json` script: `composer run-script <script> -- <parameters>`.
+    /// `composer` is a `composer` executable or a `composer.phar` (run with the
+    /// configuration's interpreter, else `php`); `None` runs `composer` from `PATH`.
+    ComposerScript {
+        script: String,
+        #[serde(default)]
+        composer: Option<PathBuf>,
+    },
+}
+
+/// The program and leading arguments of a Composer script run: `composer
+/// --no-interaction run-script <script>`, or `<php> <composer.phar> …` when
+/// `composer` is a phar. Parameters follow after a `--`.
+pub fn composer_script_command(
+    script: &str,
+    composer: Option<&Path>,
+    php: Option<&Path>,
+) -> (PathBuf, Vec<String>) {
+    let mut args = Vec::new();
+    let program = match composer {
+        Some(c) if c.extension().is_some_and(|e| e.eq_ignore_ascii_case("phar")) => {
+            args.push(c.to_string_lossy().into_owned());
+            php.map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("php"))
+        }
+        Some(c) => c.to_path_buf(),
+        None => PathBuf::from("composer"),
+    };
+    args.extend([
+        "--no-interaction".to_string(),
+        "run-script".to_string(),
+        script.to_string(),
+    ]);
+    (program, args)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +199,24 @@ impl RunConfig {
             RunConfigKind::Unittest { .. } => "unittest",
             RunConfigKind::ShellScript { .. } => "Shell",
             RunConfigKind::Program { .. } => "Program",
+            RunConfigKind::ComposerScript { .. } => "Composer",
+        }
+    }
+
+    /// A Composer script configuration (`composer run-script <script>` in
+    /// `project_root`).
+    pub fn for_composer_script(script: &str, project_root: &Path, composer: Option<&Path>) -> Self {
+        Self {
+            name: format!("composer {script}"),
+            kind: RunConfigKind::ComposerScript {
+                script: script.to_string(),
+                composer: composer.map(Path::to_path_buf),
+            },
+            working_dir: Some(project_root.to_path_buf()),
+            add_content_roots: false,
+            add_source_roots: false,
+            temporary: true,
+            ..Default::default()
         }
     }
 
@@ -947,6 +999,41 @@ fn same_file(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composer_script_configurations() {
+        let root = Path::new("/p");
+        let cfg = RunConfig::for_composer_script("test", root, None);
+        assert_eq!(cfg.name, "composer test");
+        assert_eq!(cfg.kind_label(), "Composer");
+        assert_eq!(cfg.working_dir.as_deref(), Some(root));
+        assert_eq!(
+            composer_script_command("test", None, None),
+            (
+                PathBuf::from("composer"),
+                vec!["--no-interaction".into(), "run-script".into(), "test".into()]
+            )
+        );
+        let (program, args) = composer_script_command(
+            "lint",
+            Some(Path::new("/p/composer.phar")),
+            Some(Path::new("/usr/bin/php8.4")),
+        );
+        assert_eq!(program, PathBuf::from("/usr/bin/php8.4"));
+        assert_eq!(args[0], "/p/composer.phar");
+        let (program, _) = composer_script_command("lint", Some(Path::new("/usr/local/bin/composer")), None);
+        assert_eq!(program, PathBuf::from("/usr/local/bin/composer"));
+        // Older saved configurations without `composer` still load.
+        let kind: RunConfigKind =
+            serde_json::from_str(r#"{"type": "composer_script", "script": "test"}"#).unwrap();
+        assert_eq!(
+            kind,
+            RunConfigKind::ComposerScript {
+                script: "test".into(),
+                composer: None
+            }
+        );
+    }
 
     #[test]
     fn private_run_configurations_stay_in_workspace_and_keep_other_fields() {

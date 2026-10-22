@@ -165,6 +165,12 @@ impl IdeApp {
                     *arg = expand(arg);
                 }
             }
+            RunConfigKind::ComposerScript { script, composer } => {
+                *script = expand(script);
+                if let Some(c) = composer {
+                    *c = PathBuf::from(expand(&c.to_string_lossy()));
+                }
+            }
         }
         for file in &mut launch.env_files {
             *file = PathBuf::from(expand(&file.to_string_lossy()));
