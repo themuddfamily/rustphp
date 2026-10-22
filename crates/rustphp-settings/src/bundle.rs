@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context};
 
 const FORMAT: &str = "rustphp-settings";
+/// Full bundles exported by RustPy, the IDE RustPHP was forked from. They share
+/// the layout of RustPHP's own, and importing one is the only way RustPy settings
+/// reach RustPHP: its configuration directory is never read automatically.
+const RUSTPY_FORMAT: &str = "rustpy-settings";
 const MAX_FILE: u64 = 5 * 1024 * 1024;
 /// Top-level directories of the configuration that are neither exported nor
 /// imported. `plugins` holds installed plugins: programs that must stay
@@ -111,8 +115,14 @@ pub fn import_bundle(config_dir: &Path, bundle: &Path) -> anyhow::Result<Vec<Str
         .with_context(|| format!("cannot read {}", bundle.display()))?;
     let doc: serde_json::Value =
         serde_json::from_str(&text).context("not a JSON settings bundle")?;
-    if doc["format"].as_str() != Some(FORMAT) {
-        bail!("{} is not a RustPHP settings bundle", bundle.display());
+    match doc["format"].as_str() {
+        Some(FORMAT) => {}
+        Some(RUSTPY_FORMAT) if doc["selection_only"].as_bool() != Some(true) => {}
+        Some(RUSTPY_FORMAT) => bail!(
+            "{} holds only selected RustPy settings; export all settings from RustPy to import them",
+            bundle.display()
+        ),
+        _ => bail!("{} is not a RustPHP settings bundle", bundle.display()),
     }
     if doc["selection_only"].as_bool() == Some(true) {
         let snapshot = crate::settings_sync::from_bundle(&text)?;
@@ -240,6 +250,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn imports_a_rustpy_export_explicitly() {
+        let dst = tmp("rustpy-dst");
+        let bundle = dst.join("rustpy-settings.json");
+        std::fs::write(
+            &bundle,
+            r#"{"format":"rustpy-settings","files":{"settings.json":"{\"a\":1}","colors/My.json":"{}","passwords.db":"x"}}"#,
+        )
+        .unwrap();
+        let config = dst.join("config");
+        let mut imported = import_bundle(&config, &bundle).unwrap();
+        imported.sort();
+        assert_eq!(imported, ["colors/My.json", "settings.json"]);
+        assert_eq!(
+            std::fs::read_to_string(config.join("settings.json")).unwrap(),
+            "{\"a\":1}"
+        );
+        assert!(!config.join("passwords.db").exists());
+        // A selection-only RustPy export has no RustPHP sync snapshot to apply.
+        std::fs::write(
+            &bundle,
+            r#"{"format":"rustpy-settings","selection_only":true,"files":{}}"#,
+        )
+        .unwrap();
+        let error = import_bundle(&config, &bundle).unwrap_err().to_string();
+        assert!(error.contains("export all settings from RustPy"), "{error}");
+        std::fs::remove_dir_all(&dst).ok();
     }
 
     #[test]

@@ -63,7 +63,7 @@ mod version_detail_tests {
 }
 
 const MAIN: &str = "\
-RustPHP {version}: a PyCharm-like Python IDE
+RustPHP {version}: a rustphp-like PHP IDE
 
 Usage:
   rustphp [options] [--line <n>] [--column <n>] [--wait] [<path> ...]
@@ -168,7 +168,7 @@ opening a window.
 
   -h, -help          Show this help.
   -s, -settings      Code style to use instead of the project's: a RustPHP settings
-                     file (settings.json or an exported settings file), a PyCharm
+                     file (settings.json or an exported settings file), a rustphp
                      code style scheme (.xml) or a pyproject.toml.
   -r, -R             Process directories recursively (skipping excluded folders,
                      virtual environments, caches and .gitignore'd files).
@@ -200,13 +200,13 @@ Runs the code inspections over a project without opening a window.
   <profile>          'Project Default' (the IDE's Settings › Editor › Inspections),
                      'Default' (the built-in defaults), a profile name found in
                      <project>/.idea/inspectionProfiles, or a profile file: a RustPHP
-                     settings JSON file or a PyCharm inspection profile .xml.
+                     settings JSON file or a rustphp inspection profile .xml.
                      -profileName <name> / -profilePath <file> also work.
   <output-dir>       Where the results are written (created if needed).
   -d <dir>           Inspect only this folder of the project.
   -changes           Inspect only files with uncommitted Git changes.
   -format <format>   xml (default; one <Inspection>.xml per inspection plus
-                     .descriptions.xml, like PyCharm), json (the same as .json),
+                     .descriptions.xml, like rustphp IDEs), json (the same as .json),
                      plain (printed, and saved as inspections.txt) or sarif (one
                      SARIF 2.1.0 log, results.sarif).
   -v0, -v1, -v2      Quiet, summary (default), or every file and problem.

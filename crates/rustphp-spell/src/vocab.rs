@@ -49,7 +49,7 @@ const PROGRAMMING_JARGON: &[&str] = &[
     "powershell", "rustc", "typescript", "unix", "vim", "vscode", "webpack", "zsh", "ansible",
     "bitbucket", "glibc", "grafana", "htmx", "jira", "jsx", "kubectl", "mongodb", "musl",
     "rabbitmq", "scss", "sysroot", "terraform", "tsx", "vue", "xcode", "dbus", "debian", "distro",
-    "distros", "dpkg", "objdump", "systemd", "ubuntu",
+    "distros", "dpkg", "objdump", "systemd", "ubuntu", "rustphp", "pstorm",
     // Data formats, protocols and file types
     "ascii", "base", "bmp", "bz", "cdn", "cors", "crlf", "csrf", "css", "csv", "csvs", "dns", "eof",
     "eol", "eols", "ftp", "gif", "gifs", "graphql", "grpc", "gz", "gzip", "hmac", "htm", "html",

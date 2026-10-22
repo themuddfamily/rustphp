@@ -1,7 +1,7 @@
 //! Command-line parsing for the `rustphp` launcher (roadmap §8 "Command-line
-//! launcher"), modelled on PyCharm's launcher: `pycharm [--line N] [--column M]
-//! [--wait] path…`, `pycharm diff`, `pycharm merge`, `pycharm format` and
-//! `pycharm inspect`.
+//! launcher"), modelled on the rustphp launchers (rustphp's `pstorm`):
+//! `pstorm [--line N] [--column M] [--wait] path…`, `pstorm diff`, `pstorm merge`,
+//! `pstorm format` and `pstorm inspect`.
 //!
 //! The first argument that is not a global option picks the command: `diff`,
 //! `merge`, `format`, `inspect`, `lsp`, `completions`, `install-launcher` or `help`.
@@ -150,7 +150,7 @@ pub struct OpenArgs {
 impl OpenArgs {
     /// Smoke-test runs (`--screenshot`, `--input-script`) never forward to a
     /// running IDE nor accept forwarded requests: parallel test runs share
-    /// `/tmp/rustphp-smoke-config`.
+    /// `scripts/smoke.sh`'s default configuration directory.
     pub fn is_smoke_test(&self) -> bool {
         self.screenshot.is_some() || self.input_script.is_some()
     }

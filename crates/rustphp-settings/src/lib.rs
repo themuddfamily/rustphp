@@ -1150,14 +1150,24 @@ pub enum OpenProjectIn {
     NewWindow,
 }
 
+/// The configuration directory for an explicit `RUSTPHP_CONFIG_DIR` value and the
+/// platform's configuration root. RustPHP deliberately never looks at the
+/// directories of RustPy, the IDE it was forked from (`rustpy` next to `rustphp`):
+/// a fresh install starts with defaults, and RustPy settings only come over
+/// through an explicit File › Manage IDE Settings › Import Settings of a RustPy
+/// export (see `bundle::import_bundle` and docs/configuration-directories.md).
+fn config_dir_from(env: Option<std::ffi::OsString>, platform: Option<PathBuf>) -> PathBuf {
+    if let Some(dir) = env {
+        return PathBuf::from(dir);
+    }
+    platform
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(APP_DIR_NAME)
+}
+
 impl Settings {
     pub fn config_dir() -> PathBuf {
-        if let Ok(dir) = std::env::var("RUSTPHP_CONFIG_DIR") {
-            return PathBuf::from(dir);
-        }
-        dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(APP_DIR_NAME)
+        config_dir_from(std::env::var_os("RUSTPHP_CONFIG_DIR"), dirs::config_dir())
     }
 
     /// Caches and other state that can be rebuilt (PyCharm's system directory):
@@ -2061,6 +2071,30 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.keymap_overrides, s.keymap_overrides);
+    }
+
+    #[test]
+    fn config_dir_never_picks_up_a_rustpy_directory() {
+        let root = tempfile::tempdir().unwrap();
+        // A RustPy installation next to RustPHP's (not yet created) directory.
+        let rustpy = root.path().join("rustpy");
+        std::fs::create_dir_all(&rustpy).unwrap();
+        std::fs::write(rustpy.join("settings.json"), r#"{"editor":{"tab_size":2}}"#).unwrap();
+        let dir = config_dir_from(None, Some(root.path().to_path_buf()));
+        assert_eq!(dir, root.path().join("rustphp"));
+        assert!(!dir.exists(), "resolving the directory creates nothing");
+        let (settings, _, error) = persist::load_from(&dir.join("settings.json"));
+        assert!(error.is_none());
+        assert_eq!(
+            settings.editor.tab_size, 4,
+            "defaults, not RustPy's settings"
+        );
+        assert!(!dir.exists(), "RustPy's files are not copied over");
+        // An explicit RUSTPHP_CONFIG_DIR wins, even when it names a RustPy directory.
+        assert_eq!(
+            config_dir_from(Some(rustpy.clone().into_os_string()), None),
+            rustpy
+        );
     }
 
     #[test]

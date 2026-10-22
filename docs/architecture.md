@@ -2,6 +2,8 @@
 
 RustPHP is a Rust workspace with a desktop egui application and headless CLI/LSP
 entry points. The source tree, rather than this guide, defines exact API names.
+The [PHP retargeting plan](php-retargeting.md) maps each crate below to its PHP role,
+Python-only parts and roadmap phase.
 
 | Boundary | Authority |
 |---|---|

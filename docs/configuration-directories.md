@@ -1,6 +1,6 @@
 # Configuration directories
 
-RustPHP keeps its state in a few places, much like PyCharm's configuration directory, `.idea`
+RustPHP keeps its state in a few places, much like rustphp's configuration directory, `.idea`
 folder and log directory (roadmap §8, "Configuration directories"):
 
 | What | Where | Scope |
@@ -12,7 +12,7 @@ folder and log directory (roadmap §8, "Configuration directories"):
 | Symbol indexes (interpreter libraries, projects, shared bundles) | `<config>/index` when `RUSTPHP_CONFIG_DIR` is set, otherwise the platform cache directory (`~/.cache/rustphp/index` on Linux) | per user, rebuilt when missing |
 | Open files, tool-window layout, run configurations, data sources, histories | `<project>/.rustphp/` | per project |
 | Content roots and folder marks (shareable through version control) | `<project>/.rustphp/project.json` | per project, shared |
-| Headless smoke tests | `/tmp/rustphp-smoke-config`, set by `scripts/smoke.sh` | per test run |
+| Headless smoke tests | `/tmp/rustpy-work/tmp/rustphp-smoke-config` when `/tmp/rustpy-work` exists, otherwise `~/.cache/rustphp-smoke-config`; set by `scripts/smoke.sh` | per test run |
 
 RustPHP needs none of these files to start. A missing file means defaults, and deleting the
 configuration directory resets the IDE.
@@ -34,6 +34,23 @@ configuration directory resets the IDE.
    | Windows | `%APPDATA%\rustphp`, that is `C:\Users\<you>\AppData\Roaming\rustphp` |
 
 3. If neither exists (no home directory), `rustphp` relative to the working directory.
+
+### Settings from RustPy
+
+RustPHP is a fork of RustPy and keeps the same file layout, but it deliberately does **not**
+read or migrate RustPy's directories (`~/.config/rustpy`, `%APPDATA%\rustpy`,
+`~/Library/Application Support/rustpy`, `<project>/.rustpy/`, or `RUSTPY_*` variables). A
+first start of RustPHP uses defaults even when a RustPy configuration sits next to it, so
+Python-specific RustPy state (interpreters, Python inspections, keymap tweaks made for
+PyCharm habits) never leaks into a PHP IDE unasked.
+
+To bring RustPy settings over, do it explicitly: in RustPy choose File › Manage IDE Settings ›
+Export Settings (all settings), then in RustPHP choose File › Manage IDE Settings › Import
+Settings and pick that file. RustPHP accepts RustPy's full `rustpy-settings` bundles and
+treats them like its own exports (overwritten files are backed up, passwords and plugins are
+not imported). A RustPy export of only selected settings is refused; export everything
+instead. Pointing `RUSTPHP_CONFIG_DIR` at a copy of a RustPy directory also works, since an
+explicit value is always used as given.
 
 Files and subdirectories are created when they are first written:
 
@@ -424,7 +441,10 @@ window ever appears on your desktop, and exits after taking a screenshot. It nee
   the repository;
 - unsets `WAYLAND_DISPLAY` and sets `WINIT_UNIX_BACKEND=x11` and `LIBGL_ALWAYS_SOFTWARE=1`
   (software OpenGL);
-- sets `RUSTPHP_CONFIG_DIR` to `/tmp/rustphp-smoke-config` unless it is already set, and sets
+- sets `RUSTPHP_CONFIG_DIR`, unless it is already set, to `/tmp/rustpy-work/tmp/rustphp-smoke-config`
+  when the shared `/tmp/rustpy-work` root exists, otherwise to
+  `${XDG_CACHE_HOME:-~/.cache}/rustphp-smoke-config` (so a run never adds a top-level `/tmp`
+  folder), creates it, and sets
   `RUSTPHP_TRUST_ALL=1` (unless `RUSTPHP_SMOKE_UNTRUSTED` is set);
 - runs `xvfb-run -a -s "-screen 0 1400x900x24" timeout 120 ./target/debug/rustphp "$@"`: a
   1400×900 virtual screen, and the IDE is killed after 120 seconds.
