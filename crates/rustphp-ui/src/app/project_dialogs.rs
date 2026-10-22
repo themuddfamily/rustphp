@@ -1215,6 +1215,9 @@ impl IdeApp {
         let project_safe_mode = self.project_safe_mode();
         let preferred = self.effective_workspace().interpreter;
         let trusted = !project_safe_mode;
+        if !crate::PYTHON {
+            return;
+        }
         let Some(p) = &mut self.project else { return };
         p.interpreter_rx = Some(rustphp_project::interpreter::discovery_receiver(
             Some(p.root.clone()),

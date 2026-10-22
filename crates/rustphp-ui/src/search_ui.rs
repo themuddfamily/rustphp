@@ -1561,7 +1561,7 @@ impl SearchEverywhere {
                 }
             }
             if tab == EverywhereTab::Actions {
-                for a in Action::ALL.iter().take(60) {
+                for a in Action::ALL.iter().filter(|a| a.available()).take(60) {
                     items.push(NavItem::Action {
                         action: *a,
                         score: 0,
@@ -1674,7 +1674,7 @@ impl SearchEverywhere {
             }
         }
         if !q.is_empty() && matches!(tab, EverywhereTab::All | EverywhereTab::Actions) {
-            for a in Action::ALL {
+            for a in Action::ALL.iter().filter(|a| a.available()) {
                 let text = a.text();
                 // In a translated UI the English name finds the action too.
                 let english = (text != a.english_text())

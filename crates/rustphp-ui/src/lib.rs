@@ -1,5 +1,11 @@
 //! RustPHP IDE — egui/eframe front-end (roadmap §0.3, §1, §5).
 
+/// Whether this build carries the Python subsystems inherited from RustPy
+/// (the `python` cargo feature): Python tool windows, settings pages, actions,
+/// file templates, interpreter widgets, Jupyter notebooks and SciView. The
+/// default `rustphp` binary is PHP-only and leaves them out.
+pub const PYTHON: bool = cfg!(feature = "python");
+
 pub mod a11y;
 mod accessibility_announcements;
 mod accessibility_palette;
@@ -52,6 +58,10 @@ mod markdown_workspace;
 pub mod merge_tool;
 pub mod nav_history;
 pub mod netsec;
+#[cfg(feature = "python")]
+pub mod notebook_view;
+#[cfg(not(feature = "python"))]
+#[path = "notebook_view_disabled.rs"]
 pub mod notebook_view;
 pub mod notifications;
 pub mod other_vcs_panel;
