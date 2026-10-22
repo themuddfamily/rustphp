@@ -1,0 +1,741 @@
+//! php.ini support: the known directives (generated from the local PHP by
+//! `scripts/gen-php-ini-directives.sh`: built-in defaults, changeability,
+//! owning extension and the documentation comment of `php.ini-development`,
+//! plus Xdebug 3's directives), a php.ini line model, directive and value
+//! completion with documentation, value validation and Xdebug section
+//! templates.
+
+use std::ops::Range;
+use std::path::Path;
+use std::sync::OnceLock;
+
+use serde::Deserialize;
+
+/// What values a directive takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueKind {
+    /// `On`/`Off`, `1`/`0`, `yes`/`no`, `true`/`false`.
+    Bool,
+    Integer,
+    /// Bytes with an optional `K`/`M`/`G` suffix (`128M`, `-1`).
+    Size,
+    /// An `E_*` constant expression (`E_ALL & ~E_DEPRECATED`).
+    ErrorLevel,
+    /// One of a fixed set (case-insensitive); comma-separated lists for
+    /// `xdebug.mode`.
+    Enum(&'static [&'static str]),
+    Text,
+}
+
+/// A known php.ini directive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Directive {
+    pub name: String,
+    /// The built-in default (`""` when unset).
+    pub default: String,
+    /// Where it may be set: `all` (`ini_set` too), `perdir` (php.ini,
+    /// `.user.ini`, `.htaccess`), `system` (php.ini only), `user`.
+    pub access: String,
+    /// `Core`, `opcache`, `session`, `xdebug`, …
+    pub extension: String,
+    /// From `php.ini-development` (or the Xdebug manual summary).
+    pub doc: String,
+    pub url: String,
+    pub kind: ValueKind,
+}
+
+impl Directive {
+    /// Markdown documentation for hovers and completion details.
+    pub fn documentation(&self) -> String {
+        let mut out = format!("**{}** ({})", self.name, self.extension);
+        if !self.doc.is_empty() {
+            out.push_str("\n\n");
+            out.push_str(&self.doc);
+        }
+        out.push_str(&format!(
+            "\n\nDefault: `{}` · Changeable: {}",
+            if self.default.is_empty() { "\"\"" } else { &self.default },
+            match self.access.as_str() {
+                "system" => "php.ini only",
+                "perdir" => "php.ini, .user.ini, .htaccess",
+                "user" => "ini_set()",
+                _ => "anywhere",
+            }
+        ));
+        if !self.url.is_empty() {
+            out.push_str(&format!("\n\n{}", self.url));
+        }
+        out
+    }
+
+    /// The first line of the documentation.
+    pub fn summary(&self) -> &str {
+        self.doc.lines().next().unwrap_or("")
+    }
+}
+
+#[derive(Deserialize)]
+struct Generated {
+    directives: Vec<GeneratedDirective>,
+}
+
+#[derive(Deserialize)]
+struct GeneratedDirective {
+    name: String,
+    default: String,
+    access: String,
+    extension: String,
+    doc: String,
+    url: String,
+}
+
+const GENERATED: &str = include_str!("../../data/php_ini_directives.json");
+
+/// `xdebug.mode` values.
+pub const XDEBUG_MODES: &[&str] = &["off", "develop", "coverage", "debug", "gcstats", "profile", "trace"];
+
+/// Xdebug 3 directives (the extension is usually not installed where the
+/// list is generated); summaries after the Xdebug manual.
+const XDEBUG: &[(&str, &str, &str)] = &[
+    ("xdebug.mode", "develop", "Which features are enabled: off, develop, coverage, debug, gcstats, profile, trace (comma-separated)."),
+    ("xdebug.start_with_request", "default", "Whether a debug session/profile/trace starts with every request: yes, no, trigger or default."),
+    ("xdebug.client_host", "localhost", "The host the debugger client (the IDE) listens on."),
+    ("xdebug.client_port", "9003", "The port the debugger client listens on."),
+    ("xdebug.discover_client_host", "0", "Connect back to the address that made the HTTP request instead of xdebug.client_host."),
+    ("xdebug.client_discovery_header", "HTTP_X_FORWARDED_FOR,REMOTE_ADDR", "Headers used to discover the client host."),
+    ("xdebug.idekey", "", "The IDE key passed to the debugger client (and DBGp proxies)."),
+    ("xdebug.trigger_value", "", "Restricts the XDEBUG_TRIGGER / XDEBUG_SESSION value that starts a session."),
+    ("xdebug.log", "", "File Xdebug writes its diagnostic log to."),
+    ("xdebug.log_level", "7", "How much the log contains: 0 (criticals) to 10 (debug)."),
+    ("xdebug.output_dir", "/tmp", "Directory for profiler, trace and gc stats files."),
+    ("xdebug.profiler_output_name", "cachegrind.out.%p", "File name pattern of profiler output."),
+    ("xdebug.profiler_append", "0", "Append to an existing profiler file instead of overwriting it."),
+    ("xdebug.trace_output_name", "trace.%c", "File name pattern of function traces."),
+    ("xdebug.trace_format", "0", "Trace file format: 0 (human readable), 1 (machine readable), 2 (HTML)."),
+    ("xdebug.trace_options", "0", "1 appends to existing trace files."),
+    ("xdebug.collect_params", "4", "Removed in Xdebug 3 (parameters are always collected)."),
+    ("xdebug.collect_return", "0", "Write return values to function traces."),
+    ("xdebug.collect_assignments", "0", "Write variable assignments to function traces."),
+    ("xdebug.max_nesting_level", "512", "Maximum nesting level of functions before the script is aborted."),
+    ("xdebug.max_stack_frames", "-1", "How many stack frames are shown in stack traces."),
+    ("xdebug.var_display_max_children", "128", "Array children and object properties shown by var_dump and the debugger."),
+    ("xdebug.var_display_max_data", "512", "Maximum string length shown by var_dump and the debugger."),
+    ("xdebug.var_display_max_depth", "3", "Nesting depth shown by var_dump and the debugger."),
+    ("xdebug.show_error_trace", "0", "Show a stack trace for errors caught by try/catch."),
+    ("xdebug.show_exception_trace", "0", "Show a stack trace for every thrown exception."),
+    ("xdebug.show_local_vars", "0", "Show local variables in stack traces."),
+    ("xdebug.cli_color", "0", "Colorize var_dump and stack traces on the command line: 0, 1 or 2."),
+    ("xdebug.dump_globals", "1", "Show superglobals configured with xdebug.dump.* in stack traces."),
+    ("xdebug.dump_once", "1", "Dump superglobals only at the first error."),
+    ("xdebug.dump_undefined", "0", "Also dump undefined superglobal entries."),
+    ("xdebug.file_link_format", "", "Link format of file names in stack traces (e.g. an IDE URL)."),
+    ("xdebug.filename_format", "...%s%n", "How file names are shown in stack traces."),
+    ("xdebug.force_display_errors", "0", "Force display_errors on."),
+    ("xdebug.force_error_reporting", "0", "Bitmask of error levels always reported."),
+    ("xdebug.halt_level", "0", "Error levels converted to fatal errors."),
+    ("xdebug.connect_timeout_ms", "200", "Timeout of the connection to the debugger client, in milliseconds."),
+    ("xdebug.gc_stats_output_name", "gcstats.%p", "File name pattern of gc stats output."),
+    ("xdebug.use_compression", "1", "Write compressed (gzip) profile and trace files."),
+    ("xdebug.cloud_id", "", "Xdebug Cloud identifier."),
+    ("xdebug.control_socket", "time:25", "Control socket for xdebug.ctrl (Linux): no, default or time:<ms>."),
+    ("xdebug.scream", "0", "Disable the @ (shut-up) operator."),
+];
+
+const SIZE: &[&str] = &[
+    "memory_limit",
+    "post_max_size",
+    "upload_max_filesize",
+    "realpath_cache_size",
+    "output_buffering",
+    "fiber.stack_size",
+    "zend.max_allowed_stack_size",
+    "zend.reserved_stack_size",
+    "opcache.jit_buffer_size",
+];
+
+const ENUMS: &[(&str, &[&str])] = &[
+    ("display_errors", &["On", "Off", "stderr", "stdout", "1", "0"]),
+    ("zend.assertions", &["1", "0", "-1"]),
+    ("session.save_handler", &["files", "redis", "memcached", "user", "sqlite"]),
+    ("session.cookie_samesite", &["", "Lax", "Strict", "None"]),
+    ("session.serialize_handler", &["php", "php_binary", "php_serialize", "igbinary"]),
+    ("xdebug.start_with_request", &["yes", "no", "trigger", "default"]),
+    ("xdebug.mode", XDEBUG_MODES),
+    ("opcache.jit", &["disable", "off", "on", "tracing", "function", "1205", "1255", "1254", "1235"]),
+    ("error_log_mode", &["0644", "0600", "0640", "0664", "0666"]),
+    ("variables_order", &["EGPCS", "GPCS", "GPC", "EGPC"]),
+    ("request_order", &["GP", "PG", "GPC"]),
+];
+
+/// Names whose `0`/`1` default is a number, not a switch.
+fn looks_numeric(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    [
+        "max", "size", "limit", "time", "ttl", "port", "level", "depth", "precision", "len",
+        "count", "freq", "probability", "divisor", "lifetime", "num", "timeout", "interval",
+        "bits", "flags", "consumption", "strings", "files", "revalidate", "accelerated",
+        "_id", "children", "data", "backtrace", "lines", "stack", "check",
+    ]
+    .iter()
+    .any(|hint| n.contains(hint))
+}
+
+fn kind_for(name: &str, default: &str) -> ValueKind {
+    if name == "error_reporting" || name.ends_with("halt_level") || name.ends_with("force_error_reporting") {
+        return ValueKind::ErrorLevel;
+    }
+    if let Some((_, values)) = ENUMS.iter().find(|(n, _)| *n == name) {
+        return ValueKind::Enum(values);
+    }
+    if SIZE.contains(&name) {
+        return ValueKind::Size;
+    }
+    let d = default.trim();
+    if matches!(d, "0" | "1" | "") && !looks_numeric(name) && !name.contains("dir") && !name.contains("file") && !name.contains("path") && !name.contains("name") && !name.contains("encoding") && !name.contains("charset") {
+        if d.is_empty() {
+            // Unset strings are also empty: only known switch-like names.
+            let switches = ["display_", "log_errors", "html_errors", "enable", "allow_", "use_", "ignore_", "implicit_", "short_open_tag", "expose_php", "file_uploads", "report_", "assert", "strict", "auto_", "track_", "register_"];
+            if !switches.iter().any(|s| name.contains(s)) {
+                return ValueKind::Text;
+            }
+        }
+        return ValueKind::Bool;
+    }
+    if !d.is_empty() && d.trim_start_matches('-').bytes().all(|b| b.is_ascii_digit()) && looks_numeric(name) {
+        return ValueKind::Integer;
+    }
+    ValueKind::Text
+}
+
+/// Every known directive, sorted by name (generated core/extension list,
+/// Xdebug's, and `extension` / `zend_extension`).
+pub fn directives() -> &'static [Directive] {
+    static ALL: OnceLock<Vec<Directive>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let generated: Generated = serde_json::from_str(GENERATED).unwrap_or(Generated {
+            directives: Vec::new(),
+        });
+        let mut all: Vec<Directive> = generated
+            .directives
+            .into_iter()
+            .map(|d| Directive {
+                kind: kind_for(&d.name, &d.default),
+                name: d.name,
+                default: d.default,
+                access: d.access,
+                extension: d.extension,
+                doc: d.doc,
+                url: d.url,
+            })
+            .collect();
+        for (name, default, doc) in XDEBUG {
+            if all.iter().any(|d| d.name == *name) {
+                continue;
+            }
+            all.push(Directive {
+                name: name.to_string(),
+                default: default.to_string(),
+                access: "system".into(),
+                extension: "xdebug".into(),
+                doc: doc.to_string(),
+                url: format!("https://xdebug.org/docs/all_settings#{}", name.trim_start_matches("xdebug.")),
+                kind: kind_for(name, default),
+            });
+        }
+        for (name, doc) in [
+            ("extension", "Loads a PHP extension at startup (`extension=mbstring` or a path to the shared library). May be repeated."),
+            ("zend_extension", "Loads a Zend extension such as OPcache or Xdebug (`zend_extension=xdebug`). May be repeated."),
+        ] {
+            all.push(Directive {
+                name: name.into(),
+                default: String::new(),
+                access: "system".into(),
+                extension: "Core".into(),
+                doc: doc.into(),
+                url: "https://www.php.net/manual/en/ini.core.php#ini.extension".into(),
+                kind: ValueKind::Text,
+            });
+        }
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        all
+    })
+}
+
+/// A directive by name (case-insensitive, as PHP reads them).
+pub fn directive(name: &str) -> Option<&'static Directive> {
+    let name = name.trim();
+    directives().iter().find(|d| d.name.eq_ignore_ascii_case(name))
+}
+
+/// Whether `path` is a PHP configuration file: `php.ini`, `php.ini-*`,
+/// `php-cli.ini`, `.user.ini`, or an `.ini` in a PHP scan directory
+/// (`conf.d`, `php.d`, `mods-available`).
+pub fn is_php_ini(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    if lower == "php.ini" || lower.starts_with("php.ini-") || lower == ".user.ini" {
+        return true;
+    }
+    if !lower.ends_with(".ini") {
+        return false;
+    }
+    if lower.starts_with("php") || lower.contains("xdebug") || lower.contains("opcache") {
+        return true;
+    }
+    path.parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .is_some_and(|dir| matches!(dir, "conf.d" | "php.d" | "mods-available"))
+}
+
+/// One `name = value` line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IniEntry {
+    pub name: String,
+    pub name_range: Range<usize>,
+    /// The value without quotes and trailing comment.
+    pub value: String,
+    pub value_range: Range<usize>,
+    /// The `[section]` it is in (`PHP`, `xdebug`, `PATH=/www`).
+    pub section: Option<String>,
+}
+
+/// A syntax problem.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IniProblem {
+    pub range: Range<usize>,
+    pub message: String,
+    /// `false`: a warning.
+    pub error: bool,
+}
+
+/// Parses php.ini text (as PHP's ini scanner does for the common cases:
+/// `;` comments, `[sections]`, `name = value`, quoted values, `${ENV}`).
+pub fn parse(text: &str) -> (Vec<IniEntry>, Vec<IniProblem>) {
+    let mut entries = Vec::new();
+    let mut problems = Vec::new();
+    let mut section = None;
+    let mut offset = 0;
+    for raw in text.split_inclusive('\n') {
+        let line_start = offset;
+        offset += raw.len();
+        let line = raw.trim_end_matches(['\n', '\r']);
+        let trimmed = line.trim_start();
+        let lead = line.len() - trimmed.len();
+        if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('[') {
+            match rest.find(']') {
+                Some(end) => section = Some(rest[..end].trim().to_string()),
+                None => problems.push(IniProblem {
+                    range: line_start + lead..line_start + line.len(),
+                    message: "Missing `]`".into(),
+                    error: true,
+                }),
+            }
+            continue;
+        }
+        let Some(eq) = trimmed.find('=') else {
+            problems.push(IniProblem {
+                range: line_start + lead..line_start + line.len(),
+                message: "Expected `name = value`".into(),
+                error: true,
+            });
+            continue;
+        };
+        let name = trimmed[..eq].trim_end();
+        let name_start = line_start + lead;
+        if name.is_empty() {
+            problems.push(IniProblem {
+                range: name_start..name_start + eq + 1,
+                message: "Missing directive name".into(),
+                error: true,
+            });
+            continue;
+        }
+        // The value: up to an unquoted `;`.
+        let after = &trimmed[eq + 1..];
+        let value_lead = after.len() - after.trim_start().len();
+        let value_start = name_start + eq + 1 + value_lead;
+        let body = after.trim_start();
+        let mut quote: Option<char> = None;
+        let mut end = body.len();
+        for (i, c) in body.char_indices() {
+            match (quote, c) {
+                (None, '"' | '\'') => quote = Some(c),
+                (Some(q), c) if c == q => quote = None,
+                (None, ';') => {
+                    end = i;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if let Some(q) = quote {
+            problems.push(IniProblem {
+                range: value_start..value_start + body.len(),
+                message: format!("Unterminated {q}quoted value"),
+                error: true,
+            });
+        }
+        let raw_value = body[..end].trim_end();
+        let value = raw_value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .or_else(|| raw_value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+            .unwrap_or(raw_value);
+        entries.push(IniEntry {
+            name: name.to_string(),
+            name_range: name_start..name_start + name.len(),
+            value: value.to_string(),
+            value_range: value_start..value_start + raw_value.len(),
+            section: section.clone(),
+        });
+    }
+    (entries, problems)
+}
+
+const ERROR_CONSTANTS: &[&str] = &[
+    "E_ALL",
+    "E_ERROR",
+    "E_RECOVERABLE_ERROR",
+    "E_WARNING",
+    "E_PARSE",
+    "E_NOTICE",
+    "E_STRICT",
+    "E_DEPRECATED",
+    "E_CORE_ERROR",
+    "E_CORE_WARNING",
+    "E_COMPILE_ERROR",
+    "E_COMPILE_WARNING",
+    "E_USER_ERROR",
+    "E_USER_WARNING",
+    "E_USER_NOTICE",
+    "E_USER_DEPRECATED",
+];
+
+const BOOL_VALUES: &[&str] = &["On", "Off"];
+
+/// Why a value does not fit the directive (`None` when it does). Values
+/// using `${ENV}` substitution are not checked.
+pub fn check_value(d: &Directive, value: &str) -> Option<String> {
+    let v = value.trim();
+    if v.contains("${") {
+        return None;
+    }
+    let lower = v.to_ascii_lowercase();
+    match d.kind {
+        ValueKind::Bool => (!matches!(
+            lower.as_str(),
+            "" | "0" | "1" | "on" | "off" | "yes" | "no" | "true" | "false" | "none"
+        ))
+        .then(|| format!("`{}` expects On or Off, not `{v}`", d.name)),
+        ValueKind::Integer => (!v.trim_start_matches(['-', '+']).bytes().all(|b| b.is_ascii_digit()) || v.is_empty())
+            .then(|| format!("`{}` expects an integer, not `{v}`", d.name)),
+        ValueKind::Size => {
+            let digits = v.strip_suffix(['k', 'K', 'm', 'M', 'g', 'G']).unwrap_or(v);
+            let ok = !digits.is_empty() && digits.trim_start_matches('-').bytes().all(|b| b.is_ascii_digit())
+                // output_buffering also takes On/Off.
+                || (d.name == "output_buffering" && matches!(lower.as_str(), "on" | "off"));
+            (!ok).then(|| format!("`{}` expects a size such as 128M, not `{v}`", d.name))
+        }
+        ValueKind::ErrorLevel => {
+            let mut word = String::new();
+            let mut bad = None;
+            for c in v.chars().chain(std::iter::once(' ')) {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    word.push(c);
+                    continue;
+                }
+                if !word.is_empty() {
+                    let ok = word.bytes().all(|b| b.is_ascii_digit()) || ERROR_CONSTANTS.contains(&word.as_str());
+                    if !ok && bad.is_none() {
+                        bad = Some(word.clone());
+                    }
+                    word.clear();
+                }
+                if !(c.is_whitespace() || "~&|^!()".contains(c)) && bad.is_none() {
+                    bad = Some(c.to_string());
+                }
+            }
+            bad.map(|b| format!("`{b}` is not an error level constant (E_ALL, E_NOTICE, …)"))
+        }
+        ValueKind::Enum(values) => {
+            let parts: Vec<&str> = if d.name == "xdebug.mode" {
+                v.split(',').map(str::trim).collect()
+            } else {
+                vec![v]
+            };
+            parts
+                .iter()
+                .find(|p| !values.iter().any(|x| x.eq_ignore_ascii_case(p)))
+                .map(|p| format!("`{p}` is not a valid value for `{}` ({})", d.name, values.iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(", ")))
+        }
+        ValueKind::Text => None,
+    }
+}
+
+/// Validates php.ini text: syntax, unknown directives (of known
+/// extensions) and values of known directives.
+pub fn validate(text: &str) -> Vec<IniProblem> {
+    let (entries, mut problems) = parse(text);
+    let extensions: Vec<&str> = directives().iter().map(|d| d.extension.as_str()).collect();
+    for e in &entries {
+        let name = e.name.trim_end_matches("[]");
+        match directive(name) {
+            Some(d) => {
+                if let Some(message) = check_value(d, &e.value) {
+                    problems.push(IniProblem {
+                        range: e.value_range.clone(),
+                        message,
+                        error: false,
+                    });
+                }
+            }
+            None => {
+                // Directives of extensions the list does not cover (apcu.*,
+                // redis.*) are not reported.
+                let prefix = name.split('.').next().unwrap_or("");
+                let known_prefix = name.contains('.')
+                    && (extensions.iter().any(|x| x.eq_ignore_ascii_case(prefix))
+                        || directives().iter().any(|d| d.name.starts_with(&format!("{prefix}."))));
+                if !name.contains('.') || known_prefix {
+                    problems.push(IniProblem {
+                        range: e.name_range.clone(),
+                        message: format!("Unknown directive `{name}`"),
+                        error: false,
+                    });
+                }
+            }
+        }
+    }
+    problems.sort_by_key(|p| p.range.start);
+    problems
+}
+
+/// A completion proposal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IniCompletion {
+    pub label: String,
+    pub insert: String,
+    pub detail: String,
+    /// Replaces `start..offset`.
+    pub start: usize,
+}
+
+/// Completion at byte `offset`: directive names before the `=`, values
+/// after it.
+pub fn complete(text: &str, offset: usize) -> Vec<IniCompletion> {
+    let offset = offset.min(text.len());
+    let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let before = &text[line_start..offset];
+    let trimmed = before.trim_start();
+    if trimmed.starts_with(';') || trimmed.starts_with('[') {
+        return Vec::new();
+    }
+    match before.find('=') {
+        None => {
+            let start = line_start + (before.len() - trimmed.len());
+            let prefix = trimmed.to_ascii_lowercase();
+            directives()
+                .iter()
+                .filter(|d| d.name.to_ascii_lowercase().starts_with(&prefix))
+                .map(|d| IniCompletion {
+                    label: d.name.clone(),
+                    insert: format!("{} = ", d.name),
+                    detail: if d.summary().is_empty() {
+                        format!("default {}", d.default)
+                    } else {
+                        d.summary().to_string()
+                    },
+                    start,
+                })
+                .collect()
+        }
+        Some(eq) => {
+            let name = before[..eq].trim();
+            let Some(d) = directive(name) else {
+                return Vec::new();
+            };
+            let value_text = &before[eq + 1..];
+            // Complete the last word (error level expressions, mode lists).
+            let word_start = value_text
+                .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                .map_or(0, |i| i + 1);
+            let start = line_start + eq + 1 + word_start;
+            let prefix = value_text[word_start..].to_ascii_lowercase();
+            let values: Vec<String> = match d.kind {
+                ValueKind::Bool => BOOL_VALUES.iter().map(|s| s.to_string()).collect(),
+                ValueKind::ErrorLevel => ERROR_CONSTANTS.iter().map(|s| s.to_string()).collect(),
+                ValueKind::Enum(values) => values.iter().filter(|v| !v.is_empty()).map(|s| s.to_string()).collect(),
+                ValueKind::Size => ["128M", "256M", "512M", "1G", "-1"].iter().map(|s| s.to_string()).collect(),
+                _ if d.name == "extension" || d.name == "zend_extension" => {
+                    let mut names: Vec<String> = directives().iter().map(|x| x.extension.to_ascii_lowercase()).filter(|x| x != "core").collect();
+                    names.extend(["mbstring", "intl", "pdo_mysql", "pdo_pgsql", "sodium", "zip", "gd", "curl", "openssl", "xdebug", "opcache", "redis", "apcu"].map(String::from));
+                    names.sort();
+                    names.dedup();
+                    names
+                }
+                _ => vec![d.default.clone()].into_iter().filter(|v| !v.is_empty()).collect(),
+            };
+            values
+                .into_iter()
+                .filter(|v| v.to_ascii_lowercase().starts_with(&prefix))
+                .map(|v| IniCompletion {
+                    detail: if v == d.default { "default".into() } else { String::new() },
+                    insert: v.clone(),
+                    label: v,
+                    start,
+                })
+                .collect()
+        }
+    }
+}
+
+/// The directive whose name is at `offset` (for documentation hovers).
+pub fn directive_at(text: &str, offset: usize) -> Option<&'static Directive> {
+    let (entries, _) = parse(text);
+    let e = entries
+        .iter()
+        .find(|e| e.name_range.start <= offset && offset <= e.name_range.end)?;
+    directive(e.name.trim_end_matches("[]"))
+}
+
+/// Xdebug 3 section templates: `(title, text)`.
+pub fn xdebug_templates() -> Vec<(&'static str, String)> {
+    let section = |mode: &str, extra: &str| {
+        format!(
+            "[xdebug]\nzend_extension=xdebug\nxdebug.mode={mode}\n{extra}"
+        )
+    };
+    vec![
+        (
+            "Step debugging",
+            section(
+                "debug",
+                "xdebug.start_with_request=trigger\nxdebug.client_host=localhost\nxdebug.client_port=9003\nxdebug.idekey=RUSTPHP\n",
+            ),
+        ),
+        (
+            "Step debugging (Docker)",
+            section(
+                "debug",
+                "xdebug.start_with_request=yes\nxdebug.client_host=host.docker.internal\nxdebug.client_port=9003\nxdebug.discover_client_host=0\n",
+            ),
+        ),
+        (
+            "Profiling",
+            section("profile", "xdebug.start_with_request=trigger\nxdebug.output_dir=/tmp/xdebug\nxdebug.profiler_output_name=cachegrind.out.%p\n"),
+        ),
+        ("Code coverage", section("coverage", "")),
+        (
+            "Function tracing",
+            section("trace", "xdebug.start_with_request=trigger\nxdebug.output_dir=/tmp/xdebug\nxdebug.trace_format=1\n"),
+        ),
+        (
+            "Development helpers",
+            section("develop", "xdebug.max_nesting_level=512\nxdebug.var_display_max_depth=5\nxdebug.show_exception_trace=0\n"),
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_directives_load_with_docs_and_kinds() {
+        let all = directives();
+        assert!(all.len() > 250, "{}", all.len());
+        let memory = directive("memory_limit").unwrap();
+        assert_eq!(memory.default, "128M");
+        assert_eq!(memory.kind, ValueKind::Size);
+        assert!(memory.doc.contains("memory"));
+        assert_eq!(directive("display_errors").unwrap().kind, ValueKind::Enum(ENUMS[0].1));
+        assert_eq!(directive("error_reporting").unwrap().kind, ValueKind::ErrorLevel);
+        assert_eq!(directive("max_execution_time").unwrap().kind, ValueKind::Integer);
+        assert_eq!(directive("short_open_tag").unwrap().kind, ValueKind::Bool);
+        assert_eq!(directive("opcache.enable").unwrap().extension, "opcache");
+        assert_eq!(directive("xdebug.mode").unwrap().extension, "xdebug");
+        assert!(directive("extension").is_some());
+        assert!(directive("MEMORY_LIMIT").is_some());
+        assert!(memory.documentation().contains("Default: `128M`"));
+    }
+
+    #[test]
+    fn recognizes_php_ini_files() {
+        for yes in ["/etc/php/8.4/cli/php.ini", "php.ini-development", "/www/.user.ini", "/etc/php/8.4/cli/conf.d/20-xdebug.ini", "/etc/php.d/redis.ini", "php-cli.ini"] {
+            assert!(is_php_ini(Path::new(yes)), "{yes}");
+        }
+        for no in ["setup.cfg", "tox.ini", "/p/config.ini", "pytest.ini"] {
+            assert!(!is_php_ini(Path::new(no)), "{no}");
+        }
+    }
+
+    #[test]
+    fn parses_lines_sections_quotes_and_comments() {
+        let text = "[PHP]\nmemory_limit = 256M ; more\nerror_log = \"/var/log/php; errors.log\"\n; comment\n[xdebug]\nxdebug.mode=debug\nbroken line\nopen = \"x\n";
+        let (entries, problems) = parse(text);
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].value, "256M");
+        assert_eq!(&text[entries[0].value_range.clone()], "256M");
+        assert_eq!(entries[1].value, "/var/log/php; errors.log");
+        assert_eq!(entries[2].section.as_deref(), Some("xdebug"));
+        assert_eq!(problems.len(), 2);
+        assert!(problems[0].message.contains("name = value"));
+        assert!(problems[1].message.contains("Unterminated"));
+    }
+
+    #[test]
+    fn validates_values_and_names() {
+        let text = "memory_limit = lots\ndisplay_errors = maybe\nerror_reporting = E_ALL & ~E_DEPRECATD\nshort_open_tag = Off\nmax_execution_time = 30s\nxdebug.mode = debug,profile,bogus\nmemroy_limit = 1M\nredis.timeout = 3\nopcache.enabel = 1\nupload_max_filesize = ${UPLOAD}\nextension=mbstring\nextension=intl\n";
+        let problems = validate(text);
+        let found: Vec<(&str, &str)> = problems
+            .iter()
+            .map(|p| (&text[p.range.clone()], p.message.as_str()))
+            .collect();
+        assert_eq!(found.len(), 7, "{found:#?}");
+        assert!(found[0].0 == "lots" && found[0].1.contains("size"));
+        assert!(found[1].0 == "maybe");
+        assert!(found[2].1.contains("E_DEPRECATD"));
+        assert!(found[3].0 == "30s" && found[3].1.contains("integer"));
+        assert!(found[4].1.contains("bogus"));
+        assert!(found[5].0 == "memroy_limit" && found[5].1.contains("Unknown"));
+        assert_eq!(found[6].0, "opcache.enabel");
+        // `opcache.enabel` is a typo of a known extension's directive.
+        let typo = validate("opcache.enabel = 1\n");
+        assert_eq!(typo.len(), 1);
+    }
+
+    #[test]
+    fn completes_names_and_values() {
+        let names = complete("memory_l", 8);
+        assert_eq!(names[0].label, "memory_limit");
+        assert_eq!(names[0].insert, "memory_limit = ");
+        assert_eq!(names[0].start, 0);
+        let text = "[x]\ndisplay_errors = O";
+        let values = complete(text, text.len());
+        assert_eq!(values.iter().map(|v| v.label.as_str()).collect::<Vec<_>>(), ["On", "Off"]);
+        assert_eq!(values[0].start, text.len() - 1);
+        let text = "error_reporting = E_ALL & ~E_DEP";
+        let values = complete(text, text.len());
+        assert_eq!(values[0].label, "E_DEPRECATED");
+        let text = "xdebug.mode = debug,pro";
+        assert_eq!(complete(text, text.len())[0].label, "profile");
+        assert!(complete("; memory", 8).is_empty());
+        let text = "extension=mbst";
+        assert_eq!(complete(text, text.len())[0].label, "mbstring");
+        assert_eq!(directive_at("memory_limit = 1M", 3).unwrap().name, "memory_limit");
+    }
+
+    #[test]
+    fn xdebug_templates_are_valid_ini() {
+        for (title, text) in xdebug_templates() {
+            assert!(validate(&text).is_empty(), "{title}: {:?}", validate(&text));
+            assert!(text.starts_with("[xdebug]"));
+        }
+    }
+}

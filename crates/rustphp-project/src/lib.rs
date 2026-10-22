@@ -14,6 +14,7 @@ pub mod interpreter_remote;
 pub mod manager_layouts;
 pub mod native_skeleton;
 pub mod php;
+pub mod php_config;
 pub mod probe;
 pub mod project;
 pub mod project_templates;
