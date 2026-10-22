@@ -27,6 +27,9 @@ pub(super) struct ComposerUi {
     /// Interpreter name the launcher was built for.
     launcher_for: Option<(PathBuf, Option<String>)>,
     launcher: Option<Arc<dyn PhpLauncher>>,
+    /// `composer.json` modification time last synchronized into the IDE
+    /// settings (PSR-4 roots).
+    synced: Option<(PathBuf, Option<std::time::SystemTime>)>,
     /// A Packagist lookup feeding the completion cache: tab, version.
     completion_fetch: Option<(crossbeam_channel::Receiver<()>, egui::Id, u64)>,
 }
@@ -151,6 +154,30 @@ impl IdeApp {
                 .is_some_and(|e| e.eq_ignore_ascii_case("php"))
         });
         let banner = composer::banner(&root, has_php);
+        // "Synchronize IDE settings with composer.json": PSR-4 roots follow
+        // the file (the PHP settings' roots synchronization).
+        let modified = root
+            .join("composer.json")
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok());
+        let key = (root.clone(), modified);
+        if self.composer_panel.settings.synchronize_ide_settings
+            && modified.is_some()
+            && self.composer_ui.synced.as_ref() != Some(&key)
+            && !self.project_safe_mode()
+        {
+            if self
+                .composer_ui
+                .synced
+                .as_ref()
+                .is_some_and(|(r, _)| *r == root)
+            {
+                let message = self.sync_php_composer_roots(false);
+                log::info!("composer.json changed: {message}");
+            }
+            self.composer_ui.synced = Some(key);
+        }
         self.composer_ui.banner = Some((root, banner));
     }
 
