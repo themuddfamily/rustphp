@@ -344,6 +344,7 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn source_changes_are_rejected_before_move_planning_and_project_moves_use_shared_preview() {
         let root = tempfile::tempdir().unwrap();

@@ -29,6 +29,7 @@ fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Eve
     )
     .drop_without_applying_deltas();
 }
+#[cfg(feature = "python")]
 #[test]
 fn imported_style_real_paste_reformat_and_save_share_one_policy() {
     let source = "pass\n";
@@ -111,6 +112,7 @@ fn imported_formatter_disable_keeps_paste_and_save_text_but_standard_save_still_
     frame(&mut app, &ctx, 0.2, vec![egui::Event::Paste("BAD".into())]);
     assert_eq!(app.tabs[0].state.doc.text(), text);
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_enter_imports_bom_root_tab_and_margin_off_without_overriding_file_choice() {
     let source = "if True:";
@@ -142,6 +144,7 @@ fn actual_enter_imports_bom_root_tab_and_margin_off_without_overriding_file_choi
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn actual_enter_tab_size_intent_without_config_tab_width_uses_editor_width() {
     let source = "if True:";
@@ -175,6 +178,7 @@ fn actual_enter_tab_size_intent_without_config_tab_width_uses_editor_width() {
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn actual_enter_distinguishes_configured_continuation_from_suite_indent() {
     for (source, spaces) in [
@@ -213,6 +217,7 @@ fn actual_enter_distinguishes_configured_continuation_from_suite_indent() {
         assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     }
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_paste_and_save_import_continuation_formatting_in_one_undo_transaction() {
     let source = "pass\n";
@@ -249,6 +254,7 @@ fn actual_paste_and_save_import_continuation_formatting_in_one_undo_transaction(
     assert_eq!(app.tabs[0].state.doc.text(), expected);
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn actual_enter_and_tab_keep_smart_alignment_spaces_and_one_undo_per_command() {
     let source = "def f():\n\treturn λ(";
@@ -286,6 +292,7 @@ fn actual_enter_and_tab_keep_smart_alignment_spaces_and_one_undo_per_command() {
         assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     }
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_paste_and_save_use_tabbed_builtin_formatting_with_smart_alignment() {
     let source = "pass\n";
@@ -319,6 +326,7 @@ fn actual_paste_and_save_use_tabbed_builtin_formatting_with_smart_alignment() {
     assert_eq!(app.tabs[0].state.doc.text(), expected);
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn actual_reformat_and_save_honor_imported_comment_tags_and_one_undo() {
     let source = "before=1\n# KEEP π\nuntidy = [ 1,2 ]\n# RESUME π\nafter=2\n";
@@ -370,6 +378,7 @@ fn actual_reformat_and_save_honor_imported_comment_tags_and_one_undo() {
         assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
     }
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_paste_keeps_configured_protected_fragment_and_refuses_readonly() {
     let source = "pass\n";
@@ -400,6 +409,7 @@ fn actual_paste_keeps_configured_protected_fragment_and_refuses_readonly() {
     frame(&mut app, &ctx, 0.2, vec![egui::Event::Paste("BAD".into())]);
     assert_eq!(app.tabs[0].state.doc.text(), expected);
 }
+#[cfg(feature = "python")]
 #[test]
 fn external_formatter_refuses_configured_regions_before_spawn_and_preserves_dirty_source() {
     let source = "# KEEP\nvalue= 1\n# RESUME\n";

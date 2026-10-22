@@ -763,6 +763,7 @@ mod tests {
         assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn library_confirmation_keeps_reader_unlock_policy_and_stubs_never_unlock() {
         let directory = directory();

@@ -257,6 +257,7 @@ mod tests {
         (root, app)
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn actual_action_uses_file_indent_and_remains_one_undo_step() {
         let source = "if ready # keep";
@@ -270,6 +271,7 @@ mod tests {
         assert_eq!(app.tabs[0].state.doc.text(), "if ready: # keep\n  ");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn actual_lookup_expands_live_and_postfix_templates() {
         let (_root, mut app) = fixture_app("roadtmpl");

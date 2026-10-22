@@ -263,6 +263,7 @@ pub struct CommandPlan {
 }
 impl CommandPlan {
     pub fn start(self) -> Result<PipTask> {
+        crate::python_managers()?;
         let mut command = rustphp_core::interpreter_launch::interpreter_command(&self.program);
         command
             .args(&self.args)
@@ -665,6 +666,7 @@ pub fn conda_installed(
     interpreter: &Path,
     preferences: &Preferences,
 ) -> Result<Vec<InstalledPackage>> {
+    crate::python_managers()?;
     let executable = preferences
         .executables
         .get("conda")

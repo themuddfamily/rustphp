@@ -183,8 +183,21 @@ fn pip_command_raw(interpreter: &Path, args: &[&str]) -> Command {
     cmd
 }
 
+/// The error of every interpreter- or manager-running entry point in a build
+/// without the `python` feature (the PHP-only `rustphp` binary).
+pub const UNAVAILABLE: &str = "Python package management is not available in this build";
+
+/// Fails with [`UNAVAILABLE`] unless Python package managers are compiled in.
+pub fn python_managers() -> Result<()> {
+    if !cfg!(feature = "python") {
+        bail!(UNAVAILABLE);
+    }
+    Ok(())
+}
+
 /// Runs the command and returns stdout, or an error carrying stderr.
 fn run_capture(mut cmd: Command, what: &str) -> Result<String> {
+    python_managers()?;
     let out = cmd.output().with_context(|| format!("cannot run {what}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -213,6 +226,9 @@ pub fn pip_available(interpreter: &Path) -> bool {
 }
 
 fn pip_available_raw(interpreter: &Path) -> bool {
+    if python_managers().is_err() {
+        return false;
+    }
     pip_command_raw(interpreter, &["--version"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -234,6 +250,9 @@ pub fn pip_version(interpreter: &Path) -> Result<String> {
 /// in the stdlib directory): pip refuses to install into them unless
 /// `--break-system-packages` is passed; the IDE should suggest a virtualenv.
 pub fn is_externally_managed(interpreter: &Path) -> bool {
+    if python_managers().is_err() {
+        return false;
+    }
     let mut cmd = rustphp_core::interpreter_launch::interpreter_command(interpreter);
     cmd.arg("-c").arg("import os, sys, sysconfig; print(int(os.path.exists(os.path.join(sysconfig.get_path('stdlib'), 'EXTERNALLY-MANAGED')) and sys.prefix == sys.base_prefix))").stdin(Stdio::null());
     cmd.output()

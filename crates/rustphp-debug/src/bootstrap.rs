@@ -8,6 +8,11 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{unbounded, Receiver};
 use serde_json::Value;
 
+/// The debugpy endpoint-publishing shim; empty without the `python` feature
+/// ([`crate::DebugSession::launch`] refuses to start then).
+#[cfg(not(feature = "python"))]
+pub(crate) const PYTHON: &str = "";
+#[cfg(feature = "python")]
 pub(crate) const PYTHON: &str = r#"import os, sys, runpy
 try:
     import debugpy

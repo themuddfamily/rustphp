@@ -504,6 +504,7 @@ impl IdeApp {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     #[test]
     fn hidden_widgets_do_not_render_or_sample_and_can_be_restored_individually() {
         let mut app = IdeApp::new(

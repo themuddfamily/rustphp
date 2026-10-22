@@ -60,6 +60,7 @@ fn enter_call(app: &mut IdeApp, ctx: &egui::Context) {
         "ordinary EditorView typing must auto-open help"
     );
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_ctrl_p_action_and_global_shortcut_repeat_cycle_without_document_edits() {
     let (root, mut app, ctx) = fixture();
@@ -89,6 +90,7 @@ fn actual_ctrl_p_action_and_global_shortcut_repeat_cycle_without_document_edits(
         SOURCE
     );
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_alt_overload_keys_respect_dialog_and_find_field_ownership() {
     let (_root, mut app, ctx) = fixture();
@@ -131,6 +133,7 @@ fn actual_alt_overload_keys_respect_dialog_and_find_field_ownership() {
     );
     assert_eq!(app.param_info.as_ref().unwrap().active_signature, selected);
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_parenthesis_comma_typing_tracks_current_argument_and_manual_choice() {
     let (root, mut app, ctx) = fixture();

@@ -1336,8 +1336,12 @@ fn spawn_job(spec: JobSpec, rebuild: bool, old: Option<Arc<SymbolIndex>>) -> Job
 
 /// The project's Python files, as Find in Files and Go to File see them
 /// (`.gitignore`d files, virtual environments, build output and folders
-/// marked *Excluded* left out).
+/// marked *Excluded* left out). None in the PHP-only build: the index
+/// extracts Python symbols only.
 fn project_sources(root: &Path, excluded: &[PathBuf]) -> Vec<SourceFile> {
+    if !crate::PYTHON {
+        return Vec::new();
+    }
     let mut files: Vec<PathBuf> = rustphp_search::project_files_excluding(root, excluded)
         .into_iter()
         .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("py" | "pyi")))
@@ -1470,6 +1474,7 @@ mod tests {
         assert!(!idx.is_dumb() && !idx.snapshot().project_pending);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn indexes_follow_the_project_and_interpreter_and_persist() {
         let dir = tempfile::tempdir().unwrap();
@@ -1593,6 +1598,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn snapshot_search_merges_project_and_library_symbols() {
         let dir = tempfile::tempdir().unwrap();
@@ -1760,6 +1766,7 @@ mod tests {
             .unwrap_or(0)
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn a_delete_while_a_refresh_saves_is_not_undone() {
         let dir = tempfile::tempdir().unwrap();
@@ -1822,6 +1829,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn rebuilding_discards_published_and_queued_results() {
         let dir = tempfile::tempdir().unwrap();
@@ -1925,6 +1933,7 @@ mod tests {
         assert!(idx.errors().1.is_some_and(|e| e.starts_with("Cannot save")));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn save_failures_are_visible_without_losing_fresh_memory_symbols() {
         let dir = tempfile::tempdir().unwrap();
@@ -2022,6 +2031,7 @@ mod tests {
         assert!(!String::from_utf8_lossy(&header).contains("secretproj"));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn excluded_folders_are_not_indexed() {
         let dir = tempfile::tempdir().unwrap();
@@ -2054,6 +2064,7 @@ mod tests {
         assert_eq!(idx.snapshot().project_files.map(|f| f.len()), Some(1));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn project_data_comes_from_the_job_not_the_ui_thread() {
         let dir = tempfile::tempdir().unwrap();
@@ -2140,6 +2151,7 @@ mod tests {
         assert_eq!(dropped_on.lock().as_deref(), Some("rustphp-index-free"));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn a_refreshed_project_index_frees_the_old_one_in_the_background() {
         let dir = tempfile::tempdir().unwrap();

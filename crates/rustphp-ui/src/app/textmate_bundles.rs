@@ -1533,6 +1533,7 @@ mod tests {
         assert_eq!(ignore.score("gitignore", "/gitignore"), None);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn editors_with_built_in_highlighting_or_another_language_get_no_grammar() {
         let dir = scratch("eligible");

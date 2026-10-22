@@ -113,6 +113,7 @@ fn harness(name: &str, size: Vec2, app: &IdeApp, fixture: Option<&ProjectFixture
     harness
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn status_bar_on_fixture_project() {
     let fixture = project_fixture();
@@ -123,6 +124,7 @@ fn status_bar_on_fixture_project() {
     });
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn project_view_on_fixture_project() {
     let fixture = project_fixture();
@@ -153,6 +155,7 @@ fn editor_with_highlighted_python() {
     });
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn settings_editor_folding_page() {
     let mut app = bare_app();
