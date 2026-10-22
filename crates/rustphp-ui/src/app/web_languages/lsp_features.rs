@@ -139,15 +139,31 @@ impl IdeApp {
                 .filter(|argument| !argument.trim().is_empty())
                 .cloned(),
         );
-        let storage = php_server::managed_dir(&system).join("storage");
-        if php.initialization.get("storagePath").is_none() {
-            let _ = std::fs::create_dir_all(&storage);
-        }
+        // Server caches live in the system directory: Intelephense's storage,
+        // and a per-project Phpactor index (Phpactor otherwise writes to the
+        // user cache, and fails references while that directory is missing).
+        let storage = match php.engine {
+            Engine::Phpactor => {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                root.hash(&mut hasher);
+                system
+                    .join("lsp/phpactor/index")
+                    .join(format!("{:016x}", hasher.finish()))
+            }
+            _ => php_server::managed_dir(&system).join("storage"),
+        };
         let licence = (php.engine == Engine::Intelephense && php.licence_key_stored)
             .then(|| rustphp_secrets::get(LICENCE_SECRET_KEY).ok().flatten())
             .flatten();
         let initialization =
             php.initialization_options(&storage.display().to_string(), licence.as_deref());
+        // The cache directory the server will use, including a user override.
+        for key in ["storagePath", "indexer.index_path"] {
+            if let Some(path) = initialization[key].as_str().filter(|path| !path.contains('%')) {
+                let _ = std::fs::create_dir_all(path);
+            }
+        }
         Ok((launch.program, args, initialization, launch.origin))
     }
     pub(in crate::app) fn start_php_install(&mut self) {
