@@ -1671,6 +1671,7 @@ mod tests {
         assert!(shown(&mut s).is_empty());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn library_files() {
         let search = vec![
@@ -1717,6 +1718,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn explicit_project_roots_inside_library_named_directories_remain_editable() {
         for component in ["site-packages", "dist-packages"] {
@@ -1764,6 +1766,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn library_editors_lock_once_the_interpreter_is_known_and_unlock_on_request() {
         let search = vec![PathBuf::from("/usr/lib/python3.12")];
@@ -1796,6 +1799,7 @@ mod tests {
         assert!(stub.doc.is_read_only());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn global_library_editing_policy_is_independent_of_reader_mode_and_survives_reload() {
         let mut s = editor(SRC);
@@ -1850,6 +1854,7 @@ mod tests {
         assert!(stub.doc.is_read_only(), "bundled stubs remain protected");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn reenabling_library_protection_preserves_unsaved_edits_and_explicit_unlocks() {
         let mut s = editor(SRC);

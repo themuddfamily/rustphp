@@ -61,6 +61,7 @@ impl IdeApp {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     #[test]
     fn configured_stubs_persist_override_runtime_and_rebuild_when_removed() {
         let temp = tempfile::tempdir().unwrap();
@@ -107,6 +108,7 @@ mod tests {
             .is_empty());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn bundled_library_browses_opens_and_refuses_tree_mutation() {
         use crate::project_tree::{TreeAction, TreeKey};

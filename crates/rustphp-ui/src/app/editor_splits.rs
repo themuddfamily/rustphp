@@ -543,6 +543,7 @@ mod tests {
         assert_eq!(app.tabs[0].view.id, original);
         assert_eq!(std::fs::read(&a).unwrap(), "a = 'π🙂'\n".as_bytes());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn notebook_split_keeps_one_model_and_shared_saved_document() {
         let root = tempfile::tempdir().unwrap();
@@ -605,6 +606,7 @@ mod tests {
         assert_eq!(app.tabs[0].group, 0);
         assert_eq!(app.tabs[1].group, 1);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn real_notebook_frames_edit_only_active_instance_and_share_unicode_model() {
         let root = tempfile::tempdir().unwrap();

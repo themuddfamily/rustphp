@@ -90,6 +90,7 @@ fn select_all() -> Vec<egui::Event> {
         egui::Event::ModifiersChanged(egui::Modifiers::NONE),
     ]
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_picker_action_changes_source_highlight_without_document_or_history_edits() {
     let source = "payload = 'SELECT 1'";
@@ -125,6 +126,7 @@ fn actual_picker_action_changes_source_highlight_without_document_or_history_edi
     assert!(app.injected_intention_action("Remove temporary language injection"));
     assert!(app.tabs[i].state.current_injection().is_none());
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_separate_editor_paste_apply_is_one_host_undo_and_cancel_is_inert() {
     let source = "# language=json\npayload = '{}'\nafter = 1";
@@ -180,6 +182,7 @@ fn actual_separate_editor_paste_apply_is_one_host_undo_and_cancel_is_inert() {
     assert_eq!(app.tabs[i].state.doc.text(), before);
     assert_eq!(app.tabs[i].state.doc.version(), version);
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_stale_picker_readonly_fragment_and_file_reference_use_captured_host() {
     let source = "path = 'target π.py'";
@@ -246,6 +249,7 @@ fn picker_refuses_caret_retarget_without_any_source_edit() {
     assert!(!app.tabs[i].state.doc.can_undo());
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn actual_fragment_context_menu_paste_targets_separate_editor_only() {
     let source = "# language=json\npayload = '{}'";

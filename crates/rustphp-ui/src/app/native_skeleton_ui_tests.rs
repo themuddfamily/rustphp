@@ -77,6 +77,7 @@ fn actual_generate_action_in_safe_mode_never_executes_selected_interpreter() {
 }
 
 #[cfg(unix)]
+#[cfg(feature = "python")]
 #[test]
 fn actual_generate_action_owns_failed_target_and_does_not_publish_partial_stub() {
     let (_root, mut app, marker) = fixture(true, false);
@@ -105,6 +106,7 @@ fn actual_generate_action_owns_failed_target_and_does_not_publish_partial_stub()
 }
 
 #[cfg(unix)]
+#[cfg(feature = "python")]
 #[test]
 fn real_selection_change_cancels_exact_owned_task_and_waits_for_retirement() {
     let (_root, mut app, marker) = fixture(true, true);
@@ -131,6 +133,7 @@ fn real_selection_change_cancels_exact_owned_task_and_waits_for_retirement() {
 }
 
 #[cfg(unix)]
+#[cfg(feature = "python")]
 #[test]
 fn actual_quit_cancel_retains_uncancelled_task_then_project_close_drains_it() {
     let (_root, mut app, marker) = fixture(true, true);
@@ -282,6 +285,7 @@ fn rendered_project_native_context_button_routes_the_exact_selected_library() {
 }
 
 #[cfg(unix)]
+#[cfg(feature = "python")]
 #[test]
 fn unsupported_project_native_target_is_visible_and_never_executes_interpreter() {
     let (root, mut app, marker) = fixture(true, false);
@@ -304,6 +308,7 @@ fn unsupported_project_native_target_is_visible_and_never_executes_interpreter()
 }
 
 #[cfg(unix)]
+#[cfg(feature = "python")]
 #[test]
 fn interpreter_generation_replacement_cancels_old_capture_and_refuses_publication() {
     let (_root, mut app, _marker) = fixture(true, true);
@@ -340,6 +345,7 @@ fn interpreter_generation_replacement_cancels_old_capture_and_refuses_publicatio
 }
 
 #[cfg(unix)]
+#[cfg(feature = "python")]
 #[test]
 fn safe_mode_revocation_rejects_captured_owner_and_drains_actual_task() {
     let (_root, mut app, _marker) = fixture(true, true);

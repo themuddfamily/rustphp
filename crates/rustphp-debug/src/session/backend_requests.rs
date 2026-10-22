@@ -1,5 +1,8 @@
 use super::*;
+#[cfg(feature = "python")]
 const VALUES: &str = include_str!("../backend_values.py");
+#[cfg(not(feature = "python"))]
+const VALUES: &str = "";
 impl DebugSession {
     pub fn inspect_value(&mut self, expression: &str, kind: &str) {
         if !self.is_stopped() {

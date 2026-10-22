@@ -973,6 +973,7 @@ mod tests {
             .is_empty());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn actual_reformat_and_cleanup_preserve_models_selection_and_one_undo_unit() {
         let old = "x=1\nkeep = 2\ny=3\n";

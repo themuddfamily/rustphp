@@ -813,7 +813,7 @@ mod workspace_discard_lifecycle_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod notebook_workspace_exit_tests {
     use super::*;
     #[test]

@@ -24,8 +24,28 @@ pub(super) fn generation_defaults(mut set: TemplateSet) -> TemplateSet {
         // templates stay, whatever their language).
         set.templates
             .retain(|(template, origin)| *origin != Origin::Builtin || !python_template(template));
+        // Builtin project files get PHP/Composer content instead of Python's.
+        for (template, origin) in &mut set.templates {
+            if *origin == Origin::Builtin {
+                if let Some(body) = php_project_file_body(&template.name) {
+                    template.body = body;
+                }
+            }
+        }
     }
     set
+}
+
+/// PHP-only build: the body of the builtin Dockerfile, `.dockerignore`,
+/// `.gitignore` and `.editorconfig` templates (Composer, `vendor/`, PSR-12).
+pub(super) fn php_project_file_body(name: &str) -> Option<String> {
+    Some(match name {
+        "Dockerfile" => "#parse(\"File Header.py\")\nFROM php:8.4-cli\n\nWORKDIR /app\nCOPY --from=composer:2 /usr/bin/composer /usr/bin/composer\nCOPY composer.json composer.lock* ./\nRUN composer install --no-dev --no-interaction --prefer-dist --no-scripts\nCOPY . .\n\nCMD [\"php\", \"index.php\"]\n".into(),
+        ".dockerignore" => ".git\n.gitignore\n.dockerignore\nDockerfile*\nvendor\nnode_modules\n.env\n.env.local\n.phpunit.cache\n.phpunit.result.cache\n.php-cs-fixer.cache\n.idea\n.rustphp\n*.md\n!README.md\n".into(),
+        ".gitignore" => format!("/vendor/\ncomposer.phar\n.env\n.env.local\n.phpunit.cache/\n.phpunit.result.cache\n.php-cs-fixer.cache\n/node_modules/\n.idea/\n{}", ft::GITIGNORE_RUSTPHP),
+        ".editorconfig" => "root = true\n\n[*]\ncharset = utf-8\nend_of_line = lf\ninsert_final_newline = true\ntrim_trailing_whitespace = true\n\n[*.php]\nindent_style = space\nindent_size = 4\n".into(),
+        _ => return None,
+    })
 }
 
 /// Builtin templates that create Python sources, notebooks or packaging files.

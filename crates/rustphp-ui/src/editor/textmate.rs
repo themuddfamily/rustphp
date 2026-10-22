@@ -813,6 +813,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn reloading_an_unedited_file_refreshes_its_highlighting() {
         // Caches keyed by the document version (the TextMate lines, the

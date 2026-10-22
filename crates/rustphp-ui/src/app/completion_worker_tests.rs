@@ -81,6 +81,7 @@ fn labels(app: &IdeApp) -> Vec<String> {
 
 const SOURCE: &str = "def handler():\n    pass\n\n\ndef hammer():\n    pass\n\n\nha";
 
+#[cfg(feature = "python")]
 #[test]
 fn a_slow_provider_returns_control_at_once_and_its_result_arrives_later() {
     let (_root, mut app, _ctx) = slow_python(SOURCE, Duration::from_millis(600));
@@ -106,6 +107,7 @@ fn a_slow_provider_returns_control_at_once_and_its_result_arrives_later() {
     assert!(!app.completion_worker.pending());
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn characters_typed_during_computation_filter_its_result_and_enter_commits_it() {
     let (_root, mut app, ctx) = slow_python(SOURCE, Duration::from_millis(400));
@@ -144,6 +146,7 @@ fn characters_typed_during_computation_filter_its_result_and_enter_commits_it() 
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn leaving_the_identifier_cancels_the_request() {
     let (_root, mut app, ctx) = slow_python(SOURCE, Duration::from_millis(400));
@@ -201,6 +204,7 @@ fn key(key: egui::Key) -> egui::Event {
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn commit_keys_do_not_commit_from_the_loading_row() {
     for commit in [egui::Key::Enter, egui::Key::Tab] {
@@ -217,6 +221,7 @@ fn commit_keys_do_not_commit_from_the_loading_row() {
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn smart_completion_runs_in_the_background() {
     let source = "def number() -> int:\n    return 1\n\n\ndef label() -> str:\n    return ''\n\n\ncount: int = num";
@@ -258,6 +263,7 @@ fn template_members_arrive_from_the_background() {
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn chameleon_render_context_names_arrive_from_the_background() {
     let (_root, mut app, _ctx) = slow_document(
@@ -282,6 +288,7 @@ fn chameleon_render_context_names_arrive_from_the_background() {
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn doctest_prompt_completion_runs_in_the_background() {
     let source = "def helper():\n    return 1\n\n\ndef documented():\n    \"\"\"Examples.\n    >>> hel\n    \"\"\"\n";

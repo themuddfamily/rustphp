@@ -331,7 +331,7 @@ mod structural_ui;
 mod tab_policy;
 mod tab_policy_settings;
 mod tab_presentation;
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tab_state_tests;
 mod tab_strip;
 mod tasks_ui;
@@ -3084,8 +3084,13 @@ impl IdeApp {
         }
     }
 
-    /// Re-scans the project's Python files for HTTP routes.
+    /// Re-scans the project's Python files for HTTP routes (Flask/FastAPI/Django;
+    /// none in the PHP-only build).
     fn scan_endpoints(&mut self) {
+        if !crate::PYTHON {
+            self.endpoints_panel.scanned = true;
+            return;
+        }
         let files: Vec<PathBuf> = self
             .project_files()
             .into_iter()

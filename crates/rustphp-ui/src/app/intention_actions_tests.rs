@@ -158,6 +158,7 @@ fn profile_selection_is_typed_and_same_version_replaced_document_refuses_old_men
     assert!(app.settings.inspections.disabled_inspections.is_empty());
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn file_suppression_preserves_python_header_unicode_and_is_one_undo() {
     let source = "#!/usr/bin/env python3\n# coding: utf-8\nπ = missing_one\nclass A:\n    def f(self):\n        return missing_two\n";

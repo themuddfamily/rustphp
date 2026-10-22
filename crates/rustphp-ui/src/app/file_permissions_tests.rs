@@ -226,6 +226,7 @@ fn actual_async_reload_rebinds_permissions_and_rejects_stale_delivery() {
     assert!(!app.tabs[0].state.doc.is_read_only());
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn reader_sync_never_unlocks_os_guard_even_when_library_protection_is_disabled() {
     let (fixture, mut app) = fixture("site-packages/lib.py", true);
@@ -247,6 +248,7 @@ fn reader_sync_never_unlocks_os_guard_even_when_library_protection_is_disabled()
     assert!(!app.tabs[0].state.doc.is_read_only());
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn protected_library_requires_confirmation_and_remains_unlocked_after_refresh() {
     let (fixture, mut app) = fixture("site-packages/lib.py", false);

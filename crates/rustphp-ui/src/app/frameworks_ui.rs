@@ -551,7 +551,8 @@ impl IdeApp {
         }
     }
     pub(super) fn framework_model_saved(&mut self, path: &Path) {
-        if path.file_name().is_none_or(|name| name != "models.py") {
+        // Django/Flask/FastAPI adapters are Python-only.
+        if !crate::PYTHON || path.file_name().is_none_or(|name| name != "models.py") {
             return;
         }
         let Some(project) = &self.project else { return };
@@ -796,7 +797,7 @@ impl IdeApp {
         true
     }
     pub(super) fn framework_template_related(&mut self) -> bool {
-        let Some(index) = self.active else {
+        let Some(index) = self.active.filter(|_| crate::PYTHON) else {
             return false;
         };
         let head = self.tabs[index].state.primary().head();
@@ -921,7 +922,7 @@ impl IdeApp {
 
 impl IdeApp {
     pub(super) fn framework_document_completion(&mut self, explicit: bool) -> bool {
-        let Some(index) = self.active else {
+        let Some(index) = self.active.filter(|_| crate::PYTHON) else {
             return false;
         };
         let tab = &self.tabs[index];

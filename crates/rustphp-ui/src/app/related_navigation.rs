@@ -255,6 +255,7 @@ mod tests {
         assert!(!app.focus_editor);
         assert_eq!(app.tabs[0].state.doc.text(), "def subject(): pass\n");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn related_test_subject_and_template_view_routes_use_physical_counterparts() {
         // Populate the complete project before its background file snapshot starts.
@@ -305,6 +306,7 @@ mod tests {
             "page"
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn new_actions_have_real_bindings_and_right_split_keeps_the_source_buffer() {
         assert_eq!(
@@ -408,6 +410,7 @@ mod tests {
             TextRange::new(4.into(), 7.into())
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn brace_and_block_navigation_use_syntax_without_changing_text() {
         let source = "def f():\n    value = (1 + 2)\n    return value\n";

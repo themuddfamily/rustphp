@@ -107,13 +107,18 @@ impl Language {
         if name.starts_with("Dockerfile") || name.ends_with(".dockerfile") {
             return Language::Dockerfile;
         }
-        if name.starts_with("requirements") && name.ends_with(".txt") || name == "constraints.txt" {
+        if crate::PYTHON
+            && (name.starts_with("requirements") && name.ends_with(".txt")
+                || name == "constraints.txt")
+        {
             return Language::Requirements;
         }
         if name.ends_with(".rst") {
             return Language::Rst;
         }
-        if name.ends_with(".pyx") || name.ends_with(".pxd") || name.ends_with(".pxi") {
+        if crate::PYTHON
+            && (name.ends_with(".pyx") || name.ends_with(".pxd") || name.ends_with(".pxi"))
+        {
             return Language::Cython;
         }
         let ext = path
@@ -140,7 +145,8 @@ impl Language {
             return Language::Php;
         }
         // HTML/text files inside a `templates` folder are template files (Flask/Django convention).
-        if matches!(ext.as_str(), "html" | "htm" | "xml" | "txt")
+        if crate::PYTHON
+            && matches!(ext.as_str(), "html" | "htm" | "xml" | "txt")
             && path
                 .ancestors()
                 .skip(1)
@@ -154,7 +160,9 @@ impl Language {
             .map(|e| e.to_ascii_lowercase())
             .as_deref()
         {
-            Some("py" | "pyi" | "pyw") => Language::Python,
+            // The PHP-only build has no Python language support: `.py` files
+            // are plain text (or TextMate-highlighted when a bundle has them).
+            Some("py" | "pyi" | "pyw") if crate::PYTHON => Language::Python,
             Some("md" | "markdown") => Language::Markdown,
             Some("json" | "json5" | "jsonc" | "jsonl" | "ndjson" | "ipynb") => Language::Json,
             Some("toml") => Language::Toml,
@@ -3472,5 +3480,36 @@ mod php_language_tests {
         ] {
             assert!(tags.contains(&tag), "{tag:?} in {tags:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod python_gating_tests {
+    use super::Language;
+    use std::path::Path;
+
+    #[test]
+    fn python_files_get_python_support_only_with_the_python_feature() {
+        let lang = |p: &str| Language::from_path(Path::new(p));
+        let (python, cython, requirements) = if crate::PYTHON {
+            (Language::Python, Language::Cython, Language::Requirements)
+        } else {
+            (Language::Other, Language::Other, Language::PlainText)
+        };
+        for file in ["main.py", "stub.pyi", "gui.pyw", "pkg/MOD.PY"] {
+            assert_eq!(lang(file), python, "{file}");
+        }
+        assert_eq!(lang("fast.pyx"), cython);
+        assert_eq!(lang("requirements-dev.txt"), requirements);
+        // A PHP project's `templates/` HTML is HTML, not a Jinja/Django template.
+        let template = if crate::PYTHON {
+            Language::Template
+        } else {
+            Language::Html
+        };
+        assert_eq!(lang("app/templates/index.html"), template);
+        // Language-neutral detection is unchanged.
+        assert_eq!(lang("composer.json"), Language::Json);
+        assert_eq!(lang("notes.txt"), Language::PlainText);
     }
 }

@@ -319,6 +319,7 @@ mod tests {
         assert_eq!(app.active, Some(installed_index(&app, &second)));
         (root, app, first, second)
     }
+    #[cfg(feature = "python")]
     #[test]
     fn qualified_reference_uses_deepest_configured_root_and_package_init() {
         let (root, mut app, _, _) = app();
@@ -355,6 +356,7 @@ mod tests {
         assert!(value(&app.copy_path_items(&target), "Relative Path").is_some());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn direct_action_copies_module_class_method_without_popup_or_document_change() {
         let (_root, mut app, first, _) = app();
@@ -368,6 +370,7 @@ mod tests {
         assert_eq!(app.tabs[index].state.doc.text(), before);
         assert!(!app.tabs[index].state.doc.is_modified());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn auxiliary_consumer_preserves_clipboard_events_and_ignores_unrelated_actions() {
         let (_root, mut app, first, _) = app();
@@ -395,6 +398,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn inactive_split_context_menu_frame_opens_clicked_editor_path_choices() {
         let (_root, mut app, first, second) = app();
@@ -480,6 +484,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn clicked_editor_action_uses_its_explicit_index_even_with_other_focus() {
         let (_root, mut app, first, second) = app();
@@ -501,6 +506,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn inactive_tab_and_project_target_do_not_borrow_active_reference_or_line() {
         let (_root, mut app, first, second) = app();
@@ -572,6 +578,7 @@ mod tests {
         output.drop_without_applying_deltas();
         copied
     }
+    #[cfg(feature = "python")]
     #[test]
     fn desktop_copy_transport_preserves_modified_reference_shortcut() {
         let (_root, mut app, first, _) = app();
@@ -601,6 +608,7 @@ mod tests {
         assert_eq!(app.tabs[index].state.doc.text().to_string(), original);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn actual_shortcut_frame_writes_qualified_reference_to_platform_clipboard() {
         let (_root, mut app, first, _) = app();
@@ -662,6 +670,7 @@ mod tests {
             );
         }
     }
+    #[cfg(feature = "python")]
     #[test]
     fn unicode_definition_reference_and_unavailable_context_preserve_clipboard() {
         let (_root, mut app, first, _) = app();

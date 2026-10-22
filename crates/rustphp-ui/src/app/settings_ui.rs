@@ -3061,6 +3061,31 @@ impl IdeApp {
                     .collect();
             }
         });
+        if crate::PYTHON {
+            self.page_code_style_python(ui);
+        }
+        let cs = &mut self.settings.code_style;
+        ui.checkbox(&mut cs.format_on_save, "Reformat code on save");
+        ui.checkbox(
+            &mut cs.format_whole_file_on_save,
+            "Whole-file save formatting (including inactive editors)",
+        );
+        if crate::PYTHON {
+            Self::code_style_python_imports(ui, cs);
+        }
+        ui.checkbox(&mut cs.rearrange_on_save, "Rearrange code on save");
+        ui.checkbox(&mut cs.cleanup_on_save, "Code cleanup on save");
+        ui.checkbox(
+            &mut cs.show_reformat_dialog,
+            "Show Reformat File dialog (Ctrl+Alt+L)",
+        );
+        ui.add_space(8.0);
+        self.save_action_settings(ui);
+        self.copyright_profiles_panel(ui);
+    }
+
+    /// Code Style's Python formatter section (quote style, Black/Ruff/… engines).
+    fn page_code_style_python(&mut self, ui: &mut egui::Ui) {
         ui.heading("Formatter");
         let cs = &mut self.settings.code_style;
         ui.horizontal(|ui| {
@@ -3145,11 +3170,10 @@ impl IdeApp {
                 );
             });
         }
-        ui.checkbox(&mut cs.format_on_save, "Reformat code on save");
-        ui.checkbox(
-            &mut cs.format_whole_file_on_save,
-            "Whole-file save formatting (including inactive editors)",
-        );
+    }
+
+    /// Code Style's Python import options (optimize / add imports).
+    fn code_style_python_imports(ui: &mut egui::Ui, cs: &mut rustphp_settings::CodeStyleSettings) {
         ui.checkbox(&mut cs.optimize_imports_on_save, "Optimize imports on save");
         ui.checkbox(
             &mut cs.optimize_imports_on_commit,
@@ -3171,15 +3195,6 @@ impl IdeApp {
             &mut cs.show_import_popup,
             "Show import popup for classes and static methods",
         );
-        ui.checkbox(&mut cs.rearrange_on_save, "Rearrange code on save");
-        ui.checkbox(&mut cs.cleanup_on_save, "Code cleanup on save");
-        ui.checkbox(
-            &mut cs.show_reformat_dialog,
-            "Show Reformat File dialog (Ctrl+Alt+L)",
-        );
-        ui.add_space(8.0);
-        self.save_action_settings(ui);
-        self.copyright_profiles_panel(ui);
     }
 
     fn page_inlay_hints(&mut self, ui: &mut egui::Ui) {

@@ -30,6 +30,7 @@ fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Eve
     )
     .drop_without_applying_deltas();
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_generate_update_actions_propagate_optional_types_preserving_existing_docs() {
     for enabled in [false, true] {
@@ -59,6 +60,7 @@ fn actual_generate_update_actions_propagate_optional_types_preserving_existing_d
     assert!(text.contains(":type extra:"), "{text}");
     assert_eq!(text.matches(":type value:").count(), 1);
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_enter_docstring_consumer_reads_type_flag_for_both_setting_values() {
     for enabled in [false, true] {
@@ -85,6 +87,7 @@ fn actual_enter_docstring_consumer_reads_type_flag_for_both_setting_values() {
         assert_eq!(text.contains(":type value:"), enabled, "{text}");
     }
 }
+#[cfg(feature = "python")]
 #[test]
 fn generate_docstring_reads_independent_return_type_option_and_preserves_disk() {
     let source = "def f(value: int) -> str:\n    return str(value)\n";
@@ -102,6 +105,7 @@ fn generate_docstring_reads_independent_return_type_option_and_preserves_disk() 
     assert!(app.tabs[0].state.undo());
     assert_eq!(app.tabs[0].state.doc.text(), source);
 }
+#[cfg(feature = "python")]
 #[test]
 fn app_paste_uses_resolved_file_indent_and_code_style_before_single_apply() {
     let source = "def f():\n  pass\n";

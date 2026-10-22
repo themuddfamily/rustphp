@@ -374,6 +374,7 @@ mod tests {
             },
         ]
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_semantic_help_cycles_ctrl_p_and_keeps_current_parameter_for_manual_overload() {
         let (_dir, mut app, source) = fixture();
@@ -415,6 +416,7 @@ mod tests {
         assert_eq!(app.tabs[i].state.doc.version(), version);
         assert!(!app.tabs[i].state.doc.can_undo());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_egui_alt_arrows_cycle_wrap_and_plain_arrow_is_not_consumed() {
         let (_dir, mut app, source) = fixture();
@@ -458,6 +460,7 @@ mod tests {
         assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), source);
         assert!(!app.tabs[app.active.unwrap()].state.doc.can_undo());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_popup_buttons_cycle_and_selected_parameter_has_accent_sections() {
         let (_dir, mut app, _) = fixture();
