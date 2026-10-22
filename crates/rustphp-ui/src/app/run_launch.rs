@@ -368,6 +368,10 @@ impl IdeApp {
             "Before run"
         });
         let original = cfg.clone();
+        let mut cfg = cfg;
+        // PHP configurations: bind the configured interpreter (blank: `php` on
+        // PATH) for this launch only; the stored configuration keeps its choice.
+        rustphp_run::php::bind_interpreter(&mut cfg, &rustphp_run::php::PathInterpreter);
         if self.launch_configuration_type(&cfg, mode) {
             self.finish_run_workflow(&original, mode, previous_bottom);
             return;
@@ -394,6 +398,9 @@ impl IdeApp {
             }
         }
         let new_session = self.next_session_id;
+        if mode == RunMode::Run {
+            self.watch_php_server(new_session, &original);
+        }
         match mode {
             RunMode::Run => self.start_run(cfg, replaces),
             RunMode::Debug => self.start_debug(cfg),
@@ -976,6 +983,10 @@ impl IdeApp {
         if self.deployment_document_run(&path, mode) {
             return;
         }
+        if rustphp_run::php::is_php_script(&path) {
+            self.launch_context(rustphp_run::php::script_config(&path), mode);
+            return;
+        }
         let text = self.tabs[i].state.doc.text();
         let Some(target) = run_context::target_at(&root, &path, &text, line) else {
             self.set_status("Run target changed; reopen the gutter menu");
@@ -991,9 +1002,11 @@ impl IdeApp {
         let tab = self.active.and_then(|i| self.tabs.get(i))?;
         let path = tab.state.path.clone().filter(|p| {
             !p.starts_with("<typeshed>")
-                && p.extension()
+                && (p
+                    .extension()
                     .and_then(|e| e.to_str())
                     .is_some_and(|extension| matches!(extension, "py" | "pyw"))
+                    || rustphp_run::php::is_php_script(p))
         })?;
         let (root, text) = (self.project_root(), tab.state.doc.text());
         Some(if caret {
@@ -1024,9 +1037,9 @@ impl IdeApp {
         }
         let Some(cfg) = self.context_cfg(context) else {
             self.set_status(if mode == RunMode::Debug {
-                "Nothing to debug: open a Python file or create a run configuration"
+                "Nothing to debug: open a PHP or Python file or create a run configuration"
             } else {
-                "Nothing to run: open a Python file or create a run configuration"
+                "Nothing to run: open a PHP or Python file or create a run configuration"
             });
             return;
         };

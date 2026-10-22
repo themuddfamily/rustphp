@@ -1,0 +1,1 @@
+/var/www/app/src/Calc.php:4:Method Calc::bad() should return int but returns string. [identifier=return.type]

@@ -16,6 +16,7 @@ pub use process_tree::ProcessTree;
 pub mod pty_owner;
 pub use pty_owner::PtyOwner;
 pub mod output_encoding;
+pub mod php;
 pub mod process_owner;
 pub mod profile;
 pub mod profile_tools;

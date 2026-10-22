@@ -1,0 +1,245 @@
+//! Editors of the PHP configuration types: PHP Script, PHP Built-in Web
+//! Server, PHP Web Page and the legacy PHP HTTP Request.
+use super::*;
+use rustphp_project::configuration_types::ConfigurationSpec;
+use rustphp_project::php_run::PhpDirective;
+
+fn text_row(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str) -> bool {
+    ui.label(label);
+    let changed = ui
+        .add(
+            egui::TextEdit::singleline(text)
+                .desired_width(FIELD_WIDTH)
+                .hint_text(hint),
+        )
+        .changed();
+    ui.end_row();
+    changed
+}
+
+/// `name=value` per line ⇄ the ordered `-d` directives.
+fn directives_row(ui: &mut egui::Ui, directives: &mut Vec<PhpDirective>) -> bool {
+    ui.label("Directives (-d name=value, one per line)");
+    let mut text = directives
+        .iter()
+        .map(|directive| format!("{}={}", directive.name, directive.value))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let changed = ui
+        .add(
+            egui::TextEdit::multiline(&mut text)
+                .desired_width(FIELD_WIDTH)
+                .desired_rows(2)
+                .hint_text("memory_limit=1G\ndisplay_errors=stderr"),
+        )
+        .changed();
+    if changed {
+        *directives = parse_directives(&text);
+    }
+    ui.end_row();
+    changed
+}
+
+pub(super) fn parse_directives(text: &str) -> Vec<PhpDirective> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let line = line.strip_prefix("-d").unwrap_or(line).trim();
+            let (name, value) = line.split_once('=').unwrap_or((line, ""));
+            PhpDirective {
+                name: name.trim().into(),
+                value: value.trim().into(),
+            }
+        })
+        .collect()
+}
+
+fn interpreter_rows(ui: &mut egui::Ui, spec: &mut ConfigurationSpec) -> bool {
+    let mut changed = false;
+    let mut path = spec.executable.display().to_string();
+    ui.label("PHP interpreter");
+    if ui
+        .add(
+            egui::TextEdit::singleline(&mut path)
+                .desired_width(FIELD_WIDTH)
+                .hint_text("php on PATH (or /usr/bin/php8.4)"),
+        )
+        .changed()
+    {
+        spec.executable = path.into();
+        changed = true;
+    }
+    ui.end_row();
+    changed |= text_row(
+        ui,
+        "Configured interpreter id",
+        &mut spec.php.interpreter_id,
+        "blank: the executable above",
+    );
+    changed |= directives_row(ui, &mut spec.php.directives);
+    changed
+}
+
+fn xdebug_rows(ui: &mut egui::Ui, spec: &mut ConfigurationSpec) -> bool {
+    let mut changed = false;
+    ui.label("Xdebug");
+    ui.horizontal(|ui| {
+        changed |= ui
+            .checkbox(&mut spec.php.use_xdebug, "Use Xdebug")
+            .on_hover_text("Adds -dxdebug.mode=debug and the client host/port/IDE key directives (the debugger client arrives in a later release)")
+            .changed();
+        if spec.php.use_xdebug {
+            ui.label("Port");
+            changed |= ui
+                .add(egui::DragValue::new(&mut spec.php.xdebug_port).range(1..=65535))
+                .changed();
+            ui.label("IDE key");
+            changed |= ui
+                .add(egui::TextEdit::singleline(&mut spec.php.ide_key).desired_width(100.0))
+                .changed();
+        }
+    });
+    ui.end_row();
+    changed
+}
+
+fn arguments_row(ui: &mut egui::Ui, spec: &mut ConfigurationSpec, label: &str) -> bool {
+    let mut args = rustphp_project::configuration_types::quote_arguments(&spec.arguments);
+    let changed = text_row(ui, label, &mut args, "");
+    if changed {
+        spec.arguments = RunConfig::split_args(&args);
+    }
+    changed
+}
+
+fn server_rows(ui: &mut egui::Ui, spec: &mut ConfigurationSpec) -> bool {
+    let mut changed = text_row(
+        ui,
+        "Server name (Settings › PHP › Servers)",
+        &mut spec.php.server_name,
+        "optional",
+    );
+    changed |= text_row(
+        ui,
+        "Server URL",
+        &mut spec.php.server_url,
+        "http://localhost:8000",
+    );
+    changed
+}
+
+/// The PHP type's own fields; `true` when something changed.
+pub(super) fn fields(ui: &mut egui::Ui, spec: &mut ConfigurationSpec) -> bool {
+    let mut changed = false;
+    egui::Grid::new("php_configuration_options")
+        .num_columns(2)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| match spec.kind {
+            ConfigurationType::PhpScript => {
+                changed |= text_row(
+                    ui,
+                    "File",
+                    &mut spec.target,
+                    "index.php or an absolute path",
+                );
+                changed |= arguments_row(ui, spec, "Arguments");
+                changed |= interpreter_rows(ui, spec);
+                changed |= xdebug_rows(ui, spec);
+            }
+            ConfigurationType::PhpBuiltInServer => {
+                changed |= text_row(ui, "Host", &mut spec.host, "localhost");
+                ui.label("Port");
+                changed |= ui
+                    .add(egui::DragValue::new(&mut spec.port).range(1..=65535))
+                    .changed();
+                ui.end_row();
+                changed |= text_row(
+                    ui,
+                    "Document root",
+                    &mut spec.php.document_root,
+                    "blank: the working directory",
+                );
+                changed |= text_row(
+                    ui,
+                    "Router script",
+                    &mut spec.php.router_script,
+                    "optional, e.g. public/router.php",
+                );
+                changed |= interpreter_rows(ui, spec);
+                changed |= xdebug_rows(ui, spec);
+                ui.label("On start");
+                changed |= ui
+                    .checkbox(&mut spec.php.open_in_browser, "Open in browser")
+                    .changed();
+                ui.end_row();
+                if spec.php.open_in_browser {
+                    changed |= text_row(
+                        ui,
+                        "Browser profile",
+                        &mut spec.php.browser,
+                        "blank: Settings › Tools › Web Browsers default",
+                    );
+                }
+            }
+            ConfigurationType::PhpWebPage => {
+                changed |= server_rows(ui, spec);
+                changed |= text_row(ui, "Start URL", &mut spec.target, "/index.php");
+                changed |= text_row(
+                    ui,
+                    "Browser profile",
+                    &mut spec.php.browser,
+                    "blank: Settings › Tools › Web Browsers default",
+                );
+                changed |= text_row(ui, "Xdebug IDE key", &mut spec.php.ide_key, "RUSTPHP");
+            }
+            ConfigurationType::PhpHttpRequest => {
+                ui.label(
+                    egui::RichText::new("Legacy type: HTTP Client .http files are preferred")
+                        .small(),
+                );
+                ui.end_row();
+                changed |= server_rows(ui, spec);
+                changed |= text_row(ui, "Method", &mut spec.php.method, "GET");
+                changed |= text_row(ui, "URL", &mut spec.target, "/api/items");
+                changed |= text_row(ui, "Query", &mut spec.php.query, "a=1&b=2");
+                ui.label("Request body");
+                changed |= ui
+                    .add(
+                        egui::TextEdit::multiline(&mut spec.php.body)
+                            .desired_width(FIELD_WIDTH)
+                            .desired_rows(3),
+                    )
+                    .changed();
+                ui.end_row();
+                changed |= text_row(ui, "Xdebug IDE key", &mut spec.php.ide_key, "RUSTPHP");
+            }
+            _ => {}
+        });
+    if let Err(problem) = spec.validate() {
+        ui.label(egui::RichText::new(problem).small());
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directives_parse_with_or_without_the_d_prefix() {
+        let parsed =
+            parse_directives("memory_limit=1G\n\n-d display_errors = stderr\nshort_open_tag");
+        assert_eq!(
+            parsed
+                .iter()
+                .map(|d| (d.name.as_str(), d.value.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("memory_limit", "1G"),
+                ("display_errors", "stderr"),
+                ("short_open_tag", "")
+            ]
+        );
+    }
+}

@@ -44,6 +44,10 @@ pub enum ConfigurationType {
     Conda,
     ConsoleFile,
     HttpRequest,
+    PhpScript,
+    PhpBuiltInServer,
+    PhpWebPage,
+    PhpHttpRequest,
 }
 impl ConfigurationType {
     pub const ALL: &'static [Self] = &[
@@ -82,6 +86,10 @@ impl ConfigurationType {
         Self::Conda,
         Self::ConsoleFile,
         Self::HttpRequest,
+        Self::PhpScript,
+        Self::PhpBuiltInServer,
+        Self::PhpWebPage,
+        Self::PhpHttpRequest,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -120,6 +128,10 @@ impl ConfigurationType {
             Self::Conda => "Conda environment task",
             Self::ConsoleFile => "Run file in Python Console",
             Self::HttpRequest => "HTTP Request",
+            Self::PhpScript => "PHP Script",
+            Self::PhpBuiltInServer => "PHP Built-in Web Server",
+            Self::PhpWebPage => "PHP Web Page",
+            Self::PhpHttpRequest => "PHP HTTP Request (legacy)",
         }
     }
     pub fn is_test(self) -> bool {
@@ -145,6 +157,15 @@ impl ConfigurationType {
                 | Self::AttachProcess
                 | Self::JavaScriptDebug
                 | Self::HttpRequest
+                | Self::PhpWebPage
+                | Self::PhpHttpRequest
+        )
+    }
+    /// The PHP configuration types (their options live in [`ConfigurationSpec::php`]).
+    pub fn is_php(self) -> bool {
+        matches!(
+            self,
+            Self::PhpScript | Self::PhpBuiltInServer | Self::PhpWebPage | Self::PhpHttpRequest
         )
     }
 }
@@ -192,6 +213,12 @@ pub struct ConfigurationSpec {
     pub debug_request: String,
     pub debug_options: serde_json::Value,
     pub request_line: usize,
+    /// PHP Script / Built-in Web Server / Web Page / HTTP Request options.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::php_run::PhpOptions::is_default"
+    )]
+    pub php: crate::php_run::PhpOptions,
 }
 /// Explicit opt-in to Docker's legacy builder. CPU limits apply to every RUN;
 /// BuildKit is deliberately disabled for this command only.
@@ -317,8 +344,17 @@ impl ConfigurationSpec {
             ConfigurationType::Npm => "dev",
             ConfigurationType::Node | ConfigurationType::JavaScriptDebug => "index.js",
             ConfigurationType::HttpRequest => "requests.http",
+            ConfigurationType::PhpScript => "index.php",
+            ConfigurationType::PhpWebPage => "/",
+            ConfigurationType::PhpHttpRequest => "/",
             _ => "",
         };
+        let php = matches!(
+            kind,
+            ConfigurationType::PhpBuiltInServer
+                | ConfigurationType::PhpWebPage
+                | ConfigurationType::PhpHttpRequest
+        );
         Self {
             kind,
             target: target.into(),
@@ -326,8 +362,8 @@ impl ConfigurationSpec {
             member: String::new(),
             keywords: String::new(),
             arguments: Vec::new(),
-            host: "127.0.0.1".into(),
-            port: 5678,
+            host: if php { "localhost" } else { "127.0.0.1" }.into(),
+            port: if php { 8000 } else { 5678 },
             listen: kind == ConfigurationType::PythonDebugServer,
             pydevd: false,
             pydevd_legacy: false,
@@ -349,6 +385,7 @@ impl ConfigurationSpec {
                 serde_json::json!({})
             },
             request_line: 0,
+            php: Default::default(),
         }
     }
     pub fn label(&self) -> &'static str {
@@ -375,9 +412,15 @@ impl ConfigurationSpec {
                 return Err("Legacy build policy requires a Docker image configuration".into());
             }
         }
+        if self.kind.is_php() {
+            self.validate_php()?;
+        }
         let optional_target = matches!(
             self.kind,
-            ConfigurationType::Pytest
+            ConfigurationType::PhpBuiltInServer
+                | ConfigurationType::PhpWebPage
+                | ConfigurationType::PhpHttpRequest
+                | ConfigurationType::Pytest
                 | ConfigurationType::Unittest
                 | ConfigurationType::Nose
                 | ConfigurationType::Nose2
@@ -456,6 +499,34 @@ impl ConfigurationSpec {
                 .any(|argument| argument.contains('\0'))
         {
             return Err("Command arguments cannot contain NUL".into());
+        }
+        Ok(())
+    }
+    fn validate_php(&self) -> Result<(), String> {
+        self.php.validate()?;
+        match self.kind {
+            ConfigurationType::PhpBuiltInServer => {
+                let host = self.host.trim();
+                if host.is_empty() || host.contains(char::is_whitespace) || host.contains('/') {
+                    return Err("Specify the built-in server host (for example localhost)".into());
+                }
+                if self.port == 0 {
+                    return Err("Specify a nonzero built-in server port".into());
+                }
+            }
+            ConfigurationType::PhpWebPage | ConfigurationType::PhpHttpRequest => {
+                let url = crate::php_run::join_url(&self.php.base_url(), &self.target);
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    return Err("The server URL must start with http:// or https://".into());
+                }
+                if self.kind == ConfigurationType::PhpHttpRequest {
+                    let method = self.php.method.trim();
+                    if method.is_empty() || !method.bytes().all(|b| b.is_ascii_alphabetic()) {
+                        return Err("Specify an HTTP method (GET, POST, …)".into());
+                    }
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -761,15 +832,60 @@ impl ConfigurationSpec {
                     args: command,
                 }
             }
-            Compound | PythonDebugServer | AttachProcess | JavaScriptDebug | HttpRequest => {
+            PhpScript => {
+                // php [-d …] [interpreter options] script [type arguments] [parameters]
+                let mut command = self
+                    .php
+                    .directive_arguments(crate::php_run::XdebugStart::Always);
+                command.extend(RunConfig::split_args(&cfg.interpreter_options));
+                command.push(self.target.clone());
+                command.append(&mut args);
                 RunConfigKind::Program {
-                    program: PathBuf::new(),
-                    args: Vec::new(),
+                    program: program("php"),
+                    args: command,
                 }
             }
+            PhpBuiltInServer => {
+                // php [-d …] [options] -S host:port [-t docroot] [router.php]
+                let mut command = self
+                    .php
+                    .directive_arguments(crate::php_run::XdebugStart::Trigger);
+                command.extend(RunConfig::split_args(&cfg.interpreter_options));
+                let host = self.host.trim();
+                command.push("-S".into());
+                command.push(if host.contains(':') && !host.starts_with('[') {
+                    format!("[{host}]:{}", self.port)
+                } else {
+                    format!("{host}:{}", self.port)
+                });
+                let root = self.php.document_root.trim();
+                if !root.is_empty() {
+                    command.extend(["-t".into(), root.into()]);
+                }
+                command.append(&mut args);
+                let router = self.php.router_script.trim();
+                if !router.is_empty() {
+                    command.push(router.into());
+                }
+                RunConfigKind::Program {
+                    program: program("php"),
+                    args: command,
+                }
+            }
+            Compound | PythonDebugServer | AttachProcess | JavaScriptDebug | HttpRequest
+            | PhpWebPage | PhpHttpRequest => RunConfigKind::Program {
+                program: PathBuf::new(),
+                args: Vec::new(),
+            },
         };
         if self.kind == ConsoleFile {
             result.run_with_console = true;
+        }
+        if self.kind.is_php() {
+            // PYTHONPATH and the Python Console do not apply to PHP processes.
+            result.add_content_roots = false;
+            result.add_source_roots = false;
+            result.run_with_console = false;
         }
         if !args.is_empty() {
             let prefix = quote_arguments(&args);
@@ -917,6 +1033,28 @@ pub fn quote_arguments(args: &[String]) -> String {
         .join(" ")
 }
 
+/// The temporary PHP Script configuration the ▶ gutter icon, "Run 'file.php'"
+/// and the Project view run for a PHP file (named after the file, like rustphp).
+pub fn php_script_config(script: &Path) -> RunConfig {
+    let mut spec = ConfigurationSpec::new(ConfigurationType::PhpScript);
+    spec.target = script.to_string_lossy().into_owned();
+    let mut cfg = RunConfig {
+        name: script
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "script.php".into()),
+        working_dir: script.parent().map(Path::to_path_buf),
+        temporary: true,
+        type_options: Some(spec.clone()),
+        ..Default::default()
+    };
+    if let Ok(materialized) = spec.materialize(&cfg) {
+        cfg.kind = materialized.kind;
+        cfg.add_content_roots = false;
+        cfg.add_source_roots = false;
+    }
+    cfg
+}
 pub fn new_config(kind: ConfigurationType, root: &Path, names: &[&str]) -> RunConfig {
     let spec = ConfigurationSpec::new(kind);
     let mut cfg = RunConfig {
@@ -929,6 +1067,8 @@ pub fn new_config(kind: ConfigurationType, root: &Path, names: &[&str]) -> RunCo
     if let Ok(materialized) = spec.materialize(&cfg) {
         cfg.kind = materialized.kind;
         cfg.run_with_console = materialized.run_with_console;
+        cfg.add_content_roots = materialized.add_content_roots;
+        cfg.add_source_roots = materialized.add_source_roots;
     }
     cfg
 }

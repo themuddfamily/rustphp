@@ -1294,6 +1294,10 @@ pub fn file_links(line: &str) -> Vec<(std::ops::Range<usize>, PathBuf, usize)> {
             ));
         }
     }
+    if out.is_empty() {
+        // PHP errors, stack frames and PHPUnit/Pest/PHPStan/Psalm locations.
+        out = crate::php::php_file_links(line);
+    }
     out
 }
 

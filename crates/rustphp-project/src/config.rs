@@ -322,6 +322,25 @@ impl RunConfig {
             {
                 return self.type_options == other.type_options;
             }
+            // PHP Script: the same script file (like Python scripts).
+            let php_script = |cfg: &RunConfig| {
+                cfg.type_options
+                    .as_ref()
+                    .filter(|spec| {
+                        spec.kind == crate::configuration_types::ConfigurationType::PhpScript
+                    })
+                    .map(|spec| {
+                        let path = Path::new(&spec.target);
+                        if path.is_absolute() {
+                            path.to_path_buf()
+                        } else {
+                            cfg.working_dir_in(project_root).join(path)
+                        }
+                    })
+            };
+            if let (Some(a), Some(b)) = (php_script(self), php_script(other)) {
+                return same_file(&a, &b);
+            }
             let lowered = |cfg: &RunConfig| {
                 let mut cfg = if let Some(spec) = &cfg.type_options {
                     spec.materialize_at(cfg, project_root).ok()?

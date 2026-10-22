@@ -690,6 +690,11 @@ impl ServicesPanel {
 
 /// Services classify launch semantics rather than configuration display names.
 pub fn configuration_group(config: &RunConfig) -> String {
+    if config.type_options.as_ref().is_some_and(|spec| {
+        spec.kind == rustphp_project::configuration_types::ConfigurationType::PhpBuiltInServer
+    }) {
+        return "PHP built-in servers".into();
+    }
     match &config.kind {
         RunConfigKind::PythonModule { module }
             if module == "jupyter" || module.starts_with("jupyter.") =>
@@ -736,6 +741,15 @@ mod tests {
         ]);
         assert_eq!(ids.len(), 8);
         assert_ne!(ServiceId::Process(17), ServiceId::Process(18));
+    }
+    #[test]
+    fn php_builtin_servers_have_their_own_group() {
+        use rustphp_project::configuration_types::{new_config, ConfigurationType};
+        let root = std::path::Path::new("/p");
+        let server = new_config(ConfigurationType::PhpBuiltInServer, root, &[]);
+        assert_eq!(configuration_group(&server), "PHP built-in servers");
+        let script = new_config(ConfigurationType::PhpScript, root, &[]);
+        assert_eq!(configuration_group(&script), "PHP Script");
     }
     #[test]
     fn servers_are_grouped_by_actual_launch_semantics() {
