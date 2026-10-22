@@ -1,0 +1,683 @@
+//! Remote PHP interpreter targets: Docker image, Docker Compose service, WSL
+//! distribution, SSH host and Vagrant machine. Each turns a PHP invocation into
+//! the local command line that runs it there, with path mappings applied.
+
+use crate::interpreter_remote::quote;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// Where the project directory appears inside a Docker container when no
+/// explicit mapping is configured (rustphp's default).
+pub const DOCKER_PROJECT_ROOT: &str = "/opt/project";
+/// Vagrant's default synced folder for the Vagrantfile directory.
+pub const VAGRANT_SYNCED_ROOT: &str = "/vagrant";
+
+/// A local directory and the remote path it is visible under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathMapping {
+    pub local: PathBuf,
+    pub remote: String,
+}
+
+impl PathMapping {
+    pub fn new(local: impl Into<PathBuf>, remote: impl Into<String>) -> Self {
+        Self {
+            local: local.into(),
+            remote: remote.into(),
+        }
+    }
+}
+
+fn trim_remote(remote: &str) -> &str {
+    let trimmed = remote.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/"
+    } else {
+        trimmed
+    }
+}
+
+/// The remote spelling of `local` through the most specific mapping.
+pub fn map_to_remote(mappings: &[PathMapping], local: &Path) -> Option<String> {
+    let mapping = mappings
+        .iter()
+        .filter(|m| local.starts_with(&m.local))
+        .max_by_key(|m| m.local.components().count())?;
+    let relative = local.strip_prefix(&mapping.local).ok()?;
+    let mut out = trim_remote(&mapping.remote).to_string();
+    for part in relative.components() {
+        if !out.ends_with('/') {
+            out.push('/');
+        }
+        out.push_str(&part.as_os_str().to_string_lossy());
+    }
+    Some(out)
+}
+
+/// The local path of a remote one (stack traces, coverage, debugger frames).
+pub fn map_to_local(mappings: &[PathMapping], remote: &str) -> Option<PathBuf> {
+    let remote_matches = |m: &PathMapping| {
+        let root = trim_remote(&m.remote);
+        root == "/" || remote == root || remote.starts_with(&format!("{root}/"))
+    };
+    let mapping = mappings
+        .iter()
+        .filter(|m| remote_matches(m))
+        .max_by_key(|m| trim_remote(&m.remote).len())?;
+    let root = trim_remote(&mapping.remote);
+    let rest = remote[root.len().min(remote.len())..].trim_start_matches('/');
+    let mut out = mapping.local.clone();
+    for part in rest.split('/').filter(|p| !p.is_empty()) {
+        out.push(part);
+    }
+    Some(out)
+}
+
+/// `docker run` against an image (a fresh container per launch).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DockerTarget {
+    pub image: String,
+    /// Docker CLI; `docker` from `PATH` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+    /// Extra `-v` volume bindings, `host:container[:ro]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<String>,
+    /// Extra `docker run` options, split like a shell (`--add-host x:1.2.3.4 -e A=b`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub run_options: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposeMode {
+    /// `docker compose exec` in the running service container.
+    #[default]
+    Exec,
+    /// `docker compose run --rm`, a new container per launch.
+    Run,
+}
+
+/// A Docker Compose service.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComposeTarget {
+    pub service: String,
+    /// `-f` files in order; Compose's default lookup when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compose_files: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    #[serde(default)]
+    pub mode: ComposeMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_files: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker: Option<PathBuf>,
+}
+
+/// A WSL distribution (Windows hosts).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WslTarget {
+    /// Empty: the default distribution.
+    #[serde(default)]
+    pub distribution: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum SshAuth {
+    /// ssh-agent, default keys or `~/.ssh/config`.
+    #[default]
+    Agent,
+    KeyPair {
+        key_file: PathBuf,
+    },
+    /// Password from the password safe, typed through the IDE's askpass bridge.
+    Password,
+}
+
+/// An SSH host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshTarget {
+    pub host: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub user: String,
+    #[serde(default)]
+    pub auth: SshAuth,
+    /// The Deployment server this interpreter shares its host, credentials and
+    /// mappings with (Settings › Deployment).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_config_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump_host: Option<String>,
+}
+
+fn default_ssh_port() -> u16 {
+    22
+}
+
+impl Default for SshTarget {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: 22,
+            user: String::new(),
+            auth: SshAuth::Agent,
+            deployment_server: None,
+            ssh_config_file: None,
+            jump_host: None,
+        }
+    }
+}
+
+impl SshTarget {
+    pub fn destination(&self) -> String {
+        if self.user.is_empty() {
+            self.host.clone()
+        } else {
+            format!("{}@{}", self.user, self.host)
+        }
+    }
+    /// Password safe key, shared with an SFTP Deployment server on the same
+    /// host, user and port.
+    pub fn credential_key(&self) -> String {
+        rustphp_secrets::deployment_key("sftp", &self.user, &self.host, self.port)
+    }
+    /// The saved password, if any (never prompts).
+    pub fn saved_password(&self) -> Option<String> {
+        rustphp_secrets::peek(&self.credential_key())
+    }
+}
+
+/// A Vagrant machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VagrantTarget {
+    /// Directory containing the `Vagrantfile`.
+    pub vagrantfile_dir: PathBuf,
+    /// Machine name in a multi-machine Vagrantfile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// `VAGRANT_DEFAULT_PROVIDER` (virtualbox, libvirt, docker, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
+/// Where an interpreter runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum PhpTarget {
+    Local,
+    Docker(DockerTarget),
+    Compose(ComposeTarget),
+    Wsl(WslTarget),
+    Ssh(SshTarget),
+    Vagrant(VagrantTarget),
+}
+
+impl PhpTarget {
+    pub fn is_remote(&self) -> bool {
+        !matches!(self, PhpTarget::Local)
+    }
+    pub fn kind_label(&self) -> &'static str {
+        match self {
+            PhpTarget::Local => "Local",
+            PhpTarget::Docker(_) => "Docker",
+            PhpTarget::Compose(_) => "Docker Compose",
+            PhpTarget::Wsl(_) => "WSL",
+            PhpTarget::Ssh(_) => "SSH",
+            PhpTarget::Vagrant(_) => "Vagrant",
+        }
+    }
+    /// Short target description for the interpreter list.
+    pub fn describe(&self) -> String {
+        match self {
+            PhpTarget::Local => "Local".into(),
+            PhpTarget::Docker(d) => format!("Docker: {}", d.image),
+            PhpTarget::Compose(c) => format!("Docker Compose: {}", c.service),
+            PhpTarget::Wsl(w) if w.distribution.is_empty() => "WSL".into(),
+            PhpTarget::Wsl(w) => format!("WSL: {}", w.distribution),
+            PhpTarget::Ssh(s) => format!("SSH: {}:{}", s.destination(), s.port),
+            PhpTarget::Vagrant(v) => format!("Vagrant: {}", v.vagrantfile_dir.display()),
+        }
+    }
+
+    /// Mappings that apply without configuration: the project mounted at
+    /// `/opt/project` for Docker, the Vagrantfile directory at `/vagrant`,
+    /// Windows drives under `/mnt/<drive>` for WSL.
+    pub fn implicit_mappings(&self, project_root: &Path) -> Vec<PathMapping> {
+        match self {
+            PhpTarget::Docker(_) => vec![PathMapping::new(project_root, DOCKER_PROJECT_ROOT)],
+            PhpTarget::Vagrant(v) => {
+                vec![PathMapping::new(&v.vagrantfile_dir, VAGRANT_SYNCED_ROOT)]
+            }
+            PhpTarget::Wsl(_) => wsl_mapping(project_root).into_iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let single_line = |value: &str, what: &str| {
+            if value.chars().any(char::is_control) {
+                Err(format!("{what} must be a single-line value"))
+            } else {
+                Ok(())
+            }
+        };
+        match self {
+            PhpTarget::Local => Ok(()),
+            PhpTarget::Docker(d) => {
+                if d.image.trim().is_empty() || d.image.starts_with('-') {
+                    return Err("Choose a Docker image".into());
+                }
+                single_line(&d.image, "The image")?;
+                split_options(&d.run_options).map(|_| ())
+            }
+            PhpTarget::Compose(c) => {
+                if c.service.trim().is_empty() || c.service.starts_with('-') {
+                    return Err("Choose a Compose service".into());
+                }
+                single_line(&c.service, "The service")
+            }
+            PhpTarget::Wsl(w) => single_line(&w.distribution, "The distribution"),
+            PhpTarget::Ssh(s) => {
+                if s.host.trim().is_empty() || s.host.starts_with('-') || s.user.starts_with('-') {
+                    return Err("Choose an SSH host".into());
+                }
+                single_line(&s.host, "The host")?;
+                single_line(&s.user, "The user name")
+            }
+            PhpTarget::Vagrant(v) => {
+                if !v.vagrantfile_dir.is_absolute() {
+                    return Err("Choose the directory containing the Vagrantfile".into());
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// `C:\work\app` → `/mnt/c/work/app` (WSL automount).
+pub fn wsl_path(windows: &str) -> Option<String> {
+    let mut chars = windows.chars();
+    let drive = chars.next()?;
+    if !drive.is_ascii_alphabetic() || chars.next()? != ':' {
+        return None;
+    }
+    let rest = &windows[2..];
+    let rest = rest.replace('\\', "/");
+    Some(format!(
+        "/mnt/{}{}",
+        drive.to_ascii_lowercase(),
+        if rest.is_empty() || rest.starts_with('/') {
+            rest
+        } else {
+            format!("/{rest}")
+        }
+    ))
+}
+
+fn wsl_mapping(project_root: &Path) -> Option<PathMapping> {
+    let remote = wsl_path(&project_root.to_string_lossy())?;
+    Some(PathMapping::new(project_root, remote))
+}
+
+/// Splits `docker run` options like a POSIX shell (quotes, backslashes) without
+/// running one.
+pub fn split_options(text: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut in_word = false;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(c) => current.push(c),
+                        None => return Err("Unterminated quote in options".into()),
+                    }
+                }
+            }
+            '"' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => match chars.next() {
+                            Some(c @ ('"' | '\\' | '$' | '`')) => current.push(c),
+                            Some(c) => {
+                                current.push('\\');
+                                current.push(c);
+                            }
+                            None => return Err("Unterminated quote in options".into()),
+                        },
+                        Some(c) => current.push(c),
+                        None => return Err("Unterminated quote in options".into()),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                if let Some(c) = chars.next() {
+                    current.push(c);
+                }
+            }
+            c if c.is_whitespace() => {
+                if in_word {
+                    out.push(std::mem::take(&mut current));
+                    in_word = false;
+                }
+            }
+            c => {
+                in_word = true;
+                current.push(c);
+            }
+        }
+    }
+    if in_word {
+        out.push(current);
+    }
+    Ok(out)
+}
+
+/// A fully resolved local process: what to spawn to run PHP on the target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandLine {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
+    pub env: Vec<(String, String)>,
+    /// Password safe key of a password the transport will ask for through
+    /// the IDE's askpass bridge (SSH password authentication).
+    pub password_key: Option<String>,
+}
+
+impl CommandLine {
+    pub fn to_command(&self) -> std::process::Command {
+        let mut command = std::process::Command::new(&self.program);
+        command.args(&self.args);
+        if let Some(cwd) = &self.cwd {
+            command.current_dir(cwd);
+        }
+        for (key, value) in &self.env {
+            command.env(key, value);
+        }
+        command
+    }
+    /// Shell-quoted rendering for logs and the run console header.
+    pub fn display(&self) -> String {
+        std::iter::once(self.program.to_string_lossy().into_owned())
+            .chain(self.args.iter().cloned())
+            .map(|word| {
+                if !word.is_empty()
+                    && word
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_./:=@,+%".contains(c))
+                {
+                    word
+                } else {
+                    quote(&word)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// Inputs of a remote launch, already path-mapped.
+pub(crate) struct RemoteLaunch<'a> {
+    /// PHP executable on the target followed by its arguments.
+    pub php_argv: Vec<String>,
+    /// Remote working directory.
+    pub remote_cwd: Option<String>,
+    pub project_root: &'a Path,
+    pub local_cwd: Option<&'a Path>,
+}
+
+fn tool(configured: &Option<PathBuf>, name: &str) -> PathBuf {
+    configured.clone().unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// One command string for transports that hand it to a remote login shell.
+fn remote_shell_command(php_argv: &[String], remote_cwd: Option<&str>) -> String {
+    let words = php_argv
+        .iter()
+        .map(|word| quote(word))
+        .collect::<Vec<_>>()
+        .join(" ");
+    match remote_cwd {
+        Some(dir) => format!("cd {} && exec {words}", quote(dir)),
+        None => format!("exec {words}"),
+    }
+}
+
+pub(crate) fn remote_command_line(
+    target: &PhpTarget,
+    launch: RemoteLaunch<'_>,
+) -> Result<CommandLine, String> {
+    target.validate()?;
+    let mut line = CommandLine {
+        program: PathBuf::new(),
+        args: Vec::new(),
+        cwd: launch.local_cwd.map(Path::to_path_buf),
+        env: Vec::new(),
+        password_key: None,
+    };
+    match target {
+        PhpTarget::Local => {
+            let mut argv = launch.php_argv.into_iter();
+            line.program = PathBuf::from(argv.next().ok_or("Missing PHP executable")?);
+            line.args = argv.collect();
+        }
+        PhpTarget::Docker(d) => {
+            line.program = tool(&d.docker, "docker");
+            line.args = vec!["run".into(), "--rm".into(), "-i".into()];
+            if let Some(network) = d.network.as_deref().filter(|n| !n.is_empty()) {
+                line.args.extend(["--network".into(), network.into()]);
+            }
+            line.args.extend([
+                "-v".into(),
+                format!(
+                    "{}:{DOCKER_PROJECT_ROOT}",
+                    launch.project_root.to_string_lossy()
+                ),
+            ]);
+            for volume in d.volumes.iter().filter(|v| !v.trim().is_empty()) {
+                line.args.extend(["-v".into(), volume.trim().into()]);
+            }
+            if let Some(dir) = &launch.remote_cwd {
+                line.args.extend(["-w".into(), dir.clone()]);
+            }
+            line.args.extend(split_options(&d.run_options)?);
+            // The image's entrypoint may not run its arguments; PHP is the command.
+            line.args.push("--entrypoint=".into());
+            line.args.push(d.image.clone());
+            line.args.extend(launch.php_argv);
+            line.cwd = Some(launch.project_root.to_path_buf());
+        }
+        PhpTarget::Compose(c) => {
+            line.program = tool(&c.docker, "docker");
+            line.args.push("compose".into());
+            for file in &c.compose_files {
+                line.args
+                    .extend(["-f".into(), file.to_string_lossy().into_owned()]);
+            }
+            if let Some(name) = c.project_name.as_deref().filter(|n| !n.is_empty()) {
+                line.args.extend(["-p".into(), name.into()]);
+            }
+            for file in &c.env_files {
+                line.args
+                    .extend(["--env-file".into(), file.to_string_lossy().into_owned()]);
+            }
+            match c.mode {
+                ComposeMode::Exec => line.args.extend(["exec".into(), "-T".into()]),
+                ComposeMode::Run => {
+                    line.args
+                        .extend(["run".into(), "--rm".into(), "-T".into(), "--no-deps".into()])
+                }
+            }
+            if let Some(dir) = &launch.remote_cwd {
+                line.args.extend(["-w".into(), dir.clone()]);
+            }
+            line.args.push("--".into());
+            line.args.push(c.service.clone());
+            line.args.extend(launch.php_argv);
+            // Compose resolves relative files and `.env` against its directory.
+            line.cwd = Some(
+                c.compose_files
+                    .first()
+                    .and_then(|f| f.parent())
+                    .filter(|p| p.is_absolute())
+                    .unwrap_or(launch.project_root)
+                    .to_path_buf(),
+            );
+        }
+        PhpTarget::Wsl(w) => {
+            line.program = PathBuf::from("wsl.exe");
+            if !w.distribution.is_empty() {
+                line.args
+                    .extend(["--distribution".into(), w.distribution.clone()]);
+            }
+            if let Some(user) = w.user.as_deref().filter(|u| !u.is_empty()) {
+                line.args.extend(["--user".into(), user.into()]);
+            }
+            if let Some(dir) = &launch.remote_cwd {
+                line.args.extend(["--cd".into(), dir.clone()]);
+            }
+            line.args.push("--exec".into());
+            line.args.extend(launch.php_argv);
+        }
+        PhpTarget::Ssh(s) => {
+            line.program = PathBuf::from("ssh");
+            if s.port != 22 {
+                line.args.extend(["-p".into(), s.port.to_string()]);
+            }
+            if let Some(file) = &s.ssh_config_file {
+                line.args
+                    .extend(["-F".into(), file.to_string_lossy().into_owned()]);
+            }
+            if let Some(jump) = s.jump_host.as_deref().filter(|j| !j.is_empty()) {
+                line.args.extend(["-J".into(), jump.into()]);
+            }
+            match &s.auth {
+                SshAuth::Agent => line.args.extend(["-o".into(), "BatchMode=yes".into()]),
+                SshAuth::KeyPair { key_file } => line.args.extend([
+                    "-o".into(),
+                    "BatchMode=yes".into(),
+                    "-o".into(),
+                    "IdentitiesOnly=yes".into(),
+                    "-i".into(),
+                    key_file.to_string_lossy().into_owned(),
+                ]),
+                SshAuth::Password => {
+                    line.args.extend([
+                        "-o".into(),
+                        "BatchMode=no".into(),
+                        "-o".into(),
+                        "PreferredAuthentications=password,keyboard-interactive".into(),
+                        "-o".into(),
+                        "NumberOfPasswordPrompts=1".into(),
+                    ]);
+                    line.password_key = Some(s.credential_key());
+                }
+            }
+            line.args.extend([
+                "-o".into(),
+                "ConnectTimeout=10".into(),
+                "-o".into(),
+                "StrictHostKeyChecking=yes".into(),
+                "-T".into(),
+                "--".into(),
+                s.destination(),
+                remote_shell_command(&launch.php_argv, launch.remote_cwd.as_deref()),
+            ]);
+        }
+        PhpTarget::Vagrant(v) => {
+            line.program = PathBuf::from("vagrant");
+            line.args.push("ssh".into());
+            if let Some(machine) = v.machine.as_deref().filter(|m| !m.is_empty()) {
+                line.args.push(machine.into());
+            }
+            line.args.extend([
+                "-c".into(),
+                remote_shell_command(&launch.php_argv, launch.remote_cwd.as_deref()),
+                "--".into(),
+                "-T".into(),
+            ]);
+            if let Some(provider) = v.provider.as_deref().filter(|p| !p.is_empty()) {
+                line.env
+                    .push(("VAGRANT_DEFAULT_PROVIDER".into(), provider.into()));
+            }
+            line.cwd = Some(v.vagrantfile_dir.clone());
+        }
+    }
+    Ok(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mappings_pick_the_most_specific_root_both_ways() {
+        let mappings = [
+            PathMapping::new("/home/u/app", "/var/www"),
+            PathMapping::new("/home/u/app/vendor", "/opt/vendor/"),
+        ];
+        assert_eq!(
+            map_to_remote(&mappings, Path::new("/home/u/app/src/A.php")).as_deref(),
+            Some("/var/www/src/A.php")
+        );
+        assert_eq!(
+            map_to_remote(&mappings, Path::new("/home/u/app/vendor/x/y.php")).as_deref(),
+            Some("/opt/vendor/x/y.php")
+        );
+        assert_eq!(
+            map_to_remote(&mappings, Path::new("/home/u/app")).as_deref(),
+            Some("/var/www")
+        );
+        assert_eq!(map_to_remote(&mappings, Path::new("/etc/passwd")), None);
+        assert_eq!(
+            map_to_local(&mappings, "/var/www/src/A.php"),
+            Some(PathBuf::from("/home/u/app/src/A.php"))
+        );
+        assert_eq!(
+            map_to_local(&mappings, "/opt/vendor/x/y.php"),
+            Some(PathBuf::from("/home/u/app/vendor/x/y.php"))
+        );
+        assert_eq!(map_to_local(&mappings, "/var/wwwx/a.php"), None);
+        let root = [PathMapping::new("/srv", "/")];
+        assert_eq!(map_to_local(&root, "/a/b"), Some(PathBuf::from("/srv/a/b")));
+        assert_eq!(
+            map_to_remote(&root, Path::new("/srv/a")).as_deref(),
+            Some("/a")
+        );
+    }
+
+    #[test]
+    fn wsl_paths() {
+        assert_eq!(wsl_path(r"C:\work\app").as_deref(), Some("/mnt/c/work/app"));
+        assert_eq!(wsl_path("D:").as_deref(), Some("/mnt/d"));
+        assert_eq!(wsl_path("/home/u"), None);
+    }
+
+    #[test]
+    fn options_split_like_a_shell() {
+        assert_eq!(
+            split_options(r#"--add-host 'db:10.0.0.1' -e "A=b c" x\ y"#).unwrap(),
+            ["--add-host", "db:10.0.0.1", "-e", "A=b c", "x y"]
+        );
+        assert!(split_options("'open").is_err());
+        assert!(split_options("  ").unwrap().is_empty());
+    }
+}
