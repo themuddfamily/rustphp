@@ -42,6 +42,8 @@ struct ProseFindings {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
     Python,
+    /// PHP source (`.php`, `.phtml`, …), highlighted by the native PHP lexer.
+    Php,
     PlainText,
     Markdown,
     Json,
@@ -128,6 +130,15 @@ impl Language {
         if ext == "feature" {
             return Language::Gherkin;
         }
+        // Blade (`.blade.php`) and Twig are template languages, not PHP: they
+        // stay `Other` so a TextMate grammar (or a future native template
+        // highlighter) can claim them.
+        if name.to_ascii_lowercase().ends_with(".blade.php") || ext == "twig" {
+            return Language::Other;
+        }
+        if rustphp_syntax::php::PHP_FILE_EXTENSIONS.contains(&ext.as_str()) {
+            return Language::Php;
+        }
         // HTML/text files inside a `templates` folder are template files (Flask/Django convention).
         if matches!(ext.as_str(), "html" | "htm" | "xml" | "txt")
             && path
@@ -174,6 +185,7 @@ impl Language {
     pub fn display_name(self) -> &'static str {
         match self {
             Language::Python => "Python",
+            Language::Php => "PHP",
             Language::PlainText => "Plain text",
             Language::Markdown => "Markdown",
             Language::Json => "JSON",
@@ -221,7 +233,7 @@ impl Language {
             | Language::DotEnv
             | Language::Makefile
             | Language::Properties => Some("#"),
-            Language::JavaScript => Some("//"),
+            Language::JavaScript | Language::Php => Some("//"),
             Language::Sql => Some("--"),
             _ => None,
         }
@@ -232,7 +244,9 @@ impl Language {
     pub fn block_comment(self) -> Option<(&'static str, &'static str)> {
         match self {
             Language::Html | Language::Markdown => Some(("<!--", "-->")),
-            Language::Css | Language::JavaScript | Language::Sql => Some(("/*", "*/")),
+            Language::Css | Language::JavaScript | Language::Sql | Language::Php => {
+                Some(("/*", "*/"))
+            }
             Language::Template => Some(("{#", "#}")),
             _ => None,
         }
@@ -1159,6 +1173,7 @@ impl EditorState {
                     &self.doc.text(),
                 ),
                 Language::Sql => rustphp_highlight::highlight_for("sql", &self.doc.text()),
+                Language::Php => rustphp_highlight::highlight_php(&self.doc.text()),
                 Language::Rst => rustphp_highlight::highlight_for("rst", &self.doc.text()),
                 Language::Dockerfile => {
                     rustphp_highlight::highlight_for("dockerfile", &self.doc.text())
@@ -3287,5 +3302,45 @@ mod doctest_injection_tests {
             Some(rustphp_highlight::HighlightTag::Keyword)
         );
         assert_eq!(state.doc.text().as_str(), source);
+    }
+}
+
+#[cfg(test)]
+mod php_language_tests {
+    use super::*;
+
+    #[test]
+    fn php_extensions_map_to_php_but_templates_do_not() {
+        for name in [
+            "a.php", "B.PHP", "v.phtml", "x.php3", "x.php4", "x.php5", "x.php7", "x.php8",
+            "x.phps", "lib.inc",
+        ] {
+            assert_eq!(Language::from_path(Path::new(name)), Language::Php, "{name}");
+        }
+        for name in ["welcome.blade.php", "base.html.twig", "page.twig"] {
+            assert_eq!(Language::from_path(Path::new(name)), Language::Other, "{name}");
+        }
+        assert_eq!(Language::Php.line_comment(), Some("//"));
+        assert_eq!(Language::Php.block_comment(), Some(("/*", "*/")));
+        assert_eq!(Language::Php.display_name(), "PHP");
+    }
+
+    #[test]
+    fn opened_php_files_are_highlighted_by_the_native_lexer() {
+        let mut state = EditorState::new(
+            rustphp_text::Document::new("<?php\nfunction f($x) { return $this; }\n"),
+            Some("/p/a.php".into()),
+        );
+        assert_eq!(state.language, Language::Php);
+        let tags: Vec<HighlightTag> = state.highlight_spans().iter().map(|s| s.tag).collect();
+        for tag in [
+            HighlightTag::PhpTag,
+            HighlightTag::PhpKeyword,
+            HighlightTag::PhpFunction,
+            HighlightTag::PhpParameter,
+            HighlightTag::PhpThis,
+        ] {
+            assert!(tags.contains(&tag), "{tag:?} in {tags:?}");
+        }
     }
 }

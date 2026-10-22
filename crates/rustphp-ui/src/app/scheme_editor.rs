@@ -205,19 +205,17 @@ fn import_icls(source: &str) -> Result<ColorScheme, String> {
         let Some(key) = option.attribute("name") else {
             continue;
         };
-        if let Some(mut style) = scheme.python_attribute_style(key) {
+        let python = scheme.python_attribute_style(key).is_some();
+        let found = scheme
+            .python_attribute_style(key)
+            .or_else(|| scheme.php_attribute_style(key));
+        if let Some(mut style) = found {
             if let Some(base_key) = option.attribute("baseAttributes") {
-                if let Some((_, parent)) = rustphp_highlight::PYTHON_ATTRIBUTE_KEYS
-                    .iter()
-                    .find(|(key, _)| *key == base_key)
+                if let (Some(parent), Some(tag)) =
+                    (external_key_tag(base_key), external_key_tag(key))
                 {
-                    if let Some((_, tag)) = rustphp_highlight::PYTHON_ATTRIBUTE_KEYS
-                        .iter()
-                        .find(|(name, _)| *name == key)
-                    {
-                        if !scheme.inherit_style(*tag, *parent) {
-                            return Err("Cyclic inherited attributes".into());
-                        }
+                    if !scheme.inherit_style(tag, parent) {
+                        return Err("Cyclic inherited attributes".into());
                     }
                 }
                 continue;
@@ -256,10 +254,28 @@ fn import_icls(source: &str) -> Result<ColorScheme, String> {
                     _ => {}
                 }
             }
-            scheme.set_python_attribute_style(key, style);
+            if python {
+                scheme.set_python_attribute_style(key, style);
+            } else {
+                scheme.set_php_attribute_style(key, style);
+            }
         }
     }
     Ok(scheme)
+}
+
+/// Tag of a Python (`PY.*`) or PHP (`PHP_*`) external attribute key.
+fn external_key_tag(key: &str) -> Option<HighlightTag> {
+    rustphp_highlight::PYTHON_ATTRIBUTE_KEYS
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map(|(_, tag)| *tag)
+        .or_else(|| {
+            rustphp_highlight::PHP_ATTRIBUTE_KEYS
+                .iter()
+                .find(|(name, _, _)| *name == key)
+                .map(|(_, tag, _)| *tag)
+        })
 }
 fn hex(value: &str) -> Result<Rgb, String> {
     if value.is_empty() || value.len() > 6 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -283,8 +299,16 @@ fn export_icls(scheme: &ColorScheme) -> String {
         xml(&scheme.name),
         if scheme.dark { "Darcula" } else { "Default" }
     );
-    for (key, tag) in rustphp_highlight::PYTHON_ATTRIBUTE_KEYS {
-        let style = scheme.style(*tag);
+    let keys = rustphp_highlight::PYTHON_ATTRIBUTE_KEYS
+        .iter()
+        .copied()
+        .chain(
+            rustphp_highlight::PHP_ATTRIBUTE_KEYS
+                .iter()
+                .map(|(key, tag, _)| (*key, *tag)),
+        );
+    for (key, tag) in keys {
+        let style = scheme.style(tag);
         out.push_str(&format!("<option name=\"{key}\"><value>"));
         for (name, color) in [
             ("FOREGROUND", style.fg),
@@ -371,6 +395,28 @@ mod tests {
             .insert("console.stderr".into(), Rgb::hex(0x654321));
         save(&path, &scheme).unwrap();
         assert_eq!(load(&path).unwrap(), scheme);
+    }
+    #[test]
+    fn php_keys_import_and_export_through_icls() {
+        let source = r#"<scheme name="PhpCustom" parent_scheme="Darcula"><attributes><option name="PHP_VAR"><value><option name="FOREGROUND" value="abcdef"/><option name="FONT_TYPE" value="1"/></value></option><option name="PHP_THIS_VAR" baseAttributes="PHP_KEYWORD"/></attributes></scheme>"#;
+        let scheme = import_icls(source).unwrap();
+        let var = scheme.style(HighlightTag::PhpVar);
+        assert_eq!(var.fg, Some(Rgb::hex(0xabcdef)));
+        assert!(var.bold);
+        assert_eq!(
+            scheme.style(HighlightTag::PhpThis),
+            scheme.style(HighlightTag::PhpKeyword)
+        );
+        // Parameters still inherit the (changed) variable color.
+        assert_eq!(scheme.style(HighlightTag::PhpParameter).fg, var.fg);
+        let exported = export_icls(&scheme);
+        assert!(exported.contains(
+            r#"<option name="PHP_VAR"><value><option name="FOREGROUND" value="abcdef"/>"#
+        ));
+        assert_eq!(
+            import_icls(&exported).unwrap().style(HighlightTag::PhpVar),
+            var
+        );
     }
     #[test]
     fn actual_icls_import_and_export_preserve_external_key_effects() {
