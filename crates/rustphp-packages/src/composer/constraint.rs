@@ -81,7 +81,10 @@ impl ComposerVersion {
             .filter(|r| r.starts_with(|c: char| c.is_ascii_digit()))
             .unwrap_or(&lower);
         // `1.x-dev`, `2.1.x-dev`, `1.*-dev` branch aliases.
-        if let Some(head) = rest.strip_suffix("-dev").or_else(|| rest.strip_suffix(".dev")) {
+        if let Some(head) = rest
+            .strip_suffix("-dev")
+            .or_else(|| rest.strip_suffix(".dev"))
+        {
             let wildcard = head
                 .strip_suffix(".x")
                 .or_else(|| head.strip_suffix(".*"))
@@ -316,7 +319,9 @@ impl Constraint {
         let mut alternatives = Vec::new();
         let source = text.trim();
         if source.is_empty() {
-            return Err(ConstraintError { part: String::new() });
+            return Err(ConstraintError {
+                part: String::new(),
+            });
         }
         for alternative in split_or(source) {
             let alternative = alternative.trim();
@@ -354,7 +359,10 @@ impl Constraint {
 
 /// Splits on `||` (and the deprecated single `|`).
 fn split_or(text: &str) -> Vec<String> {
-    text.replace("||", "|").split('|').map(str::to_string).collect()
+    text.replace("||", "|")
+        .split('|')
+        .map(str::to_string)
+        .collect()
 }
 
 /// Splits a conjunction on `,` and whitespace, keeping `>= 1.0` (an
@@ -368,8 +376,10 @@ fn split_and(text: &str) -> Vec<String> {
     let mut i = 0;
     while i < tokens.len() {
         let t = tokens[i];
-        if matches!(t, ">=" | "<=" | ">" | "<" | "=" | "==" | "!=" | "<>" | "^" | "~")
-            && i + 1 < tokens.len()
+        if matches!(
+            t,
+            ">=" | "<=" | ">" | "<" | "=" | "==" | "!=" | "<>" | "^" | "~"
+        ) && i + 1 < tokens.len()
         {
             out.push(format!("{t}{}", tokens[i + 1]));
             i += 2;
@@ -392,11 +402,17 @@ fn split_and(text: &str) -> Vec<String> {
 }
 
 fn ge(v: ComposerVersion) -> Simple {
-    Simple { op: Op::Ge, version: v }
+    Simple {
+        op: Op::Ge,
+        version: v,
+    }
 }
 
 fn lt(v: ComposerVersion) -> Simple {
-    Simple { op: Op::Lt, version: v }
+    Simple {
+        op: Op::Lt,
+        version: v,
+    }
 }
 
 /// Number of numeric parts written (`1.2` → 2), for range ends.
@@ -450,13 +466,19 @@ fn parse_single(part: &str) -> Option<Vec<Simple>> {
             .iter()
             .position(|p| *p != 0)
             .unwrap_or(written.clamp(1, 4) - 1);
-        return Some(vec![ge(v.clone().with_stability_floor()), lt(v.bump(index))]);
+        return Some(vec![
+            ge(v.clone().with_stability_floor()),
+            lt(v.bump(index)),
+        ]);
     }
     if let Some(rest) = part.strip_prefix('~') {
         let v = ComposerVersion::parse(rest)?;
         let written = written_parts(rest).clamp(1, 4);
         let index = if written == 1 { 0 } else { written - 2 };
-        return Some(vec![ge(v.clone().with_stability_floor()), lt(v.bump(index))]);
+        return Some(vec![
+            ge(v.clone().with_stability_floor()),
+            lt(v.bump(index)),
+        ]);
     }
     // Wildcards `1.2.*`, `1.x`.
     let wildcard = part
@@ -466,7 +488,10 @@ fn parse_single(part: &str) -> Option<Vec<Simple>> {
     if let Some(head) = wildcard {
         let v = ComposerVersion::parse(head)?;
         let written = written_parts(head).clamp(1, 3);
-        return Some(vec![ge(v.clone().with_stability(Stability::Dev)), lt(v.bump(written - 1))]);
+        return Some(vec![
+            ge(v.clone().with_stability(Stability::Dev)),
+            lt(v.bump(written - 1)),
+        ]);
     }
     let (op, rest) = [
         (">=", Op::Ge),
@@ -652,7 +677,15 @@ mod tests {
 
     #[test]
     fn rejects_invalid_constraints() {
-        for bad in ["", "^", "foo", ">=1.0 ||", "1.0 @nope", "~>1.2", "^1.0 garbage"] {
+        for bad in [
+            "",
+            "^",
+            "foo",
+            ">=1.0 ||",
+            "1.0 @nope",
+            "~>1.2",
+            "^1.0 garbage",
+        ] {
             assert!(Constraint::parse(bad).is_err(), "{bad:?}");
         }
     }
@@ -666,7 +699,14 @@ mod tests {
             Some("^2.0.0-beta1")
         );
         assert_eq!(recommended_constraint("dev-main"), None);
-        let versions = ["1.0.0", "1.4.2", "2.0.0-RC1", "1.5.0-beta1", "dev-main", "v1.3"];
+        let versions = [
+            "1.0.0",
+            "1.4.2",
+            "2.0.0-RC1",
+            "1.5.0-beta1",
+            "dev-main",
+            "v1.3",
+        ];
         let c = Constraint::parse("^1.0").unwrap();
         assert_eq!(best_match(&c, versions, false), Some("1.4.2"));
         assert_eq!(best_match(&c, versions, true), Some("1.5.0-beta1"));

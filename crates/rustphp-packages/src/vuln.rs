@@ -942,8 +942,9 @@ fn fetch_details(
     let first = round_robin(&primary, MAX_DETAIL_LOOKUPS, |id| {
         requested.insert(id.to_string())
     });
-    let mut details: HashMap<String, Advisory> =
-        fetch_concurrently(agent, ecosystem, first).into_iter().collect();
+    let mut details: HashMap<String, Advisory> = fetch_concurrently(agent, ecosystem, first)
+        .into_iter()
+        .collect();
     let budget = MAX_DETAIL_LOOKUPS.saturating_sub(requested.len());
     let covered: HashSet<String> = details
         .values()
@@ -1465,9 +1466,12 @@ mod tests {
         assert_eq!(only_unknown.severity.as_deref(), Some("UNKNOWN"));
         // Withdrawn advisories still parse; the checks drop them.
         assert!(
-            parse_advisory(r#"{"id": "OSV-W", "withdrawn": "2024-01-01T00:00:00Z"}"#, Ecosystem::PyPI)
-                .unwrap()
-                .withdrawn
+            parse_advisory(
+                r#"{"id": "OSV-W", "withdrawn": "2024-01-01T00:00:00Z"}"#,
+                Ecosystem::PyPI
+            )
+            .unwrap()
+            .withdrawn
         );
         assert!(
             parse_osv_vuln(r#"{"id": "OSV-W", "withdrawn": "2024-01-01T00:00:00Z"}"#).is_some()

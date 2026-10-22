@@ -31,7 +31,11 @@ fn run(exe: &ComposerExecutable, dir: &Path, action: &ComposerAction) -> (i32, V
     let mut lines = Vec::new();
     while task.is_running() {
         lines.extend(task.poll());
-        assert!(start.elapsed() < Duration::from_secs(600), "{} timed out", action.label());
+        assert!(
+            start.elapsed() < Duration::from_secs(600),
+            "{} timed out",
+            action.label()
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
     lines.extend(task.poll());
@@ -49,7 +53,10 @@ fn composer_install_run_and_audit_on_a_fixture_project() {
     let dir = tmp.path().join("tiny");
     copy_dir(&fixture, &dir);
 
-    assert_eq!(project::banner(&dir, true), Some(project::ComposerBanner::Install));
+    assert_eq!(
+        project::banner(&dir, true),
+        Some(project::ComposerBanner::Install)
+    );
     let exe = composer::detect(&dir).expect("composer installed");
     let version = exe.version(&dir).unwrap();
     assert!(version.starts_with("Composer"), "{version}");
@@ -68,7 +75,10 @@ fn composer_install_run_and_audit_on_a_fixture_project() {
     assert_eq!(project::banner(&dir, true), None);
 
     let packages = lock::project_packages(&dir).unwrap();
-    let psr = packages.iter().find(|p| p.package.name == "psr/log").unwrap();
+    let psr = packages
+        .iter()
+        .find(|p| p.package.name == "psr/log")
+        .unwrap();
     assert_eq!(psr.dependency, lock::Dependency::Direct);
     assert!(psr.installed);
     assert!(psr.package.version.starts_with('3'), "{psr:?}");
@@ -82,12 +92,18 @@ fn composer_install_run_and_audit_on_a_fixture_project() {
         },
     );
     assert_eq!(code, 0, "{out:#?}");
-    assert!(out.iter().any(|l| l == "hello from composer script"), "{out:#?}");
+    assert!(
+        out.iter().any(|l| l == "hello from composer script"),
+        "{out:#?}"
+    );
 
     // The autoloader works with the PSR-4 root.
     let php = std::process::Command::new("php")
         .current_dir(&dir)
-        .args(["-r", "require 'vendor/autoload.php'; echo (new Tiny\\Greeter())->greet('IDE');"])
+        .args([
+            "-r",
+            "require 'vendor/autoload.php'; echo (new Tiny\\Greeter())->greet('IDE');",
+        ])
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&php.stdout), "Hello, IDE!");
@@ -102,7 +118,10 @@ fn composer_install_run_and_audit_on_a_fixture_project() {
     );
     assert_eq!(code, 0, "{out:#?}");
     let manifest = composer::ComposerJson::load(&dir).unwrap();
-    assert_eq!(manifest.section_of("psr/container"), Some(composer::Section::RequireDev));
+    assert_eq!(
+        manifest.section_of("psr/container"),
+        Some(composer::Section::RequireDev)
+    );
     let (code, out) = run(
         &exe,
         &dir,
@@ -151,13 +170,22 @@ fn vulnerability_check_finds_a_vulnerable_lock() {
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     let p = &report.packages[0];
     assert_eq!(p.name, "guzzlehttp/psr7");
-    assert!(p.advisories.iter().any(|a| a.aliases.iter().any(|x| x == "CVE-2023-29197")));
     assert!(p
         .advisories
         .iter()
-        .any(|a| a.source == audit::AdvisorySource::Both), "{:#?}", p.advisories);
+        .any(|a| a.aliases.iter().any(|x| x == "CVE-2023-29197")));
+    assert!(
+        p.advisories
+            .iter()
+            .any(|a| a.source == audit::AdvisorySource::Both),
+        "{:#?}",
+        p.advisories
+    );
     let fix = p.upgrade_to.as_deref().unwrap();
-    assert!(composer::ComposerVersion::parse(fix).unwrap() > composer::ComposerVersion::parse("2.4.5").unwrap());
+    assert!(
+        composer::ComposerVersion::parse(fix).unwrap()
+            > composer::ComposerVersion::parse("2.4.5").unwrap()
+    );
     let action = p.upgrade_action(None).unwrap();
     assert_eq!(action.args()[0], "require");
 }

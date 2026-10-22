@@ -183,8 +183,15 @@ pub fn is_platform_package(name: &str) -> bool {
     let n = name.trim().to_ascii_lowercase();
     matches!(
         n.as_str(),
-        "php" | "php-64bit" | "php-ipv6" | "php-zts" | "php-debug" | "hhvm" | "composer"
-            | "composer-plugin-api" | "composer-runtime-api"
+        "php"
+            | "php-64bit"
+            | "php-ipv6"
+            | "php-zts"
+            | "php-debug"
+            | "hhvm"
+            | "composer"
+            | "composer-plugin-api"
+            | "composer-runtime-api"
     ) || n.starts_with("ext-")
         || n.starts_with("lib-")
 }
@@ -398,7 +405,8 @@ fn scan(text: &str, cursor: Option<usize>) -> (Vec<JsonMember>, Option<JsonPosit
     // Index of the member whose container value is still open.
     let mut open_members: Vec<Option<usize>> = Vec::new();
     let cursor_in = |range: &Range<usize>, terminated: bool| {
-        cursor.is_some_and(|c| c > range.start && (c < range.end || (!terminated && c <= range.end)))
+        cursor
+            .is_some_and(|c| c > range.start && (c < range.end || (!terminated && c <= range.end)))
     };
     // Position for a cursor that falls between tokens.
     let gap_position = |stack: &[Frame], at: usize| -> Option<JsonPosition> {
@@ -441,8 +449,7 @@ fn scan(text: &str, cursor: Option<usize>) -> (Vec<JsonMember>, Option<JsonPosit
         }
         prev_end = range.end;
         // A value begins: record it for the pending key of an object frame.
-        let value_kind: Option<(JsonKind, Option<String>)>;
-        match &token {
+        let value_kind: Option<(JsonKind, Option<String>)> = match &token {
             Token::BeginObject | Token::BeginArray => {
                 let (parent_path, member) = match stack.last_mut() {
                     Some(Frame::Object {
@@ -522,8 +529,11 @@ fn scan(text: &str, cursor: Option<usize>) -> (Vec<JsonMember>, Option<JsonPosit
                             position = Some(JsonPosition::Key {
                                 path: path.clone(),
                                 prefix: text[range.start + 1..c.min(text.len())].to_string(),
-                                range: range.start + 1
-                                    ..if *terminated { range.end - 1 } else { range.end },
+                                range: range.start + 1..if *terminated {
+                                    range.end - 1
+                                } else {
+                                    range.end
+                                },
                                 quoted: true,
                             });
                         }
@@ -540,30 +550,36 @@ fn scan(text: &str, cursor: Option<usize>) -> (Vec<JsonMember>, Option<JsonPosit
                             position = Some(JsonPosition::Value {
                                 path: [path.clone(), vec![k.clone()]].concat(),
                                 prefix: text[range.start + 1..c.min(text.len())].to_string(),
-                                range: range.start + 1
-                                    ..if *terminated { range.end - 1 } else { range.end },
+                                range: range.start + 1..if *terminated {
+                                    range.end - 1
+                                } else {
+                                    range.end
+                                },
                                 quoted: true,
                             });
                         }
                     }
-                    Some(Frame::Array { path }) => {
-                        if position.is_none() && cursor_in(&range, *terminated) {
-                            let c = cursor.unwrap_or(0);
-                            position = Some(JsonPosition::Element {
-                                path: path.clone(),
-                                prefix: text[range.start + 1..c.min(text.len())].to_string(),
-                                range: range.start + 1
-                                    ..if *terminated { range.end - 1 } else { range.end },
-                                quoted: true,
-                            });
-                        }
+                    Some(Frame::Array { path })
+                        if position.is_none() && cursor_in(&range, *terminated) =>
+                    {
+                        let c = cursor.unwrap_or(0);
+                        position = Some(JsonPosition::Element {
+                            path: path.clone(),
+                            prefix: text[range.start + 1..c.min(text.len())].to_string(),
+                            range: range.start + 1..if *terminated {
+                                range.end - 1
+                            } else {
+                                range.end
+                            },
+                            quoted: true,
+                        });
                     }
                     _ => {}
                 }
-                value_kind = Some((JsonKind::String, Some(s.clone())));
+                Some((JsonKind::String, Some(s.clone())))
             }
-            Token::Literal(kind) => value_kind = Some((*kind, None)),
-        }
+            Token::Literal(kind) => Some((*kind, None)),
+        };
         if let (
             Some((kind, string_value)),
             Some(Frame::Object {
@@ -648,7 +664,10 @@ pub fn package_at(text: &str, offset: usize) -> Option<PackageEntry> {
 
 /// The Packagist page of a package.
 pub fn packagist_url(package: &str) -> String {
-    format!("https://packagist.org/packages/{}", package.trim().to_ascii_lowercase())
+    format!(
+        "https://packagist.org/packages/{}",
+        package.trim().to_ascii_lowercase()
+    )
 }
 
 #[cfg(test)]
@@ -708,10 +727,25 @@ mod tests {
 
     #[test]
     fn package_names_and_platform_packages() {
-        for ok in ["monolog/monolog", "symfony/http-kernel", "a/b", "my_v.x/p--k", "0/1"] {
+        for ok in [
+            "monolog/monolog",
+            "symfony/http-kernel",
+            "a/b",
+            "my_v.x/p--k",
+            "0/1",
+        ] {
             assert!(is_valid_package_name(ok), "{ok}");
         }
-        for bad in ["Monolog/monolog", "monolog", "a/b/c", "-a/b", "a/b-", "a__b/c", "a/b c", "/b"] {
+        for bad in [
+            "Monolog/monolog",
+            "monolog",
+            "a/b/c",
+            "-a/b",
+            "a/b-",
+            "a__b/c",
+            "a/b c",
+            "/b",
+        ] {
             assert!(!is_valid_package_name(bad), "{bad}");
         }
         assert!(is_platform_package("php"));
@@ -747,7 +781,10 @@ mod tests {
             .find(|m| m.path == ["autoload-dev", "psr-4", "App\\Tests\\"])
             .unwrap();
         assert_eq!(psr.kind, JsonKind::Array);
-        assert_eq!(packagist_url("Monolog/Monolog"), "https://packagist.org/packages/monolog/monolog");
+        assert_eq!(
+            packagist_url("Monolog/Monolog"),
+            "https://packagist.org/packages/monolog/monolog"
+        );
     }
 
     fn position(text_with_cursor: &str) -> Option<JsonPosition> {
@@ -776,7 +813,12 @@ mod tests {
             other => panic!("{other:?}"),
         }
         match position(r#"{ "require": { "monolog/monolog": "^|" } }"#).unwrap() {
-            JsonPosition::Value { path, prefix, quoted, .. } => {
+            JsonPosition::Value {
+                path,
+                prefix,
+                quoted,
+                ..
+            } => {
                 assert_eq!(path, ["require", "monolog/monolog"]);
                 assert_eq!(prefix, "^");
                 assert!(quoted);
@@ -784,7 +826,12 @@ mod tests {
             other => panic!("{other:?}"),
         }
         match position("{\n  |\n}").unwrap() {
-            JsonPosition::Key { path, prefix, quoted, .. } => {
+            JsonPosition::Key {
+                path,
+                prefix,
+                quoted,
+                ..
+            } => {
                 assert!(path.is_empty());
                 assert_eq!(prefix, "");
                 assert!(!quoted);

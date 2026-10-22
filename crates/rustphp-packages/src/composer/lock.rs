@@ -84,7 +84,12 @@ fn package_from(value: &Value, dev: bool) -> Option<LockedPackage> {
         license: value
             .get("license")
             .and_then(Value::as_array)
-            .map(|l| l.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .map(|l| {
+                l.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
             .unwrap_or_default(),
         requires: value
             .get("require")
@@ -129,7 +134,12 @@ pub fn parse_installed(text: &str) -> Result<Vec<LockedPackage>> {
                 .unwrap_or(&[]),
             doc.get("dev-package-names")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_lowercase).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_lowercase)
+                        .collect()
+                })
                 .unwrap_or_default(),
         ),
         _ => (&[], Vec::new()),
@@ -213,7 +223,9 @@ pub fn classify(
     ] {
         for (name, constraint) in list {
             if super::manifest::is_platform_package(name)
-                || out.iter().any(|p| p.package.name.eq_ignore_ascii_case(name))
+                || out
+                    .iter()
+                    .any(|p| p.package.name.eq_ignore_ascii_case(name))
             {
                 continue;
             }
@@ -240,7 +252,12 @@ pub fn classify(
         b.dependency
             .is_direct()
             .cmp(&a.dependency.is_direct())
-            .then_with(|| a.package.name.to_lowercase().cmp(&b.package.name.to_lowercase()))
+            .then_with(|| {
+                a.package
+                    .name
+                    .to_lowercase()
+                    .cmp(&b.package.name.to_lowercase())
+            })
     });
     out
 }
@@ -292,7 +309,10 @@ mod tests {
     fn parses_lock_and_installed() {
         let lock = parse_lock(LOCK).unwrap();
         assert_eq!(lock.len(), 4);
-        assert_eq!(lock[0].source.as_deref(), Some("https://github.com/Seldaek/monolog"));
+        assert_eq!(
+            lock[0].source.as_deref(),
+            Some("https://github.com/Seldaek/monolog")
+        );
         assert_eq!(lock[0].requires, ["php", "psr/log"]);
         assert_eq!(lock[1].abandoned.as_deref(), Some("x/y"));
         assert!(lock[2].dev && !lock[0].dev);
@@ -308,7 +328,9 @@ mod tests {
     #[test]
     fn classifies_packages() {
         let lock = parse_lock(LOCK).unwrap();
-        let installed = parse_installed(r#"{"packages": [{"name": "monolog/monolog", "version": "3.5.0"}]}"#).unwrap();
+        let installed =
+            parse_installed(r#"{"packages": [{"name": "monolog/monolog", "version": "3.5.0"}]}"#)
+                .unwrap();
         let packages = classify(&manifest(), Some(&lock), &installed);
         let row = |name: &str| packages.iter().find(|p| p.package.name == name).unwrap();
         assert_eq!(row("monolog/monolog").dependency, Dependency::Direct);
@@ -325,11 +347,18 @@ mod tests {
         let names: Vec<&str> = packages.iter().map(|p| p.package.name.as_str()).collect();
         assert_eq!(
             names,
-            ["guzzlehttp/guzzle", "monolog/monolog", "phpunit/phpunit", "psr/log", "sebastian/diff"]
+            [
+                "guzzlehttp/guzzle",
+                "monolog/monolog",
+                "phpunit/phpunit",
+                "psr/log",
+                "sebastian/diff"
+            ]
         );
         assert!(lock_out_of_date(&manifest(), Some(&lock)));
         assert!(lock_out_of_date(&manifest(), None));
-        let in_sync = ComposerJson::parse(r#"{"require": {"php": "^8", "monolog/monolog": "^3"}}"#).unwrap();
+        let in_sync =
+            ComposerJson::parse(r#"{"require": {"php": "^8", "monolog/monolog": "^3"}}"#).unwrap();
         assert!(!lock_out_of_date(&in_sync, Some(&lock)));
     }
 }

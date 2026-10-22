@@ -136,8 +136,8 @@ pub struct IdeSync {
 
 /// PHP language levels the IDE knows, oldest first.
 pub const LANGUAGE_LEVELS: [&str; 15] = [
-    "5.6", "7.0", "7.1", "7.2", "7.3", "7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6", "8.7",
-    "9.0",
+    "5.6", "7.0", "7.1", "7.2", "7.3", "7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6",
+    "8.7", "9.0",
 ];
 
 /// The lowest known PHP version matching a `require.php` constraint.
@@ -284,9 +284,11 @@ impl OutdatedPackage {
 
 /// Parses `composer outdated --format=json`.
 pub fn parse_outdated(output: &str) -> Result<Vec<OutdatedPackage>> {
-    let start = output.find('{').context("no JSON in composer outdated output")?;
-    let doc: Value =
-        serde_json::from_str(output[start..].trim()).context("cannot parse composer outdated JSON")?;
+    let start = output
+        .find('{')
+        .context("no JSON in composer outdated output")?;
+    let doc: Value = serde_json::from_str(output[start..].trim())
+        .context("cannot parse composer outdated JSON")?;
     Ok(doc
         .get("installed")
         .and_then(Value::as_array)
@@ -299,7 +301,10 @@ pub fn parse_outdated(output: &str) -> Result<Vec<OutdatedPackage>> {
                 version: s("version"),
                 latest: s("latest"),
                 latest_status: s("latest-status"),
-                direct: p.get("direct-dependency").and_then(Value::as_bool).unwrap_or(false),
+                direct: p
+                    .get("direct-dependency")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 description: s("description"),
                 abandoned: match p.get("abandoned") {
                     Some(Value::String(r)) => Some(r.clone()),
@@ -341,10 +346,16 @@ mod tests {
             sync.source_roots,
             [
                 (PathBuf::from("/p/app"), "App\\".to_string()),
-                (PathBuf::from("/p/database/seeders"), "Database\\Seeders\\".to_string())
+                (
+                    PathBuf::from("/p/database/seeders"),
+                    "Database\\Seeders\\".to_string()
+                )
             ]
         );
-        assert_eq!(sync.test_roots, [(PathBuf::from("/p/tests"), "Tests\\".to_string())]);
+        assert_eq!(
+            sync.test_roots,
+            [(PathBuf::from("/p/tests"), "Tests\\".to_string())]
+        );
         assert_eq!(sync.excluded, [PathBuf::from("/p/vendor")]);
         assert_eq!(sync.language_level.as_deref(), Some("8.2"));
         assert_eq!(sync.frameworks, ["Laravel", "PHPUnit"]);
@@ -358,12 +369,28 @@ mod tests {
         assert_eq!(banner(p, true), Some(ComposerBanner::Initialize));
         std::fs::write(p.join("composer.json"), r#"{"require": {"psr/log": "^3"}}"#).unwrap();
         assert_eq!(banner(p, true), Some(ComposerBanner::Install));
-        std::fs::write(p.join("composer.lock"), r#"{"packages": [{"name": "psr/log", "version": "3.0.0"}]}"#).unwrap();
-        assert_eq!(banner(p, true), Some(ComposerBanner::Install), "vendor missing");
+        std::fs::write(
+            p.join("composer.lock"),
+            r#"{"packages": [{"name": "psr/log", "version": "3.0.0"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            banner(p, true),
+            Some(ComposerBanner::Install),
+            "vendor missing"
+        );
         std::fs::create_dir_all(p.join("vendor/composer")).unwrap();
-        std::fs::write(p.join("vendor/composer/installed.json"), r#"{"packages": []}"#).unwrap();
+        std::fs::write(
+            p.join("vendor/composer/installed.json"),
+            r#"{"packages": []}"#,
+        )
+        .unwrap();
         assert_eq!(banner(p, true), None);
-        std::fs::write(p.join("composer.json"), r#"{"require": {"psr/log": "^3", "monolog/monolog": "^3"}}"#).unwrap();
+        std::fs::write(
+            p.join("composer.json"),
+            r#"{"require": {"psr/log": "^3", "monolog/monolog": "^3"}}"#,
+        )
+        .unwrap();
         assert_eq!(banner(p, true), Some(ComposerBanner::Update));
         assert_eq!(ComposerBanner::Update.action(), "Update");
         std::fs::write(p.join("composer.json"), "{ broken").unwrap();

@@ -1,0 +1,672 @@
+//! Composer in the IDE: the Composer tool window ([`crate::composer_panel::ComposerPanel`]), the
+//! "Initialize Composer" / "Install" / "Update" banners, Composer actions
+//! run in the Run tool window, `composer.json` editing (completion from
+//! Packagist and the schema, validation in [`super::super::editor`]'s data
+//! diagnostics, ▶ gutter icons on `scripts` and update icons on direct
+//! requirements, Ctrl+Click from a package name to `vendor/<pkg>`, "Show on
+//! Packagist") and Composer through the project's PHP interpreter.
+
+use std::sync::Arc;
+
+use rustphp_packages::composer::{
+    self, editing, manifest, ComposerAction, ComposerBanner, PhpLauncher,
+};
+
+use super::*;
+use crate::composer_panel::ComposerEvent;
+use crate::run_context::RunMode;
+
+/// Banner and completion state.
+#[derive(Default)]
+pub(super) struct ComposerUi {
+    /// `(project, banner)` from the last check.
+    banner: Option<(PathBuf, Option<ComposerBanner>)>,
+    checked: Option<std::time::Instant>,
+    /// Banners dismissed this session, per project.
+    dismissed: Vec<PathBuf>,
+    /// Interpreter name the launcher was built for.
+    launcher_for: Option<(PathBuf, Option<String>)>,
+    launcher: Option<Arc<dyn PhpLauncher>>,
+    /// A Packagist lookup feeding the completion cache: tab, version.
+    completion_fetch: Option<(crossbeam_channel::Receiver<()>, egui::Id, u64)>,
+}
+
+/// Runs Composer through a configured PHP interpreter (local or remote:
+/// Docker, Compose, SSH, WSL, Vagrant) of `rustphp_project::php`.
+#[derive(Debug)]
+struct InterpreterLauncher {
+    interpreter: rustphp_project::php::PhpInterpreter,
+    root: PathBuf,
+}
+
+impl PhpLauncher for InterpreterLauncher {
+    fn label(&self) -> String {
+        self.interpreter.name.clone()
+    }
+
+    fn php(&self) -> String {
+        self.interpreter.php.clone()
+    }
+
+    fn command(&self, program: &str, args: &[String], cwd: &Path) -> std::process::Command {
+        // `php <args>` maps straight to the interpreter; another program
+        // (the environment's `composer`) is started by PHP itself, so every
+        // transport the interpreter model supports works unchanged.
+        let php_args: Vec<String> = if program == self.php() {
+            args.to_vec()
+        } else {
+            let argv: Vec<String> = std::iter::once(program.to_string())
+                .chain(args.iter().cloned())
+                .map(|a| format!("'{}'", a.replace('\\', "\\\\").replace('\'', "\\'")))
+                .collect();
+            vec![
+                "-r".into(),
+                format!(
+                    "$p = proc_open([{}], [STDIN, STDOUT, STDERR], $pipes); exit($p === false ? 127 : proc_close($p));",
+                    argv.join(", ")
+                ),
+            ]
+        };
+        match self
+            .interpreter
+            .command_line(&self.root, &php_args, Some(cwd))
+        {
+            Ok(line) => line.to_command(),
+            Err(e) => {
+                log::warn!("cannot run Composer through {}: {e}", self.interpreter.name);
+                let mut c = std::process::Command::new(program);
+                c.args(args).current_dir(cwd);
+                c
+            }
+        }
+    }
+
+    fn map_path(&self, local: &Path) -> String {
+        self.interpreter
+            .map_to_remote(&self.root, local)
+            .unwrap_or_else(|| local.display().to_string())
+    }
+}
+
+/// Whether `path` is a `composer.json`.
+pub(super) fn is_composer_json(path: Option<&Path>) -> bool {
+    path.and_then(|p| p.file_name())
+        .is_some_and(|n| n == "composer.json")
+}
+
+fn line_of(text: &str, offset: usize) -> usize {
+    text.as_bytes()[..offset.min(text.len())]
+        .iter()
+        .filter(|b| **b == b'\n')
+        .count()
+}
+
+impl IdeApp {
+    /// The project interpreter as a Composer launcher (rebuilt when the
+    /// selected interpreter changes; checked every few seconds).
+    fn composer_launcher(&mut self, root: &Path) -> Option<Arc<dyn PhpLauncher>> {
+        let selected =
+            rustphp_project::php::project_settings::PhpProjectSettings::load(root).interpreter;
+        let key = (root.to_path_buf(), selected.clone());
+        if self.composer_ui.launcher_for.as_ref() != Some(&key) {
+            self.composer_ui.launcher = selected.and_then(|name| {
+                let interpreters = rustphp_project::php::PhpInterpreters::load(Some(root));
+                let interpreter = interpreters.find(&name)?.clone();
+                Some(Arc::new(InterpreterLauncher {
+                    interpreter,
+                    root: root.to_path_buf(),
+                }) as Arc<dyn PhpLauncher>)
+            });
+            self.composer_ui.launcher_for = Some(key);
+        }
+        self.composer_ui.launcher.clone()
+    }
+
+    /// Keeps the Composer panel bound to the project, picks up Composer file
+    /// changes and recomputes the banner (at most every two seconds).
+    pub(super) fn composer_sync(&mut self) {
+        let root = self.project.as_ref().map(|p| p.root.clone());
+        let due = self
+            .composer_ui
+            .checked
+            .is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(2));
+        let changed_project = self.composer_ui.banner.as_ref().map(|(p, _)| p) != root.as_ref();
+        if !due && !changed_project {
+            return;
+        }
+        self.composer_ui.checked = Some(std::time::Instant::now());
+        let Some(root) = root else {
+            self.composer_ui.banner = None;
+            self.composer_panel.set_project(None, None);
+            return;
+        };
+        let launcher = self.composer_launcher(&root);
+        self.composer_panel.set_project(Some(&root), launcher);
+        self.composer_panel.refresh_if_changed();
+        let has_php = self.tabs.iter().any(|t| {
+            t.state
+                .path
+                .as_deref()
+                .and_then(|p| p.extension())
+                .is_some_and(|e| e.eq_ignore_ascii_case("php"))
+        });
+        let banner = composer::banner(&root, has_php);
+        self.composer_ui.banner = Some((root, banner));
+    }
+
+    /// Runs a Composer action in the Run tool window.
+    pub(super) fn composer_run(&mut self, action: ComposerAction) {
+        let root = self.project_root();
+        if self.composer_panel.project() != Some(root.as_path()) {
+            let launcher = self.composer_launcher(&root);
+            self.composer_panel.set_project(Some(&root), launcher);
+        }
+        let Some(exe) = self.composer_panel.executable() else {
+            self.set_status("Composer not found: download composer.phar or set the executable in the Composer tool window");
+            self.bottom = Some(BottomTool::Composer);
+            return;
+        };
+        let (cmd, _) = exe.command(&root, &action.args());
+        let spec = crate::run_anything::CommandSpec {
+            program: PathBuf::from(cmd.get_program()),
+            args: cmd
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect(),
+            cwd: cmd
+                .get_current_dir()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| root.clone()),
+            env: cmd
+                .get_envs()
+                .filter_map(|(k, v)| {
+                    Some((
+                        k.to_string_lossy().into_owned(),
+                        v?.to_string_lossy().into_owned(),
+                    ))
+                })
+                .collect(),
+        };
+        if matches!(
+            action,
+            ComposerAction::Install
+                | ComposerAction::Update { .. }
+                | ComposerAction::Require { .. }
+                | ComposerAction::Remove { .. }
+        ) && self.composer_panel.settings.check_vulnerabilities
+        {
+            self.composer_panel.audit_pending = true;
+        }
+        self.spawn_command_session(&action.label(), spec);
+        // The banner and package list follow the files the command changes.
+        self.composer_ui.checked = None;
+    }
+
+    /// The Composer tool window.
+    pub(super) fn composer_tool_ui(&mut self, ui: &mut egui::Ui) {
+        self.composer_sync();
+        let theme = self.theme.clone();
+        let events = self.composer_panel.ui(ui, &theme);
+        self.composer_events(events);
+    }
+
+    fn composer_events(&mut self, events: Vec<ComposerEvent>) {
+        for event in events {
+            match event {
+                ComposerEvent::Run(action) => self.composer_run(action),
+                ComposerEvent::OpenUrl(url) => self.open_url(&url),
+                ComposerEvent::OpenFile(path) => self.open_file(&path),
+                ComposerEvent::Status(message) => self.set_status(message),
+            }
+        }
+    }
+
+    /// The banner above PHP and `composer.json` editors, and the Composer
+    /// toolbar of `composer.json`.
+    pub(super) fn composer_editor_banner(&mut self, ui: &mut egui::Ui, index: usize) {
+        let path = self.tabs[index].state.path.clone();
+        let composer_json = is_composer_json(path.as_deref());
+        let php = path
+            .as_deref()
+            .and_then(|p| p.extension())
+            .is_some_and(|e| e.eq_ignore_ascii_case("php"));
+        if !composer_json && !php {
+            return;
+        }
+        self.composer_sync();
+        let banner = self
+            .composer_ui
+            .banner
+            .as_ref()
+            .filter(|(root, _)| !self.composer_ui.dismissed.contains(root))
+            .and_then(|(_, b)| b.clone());
+        let mut run: Option<ComposerAction> = None;
+        let mut dismiss = false;
+        let mut open_tool = false;
+        let mut packagist: Option<String> = None;
+        if let Some(banner) = &banner {
+            ui.horizontal(|ui| {
+                ui.colored_label(self.theme.warning, banner.message());
+                if ui.button(banner.action()).clicked() {
+                    run = Some(match banner {
+                        ComposerBanner::Initialize => {
+                            let name = self
+                                .project_root()
+                                .file_name()
+                                .map(|n| {
+                                    n.to_string_lossy()
+                                        .to_lowercase()
+                                        .chars()
+                                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                                        .collect::<String>()
+                                        .trim_matches('-')
+                                        .to_string()
+                                })
+                                .filter(|n| !n.is_empty())
+                                .unwrap_or_else(|| "project".into());
+                            ComposerAction::Init {
+                                name: format!("app/{name}"),
+                                package_type: Some("project".into()),
+                                description: None,
+                            }
+                        }
+                        ComposerBanner::Install => ComposerAction::Install,
+                        ComposerBanner::Update => ComposerAction::Update {
+                            packages: Vec::new(),
+                        },
+                    });
+                }
+                if ui.small_button("Dismiss").clicked() {
+                    dismiss = true;
+                }
+            });
+        }
+        if composer_json {
+            let tab = &self.tabs[index];
+            let text = tab.state.doc.text();
+            let caret = usize::from(tab.state.primary().head());
+            let at_package = manifest::package_at(&text, caret)
+                .filter(|p| !manifest::is_platform_package(&p.name))
+                .map(|p| p.name);
+            ui.horizontal(|ui| {
+                for (label, action) in [
+                    ("Install", ComposerAction::Install),
+                    (
+                        "Update",
+                        ComposerAction::Update {
+                            packages: Vec::new(),
+                        },
+                    ),
+                    ("Validate", ComposerAction::Validate),
+                    (
+                        "Dump autoload",
+                        ComposerAction::DumpAutoload { optimize: true },
+                    ),
+                ] {
+                    if ui
+                        .small_button(label)
+                        .on_hover_text(action.label())
+                        .clicked()
+                    {
+                        run = Some(action);
+                    }
+                }
+                if ui
+                    .small_button("Composer…")
+                    .on_hover_text("Composer tool window")
+                    .clicked()
+                {
+                    open_tool = true;
+                }
+                if let Some(name) = &at_package {
+                    if ui
+                        .small_button(format!("Show {name} on Packagist"))
+                        .clicked()
+                    {
+                        packagist = Some(manifest::packagist_url(name));
+                    }
+                    if ui.small_button(format!("Update {name}")).clicked() {
+                        run = Some(ComposerAction::Update {
+                            packages: vec![name.clone()],
+                        });
+                    }
+                }
+            });
+        }
+        if dismiss {
+            if let Some((root, _)) = &self.composer_ui.banner {
+                self.composer_ui.dismissed.push(root.clone());
+            }
+        }
+        if open_tool {
+            self.bottom = Some(BottomTool::Composer);
+        }
+        if let Some(url) = packagist {
+            self.open_url(&url);
+        }
+        if let Some(action) = run {
+            self.composer_run(action);
+        }
+    }
+
+    /// ▶ lines of a `composer.json`: its scripts and direct requirements
+    /// (`None` for other files).
+    pub(super) fn composer_run_lines(&self, i: usize) -> Option<Vec<usize>> {
+        let tab = &self.tabs[i];
+        if !is_composer_json(tab.state.path.as_deref())
+            || usize::from(tab.state.doc.len()) > 1024 * 1024
+        {
+            return None;
+        }
+        let text = tab.state.doc.text();
+        let mut lines: Vec<usize> = manifest::script_keys(&text)
+            .into_iter()
+            .map(|(_, range)| line_of(&text, range.start))
+            .chain(
+                manifest::package_entries(&text)
+                    .into_iter()
+                    .filter(|e| !manifest::is_platform_package(&e.name))
+                    .map(|e| line_of(&text, e.name_range.start)),
+            )
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        Some(lines)
+    }
+
+    /// The ▶ of `line` in a `composer.json` was used: run the script there
+    /// (as a Composer script run configuration) or update the package.
+    /// Returns `false` for other files.
+    pub(super) fn composer_gutter_run(&mut self, i: usize, line: usize, mode: RunMode) -> bool {
+        if !is_composer_json(self.tabs[i].state.path.as_deref()) {
+            return false;
+        }
+        let text = self.tabs[i].state.doc.text();
+        if let Some((script, _)) = manifest::script_keys(&text)
+            .into_iter()
+            .find(|(_, r)| line_of(&text, r.start) == line)
+        {
+            let root = self.tabs[i]
+                .state
+                .path
+                .as_deref()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.project_root());
+            let composer = self.composer_panel.executable().and_then(|e| match e {
+                composer::ComposerExecutable::Binary(p) => Some(p),
+                composer::ComposerExecutable::Phar { phar, .. } => Some(phar),
+                composer::ComposerExecutable::Interpreter { .. } => None,
+            });
+            let mut cfg = RunConfig::for_composer_script(&script, &root, composer.as_deref());
+            cfg.interpreter = self.composer_panel.settings.php.clone();
+            if mode != RunMode::Run {
+                self.set_status(format!(
+                    "{} is not available for Composer scripts yet; running it",
+                    mode.label()
+                ));
+            }
+            self.launch_config(cfg, RunMode::Run);
+            return true;
+        }
+        if let Some(entry) = manifest::package_entries(&text)
+            .into_iter()
+            .find(|e| line_of(&text, e.name_range.start) == line)
+        {
+            self.composer_run(ComposerAction::Update {
+                packages: vec![entry.name],
+            });
+        }
+        true
+    }
+
+    /// Ctrl+Click on a package name in `composer.json`: its
+    /// `vendor/<pkg>/composer.json`.
+    pub(super) fn composer_navigation(&mut self, offset: TextSize) -> bool {
+        let Some(i) = self.active else { return false };
+        let Some(path) = self.tabs[i].state.path.clone() else {
+            return false;
+        };
+        if !is_composer_json(Some(&path)) {
+            return false;
+        }
+        let text = self.tabs[i].state.doc.text();
+        let Some(entry) = manifest::package_at(&text, usize::from(offset)) else {
+            return false;
+        };
+        if manifest::is_platform_package(&entry.name) {
+            return false;
+        }
+        let dir = path.parent().unwrap_or(Path::new("."));
+        let vendor_dir = composer::ComposerJson::parse(&text)
+            .map(|m| m.vendor_dir)
+            .unwrap_or_else(|_| "vendor".into());
+        let target = dir
+            .join(vendor_dir)
+            .join(entry.name.to_ascii_lowercase())
+            .join("composer.json");
+        if target.is_file() {
+            self.open_file(&target);
+        } else {
+            self.set_status(format!(
+                "{} is not installed (run composer install)",
+                entry.name
+            ));
+        }
+        true
+    }
+
+    /// Completion in `composer.json` (keys, values, packages and versions
+    /// from the Packagist cache; a background lookup fills the cache and
+    /// reopens the popup).
+    pub(super) fn open_composer_completion(&mut self, explicit: bool) -> bool {
+        let Some(index) = self.active else {
+            return false;
+        };
+        let tab = &self.tabs[index];
+        if !is_composer_json(tab.state.path.as_deref())
+            || usize::from(tab.state.doc.len()) > 1024 * 1024
+        {
+            return false;
+        }
+        let text = tab.state.doc.text();
+        let caret = usize::from(tab.state.primary().head());
+        let project = tab
+            .state
+            .path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
+        let client = composer::Packagist::default();
+        let items = editing::complete(
+            &text,
+            caret,
+            project.as_deref(),
+            &editing::CachedPackages(&client),
+        );
+        // Ask Packagist in the background for what the cache lacks.
+        if let Some(position) = manifest::json_position(&text, caret) {
+            let lookup: Option<(bool, String)> = match &position {
+                manifest::JsonPosition::Key { path, prefix, .. }
+                    if path.len() == 1
+                        && matches!(path[0].as_str(), "require" | "require-dev")
+                        && prefix.len() >= 2
+                        && !manifest::is_platform_package(prefix) =>
+                {
+                    Some((true, prefix.clone()))
+                }
+                manifest::JsonPosition::Value { path, .. }
+                    if path.len() == 2
+                        && matches!(path[0].as_str(), "require" | "require-dev")
+                        && manifest::is_valid_package_name(&path[1])
+                        && client.cached_package(&path[1]).is_none() =>
+                {
+                    Some((false, path[1].clone()))
+                }
+                _ => None,
+            };
+            if let Some((search, query)) = lookup {
+                if self.composer_ui.completion_fetch.is_none() && !self.project_safe_mode() {
+                    let (tx, rx) = crossbeam_channel::bounded(1);
+                    std::thread::spawn(move || {
+                        let client = composer::Packagist::default();
+                        if search {
+                            let _ = client.search(&query, 20);
+                        } else {
+                            let _ = client.package(&query);
+                        }
+                        let _ = tx.send(());
+                    });
+                    self.composer_ui.completion_fetch =
+                        Some((rx, tab.view.id, tab.state.doc.version()));
+                }
+            }
+        }
+        if items.is_empty() {
+            return explicit && self.composer_ui.completion_fetch.is_some();
+        }
+        let start = items
+            .iter()
+            .map(|i| i.range.start)
+            .min()
+            .unwrap_or(caret)
+            .min(caret);
+        let found: Vec<CompletionItem> = items
+            .into_iter()
+            .map(|i| CompletionItem {
+                label: i.label.into(),
+                insert: i.insert,
+                detail: i.detail,
+                kind: match i.kind {
+                    editing::ItemKind::Property => CompletionKind::Keyword,
+                    editing::ItemKind::Package => CompletionKind::Module,
+                    _ => CompletionKind::Variable,
+                },
+                caret_offset: None,
+                priority: 0,
+            })
+            .collect();
+        let tab = &self.tabs[index];
+        self.completion = CompletionPopup {
+            visible: true,
+            imports: vec![None; found.len()],
+            items: found,
+            selected: if self.settings.completion.preselect_first {
+                0
+            } else {
+                usize::MAX
+            },
+            prefix_start: TextSize::new(start as u32),
+            doc_version: tab.state.doc.version(),
+            caret: tab.state.primary().head(),
+            rect: None,
+            explicit,
+        };
+        self.completion_ui.paths = true;
+        self.import_completion = None;
+        self.completion_ui.due = None;
+        true
+    }
+
+    /// Reopens the `composer.json` completion when a Packagist lookup it
+    /// started has filled the cache (and the document did not change).
+    pub(super) fn poll_composer_completion(&mut self, ctx: &egui::Context) {
+        let Some((rx, id, version)) = &self.composer_ui.completion_fetch else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(()) | Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                let (id, version) = (*id, *version);
+                self.composer_ui.completion_fetch = None;
+                let current = self.active.is_some_and(|i| {
+                    self.tabs[i].view.id == id && self.tabs[i].state.doc.version() == version
+                });
+                if current {
+                    self.open_composer_completion(true);
+                }
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+    }
+}
+
+/// `composer.json` problems for the editor's data diagnostics (syntax
+/// errors are reported by the JSON check already).
+pub(crate) fn composer_json_diagnostics(
+    source: &str,
+    project: Option<&Path>,
+) -> Vec<rustphp_core::Diagnostic> {
+    editing::validate(source, project)
+        .into_iter()
+        .filter(|p| !p.message.starts_with("Invalid JSON"))
+        .map(|p| {
+            let range = rustphp_core::TextRange::new(
+                TextSize::new(p.range.start as u32),
+                TextSize::new(p.range.end as u32),
+            );
+            match p.severity {
+                editing::Severity::Error => {
+                    rustphp_core::Diagnostic::error(range, "composer-json", p.message)
+                }
+                editing::Severity::Warning => {
+                    rustphp_core::Diagnostic::warning(range, "composer-json", p.message)
+                }
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composer_json_problems_become_diagnostics() {
+        let d =
+            composer_json_diagnostics(r#"{"name": "Bad/Name", "require": {"a/b": "^1.0"}}"#, None);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].code.as_str(), "composer-json");
+        assert!(composer_json_diagnostics("{", None).is_empty());
+        assert!(is_composer_json(Some(Path::new("/p/composer.json"))));
+        assert!(!is_composer_json(Some(Path::new("/p/package.json"))));
+        assert_eq!(line_of("a\nb\nc", 4), 2);
+    }
+
+    #[test]
+    fn interpreter_launcher_runs_programs_through_php() {
+        let launcher = InterpreterLauncher {
+            interpreter: rustphp_project::php::PhpInterpreter::local("PHP", "/usr/bin/php"),
+            root: PathBuf::from("/p"),
+        };
+        let cmd = launcher.command(
+            "/usr/bin/php",
+            &["composer.phar".into(), "install".into()],
+            Path::new("/p"),
+        );
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.ends_with(&["composer.phar".to_string(), "install".to_string()]),
+            "{args:?}"
+        );
+        let cmd = launcher.command("composer", &["install".into()], Path::new("/p"));
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let code = args
+            .iter()
+            .position(|a| a == "-r")
+            .map(|i| &args[i + 1])
+            .unwrap();
+        assert!(code.contains("proc_open(['composer', 'install']"), "{code}");
+        assert_eq!(
+            launcher.map_path(Path::new("/p/composer.phar")),
+            "/p/composer.phar"
+        );
+    }
+}

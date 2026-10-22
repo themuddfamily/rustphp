@@ -120,6 +120,16 @@ impl Cache {
                 }
             }
             let mut diagnostics = parse(&source, language, path, inputs.django_template_engine);
+            if language == Language::Json
+                && path
+                    .and_then(Path::file_name)
+                    .is_some_and(|n| n == "composer.json")
+            {
+                diagnostics.extend(crate::app::composer_json_diagnostics(
+                    &source,
+                    path.and_then(Path::parent),
+                ));
+            }
             if let Some(path) = path {
                 for issue in rustphp_project::document_tools::inspect(
                     &source,

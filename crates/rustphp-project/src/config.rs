@@ -54,7 +54,10 @@ pub fn composer_script_command(
 ) -> (PathBuf, Vec<String>) {
     let mut args = Vec::new();
     let program = match composer {
-        Some(c) if c.extension().is_some_and(|e| e.eq_ignore_ascii_case("phar")) => {
+        Some(c)
+            if c.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("phar")) =>
+        {
             args.push(c.to_string_lossy().into_owned());
             php.map(Path::to_path_buf)
                 .unwrap_or_else(|| PathBuf::from("php"))
@@ -1011,7 +1014,11 @@ mod tests {
             composer_script_command("test", None, None),
             (
                 PathBuf::from("composer"),
-                vec!["--no-interaction".into(), "run-script".into(), "test".into()]
+                vec![
+                    "--no-interaction".into(),
+                    "run-script".into(),
+                    "test".into()
+                ]
             )
         );
         let (program, args) = composer_script_command(
@@ -1021,7 +1028,8 @@ mod tests {
         );
         assert_eq!(program, PathBuf::from("/usr/bin/php8.4"));
         assert_eq!(args[0], "/p/composer.phar");
-        let (program, _) = composer_script_command("lint", Some(Path::new("/usr/local/bin/composer")), None);
+        let (program, _) =
+            composer_script_command("lint", Some(Path::new("/usr/local/bin/composer")), None);
         assert_eq!(program, PathBuf::from("/usr/local/bin/composer"));
         // Older saved configurations without `composer` still load.
         let kind: RunConfigKind =

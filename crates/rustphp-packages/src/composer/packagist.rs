@@ -132,7 +132,13 @@ fn file_age(path: &Path) -> Option<Duration> {
 
 fn safe_file_name(key: &str) -> String {
     key.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '~' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '~'
+            }
+        })
         .collect()
 }
 
@@ -290,7 +296,11 @@ impl Packagist {
             return Vec::new();
         };
         let mut names = Vec::new();
-        for entry in std::fs::read_dir(dir.join("p2")).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(dir.join("p2"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             if let Some(doc) = std::fs::read(entry.path())
                 .ok()
                 .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
@@ -300,7 +310,11 @@ impl Packagist {
                 }
             }
         }
-        for entry in std::fs::read_dir(dir.join("search")).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(dir.join("search"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             if let Some(doc) = std::fs::read(entry.path())
                 .ok()
                 .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
@@ -347,7 +361,9 @@ pub fn parse_p2(doc: &Value, name: &str) -> Option<PackagistPackage> {
     let mut versions = Vec::new();
     let mut newest: Option<serde_json::Map<String, Value>> = None;
     for entry in entries {
-        let Some(obj) = entry.as_object() else { continue };
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
         for (k, v) in obj {
             if v.as_str() == Some("__unset") {
                 current.remove(k);
@@ -385,7 +401,12 @@ pub fn parse_p2(doc: &Value, name: &str) -> Option<PackagistPackage> {
         license: newest
             .get("license")
             .and_then(Value::as_array)
-            .map(|l| l.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .map(|l| {
+                l.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
             .unwrap_or_default(),
         versions: sorted.into_iter().map(|(_, v)| v).collect(),
         abandoned: match newest.get("abandoned") {
@@ -423,7 +444,11 @@ pub fn rank_names(query: &str, names: &[String], limit: usize) -> Vec<String> {
         })
         .collect();
     scored.sort();
-    scored.into_iter().take(limit).map(|(_, _, n)| n.clone()).collect()
+    scored
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, n)| n.clone())
+        .collect()
 }
 
 #[cfg(test)]
@@ -446,8 +471,14 @@ mod tests {
         let p = parse_p2(&doc, "monolog/monolog").unwrap();
         assert_eq!(p.versions, ["3.5.0", "3.4.0", "3.0.0-RC1", "2.9.2"]);
         assert_eq!(p.description, "Sends your logs");
-        assert_eq!(p.homepage.as_deref(), Some("https://github.com/Seldaek/monolog"));
-        assert_eq!(p.source.as_deref(), Some("https://github.com/Seldaek/monolog"));
+        assert_eq!(
+            p.homepage.as_deref(),
+            Some("https://github.com/Seldaek/monolog")
+        );
+        assert_eq!(
+            p.source.as_deref(),
+            Some("https://github.com/Seldaek/monolog")
+        );
         assert_eq!(p.latest_stable(), Some("3.5.0"));
         assert_eq!(p.url(), "https://packagist.org/packages/monolog/monolog");
         assert!(parse_p2(&doc, "other/pkg").is_none());
@@ -478,7 +509,11 @@ mod tests {
     #[test]
     fn falls_back_to_the_cache_offline() {
         let dir = tempfile::tempdir().unwrap();
-        let offline = Packagist::with("http://127.0.0.1:9", "http://127.0.0.1:9", Some(dir.path().to_path_buf()));
+        let offline = Packagist::with(
+            "http://127.0.0.1:9",
+            "http://127.0.0.1:9",
+            Some(dir.path().to_path_buf()),
+        );
         assert!(offline.package("monolog/monolog").is_err());
         assert!(offline.search("mono", 5).is_err());
         std::fs::create_dir_all(dir.path().join("p2")).unwrap();
@@ -500,7 +535,10 @@ mod tests {
             .open(dir.path().join("p2/monolog~monolog.json"))
             .unwrap();
         f.set_modified(old).unwrap();
-        assert_eq!(offline.package("monolog/monolog").unwrap().1, Freshness::Offline);
+        assert_eq!(
+            offline.package("monolog/monolog").unwrap().1,
+            Freshness::Offline
+        );
     }
 
     /// Real Packagist: `RUSTPHP_NETWORK_TESTS=1 cargo test -p rustphp-packages packagist`.
@@ -520,6 +558,8 @@ mod tests {
         let (p, _) = client.package("monolog/monolog").unwrap();
         assert!(p.versions.iter().any(|v| v == "3.5.0"));
         assert!(p.latest_stable().is_some());
-        assert!(client.package("rustphp/definitely-not-a-package-xyz").is_err());
+        assert!(client
+            .package("rustphp/definitely-not-a-package-xyz")
+            .is_err());
     }
 }

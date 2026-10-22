@@ -109,7 +109,12 @@ impl ComposerExecutable {
                 phar.display()
             ),
             Self::Interpreter { launcher, phar } => match phar {
-                Some(phar) => format!("{} {} ({})", launcher.php(), phar.display(), launcher.label()),
+                Some(phar) => format!(
+                    "{} {} ({})",
+                    launcher.php(),
+                    phar.display(),
+                    launcher.label()
+                ),
                 None => format!("composer ({})", launcher.label()),
             },
         }
@@ -117,7 +122,11 @@ impl ComposerExecutable {
 
     /// The program and arguments for `composer <args>` (global options
     /// first), before any launcher wrapping.
-    fn program_and_args(&self, args: &[String], launcher_paths: Option<&dyn PhpLauncher>) -> (String, Vec<String>) {
+    fn program_and_args(
+        &self,
+        args: &[String],
+        launcher_paths: Option<&dyn PhpLauncher>,
+    ) -> (String, Vec<String>) {
         let mut full: Vec<String> = GLOBAL_OPTIONS.iter().map(|s| s.to_string()).collect();
         full.extend(args.iter().cloned());
         match self {
@@ -248,16 +257,13 @@ pub fn detect(project: &Path) -> Option<ComposerExecutable> {
         candidates.push(home.join(".local/bin/composer"));
         candidates.push(home.join(".config/composer/composer.phar"));
     }
-    candidates
-        .into_iter()
-        .find(|p| p.is_file())
-        .map(|p| {
-            if p.extension().is_some_and(|e| e == "phar") {
-                ComposerExecutable::Phar { phar: p, php: None }
-            } else {
-                ComposerExecutable::Binary(p)
-            }
-        })
+    candidates.into_iter().find(|p| p.is_file()).map(|p| {
+        if p.extension().is_some_and(|e| e == "phar") {
+            ComposerExecutable::Phar { phar: p, php: None }
+        } else {
+            ComposerExecutable::Binary(p)
+        }
+    })
 }
 
 /// Arguments of the IDE's Composer actions.
@@ -271,18 +277,33 @@ pub enum ComposerAction {
     },
     Install,
     /// `update` for every package (empty) or the selected ones.
-    Update { packages: Vec<String> },
+    Update {
+        packages: Vec<String>,
+    },
     /// `require [--dev] pkg:constraint…`.
-    Require { specs: Vec<String>, dev: bool },
-    Remove { packages: Vec<String>, dev: bool },
-    DumpAutoload { optimize: bool },
+    Require {
+        specs: Vec<String>,
+        dev: bool,
+    },
+    Remove {
+        packages: Vec<String>,
+        dev: bool,
+    },
+    DumpAutoload {
+        optimize: bool,
+    },
     Validate,
     /// `outdated --format=json` (direct dependencies only when `direct`).
-    Outdated { direct: bool },
+    Outdated {
+        direct: bool,
+    },
     /// `audit --format=json --locked`.
     Audit,
     /// `run-script <name> -- <args>`.
-    RunScript { name: String, args: Vec<String> },
+    RunScript {
+        name: String,
+        args: Vec<String>,
+    },
 }
 
 impl ComposerAction {
@@ -476,9 +497,21 @@ mod tests {
     fn builds_commands_for_each_executable() {
         let project = Path::new("/home/me/proj");
         let args = ComposerAction::Install.args();
-        let (cmd, line) = ComposerExecutable::Binary("/usr/local/bin/composer".into()).command(project, &args);
-        assert_eq!(argv(&cmd), ["/usr/local/bin/composer", "--no-interaction", "--no-ansi", "install"]);
-        assert_eq!(line, "/usr/local/bin/composer --no-interaction --no-ansi install");
+        let (cmd, line) =
+            ComposerExecutable::Binary("/usr/local/bin/composer".into()).command(project, &args);
+        assert_eq!(
+            argv(&cmd),
+            [
+                "/usr/local/bin/composer",
+                "--no-interaction",
+                "--no-ansi",
+                "install"
+            ]
+        );
+        assert_eq!(
+            line,
+            "/usr/local/bin/composer --no-interaction --no-ansi install"
+        );
         assert_eq!(cmd.get_current_dir(), Some(project));
         let phar = ComposerExecutable::Phar {
             phar: project.join("composer.phar"),
@@ -486,7 +519,13 @@ mod tests {
         };
         assert_eq!(
             argv(&phar.command(project, &args).0),
-            ["/usr/bin/php8.4", "/home/me/proj/composer.phar", "--no-interaction", "--no-ansi", "install"]
+            [
+                "/usr/bin/php8.4",
+                "/home/me/proj/composer.phar",
+                "--no-interaction",
+                "--no-ansi",
+                "install"
+            ]
         );
         let docker: Arc<dyn PhpLauncher> = Arc::new(Docker);
         let remote = ComposerExecutable::Interpreter {
@@ -495,7 +534,17 @@ mod tests {
         };
         assert_eq!(
             argv(&remote.command(project, &args).0),
-            ["docker", "exec", "-w", "/app", "app", "composer", "--no-interaction", "--no-ansi", "install"]
+            [
+                "docker",
+                "exec",
+                "-w",
+                "/app",
+                "app",
+                "composer",
+                "--no-interaction",
+                "--no-ansi",
+                "install"
+            ]
         );
         let remote_phar = ComposerExecutable::Interpreter {
             launcher: docker,
@@ -505,7 +554,10 @@ mod tests {
             argv(&remote_phar.command(project, &args).0)[5..7],
             ["php".to_string(), "/app/composer.phar".to_string()]
         );
-        assert_eq!(remote_phar.label(), "php /home/me/proj/composer.phar (Docker: app)");
+        assert_eq!(
+            remote_phar.label(),
+            "php /home/me/proj/composer.phar (Docker: app)"
+        );
     }
 
     #[test]
@@ -518,7 +570,10 @@ mod tests {
             .args(),
             ["require", "--dev", "monolog/monolog:^3.0"]
         );
-        assert_eq!(ComposerAction::Update { packages: vec![] }.args(), ["update"]);
+        assert_eq!(
+            ComposerAction::Update { packages: vec![] }.args(),
+            ["update"]
+        );
         assert_eq!(
             ComposerAction::Update {
                 packages: vec!["a/b".into(), "c/d".into()]
@@ -534,9 +589,18 @@ mod tests {
             .args(),
             ["run-script", "test", "--", "--filter", "Foo"]
         );
-        assert_eq!(ComposerAction::DumpAutoload { optimize: true }.args(), ["dump-autoload", "--optimize"]);
-        assert_eq!(ComposerAction::Audit.args(), ["audit", "--format=json", "--locked"]);
-        assert_eq!(ComposerAction::Outdated { direct: true }.label(), "composer outdated --direct");
+        assert_eq!(
+            ComposerAction::DumpAutoload { optimize: true }.args(),
+            ["dump-autoload", "--optimize"]
+        );
+        assert_eq!(
+            ComposerAction::Audit.args(),
+            ["audit", "--format=json", "--locked"]
+        );
+        assert_eq!(
+            ComposerAction::Outdated { direct: true }.label(),
+            "composer outdated --direct"
+        );
         assert_eq!(
             ComposerAction::Init {
                 name: "acme/demo".into(),

@@ -96,9 +96,15 @@ impl VulnerablePackage {
     }
 }
 
+/// Advisories per package and abandoned packages (with their replacement).
+pub type AuditFindings = (
+    Vec<(String, Vec<ComposerAdvisory>)>,
+    Vec<(String, Option<String>)>,
+);
+
 /// Parses `composer audit --format=json` output: advisories per package
 /// and abandoned packages. Text before the JSON (warnings) is skipped.
-pub fn parse_composer_audit(output: &str) -> Result<(Vec<(String, Vec<ComposerAdvisory>)>, Vec<(String, Option<String>)>)> {
+pub fn parse_composer_audit(output: &str) -> Result<AuditFindings> {
     let start = output
         .find('{')
         .context("no JSON in composer audit output")?;
@@ -113,7 +119,8 @@ pub fn parse_composer_audit(output: &str) -> Result<(Vec<(String, Vec<ComposerAd
                 Value::Object(m) => m.values().collect(),
                 _ => Vec::new(),
             };
-            let advisories: Vec<ComposerAdvisory> = items.into_iter().filter_map(audit_advisory).collect();
+            let advisories: Vec<ComposerAdvisory> =
+                items.into_iter().filter_map(audit_advisory).collect();
             if !advisories.is_empty() {
                 packages.push((name.to_ascii_lowercase(), advisories));
             }
@@ -132,7 +139,13 @@ pub fn parse_composer_audit(output: &str) -> Result<(Vec<(String, Vec<ComposerAd
 }
 
 fn audit_advisory(a: &Value) -> Option<ComposerAdvisory> {
-    let s = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let s = |k: &str| {
+        a.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
     let pksa = s("advisoryId");
     let cve = s("cve");
     let ghsa: Vec<String> = a
@@ -144,7 +157,7 @@ fn audit_advisory(a: &Value) -> Option<ComposerAdvisory> {
         .filter(|id| id.starts_with("GHSA-"))
         .map(str::to_string)
         .collect();
-    let mut aliases: Vec<String> = ghsa.iter().cloned().collect();
+    let mut aliases: Vec<String> = ghsa;
     if !cve.is_empty() {
         aliases.push(cve.clone());
     }
@@ -214,7 +227,10 @@ pub fn from_osv(v: &Vulnerability) -> ComposerAdvisory {
 /// Merges the advisories of both sources for one package: entries sharing
 /// an id or alias become one (`Both`), keeping the more informative
 /// fields. Most severe first, then by id.
-pub fn merge_advisories(osv: Vec<ComposerAdvisory>, audit: Vec<ComposerAdvisory>) -> Vec<ComposerAdvisory> {
+pub fn merge_advisories(
+    osv: Vec<ComposerAdvisory>,
+    audit: Vec<ComposerAdvisory>,
+) -> Vec<ComposerAdvisory> {
     let mut out = osv;
     for a in audit {
         let twin = out.iter_mut().find(|o| {
@@ -356,20 +372,22 @@ pub fn check_project(
         Vec::new()
     };
     let (audit, abandoned) = match composer {
-        Some(exe) => match exe
-            .run(project, &ComposerAction::Audit.args())
-            .and_then(|(_, out, err)| {
-                parse_composer_audit(&out).with_context(|| err.trim().to_string())
-            }) {
-            Ok(found) => {
-                answered = true;
-                found
+        Some(exe) => {
+            match exe
+                .run(project, &ComposerAction::Audit.args())
+                .and_then(|(_, out, err)| {
+                    parse_composer_audit(&out).with_context(|| err.trim().to_string())
+                }) {
+                Ok(found) => {
+                    answered = true;
+                    found
+                }
+                Err(e) => {
+                    errors.push(format!("composer audit: {e:#}"));
+                    (Vec::new(), Vec::new())
+                }
             }
-            Err(e) => {
-                errors.push(format!("composer audit: {e:#}"));
-                (Vec::new(), Vec::new())
-            }
-        },
+        }
         None => (Vec::new(), Vec::new()),
     };
     if !answered {
@@ -420,9 +438,14 @@ mod tests {
         assert!(old.affects("2.4.1"));
         assert!(!old.affects("2.4.5"));
         assert!(old.affects("1.9.0"));
-        let none = parse_composer_audit(r#"{"advisories": [], "abandoned": {"a/b": "c/d", "x/y": null}}"#).unwrap();
+        let none =
+            parse_composer_audit(r#"{"advisories": [], "abandoned": {"a/b": "c/d", "x/y": null}}"#)
+                .unwrap();
         assert!(none.0.is_empty());
-        assert_eq!(none.1, [("a/b".into(), Some("c/d".into())), ("x/y".into(), None)]);
+        assert_eq!(
+            none.1,
+            [("a/b".into(), Some("c/d".into())), ("x/y".into(), None)]
+        );
         assert!(parse_composer_audit("nothing").is_err());
     }
 
@@ -440,7 +463,10 @@ mod tests {
                 reference: Some("https://github.com/advisories/GHSA-wxmh-65f7-jcvw".into()),
             }],
         )];
-        let lock = [locked("guzzlehttp/psr7", "2.4.1"), locked("psr/log", "3.0.0")];
+        let lock = [
+            locked("guzzlehttp/psr7", "2.4.1"),
+            locked("psr/log", "3.0.0"),
+        ];
         let report = build_report(&lock, osv, audit, Vec::new(), Vec::new());
         assert_eq!(report.packages.len(), 1);
         let p = &report.packages[0];
@@ -455,7 +481,8 @@ mod tests {
             p.upgrade_action(None).unwrap().args(),
             ["require", "guzzlehttp/psr7:^2.12"]
         );
-        let manifest = ComposerJson::parse(r#"{"require-dev": {"guzzlehttp/psr7": "2.4.1"}}"#).unwrap();
+        let manifest =
+            ComposerJson::parse(r#"{"require-dev": {"guzzlehttp/psr7": "2.4.1"}}"#).unwrap();
         assert_eq!(
             p.upgrade_action(Some(&manifest)).unwrap().args(),
             ["require", "--dev", "guzzlehttp/psr7:^2.12"]
@@ -486,6 +513,9 @@ mod tests {
         let list = [adv("<1.5", &["1.5"]), adv(">=1.5,<1.6.2", &["1.6.2"])];
         assert_eq!(suggested_upgrade("1.4", &list).as_deref(), Some("1.6.2"));
         assert_eq!(suggested_upgrade("1.4", &[adv("*", &[])]), None);
-        assert_eq!(upper_bounds(">=2,<2.4.5|<1.9.1 || <=3.0"), ["1.9.1", "2.4.5"]);
+        assert_eq!(
+            upper_bounds(">=2,<2.4.5|<1.9.1 || <=3.0"),
+            ["1.9.1", "2.4.5"]
+        );
     }
 }
