@@ -245,11 +245,10 @@ fn file_title(path: &Path) -> String {
 
 fn native_options(title: &str) -> eframe::NativeOptions {
     eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+        viewport: crate::branding::viewport()
             .with_title(title)
             .with_inner_size([1200.0, 800.0])
-            .with_min_inner_size([600.0, 360.0])
-            .with_app_id("rustphp"),
+            .with_min_inner_size([600.0, 360.0]),
         // Their own state file: the IDE's window layout (ui_state) stays untouched.
         persist_window: false,
         persistence_path: Some(rustphp_settings::Settings::config_dir().join("ui_state_tools")),

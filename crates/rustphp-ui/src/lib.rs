@@ -8,6 +8,7 @@ pub mod actions;
 pub mod ai_panel;
 pub mod app;
 mod appearance_assets;
+mod branding;
 pub mod breakpoints;
 mod collaboration;
 mod concurrency_panel;

@@ -263,7 +263,9 @@ Command-line Launcher… does the same). The default is ~/.local/bin/rustphp on 
 and macOS and %LOCALAPPDATA%\\Programs\\RustPHP\\bin\\rustphp.cmd on Windows. An
 existing directory, or a path ending in a separator, receives a 'rustphp' script;
 any other path is the script itself. A file that is not a RustPHP launcher is only
-replaced with --force.
+replaced with --force. A 'rustphp' launcher gets a 'pstorm' shim (rustphp's
+launcher name, pstorm.cmd on Windows) next to it, unless another program owns
+that name.
 ";
 
 const HTTP: &str = "\

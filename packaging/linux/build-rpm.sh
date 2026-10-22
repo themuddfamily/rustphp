@@ -2,14 +2,14 @@
 # Builds an RPM package (Fedora, RHEL, openSUSE) with cargo-generate-rpm
 # (https://github.com/cat-in-136/cargo-generate-rpm) from the [package.metadata.generate-rpm]
 # section of crates/rustphp/Cargo.toml:
-#   /usr/bin/rustphp
+#   /usr/bin/rustphp and /usr/bin/pstorm (rustphp's launcher name)
 #   /usr/share/applications/rustphp.desktop
-#   /usr/share/icons/hicolor/scalable/apps/rustphp.svg
+#   /usr/share/icons/hicolor/scalable/apps/rustphp.svg and <N>x<N>/apps/rustphp.png
 #   /usr/share/metainfo/dev.rustphp.RustPHP.metainfo.xml
 #   /usr/share/mime/packages/rustphp.xml
 # Requires: libxkbcommon.so.0, libodbc.so.2 and other linked libraries.
 # Source builds need unixODBC-devel; the runtime must provide libodbc.so.2.
-# Recommends: python3, libxkbcommon-x11, libEGL or libGL.
+# Recommends: php-cli, composer, libxkbcommon-x11, libEGL or libGL.
 #
 # Usage: packaging/linux/build-rpm.sh [--no-build] [--no-strip] [--target TRIPLE] [--out DIR]
 #   --no-build        package the existing release binary instead of running

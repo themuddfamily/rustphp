@@ -407,6 +407,9 @@ pub(super) fn looks_like_project(dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// The Welcome screen's caption above the PHP project types (rustphp's New Project list).
+pub(super) const WELCOME_PROJECT_TYPES_CAPTION: &str = "New Project: PHP project types";
+
 impl IdeApp {
     pub(super) fn project_creation_directory(&self) -> PathBuf {
         rustphp_settings::project_directory::creation_directory(
@@ -429,13 +432,15 @@ impl IdeApp {
             .show(ui.ctx(), |ui| {
                 ui.set_width(620.0);
                 ui.vertical_centered(|ui| {
+                    let logo = crate::branding::logo_texture(ui.ctx());
+                    ui.add(egui::Image::new(&logo).fit_to_exact_size(Vec2::splat(72.0)));
                     ui.label(
                         egui::RichText::new("Welcome to RustPHP")
                             .size(26.0)
                             .color(theme.text),
                     );
                     ui.label(
-                        egui::RichText::new("A PyCharm-style IDE written in Rust")
+                        egui::RichText::new(rustphp_core::identity::DESCRIPTION)
                             .color(theme.text_dim),
                     );
                     ui.add_space(18.0);
@@ -461,6 +466,23 @@ impl IdeApp {
                             self.dialog = Dialog::CloneRepo(Box::new(CloneState::new(
                                 self.project_creation_directory(),
                             )));
+                        }
+                    });
+                    ui.add_space(8.0);
+                    // New Project's PHP project types. Copy only until the project
+                    // generators land; each opens the New Project dialog.
+                    ui.label(
+                        egui::RichText::new(WELCOME_PROJECT_TYPES_CAPTION)
+                            .small()
+                            .color(theme.text_dim),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        for (name, description) in rustphp_core::identity::PHP_PROJECT_TYPES {
+                            if ui.link(*name).on_hover_text(*description).clicked() {
+                                self.dialog = Dialog::NewProject(Box::new(NewProjectState::new(
+                                    self.project_creation_directory(),
+                                )));
+                            }
                         }
                     });
                     ui.add_space(18.0);

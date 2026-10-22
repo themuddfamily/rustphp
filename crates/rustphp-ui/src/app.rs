@@ -12073,14 +12073,30 @@ impl IdeApp {
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
                     .show_modal(ctx, |ui| {
-                        ui.heading("RustPHP");
+                        let logo = crate::branding::logo_texture(ctx);
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Image::new(&logo).fit_to_exact_size(Vec2::splat(64.0)));
+                            ui.vertical(|ui| {
+                                ui.heading(rustphp_core::identity::PRODUCT_NAME);
+                                ui.label(crate::i18n::tr_static(
+                                    rustphp_core::identity::DESCRIPTION,
+                                ));
+                            });
+                        });
                         let info = help_workspace::about_info();
                         ui.monospace(&info);
                         if ui.button(crate::i18n::tr_static("Copy Info")).clicked() {
                             ctx.copy_text(info);
                         }
+                        ui.hyperlink_to(
+                            rustphp_core::identity::REPOSITORY_URL,
+                            rustphp_core::identity::REPOSITORY_URL,
+                        );
                         ui.label(crate::i18n::tr_static(
                             "Built with egui. Fonts: rustphp Mono (OFL).",
+                        ));
+                        ui.label(crate::i18n::tr_static(
+                            "rustphp is a trademark of rustphp s.r.o. RustPHP is not affiliated with rustphp.",
                         ));
                     });
                 if open {

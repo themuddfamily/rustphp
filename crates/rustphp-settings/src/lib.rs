@@ -116,7 +116,7 @@ pub struct AppearanceSettings {
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
-            theme: "Dark".into(),
+            theme: rustphp_core::identity::DEFAULT_THEME.into(),
             ui_font_size: 13.0,
             show_tool_window_bars: true,
             show_status_bar: true,
@@ -456,7 +456,7 @@ impl Default for EditorSettings {
             font_size: 13.0,
             line_spacing: 1.2,
             enable_ligatures: false,
-            color_scheme: "Darcula".into(),
+            color_scheme: rustphp_core::identity::DEFAULT_COLOR_SCHEME.into(),
             tab_size: 4,
             indent_size: 4,
             use_tab_character: false,
@@ -1200,7 +1200,7 @@ impl Settings {
 
     pub(crate) fn default_with_flags() -> Settings {
         Settings {
-            keymap: "Default".into(),
+            keymap: rustphp_core::identity::DEFAULT_KEYMAP.into(),
             custom_keymaps: Vec::new(),
             keymap_quick_lists: Vec::new(),
             reopen_last_project: true,

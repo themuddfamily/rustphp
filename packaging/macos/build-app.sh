@@ -6,18 +6,19 @@
 #   --universal  one arm64 + x86_64 binary (lipo); needs both Rust targets:
 #                rustup target add aarch64-apple-darwin x86_64-apple-darwin
 #   --no-dmg     stop after RustPHP.app
-#   --icon FILE  use a ready-made .icns instead of rendering packaging/linux/rustphp.svg
+#   --icon FILE  use this .icns instead of the committed packaging/macos/rustphp.icns
 #   --out DIR    output directory (default: <target dir>/macos)
 #
 # Output: DIR/RustPHP.app and DIR/RustPHP-<version>-<arch>.dmg (arch: arm64, x86_64, universal).
 #
-# The bundle holds Contents/MacOS/rustphp, Contents/bin/rustphp (a command-line launcher
-# script to link onto PATH), Contents/PkgInfo, Contents/Info.plist (bundle id, version from
-# Cargo.toml, CFBundleIconFile=rustphp, document types for .py, .pyi and .ipynb so that
-# Finder's "Open With" lists RustPHP) and Contents/Resources/rustphp.icns, rendered from the
-# SVG with rsvg-convert, magick or qlmanage plus sips and iconutil. Where that is impossible
-# (e.g. trying the script on Linux) the SVG is stored as a placeholder and Finder shows the
-# generic icon until a Resources/rustphp.icns is added.
+# The bundle holds Contents/MacOS/rustphp, Contents/bin/rustphp and Contents/bin/pstorm
+# (command-line launcher scripts to link onto PATH; pstorm is rustphp's launcher name),
+# Contents/PkgInfo, Contents/Info.plist (bundle id, version from Cargo.toml,
+# CFBundleIconFile=rustphp, document types for .php, .phtml, .blade.php, .twig and
+# composer.json so that Finder's "Open With" lists RustPHP) and
+# Contents/Resources/rustphp.icns: the committed packaging/macos/rustphp.icns (rendered by
+# packaging/generate-icons.py), or else rendered from the SVG with rsvg-convert, magick or
+# qlmanage plus sips and iconutil.
 #
 # The .dmg comes from create-dmg (`brew install create-dmg`: Finder layout with an
 # Applications drop link; it scripts Finder unless CI is set) or else from hdiutil.
@@ -113,10 +114,10 @@ cp "$BIN" "$APP/Contents/MacOS/rustphp"
 cp THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 chmod 755 "$APP/Contents/MacOS/rustphp"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
-# Command-line launcher, like the scripts in PyCharm.app/Contents/bin: link it onto PATH
+# Command-line launcher, like the scripts in rustphp.app/Contents/bin: link it onto PATH
 # (ln -s /Applications/RustPHP.app/Contents/bin/rustphp /usr/local/bin/rustphp). It runs the
 # app's binary with the terminal's environment, so `rustphp .` opens the current folder and
-# finds the interpreters on the shell's PATH.
+# finds PHP and Composer on the shell's PATH.
 mkdir -p "$APP/Contents/bin"
 cat > "$APP/Contents/bin/rustphp" <<'LAUNCHER'
 #!/bin/sh
@@ -134,7 +135,7 @@ contents="$(cd "$(dirname "$self")/.." && pwd -P)"
 exec "$contents/MacOS/rustphp" "$@"
 LAUNCHER
 chmod 755 "$APP/Contents/bin/rustphp"
-cp "$APP/Contents/bin/rustphp" "$APP/Contents/bin/charm"
+cp "$APP/Contents/bin/rustphp" "$APP/Contents/bin/pstorm"
 
 # --- 3. icon ----------------------------------------------------------------
 make_icns() { # $1: output .icns
@@ -159,6 +160,8 @@ make_icns() { # $1: output .icns
 }
 if [[ -n $ICON ]]; then
   cp "$ICON" "$APP/Contents/Resources/rustphp.icns"
+elif [[ -f $ROOT/packaging/macos/rustphp.icns ]]; then
+  cp "$ROOT/packaging/macos/rustphp.icns" "$APP/Contents/Resources/rustphp.icns"
 elif ! make_icns "$APP/Contents/Resources/rustphp.icns"; then
   rm -f -- "$APP/Contents/Resources/rustphp.icns"
   cp "$SVG" "$APP/Contents/Resources/rustphp.svg"
@@ -205,38 +208,41 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Python Source</string>
+			<string>PHP Source</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>LSHandlerRank</key>
 			<string>Alternate</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>public.python-script</string>
+				<string>public.php-script</string>
+				<string>dev.rustphp.phtml</string>
 			</array>
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Python Stub</string>
+			<string>Twig Template</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>LSHandlerRank</key>
 			<string>Alternate</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>dev.rustphp.python-stub</string>
+				<string>dev.rustphp.twig</string>
 			</array>
 		</dict>
 		<dict>
+			<!-- composer.json: macOS types files by extension only, so RustPHP is an
+			     alternate editor for every JSON file. -->
 			<key>CFBundleTypeName</key>
-			<string>Jupyter Notebook</string>
+			<string>JSON (composer.json)</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>LSHandlerRank</key>
 			<string>Alternate</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>org.jupyter.ipynb</string>
+				<string>public.json</string>
 			</array>
 		</dict>
 	</array>
@@ -244,39 +250,39 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>dev.rustphp.python-stub</string>
+			<string>dev.rustphp.phtml</string>
 			<key>UTTypeDescription</key>
-			<string>Python Stub</string>
+			<string>PHP Template</string>
 			<key>UTTypeConformsTo</key>
 			<array>
-				<string>public.python-script</string>
+				<string>public.php-script</string>
 			</array>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
 				<array>
-					<string>pyi</string>
+					<string>phtml</string>
 				</array>
 			</dict>
 		</dict>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>org.jupyter.ipynb</string>
+			<string>dev.rustphp.twig</string>
 			<key>UTTypeDescription</key>
-			<string>Jupyter Notebook</string>
+			<string>Twig Template</string>
 			<key>UTTypeConformsTo</key>
 			<array>
-				<string>public.json</string>
+				<string>public.plain-text</string>
 			</array>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
 				<array>
-					<string>ipynb</string>
+					<string>twig</string>
 				</array>
 				<key>public.mime-type</key>
 				<array>
-					<string>application/x-ipynb+json</string>
+					<string>text/x-twig</string>
 				</array>
 			</dict>
 		</dict>

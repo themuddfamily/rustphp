@@ -135,6 +135,7 @@ if (-not $SkipZip) {
     if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
     New-Item -ItemType Directory -Path $Stage | Out-Null
     Copy-Item -LiteralPath $Exe -Destination $Stage
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "pstorm.cmd") -Destination $Stage
     Copy-Item -LiteralPath (Join-Path $Root "THIRD-PARTY-NOTICES.txt") -Destination $Stage
     Set-Content -LiteralPath (Join-Path $Stage "rustphp-portable.cmd") -Encoding Ascii -Value @(
         '@echo off',
@@ -151,9 +152,10 @@ if (-not $SkipZip) {
         "                      folder next to it, so the settings travel with this folder.",
         "                      (The window size and position are still remembered in",
         "                      %APPDATA%\rustphp\data.)",
+        "pstorm.cmd             rustphp's launcher name: runs rustphp.exe with the same arguments.",
         "",
-        "Python is not included: install it from https://www.python.org/ or the Microsoft",
-        "Store, then pick the interpreter in Settings > Project > Python Interpreter."
+        "PHP is not included: install it from https://windows.php.net/ (or with winget,",
+        "Scoop or Chocolatey), then pick the interpreter in Settings > PHP."
     )
     $Zip = Join-Path $OutDir "rustphp-$Version-windows-$Arch-portable.zip"
     if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force }

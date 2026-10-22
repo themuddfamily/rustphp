@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "RustPHP: a PyCharm-like Python IDE written in Rust"
+description = "RustPHP: a rustphp-like PHP IDE written in Rust"
 default-run = "rustphp"
 
 [[bin]]
@@ -31,21 +31,32 @@ log.workspace = true
 maintainer = "RustPHP contributors <maintainers@rustphp.invalid>"
 copyright = "2026 RustPHP contributors"
 extended-description = """\
-RustPHP is a PyCharm-like Python IDE written in Rust: an editor with Python \
+RustPHP is a rustphp-like PHP IDE written in Rust: an editor with PHP \
 language intelligence (completion, navigation, inspections, refactorings), \
-run/debug/test tool windows, Git integration, a terminal and a Python console."""
+Composer, Blade and Twig support, run/debug/test tool windows, Git integration \
+and a terminal. `pstorm` runs it under rustphp's launcher name."""
 section = "devel"
 priority = "optional"
 # $auto: linked libraries via dpkg-shlibdeps. unixODBC is also explicit so a missing
 # automatic dependency scan cannot omit its mandatory runtime. The windowing libraries
 # are loaded at run time (xkbcommon, X11/xcb, Wayland, EGL/GL), so they are listed by hand.
 depends = "$auto, libgtk-3-0 | libxkbcommon0, libodbc2"
-recommends = "python3, libxkbcommon-x11-0, libegl1 | libgl1"
+recommends = "php-cli, composer, libxkbcommon-x11-0, libegl1 | libgl1"
 assets = [
     ["target/release/rustphp", "usr/bin/", "755"],
+    ["../../packaging/linux/pstorm", "usr/bin/", "755"],
     ["../../THIRD-PARTY-NOTICES.txt", "usr/share/doc/rustphp/", "644"],
     ["../../packaging/linux/rustphp.desktop", "usr/share/applications/", "644"],
     ["../../packaging/linux/rustphp.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/16x16/apps/rustphp.png", "usr/share/icons/hicolor/16x16/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/22x22/apps/rustphp.png", "usr/share/icons/hicolor/22x22/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/24x24/apps/rustphp.png", "usr/share/icons/hicolor/24x24/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/32x32/apps/rustphp.png", "usr/share/icons/hicolor/32x32/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/48x48/apps/rustphp.png", "usr/share/icons/hicolor/48x48/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/64x64/apps/rustphp.png", "usr/share/icons/hicolor/64x64/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/128x128/apps/rustphp.png", "usr/share/icons/hicolor/128x128/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/256x256/apps/rustphp.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/512x512/apps/rustphp.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
     ["../../packaging/linux/dev.rustphp.RustPHP.metainfo.xml", "usr/share/metainfo/", "644"],
     ["../../packaging/linux/rustphp-mime.xml", "usr/share/mime/packages/rustphp.xml", "644"],
 ]
@@ -55,14 +66,24 @@ assets = [
 # Other asset sources are relative to this crate directory. Pre-release versions are
 # rewritten (0.3.0-eap.1 -> 0.3.0~eap.1) by the script, since RPM versions cannot hold "-".
 [package.metadata.generate-rpm]
-summary = "PyCharm-like Python IDE written in Rust"
+summary = "rustphp-like PHP IDE written in Rust"
 url = "https://github.com/themuddfamily/rustphp"
 release = "1"
 assets = [
     { source = "target/release/rustphp", dest = "/usr/bin/rustphp", mode = "755" },
+    { source = "../../packaging/linux/pstorm", dest = "/usr/bin/pstorm", mode = "755" },
     { source = "../../THIRD-PARTY-NOTICES.txt", dest = "/usr/share/doc/rustphp/THIRD-PARTY-NOTICES.txt", mode = "644" },
     { source = "../../packaging/linux/rustphp.desktop", dest = "/usr/share/applications/rustphp.desktop", mode = "644" },
     { source = "../../packaging/linux/rustphp.svg", dest = "/usr/share/icons/hicolor/scalable/apps/rustphp.svg", mode = "644" },
+    { source = "../../packaging/linux/icons/hicolor/16x16/apps/rustphp.png", dest = "/usr/share/icons/hicolor/16x16/apps/rustphp.png", mode = "644" },
+    { source = "../../packaging/linux/icons/hicolor/22x22/apps/rustphp.png", dest = "/usr/share/icons/hicolor/22x22/apps/rustphp.png", mode = "644" },
+    { source = "../../packaging/linux/icons/hicolor/24x24/apps/rustphp.png", dest = "/usr/share/icons/hicolor/24x24/apps/rustphp.png", mode = "644" },
+    { source = "../../packaging/linux/icons/hicolor/32x32/apps/rustphp.png", dest = "/usr/share/icons/hicolor/32x32/apps/rustphp.png", mode = "644" },
+    { source = "../../packaging/linux/icons/hicolor/48x48/apps/rustphp.png", dest = "/usr/share/icons/hicolor/48x48/apps/rustphp.png", mode = "644" },
+    { source = "../../packaging/linux/icons/hicolor/64x64/apps/rustphp.png", dest = "/usr/share/icons/hicolor/64x64/apps/rustphp.png", mode = "644" },
+    { source = "../../packaging/linux/icons/hicolor/128x128/apps/rustphp.png", dest = "/usr/share/icons/hicolor/128x128/apps/rustphp.png", mode = "644" },
+    { source = "../../packaging/linux/icons/hicolor/256x256/apps/rustphp.png", dest = "/usr/share/icons/hicolor/256x256/apps/rustphp.png", mode = "644" },
+    { source = "../../packaging/linux/icons/hicolor/512x512/apps/rustphp.png", dest = "/usr/share/icons/hicolor/512x512/apps/rustphp.png", mode = "644" },
     { source = "../../packaging/linux/dev.rustphp.RustPHP.metainfo.xml", dest = "/usr/share/metainfo/dev.rustphp.RustPHP.metainfo.xml", mode = "644" },
     { source = "../../packaging/linux/rustphp-mime.xml", dest = "/usr/share/mime/packages/rustphp.xml", mode = "644" },
 ]
@@ -74,7 +95,8 @@ assets = [
 "libodbc.so.2()(64bit)" = "*"
 
 [package.metadata.generate-rpm.recommends]
-python3 = "*"
+php-cli = "*"
+composer = "*"
 "libxkbcommon-x11.so.0()(64bit)" = "*"
 "(libEGL.so.1()(64bit) or libGL.so.1()(64bit))" = ""
 

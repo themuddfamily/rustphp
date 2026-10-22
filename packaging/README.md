@@ -24,13 +24,20 @@ and per-project files is described in
 ```
 packaging/
 ├── README.md               this file
+├── generate-icons.py       renders every icon below from linux/rustphp.svg
+├── release-notes-template.md  CHANGELOG / GitHub release body template
 ├── linux/
-│   ├── rustphp.desktop      desktop entry (Exec=rustphp %f, Icon=rustphp, StartupWMClass=rustphp)
-│   ├── rustphp.svg          the logo, a snake-like S in a rounded square; source of every icon
+│   ├── rustphp.desktop      desktop entry (Exec=rustphp %F, Icon=rustphp, StartupWMClass=rustphp)
+│   ├── rustphp.svg          the logo, a "P" and a prompt chevron on an indigo tile; source of every icon
+│   ├── icons/hicolor/      PNG icon theme sizes 16-512 (generated)
+│   ├── rustphp-mime.xml     MIME types for .phtml, .blade.php, .twig and composer.json
+│   ├── pstorm              /usr/bin/pstorm: rustphp's launcher name, runs rustphp
 │   ├── build-appimage.sh   AppDir + appimagetool
 │   └── build-deb.sh        cargo-deb wrapper; the package metadata is in crates/rustphp/Cargo.toml
 ├── windows/
 │   ├── rustphp.iss          Inno Setup script
+│   ├── rustphp.ico          Windows icon 16-256 px (generated)
+│   ├── pstorm.cmd          rustphp's launcher name next to rustphp.exe
 │   ├── build.ps1           release build, icon, portable zip and installer
 │   ├── rustphp.wxs          WiX v4/v5 MSI source (per user, feature tree)
 │   ├── build-msi.ps1       MSI build (needs WiX and WixToolset.UI.wixext)
@@ -38,6 +45,7 @@ packaging/
 │   ├── build-msix.sh       MSIX from cross-built exes with makemsix; test signing with osslsigncode
 │   └── build-msix.ps1      MSIX and .msixbundle with makeappx; test signing with signtool
 └── macos/
+    ├── rustphp.icns         macOS icon 16-1024 px (generated)
     └── build-app.sh        RustPHP.app (Info.plist, icon), signing, .dmg, notarization
 scripts/install.sh          per-user install from source (Linux)
 ```
@@ -54,7 +62,7 @@ the oldest distribution you want to support. The windowing libraries are
 opened at run time by winit and glutin: `libxkbcommon.so.0`; on X11 `libxkbcommon-x11.so.0`,
 `libX11`, `libX11-xcb`, `libxcb`, `libXcursor`, `libXi` and `libXrender`; on Wayland
 `libwayland-client` and `libwayland-egl`; and `libEGL` or `libGL`. Desktop systems have them
-all. Python, Git and the other tools the IDE drives are found at run time, never bundled.
+all. PHP, Composer, Git and the other tools the IDE drives are found at run time, never bundled.
 
 The release profile keeps line-level debug info (`debug = 1`), so the scripts strip the
 packaged binary (about 850 MB before, about 180 MB after `--strip-debug`; the compressed
@@ -115,14 +123,15 @@ can be cargo-deb's own options such as `--deb-revision`, `--dbgsym` or `-o`. Pas
 script then prints the control fields and the file list. The `[package.metadata.deb]` section
 of `crates/rustphp/Cargo.toml` defines the package:
 
-- files: `/usr/bin/rustphp`, `/usr/share/applications/rustphp.desktop` and
-  `/usr/share/icons/hicolor/scalable/apps/rustphp.svg`, plus the generated
+- files: `/usr/bin/rustphp`, `/usr/bin/pstorm`, `/usr/share/applications/rustphp.desktop`,
+  `/usr/share/icons/hicolor/scalable/apps/rustphp.svg` and the `<N>x<N>` PNG sizes, the
+  AppStream metadata and the MIME types, plus the generated
   `/usr/share/doc/rustphp/copyright`;
 - `Depends: $auto, libgtk-3-0 | libxkbcommon0, libodbc2`; `dpkg-shlibdeps`
   derives linked-library requirements such as `libc6`, `zlib1g` and unixODBC.
   The explicit ODBC runtime dependency must remain even when automatic discovery
   is unavailable; development headers belong on the build machine;
-- `Recommends: python3, libxkbcommon-x11-0, libegl1 | libgl1`;
+- `Recommends: php-cli, composer, libxkbcommon-x11-0, libegl1 | libgl1`;
 - section `devel`. The maintainer address is a placeholder; replace it before publishing.
 
 ### Install for the current user from a checkout
@@ -145,8 +154,11 @@ It then runs `update-desktop-database` and refreshes an existing GTK icon cache 
 tools are present. If `<prefix>/bin` is missing from `PATH`, it tells you to add it.
 `--uninstall` removes the three files and keeps your settings.
 
-The desktop entry registers RustPHP for `text/x-python` and `text/x-python3`, so it appears in
-*Open With* for `.py` files. It does not register folders, so it can never become the default
+The desktop entry registers RustPHP for `application/x-php` (`.php`, `.phtml`), `text/x-blade`
+(`.blade.php`), `text/x-twig` (`.twig`) and `application/x-composer-json` (`composer.json`;
+`rustphp-mime.xml` defines the types the system database lacks), so it appears in *Open With*
+for those files. The list is `FILE_ASSOCIATIONS` in `crates/rustphp-core/src/identity.rs`, whose
+tests check every installer against it. It does not register folders, so it can never become the default
 file manager; open a folder with `rustphp <dir>`.
 
 ## Windows
@@ -178,10 +190,11 @@ The installer (`rustphp.iss`):
 - offers these tasks, all unchecked by default:
   - a desktop shortcut;
   - adding the installation folder to the user's (or, for all users, the system) `PATH`;
-  - file associations for `.py`, `.pyw`, `.pyi` and `.ipynb`, each a `RustPHP.<ext>` ProgID
+  - file associations for `.php` (which covers `.blade.php`), `.phtml`, `.twig` and `.json`
+    (for `composer.json`: Windows types files by extension), each a `RustPHP.<ext>` ProgID
     under `<ext>\OpenWithProgids` and `Applications\rustphp.exe\SupportedTypes`. RustPHP then
-    appears in *Open with* and in *Default apps*, and the current default handler (usually
-    the Python launcher) stays the default;
+    appears in *Open with* and in *Default apps*, and the current default handler stays the
+    default;
   - Explorer context menu entries: *Open Folder as RustPHP Project* on folders and folder
     backgrounds, *Edit with RustPHP* on files;
 - installs x64 builds on Windows on Arm as well (`x64compatible`). `-Target aarch64-…`
@@ -211,8 +224,8 @@ interactive installer shows a feature tree (Welcome, features, Ready; no license
 
 | Feature | Contents | Default |
 |---|---|---|
-| `Core` | `rustphp.exe`, `THIRD-PARTY-NOTICES.txt`, install marker, Start menu shortcut, *Open with* registration (`Applications\rustphp.exe`) | required |
-| `FileAssociations` | `.py`, `.pyi`, `.ipynb` → `RustPHP.Python`, `RustPHP.PythonStub`, `RustPHP.Notebook` | on |
+| `Core` | `rustphp.exe`, `pstorm.cmd`, `THIRD-PARTY-NOTICES.txt`, install marker, Start menu shortcut, *Open with* registration (`Applications\rustphp.exe`) | required |
+| `FileAssociations` | `.php`, `.phtml`, `.twig` → `RustPHP.php`, `RustPHP.phtml`, `RustPHP.twig` (default handler); `.json` → `RustPHP.json` (*Open with* only) | on |
 | `ContextMenu` | Explorer *Open with RustPHP* (files), *Open Folder with RustPHP* (folders, backgrounds) | on |
 | `AddToPath` | the install folder appended to the user `PATH` | on |
 
@@ -307,8 +320,8 @@ pricing, and submit for certification.
 | | MSI | MSIX / Store |
 |---|---|---|
 | Install location | `%LOCALAPPDATA%\Programs\RustPHP` | read-only `C:\Program Files\WindowsApps\<package>`; nothing is written beside `rustphp.exe` |
-| `rustphp` in terminals | install folder added to the user `PATH` | app execution alias `%LOCALAPPDATA%\Microsoft\WindowsApps\rustphp.exe` (that folder is on `PATH` by default); no `PATH` edit |
-| `.py`, `.pyi`, `.ipynb` | optional feature that registers RustPHP ProgIds | declared file type associations: RustPHP is offered in *Open with* and *Settings › Apps › Default apps*; Windows never lets a package take a type over |
+| `rustphp` / `pstorm` in terminals | install folder (with `pstorm.cmd`) added to the user `PATH` | app execution aliases `rustphp.exe` and `pstorm.exe` in `%LOCALAPPDATA%\Microsoft\WindowsApps` (that folder is on `PATH` by default); no `PATH` edit |
+| `.php`, `.phtml`, `.twig`, `.json` | optional feature that registers RustPHP ProgIds | declared file type associations: RustPHP is offered in *Open with* and *Settings › Apps › Default apps*; Windows never lets a package take a type over |
 | Explorer *Open Folder with RustPHP* | `ContextMenu` feature (registry verbs) | not available: packaged context menus (`desktop4`/`desktop5` `FileExplorerContextMenus`) require a COM `IExplorerCommand` shell-extension DLL, which RustPHP does not ship |
 | Updates | RustPHP's updater downloads the next `.msi` | the Store updates the package; RustPHP detects package identity (`GetCurrentPackageFullName`, falling back to `rustphp-install.kind` = `msix`), never checks or downloads updates itself and says *Updates are managed by the Microsoft Store* in Help › Check for Updates and Settings › Updates |
 | Settings, caches, logs | `%APPDATA%\rustphp` | the same paths; Windows may redirect new `%APPDATA%` files of a packaged app into the package's private `LocalCache`, which is removed on uninstall |
@@ -334,13 +347,15 @@ CODESIGN_IDENTITY="Developer ID Application: Example (TEAMID)" NOTARY_PROFILE=ru
 `target/macos/RustPHP.app` contains:
 
 - `Contents/MacOS/rustphp` and `Contents/PkgInfo`;
+- `Contents/bin/rustphp` and `Contents/bin/pstorm`, launcher scripts to link onto `PATH`;
 - `Contents/Info.plist`: bundle id `dev.rustphp.RustPHP` (or `$BUNDLE_ID`), the version from
   `Cargo.toml`, the Developer Tools category, Retina support, automatic graphics switching
   and a minimum of macOS 11;
-- `Contents/Resources/rustphp.icns`. The script renders it from the SVG (`rsvg-convert`,
-  `magick` or Quick Look, then `sips` and `iconutil`) or copies it from `--icon FILE.icns`.
-  When neither is possible, the SVG is stored as a placeholder and Finder shows the generic
-  icon.
+- document types: `.php` (`public.php-script`), `.phtml`, `.twig` and JSON (`composer.json`),
+  all with the *Alternate* handler rank;
+- `Contents/Resources/rustphp.icns`: `--icon FILE.icns`, else the committed
+  `packaging/macos/rustphp.icns`, else rendered from the SVG (`rsvg-convert`, `magick` or
+  Quick Look, then `sips` and `iconutil`).
 
 The app is signed with `CODESIGN_IDENTITY` (hardened runtime, timestamp) or, without it, ad
 hoc, which Apple Silicon requires. The disk image comes from `create-dmg` if installed (a
@@ -349,31 +364,50 @@ set, as on GitHub Actions). Otherwise it comes from `hdiutil create -format UDZO
 `Applications` symlink. With `NOTARY_PROFILE` (a profile saved by
 `xcrun notarytool store-credentials`), the disk image is also notarized and stapled.
 
-The app itself has two macOS limitations:
-
-- Apps started from Finder or the Dock inherit launchd's minimal `PATH`, so a Homebrew Python
-  in `/opt/homebrew/bin` is not discovered. Select it in *Settings › Project › Python
-  Interpreter*, or start `RustPHP.app/Contents/MacOS/rustphp` from a terminal.
-- winit does not deliver Finder "open document" events (an app has to install its own
-  `NSApplicationDelegate` for `application:openURLs:`), so the bundle declares no document
-  types and offers no *Open With* entry yet.
+Apps started from Finder or the Dock inherit launchd's minimal `PATH`, so a Homebrew PHP in
+`/opt/homebrew/bin` is not discovered. Select it in *Settings › PHP*, or start
+`RustPHP.app/Contents/MacOS/rustphp` from a terminal. Finder's *Open With › RustPHP* arrives
+as an "open documents" Apple Event, which `crates/rustphp-ui/src/macos_open.rs` handles.
 
 ## Icons
 
 `packaging/linux/rustphp.svg` is the single source of every icon. It uses only filled shapes in
 solid colours, so librsvg, resvg, browsers, Quick Look and ImageMagick's built-in renderer
-all draw it the same way, and it stays legible at 16 px. `build.ps1` and `build-app.sh`
-render the `.ico` and `.icns` at build time. To make them by hand:
+all draw it the same way, and it stays legible at 16 px. `packaging/generate-icons.py`
+(ImageMagick 7 and Pillow) renders the committed icons from it:
+
+| Output | Sizes | Used by |
+|---|---|---|
+| `linux/icons/hicolor/<N>x<N>/apps/rustphp.png` | 16, 22, 24, 32, 48, 64, 128, 256, 512 | .deb, .rpm, AppImage, Snap, Flatpak, tar.gz |
+| `windows/rustphp.ico` | 16-256 | Inno Setup, MSI shortcuts, file types |
+| `macos/rustphp.icns` | 16-1024 | `RustPHP.app` |
+| `windows/msix/Assets/*.png` | tiles, store logo, splash | MSIX |
+| `crates/rustphp-ui/assets/icons/rustphp-256.png` | 256 | window icon, About dialog |
 
 ```sh
-magick -background none -density 384 packaging/linux/rustphp.svg \
-    -define icon:auto-resize=256,128,64,48,32,16 packaging/windows/rustphp.ico
-rsvg-convert -w 1024 -h 1024 -o icon-1024.png packaging/linux/rustphp.svg   # then sips + iconutil
+python3 packaging/generate-icons.py           # after changing the SVG; commit the results
+python3 packaging/generate-icons.py --check   # every output exists
 ```
 
 `rustphp.exe` has no embedded icon resource yet (that would need a `build.rs`), so Explorer
 shows the generic program icon for the executable itself. The installer's shortcuts use
 `rustphp.ico`.
+
+## Identity
+
+| | Value |
+|---|---|
+| Application id (Flatpak, AppStream, macOS bundle id, Snap `common-id`) | `dev.rustphp.RustPHP` |
+| Window class (X11 `WM_CLASS`, Wayland `app_id`, `StartupWMClass`) | `rustphp` (`$FLATPAK_ID` inside the Flatpak) |
+| Launchers | `rustphp`, plus `pstorm` (rustphp's name) in every package |
+| MSIX identity | placeholders in `windows/msix/identity.env` until the Partner Center reservation |
+| MSI `UpgradeCode` / Inno `AppId` | new in RustPHP; never RustPy's (tested) |
+| Update feed | `https://api.github.com/repos/themuddfamily/rustphp/releases`, channels `release` (Stable Releases) and `eap` (Early Access Program) |
+| Feedback / crash reports | issue drafts at `https://github.com/themuddfamily/rustphp/issues/new` (crashes with the `crash` label); nothing is uploaded by the IDE |
+| Signing | placeholders: `CODESIGN_IDENTITY` / `NOTARY_PROFILE` (macOS), the MSIX publisher certificate (Windows); none are created yet |
+
+`crates/rustphp-core/src/identity.rs` holds these values; its tests compare them with the
+files in this folder.
 
 ## Release checklist
 
@@ -385,9 +419,12 @@ shows the generic program icon for the executable itself. The installer's shortc
    writes their `SHA256SUMS`. The updater needs `SHA256SUMS` attached to the release.
    Its `msix-bundle` job produces the unsigned `.msixbundle` for the Store submission
    (see *MSIX (Microsoft Store)*), which is not attached to the GitHub release.
-3. Build the packages on each platform with the scripts above and upload them, for example
+3. Write the release notes from `packaging/release-notes-template.md` into `CHANGELOG.md`
+   (`scripts/release-notes.sh X.Y.Z` prints the section for the GitHub release body) and add a
+   `<release>` entry to `linux/dev.rustphp.RustPHP.metainfo.xml`.
+4. Build the packages on each platform with the scripts above and upload them, for example
    `gh release upload vX.Y.Z target/appimage/*.AppImage target/debian/*.deb`.
-4. Check them. Inspect the `.deb` with `dpkg-deb --info` and `--contents`. Install the setup
+5. Check them. Inspect the `.deb` with `dpkg-deb --info` and `--contents`. Install the setup
    `.exe` in a Windows VM. On macOS, mount the `.dmg` and run `spctl -a -vv RustPHP.app`.
 
 ## Bundled resource notices

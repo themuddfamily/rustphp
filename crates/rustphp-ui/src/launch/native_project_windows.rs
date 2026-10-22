@@ -459,12 +459,11 @@ impl eframe::App for Host {
                 .unwrap_or_else(|| "RustPHP — Welcome".into());
             ctx.show_viewport_immediate(
                 *id,
-                egui::ViewportBuilder::default()
+                crate::branding::viewport()
                     .with_title(title)
                     .with_visible(false)
                     .with_inner_size([1400., 900.])
-                    .with_min_inner_size([640., 400.])
-                    .with_app_id("rustphp"),
+                    .with_min_inner_size([640., 400.]),
                 |ui, class| {
                     if class == egui::ViewportClass::EmbeddedWindow {
                         ui.label(

@@ -33,8 +33,8 @@ fn issue_url(title: &str, description: &str, system: Option<&str>) -> Result<Str
         body.push_str("\n\nSystem information:\n");
         body.push_str(system);
     }
-    let mut url = url::Url::parse("https://github.com/themuddfamily/rustphp/issues/new")
-        .map_err(|error| error.to_string())?;
+    let mut url =
+        url::Url::parse(rustphp_core::identity::FEEDBACK_URL).map_err(|error| error.to_string())?;
     url.query_pairs_mut()
         .append_pair("title", title)
         .append_pair("body", &body);
