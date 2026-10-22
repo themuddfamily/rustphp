@@ -6,6 +6,7 @@ pub mod exports;
 pub mod ini;
 pub mod lexer;
 pub mod parser;
+pub mod php;
 pub mod printer;
 pub mod reparse;
 pub mod rst;
