@@ -68,15 +68,17 @@ const TOUR:&[TourStep]=&[
 ];
 const WELCOME: &str = r#"# Welcome to RustPHP
 
-RustPHP uses the Python interpreter and developer tools installed on your computer.
+RustPHP is a rustphp-style PHP IDE. It uses the PHP interpreter, Composer and developer tools installed on your computer.
 
-1. Open a project with **File → Open**, or create one with **File → New Project**.
-2. Choose **Settings → Project → Python Interpreter**. Create a virtual environment or select an existing interpreter.
-3. Open a Python file in the Project tree. Use **Find Action** to discover commands and their shortcuts in your selected keymap.
+1. Open a project with **File → Open**, or create one with **File → New Project**: an empty PHP project, a Composer project, or a Laravel, Symfony, WordPress or Drupal project.
+2. Choose the PHP interpreter and Composer executable in **Settings → PHP**.
+3. Open a PHP file in the Project tree. Use **Find Action** to discover commands and their shortcuts in your selected keymap.
 4. Create a run configuration, or use a file's Run gutter. Run and Debug keep their output in separate tool windows.
 5. Save with **File → Save**. Git changes stay visible in the Commit and Git tools.
 
-Use **Start interactive tour** for real UI highlights, or **Learn IDE Features** for checked practice lessons. Nothing in the guide starts a Python program automatically.
+From a terminal, `rustphp` (or `pstorm`, rustphp's launcher name) opens files and folders: **Tools → Create Command-line Launcher** installs both.
+
+Use **Start interactive tour** for real UI highlights, or **Learn IDE Features** for checked practice lessons. Nothing in the guide starts a program automatically.
 "#;
 const GETTING_STARTED: &str = r#"# Getting started
 
@@ -182,16 +184,13 @@ impl IdeApp {
                     "Feedback"
                 };
                 let body=format!("{}\n\nDescribe your request, expected behavior, and steps to reproduce. Review this draft before submitting. No project files or logs are attached.",about_info());
-                let mut url =
-                    url::Url::parse("https://github.com/themuddfamily/rustphp/issues/new").unwrap();
+                let mut url = url::Url::parse(rustphp_core::identity::FEEDBACK_URL).unwrap();
                 url.query_pairs_mut()
                     .append_pair("title", title)
                     .append_pair("body", &body);
                 self.open_help_url(ctx, url.as_str());
             }
-            Action::OnlineHelp => {
-                self.open_help_url(ctx, "https://github.com/themuddfamily/rustphp#readme")
-            }
+            Action::OnlineHelp => self.open_help_url(ctx, rustphp_core::identity::HELP_URL),
             _ => {}
         }
     }
@@ -352,7 +351,7 @@ impl IdeApp {
         }
         if let Some(action) = action {
             if action == Action::OnlineHelp {
-                self.open_help_url(ctx, "https://github.com/themuddfamily/rustphp#readme");
+                self.open_help_url(ctx, rustphp_core::identity::HELP_URL);
             } else {
                 self.handle_action(action, ctx);
             }
@@ -486,8 +485,30 @@ mod tests {
         assert!(!info.contains("/home/"));
     }
     #[test]
+    fn help_and_feedback_links_use_the_product_identity() {
+        use rustphp_core::identity;
+        assert_eq!(
+            identity::UPDATE_REPOSITORY,
+            rustphp_updates::DEFAULT_REPOSITORY
+        );
+        for (setting, name) in identity::UPDATE_CHANNELS {
+            let channel = rustphp_updates::Channel::from_setting(setting);
+            assert_eq!(channel.setting(), setting);
+            assert_eq!(channel.label(), name);
+        }
+        assert!(identity::FEEDBACK_URL.ends_with("/issues/new"));
+        // A fresh install looks like a fresh rustphp: Dark theme, Darcula scheme, Default keymap.
+        let defaults = Settings::default();
+        assert_eq!(defaults.appearance.theme, "Dark");
+        assert_eq!(defaults.editor.color_scheme, "Darcula");
+        assert_eq!(defaults.keymap_name(), "Default");
+        assert!(super::super::project_dialogs::WELCOME_PROJECT_TYPES_CAPTION.contains("PHP"));
+    }
+    #[test]
     fn bundled_guides_have_actionable_onboarding_and_accessibility() {
-        assert!(WELCOME.contains("Python Interpreter"));
+        assert!(WELCOME.contains("Settings → PHP"));
+        assert!(WELCOME.contains("Composer project") && WELCOME.contains("`pstorm`"));
+        assert!(!WELCOME.contains("Python"));
         assert!(ACCESSIBILITY.contains("Keyboard"));
         assert!(GETTING_STARTED.contains("Collect Logs"));
     }

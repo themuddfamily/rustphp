@@ -11,26 +11,26 @@
   <project_license>Apache-2.0</project_license>
 
   <name>RustPHP</name>
-  <summary>Python IDE written in Rust</summary>
+  <summary>PHP IDE written in Rust</summary>
   <developer id="dev.rustphp">
     <name>RustPHP contributors</name>
   </developer>
 
   <description>
     <p>
-      RustPHP is a Python IDE modelled on PyCharm, written from scratch in Rust. It opens
+      RustPHP is a PHP IDE modelled on rustphp, written from scratch in Rust. It opens
       large projects quickly and keeps typing responsive while it analyses your code.
     </p>
     <ul>
       <li>Editor with multiple carets, folding, live templates, Markdown preview and local history</li>
       <li>Code insight: completion, quick documentation, inspections with quick fixes and intentions</li>
       <li>Navigation and refactoring: Search Everywhere, find usages, rename, extract, inline, move</li>
-      <li>Run, debug and test: run configurations, a debugpy-based debugger, pytest and unittest, coverage and a profiler</li>
-      <li>Python Console, terminal, Git integration, package management and Jupyter notebooks</li>
+      <li>Run, debug and test: run configurations, a terminal, Git integration and HTTP client</li>
+      <li>Composer projects, Blade and Twig templates</li>
     </ul>
     <p>
-      RustPHP uses the Python interpreters, virtual environments and tools installed on your
-      computer.
+      RustPHP uses the PHP interpreters, Composer and tools installed on your computer.
+      Start it from a terminal as rustphp, or as pstorm like rustphp's launcher.
     </p>
   </description>
 
@@ -44,20 +44,25 @@
   <categories>
     <category>Development</category>
     <category>IDE</category>
+    <category>WebDevelopment</category>
   </categories>
   <keywords>
-    <keyword>Python</keyword>
+    <keyword>PHP</keyword>
     <keyword>IDE</keyword>
-    <keyword>PyCharm</keyword>
+    <keyword>rustphp</keyword>
+    <keyword>Composer</keyword>
+    <keyword>Laravel</keyword>
+    <keyword>Symfony</keyword>
     <keyword>Debugger</keyword>
-    <keyword>Jupyter</keyword>
   </keywords>
 
   <provides>
     <binary>rustphp</binary>
-    <mediatype>text/x-python</mediatype>
-    <mediatype>text/x-python3</mediatype>
-    <mediatype>application/x-ipynb+json</mediatype>
+    <binary>pstorm</binary>
+    <mediatype>application/x-php</mediatype>
+    <mediatype>text/x-blade</mediatype>
+    <mediatype>text/x-twig</mediatype>
+    <mediatype>application/x-composer-json</mediatype>
   </provides>
 
   <requires>
@@ -70,7 +75,7 @@
 
   <screenshots>
     <screenshot type="default">
-      <caption>Editing Python code</caption>
+      <caption>Editing PHP code</caption>
       <image>https://raw.githubusercontent.com/themuddfamily/rustphp/main/docs/images/editor.png</image>
     </screenshot>
     <screenshot>

@@ -263,7 +263,7 @@ pub fn sarif(project: &Path, profile: &Profile, findings: &[Finding], files: usi
                 "name": "RustPHP",
                 "fullName": "RustPHP inspections",
                 "version": crate::help::VERSION,
-                "informationUri": "https://github.com/rustphp/rustphp",
+                "informationUri": rustphp_core::identity::REPOSITORY_URL,
                 "rules": rule_json,
             }},
             "originalUriBaseIds": {"PROJECT_DIR": {"uri": folder_uri(project)}},

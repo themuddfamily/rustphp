@@ -2,7 +2,7 @@
 # a copy of the repository with this file as snap/snapcraft.yaml and runs snapcraft there,
 # so `source: .` below is the repository root.
 #
-# Classic confinement: the IDE runs the Python interpreters, virtual environments, Git,
+# Classic confinement: the IDE runs the PHP interpreters, Composer, Git,
 # shells and other tools installed on the computer and edits projects anywhere, which a
 # strictly confined snap cannot do. Classic snaps need a manual review before the Snap
 # Store publishes them; locally, install with `sudo snap install --classic --dangerous`.
@@ -11,12 +11,13 @@
 # so it runs on systems at least as new as the core22 build base (glibc 2.35, Ubuntu 22.04).
 name: rustphp
 title: RustPHP
-summary: Python IDE written in Rust
+summary: PHP IDE written in Rust
 description: |
-  RustPHP is a Python IDE modelled on PyCharm, written from scratch in Rust: an editor with
-  Python code insight (completion, navigation, inspections, refactorings), run, debug and
-  test tool windows, Git integration, a terminal, a Python Console and Jupyter notebooks.
-  It uses the Python interpreters and tools installed on your computer.
+  RustPHP is a PHP IDE modelled on rustphp, written from scratch in Rust: an editor with
+  PHP code insight (completion, navigation, inspections, refactorings), Composer, Blade and
+  Twig support, run, debug and test tool windows, Git integration and a terminal.
+  It uses the PHP interpreters and tools installed on your computer. `rustphp.pstorm`
+  (or `sudo snap alias rustphp.pstorm pstorm`) runs it under rustphp's launcher name.
 adopt-info: rustphp
 base: core24
 confinement: classic
@@ -31,6 +32,8 @@ apps:
     command: bin/rustphp
     desktop: usr/share/applications/rustphp.desktop
     common-id: dev.rustphp.RustPHP
+  pstorm:
+    command: bin/rustphp
 
 parts:
   rustphp:
@@ -64,6 +67,8 @@ parts:
       strip --strip-debug "$CRAFT_PART_INSTALL/bin/rustphp"
       install -Dm644 packaging/linux/rustphp.desktop "$CRAFT_PART_INSTALL/usr/share/applications/rustphp.desktop"
       install -Dm644 packaging/linux/rustphp.svg "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/scalable/apps/rustphp.svg"
+      cp -R packaging/linux/icons/hicolor/. "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/"
+      install -Dm644 packaging/linux/rustphp-mime.xml "$CRAFT_PART_INSTALL/usr/share/mime/packages/rustphp.xml"
       install -Dm644 packaging/linux/dev.rustphp.RustPHP.metainfo.xml "$CRAFT_PART_INSTALL/usr/share/metainfo/dev.rustphp.RustPHP.metainfo.xml"
 
 lint:

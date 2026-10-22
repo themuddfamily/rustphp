@@ -16,8 +16,8 @@
 # (build-flatpak.sh --sources-only does this). The file is not committed.
 #
 # Sandbox: the IDE edits projects anywhere (--filesystem=host) and talks to the network
-# (update check, PyPI, AI Assistant, Git remotes). Python, Git and the terminal shell come
-# from the Flatpak runtime; to run the host's interpreters and tools, point RustPHP at a
+# (update check, Packagist, AI Assistant, Git remotes). Git and the terminal shell come from
+# the Flatpak runtime; to run the host's PHP interpreters and Composer, point RustPHP at a
 # wrapper that calls `flatpak-spawn --host` (allowed by --talk-name=org.freedesktop.Flatpak).
 # For a Flathub submission, replace the `dir` source with a `git` source (url + tag + commit).
 id: dev.rustphp.RustPHP
@@ -70,11 +70,17 @@ modules:
       - cargo --offline build --release --locked -p rustphp --features native-web-preview
       # flatpak-builder strips the binary and moves its debug info to the .Debug extension.
       - install -Dm755 target/release/rustphp /app/bin/rustphp
+      - install -Dm755 packaging/linux/pstorm /app/bin/pstorm
       - install -Dm644 THIRD-PARTY-NOTICES.txt /app/share/doc/rustphp/THIRD-PARTY-NOTICES.txt
       # Exported files must carry the application id in their names.
       - install -Dm644 packaging/linux/rustphp.desktop /app/share/applications/dev.rustphp.RustPHP.desktop
-      - desktop-file-edit --set-icon=dev.rustphp.RustPHP /app/share/applications/dev.rustphp.RustPHP.desktop
+      # RustPHP names its windows after FLATPAK_ID inside the sandbox (WM_CLASS / Wayland app_id).
+      - desktop-file-edit --set-icon=dev.rustphp.RustPHP --set-key=StartupWMClass --set-value=dev.rustphp.RustPHP /app/share/applications/dev.rustphp.RustPHP.desktop
       - install -Dm644 packaging/linux/rustphp.svg /app/share/icons/hicolor/scalable/apps/dev.rustphp.RustPHP.svg
+      - >-
+        for n in 16 22 24 32 48 64 128 256 512; do
+        install -Dm644 packaging/linux/icons/hicolor/${n}x${n}/apps/rustphp.png
+        /app/share/icons/hicolor/${n}x${n}/apps/dev.rustphp.RustPHP.png; done
       - install -Dm644 packaging/linux/rustphp-mime.xml /app/share/mime/packages/dev.rustphp.RustPHP.xml
       - install -Dm644 packaging/linux/dev.rustphp.RustPHP.metainfo.xml /app/share/metainfo/dev.rustphp.RustPHP.metainfo.xml
       - >-

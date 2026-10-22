@@ -30,6 +30,9 @@ if [[ ${RUSTPHP_NO_STRIP:-0} != 1 ]]; then
 fi
 install -m644 THIRD-PARTY-NOTICES.txt "$stage/THIRD-PARTY-NOTICES.txt"
 install -m644 packaging/linux/rustphp.desktop packaging/linux/rustphp.svg packaging/linux/rustphp-mime.xml "$stage/"
-printf '%s\n' '#!/bin/sh' 'exec "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/rustphp" "$@"' > "$stage/charm"
-chmod 755 "$stage/charm"
-tar -C "$stage" -czf "$out/rustphp-$version-linux-$arch.tar.gz" rustphp charm rustphp.desktop rustphp.svg rustphp-mime.xml THIRD-PARTY-NOTICES.txt
+cp -R packaging/linux/icons "$stage/icons"
+# pstorm: rustphp's launcher name, next to rustphp (the system packages' /usr/bin/pstorm
+# runs rustphp from the PATH; this one runs the binary beside it).
+printf '%s\n' '#!/bin/sh' 'exec "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/rustphp" "$@"' > "$stage/pstorm"
+chmod 755 "$stage/pstorm"
+tar -C "$stage" -czf "$out/rustphp-$version-linux-$arch.tar.gz" rustphp pstorm rustphp.desktop rustphp.svg icons rustphp-mime.xml THIRD-PARTY-NOTICES.txt

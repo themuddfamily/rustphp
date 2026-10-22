@@ -1,12 +1,28 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Jupyter notebooks for the shared MIME database. shared-mime-info 2.2 and later define
-     this type already; older systems (Ubuntu 22.04) need it so that file managers offer
-     "Open With RustPHP" for .ipynb files. Installed as /usr/share/mime/packages/rustphp.xml
-     (dev.rustphp.RustPHP.xml in the Flatpak). -->
+<!-- RustPHP's file types for the shared MIME database, so that file managers offer
+     "Open With RustPHP" for them. Installed as /usr/share/mime/packages/rustphp.xml
+     (dev.rustphp.RustPHP.xml in the Flatpak). shared-mime-info already defines
+     application/x-php (*.php, *.php3-5, *.phps) and, since 2.2, text/x-twig; the entries
+     below add the rest, and text/x-twig again for older systems (Ubuntu 22.04).
+     Keep in sync with FILE_ASSOCIATIONS in crates/rustphp-core/src/identity.rs. -->
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
-  <mime-type type="application/x-ipynb+json">
-    <comment>Jupyter Notebook</comment>
+  <mime-type type="application/x-php">
+    <glob pattern="*.phtml"/>
+  </mime-type>
+  <mime-type type="text/x-blade">
+    <comment>Laravel Blade template</comment>
+    <sub-class-of type="application/x-php"/>
+    <!-- Longer than *.php, so it wins for welcome.blade.php. -->
+    <glob pattern="*.blade.php" weight="60"/>
+  </mime-type>
+  <mime-type type="text/x-twig">
+    <comment>Twig template</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.twig"/>
+  </mime-type>
+  <mime-type type="application/x-composer-json">
+    <comment>Composer manifest</comment>
     <sub-class-of type="application/json"/>
-    <glob pattern="*.ipynb"/>
+    <glob pattern="composer.json" weight="60"/>
   </mime-type>
 </mime-info>

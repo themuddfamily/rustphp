@@ -99,6 +99,8 @@ elif ((STRIP)); then
 fi
 install -m 644 packaging/linux/rustphp.desktop "$APPDIR/usr/share/applications/rustphp.desktop"
 install -m 644 packaging/linux/rustphp.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/rustphp.svg"
+cp -R packaging/linux/icons/hicolor/. "$APPDIR/usr/share/icons/hicolor/"
+install -m 755 packaging/linux/pstorm "$APPDIR/usr/bin/pstorm"
 # AppStream metadata for AppImage catalogs (its launchable is rustphp.desktop).
 install -m 644 packaging/linux/dev.rustphp.RustPHP.metainfo.xml "$APPDIR/usr/share/metainfo/dev.rustphp.RustPHP.metainfo.xml"
 # appimagetool wants the desktop file, and the icon named by its Icon= key, in the AppDir root.

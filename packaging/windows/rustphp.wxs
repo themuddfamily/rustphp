@@ -3,8 +3,9 @@
          wix extension add -g WixToolset.UI.wixext/5.0.2
          wix build rustphp.wxs -ext WixToolset.UI.wixext ...
        Features (feature tree in the interactive installer; all optional ones default on):
-         Core              rustphp.exe, notices, install marker, Start menu shortcut (required)
-         FileAssociations  .py/.pyi/.ipynb open with RustPHP
+         Core              rustphp.exe, pstorm.cmd, notices, install marker, Start menu shortcut (required)
+         FileAssociations  .php/.phtml/.twig open with RustPHP (.blade.php is a .php);
+                           RustPHP is offered in "Open with" for .json (composer.json)
          ContextMenu       Explorer "Open with RustPHP" / "Open Folder with RustPHP"
          AddToPath         install folder appended to the user PATH
        Silent installs choose features with the standard ADDLOCAL/REMOVE properties, e.g.
@@ -29,6 +30,8 @@
              file, and the folders it creates under %LOCALAPPDATA% are removed on uninstall. -->
         <Component Id="Executable" Guid="CAE427A3-3768-4B23-91AD-988AC60245D3">
           <File Id="RustPHPExe" Source="$(var.BinDir)\rustphp.exe" />
+          <!-- rustphp's launcher name; on the PATH with the AddToPath feature. -->
+          <File Id="PstormCmd" Source="$(sys.SOURCEFILEDIR)pstorm.cmd" Name="pstorm.cmd" />
           <File Id="ThirdPartyNotices" Source="$(var.Notices)" Name="THIRD-PARTY-NOTICES.txt" />
           <File Id="InstallKind" Source="$(var.Marker)" Name="rustphp-install.kind" />
           <RegistryValue Root="HKCU" Key="Software\RustPHP" Name="InstallKind" Value="msi" Type="string" KeyPath="yes" />
@@ -45,22 +48,28 @@
              are plain HKCU values (not ProgId/Extension, which write HKCR: ICE57). -->
         <Component Id="FileAssociationsReg" Guid="7396366F-F990-4CCC-BC91-E95FA4C46FAC">
           <RegistryValue Root="HKCU" Key="Software\RustPHP" Name="FileAssociations" Value="1" Type="integer" KeyPath="yes" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\.py" Value="RustPHP.Python" Type="string" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\.py" Name="Content Type" Value="text/x-python" Type="string" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\.py\OpenWithProgids" Name="RustPHP.Python" Value="" Type="string" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.Python" Value="Python source" Type="string" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.Python\shell\open" Value="Open with RustPHP" Type="string" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.Python\shell\open\command" Value="&quot;[INSTALLFOLDER]rustphp.exe&quot; &quot;%1&quot;" Type="string" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\.pyi" Value="RustPHP.PythonStub" Type="string" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\.pyi\OpenWithProgids" Name="RustPHP.PythonStub" Value="" Type="string" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.PythonStub" Value="Python type stub" Type="string" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.PythonStub\shell\open" Value="Open with RustPHP" Type="string" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.PythonStub\shell\open\command" Value="&quot;[INSTALLFOLDER]rustphp.exe&quot; &quot;%1&quot;" Type="string" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\.ipynb" Value="RustPHP.Notebook" Type="string" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\.ipynb\OpenWithProgids" Name="RustPHP.Notebook" Value="" Type="string" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.Notebook" Value="Jupyter notebook" Type="string" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.Notebook\shell\open" Value="Open with RustPHP" Type="string" />
-          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.Notebook\shell\open\command" Value="&quot;[INSTALLFOLDER]rustphp.exe&quot; &quot;%1&quot;" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\.php" Value="RustPHP.php" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\.php" Name="Content Type" Value="application/x-php" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\.php\OpenWithProgids" Name="RustPHP.php" Value="" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.php" Value="PHP source file" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.php\shell\open" Value="Open with RustPHP" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.php\shell\open\command" Value="&quot;[INSTALLFOLDER]rustphp.exe&quot; &quot;%1&quot;" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\.phtml" Value="RustPHP.phtml" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\.phtml\OpenWithProgids" Name="RustPHP.phtml" Value="" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.phtml" Value="PHP template" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.phtml\shell\open" Value="Open with RustPHP" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.phtml\shell\open\command" Value="&quot;[INSTALLFOLDER]rustphp.exe&quot; &quot;%1&quot;" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\.twig" Value="RustPHP.twig" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\.twig\OpenWithProgids" Name="RustPHP.twig" Value="" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.twig" Value="Twig template" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.twig\shell\open" Value="Open with RustPHP" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.twig\shell\open\command" Value="&quot;[INSTALLFOLDER]rustphp.exe&quot; &quot;%1&quot;" Type="string" />
+          <!-- composer.json: Windows types files by extension, so .json only gets an
+               "Open with" entry; its default program is left alone. -->
+          <RegistryValue Root="HKCU" Key="Software\Classes\.json\OpenWithProgids" Name="RustPHP.json" Value="" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.json" Value="JSON file (composer.json)" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.json\shell\open" Value="Open with RustPHP" Type="string" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\RustPHP.json\shell\open\command" Value="&quot;[INSTALLFOLDER]rustphp.exe&quot; &quot;%1&quot;" Type="string" />
         </Component>
         <Component Id="ContextMenuReg" Guid="B8A35233-CAE7-488C-904F-AB33E1D2FDA7">
           <RegistryValue Root="HKCU" Key="Software\RustPHP" Name="ContextMenu" Value="1" Type="integer" KeyPath="yes" />
@@ -79,7 +88,7 @@
     </StandardDirectory>
     <Feature Id="Core" Title="RustPHP" Description="The RustPHP IDE, its notices and the Start menu shortcut." Level="1" AllowAbsent="no" AllowAdvertise="no" Display="expand">
       <ComponentRef Id="Executable" />
-      <Feature Id="FileAssociations" Title="File associations" Description="Open .py, .pyi and .ipynb files with RustPHP." Level="1" AllowAdvertise="no">
+      <Feature Id="FileAssociations" Title="File associations" Description="Open .php, .phtml and .twig files with RustPHP and offer it for .json (composer.json)." Level="1" AllowAdvertise="no">
         <ComponentRef Id="FileAssociationsReg" />
         <Level Value="0" Condition="ASSOCIATE_FILES = &quot;0&quot;" />
       </Feature>

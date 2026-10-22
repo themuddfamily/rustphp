@@ -1,6 +1,7 @@
 //! `rustphp install-launcher` and Tools › Create Command-line Launcher…: a small
 //! script on the `PATH` that starts this RustPHP binary, like rustphp's
-//! "Create Command-line Launcher" (`pstorm`).
+//! "Create Command-line Launcher" (`pstorm`). A standard install writes both
+//! `rustphp` and a `pstorm` shim next to it, so rustphp habits and scripts work.
 
 use std::path::{Path, PathBuf};
 
@@ -11,7 +12,16 @@ fn script_name() -> &'static str {
     if cfg!(windows) {
         "rustphp.cmd"
     } else {
-        "rustphp"
+        rustphp_core::identity::LAUNCHER
+    }
+}
+
+/// The `pstorm` shim (rustphp's launcher name) written next to `rustphp`.
+fn shim_name() -> &'static str {
+    if cfg!(windows) {
+        "pstorm.cmd"
+    } else {
+        rustphp_core::identity::PSTORM_SHIM
     }
 }
 
@@ -88,6 +98,9 @@ pub struct Installed {
     pub already_installed: bool,
     /// The script's folder is on the `PATH`.
     pub on_path: bool,
+    /// The `pstorm` shim written (or updated) next to a standard `rustphp` launcher;
+    /// `None` for a custom launcher name or when another program owns that name.
+    pub pstorm: Option<PathBuf>,
 }
 
 impl Installed {
@@ -111,6 +124,12 @@ impl Installed {
                 self.target.display()
             )
         };
+        if let Some(shim) = &self.pstorm {
+            msg.push_str(&format!(
+                "\n{} runs it under rustphp's launcher name.",
+                shim.display()
+            ));
+        }
         if !self.on_path {
             let dir = self
                 .path
@@ -169,12 +188,10 @@ pub fn install_for(given: Option<&Path>, target: &Path, force: bool) -> Result<I
                 replaced: false,
                 already_installed: true,
                 on_path,
+                pstorm: None,
             });
         }
-        let is_launcher = std::fs::read(&path)
-            .map(|b| String::from_utf8_lossy(&b[..b.len().min(4096)]).contains(MARKER))
-            .unwrap_or(false);
-        if !is_launcher && !force {
+        if !is_launcher_script(&path) && !force {
             return Err(format!(
                 "{} exists and is not a RustPHP launcher; use --force to replace it",
                 path.display()
@@ -185,9 +202,36 @@ pub fn install_for(given: Option<&Path>, target: &Path, force: bool) -> Result<I
     let dir = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let tmp = dir.join(format!(".{}.{}.tmp", script_name(), std::process::id()));
+        .unwrap_or(Path::new("."))
+        .to_path_buf();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    write_script(&dir, &path, target)?;
+    // The pstorm shim accompanies a launcher under the standard name only, and never
+    // replaces a file that is not a RustPHP launcher (e.g. a real rustphp's pstorm).
+    let pstorm = (path.file_name() == Some(std::ffi::OsStr::new(script_name())))
+        .then(|| dir.join(shim_name()))
+        .filter(|shim| !shim.exists() || (is_launcher_script(shim) && !same_file(shim, target)))
+        .and_then(|shim| write_script(&dir, &shim, target).ok().map(|()| shim));
+    Ok(Installed {
+        path,
+        target: target.to_path_buf(),
+        replaced,
+        already_installed: false,
+        on_path,
+        pstorm,
+    })
+}
+
+fn is_launcher_script(path: &Path) -> bool {
+    std::fs::read(path)
+        .map(|b| String::from_utf8_lossy(&b[..b.len().min(4096)]).contains(MARKER))
+        .unwrap_or(false)
+}
+
+/// Writes the launcher script for `target` to `path` (in `dir`) atomically.
+fn write_script(dir: &Path, path: &Path, target: &Path) -> Result<(), String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     std::fs::write(&tmp, script_text(target))
         .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     #[cfg(unix)]
@@ -198,17 +242,11 @@ pub fn install_for(given: Option<&Path>, target: &Path, force: bool) -> Result<I
             return Err(format!("cannot make {} executable: {e}", tmp.display()));
         }
     }
-    if let Err(e) = std::fs::rename(&tmp, &path) {
+    if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("cannot write {}: {e}", path.display()));
     }
-    Ok(Installed {
-        path,
-        target: target.to_path_buf(),
-        replaced,
-        already_installed: false,
-        on_path,
-    })
+    Ok(())
 }
 
 /// [`install_for`] this RustPHP.
@@ -312,5 +350,36 @@ mod tests {
             .unwrap()
             .path
             .ends_with(script_name()));
+    }
+
+    #[test]
+    fn standard_launcher_brings_a_pstorm_shim() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("rustphp-bin");
+        std::fs::write(&target, "binary").unwrap();
+        let bin = dir.path().join("bin");
+        let done = install_for(Some(&bin.join("")), &target, false).unwrap();
+        let shim = bin.join(shim_name());
+        assert_eq!(done.pstorm.as_deref(), Some(shim.as_path()));
+        let text = std::fs::read_to_string(&shim).unwrap();
+        assert!(text.contains(MARKER) && text.contains(&target.display().to_string()));
+        assert!(done.describe().contains("rustphp's launcher name"));
+        // Updating keeps it in step.
+        assert!(install_for(Some(&bin), &target, false)
+            .unwrap()
+            .pstorm
+            .is_some());
+        // A custom launcher name gets no shim.
+        let custom = install_for(Some(&bin.join("ide")), &target, false).unwrap();
+        assert!(custom.pstorm.is_none());
+        // Another program called pstorm (a real rustphp) is left alone.
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join(shim_name()), "#!/bin/sh\nexec rustphp \"$@\"\n").unwrap();
+        let kept = install_for(Some(&other), &target, false).unwrap();
+        assert!(kept.pstorm.is_none());
+        assert!(std::fs::read_to_string(other.join(shim_name()))
+            .unwrap()
+            .contains("rustphp"));
     }
 }

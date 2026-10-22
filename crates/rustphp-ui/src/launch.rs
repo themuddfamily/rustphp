@@ -470,11 +470,10 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
     );
     let software_reason = render_mode.software_reason().cloned();
     let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+        viewport: crate::branding::viewport()
             .with_title("RustPHP")
             .with_inner_size([1400.0, 900.0])
-            .with_min_inner_size([640.0, 400.0])
-            .with_app_id("rustphp"),
+            .with_min_inner_size([640.0, 400.0]),
         // Window/panel layout lives next to the settings (per RUSTPHP_CONFIG_DIR),
         // so headless runs with their own config start from a known layout.
         persistence_path: Some(config_dir.join("ui_state")),
