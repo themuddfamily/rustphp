@@ -5,6 +5,7 @@
 //! Certificates, …), Version Control, Plugins. The network and password pages
 //! are in `netsec_ui`.
 
+use super::php_settings_ui::PhpSection;
 use super::*;
 use crate::a11y::AccessibleCombo;
 use crate::a11y::DialogWindow;
@@ -103,8 +104,11 @@ pub(super) enum SettingsPage {
     WindowChrome,
     DataSharing,
     PathVariables,
+    /// Languages & Frameworks › PHP (language level, interpreter, include path, runtime).
+    Php,
     PhpInterpreters,
-    PhpLanguageLevel,
+    /// A PHP page that later phases fill (Composer, Debug, Servers, …).
+    PhpSection(PhpSection),
 }
 
 impl SettingsPage {
@@ -222,8 +226,9 @@ impl SettingsPage {
             SettingsPage::WindowChrome => "Appearance & Behavior › Menus, Toolbars and Window",
             SettingsPage::DataSharing => "Appearance & Behavior › System Settings › Data Sharing",
             SettingsPage::PathVariables => "Appearance & Behavior › Path Variables",
-            SettingsPage::PhpInterpreters => "PHP › CLI Interpreters",
-            SettingsPage::PhpLanguageLevel => "PHP › Language Level",
+            SettingsPage::Php => "Languages & Frameworks › PHP",
+            SettingsPage::PhpInterpreters => "Languages & Frameworks › PHP › CLI Interpreters",
+            SettingsPage::PhpSection(section) => section.title(),
         })
     }
 }
@@ -314,10 +319,32 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
         ],
     ),
     (
-        "PHP",
+        "Languages & Frameworks",
         &[
-            ("CLI Interpreters", SettingsPage::PhpInterpreters),
-            ("Language Level", SettingsPage::PhpLanguageLevel),
+            ("PHP", SettingsPage::Php),
+            ("PHP/CLI Interpreters", SettingsPage::PhpInterpreters),
+            (
+                "PHP/Composer",
+                SettingsPage::PhpSection(PhpSection::Composer),
+            ),
+            ("PHP/Debug", SettingsPage::PhpSection(PhpSection::Debug)),
+            ("PHP/Servers", SettingsPage::PhpSection(PhpSection::Servers)),
+            (
+                "PHP/Test Frameworks",
+                SettingsPage::PhpSection(PhpSection::TestFrameworks),
+            ),
+            (
+                "PHP/Quality Tools",
+                SettingsPage::PhpSection(PhpSection::QualityTools),
+            ),
+            (
+                "PHP/Frameworks",
+                SettingsPage::PhpSection(PhpSection::Frameworks),
+            ),
+            ("PHP/Blade", SettingsPage::PhpSection(PhpSection::Blade)),
+            ("PHP/Twig", SettingsPage::PhpSection(PhpSection::Twig)),
+            ("PHP/Smarty", SettingsPage::PhpSection(PhpSection::Smarty)),
+            ("PHP/Phing", SettingsPage::PhpSection(PhpSection::Phing)),
         ],
     ),
     (
@@ -845,8 +872,9 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::StartupTasks
         | SettingsPage::LiveTemplates
         | SettingsPage::Interpreter
+        | SettingsPage::Php
         | SettingsPage::PhpInterpreters
-        | SettingsPage::PhpLanguageLevel
+        | SettingsPage::PhpSection(_)
         | SettingsPage::ProjectStructure
         | SettingsPage::FileTemplates => false,
     }
@@ -1437,12 +1465,18 @@ impl IdeApp {
                         }
                         ui.label(egui::RichText::new(tr_static(group)).strong().color(theme.text));
                         let mut parent: Option<&str> = None;
+                        // A page that is also the parent of the next ones (PHP › …)
+                        // is the node itself: no separate label.
+                        let mut previous_page: Option<&str> = None;
                         for (name, page) in visible {
                             let (node, leaf) = match name.split_once('/') {
                                 Some((n, l)) => (Some(n), l),
                                 None => (None, *name),
                             };
-                            if let Some(n) = node.filter(|n| Some(*n) != parent) {
+                            if node.is_none() {
+                                previous_page = Some(leaf);
+                            }
+                            if let Some(n) = node.filter(|n| Some(*n) != parent && Some(*n) != previous_page) {
                                 ui.horizontal(|ui| {
                                     // Lines up with the selectable page labels.
                                     ui.add_space(14.0 + ui.spacing().button_padding.x);
@@ -1719,8 +1753,9 @@ impl IdeApp {
                     SettingsPage::WindowChrome => self.window_chrome_settings(ui),
                     SettingsPage::DataSharing => self.data_sharing_settings_page(ui),
                     SettingsPage::PathVariables => self.page_path_variables(ui),
+                    SettingsPage::Php => self.page_php(ui),
                     SettingsPage::PhpInterpreters => self.page_php_interpreters(ui),
-                    SettingsPage::PhpLanguageLevel => self.page_php_language_level(ui),
+                    SettingsPage::PhpSection(section) => self.page_php_section(ui, section),
                 }
             });
         });
