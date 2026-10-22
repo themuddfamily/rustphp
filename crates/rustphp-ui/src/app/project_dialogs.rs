@@ -1816,10 +1816,19 @@ mod clone_tests {
         let cleanup_id =
             finish_abandoned_clone(job.0.take().unwrap(), target.clone(), ClonePrior::Missing);
         retain_files.0.push(cleanup_id);
+        // Wait for the IDE's cleanup task itself, not for the directory to
+        // vanish: git removes its own partial clone when it is signalled,
+        // which can happen while the transport is still being retired.
         let start = Instant::now();
-        while target.exists() && start.elapsed() < Duration::from_secs(20) {
+        while rustphp_core::TaskManager::global().is_running(cleanup_id)
+            && start.elapsed() < Duration::from_secs(20)
+        {
             std::thread::sleep(Duration::from_millis(20));
         }
+        assert!(
+            !rustphp_core::TaskManager::global().is_running(cleanup_id),
+            "the background cleanup finished"
+        );
         assert!(!target.exists(), "the abandoned clone was cleaned up");
         #[cfg(target_os = "linux")]
         assert!(
