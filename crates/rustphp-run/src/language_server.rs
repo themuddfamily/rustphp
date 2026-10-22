@@ -190,7 +190,21 @@ impl Client {
             stamp,
             ready: false,
         };
-        client.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":std::process::id(),"rootUri":root_uri,"workspaceFolders":[{"uri":root_uri,"name":root.file_name().unwrap_or_default().to_string_lossy()}],"capabilities":{"general":{"positionEncodings":["utf-16"]},"workspace":{"workspaceFolders":true,"configuration":true,"applyEdit":false},"textDocument":{"synchronization":{"didSave":true},"completion":{"completionItem":{"snippetSupport":true,"documentationFormat":["plaintext","markdown"]}},"hover":{"contentFormat":["markdown","plaintext"]},"definition":{"linkSupport":true},"publishDiagnostics":{"versionSupport":true},"formatting":{},"codeAction":{"resolveSupport":{"properties":["edit","command"]},"codeActionLiteralSupport":{"codeActionKind":{"valueSet":["quickfix","source.organizeImports","source.fixAll.eslint"]}}},"rename":{"prepareSupport":false}}},"initializationOptions":initialization,"clientInfo":{"name":"RustPHP","version":env!("CARGO_PKG_VERSION")}}})).map_err(io::Error::other)?;
+        client
+            .send(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "processId": std::process::id(),
+                    "rootUri": root_uri,
+                    "workspaceFolders": [{"uri": root_uri, "name": root.file_name().unwrap_or_default().to_string_lossy()}],
+                    "capabilities": client_capabilities(),
+                    "initializationOptions": initialization,
+                    "clientInfo": {"name": "RustPHP", "version": env!("CARGO_PKG_VERSION")}
+                }
+            }))
+            .map_err(io::Error::other)?;
         Ok(client)
     }
     pub fn send(&self, value: Value) -> Result<(), String> {
@@ -245,6 +259,111 @@ impl Drop for Client {
         self.stop();
     }
 }
+/// What the IDE consumes: every feature the shared-document wiring maps onto
+/// an IDE surface (completion, Quick Documentation, Parameter Info,
+/// navigation, Find Usages, Structure, Go to Symbol, Problems, Alt+Enter,
+/// Rename, Reformat, folding, semantic highlighting, inlay hints, hierarchies).
+pub fn client_capabilities() -> Value {
+    let symbol_kinds: Vec<u32> = (1..=26).collect();
+    json!({
+        "general": {"positionEncodings": ["utf-16"]},
+        "workspace": {
+            "workspaceFolders": true,
+            "configuration": true,
+            "applyEdit": false,
+            "symbol": {"symbolKind": {"valueSet": symbol_kinds}},
+            "semanticTokens": {"refreshSupport": false},
+            "inlayHint": {"refreshSupport": false}
+        },
+        "textDocument": {
+            "synchronization": {"didSave": true},
+            "completion": {
+                "completionItem": {
+                    "snippetSupport": true,
+                    "documentationFormat": ["plaintext", "markdown"],
+                    "resolveSupport": {"properties": ["documentation", "detail", "additionalTextEdits"]},
+                    "insertReplaceSupport": true
+                },
+                "completionItemKind": {"valueSet": (1..=25).collect::<Vec<u32>>()}
+            },
+            "hover": {"contentFormat": ["markdown", "plaintext"]},
+            "signatureHelp": {
+                "signatureInformation": {
+                    "documentationFormat": ["markdown", "plaintext"],
+                    "parameterInformation": {"labelOffsetSupport": true},
+                    "activeParameterSupport": true
+                }
+            },
+            "declaration": {"linkSupport": true},
+            "definition": {"linkSupport": true},
+            "typeDefinition": {"linkSupport": true},
+            "implementation": {"linkSupport": true},
+            "references": {},
+            "documentSymbol": {
+                "hierarchicalDocumentSymbolSupport": true,
+                "symbolKind": {"valueSet": symbol_kinds}
+            },
+            "publishDiagnostics": {"versionSupport": true},
+            "formatting": {},
+            "rangeFormatting": {},
+            "codeAction": {
+                "resolveSupport": {"properties": ["edit", "command"]},
+                "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll.eslint"]}}
+            },
+            "rename": {"prepareSupport": false},
+            "foldingRange": {"lineFoldingOnly": true, "rangeLimit": 5000},
+            "semanticTokens": {
+                "requests": {"full": true},
+                "tokenTypes": SEMANTIC_TOKEN_TYPES,
+                "tokenModifiers": SEMANTIC_TOKEN_MODIFIERS,
+                "formats": ["relative"],
+                "multilineTokenSupport": false,
+                "overlappingTokenSupport": false
+            },
+            "inlayHint": {},
+            "callHierarchy": {},
+            "typeHierarchy": {}
+        }
+    })
+}
+/// Standard semantic token types the client understands (LSP 3.17 order).
+pub const SEMANTIC_TOKEN_TYPES: &[&str] = &[
+    "namespace",
+    "type",
+    "class",
+    "enum",
+    "interface",
+    "struct",
+    "typeParameter",
+    "parameter",
+    "variable",
+    "property",
+    "enumMember",
+    "event",
+    "function",
+    "method",
+    "macro",
+    "keyword",
+    "modifier",
+    "comment",
+    "string",
+    "number",
+    "regexp",
+    "operator",
+    "decorator",
+];
+pub const SEMANTIC_TOKEN_MODIFIERS: &[&str] = &[
+    "declaration",
+    "definition",
+    "readonly",
+    "static",
+    "deprecated",
+    "abstract",
+    "async",
+    "modification",
+    "documentation",
+    "defaultLibrary",
+];
 pub fn write_frame(output: &mut impl Write, value: &Value) -> io::Result<()> {
     let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
     if bytes.len() > MAX_FRAME {

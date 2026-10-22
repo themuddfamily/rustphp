@@ -162,6 +162,10 @@ mod intention_actions;
 mod intention_preferences;
 mod intentions_accessibility;
 mod interpreter_management;
+#[cfg(not(feature = "python"))]
+#[path = "app/jupyter_disabled.rs"]
+mod jupyter_disabled;
+#[cfg(feature = "python")]
 mod jupyter_workspace;
 mod keymap_workspace;
 #[cfg(test)]
@@ -200,6 +204,7 @@ mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
 mod php_run_ui;
+mod php_settings_ui;
 mod plugin_runtime;
 mod plugin_scripting;
 mod plugin_vim;
@@ -249,6 +254,7 @@ mod save_pipeline_tests;
 mod save_synchronization;
 mod save_ui;
 mod scheme_editor;
+mod scheme_php_pages;
 mod scientific_ui;
 mod scope_ui;
 #[cfg(test)]
@@ -590,6 +596,21 @@ enum BottomTool {
 }
 
 impl BottomTool {
+    /// Python-only tool windows, absent from the PHP-only build.
+    fn python_only(self) -> bool {
+        matches!(
+            self,
+            BottomTool::PythonConsole
+                | BottomTool::SciView
+                | BottomTool::Packages
+                | BottomTool::ManagePy
+                | BottomTool::Concurrency
+        )
+    }
+    /// Whether this build offers the tool window.
+    fn available(self) -> bool {
+        crate::PYTHON || !self.python_only()
+    }
     /// The tool window title in the UI language.
     fn title(self) -> &'static str {
         crate::i18n::tr_static(self.stable_name())
@@ -1029,6 +1050,7 @@ pub struct IdeApp {
     /// Interpreter docstrings and the External Documentation link.
     docs: code_insight::DocsState,
     /// Last time a notebook model was written into its document.
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     notebook_synced: f64,
     /// Cached step definitions: (time, definitions).
     step_defs_cache: Option<(f64, Vec<rustphp_gherkin::StepDef>)>,
@@ -1493,11 +1515,10 @@ impl IdeApp {
             })
             .collect();
         let preferred = ws.interpreter.clone();
-        let rx = rustphp_project::interpreter::discovery_receiver(
-            Some(root.clone()),
-            trusted,
-            preferred,
-        );
+        // The PHP-only build never probes for Python interpreters.
+        let rx = crate::PYTHON.then(|| {
+            rustphp_project::interpreter::discovery_receiver(Some(root.clone()), trusted, preferred)
+        });
         let git = GitRepo::discover(&root);
         self.db_panel.database_project_changed(&root);
         self.project = Some(Project {
@@ -1507,7 +1528,7 @@ impl IdeApp {
             run_configs,
             interpreters: Vec::new(),
             interpreter: None,
-            interpreter_rx: Some(rx),
+            interpreter_rx: rx,
             git,
             git_refreshed: -100.0,
             git_branch: None,
@@ -1669,6 +1690,7 @@ impl IdeApp {
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
+        #[cfg(feature = "python")]
         if ext == "ipynb" {
             let loaded = self
                 .file_vfs()
@@ -5404,6 +5426,9 @@ impl IdeApp {
             return;
         }
         let Some(fix) = fixes.get(idx) else { return };
+        if self.web_apply_intention(&fix.title, at) {
+            return;
+        }
         if self.apply_intention_management(idx) {
             return;
         }
@@ -5486,6 +5511,9 @@ impl IdeApp {
 
     /// Ctrl+P / auto: parameter info for the call around the caret.
     fn update_param_info(&mut self, explicit: bool) {
+        if self.web_signature_help(explicit) {
+            return;
+        }
         self.update_parameter_info(explicit);
     }
 
@@ -5677,6 +5705,7 @@ impl IdeApp {
     }
 
     /// Writes a notebook's model into its document (marks the tab modified).
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     fn sync_notebook_doc(tab: &mut Tab) {
         let Some(nb) = tab.notebook.as_mut() else {
             return;
@@ -5697,6 +5726,10 @@ impl IdeApp {
         }
     }
 
+    #[cfg(not(feature = "python"))]
+    fn notebook_area(&mut self, _ui: &mut egui::Ui, _i: usize) {}
+
+    #[cfg(feature = "python")]
     fn notebook_area(&mut self, ui: &mut egui::Ui, i: usize) {
         if !self.builtin_plugin_enabled("jupyter") {
             ui.label("Jupyter is disabled in Plugins. Use Source to edit this notebook as JSON.");
@@ -6124,6 +6157,11 @@ impl IdeApp {
     // ----- actions -----------------------------------------------------------
 
     fn handle_action(&mut self, action: Action, ctx: &egui::Context) {
+        if !action.available() {
+            // Python-only commands (keymaps, macros, plugins) in the PHP-only build.
+            self.set_status(format!("{} is not available in this build", action.text()));
+            return;
+        }
         if self.project_safe_mode()
             && matches!(
                 action,
@@ -7126,6 +7164,7 @@ impl IdeApp {
             TypeHierarchy => self.show_hierarchy(HierarchyKind::Subtypes),
             MethodHierarchy => self.show_hierarchy(HierarchyKind::Method),
             CallHierarchy => self.show_hierarchy(HierarchyKind::Callers),
+            GotoImplementation if self.web_implementation() => {}
             GotoImplementation => {
                 self.sync_analysis_now();
                 let Some(i) = self.active else { return };
@@ -8020,6 +8059,9 @@ impl IdeApp {
         let mut pending: Vec<Action> = Vec::new();
         let km = self.keymap.clone();
         let item = |ui: &mut egui::Ui, pending: &mut Vec<Action>, a: Action| {
+            if !a.available() {
+                return;
+            }
             let shortcut = km.shortcut_text(a);
             let btn = egui::Button::new(a.text()).shortcut_text(shortcut);
             if ui.add(btn).clicked() {
@@ -8235,13 +8277,15 @@ impl IdeApp {
             });
             ui.menu_button("Run", |ui| {
                 if crate::custom_menus::render(ui,"main.run",|ui,a|item(ui,&mut pending,a)){return;}
-                if ui.add_enabled(!self.project_safe_mode(), egui::Button::new(crate::i18n::tr_static("Attach to Local Python Process…"))).clicked(){self.debug_panel.discover_python_processes(self.project.as_ref().and_then(|project|project.interpreter.as_ref()).map(|interpreter|interpreter.path.as_path()));self.bottom=Some(BottomTool::Debug);ui.close();}
+                if crate::PYTHON && ui.add_enabled(!self.project_safe_mode(), egui::Button::new(crate::i18n::tr_static("Attach to Local Python Process…"))).clicked(){self.debug_panel.discover_python_processes(self.project.as_ref().and_then(|project|project.interpreter.as_ref()).map(|interpreter|interpreter.path.as_path()));self.bottom=Some(BottomTool::Debug);ui.close();}
                 if ui.add_enabled(self.debug.as_ref().is_some_and(|session|session.is_stopped()),egui::Button::new(crate::i18n::tr_static("Force Run to Cursor")).shortcut_text("Ctrl+Alt+F9")).clicked(){self.debugger_force_run_to_cursor();ui.close();}
 
                 for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::ChooseRunConfiguration, Action::ChooseDebugConfiguration, Action::Rerun, Action::RunAnything, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests, Action::RunDoctests, Action::RunWithCoverage, Action::ProfileRun, Action::RunWithConcurrencyDiagram, Action::RestartDebug, Action::ToggleTemporaryLineBreakpoint, Action::MuteBreakpoints, Action::SmartStepInto, Action::RunToCursor, Action::JumpToCursor, Action::ShowExecutionPoint, Action::QuickEvaluateExpression] {
                     item(ui, &mut pending, a);
                 }
-                ui.separator();
+                if crate::PYTHON {
+                    ui.separator();
+                }
                 for a in [Action::ExecuteInConsole, Action::RunFileInConsole, Action::RunCell, Action::RunCellAndAdvance, Action::RunCellsAbove, Action::DebugCell] {
                     item(ui, &mut pending, a);
                 }
@@ -8256,13 +8300,13 @@ impl IdeApp {
                 item(ui,&mut pending,Action::DataFileTools);
                 item(ui, &mut pending, Action::Frameworks);
                 item(ui, &mut pending, Action::AnalyzeStackTrace);
-                ui.menu_button("Python formatters", |ui| {
+                if crate::PYTHON { ui.menu_button("Python formatters", |ui| {
                     for (label, tool) in [("Black", "black"), ("Ruff", "ruff"), ("isort", "isort"), ("autopep8", "autopep8"), ("yapf", "yapf")] {
                         if ui.button(crate::i18n::tr_static(label)).clicked() { self.start_external_formatter(tool, false); ui.close(); }
                     }
                     ui.separator();
                     if ui.button(crate::i18n::tr_static("Import Ruff diagnostics")).clicked() { self.start_external_formatter("ruff", true); ui.close(); }
-                });
+                }); }
                 for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest] {
                     item(ui, &mut pending, a);
                 }

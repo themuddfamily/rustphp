@@ -1393,6 +1393,9 @@ pub struct SearchEverywhere {
     provider_buffers: HashMap<PathBuf, String>,
     git_limit: usize,
     abbreviation: String,
+    /// `workspace/symbol` results of a language server for the query they
+    /// answer (Go to Class / Go to Symbol in files the index does not cover).
+    language_server_symbols: (String, Vec<NavItem>),
 }
 
 impl NavItem {
@@ -1470,11 +1473,58 @@ impl Default for SearchEverywhere {
             provider_buffers: HashMap::new(),
             git_limit: 100,
             abbreviation: String::new(),
+            language_server_symbols: (String::new(), Vec::new()),
         }
     }
 }
 
 impl SearchEverywhere {
+    /// The query a language-server symbol search should run for: Go to Class,
+    /// Go to Symbol and All with a non-empty query.
+    pub fn symbol_query(&self) -> Option<&str> {
+        (self.visible
+            && matches!(
+                self.tab,
+                EverywhereTab::All | EverywhereTab::Classes | EverywhereTab::Symbols
+            ))
+        .then_some(self.query.trim())
+        .filter(|query| !query.is_empty())
+    }
+    /// Installs language-server symbols found for `query`
+    /// (`(name, container, path, line, kind)`); the list is recomputed.
+    pub fn set_language_server_symbols(
+        &mut self,
+        query: String,
+        symbols: Vec<(String, String, PathBuf, usize, Option<SymbolKind>)>,
+    ) {
+        let items = symbols
+            .into_iter()
+            .take(SYMBOL_LIMIT)
+            .map(|(name, container, path, line, kind)| NavItem::Symbol {
+                score: everywhere_features::match_score(&name, &query).unwrap_or(0) + 15,
+                name,
+                detail: String::new(),
+                path,
+                line,
+                kind,
+                container,
+                location: String::new(),
+            })
+            .collect();
+        self.language_server_symbols = (query, items);
+        self.last_query = "\0".into();
+    }
+    #[cfg(test)]
+    pub fn language_server_symbol_names(&self) -> Vec<String> {
+        self.language_server_symbols
+            .1
+            .iter()
+            .filter_map(|item| match item {
+                NavItem::Symbol { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
     pub fn open(&mut self, tab: EverywhereTab) {
         self.visible = true;
         self.tab = tab;
@@ -1561,7 +1611,7 @@ impl SearchEverywhere {
                 }
             }
             if tab == EverywhereTab::Actions {
-                for a in Action::ALL.iter().take(60) {
+                for a in Action::ALL.iter().filter(|a| a.available()).take(60) {
                     items.push(NavItem::Action {
                         action: *a,
                         score: 0,
@@ -1650,6 +1700,31 @@ impl SearchEverywhere {
             } else {
                 &[]
             };
+            if self.language_server_symbols.0 == q {
+                for item in &self.language_server_symbols.1 {
+                    let NavItem::Symbol {
+                        name,
+                        path,
+                        line,
+                        kind,
+                        ..
+                    } = item
+                    else {
+                        continue;
+                    };
+                    if classes_only && *kind != Some(SymbolKind::Class) {
+                        continue;
+                    }
+                    // The index already lists this definition.
+                    if items.iter().any(|existing| {
+                        matches!(existing, NavItem::Symbol { name: n, path: p, line: l, .. }
+                            if n == name && p == path && l == line)
+                    }) {
+                        continue;
+                    }
+                    items.push(item.clone());
+                }
+            }
             for (name, detail, path, line) in scanned
                 .iter()
                 .filter(|s| !unsaved.contains(&s.2))
@@ -1674,7 +1749,7 @@ impl SearchEverywhere {
             }
         }
         if !q.is_empty() && matches!(tab, EverywhereTab::All | EverywhereTab::Actions) {
-            for a in Action::ALL {
+            for a in Action::ALL.iter().filter(|a| a.available()) {
                 let text = a.text();
                 // In a translated UI the English name finds the action too.
                 let english = (text != a.english_text())

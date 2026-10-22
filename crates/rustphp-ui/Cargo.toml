@@ -7,6 +7,11 @@ rust-version.workspace = true
 description = "RustPHP IDE: ui"
 
 [features]
+default = ["python"]
+# Python-only subsystems (PyCharm heritage): Jupyter notebooks, the bundled
+# typeshed stubs and every Python tool window, settings page, action, file
+# template and interpreter widget. The `rustphp` binary leaves it off.
+python = ["dep:rustphp-notebook", "rustphp-semantic/typeshed"]
 # Genuine embedded WebView: WebView2 / WKWebView / WebKitGTK (X11 child hosting).
 native-web-preview = ["dep:wry", "dep:gtk"]
 
@@ -43,7 +48,7 @@ rustphp-grammar.workspace = true
 rustphp-docker.workspace = true
 rustphp-ai.workspace = true
 rustphp-emmet.workspace = true
-rustphp-notebook.workspace = true
+rustphp-notebook = { workspace = true, optional = true }
 rustphp-deploy.workspace = true
 rustphp-gherkin.workspace = true
 rustphp-spell.workspace = true

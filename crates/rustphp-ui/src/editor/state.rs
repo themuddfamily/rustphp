@@ -42,6 +42,8 @@ struct ProseFindings {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
     Python,
+    /// PHP source (`.php`, `.phtml`, …), highlighted by the native PHP lexer.
+    Php,
     PlainText,
     Markdown,
     Json,
@@ -128,6 +130,15 @@ impl Language {
         if ext == "feature" {
             return Language::Gherkin;
         }
+        // Blade (`.blade.php`) and Twig are template languages, not PHP: they
+        // stay `Other` so a TextMate grammar (or a future native template
+        // highlighter) can claim them.
+        if name.to_ascii_lowercase().ends_with(".blade.php") || ext == "twig" {
+            return Language::Other;
+        }
+        if rustphp_syntax::php::PHP_FILE_EXTENSIONS.contains(&ext.as_str()) {
+            return Language::Php;
+        }
         // HTML/text files inside a `templates` folder are template files (Flask/Django convention).
         if matches!(ext.as_str(), "html" | "htm" | "xml" | "txt")
             && path
@@ -174,6 +185,7 @@ impl Language {
     pub fn display_name(self) -> &'static str {
         match self {
             Language::Python => "Python",
+            Language::Php => "PHP",
             Language::PlainText => "Plain text",
             Language::Markdown => "Markdown",
             Language::Json => "JSON",
@@ -221,7 +233,7 @@ impl Language {
             | Language::DotEnv
             | Language::Makefile
             | Language::Properties => Some("#"),
-            Language::JavaScript => Some("//"),
+            Language::JavaScript | Language::Php => Some("//"),
             Language::Sql => Some("--"),
             _ => None,
         }
@@ -232,7 +244,9 @@ impl Language {
     pub fn block_comment(self) -> Option<(&'static str, &'static str)> {
         match self {
             Language::Html | Language::Markdown => Some(("<!--", "-->")),
-            Language::Css | Language::JavaScript | Language::Sql => Some(("/*", "*/")),
+            Language::Css | Language::JavaScript | Language::Sql | Language::Php => {
+                Some(("/*", "*/"))
+            }
             Language::Template => Some(("{#", "#}")),
             _ => None,
         }
@@ -464,6 +478,8 @@ pub struct EditorState {
     /// Ruff results belong to this exact immutable document version.
     pub external_diagnostics: Option<(u64, Vec<Diagnostic>)>,
     pub plugin_diagnostics: Option<(u64, Vec<Diagnostic>)>,
+    /// Language-server results (see [`ExternalInsight`]).
+    pub external: ExternalInsight,
     /// Inlay hints for `semantic_version` (sorted by offset).
     pub inlay_hints: Vec<rustphp_semantic::features::InlayHint>,
     /// Quick fixes per diagnostic range (parallel to `extra_diagnostics` entries that have fixes).
@@ -557,6 +573,7 @@ impl EditorState {
             inspection_level: Default::default(),
             external_diagnostics: None,
             plugin_diagnostics: None,
+            external: ExternalInsight::default(),
             inlay_hints: Vec::new(),
             quick_fixes: Vec::new(),
             prose_findings: None,
@@ -1159,6 +1176,7 @@ impl EditorState {
                     &self.doc.text(),
                 ),
                 Language::Sql => rustphp_highlight::highlight_for("sql", &self.doc.text()),
+                Language::Php => rustphp_highlight::highlight_php(&self.doc.text()),
                 Language::Rst => rustphp_highlight::highlight_for("rst", &self.doc.text()),
                 Language::Dockerfile => {
                     rustphp_highlight::highlight_for("dockerfile", &self.doc.text())
@@ -1214,6 +1232,7 @@ impl EditorState {
                 spans
             };
             let spans = apply_overlay(spans, self.injected_highlights());
+            let spans = apply_overlay(spans, self.external_highlight_spans());
             let spans = apply_overlay(spans, super::preferences::keywords(self));
             self.highlight = Some((version, spans));
         }
@@ -1239,6 +1258,18 @@ impl EditorState {
                 let mut spans = tm.spans(&self.doc, first, last);
                 if self.rainbow_brackets {
                     spans = apply_overlay(spans, tm.rainbow_overlay(&self.doc, first, last));
+                }
+                if self.external.highlights.is_some() {
+                    let lines = self.doc.line_range(first).start()
+                        ..=self
+                            .doc
+                            .line_range(last.min(self.doc.line_count().saturating_sub(1)))
+                            .end();
+                    let mut external = self.external_highlight_spans();
+                    external.retain(|span| {
+                        lines.contains(&span.range.start()) && lines.contains(&span.range.end())
+                    });
+                    spans = apply_overlay(spans, external);
                 }
                 return (spans, !done);
             }
@@ -1401,6 +1432,7 @@ impl EditorState {
         self.quick_fixes.clear();
         self.prose_findings = None;
         self.inlay_hints.clear();
+        self.external = ExternalInsight::default();
         self.redetect_indent();
     }
 
@@ -1520,10 +1552,61 @@ impl EditorState {
                     doc.line_of(off)
                 })
             };
+            let mut folds = folds;
+            merge_external_folds(&self.doc, &self.external, &mut folds);
             self.syntax = Some((version, parse, folds));
             self.syntax_text = text;
         }
         self.sync_fold_markers();
+    }
+
+    /// Folding ranges from a language server, by line: `(first, last)` hides
+    /// lines `first+1..=last`. They also apply to later versions (re-anchored
+    /// on the same lines) until the server sends new ones, so typing does not
+    /// drop folded regions.
+    pub fn set_external_folds(&mut self, folds: Vec<LineFold>) {
+        self.external.folds = Some((self.doc.identity(), folds));
+        // Recomputed with the server regions (for non-Python files the
+        // syntax tree is empty, so this is cheap).
+        self.syntax = None;
+        self.syntax_job = None;
+        self.ensure_syntax();
+    }
+
+    /// Semantic-token spans for document version `version`; drawn over the
+    /// lexical highlighting (moved through later edits until replaced).
+    pub fn set_external_highlights(&mut self, version: u64, spans: Vec<Span>) {
+        self.external.highlights = Some((self.doc.identity(), version, spans));
+        self.highlight = None;
+    }
+
+    /// Outline (document symbols) for the Structure view and File Structure popup.
+    pub fn set_external_structure(&mut self, items: Vec<StructureItem>) {
+        self.external.structure = Some((self.doc.identity(), items));
+    }
+
+    fn external_highlight_spans(&self) -> Vec<Span> {
+        let Some((document, version, spans)) = &self.external.highlights else {
+            return Vec::new();
+        };
+        if *document != self.doc.identity() {
+            return Vec::new();
+        }
+        if *version == self.doc.version() {
+            return spans.clone();
+        }
+        let Some(steps) = self.doc.changes_since(*version) else {
+            return Vec::new();
+        };
+        spans
+            .iter()
+            .filter_map(|span| {
+                Some(Span {
+                    range: map_range_through_edits(span.range, &steps)?,
+                    tag: span.tag,
+                })
+            })
+            .collect()
     }
 
     /// Whether the file is a large Python one, reparsed off the UI thread for
@@ -1982,6 +2065,22 @@ impl EditorState {
     }
 
     pub fn structure(&mut self) -> Vec<StructureItem> {
+        if let Some((document, items)) = &self.external.structure {
+            if *document == self.doc.identity() {
+                // Possibly a version behind: clamp to the current text.
+                let len = self.doc.len();
+                let clamp =
+                    |range: TextRange| TextRange::new(range.start().min(len), range.end().min(len));
+                return items
+                    .iter()
+                    .map(|item| StructureItem {
+                        range: clamp(item.range),
+                        name_range: clamp(item.name_range),
+                        ..item.clone()
+                    })
+                    .collect();
+            }
+        }
         if self.language != Language::Python && self.language != Language::Cython {
             if usize::from(self.doc.len()) > 2 * 1024 * 1024 || self.is_large_file() {
                 return Vec::new();
@@ -2980,6 +3079,44 @@ fn map_spans_through_edits(spans: &[Span], steps: &[Vec<rustphp_text::Edit>]) ->
 /// Layers `overlay` (non-overlapping spans) over sorted, non-overlapping `base`
 /// spans: base spans are cut where an overlay covers them, and overlays in
 /// uncolored gaps are inserted as well.
+/// A fold by lines: `(first, last, placeholder)` hides lines `first+1..=last`.
+pub type LineFold = (usize, usize, String);
+
+/// Language-server code insight for one document, keyed by document identity
+/// so a reloaded document never shows another one's results.
+#[derive(Clone, Debug, Default)]
+pub struct ExternalInsight {
+    folds: Option<(rustphp_text::DocumentId, Vec<LineFold>)>,
+    highlights: Option<(rustphp_text::DocumentId, u64, Vec<Span>)>,
+    structure: Option<(rustphp_text::DocumentId, Vec<StructureItem>)>,
+}
+
+fn merge_external_folds(doc: &Document, external: &ExternalInsight, regions: &mut Vec<FoldRegion>) {
+    let Some((document, folds)) = &external.folds else {
+        return;
+    };
+    if *document != doc.identity() {
+        return;
+    }
+    let lines = doc.line_count();
+    for (first, last, placeholder) in folds.iter().take(5000) {
+        let (first, last) = (*first, (*last).min(lines.saturating_sub(1)));
+        if last <= first || regions.iter().any(|region| region.first_line == first) {
+            continue;
+        }
+        let start = doc.line_range(first).end();
+        let end = doc.line_range(last).end();
+        regions.push(FoldRegion {
+            range: TextRange::new(start, end.max(start)),
+            first_line: first,
+            last_line: last,
+            placeholder: placeholder.clone(),
+            kind: FoldKind::Region,
+        });
+    }
+    regions.sort_by_key(|region| (region.first_line, std::cmp::Reverse(region.last_line)));
+}
+
 fn apply_overlay(base: Vec<Span>, mut overlay: Vec<Span>) -> Vec<Span> {
     if overlay.is_empty() {
         return base;
@@ -3287,5 +3424,53 @@ mod doctest_injection_tests {
             Some(rustphp_highlight::HighlightTag::Keyword)
         );
         assert_eq!(state.doc.text().as_str(), source);
+    }
+}
+
+#[cfg(test)]
+mod php_language_tests {
+    use super::*;
+
+    #[test]
+    fn php_extensions_map_to_php_but_templates_do_not() {
+        for name in [
+            "a.php", "B.PHP", "v.phtml", "x.php3", "x.php4", "x.php5", "x.php7", "x.php8",
+            "x.phps", "lib.inc",
+        ] {
+            assert_eq!(
+                Language::from_path(Path::new(name)),
+                Language::Php,
+                "{name}"
+            );
+        }
+        for name in ["welcome.blade.php", "base.html.twig", "page.twig"] {
+            assert_eq!(
+                Language::from_path(Path::new(name)),
+                Language::Other,
+                "{name}"
+            );
+        }
+        assert_eq!(Language::Php.line_comment(), Some("//"));
+        assert_eq!(Language::Php.block_comment(), Some(("/*", "*/")));
+        assert_eq!(Language::Php.display_name(), "PHP");
+    }
+
+    #[test]
+    fn opened_php_files_are_highlighted_by_the_native_lexer() {
+        let mut state = EditorState::new(
+            rustphp_text::Document::new("<?php\nfunction f($x) { return $this; }\n"),
+            Some("/p/a.php".into()),
+        );
+        assert_eq!(state.language, Language::Php);
+        let tags: Vec<HighlightTag> = state.highlight_spans().iter().map(|s| s.tag).collect();
+        for tag in [
+            HighlightTag::PhpTag,
+            HighlightTag::PhpKeyword,
+            HighlightTag::PhpFunction,
+            HighlightTag::PhpParameter,
+            HighlightTag::PhpThis,
+        ] {
+            assert!(tags.contains(&tag), "{tag:?} in {tags:?}");
+        }
     }
 }

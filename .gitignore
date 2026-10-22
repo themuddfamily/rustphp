@@ -8,3 +8,4 @@
 /packaging/linux/flatpak/cargo-sources.json
 /qa/target
 /qa/fuzz/target
+__pycache__/

@@ -144,6 +144,28 @@ impl ColorScheme {
         }
     }
 
+    /// Style of a rustphp `PHP_*` attribute key (see [`crate::PHP_ATTRIBUTE_KEYS`]).
+    pub fn php_attribute_style(&self, key: &str) -> Option<TextStyle> {
+        crate::PHP_ATTRIBUTE_KEYS
+            .iter()
+            .find(|(name, _, _)| *name == key)
+            .map(|(_, tag, _)| self.style(*tag))
+    }
+
+    pub fn set_php_attribute_style(&mut self, key: &str, style: TextStyle) -> bool {
+        match crate::PHP_ATTRIBUTE_KEYS
+            .iter()
+            .find(|(name, _, _)| *name == key)
+        {
+            Some((_, tag, _)) => {
+                self.inherits.remove(tag);
+                self.styles.insert(*tag, style);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn inherit_style(&mut self, tag: HighlightTag, parent: HighlightTag) -> bool {
         if tag == parent {
             return false;
@@ -262,6 +284,12 @@ impl ColorScheme {
                         | (self.editor.foreground.2 as u32),
                 );
                 value.italic = true;
+                value
+            }
+            None if crate::php_keys::php_fallback(tag).is_some() => {
+                let (parent, italic) = crate::php_keys::php_fallback(tag).unwrap();
+                let mut value = self.style(parent);
+                value.italic |= italic;
                 value
             }
             None => {
@@ -424,6 +452,7 @@ impl ColorScheme {
             context_colors: BTreeMap::new(),
         };
         crate::python_defaults::apply(&mut scheme, "Darcula");
+        crate::php_keys::apply_defaults(&mut scheme, "Darcula");
         scheme
     }
 
@@ -544,6 +573,7 @@ impl ColorScheme {
             context_colors: BTreeMap::new(),
         };
         crate::python_defaults::apply(&mut scheme, "IntelliJ Light");
+        crate::php_keys::apply_defaults(&mut scheme, "IntelliJ Light");
         scheme
     }
 
@@ -602,6 +632,7 @@ impl ColorScheme {
         }
         scheme.editor.foreground = Rgb::hex(0xebebeb);
         crate::python_defaults::apply(&mut scheme, "High Contrast");
+        crate::php_keys::apply_defaults(&mut scheme, "High Contrast");
         scheme
     }
 }

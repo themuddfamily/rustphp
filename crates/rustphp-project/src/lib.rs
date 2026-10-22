@@ -13,6 +13,7 @@ mod interpreter_provider_fixture;
 pub mod interpreter_remote;
 pub mod manager_layouts;
 pub mod native_skeleton;
+pub mod php;
 pub mod php_run;
 pub mod probe;
 pub mod project;

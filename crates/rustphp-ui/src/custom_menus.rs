@@ -152,6 +152,10 @@ pub fn render(
     true
 }
 pub fn action_button(ui: &mut egui::Ui, action: Action) -> egui::Response {
+    if !action.available() {
+        // Python-only actions take no space in the PHP-only build.
+        return ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
+    }
     let snapshot = snapshot(ui.ctx());
     let mut button = egui::Button::new(action.text());
     if let Some(snapshot) = snapshot {

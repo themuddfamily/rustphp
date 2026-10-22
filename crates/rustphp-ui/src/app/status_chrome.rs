@@ -84,6 +84,9 @@ impl IdeApp {
     pub(super) fn status_widgets_menu(&mut self, ui: &mut egui::Ui) {
         ui.label("Status Bar Widgets");
         for &(id, label) in rustphp_settings::chrome::STATUS_WIDGETS {
+            if id == "interpreter" && !crate::PYTHON {
+                continue;
+            }
             let mut visible = self.settings.chrome.status_visible(id);
             if ui.checkbox(&mut visible, label).changed() {
                 if visible {
@@ -207,6 +210,10 @@ impl IdeApp {
     }
     fn status_control_available(&self, id: &str) -> bool {
         if !self.settings.chrome.status_visible(id) {
+            return false;
+        }
+        if id == "interpreter" && !crate::PYTHON {
+            // No Python interpreter widget in the PHP-only build.
             return false;
         }
         match id {

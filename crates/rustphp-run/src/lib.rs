@@ -43,3 +43,4 @@ pub use rustphp_project::interpreter_remote::{path_mapping_script, DockerResourc
 pub use streamed::PythonCommand;
 
 pub mod language_server;
+pub mod php_language_server;

@@ -33,6 +33,7 @@ pub mod listing;
 pub mod local;
 pub mod options;
 pub mod paths;
+pub mod php_interpreter;
 mod policy_transport;
 pub mod ssh;
 pub mod ssh_config;

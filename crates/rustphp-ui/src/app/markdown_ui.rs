@@ -886,15 +886,23 @@ impl IdeApp {
             let bytes = if format == "html" {
                 md::html_document(source, file, &self.settings.markdown, true).into_bytes()
             } else {
-                let mut notebook = rustphp_notebook::Notebook::empty();
-                notebook
-                    .cells
-                    .push(rustphp_notebook::Cell::markdown(source));
-                match serde_json::to_vec_pretty(&notebook.to_json()) {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        workspace.message = error.to_string();
-                        return;
+                #[cfg(not(feature = "python"))]
+                {
+                    workspace.message = "Jupyter export is not part of this build".into();
+                    return;
+                }
+                #[cfg(feature = "python")]
+                {
+                    let mut notebook = rustphp_notebook::Notebook::empty();
+                    notebook
+                        .cells
+                        .push(rustphp_notebook::Cell::markdown(source));
+                    match serde_json::to_vec_pretty(&notebook.to_json()) {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            workspace.message = error.to_string();
+                            return;
+                        }
                     }
                 }
             };

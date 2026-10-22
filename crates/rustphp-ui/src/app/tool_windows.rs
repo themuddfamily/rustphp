@@ -45,7 +45,13 @@ fn all_tools() -> Vec<ToolRef> {
     layout::LEFT_TOOLS
         .iter()
         .map(|(tool, _)| ToolRef::Left(*tool))
-        .chain(layout::BOTTOM_TOOLS.iter().copied().map(ToolRef::Bottom))
+        .chain(
+            layout::BOTTOM_TOOLS
+                .iter()
+                .copied()
+                .filter(|tool| tool.available())
+                .map(ToolRef::Bottom),
+        )
         .chain([ToolRef::Ai, ToolRef::Learn])
         .collect()
 }
@@ -165,7 +171,11 @@ impl IdeApp {
         if self.tool_window_has_frame_host() {
             Vec::new()
         } else {
-            layout::BOTTOM_TOOLS.to_vec()
+            layout::BOTTOM_TOOLS
+                .iter()
+                .copied()
+                .filter(|tool| tool.available())
+                .collect()
         }
     }
     /// Programmatic activation uses the same selected slot as stripes and tabs.

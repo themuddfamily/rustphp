@@ -255,3 +255,37 @@ fn default_http_section_header_is_literal_not_a_velocity_comment() {
         "### Request\nGET https://example.com/\n"
     );
 }
+
+#[test]
+fn python_templates_are_classified_for_the_php_only_build() {
+    let set = generation_defaults(ft::TemplateSet::merged(&Default::default(), None));
+    let python: Vec<_> = set
+        .templates
+        .iter()
+        .filter(|(template, _)| python_template(template))
+        .map(|(template, _)| template.name.as_str())
+        .collect();
+    for name in [
+        "Python File",
+        "Python Stub",
+        "Jupyter Notebook",
+        "setup.py",
+        "pyproject.toml",
+        "requirements.txt",
+    ] {
+        assert!(python.contains(&name), "{name} is a Python template");
+    }
+    for name in [
+        "HTML File",
+        "CSS File",
+        "JavaScript File",
+        "HTTP Request",
+        ".gitignore",
+    ] {
+        assert!(!python.contains(&name), "{name} is language-neutral");
+    }
+    // The python feature decides whether they reach the New menu.
+    let menu = set.new_menu();
+    assert_eq!(menu.contains(&"Python File".to_owned()), crate::PYTHON);
+    assert!(menu.contains(&"HTML File".to_owned()));
+}

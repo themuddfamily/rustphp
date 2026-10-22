@@ -366,7 +366,7 @@ impl IdeApp {
                     egui::ScrollArea::vertical()
                         .max_height(320.0)
                         .show(ui, |ui| {
-                            for action in Action::ALL {
+                            for action in Action::ALL.iter().filter(|a| a.available()) {
                                 if ui.button(action.text()).clicked() {
                                     settings.toolbar.push(Element::Action {
                                         id: action.id().into(),

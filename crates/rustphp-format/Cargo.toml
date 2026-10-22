@@ -18,6 +18,8 @@ similar.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# Python fixtures resolve builtins through the bundled typeshed stubs.
+rustphp-semantic = { workspace = true, features = ["typeshed"] }
 pretty_assertions.workspace = true
 serde.workspace = true
 serde_json.workspace = true

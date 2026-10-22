@@ -9,8 +9,10 @@
 //! by language name.
 
 mod bundled_extra;
+mod php_keys;
 mod python_defaults;
 mod python_keys;
+pub use php_keys::{php_attribute_page, PhpSchemePage, PHP_ATTRIBUTE_KEYS};
 pub use python_keys::PYTHON_ATTRIBUTE_KEYS;
 mod common;
 pub use bundled_extra::{
@@ -128,6 +130,46 @@ pub enum HighlightTag {
     Rainbow6,
     /// Unused imports and local variables (grayed out instead of underlined).
     Unused,
+    // PHP attributes (rustphp `PHP_*` keys, see [`PHP_ATTRIBUTE_KEYS`]).
+    // Each falls back to the generic tag rustphp inherits from.
+    PhpKeyword,
+    PhpTag,
+    PhpVar,
+    PhpThis,
+    PhpVarVar,
+    PhpParameter,
+    PhpPredefined,
+    PhpIdentifier,
+    PhpConstant,
+    PhpClass,
+    PhpInterface,
+    PhpFunction,
+    PhpFunctionCall,
+    PhpMethodCall,
+    PhpStaticMethodCall,
+    PhpField,
+    PhpStaticField,
+    PhpNamedArgument,
+    PhpAttribute,
+    PhpPrimitiveType,
+    PhpString,
+    PhpHeredocContent,
+    PhpHeredocId,
+    PhpExecCommand,
+    PhpEscape,
+    PhpNumber,
+    PhpOperator,
+    PhpConcatenation,
+    PhpBraces,
+    PhpBrackets,
+    PhpParentheses,
+    PhpComma,
+    PhpSemicolon,
+    PhpComment,
+    PhpDocComment,
+    PhpDocTag,
+    PhpDocIdentifier,
+    PhpBadCharacter,
 }
 
 /// A highlighted byte range.
