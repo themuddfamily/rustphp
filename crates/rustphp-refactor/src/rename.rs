@@ -375,7 +375,9 @@ pub fn rename_plan(
     let paired = source_stub_counterparts(db, &sym, project_files);
     for (owner, range) in &paired {
         usages.extend(find_usages(db, owner, range.start(), project_files));
-        usages.push(rustphp_semantic::usages::usage_at(owner, *range, true, true));
+        usages.push(rustphp_semantic::usages::usage_at(
+            owner, *range, true, true,
+        ));
     }
     usages.sort_by_key(|usage| (usage.path.clone(), usage.range.start(), usage.range.end()));
     usages.dedup_by(|a, b| a.path == b.path && a.range == b.range);

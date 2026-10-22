@@ -543,7 +543,10 @@ pub fn keyword_argument_items(
                     if let Some(doc) = &sig.docstring {
                         for (name, _, _) in crate::docstrings::parse(doc).params {
                             if sig.params.iter().any(|parameter| parameter.name == name)
-                                || !name.chars().next().is_some_and(rustphp_core::is_ident_start)
+                                || !name
+                                    .chars()
+                                    .next()
+                                    .is_some_and(rustphp_core::is_ident_start)
                                 || !name.chars().all(rustphp_core::is_ident_continue)
                             {
                                 continue;

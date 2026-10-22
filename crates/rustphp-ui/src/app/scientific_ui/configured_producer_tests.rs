@@ -34,7 +34,11 @@ impl Fixture {
         let temporary = PathBuf::from(std::env::var_os("TMPDIR").unwrap())
             .canonicalize()
             .unwrap();
-        for name in ["RUSTPHP_CONFIG_DIR", "RUSTPHP_SYSTEM_DIR", "RUSTPHP_LOG_DIR"] {
+        for name in [
+            "RUSTPHP_CONFIG_DIR",
+            "RUSTPHP_SYSTEM_DIR",
+            "RUSTPHP_LOG_DIR",
+        ] {
             let path = PathBuf::from(std::env::var_os(name).expect(name));
             assert!(path.is_absolute() && path.starts_with(&temporary));
             std::fs::create_dir_all(&path).unwrap();

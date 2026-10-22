@@ -84,7 +84,12 @@ impl EditorTarget {
     /// Whether the target is still where it was in the document now at
     /// `version` with `text`: unchanged, or every caret's selection or
     /// identifier still reads the same at the same offsets.
-    pub fn still_valid(&self, document: rustphp_text::DocumentId, version: u64, text: &str) -> bool {
+    pub fn still_valid(
+        &self,
+        document: rustphp_text::DocumentId,
+        version: u64,
+        text: &str,
+    ) -> bool {
         if document != self.document {
             return false;
         }

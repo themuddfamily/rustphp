@@ -32,7 +32,9 @@ pub fn run(args: &HttpArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let mut options = rustphp_http::runtime::Options::new(base.into());
     options.timeout = std::time::Duration::from_millis(args.timeout_ms.clamp(1, 300_000));
     options.variables = rustphp_http::load_env(base, &args.environment);
-    options.variables.extend(rustphp_http::file_variables(&text));
+    options
+        .variables
+        .extend(rustphp_http::file_variables(&text));
     options.variables.extend(args.variables.clone());
     let requests = rustphp_http::parse(&text);
     let mut found = false;

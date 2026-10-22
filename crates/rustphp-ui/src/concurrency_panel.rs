@@ -62,7 +62,12 @@ fn phase_color(phase: Phase, theme: &UiTheme) -> Color32 {
     }
 }
 impl ConcurrencyPanel {
-    pub fn start(&mut self, run: ConcurrencyRun, config: rustphp_project::RunConfig, root: PathBuf) {
+    pub fn start(
+        &mut self,
+        run: ConcurrencyRun,
+        config: rustphp_project::RunConfig,
+        root: PathBuf,
+    ) {
         self.log = vec![(format!("$ {}", run.command_line), false)];
         self.run = Some(run);
         self.last_config = Some(config);

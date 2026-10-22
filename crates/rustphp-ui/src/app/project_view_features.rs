@@ -983,7 +983,8 @@ impl IdeApp {
                     let mut edges = Vec::<(PathBuf, PathBuf, TextRange)>::new();
                     for file in &loaded {
                         for binding in &file.scopes.bindings {
-                            let rustphp_semantic::scope::BindingKind::Import(import) = &binding.kind
+                            let rustphp_semantic::scope::BindingKind::Import(import) =
+                                &binding.kind
                             else {
                                 continue;
                             };

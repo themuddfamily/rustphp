@@ -603,7 +603,8 @@ impl HttpPanel {
             ui.horizontal(|ui| {
                 if let Some(request) = &self.last_request {
                     if ui.button("Copy as cURL").clicked() {
-                        ui.ctx().copy_text(rustphp_http::workspace::to_curl(request));
+                        ui.ctx()
+                            .copy_text(rustphp_http::workspace::to_curl(request));
                     }
                     if ui.button("Open in browser").clicked() {
                         events.push(HttpEvent::OpenBrowser(request.url.clone()));

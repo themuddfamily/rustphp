@@ -43,21 +43,22 @@ fn origin(
         Symbol::Name { def, name } => {
             let def = usages::name_origin(&Inferer::new(db), &def);
             if matches!(def.binding().kind, BindingKind::Import(_)) {
-                let candidates: Vec<_> = rustphp_semantic::features::definition_at(db, file, offset)
-                    .into_iter()
-                    .filter_map(|location| {
-                        let owner = db.file_for_path(&location.path)?;
-                        let (_, binding) = owner.scopes.binding_at(location.range.start())?;
-                        (!matches!(binding.kind, BindingKind::Import(_))).then(|| {
-                            (
-                                owner.clone(),
-                                binding.range,
-                                binding.kind.clone(),
-                                binding.name.to_string(),
-                            )
+                let candidates: Vec<_> =
+                    rustphp_semantic::features::definition_at(db, file, offset)
+                        .into_iter()
+                        .filter_map(|location| {
+                            let owner = db.file_for_path(&location.path)?;
+                            let (_, binding) = owner.scopes.binding_at(location.range.start())?;
+                            (!matches!(binding.kind, BindingKind::Import(_))).then(|| {
+                                (
+                                    owner.clone(),
+                                    binding.range,
+                                    binding.kind.clone(),
+                                    binding.name.to_string(),
+                                )
+                            })
                         })
-                    })
-                    .collect();
+                        .collect();
                 if candidates.len() == 1 {
                     return Ok(candidates.into_iter().next().unwrap());
                 }

@@ -1495,7 +1495,8 @@ mod tests {
     #[test]
     fn the_rustphp_gitignore_keeps_only_the_shared_files_committable() {
         // Written with the first project.json into an existing repository.
-        let dir = std::env::temp_dir().join(format!("rustphp-dir-gitignore-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustphp-dir-gitignore-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         rustphp_project::project::ProjectModel::default()

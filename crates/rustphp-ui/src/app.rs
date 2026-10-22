@@ -1489,8 +1489,11 @@ impl IdeApp {
             })
             .collect();
         let preferred = ws.interpreter.clone();
-        let rx =
-            rustphp_project::interpreter::discovery_receiver(Some(root.clone()), trusted, preferred);
+        let rx = rustphp_project::interpreter::discovery_receiver(
+            Some(root.clone()),
+            trusted,
+            preferred,
+        );
         let git = GitRepo::discover(&root);
         self.db_panel.database_project_changed(&root);
         self.project = Some(Project {
@@ -3940,7 +3943,10 @@ impl IdeApp {
         failures
     }
 
-    fn apply_multi(&mut self, r: Result<rustphp_refactor::refactor2::MultiFileRefactoring, String>) {
+    fn apply_multi(
+        &mut self,
+        r: Result<rustphp_refactor::refactor2::MultiFileRefactoring, String>,
+    ) {
         match r {
             Ok(m) => {
                 let ops = m
@@ -6879,8 +6885,9 @@ impl IdeApp {
                     return;
                 };
                 let caret = self.tabs[i].state.primary().head();
-                let r =
-                    rustphp_refactor::refactor2::implement_abstract_methods(&analysis, &file, caret);
+                let r = rustphp_refactor::refactor2::implement_abstract_methods(
+                    &analysis, &file, caret,
+                );
                 self.apply_refactoring(r);
             }
             ConvertToDataclass => {
@@ -6913,7 +6920,8 @@ impl IdeApp {
                     self.set_status("Select a type annotation expression to introduce an alias");
                     return;
                 }
-                let r = rustphp_refactor::refactor2::introduce_type_alias(&file, k.range(), "Alias");
+                let r =
+                    rustphp_refactor::refactor2::introduce_type_alias(&file, k.range(), "Alias");
                 self.apply_refactoring(r);
             }
             InlineTypeAlias => {

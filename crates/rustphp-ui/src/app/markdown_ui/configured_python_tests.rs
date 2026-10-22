@@ -110,7 +110,11 @@ fn configured_markdown_fenced_python_runs_selected_sdk_and_current_snapshot() {
         .collect::<String>();
     assert_eq!(hash, required("RUSTPHP_MARKDOWN_PYTHON_SHA256"));
     let temporary = PathBuf::from(required("TMPDIR")).canonicalize().unwrap();
-    for name in ["RUSTPHP_CONFIG_DIR", "RUSTPHP_SYSTEM_DIR", "RUSTPHP_LOG_DIR"] {
+    for name in [
+        "RUSTPHP_CONFIG_DIR",
+        "RUSTPHP_SYSTEM_DIR",
+        "RUSTPHP_LOG_DIR",
+    ] {
         let path = PathBuf::from(required(name));
         assert!(path.is_absolute() && path.starts_with(&temporary));
         std::fs::create_dir_all(&path).unwrap();

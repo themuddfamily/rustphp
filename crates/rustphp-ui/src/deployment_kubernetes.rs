@@ -153,7 +153,9 @@ if ui.button("Open output as YAML").clicked(){export=true;}});ui.add(egui::TextE
                             |_| None,
                         )
                         .map(|out| {
-                            rustphp_deploy::kubernetes::redact(&String::from_utf8_lossy(&out.stdout))
+                            rustphp_deploy::kubernetes::redact(&String::from_utf8_lossy(
+                                &out.stdout,
+                            ))
                         })
                         .unwrap_or_else(|error| format!("Command failed: {error}"));
                         JobResult::KubernetesOutput(id, label, output)

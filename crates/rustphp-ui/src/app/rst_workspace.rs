@@ -112,12 +112,12 @@ impl IdeApp {
                 {
                     Err("Select complete tab-separated lines to build a grid table".into())
                 } else {
-                    rustphp_syntax::rst_editing::grid_table(&source[start..end], true).map(|table| {
-                        rustphp_syntax::rst_editing::SourceEdit {
+                    rustphp_syntax::rst_editing::grid_table(&source[start..end], true).map(
+                        |table| rustphp_syntax::rst_editing::SourceEdit {
                             range: start..end,
                             replacement: table,
-                        }
-                    })
+                        },
+                    )
                 }
             }
         };

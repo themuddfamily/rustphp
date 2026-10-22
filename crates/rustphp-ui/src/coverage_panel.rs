@@ -1012,7 +1012,8 @@ mod tests {
             eprintln!("python3 with coverage not available; skipping");
             return;
         }
-        let dir = std::env::temp_dir().join(format!("rustphp-coverage-stop-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustphp-coverage-stop-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("loop.py"),

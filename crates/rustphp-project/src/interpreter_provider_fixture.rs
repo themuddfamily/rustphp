@@ -120,7 +120,9 @@ pub(crate) fn provision(root: &Path) {
         .unwrap()
         .read_to_string(&mut errors)
         .unwrap();
-    eprintln!("RUSTPHP_PROVIDER_FIXTURE_CHILD pid={original_pid} status={status}\n{output}{errors}");
+    eprintln!(
+        "RUSTPHP_PROVIDER_FIXTURE_CHILD pid={original_pid} status={status}\n{output}{errors}"
+    );
     assert!(status.success(), "owned provisioning helper failed");
     let records: Vec<_> = errors
         .lines()

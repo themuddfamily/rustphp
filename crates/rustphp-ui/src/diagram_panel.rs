@@ -655,7 +655,10 @@ mod accessibility_tests {
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
         ctx.enable_accesskit();
-        let range = TextRange::new(rustphp_core::TextSize::new(0), rustphp_core::TextSize::new(8));
+        let range = TextRange::new(
+            rustphp_core::TextSize::new(0),
+            rustphp_core::TextSize::new(8),
+        );
         let mut panel = DiagramPanel::default();
         panel.set(
             "Unicode diagram".into(),

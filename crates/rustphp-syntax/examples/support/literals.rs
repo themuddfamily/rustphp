@@ -156,7 +156,8 @@ pub(super) fn append(left: Decoded, right: Decoded) -> Result<Decoded> {
     rustphp_syntax::string_literal::append(left, right).map_err(|e| Unsupported(e.0))
 }
 fn decode_inner(text: &str, bytes: bool, raw_mode: bool) -> Result<Decoded> {
-    rustphp_syntax::string_literal::decode_inner(text, bytes, raw_mode).map_err(|e| Unsupported(e.0))
+    rustphp_syntax::string_literal::decode_inner(text, bytes, raw_mode)
+        .map_err(|e| Unsupported(e.0))
 }
 #[cfg(test)]
 pub(super) fn decode_text(text: &str, raw_mode: bool) -> Result<String> {

@@ -163,8 +163,12 @@ impl IdeApp {
             false,
             line_count,
         );
-        let has_next =
-            rustphp_vcs::adjacent_change(&changes, change.marker_line(line_count), true, line_count);
+        let has_next = rustphp_vcs::adjacent_change(
+            &changes,
+            change.marker_line(line_count),
+            true,
+            line_count,
+        );
         enum Act {
             Prev(usize),
             Next(usize),

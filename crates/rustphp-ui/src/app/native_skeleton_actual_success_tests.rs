@@ -65,11 +65,13 @@ fn actual_trusted_cpython_extension_action_publishes_verified_stub_and_revokes_o
         platform: std::env::consts::OS.into(),
         kind: "Root-admitted actual CPython".into(),
     });
-    project.analysis = Arc::new(Analysis::new(rustphp_semantic::module::ModuleResolver::new(
-        vec![project_root.path().into()],
-        vec![config.library_root.clone()],
-        (3, 12),
-    )));
+    project.analysis = Arc::new(Analysis::new(
+        rustphp_semantic::module::ModuleResolver::new(
+            vec![project_root.path().into()],
+            vec![config.library_root.clone()],
+            (3, 12),
+        ),
+    ));
     project.tree.selected = Some(config.module_path.clone());
     let analysis = project.analysis.clone();
     assert!(!config.module_name.is_empty());

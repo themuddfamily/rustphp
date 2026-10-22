@@ -977,7 +977,9 @@ fn configured_owned_postgres_ssl_and_ssh_tunnel_catalog_schema_and_session_polic
                 Change::Sql(
                     "INSERT INTO rustphp_tls_acceptance.items VALUES(20,'automatic batch')".into()
                 ),
-                Change::Sql("INSERT INTO rustphp_tls_acceptance.items VALUES(2,'duplicate')".into())
+                Change::Sql(
+                    "INSERT INTO rustphp_tls_acceptance.items VALUES(2,'duplicate')".into()
+                )
             ])
         ),
         Reply::Error(_)
@@ -994,7 +996,10 @@ fn configured_owned_postgres_ssl_and_ssh_tunnel_catalog_schema_and_session_polic
         "4"
     );
     drop(observer);
-    query(&mut tunneled.0, "DROP SCHEMA rustphp_tls_acceptance CASCADE");
+    query(
+        &mut tunneled.0,
+        "DROP SCHEMA rustphp_tls_acceptance CASCADE",
+    );
     drop(tunneled);
     retired(&tunnel_processes);
     retired(&server_sessions);

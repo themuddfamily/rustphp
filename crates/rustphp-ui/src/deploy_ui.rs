@@ -1626,7 +1626,10 @@ mod tests {
         assert!(msg.contains("legacy"), "{msg}");
         let text = std::fs::read_to_string(DeploymentConfig::path(dir.path())).unwrap();
         assert!(!text.contains("s3cret"), "{text}");
-        assert_eq!(rustphp_secrets::get(KEY).unwrap().as_deref(), Some("s3cret"));
+        assert_eq!(
+            rustphp_secrets::get(KEY).unwrap().as_deref(),
+            Some("s3cret")
+        );
         assert_eq!(
             migrate_plaintext_passwords(dir.path()),
             None,

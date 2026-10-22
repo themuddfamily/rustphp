@@ -101,7 +101,10 @@ impl EditorState {
             return false;
         };
         if name.is_empty()
-            || !name.chars().next().is_some_and(rustphp_core::is_ident_start)
+            || !name
+                .chars()
+                .next()
+                .is_some_and(rustphp_core::is_ident_start)
             || !name.chars().all(rustphp_core::is_ident_continue)
         {
             return false;

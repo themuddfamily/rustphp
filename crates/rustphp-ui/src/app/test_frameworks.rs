@@ -66,9 +66,10 @@ impl IdeApp {
                     .iter()
                     .any(|(key, _)| key == "RUSTPHP_PYTEST_PATH")
             {
-                options
-                    .env
-                    .push(("RUSTPHP_PYTEST_PATH".into(), preferences.pytest_path.clone()));
+                options.env.push((
+                    "RUSTPHP_PYTEST_PATH".into(),
+                    preferences.pytest_path.clone(),
+                ));
             }
         }
     }

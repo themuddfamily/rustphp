@@ -904,9 +904,13 @@ mod tests {
             .unwrap();
         let (accepted_tx, accepted_rx) = std::sync::mpsc::channel();
         let forward = std::thread::spawn(move || {
-            let forwarded =
-                rustphp_cli::ipc::forward_window(&destination, &[OpenTarget::new(file)], true, None)
-                    .unwrap();
+            let forwarded = rustphp_cli::ipc::forward_window(
+                &destination,
+                &[OpenTarget::new(file)],
+                true,
+                None,
+            )
+            .unwrap();
             accepted_tx.send(forwarded.opened.clone()).unwrap();
             forwarded.wait_closed()
         });

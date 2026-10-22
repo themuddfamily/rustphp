@@ -463,7 +463,8 @@ impl Session {
                     inspections: &options,
                     grammar: false,
                     dictionary: None,
-                    stub_supplements: rustphp_analysis::file_analysis::StubSupplementPolicy::Include,
+                    stub_supplements:
+                        rustphp_analysis::file_analysis::StubSupplementPolicy::Include,
                     dictionary_actions:
                         rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly,
                 };

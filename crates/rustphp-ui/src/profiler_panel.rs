@@ -394,7 +394,8 @@ mod tests {
     /// toolbar ■ now call [`ProfilerPanel::stop`] too.
     #[test]
     fn stop_ends_a_profile_run_with_one_message() {
-        let dir = std::env::temp_dir().join(format!("rustphp-profiler-stop-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustphp-profiler-stop-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("loop.py"),

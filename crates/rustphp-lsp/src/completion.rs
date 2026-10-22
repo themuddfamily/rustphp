@@ -476,7 +476,8 @@ fn template_items(
             // The edit must stay on the caret's line.
             if expr_start >= usize::from(line_range.start()) {
                 for t in rustphp_templates::matching_postfix(prefix) {
-                    let Some(r) = rustphp_templates::apply_postfix(text, dot, t.key, &indent) else {
+                    let Some(r) = rustphp_templates::apply_postfix(text, dot, t.key, &indent)
+                    else {
                         continue;
                     };
                     let caret = r.caret.min(r.text.len());

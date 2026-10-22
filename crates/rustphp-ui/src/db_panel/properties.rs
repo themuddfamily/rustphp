@@ -356,7 +356,8 @@ pub(super) mod ui_fixture {
         assert_eq!(tunnel.destination, "developer@isolated");
         assert_eq!(tunnel.remote_host, "database.internal");
         let persisted =
-            std::fs::read_to_string(f.root.path().join(".rustphp/database-workspace.json")).unwrap();
+            std::fs::read_to_string(f.root.path().join(".rustphp/database-workspace.json"))
+                .unwrap();
         assert!(!persisted.contains("session-only-never-persist"));
         assert!(
             !f.panel.database_has_owners(),

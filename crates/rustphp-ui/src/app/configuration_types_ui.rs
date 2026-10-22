@@ -247,7 +247,12 @@ impl IdeApp {
                 setup.breakpoints,
             )
         } else if direct_pydevd {
-            rustphp_debug::DebugSession::listen_pydevd(&host, port, setup.options, setup.breakpoints)
+            rustphp_debug::DebugSession::listen_pydevd(
+                &host,
+                port,
+                setup.options,
+                setup.breakpoints,
+            )
         } else {
             rustphp_debug::DebugSession::attach_adapter(
                 &host,

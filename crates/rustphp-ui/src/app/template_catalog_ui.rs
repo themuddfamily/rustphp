@@ -105,7 +105,8 @@ pub(super) fn loaded_library_names(
     caret: usize,
     catalog: &Catalog,
 ) -> Vec<(String, &'static str, CompletionKind)> {
-    let Some(library) = rustphp_semantic::framework_templates::load_from_library(text, caret) else {
+    let Some(library) = rustphp_semantic::framework_templates::load_from_library(text, caret)
+    else {
         return Vec::new();
     };
     let Some((_, tags, filters)) = catalog

@@ -254,7 +254,8 @@ impl ConsoleSession {
         if seq == 0 {
             remove_dead_helper_dirs(&std::env::temp_dir());
         }
-        let dir = std::env::temp_dir().join(format!("rustphp-console-{}-{seq}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustphp-console-{}-{seq}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         let helper_path = dir.join("rustphp_console_helper.py");
         std::fs::write(&helper_path, HELPER_SOURCE)?;
@@ -861,7 +862,8 @@ mod tests {
     fn a_failed_start_leaves_no_helper_behind() {
         // No other test in this binary starts a session, so the next helper directory is known.
         let seq = HELPER_SEQ.load(Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("rustphp-console-{}-{seq}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustphp-console-{}-{seq}", std::process::id()));
         let err = ConsoleSession::start(
             Path::new("/nonexistent/python-xyz"),
             &std::env::temp_dir(),

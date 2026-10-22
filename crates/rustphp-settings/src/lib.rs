@@ -2065,7 +2065,8 @@ mod tests {
 
     #[test]
     fn settings_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("rustphp-settings-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustphp-settings-test-{}", std::process::id()));
         std::env::set_var("RUSTPHP_CONFIG_DIR", &dir);
         let mut s = Settings::load();
         assert_eq!(s.editor.tab_size, 4);

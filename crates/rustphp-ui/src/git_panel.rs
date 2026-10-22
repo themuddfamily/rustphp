@@ -225,7 +225,8 @@ pub struct GitPanel {
     accessibility_owner: bool,
     /// Grammar hints under the commit message (Settings › Inspections › Grammar).
     pub check_grammar: bool,
-    pub grammar_policy: Result<rustphp_grammar::policy::Policy, rustphp_grammar::policy::PolicyError>,
+    pub grammar_policy:
+        Result<rustphp_grammar::policy::Policy, rustphp_grammar::policy::PolicyError>,
     pub tab: GitTab,
     /// Lane layout for the log (`log` is built from the same rows).
     pub graph: Vec<rustphp_vcs::GraphCommit>,
@@ -2403,7 +2404,8 @@ mod tests {
 
     #[test]
     fn working_tree_snapshot_covers_changed_files() {
-        let dir = std::env::temp_dir().join(format!("rustphp-gitpanel-snap-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustphp-gitpanel-snap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let work = dir.join("repo");
         std::fs::create_dir_all(&work).unwrap();

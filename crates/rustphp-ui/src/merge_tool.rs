@@ -223,9 +223,12 @@ fn read_text(path: &Path) -> anyhow::Result<Option<(String, LineEnding, rustphp_
     if !utf16 && bytes[..bytes.len().min(8192)].contains(&0) {
         return Ok(None);
     }
-    let (text, encoding) =
-        rustphp_text::Encoding::decode_with_policy(bytes, rustphp_text::SourcePolicy::Generic, None)
-            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let (text, encoding) = rustphp_text::Encoding::decode_with_policy(
+        bytes,
+        rustphp_text::SourcePolicy::Generic,
+        None,
+    )
+    .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     let (ending, _) = LineEnding::detect(&text);
     Ok(Some((
         LineEnding::normalize_to_lf(&text).into_owned(),
@@ -665,7 +668,9 @@ struct MergeApp {
     shot: Option<SmokeShot>,
 }
 
-fn merge_output_revision(path: &Path) -> anyhow::Result<Option<rustphp_core::vfs::ContentRevision>> {
+fn merge_output_revision(
+    path: &Path,
+) -> anyhow::Result<Option<rustphp_core::vfs::ContentRevision>> {
     match rustphp_core::vfs::Vfs::new().read(path, merge_read_limits()) {
         Ok(snapshot) => Ok(Some(snapshot.revision)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),

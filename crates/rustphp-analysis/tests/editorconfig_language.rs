@@ -15,10 +15,12 @@ fn captured_language_controls_prose_checks_and_doc_policy_controls_supplements()
     let dictionary = rustphp_spell::Dictionary::bundled();
     let analyze = |language: &str| {
         let options = InspectionOptions {
-            editorconfig: Some(Arc::new(rustphp_settings::editorconfig::EditorConfigProps {
-                spelling_language: Some(language.into()),
-                ..Default::default()
-            })),
+            editorconfig: Some(Arc::new(
+                rustphp_settings::editorconfig::EditorConfigProps {
+                    spelling_language: Some(language.into()),
+                    ..Default::default()
+                },
+            )),
             ..Default::default()
         };
         file_analysis::analyze_python(

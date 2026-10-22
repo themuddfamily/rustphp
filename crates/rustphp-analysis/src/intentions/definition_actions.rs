@@ -769,9 +769,11 @@ fn class_actions(
             }
         }
     }
-    if let Ok(refactoring) =
-        rustphp_refactor::refactor2::implement_abstract_methods(db, file, class.text_range().start())
-    {
+    if let Ok(refactoring) = rustphp_refactor::refactor2::implement_abstract_methods(
+        db,
+        file,
+        class.text_range().start(),
+    ) {
         if !refactoring.edits.is_empty() {
             out.push(Intention {
                 title: "Implement abstract methods".into(),

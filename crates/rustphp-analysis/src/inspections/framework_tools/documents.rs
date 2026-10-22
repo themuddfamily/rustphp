@@ -425,8 +425,9 @@ fn pyproject(source: &str, value: &toml::Value, out: &mut Vec<Problem>) {
             .and_then(|v| v.as_array())
             .is_some_and(|v| {
                 v.iter().all(|v| {
-                    v.as_str()
-                        .is_some_and(|s| rustphp_packages::requirements_file::parse_named(s).is_ok())
+                    v.as_str().is_some_and(|s| {
+                        rustphp_packages::requirements_file::parse_named(s).is_ok()
+                    })
                 })
             })
         {

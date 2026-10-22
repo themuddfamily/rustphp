@@ -167,7 +167,10 @@ fn dictionary(
         ast::Expr::Dict(d) => {
             for pair in d.items().take(256) {
                 if let Some(name) = pair.key().and_then(text) {
-                    if name.chars().next().is_some_and(rustphp_core::is_ident_start)
+                    if name
+                        .chars()
+                        .next()
+                        .is_some_and(rustphp_core::is_ident_start)
                         && name.chars().all(rustphp_core::is_ident_continue)
                     {
                         out(name, pair.value());

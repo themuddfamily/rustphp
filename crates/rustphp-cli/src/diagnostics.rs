@@ -292,7 +292,12 @@ pub fn collect(log_dir: &Path, output: Option<&Path>) -> io::Result<BundleReport
         }
     }
     let mut candidates = Vec::new();
-    for name in ["rustphp.log", "rustphp.1.log", "rustphp.2.log", "rustphp.3.log"] {
+    for name in [
+        "rustphp.log",
+        "rustphp.1.log",
+        "rustphp.2.log",
+        "rustphp.3.log",
+    ] {
         candidates.push((format!("logs/{name}"), log_dir.join(name), LOG_BYTES, true));
     }
     let crash_source = source
@@ -711,8 +716,8 @@ mod tests {
         std::fs::write(&secret, "TOP_SECRET_SYMLINK_VALUE").unwrap();
         symlink(&secret, dir.path().join("rustphp.log")).unwrap();
         std::fs::create_dir(dir.path().join("rustphp.1.log")).unwrap();
-        let fifo =
-            std::ffi::CString::new(dir.path().join("rustphp.2.log").as_os_str().as_bytes()).unwrap();
+        let fifo = std::ffi::CString::new(dir.path().join("rustphp.2.log").as_os_str().as_bytes())
+            .unwrap();
         // SAFETY: valid NUL-terminated path, private fixture directory.
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         symlink(dir.path(), dir.path().join("crashes")).unwrap();

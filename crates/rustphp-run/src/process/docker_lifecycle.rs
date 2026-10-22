@@ -443,9 +443,11 @@ mod tests {
     #[test]
     fn typed_docker_cannot_replace_the_private_cid_or_owner_label() {
         let cfg = RunConfig {
-            type_options: Some(rustphp_project::configuration_types::ConfigurationSpec::new(
-                rustphp_project::configuration_types::ConfigurationType::Docker,
-            )),
+            type_options: Some(
+                rustphp_project::configuration_types::ConfigurationSpec::new(
+                    rustphp_project::configuration_types::ConfigurationType::Docker,
+                ),
+            ),
             ..RunConfig::default()
         };
         for option in [

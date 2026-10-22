@@ -437,7 +437,10 @@ fn admit_central_actor() -> String {
 }
 
 fn acceptance(kind: Kind, variable: &str, protocol: Protocol) {
-    assert_eq!(std::env::var("RUSTPHP_BROWSER_ADMITTED").as_deref(), Ok("1"));
+    assert_eq!(
+        std::env::var("RUSTPHP_BROWSER_ADMITTED").as_deref(),
+        Ok("1")
+    );
     let binary = required(variable);
     let python = required("RUSTPHP_BROWSER_TEST_PYTHON");
     assert!(python

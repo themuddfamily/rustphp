@@ -1432,8 +1432,8 @@ mod tests {
         assert!(text.ends_with("    pass\n"));
         assert!(main_guard(&text).is_err());
         let source = "def main():\n    pass\n";
-        let text =
-            rustphp_syntax::printer::apply_text_edits(source, &main_guard(source).unwrap()).unwrap();
+        let text = rustphp_syntax::printer::apply_text_edits(source, &main_guard(source).unwrap())
+            .unwrap();
         assert!(text.ends_with("    main()\n"));
     }
     #[test]

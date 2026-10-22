@@ -432,7 +432,8 @@ impl DeployUi {
                         let mut warnings = Vec::new();
                         for file in &files {
                             rustphp_deploy::transfer::check()?;
-                            if let Some(remote) = rustphp_deploy::remote_path(&server, &root, file) {
+                            if let Some(remote) = rustphp_deploy::remote_path(&server, &root, file)
+                            {
                                 let parent =
                                     rustphp_deploy::remote_parent(&remote).unwrap_or_default();
                                 if let Ok(entries) = t.list(&parent) {
@@ -645,8 +646,8 @@ impl DeployUi {
             "Run SSH external tool" => {
                 let command = self.extra.external_command.clone();
                 self.spawn(format!("SSH external tool on {}", server.name), move || {
-                    let result =
-                        rustphp_deploy::ssh_tools::external(&server, &command).and_then(|command| {
+                    let result = rustphp_deploy::ssh_tools::external(&server, &command).and_then(
+                        |command| {
                             let mut context = rustphp_deploy::transfer::current();
                             context.options = server.options.clone();
                             Ok(rustphp_deploy::transfer::with_context(context, || {
@@ -656,7 +657,8 @@ impl DeployUi {
                                     |_| None,
                                 )
                             })?)
-                        });
+                        },
+                    );
                     match result {
                         Ok(output) => JobResult::Message(output.stdout_text(), false),
                         Err(error) => {

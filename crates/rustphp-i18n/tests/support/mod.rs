@@ -520,7 +520,7 @@ pub fn menu_strings(toks: &[Tok]) -> MenuStrings {
 const VERBATIM_DIALOG_LITERALS: &[&str] = &[
     "IGNORECASE|MULTILINE|VERBOSE", // Python regex flag expression.
     "python3",                      // Executable example, not the "Python:" field label.
-    "RustPHP",                       // Product name.
+    "RustPHP",                      // Product name.
     "#",
     "◀",
     "▶", // Table index and paging symbols.

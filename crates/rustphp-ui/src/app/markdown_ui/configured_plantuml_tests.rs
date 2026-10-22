@@ -269,7 +269,11 @@ fn configured_plantuml_current_buffer_renders_real_svg_and_browser_pixels() {
         "RUSTPHP_BROWSER_TEST_PYTHON_SHA256",
     );
     let temporary = PathBuf::from(required("TMPDIR")).canonicalize().unwrap();
-    for name in ["RUSTPHP_CONFIG_DIR", "RUSTPHP_SYSTEM_DIR", "RUSTPHP_LOG_DIR"] {
+    for name in [
+        "RUSTPHP_CONFIG_DIR",
+        "RUSTPHP_SYSTEM_DIR",
+        "RUSTPHP_LOG_DIR",
+    ] {
         let path = PathBuf::from(required(name));
         assert!(path.is_absolute() && path.starts_with(&temporary));
         std::fs::create_dir_all(&path).unwrap();

@@ -487,7 +487,8 @@ fn change_signature_impl(
             .ok_or("Missing method name")?
             .text_range()
             .start();
-        for location in rustphp_semantic::hierarchy::implementations(db, file, offset, project_files)
+        for location in
+            rustphp_semantic::hierarchy::implementations(db, file, offset, project_files)
         {
             if location.is_stub {
                 return Err(format!(

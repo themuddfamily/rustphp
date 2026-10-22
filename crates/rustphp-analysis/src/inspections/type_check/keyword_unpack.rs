@@ -66,10 +66,12 @@ fn expand_known(inf: &Inferer<'_>, checkable: &mut Checkable) -> Result<bool, ()
         return Ok(false);
     };
     let file = inf.db.file(definition.file).ok_or(())?;
-    let function =
-        rustphp_semantic::edit_helpers::node_with_range(&file.parse.syntax_node(), definition.range)
-            .and_then(ast::FuncDef::cast)
-            .ok_or(())?;
+    let function = rustphp_semantic::edit_helpers::node_with_range(
+        &file.parse.syntax_node(),
+        definition.range,
+    )
+    .and_then(ast::FuncDef::cast)
+    .ok_or(())?;
     let annotation = function
         .params()
         .ok_or(())?

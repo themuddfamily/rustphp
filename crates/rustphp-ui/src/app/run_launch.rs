@@ -951,7 +951,8 @@ impl IdeApp {
                 .unwrap_or(path.clone())
                 .to_string_lossy()
                 .into_owned();
-            let is_feature = rustphp_gherkin::parse(&self.tabs[i].state.doc.text()).line == line + 1;
+            let is_feature =
+                rustphp_gherkin::parse(&self.tabs[i].state.doc.text()).line == line + 1;
             let target = if is_feature {
                 rel
             } else {

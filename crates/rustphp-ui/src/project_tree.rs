@@ -851,7 +851,8 @@ impl ProjectTree {
             };
             let head = tail.split('.').next().unwrap_or(tail);
             let child_module = format!("{prefix}{head}");
-            let is_dir = tail.contains('.') || rustphp_semantic::typeshed::is_package(&child_module);
+            let is_dir =
+                tail.contains('.') || rustphp_semantic::typeshed::is_package(&child_module);
             let path = dir.join(if is_dir {
                 head.to_string()
             } else {

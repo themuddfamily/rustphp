@@ -157,7 +157,10 @@ fn compute_regions(state: &mut EditorState) -> Vec<DocRegion> {
             let first = doc.line_range(first_line);
             let last = doc.line_range(last_line);
             let before = doc.slice(rustphp_core::TextRange::new(first.start(), start));
-            let after = doc.slice(rustphp_core::TextRange::new(end.min(last.end()), last.end()));
+            let after = doc.slice(rustphp_core::TextRange::new(
+                end.min(last.end()),
+                last.end(),
+            ));
             if !before.trim().is_empty() || !after.trim().is_empty() {
                 return None;
             }

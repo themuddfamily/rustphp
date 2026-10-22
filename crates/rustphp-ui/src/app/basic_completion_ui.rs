@@ -230,7 +230,8 @@ fn merge_package_items(
         PackageQuery::Versions(package, prefix) => {
             let package = rustphp_packages::normalize_name(package);
             for (name, version) in installed {
-                if rustphp_packages::normalize_name(name) == package && version.starts_with(prefix) {
+                if rustphp_packages::normalize_name(name) == package && version.starts_with(prefix)
+                {
                     items.push(lookup_item(version, "Installed version"));
                 }
             }

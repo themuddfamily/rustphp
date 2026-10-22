@@ -933,8 +933,8 @@ impl StringExpr {
         } else {
             1
         };
-        let start =
-            self.text_range().start() + rustphp_core::TextSize::new((prefix_len + quote_len) as u32);
+        let start = self.text_range().start()
+            + rustphp_core::TextSize::new((prefix_len + quote_len) as u32);
         let end_quote = if body.len() >= 2 * quote_len
             && (body.ends_with("\"\"\"")
                 || body.ends_with("'''")

@@ -158,7 +158,9 @@ impl DiagramPanel {
                         for model in
                             rustphp_semantic::frameworks::models_in_analysis(&analysis, &file)
                                 .into_iter()
-                                .filter(|m| m.family == rustphp_semantic::frameworks::Family::Django)
+                                .filter(|m| {
+                                    m.family == rustphp_semantic::frameworks::Family::Django
+                                })
                         {
                             let parts = path
                                 .strip_prefix(&project)

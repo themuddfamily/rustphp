@@ -134,7 +134,9 @@ pub fn keyword_doc_url(word: &str, (major, minor): (u32, u32)) -> Option<String>
 pub fn pattern_error(module: &str, pattern: &str) -> Option<&'static str> {
     if module.trim().is_empty()
         || !module.trim().split('.').all(|part| {
-            part.chars().next().is_some_and(rustphp_core::is_ident_start)
+            part.chars()
+                .next()
+                .is_some_and(rustphp_core::is_ident_start)
                 && part.chars().all(rustphp_core::is_ident_continue)
         })
     {

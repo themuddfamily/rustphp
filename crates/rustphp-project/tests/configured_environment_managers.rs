@@ -91,7 +91,8 @@ fn configured_virtualenv_task_installs_probes_reuses_and_persists_registry() {
         "explicit real-provider admission is required"
     );
     let base = PathBuf::from(
-        std::env::var_os("RUSTPHP_ENVIRONMENT_PYTHON").expect("select the absolute real Python SDK"),
+        std::env::var_os("RUSTPHP_ENVIRONMENT_PYTHON")
+            .expect("select the absolute real Python SDK"),
     );
     assert!(
         base.is_absolute() && base.is_file(),

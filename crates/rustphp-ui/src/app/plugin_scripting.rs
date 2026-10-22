@@ -190,7 +190,8 @@ impl IdeApp {
                             "IDE script project directory changed".into(),
                         ));
                     }
-                    let mut command = rustphp_core::interpreter_launch::interpreter_command(&python);
+                    let mut command =
+                        rustphp_core::interpreter_launch::interpreter_command(&python);
                     command
                         .args(["-I", "-S", "-c", include_str!("plugin_scripting.py")])
                         .arg(input.path())

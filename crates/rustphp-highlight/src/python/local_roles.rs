@@ -63,7 +63,8 @@ pub(super) fn roles(root: &SyntaxNode) -> (FxHashSet<TextRange>, FxHashSet<TextR
     if nodes.len() > 32768 {
         return Default::default();
     }
-    let mut scopes: FxHashMap<(rustphp_syntax::SyntaxKind, TextRange), Scope> = FxHashMap::default();
+    let mut scopes: FxHashMap<(rustphp_syntax::SyntaxKind, TextRange), Scope> =
+        FxHashMap::default();
     for node in &nodes {
         let Some(scope_node) = owner(node) else {
             continue;

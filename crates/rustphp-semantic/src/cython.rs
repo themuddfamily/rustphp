@@ -49,7 +49,10 @@ pub fn declarations(source: &str) -> Vec<Declaration> {
                 .last()
                 .unwrap_or("")
                 .trim_matches(['*', '&']);
-            if name.chars().next().is_some_and(rustphp_core::is_ident_start)
+            if name
+                .chars()
+                .next()
+                .is_some_and(rustphp_core::is_ident_start)
                 && name.chars().all(rustphp_core::is_ident_continue)
             {
                 if let Some(at) = line.find(name) {

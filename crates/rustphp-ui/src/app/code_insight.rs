@@ -156,7 +156,8 @@ impl IdeApp {
                     let cache = Settings::config_dir().join("runtime_docs");
                     std::thread::spawn(move || {
                         if let Some(text) = rustphp_run::docs::load_or_dump(&interpreter, &cache) {
-                            let docs = rustphp_semantic::runtime_docs::RuntimeDocs::from_json(&text);
+                            let docs =
+                                rustphp_semantic::runtime_docs::RuntimeDocs::from_json(&text);
                             log::info!(
                                 "interpreter docstrings: {} entries for Python {}",
                                 docs.len(),

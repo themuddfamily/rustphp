@@ -974,7 +974,8 @@ impl IdeApp {
         let before = &source[..end];
         let start = before
             .rfind(|character: char| {
-                !(rustphp_core::is_ident_continue(character) || matches!(character, ':' | '-' | '['))
+                !(rustphp_core::is_ident_continue(character)
+                    || matches!(character, ':' | '-' | '['))
             })
             .map_or(0, |at| {
                 at + before[at..].chars().next().map_or(0, char::len_utf8)

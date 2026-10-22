@@ -466,7 +466,8 @@ impl IdeApp {
         let Some(check) = &self.updates.check else {
             return;
         };
-        if check.repository != rustphp_updates::releases_api_url(&self.settings.updates.repository) {
+        if check.repository != rustphp_updates::releases_api_url(&self.settings.updates.repository)
+        {
             // The old worker may still be on the network. Dropping its receiver
             // prevents its result or timestamp from being attributed to the new
             // repository; a waiting manual window checks the new setting instead.

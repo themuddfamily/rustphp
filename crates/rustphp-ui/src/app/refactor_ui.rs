@@ -431,8 +431,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir =
-            std::env::temp_dir().join(format!("rustphp-refactor-ui-{}-{stamp}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "rustphp-refactor-ui-{}-{stamp}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("m.py");
         std::fs::write(&path, "x = 1\n").unwrap();

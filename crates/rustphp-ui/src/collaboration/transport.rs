@@ -377,7 +377,9 @@ mod tests {
     #[test]
     fn invitations_require_loopback_and_full_token() {
         assert!(parse_invitation("rustphp-cwm://192.0.2.1:12/abc").is_err());
-        assert!(parse_invitation(&format!("rustphp-cwm://127.0.0.1:12/{}", "a".repeat(64))).is_ok());
+        assert!(
+            parse_invitation(&format!("rustphp-cwm://127.0.0.1:12/{}", "a".repeat(64))).is_ok()
+        );
         assert!(!same_token("abcd", "abce"));
     }
 }

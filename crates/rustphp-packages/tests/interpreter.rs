@@ -56,8 +56,9 @@ fn uninstall_of_missing_package_streams_output_and_exits() {
     } else {
         Vec::new()
     };
-    let mut task = rustphp_packages::uninstall_with(&py, "definitely-not-installed-xyz-123", &extra)
-        .expect("spawn");
+    let mut task =
+        rustphp_packages::uninstall_with(&py, "definitely-not-installed-xyz-123", &extra)
+            .expect("spawn");
     assert!(task.is_running());
     assert_eq!(
         task.kind,

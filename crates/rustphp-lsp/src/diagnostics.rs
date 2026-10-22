@@ -59,7 +59,10 @@ pub fn problems(snap: &Snapshot, doc: &DocView) -> HResult<FileProblems> {
 }
 
 /// The dictionary with the user's words, and the dictionary file's modification time.
-type CachedDictionary = Option<(Option<std::time::SystemTime>, Arc<rustphp_spell::Dictionary>)>;
+type CachedDictionary = Option<(
+    Option<std::time::SystemTime>,
+    Arc<rustphp_spell::Dictionary>,
+)>;
 
 /// The user dictionary the IDE's spell checker uses (`<config>/dictionary.txt`).
 fn spell_dictionary() -> Arc<rustphp_spell::Dictionary> {

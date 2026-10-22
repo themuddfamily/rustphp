@@ -1601,8 +1601,10 @@ mod tests {
     /// the selected name instead of starting a new line.
     #[test]
     fn the_completion_list_floats_over_the_console() {
-        let dir =
-            std::env::temp_dir().join(format!("rustphp-console-panel-popup-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "rustphp-console-panel-popup-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let mut console = PythonConsole::default();
         console.start(Path::new("python3"), &dir, &[], &dir);
@@ -1811,7 +1813,8 @@ mod tests {
 
     #[test]
     fn editor_code_is_echoed_and_runs_as_a_fragment() {
-        let dir = std::env::temp_dir().join(format!("rustphp-console-panel-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustphp-console-panel-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("job.py"),
@@ -1867,8 +1870,10 @@ mod tests {
 
     #[test]
     fn the_tool_window_starts_the_console_once() {
-        let dir =
-            std::env::temp_dir().join(format!("rustphp-console-panel-start-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "rustphp-console-panel-start-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let mut c = PythonConsole::default();
         assert!(

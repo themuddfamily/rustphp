@@ -155,9 +155,10 @@ impl IdeApp {
             .as_ref()
             .map(|project| project.root.clone())
             .unwrap_or_else(|| source_path.parent().unwrap_or(Path::new(".")).to_path_buf());
-        let pytest = rustphp_test::configured_framework(&root, &self.settings.python_testing.runner)
-            .unwrap_or(rustphp_test::Framework::Unittest)
-            == rustphp_test::Framework::Pytest;
+        let pytest =
+            rustphp_test::configured_framework(&root, &self.settings.python_testing.runner)
+                .unwrap_or(rustphp_test::Framework::Unittest)
+                == rustphp_test::Framework::Pytest;
         let default_target = rustphp_test::related::new_test_path(&root, &source_path);
         let module = source_path
             .file_stem()

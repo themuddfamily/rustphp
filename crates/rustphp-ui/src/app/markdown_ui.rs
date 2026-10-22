@@ -48,9 +48,9 @@ fn baseline(path: &Path) -> anyhow::Result<Option<rustphp_core::vfs::ContentRevi
             if metadata.is_symlink() || !metadata.is_file() || metadata.permissions().readonly() {
                 anyhow::bail!("Export destination is not a writable regular file");
             }
-            Ok(Some(rustphp_core::vfs::ContentRevision::of(&std::fs::read(
-                path,
-            )?)))
+            Ok(Some(rustphp_core::vfs::ContentRevision::of(
+                &std::fs::read(path)?,
+            )))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
@@ -887,7 +887,9 @@ impl IdeApp {
                 md::html_document(source, file, &self.settings.markdown, true).into_bytes()
             } else {
                 let mut notebook = rustphp_notebook::Notebook::empty();
-                notebook.cells.push(rustphp_notebook::Cell::markdown(source));
+                notebook
+                    .cells
+                    .push(rustphp_notebook::Cell::markdown(source));
                 match serde_json::to_vec_pretty(&notebook.to_json()) {
                     Ok(bytes) => bytes,
                     Err(error) => {

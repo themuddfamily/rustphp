@@ -237,9 +237,10 @@ fn keyword_after_star_and_conditional_context_match_upstream() {
             .iter()
             .any(|d| d.error == rustphp_syntax::template::Error::InvalidExpression)
     );
-    assert!(
-        rustphp_syntax::template::parse("{% if (x if y else z) %}x{% endif %}", Dialect::Jinja)
-            .diagnostics
-            .is_empty()
-    );
+    assert!(rustphp_syntax::template::parse(
+        "{% if (x if y else z) %}x{% endif %}",
+        Dialect::Jinja
+    )
+    .diagnostics
+    .is_empty());
 }

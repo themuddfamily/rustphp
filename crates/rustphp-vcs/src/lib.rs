@@ -719,7 +719,8 @@ impl GitRepo {
             return Ok(sig.to_owned());
         }
         let name = std::env::var("GIT_AUTHOR_NAME").unwrap_or_else(|_| "RustPHP User".into());
-        let email = std::env::var("GIT_AUTHOR_EMAIL").unwrap_or_else(|_| "rustphp@localhost".into());
+        let email =
+            std::env::var("GIT_AUTHOR_EMAIL").unwrap_or_else(|_| "rustphp@localhost".into());
         Ok(git2::Signature::now(&name, &email)?)
     }
 

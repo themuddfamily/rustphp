@@ -57,7 +57,11 @@ impl Fixture {
         let temporary = temporary.canonicalize().unwrap();
         // Markdown snapshots use Settings::config_dir(). App settings/cache/log
         // authority must therefore be isolated before constructing the App.
-        for name in ["RUSTPHP_CONFIG_DIR", "RUSTPHP_SYSTEM_DIR", "RUSTPHP_LOG_DIR"] {
+        for name in [
+            "RUSTPHP_CONFIG_DIR",
+            "RUSTPHP_SYSTEM_DIR",
+            "RUSTPHP_LOG_DIR",
+        ] {
             let path = PathBuf::from(required(name));
             assert!(path.is_absolute() && path.starts_with(&temporary));
             std::fs::create_dir_all(&path).unwrap();

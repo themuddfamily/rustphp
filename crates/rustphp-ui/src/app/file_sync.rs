@@ -929,7 +929,11 @@ mod tests {
         assert!(!app.external_watches.contains(&external));
         std::fs::write(&path, b"x=3\n").unwrap();
         pump(&mut app, "x=3\n");
-        std::fs::write(root.join(".rustphp/project.json"), r#"{"content_roots":[]}"#).unwrap();
+        std::fs::write(
+            root.join(".rustphp/project.json"),
+            r#"{"content_roots":[]}"#,
+        )
+        .unwrap();
         app.refresh_project_files();
         assert!(!app.project_index.watched_roots.contains(&external));
         assert!(app.external_watches.contains(&external));

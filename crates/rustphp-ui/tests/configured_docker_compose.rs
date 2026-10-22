@@ -478,9 +478,10 @@ time.sleep(300)"
                 "{{json .Mounts}}",
                 id.trim(),
             ]);
-            let out = rustphp_deploy::exec::run_checked(&inspect, Duration::from_secs(15), |_| None)
-                .unwrap()
-                .stdout_text();
+            let out =
+                rustphp_deploy::exec::run_checked(&inspect, Duration::from_secs(15), |_| None)
+                    .unwrap()
+                    .stdout_text();
             let mounts: Vec<serde_json::Value> = serde_json::from_str(out.trim()).unwrap();
             let anonymous = mounts
                 .iter()
@@ -602,9 +603,10 @@ time.sleep(300)"
                 "--filter",
                 &format!("name={name}"),
             ]);
-            let out = rustphp_deploy::exec::run_checked(&command, Duration::from_secs(15), |_| None)
-                .unwrap()
-                .stdout_text();
+            let out =
+                rustphp_deploy::exec::run_checked(&command, Duration::from_secs(15), |_| None)
+                    .unwrap()
+                    .stdout_text();
             assert!(
                 !out.lines().any(|line| line == name),
                 "owned anonymous volume survived physical retirement"

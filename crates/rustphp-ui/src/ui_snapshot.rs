@@ -519,9 +519,8 @@ mod tests {
             Harness::new("harness_sample", egui::vec2(320.0, 200.0), &UiTheme::dark());
         harness.replace("/tmp/fixture/root", "$ROOT");
         let first = sample(&mut harness);
-        assert!(
-            first.starts_with("# rustphp ui snapshot: harness_sample\n# screen 320x200 @1x, theme ")
-        );
+        assert!(first
+            .starts_with("# rustphp ui snapshot: harness_sample\n# screen 320x200 @1x, theme "));
         assert!(first.contains("\"Hello, π\""), "{first}");
         assert!(first.contains("\"OK\""), "{first}");
         assert!(first.contains("\"$ROOT\""), "{first}");

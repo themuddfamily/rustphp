@@ -245,7 +245,8 @@ mod tests {
     fn native_router_keeps_same_process_project_owners_independent() {
         let config = tempfile::tempdir().unwrap();
         let admission = lease(config.path());
-        let rustphp_cli::ipc::Probe::Free(instance) = rustphp_cli::ipc::probe(config.path()).unwrap()
+        let rustphp_cli::ipc::Probe::Free(instance) =
+            rustphp_cli::ipc::probe(config.path()).unwrap()
         else {
             panic!("fixture instance must be unowned");
         };

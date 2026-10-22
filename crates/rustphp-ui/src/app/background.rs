@@ -1583,7 +1583,11 @@ fn read_document_snapshot(
     selected: Option<rustphp_text::Encoding>,
 ) -> TaskResult<(Document, rustphp_core::vfs::Snapshot)> {
     decode_verified_snapshot(vfs, path, limits, progress, |bytes| {
-        Document::from_bytes_with_policy(bytes, rustphp_text::SourcePolicy::for_path(path), selected)
+        Document::from_bytes_with_policy(
+            bytes,
+            rustphp_text::SourcePolicy::for_path(path),
+            selected,
+        )
     })
 }
 fn decode_verified_snapshot(

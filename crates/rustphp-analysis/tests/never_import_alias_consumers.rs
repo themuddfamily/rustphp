@@ -13,7 +13,10 @@ fn call(file: &rustphp_semantic::db::FileInfo, text: &str) -> ast::CallExpr {
         .last()
         .unwrap()
 }
-fn findings(db: &Analysis, file: &std::sync::Arc<rustphp_semantic::db::FileInfo>) -> Vec<TextRange> {
+fn findings(
+    db: &Analysis,
+    file: &std::sync::Arc<rustphp_semantic::db::FileInfo>,
+) -> Vec<TextRange> {
     let mut ranges: Vec<_> = inspections::inspect(db, file, &InspectionOptions::default())
         .into_iter()
         .filter(|problem| problem.diagnostic.code == "PyTypeChecker")

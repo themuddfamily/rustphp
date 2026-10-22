@@ -446,7 +446,8 @@ pub fn run_job(job: SafeJob) -> SafeOutcome {
             SafeOutcome::Loaded {
                 legacy_moved,
                 ai_key: ai_key.then(|| rustphp_secrets::get(AI_API_KEY)),
-                openai_key: openai_key.then(|| rustphp_secrets::get(rustphp_secrets::OPENAI_API_KEY)),
+                openai_key: openai_key
+                    .then(|| rustphp_secrets::get(rustphp_secrets::OPENAI_API_KEY)),
                 proxy_password: proxy_password.then(|| rustphp_secrets::get(PROXY_PASSWORD)),
             }
         }

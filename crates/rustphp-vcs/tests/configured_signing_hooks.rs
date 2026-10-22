@@ -59,7 +59,8 @@ fn verify(root: &Path, id: &str) {
 #[ignore = "requires explicitly admitted absolute ssh-keygen; creates ephemeral local signing keys only"]
 fn configured_ssh_signed_commits_execute_hooks_and_rejections_preserve_index_and_worktree() {
     let keygen = PathBuf::from(
-        std::env::var_os("RUSTPHP_TEST_SSH_KEYGEN").expect("explicit ssh-keygen admission required"),
+        std::env::var_os("RUSTPHP_TEST_SSH_KEYGEN")
+            .expect("explicit ssh-keygen admission required"),
     );
     assert!(keygen.is_absolute() && keygen.is_file());
     let parent = PathBuf::from(

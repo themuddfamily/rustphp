@@ -727,7 +727,8 @@ pub fn path(db: &Analysis, root: &Path, target: &Path, files: &[PathBuf]) -> Res
                 ]
             };
             if paths.into_iter().any(|path| {
-                rustphp_core::vfs::normalize_path(&path) == rustphp_core::vfs::normalize_path(target)
+                rustphp_core::vfs::normalize_path(&path)
+                    == rustphp_core::vfs::normalize_path(target)
             }) {
                 let mut usage = usages::usage_at(source, string.text_range(), false, false);
                 usage.non_code = true;

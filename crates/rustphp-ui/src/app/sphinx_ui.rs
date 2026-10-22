@@ -147,7 +147,11 @@ impl IdeApp {
             source
                 .and_then(|tab| tab.state.path.as_deref())
                 .and_then(|path| {
-                    rustphp_project::sphinx::preview_path(&project.root, &self.settings.sphinx, path)
+                    rustphp_project::sphinx::preview_path(
+                        &project.root,
+                        &self.settings.sphinx,
+                        path,
+                    )
                 })
         });
         let path = self

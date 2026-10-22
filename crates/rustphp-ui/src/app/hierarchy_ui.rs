@@ -265,7 +265,8 @@ impl IdeApp {
                     }
                     if !matches!(
                         expression,
-                        rustphp_syntax::ast::Expr::Name(_) | rustphp_syntax::ast::Expr::Attribute(_)
+                        rustphp_syntax::ast::Expr::Name(_)
+                            | rustphp_syntax::ast::Expr::Attribute(_)
                     ) {
                         continue;
                     }

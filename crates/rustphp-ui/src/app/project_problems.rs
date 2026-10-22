@@ -552,14 +552,15 @@ impl IdeApp {
                             rustphp_analysis::inspections::infrastructure::GroupBy::Inspection => {
                                 diagnostic.code.to_string()
                             }
-                            rustphp_analysis::inspections::infrastructure::GroupBy::Severity => self
-                                .bg
-                                .problems
-                                .infrastructure
-                                .policy
-                                .as_ref()
-                                .and_then(|policy| policy.severity_name(&diagnostic.code))
-                                .unwrap_or_else(|| diagnostic.severity.label().into()),
+                            rustphp_analysis::inspections::infrastructure::GroupBy::Severity => {
+                                self.bg
+                                    .problems
+                                    .infrastructure
+                                    .policy
+                                    .as_ref()
+                                    .and_then(|policy| policy.severity_name(&diagnostic.code))
+                                    .unwrap_or_else(|| diagnostic.severity.label().into())
+                            }
                         };
                         grouped
                             .entry(label)

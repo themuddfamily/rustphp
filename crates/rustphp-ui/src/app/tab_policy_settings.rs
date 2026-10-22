@@ -1,5 +1,7 @@
 //! Actual Editor Tabs settings controls; no per-frame project file reads.
-use rustphp_settings::tab_policy::{TabFileColor, TabOpeningOrder, TabPlacement, TabPolicySettings};
+use rustphp_settings::tab_policy::{
+    TabFileColor, TabOpeningOrder, TabPlacement, TabPolicySettings,
+};
 pub(super) fn show(ui: &mut egui::Ui, settings: &mut TabPolicySettings) {
     ui.horizontal(|ui| {
         ui.label("Tab placement");

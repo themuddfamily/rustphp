@@ -511,7 +511,9 @@ fn mapping_key(item: &SyntaxNode) -> Option<String> {
     }
     if let Ok(value) = rustphp_syntax::string_literal::string(&raw) {
         return match value {
-            rustphp_syntax::string_literal::Decoded::Text(value, _) => Some(format!("text:{value}")),
+            rustphp_syntax::string_literal::Decoded::Text(value, _) => {
+                Some(format!("text:{value}"))
+            }
             rustphp_syntax::string_literal::Decoded::Bytes(value) => {
                 Some(format!("bytes:{value:?}"))
             }

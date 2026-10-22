@@ -75,7 +75,10 @@ fn private_bus(root: &Path) -> Connection {
     let provider_pid: u32 = bus
         .call("GetConnectionUnixProcessID", &(owner.as_str(),))
         .unwrap();
-    assert_eq!(provider_pid, expected_pid("RUSTPHP_TEST_SECRET_SERVICE_PID"));
+    assert_eq!(
+        provider_pid,
+        expected_pid("RUSTPHP_TEST_SECRET_SERVICE_PID")
+    );
     assert_eq!(
         std::fs::metadata(format!("/proc/{provider_pid}"))
             .unwrap()

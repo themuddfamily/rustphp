@@ -184,8 +184,9 @@ fn super_calls_are_usages_of_the_parent_method() {
         "{hits:?}"
     );
     // …and from the `super().save` reference itself.
-    let sym = rustphp_semantic::usages::symbol_at(&db, &f, at(SUPER_SRC, "super().save(commit)", 9))
-        .unwrap();
+    let sym =
+        rustphp_semantic::usages::symbol_at(&db, &f, at(SUPER_SRC, "super().save(commit)", 9))
+            .unwrap();
     match sym {
         rustphp_semantic::usages::Symbol::Member {
             decl: Some((_, r)), ..

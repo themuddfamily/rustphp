@@ -996,7 +996,9 @@ impl IdeApp {
                                 ui.label(
                                     cert.info
                                         .not_after
-                                        .map(|t| rustphp_net::x509::format_time(t)[..10].to_string())
+                                        .map(|t| {
+                                            rustphp_net::x509::format_time(t)[..10].to_string()
+                                        })
                                         .unwrap_or_default(),
                                 );
                                 ui.label(trusted_for(cert));

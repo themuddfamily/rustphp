@@ -798,9 +798,13 @@ mod tests {
         let after = app.analysis_inputs();
         assert_ne!(before.fingerprint(), after.fingerprint());
         let (db, file) = app.analysis_file(index).unwrap();
-        let result =
-            analysis_jobs::analyze_file(&db, &file, &after, &rustphp_core::CancellationToken::new())
-                .unwrap();
+        let result = analysis_jobs::analyze_file(
+            &db,
+            &file,
+            &after,
+            &rustphp_core::CancellationToken::new(),
+        )
+        .unwrap();
         assert!(!result
             .diagnostics
             .iter()

@@ -131,7 +131,11 @@ fn framework(
     command.envs(args.env.iter().cloned());
     // Global settings directories were already captured by apply_global_options;
     // keep those identities even for an otherwise empty test environment.
-    for key in ["RUSTPHP_CONFIG_DIR", "RUSTPHP_SYSTEM_DIR", "RUSTPHP_LOG_DIR"] {
+    for key in [
+        "RUSTPHP_CONFIG_DIR",
+        "RUSTPHP_SYSTEM_DIR",
+        "RUSTPHP_LOG_DIR",
+    ] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }

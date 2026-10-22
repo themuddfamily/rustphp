@@ -1125,14 +1125,18 @@ impl EditorState {
                     rustphp_highlight::highlight_for("dockerignore", &self.doc.text())
                 }
                 Language::DotEnv => rustphp_highlight::highlight_for("dotenv", &self.doc.text()),
-                Language::Makefile => rustphp_highlight::highlight_for("makefile", &self.doc.text()),
+                Language::Makefile => {
+                    rustphp_highlight::highlight_for("makefile", &self.doc.text())
+                }
                 Language::Regex => rustphp_highlight::highlight_for("regex", &self.doc.text()),
                 Language::Diff => rustphp_highlight::highlight_for("diff", &self.doc.text()),
                 Language::Csv => rustphp_highlight::highlight_for("csv", &self.doc.text()),
                 Language::Properties => {
                     rustphp_highlight::highlight_for("properties", &self.doc.text())
                 }
-                Language::Markdown => rustphp_highlight::highlight_for("markdown", &self.doc.text()),
+                Language::Markdown => {
+                    rustphp_highlight::highlight_for("markdown", &self.doc.text())
+                }
                 Language::Json => rustphp_highlight::highlight_for("json", &self.doc.text()),
                 Language::Toml => rustphp_highlight::highlight_for("toml", &self.doc.text()),
                 Language::Yaml => rustphp_highlight::highlight_for("yaml", &self.doc.text()),

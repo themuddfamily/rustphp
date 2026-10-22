@@ -647,7 +647,8 @@ fn check_call_stage(
         annotated,
         mapping_arg,
     } = checkable;
-    let typed = |p: &rustphp_semantic::types::Param| annotated.iter().any(|a| *a == p.name.as_str());
+    let typed =
+        |p: &rustphp_semantic::types::Param| annotated.iter().any(|a| *a == p.name.as_str());
     let mut positional: Vec<ast::Expr> = Vec::new();
     let mut keywords: Vec<ast::KeywordArg> = Vec::new();
     let mut has_star = false;

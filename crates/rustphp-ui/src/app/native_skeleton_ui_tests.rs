@@ -43,11 +43,13 @@ fn fixture(trusted: bool, blocking: bool) -> (tempfile::TempDir, IdeApp, PathBuf
         platform: "linux".into(),
         kind: "owned fixture".into(),
     });
-    project.analysis = Arc::new(Analysis::new(rustphp_semantic::module::ModuleResolver::new(
-        vec![root.path().into()],
-        vec![project.interpreter.as_ref().unwrap().sys_path[0].clone()],
-        (3, 12),
-    )));
+    project.analysis = Arc::new(Analysis::new(
+        rustphp_semantic::module::ModuleResolver::new(
+            vec![root.path().into()],
+            vec![project.interpreter.as_ref().unwrap().sys_path[0].clone()],
+            (3, 12),
+        ),
+    ));
     project.tree.selected = Some(module);
     (root, app, marker)
 }

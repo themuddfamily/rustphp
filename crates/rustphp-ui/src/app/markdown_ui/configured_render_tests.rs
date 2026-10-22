@@ -271,7 +271,11 @@ fn configured_enhanced_markdown_renders_real_katex_fonts_and_mermaid_svg() {
         .any(|p| p.starts_with("fonts/") && p.ends_with(".woff2")));
     assert!(assets.mermaid.files.contains_key("mermaid.esm.min.mjs"));
     let temporary = PathBuf::from(required("TMPDIR")).canonicalize().unwrap();
-    for name in ["RUSTPHP_CONFIG_DIR", "RUSTPHP_SYSTEM_DIR", "RUSTPHP_LOG_DIR"] {
+    for name in [
+        "RUSTPHP_CONFIG_DIR",
+        "RUSTPHP_SYSTEM_DIR",
+        "RUSTPHP_LOG_DIR",
+    ] {
         let path = PathBuf::from(required(name));
         assert!(path.is_absolute() && path.starts_with(&temporary));
         std::fs::create_dir_all(&path).unwrap();

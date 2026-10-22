@@ -1297,7 +1297,9 @@ mod tests {
         ));
         assert_eq!(m.scope(inner).kind, ScopeKind::Function);
         let (id, _) = m
-            .binding_at(rustphp_core::TextSize::new(src.find("v = 1").unwrap() as u32))
+            .binding_at(rustphp_core::TextSize::new(
+                src.find("v = 1").unwrap() as u32
+            ))
             .unwrap();
         assert_eq!(m.references_to(id).len(), 1);
     }

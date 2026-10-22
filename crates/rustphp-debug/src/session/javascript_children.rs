@@ -399,10 +399,11 @@ mod tests {
             true
         );
         let mut session = session;
-        session.config.type_options =
-            Some(rustphp_project::configuration_types::ConfigurationSpec::new(
+        session.config.type_options = Some(
+            rustphp_project::configuration_types::ConfigurationSpec::new(
                 rustphp_project::configuration_types::ConfigurationType::JavaScriptDebug,
-            ));
+            ),
+        );
         session.id = 7182;
         session.name = "Owned JavaScript session".into();
         (session, listener, peer)

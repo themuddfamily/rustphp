@@ -178,9 +178,11 @@ fn analyze_with_policy_checkpoint(
     check(Stage::Grammar)?;
     if options.grammar && supported_language {
         let issues = match grammar_policy {
-            Some(policy) => {
-                rustphp_grammar::policy::check(text, rustphp_grammar::policy::Context::Python, policy)
-            }
+            Some(policy) => rustphp_grammar::policy::check(
+                text,
+                rustphp_grammar::policy::Context::Python,
+                policy,
+            ),
             None => rustphp_grammar::check_python(text),
         };
         problems.extend(grammar_problems(&issues));

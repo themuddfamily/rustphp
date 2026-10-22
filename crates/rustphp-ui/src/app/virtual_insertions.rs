@@ -163,7 +163,12 @@ impl IdeApp {
                         )
                     })
                     .collect();
-                state.apply(edits, carets, rustphp_text::EditGroup::Separate, Some(label))
+                state.apply(
+                    edits,
+                    carets,
+                    rustphp_text::EditGroup::Separate,
+                    Some(label),
+                )
             });
         if success == Some(true) {
             *self

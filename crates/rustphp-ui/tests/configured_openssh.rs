@@ -48,14 +48,17 @@ fn configured_real_openssh_sdk_sftp_host_key_and_owned_retirement() {
         Path::new("/proc/self/stat").is_file(),
         "this acceptance uses Linux /proc physical identity, never silently skips"
     );
-    assert_eq!(std::env::var("RUSTPHP_OPENSSH_ADMITTED").as_deref(), Ok("1"));
+    assert_eq!(
+        std::env::var("RUSTPHP_OPENSSH_ADMITTED").as_deref(),
+        Ok("1")
+    );
     let sshd = executable("RUSTPHP_TEST_SSHD");
     let ssh = executable("RUSTPHP_TEST_SSH");
     let scp = executable("RUSTPHP_TEST_SCP");
     let keygen = executable("RUSTPHP_TEST_SSH_KEYGEN");
     let python = executable("RUSTPHP_PROVIDER_PYTHON");
-    let user =
-        std::env::var("RUSTPHP_TEST_SSH_USER").expect("explicit existing local login user required");
+    let user = std::env::var("RUSTPHP_TEST_SSH_USER")
+        .expect("explicit existing local login user required");
     assert!(
         !user.is_empty()
             && user

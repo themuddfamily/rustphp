@@ -189,7 +189,10 @@ pub(crate) fn enclosing_stmt(node: &SyntaxNode) -> Option<SyntaxNode> {
 
 /// Scope owning `node`, found through the syntax tree (robust at block
 /// boundaries where offsets are ambiguous).
-pub(crate) fn scope_of_node(file: &FileInfo, node: &SyntaxNode) -> rustphp_semantic::scope::ScopeId {
+pub(crate) fn scope_of_node(
+    file: &FileInfo,
+    node: &SyntaxNode,
+) -> rustphp_semantic::scope::ScopeId {
     for anc in node.ancestors().skip(1) {
         if matches!(
             anc.kind(),
@@ -1358,7 +1361,8 @@ mod tests {
 
     #[test]
     fn parallel_project_inspection_matches_file_by_file_inspection() {
-        let dir = std::env::temp_dir().join(format!("rustphp-inspect-files-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustphp-inspect-files-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut paths = Vec::new();

@@ -730,8 +730,11 @@ pub fn run_with_coverage_opts(
     if !options.bundled && options.executable.is_none() && !coverage_available(&cmd.python) {
         anyhow::bail!("The 'coverage' package is not installed for {}. Install it with: {} -m pip install coverage", cmd.python.display(), cmd.python.display());
     }
-    let data_file =
-        std::env::temp_dir().join(format!("rustphp-coverage-{}-{}.dat", std::process::id(), id));
+    let data_file = std::env::temp_dir().join(format!(
+        "rustphp-coverage-{}-{}.dat",
+        std::process::id(),
+        id
+    ));
     let _ = std::fs::remove_file(&data_file);
     let (program, mut inserted) = coverage_prefix(&cmd.python, project_root, options)?;
     inserted.extend(["run".into(), format!("--data-file={}", data_file.display())]);

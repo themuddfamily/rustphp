@@ -2226,7 +2226,8 @@ pub fn rename_parameter(
             }
         }
     }
-    for r in rustphp_semantic::usages::docstring_param_ranges(file, func.syntax().text_range(), &old)
+    for r in
+        rustphp_semantic::usages::docstring_param_ranges(file, func.syntax().text_range(), &old)
     {
         ed.add_marked(r, new_name, vec![(0, new_name.len())]);
     }

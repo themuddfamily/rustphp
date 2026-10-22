@@ -57,7 +57,10 @@ fn attached_interpreter_libraries_survive_excluded_project_venv_with_nested_excl
         "cached editor library retains module authority"
     );
     let snapshot = db
-        .snapshot(&[main, api.clone()], &rustphp_core::CancellationToken::new())
+        .snapshot(
+            &[main, api.clone()],
+            &rustphp_core::CancellationToken::new(),
+        )
         .unwrap();
     assert!(!snapshot.analysis().resolver.is_excluded(&api));
     assert!(snapshot.analysis().module("dependency.api").is_some());

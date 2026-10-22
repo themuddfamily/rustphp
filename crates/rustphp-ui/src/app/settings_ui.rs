@@ -2087,7 +2087,10 @@ impl IdeApp {
             let cur = self.settings.open_project_in();
             for (label, v) in [
                 ("Ask", rustphp_settings::OpenProjectIn::Ask),
-                ("This window", rustphp_settings::OpenProjectIn::CurrentWindow),
+                (
+                    "This window",
+                    rustphp_settings::OpenProjectIn::CurrentWindow,
+                ),
                 ("New window", rustphp_settings::OpenProjectIn::NewWindow),
             ] {
                 if ui

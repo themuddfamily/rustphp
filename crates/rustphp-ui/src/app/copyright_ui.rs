@@ -237,7 +237,10 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn app(path: &Path, profiles: rustphp_settings::copyright::CopyrightProfilesSettings) -> IdeApp {
+    fn app(
+        path: &Path,
+        profiles: rustphp_settings::copyright::CopyrightProfilesSettings,
+    ) -> IdeApp {
         let mut settings = Settings::default();
         settings.copyright.enabled = true;
         settings.copyright_profiles = profiles;
