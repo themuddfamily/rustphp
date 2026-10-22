@@ -32,6 +32,12 @@ pub(super) struct State {
     cache: Option<(rustphp_text::DocumentId, u64, u64, bool, Vec<Row>)>,
     cache_owner: Option<std::sync::Weak<Analysis>>,
 }
+impl State {
+    /// Drops the cached rows (a language server sent a new outline).
+    pub(super) fn invalidate(&mut self) {
+        self.cache = None;
+    }
+}
 /// The accessible identity and hover description always retain the complete
 /// cached signature, including when optional visual details are hidden.
 fn structure_row_label(

@@ -21,19 +21,38 @@ struct Open {
     snapshot: Snapshot,
     protocol: i64,
     diagnostics: Vec<Value>,
+    /// When `protocol` was sent; document-level requests wait for a pause.
+    changed: std::time::Instant,
+    /// The `protocol` version outline/folding/tokens/hints were requested for.
+    insight: Option<i64>,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Completion,
     ResolveCompletion,
     Definition,
+    TypeDefinition,
+    Implementation,
     References,
     Hover,
+    SignatureHelp,
     Format,
+    RangeFormat,
     Rename,
     Actions,
     ResolveAction,
     Command,
+    DocumentSymbols,
+    WorkspaceSymbols,
+    FoldingRange,
+    SemanticTokens,
+    InlayHints,
+    /// `prepareCallHierarchy`; `true` asks for callers (incoming calls).
+    PrepareCallHierarchy(bool),
+    CallHierarchyCalls(bool),
+    /// `prepareTypeHierarchy`; `true` asks for supertypes.
+    PrepareTypeHierarchy(bool),
+    TypeHierarchyItems(bool),
 }
 struct Pending {
     kind: Kind,
@@ -46,6 +65,10 @@ struct Server {
     pending: BTreeMap<u64, Pending>,
     spec: rustphp_settings::web_development::Server,
     resolve_completion: bool,
+    /// `initialize` result capabilities (null until the server is ready).
+    capabilities: Value,
+    /// How the program was found (managed install, PATH, user path).
+    origin: String,
 }
 struct Completion {
     snapshot: Snapshot,
@@ -87,6 +110,16 @@ pub(super) struct State {
     pub initialization: String,
     configuration: String,
     last_auto: Option<std::time::Instant>,
+    /// Last automatic-start failure, reported once rather than every poll.
+    last_error: String,
+    /// The Go to Class / Symbol query last sent as `workspace/symbol`.
+    symbol_query: String,
+    /// Code actions offered in the Alt+Enter popup for this caret position.
+    intention_at: Option<(egui::Id, u64, TextSize)>,
+    /// Managed Intelephense download running in the background.
+    pub(super) install: Option<lsp_features::Install>,
+    /// Licence key typed on the PHP Language Server page (never persisted here).
+    pub(super) licence: String,
 }
 impl State {
     pub(super) fn stop(&self) {
@@ -98,6 +131,12 @@ impl State {
         for server in self.servers.values() {
             server.client.stop();
         }
+    }
+    /// Allows automatic starts again after a project switch retired the
+    /// previous project's servers (an explicit Stop or quit stays suspended).
+    pub(super) fn resume(&self) {
+        self.suspended
+            .store(false, std::sync::atomic::Ordering::Release);
     }
     pub(super) fn is_running(&self) -> bool {
         self.servers
@@ -111,7 +150,7 @@ impl State {
             .filter(|server| server.client.is_running())
             .map(|server| {
                 format!(
-                    "Web language server · {} · {}",
+                    "Language server · {} · {}",
                     server.client.stamp(),
                     server.spec.executable
                 )
@@ -120,7 +159,7 @@ impl State {
                 self.retired
                     .iter()
                     .filter(|client| client.is_running())
-                    .map(|client| format!("Stopping web language server · {}", client.stamp())),
+                    .map(|client| format!("Stopping language server · {}", client.stamp())),
             )
             .collect()
     }
@@ -141,7 +180,7 @@ impl IdeApp {
         let index = self.active?;
         let tab = self.tabs.get(index)?;
         let path = tab.state.path.as_ref()?;
-        if protocol::language(path).is_none()
+        if self.web_language(path).is_none()
             || tab.state.is_large_file()
             || usize::from(tab.state.doc.len()) > 2 * 1024 * 1024
         {
@@ -179,7 +218,7 @@ impl IdeApp {
             })
     }
     fn web_key(&self, snapshot: &Snapshot) -> Option<Key> {
-        let (kind, _) = protocol::language(&snapshot.path)?;
+        let (kind, _) = self.web_language(&snapshot.path)?;
         let kind = if matches!(kind, "typescript" | "html")
             && snapshot.root.join("angular.json").is_file()
         {
@@ -200,9 +239,6 @@ impl IdeApp {
         if self.project_safe_mode() {
             return Err("Trust the project before starting installed language tools".into());
         }
-        if !self.settings.web_development.enabled {
-            return Err("Enable Web language services in Settings".into());
-        }
         if !self.web_current(snapshot, false) {
             return Err("Web document changed".into());
         }
@@ -211,14 +247,18 @@ impl IdeApp {
         } else {
             self.web_key(snapshot).ok_or("Unsupported web language")?
         };
-        let spec = self
-            .settings
-            .web_development
-            .servers
-            .get(&key.1)
-            .filter(|server| server.enabled)
-            .cloned()
-            .ok_or("Enable this installed language server in Web Development settings")?;
+        if !self.web_enabled(&key.1) {
+            return Err(if key.1 == "php" {
+                "Choose Intelephense or Phpactor in Settings › PHP › Language Server".into()
+            } else {
+                "Enable Web language services in Settings".into()
+            });
+        }
+        let spec = self.web_spec(&key.1).ok_or(if key.1 == "php" {
+            "Choose Intelephense or Phpactor in Settings › PHP › Language Server"
+        } else {
+            "Enable this installed language server in Web Development settings"
+        })?;
         if self.web_languages.servers.get(&key).is_some_and(|server| {
             server.client.is_running() && !server.client.is_stopping() && server.spec == spec
         }) {
@@ -228,25 +268,40 @@ impl IdeApp {
             server.client.stop();
             self.web_languages.retired.push(server.client);
         }
-        let executable = web_executable(&snapshot.root, &spec.executable);
+        let (executable, arguments, initialization, origin) = if key.1 == "php" {
+            self.php_launch(&snapshot.root)?
+        } else {
+            (
+                web_executable(&snapshot.root, &spec.executable),
+                spec.arguments.clone(),
+                spec.initialization.clone(),
+                String::new(),
+            )
+        };
         let uri = file_uri(&snapshot.root)?;
         let client = Client::start(
             &executable,
-            &spec.arguments,
+            &arguments,
             &snapshot.root,
             &uri,
-            spec.initialization.clone(),
+            initialization,
         )
         .map_err(|error| {
             format!(
                 "{}: {error}. Configure/install the standard language server explicitly.",
-                spec.executable
+                executable.display()
             )
         })?;
         self.web_languages.message(format!(
-            "Starting {} in {}",
-            spec.executable,
-            snapshot.root.display()
+            "Starting {} {} in {}{}",
+            executable.display(),
+            arguments.join(" "),
+            snapshot.root.display(),
+            if origin.is_empty() {
+                String::new()
+            } else {
+                format!(" ({origin})")
+            }
         ));
         self.web_languages.servers.insert(
             key.clone(),
@@ -256,6 +311,8 @@ impl IdeApp {
                 pending: BTreeMap::new(),
                 spec,
                 resolve_completion: false,
+                capabilities: Value::Null,
+                origin,
             },
         );
         Ok(key)
@@ -289,7 +346,14 @@ impl IdeApp {
             Kind::References => params["context"] = json!({"includeDeclaration":true}),
             Kind::Format => {
                 params.as_object_mut().unwrap().remove("position");
-                params["options"] = json!({"tabSize":4,"insertSpaces":true});
+                params["options"] = self.web_format_options();
+            }
+            Kind::RangeFormat => {
+                params.as_object_mut().unwrap().remove("position");
+                params["options"] = self.web_format_options();
+                if let Some(range) = self.web_selection(&snapshot) {
+                    params["range"] = range;
+                }
             }
             Kind::Rename => params["newName"] = json!(self.web_languages.rename),
             Kind::Actions => {
@@ -320,10 +384,10 @@ impl IdeApp {
         true
     }
     pub(super) fn web_completion(&mut self, explicit: bool) -> bool {
-        if !explicit && !self.settings.web_development.automatic {
+        let Some(snapshot) = self.web_snapshot() else {
             return false;
-        }
-        if self.web_snapshot().is_none() {
+        };
+        if !explicit && !self.web_automatic(&snapshot) {
             return false;
         }
         self.web_languages.completion = None;
@@ -359,34 +423,46 @@ impl IdeApp {
     pub(super) fn web_references(&mut self) -> bool {
         self.web_request(Kind::References)
     }
+    /// Ctrl+Q: the server's hover is shown as Quick Documentation.
     pub(super) fn web_hover(&mut self) -> bool {
         if self.web_snapshot().is_none() {
             return false;
         }
-        self.dialog = Dialog::WebLanguages;
         self.web_request(Kind::Hover)
     }
     pub(super) fn web_format(&mut self) -> bool {
         let Some(snapshot) = self.web_snapshot() else {
             return false;
         };
-        if protocol::language(&snapshot.path).is_some_and(|(kind, _)| kind == "json") {
+        if self
+            .web_language(&snapshot.path)
+            .is_some_and(|(kind, _)| kind == "json")
+        {
             return false;
         }
-        let active = self
+        let server = self
             .web_key(&snapshot)
             .and_then(|key| self.web_languages.servers.get(&key))
-            .is_some_and(|server| server.client.is_running());
-        if !active && !self.settings.web_development.automatic {
+            .filter(|server| server.client.is_running());
+        if server.is_none() && !self.web_automatic(&snapshot) {
             return false;
         }
-        self.web_request(Kind::Format)
+        // A selection reformats only that range when the server can.
+        let range = self.web_selection(&snapshot).is_some()
+            && server.is_none_or(|server| {
+                server.capabilities.is_null() || supports(&server.capabilities, Kind::RangeFormat)
+            });
+        self.web_request(if range {
+            Kind::RangeFormat
+        } else {
+            Kind::Format
+        })
     }
+    /// Alt+Enter: the server's code actions open in the intention popup.
     pub(super) fn web_actions(&mut self) -> bool {
         if self.web_snapshot().is_none() {
             return false;
         }
-        self.dialog = Dialog::WebLanguages;
         self.web_request(Kind::Actions)
     }
     pub(super) fn web_rename(&mut self) -> bool {
@@ -394,14 +470,15 @@ impl IdeApp {
             return false;
         };
         let end = usize::from(snapshot.caret);
-        let start = snapshot.source[..end]
-            .rfind(|c: char| !rustphp_core::is_ident_continue(c))
-            .map_or(0, |at| {
-                at + snapshot.source[at..]
-                    .chars()
-                    .next()
-                    .map_or(0, char::len_utf8)
-            });
+        // PHP variables are renamed with their `$`.
+        let php = self
+            .web_language(&snapshot.path)
+            .is_some_and(|(kind, _)| kind == "php");
+        let start = protocol::word_start(&snapshot.source, end, php);
+        let end = end
+            + snapshot.source[end..]
+                .find(|c: char| !rustphp_core::is_ident_continue(c))
+                .unwrap_or(snapshot.source.len() - end);
         self.web_languages.rename = snapshot.source[start..end].into();
         self.dialog = Dialog::WebLanguages;
         true
@@ -414,6 +491,7 @@ impl IdeApp {
             .servers
             .keys()
             .map(|name| format!("{name}:"))
+            .chain(["php:".to_string()])
             .collect::<Vec<_>>();
         for tab in &mut self.tabs {
             if let Some((_, rows)) = &mut tab.state.external_diagnostics {
@@ -425,6 +503,10 @@ impl IdeApp {
         self.web_languages.completion = None;
         self.web_languages.actions.clear();
         self.web_languages.plan = None;
+        self.web_languages.symbol_query.clear();
+        for tab in &mut self.tabs {
+            tab.state.external = Default::default();
+        }
     }
     pub(super) fn poll_web_languages(&mut self, ctx: &egui::Context) {
         let project_safe_mode = self.project_safe_mode();
@@ -432,12 +514,13 @@ impl IdeApp {
         for (key, server) in &self.web_languages.servers {
             if root.as_ref() != Some(&key.0)
                 || project_safe_mode
-                || !self.settings.web_development.enabled
-                || self.settings.web_development.servers.get(&key.1) != Some(&server.spec)
+                || !self.web_enabled(&key.1)
+                || self.web_spec(&key.1).as_ref() != Some(&server.spec)
             {
                 server.client.stop();
             }
         }
+        self.poll_php_install();
         self.web_languages.retired.retain(Client::is_running);
         for client in &self.web_languages.retired {
             for _ in client.events.try_iter().take(128) {}
@@ -446,7 +529,6 @@ impl IdeApp {
             .web_languages
             .suspended
             .load(std::sync::atomic::Ordering::Acquire)
-            && self.settings.web_development.automatic
             && !project_safe_mode
             && self
                 .web_languages
@@ -454,9 +536,17 @@ impl IdeApp {
                 .is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(2))
         {
             self.web_languages.last_auto = Some(std::time::Instant::now());
-            if let Some(snapshot) = self.web_snapshot() {
-                if let Err(error) = self.ensure_web_server(&snapshot) {
-                    self.web_languages.message(error);
+            if let Some(snapshot) = self
+                .web_snapshot()
+                .filter(|snapshot| self.web_automatic(snapshot))
+            {
+                match self.ensure_web_server(&snapshot) {
+                    Ok(_) => self.web_languages.last_error.clear(),
+                    Err(error) if error != self.web_languages.last_error => {
+                        self.web_languages.last_error = error.clone();
+                        self.web_languages.message(error);
+                    }
+                    Err(_) => {}
                 }
             }
         }
@@ -489,7 +579,7 @@ impl IdeApp {
             .iter()
             .filter_map(|tab| {
                 let path = tab.state.path.as_ref()?;
-                if protocol::language(path).is_none()
+                if self.web_language(path).is_none()
                     || tab.state.is_large_file()
                     || usize::from(tab.state.doc.len()) > 2 * 1024 * 1024
                 {
@@ -513,7 +603,7 @@ impl IdeApp {
                 .filter(|snapshot| {
                     (self.web_key(snapshot).as_ref() == Some(key)
                         || key.1 == "eslint"
-                            && protocol::language(&snapshot.path).is_some_and(|(kind, _)| {
+                            && self.web_language(&snapshot.path).is_some_and(|(kind, _)| {
                                 matches!(kind, "typescript" | "vue" | "svelte" | "html")
                             }))
                         && self
@@ -566,16 +656,28 @@ impl IdeApp {
                 let params = if opened {
                     json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":snapshot.source}]})
                 } else {
-                    json!({"textDocument":{"uri":uri,"version":version,"languageId":protocol::language(&snapshot.path).map(|(_,id)|id).unwrap_or("plaintext"),"text":snapshot.source}})
+                    json!({"textDocument":{"uri":uri,"version":version,"languageId":protocol::language(&snapshot.path).map(|(_,id)|id).unwrap_or(if key.1 == "php" {"php"} else {"plaintext"}),"text":snapshot.source}})
                 };
                 match server.client.notify(notification, params) {
                     Ok(()) => {
+                        if opened {
+                            // Server inlay hints are for the previous text.
+                            if let Some(tab) = self
+                                .tabs
+                                .iter_mut()
+                                .find(|tab| tab.view.id == snapshot.view)
+                            {
+                                tab.state.inlay_hints.clear();
+                            }
+                        }
                         server.open.insert(
                             snapshot.path.clone(),
                             Open {
                                 snapshot,
                                 protocol: version,
                                 diagnostics: Vec::new(),
+                                changed: std::time::Instant::now(),
+                                insight: None,
                             },
                         );
                     }
@@ -586,9 +688,11 @@ impl IdeApp {
                 }
             }
         }
+        self.request_document_insight(&keys);
+        self.request_workspace_symbols();
         let waiting = std::mem::take(&mut self.web_languages.waiting);
         for (key, kind, snapshot, params) in waiting {
-            if !self.web_current(&snapshot, true) {
+            if !self.web_current(&snapshot, caret_bound(kind)) {
                 continue;
             }
             let Some(server) = self.web_languages.servers.get_mut(&key) else {
@@ -600,6 +704,12 @@ impl IdeApp {
                         .waiting
                         .push((key, kind, snapshot, params));
                 }
+                continue;
+            }
+            if !supports(&server.capabilities, kind) {
+                let message = format!("{} does not support {}", key.1, method(kind));
+                self.set_status(message.clone());
+                self.web_languages.message(message);
                 continue;
             }
             match server.client.request(method(kind), params) {
@@ -669,7 +779,7 @@ impl IdeApp {
                 }
                 let result = match method {
                     "workspace/configuration" => {
-                        let configuration = &self.settings.web_development.configuration;
+                        let configuration = &self.web_configuration(&key.1);
                         Value::Array(
                             message["params"]["items"]
                                 .as_array()
@@ -734,16 +844,18 @@ impl IdeApp {
                     .message("Language server selected an unsupported position encoding");
                 return;
             }
+            let configuration = self.web_configuration(&key.1);
             if let Some(server) = self.web_languages.servers.get_mut(key) {
                 server.client.ready = true;
-                server.resolve_completion = message["result"]["capabilities"]["completionProvider"]
+                server.capabilities = message["result"]["capabilities"].clone();
+                server.resolve_completion = server.capabilities["completionProvider"]
                     ["resolveProvider"]
                     .as_bool()
                     .unwrap_or(false);
                 let _ = server.client.notify("initialized", json!({}));
                 let _ = server.client.notify(
                     "workspace/didChangeConfiguration",
-                    json!({"settings":self.settings.web_development.configuration}),
+                    json!({ "settings": configuration }),
                 );
             }
             return;
@@ -754,10 +866,7 @@ impl IdeApp {
             .get_mut(key)
             .and_then(|server| server.pending.remove(&id));
         let Some(pending) = pending else { return };
-        if !self.web_current(
-            &pending.snapshot,
-            !matches!(pending.kind, Kind::Format | Kind::Command),
-        ) {
+        if !self.web_current(&pending.snapshot, caret_bound(pending.kind)) {
             return;
         }
         if !message["error"].is_null() {
@@ -771,16 +880,37 @@ impl IdeApp {
                 .message(format!("{}: {}", method(pending.kind), message["error"]));
             return;
         }
-        let result = &message["result"];
+        self.web_result(key, pending, &message["result"]);
+    }
+    /// Maps one response onto its IDE surface. The pending request's snapshot
+    /// is still current (checked by the caller).
+    fn web_result(&mut self, key: &Key, pending: Pending, result: &Value) {
         match pending.kind {
             Kind::Completion => self.web_show_completion(key, &pending.snapshot, result),
             Kind::ResolveCompletion => self.web_insert_completion(&pending.snapshot, result),
-            Kind::Definition | Kind::References => self.web_locations(&pending.snapshot, result),
-            Kind::Hover => self.web_languages.hover = protocol::text(&result["contents"]),
-            Kind::Format => match protocol::edits(&pending.snapshot.source, result) {
-                Ok(edits) => self.web_apply_single(&pending.snapshot, edits, "Format web document"),
-                Err(error) => self.web_languages.message(error),
-            },
+            Kind::Definition | Kind::TypeDefinition | Kind::Implementation => {
+                self.web_locations(&pending.snapshot, result)
+            }
+            Kind::References => self.web_usages(&pending.snapshot, result),
+            Kind::Hover => self.web_show_hover(key, &pending.snapshot, result),
+            Kind::SignatureHelp => self.web_show_signature(&pending.snapshot, result),
+            Kind::DocumentSymbols => self.web_document_symbols(&pending.snapshot, result),
+            Kind::WorkspaceSymbols => self.web_workspace_symbols(&pending, result),
+            Kind::FoldingRange => self.web_folding(&pending.snapshot, result),
+            Kind::SemanticTokens => self.web_semantic_tokens(key, &pending.snapshot, result),
+            Kind::InlayHints => self.web_inlay_hints(&pending.snapshot, result),
+            Kind::PrepareCallHierarchy(_)
+            | Kind::CallHierarchyCalls(_)
+            | Kind::PrepareTypeHierarchy(_)
+            | Kind::TypeHierarchyItems(_) => self.web_hierarchy_result(key, pending, result),
+            Kind::Format | Kind::RangeFormat => {
+                match protocol::edits(&pending.snapshot.source, result) {
+                    Ok(edits) => {
+                        self.web_apply_single(&pending.snapshot, edits, "Format web document")
+                    }
+                    Err(error) => self.web_languages.message(error),
+                }
+            }
             Kind::Rename => match self.web_plan(&pending.snapshot, result, "Rename web symbol") {
                 Ok(plan) => {
                     self.web_languages.plan = Some(plan);
@@ -796,6 +926,7 @@ impl IdeApp {
                     .take(256)
                     .map(|action| (key.clone(), pending.snapshot.clone(), action.clone()))
                     .collect();
+                self.web_show_intentions(&pending.snapshot);
             }
             Kind::ResolveAction => {
                 self.web_process_action(key.clone(), pending.snapshot, result.clone())
@@ -838,29 +969,29 @@ impl IdeApp {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        if version != Some(open.protocol) {
-            if version.is_none() {
-                self.web_languages
-                    .reported
-                    .retain(|row| row.snapshot.path != path || row.provider != key.1);
-                let snapshot = Arc::new(snapshot);
-                for row in rows.iter().take(128) {
-                    if let Ok(range) = protocol::range(&snapshot.source, &row["range"]) {
-                        self.web_languages.reported.push(ReportedDiagnostic {
-                            snapshot: snapshot.clone(),
-                            range,
-                            message: protocol::text(&row["message"]),
-                            provider: key.1.clone(),
-                        });
-                    }
-                }
-                self.web_languages.reported.truncate(512);
-            }
+        // An unversioned publish is for the text the server has, which is the
+        // buffer it was last sent while that buffer is unchanged (checked
+        // above); a publish for another version is dropped.
+        if version.is_some_and(|version| version != open.protocol) {
             return;
         }
         self.web_languages
             .reported
             .retain(|row| row.snapshot.path != path || row.provider != key.1);
+        if version.is_none() {
+            let snapshot = Arc::new(snapshot.clone());
+            for row in rows.iter().take(128) {
+                if let Ok(range) = protocol::range(&snapshot.source, &row["range"]) {
+                    self.web_languages.reported.push(ReportedDiagnostic {
+                        snapshot: snapshot.clone(),
+                        range,
+                        message: protocol::text(&row["message"]),
+                        provider: key.1.clone(),
+                    });
+                }
+            }
+            self.web_languages.reported.truncate(512);
+        }
         let mut diagnostics: Vec<rustphp_core::Diagnostic> = rows
             .iter()
             .take(256)
@@ -875,11 +1006,15 @@ impl IdeApp {
                         .map(str::to_owned)
                         .unwrap_or_else(|| row["code"].to_string())
                 );
-                Some(if row["severity"].as_i64() == Some(1) {
-                    rustphp_core::Diagnostic::error(range, &code, message)
-                } else {
-                    rustphp_core::Diagnostic::warning(range, &code, message)
-                })
+                let severity = match row["severity"].as_i64() {
+                    Some(1) => rustphp_core::Severity::Error,
+                    Some(3) => rustphp_core::Severity::WeakWarning,
+                    Some(4) => rustphp_core::Severity::Info,
+                    _ => rustphp_core::Severity::Warning,
+                };
+                Some(rustphp_core::Diagnostic::new(
+                    range, severity, code, message,
+                ))
             })
             .collect();
         if let Some(tab) = self.tabs.iter_mut().find(|tab| {
@@ -922,14 +1057,7 @@ impl IdeApp {
             .cloned()
             .collect::<Vec<_>>();
         let end = usize::from(snapshot.caret);
-        let start = snapshot.source[..end]
-            .rfind(|c: char| !rustphp_core::is_ident_continue(c))
-            .map_or(0, |at| {
-                at + snapshot.source[at..]
-                    .chars()
-                    .next()
-                    .map_or(0, char::len_utf8)
-            });
+        let start = protocol::word_start(&snapshot.source, end, key.1 == "php");
         let values = items
             .iter()
             .map(|item| CompletionItem {
@@ -939,8 +1067,12 @@ impl IdeApp {
                     .or_else(|| item["label"].as_str())
                     .unwrap_or_default()
                     .into(),
-                detail: item["detail"].as_str().unwrap_or("Language service").into(),
-                kind: CompletionKind::Variable,
+                detail: item["detail"]
+                    .as_str()
+                    .or_else(|| item["labelDetails"]["description"].as_str())
+                    .unwrap_or("Language service")
+                    .into(),
+                kind: completion_kind(item["kind"].as_u64()),
                 caret_offset: None,
                 priority: 0,
             })
@@ -1037,14 +1169,12 @@ impl IdeApp {
             }
         } else {
             let end = usize::from(snapshot.caret);
-            let start = snapshot.source[..end]
-                .rfind(|c: char| !rustphp_core::is_ident_continue(c))
-                .map_or(0, |at| {
-                    at + snapshot.source[at..]
-                        .chars()
-                        .next()
-                        .map_or(0, char::len_utf8)
-                });
+            let start = protocol::word_start(
+                &snapshot.source,
+                end,
+                self.web_language(&snapshot.path)
+                    .is_some_and(|(kind, _)| kind == "php"),
+            );
             edits.push((
                 TextRange::new(TextSize::new(start as u32), snapshot.caret),
                 item["insertText"]
@@ -1369,13 +1499,95 @@ fn method(kind: Kind) -> &'static str {
         Kind::Completion => "textDocument/completion",
         Kind::ResolveCompletion => "completionItem/resolve",
         Kind::Definition => "textDocument/definition",
+        Kind::TypeDefinition => "textDocument/typeDefinition",
+        Kind::Implementation => "textDocument/implementation",
         Kind::References => "textDocument/references",
         Kind::Hover => "textDocument/hover",
+        Kind::SignatureHelp => "textDocument/signatureHelp",
         Kind::Format => "textDocument/formatting",
+        Kind::RangeFormat => "textDocument/rangeFormatting",
         Kind::Rename => "textDocument/rename",
         Kind::Actions => "textDocument/codeAction",
         Kind::ResolveAction => "codeAction/resolve",
         Kind::Command => "workspace/executeCommand",
+        Kind::DocumentSymbols => "textDocument/documentSymbol",
+        Kind::WorkspaceSymbols => "workspace/symbol",
+        Kind::FoldingRange => "textDocument/foldingRange",
+        Kind::SemanticTokens => "textDocument/semanticTokens/full",
+        Kind::InlayHints => "textDocument/inlayHint",
+        Kind::PrepareCallHierarchy(_) => "textDocument/prepareCallHierarchy",
+        Kind::CallHierarchyCalls(true) => "callHierarchy/incomingCalls",
+        Kind::CallHierarchyCalls(false) => "callHierarchy/outgoingCalls",
+        Kind::PrepareTypeHierarchy(_) => "textDocument/prepareTypeHierarchy",
+        Kind::TypeHierarchyItems(true) => "typeHierarchy/supertypes",
+        Kind::TypeHierarchyItems(false) => "typeHierarchy/subtypes",
+    }
+}
+/// Requests whose answer is only valid at the caret they were asked for.
+fn caret_bound(kind: Kind) -> bool {
+    !matches!(
+        kind,
+        Kind::Format
+            | Kind::RangeFormat
+            | Kind::Command
+            | Kind::DocumentSymbols
+            | Kind::WorkspaceSymbols
+            | Kind::FoldingRange
+            | Kind::SemanticTokens
+            | Kind::InlayHints
+            | Kind::CallHierarchyCalls(_)
+            | Kind::TypeHierarchyItems(_)
+    )
+}
+/// Whether the server advertised the capability behind `kind`. Follow-up
+/// requests (resolve, commands, hierarchy calls) need only the first step's.
+fn supports(capabilities: &Value, kind: Kind) -> bool {
+    let provider = match kind {
+        Kind::Completion => "completionProvider",
+        Kind::Definition => "definitionProvider",
+        Kind::TypeDefinition => "typeDefinitionProvider",
+        Kind::Implementation => "implementationProvider",
+        Kind::References => "referencesProvider",
+        Kind::Hover => "hoverProvider",
+        Kind::SignatureHelp => "signatureHelpProvider",
+        Kind::Format => "documentFormattingProvider",
+        Kind::RangeFormat => "documentRangeFormattingProvider",
+        Kind::Rename => "renameProvider",
+        Kind::Actions => "codeActionProvider",
+        Kind::DocumentSymbols => "documentSymbolProvider",
+        Kind::WorkspaceSymbols => "workspaceSymbolProvider",
+        Kind::FoldingRange => "foldingRangeProvider",
+        Kind::SemanticTokens => "semanticTokensProvider",
+        Kind::InlayHints => "inlayHintProvider",
+        Kind::PrepareCallHierarchy(_) => "callHierarchyProvider",
+        Kind::PrepareTypeHierarchy(_) => "typeHierarchyProvider",
+        Kind::ResolveCompletion
+        | Kind::ResolveAction
+        | Kind::Command
+        | Kind::CallHierarchyCalls(_)
+        | Kind::TypeHierarchyItems(_) => return true,
+    };
+    match &capabilities[provider] {
+        Value::Null | Value::Bool(false) => false,
+        Value::Object(options) if kind == Kind::SemanticTokens => {
+            !matches!(options.get("full"), Some(Value::Bool(false)))
+        }
+        _ => true,
+    }
+}
+fn completion_kind(kind: Option<u64>) -> CompletionKind {
+    match kind {
+        Some(2) => CompletionKind::Method,
+        Some(3 | 4) => CompletionKind::Function,
+        Some(5) => CompletionKind::Attribute,
+        Some(6) => CompletionKind::Variable,
+        Some(7 | 8 | 13 | 22 | 25) => CompletionKind::Class,
+        Some(9 | 19) => CompletionKind::Module,
+        Some(10) => CompletionKind::Property,
+        Some(14) => CompletionKind::Keyword,
+        Some(15) => CompletionKind::Template,
+        Some(12 | 20 | 21) => CompletionKind::Constant,
+        _ => CompletionKind::Variable,
     }
 }
 fn file_uri(path: &Path) -> Result<String, String> {
@@ -1434,7 +1646,7 @@ if ui.button("Toolchains / Settings…").clicked(){settings=true;}});
  if let Some(plan)=&self.web_languages.plan{ui.separator();ui.label(format!("{} · {} files",plan.title,plan.changes.len()));egui::ScrollArea::vertical().max_height(300.0).show(ui,|ui|{for change in &plan.changes{ui.collapsing(change.path.display().to_string(),|ui|{for(range,replacement)in &change.edits{let old=&change.source[usize::from(range.start())..usize::from(range.end())];ui.label(format!("{} → {}",old.chars().take(4000).collect::<String>(),replacement.chars().take(4000).collect::<String>()));}});}});ui.horizontal(|ui|{if ui.button("Apply reviewed edits").clicked(){apply=true;}
 if ui.button("Cancel edit").clicked(){cancel=true;}});}
  ui.collapsing("Reported diagnostics (server omitted document version)", |ui| {
- ui.label("These locations are reviewed against the captured buffer. The server supplied no version, so they are not published as current inline inspections.");
+ ui.label("The server supplied no document version; these were published for the unchanged buffer they were captured with.");
  for (index,row) in self.web_languages.reported.iter().enumerate() {
  if ui.button(format!("{}:{} · {} · {}",row.snapshot.path.display(), row.snapshot.source[..usize::from(row.range.start())].bytes().filter(|byte| *byte == b'\n').count()+1,row.provider,row.message)).clicked(){diagnostic=Some(index);}
  }
@@ -1523,13 +1735,23 @@ if ui.button("Cancel edit").clicked(){cancel=true;}});}
             return;
         }
         if let Some(edit) = value.get("edit") {
+            // The user chose this action (Alt+Enter or the action list): its
+            // edit applies as one undoable change, checked against the sources.
             match self.web_plan(
                 &snapshot,
                 edit,
                 value["title"].as_str().unwrap_or("Web action"),
             ) {
-                Ok(plan) => self.web_languages.plan = Some(plan),
-                Err(error) => self.web_languages.message(error),
+                Ok(plan) => {
+                    self.web_languages.plan = Some(plan);
+                    let dialog = std::mem::replace(&mut self.dialog, Dialog::None);
+                    self.web_apply_plan();
+                    self.dialog = dialog;
+                }
+                Err(error) => {
+                    self.set_status(error.clone());
+                    self.web_languages.message(error);
+                }
             }
             return;
         }
@@ -1872,9 +2094,16 @@ mod fixtures {
     }
 }
 
+#[path = "web_languages/lsp_features.rs"]
+mod lsp_features;
+
 #[cfg(test)]
 #[path = "web_languages/configured_lsp.rs"]
 mod configured_lsp;
+
+#[cfg(test)]
+#[path = "web_languages/php_lsp_fixtures.rs"]
+mod php_lsp_fixtures;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "web_languages/configured_js_debug.rs"]

@@ -5391,6 +5391,9 @@ impl IdeApp {
             return;
         }
         let Some(fix) = fixes.get(idx) else { return };
+        if self.web_apply_intention(&fix.title, at) {
+            return;
+        }
         if self.apply_intention_management(idx) {
             return;
         }
@@ -5473,6 +5476,9 @@ impl IdeApp {
 
     /// Ctrl+P / auto: parameter info for the call around the caret.
     fn update_param_info(&mut self, explicit: bool) {
+        if self.web_signature_help(explicit) {
+            return;
+        }
         self.update_parameter_info(explicit);
     }
 
@@ -7113,6 +7119,7 @@ impl IdeApp {
             TypeHierarchy => self.show_hierarchy(HierarchyKind::Subtypes),
             MethodHierarchy => self.show_hierarchy(HierarchyKind::Method),
             CallHierarchy => self.show_hierarchy(HierarchyKind::Callers),
+            GotoImplementation if self.web_implementation() => {}
             GotoImplementation => {
                 self.sync_analysis_now();
                 let Some(i) = self.active else { return };

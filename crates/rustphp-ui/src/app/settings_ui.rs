@@ -20,6 +20,7 @@ mod accessibility_tests;
 pub(super) enum SettingsPage {
     Frameworks,
     WebDevelopment,
+    PhpLanguageServer,
     #[default]
     Appearance,
     Notifications,
@@ -157,6 +158,7 @@ impl SettingsPage {
             SettingsPage::Markdown => "Editor › Markdown",
             SettingsPage::StartupTasks => "Tools › Startup Tasks",
             SettingsPage::WebDevelopment => "Languages & Frameworks › Web Development",
+            SettingsPage::PhpLanguageServer => "PHP › Language Server",
             SettingsPage::WebBrowsers => "Tools › Web Browsers and Preview",
             SettingsPage::ExternalDocumentation => "Tools › Python External Documentation",
             SettingsPage::PythonTools => "Tools › Python Integrated Tools",
@@ -276,6 +278,10 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("Reader Mode", SettingsPage::ReaderMode),
             ("File and Code Templates", SettingsPage::FileTemplates),
         ],
+    ),
+    (
+        "PHP",
+        &[("Language Server", SettingsPage::PhpLanguageServer)],
     ),
     (
         "Project",
@@ -758,6 +764,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::FileWatchers => old.file_watchers != new.file_watchers,
         SettingsPage::Markdown => old.markdown != new.markdown,
         SettingsPage::WebDevelopment => old.web_development != new.web_development,
+        SettingsPage::PhpLanguageServer => old.php_language_server != new.php_language_server,
         SettingsPage::WebBrowsers => {
             old.browser != new.browser || old.web_browsers != new.web_browsers
         }
@@ -1607,6 +1614,7 @@ impl IdeApp {
                         }
                     }
                     SettingsPage::WebDevelopment => self.web_development_settings(ui),
+                    SettingsPage::PhpLanguageServer => self.php_language_server_settings(ui),
                     SettingsPage::WebBrowsers => self.web_browsers_settings(ui),
                     SettingsPage::ExternalDocumentation => self.page_external_documentation(ui),
                     SettingsPage::PythonTools => {

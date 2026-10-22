@@ -12,6 +12,9 @@ impl IdeApp {
     }
 
     pub(super) fn show_hierarchy(&mut self, kind: HierarchyKind) {
+        if self.web_hierarchy(kind) {
+            return;
+        }
         let Some(index) = self.active else { return };
         self.sync_analysis_now();
         let Some((_, file)) = self.analysis_file(index) else {
@@ -23,6 +26,10 @@ impl IdeApp {
 
     pub(super) fn refresh_hierarchy(&mut self, kind: HierarchyKind) {
         if let Some((path, range)) = self.hierarchy_panel.origin.clone() {
+            // Language-server hierarchies are requested again at the caret.
+            if self.web_language(&path).is_some() && self.web_hierarchy(kind) {
+                return;
+            }
             self.show_hierarchy_at(kind, path, range);
         }
     }
