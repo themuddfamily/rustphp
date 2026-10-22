@@ -32,6 +32,8 @@ use rustphp_semantic::Analysis;
 use rustphp_syntax::ast::AstNode;
 
 mod a11y_ui;
+mod composer_ui;
+pub(crate) use composer_ui::composer_json_diagnostics;
 #[cfg(test)]
 mod accessibility_connected_tests;
 mod accessibility_workspace;
@@ -572,6 +574,7 @@ enum BottomTool {
     Debug,
     Tests,
     Packages,
+    Composer,
     Hierarchy,
     Services,
     Coverage,
@@ -632,6 +635,7 @@ impl BottomTool {
             BottomTool::Debug => "Debug",
             BottomTool::Tests => "Tests",
             BottomTool::Packages => "Python Packages",
+            BottomTool::Composer => "Composer",
             BottomTool::Hierarchy => "Hierarchy",
             BottomTool::Services => "Services",
             BottomTool::Coverage => "Coverage",
@@ -920,6 +924,8 @@ pub struct IdeApp {
     test_panel: TestPanel,
     testing_ui: testing_ui::State,
     packages_panel: PackagesPanel,
+    composer_panel: crate::composer_panel::ComposerPanel,
+    composer_ui: composer_ui::ComposerUi,
     hierarchy_panel: HierarchyPanel,
     services_panel: ServicesPanel,
     coverage_panel: CoveragePanel,
@@ -1239,6 +1245,8 @@ impl IdeApp {
             test_panel: TestPanel::default(),
             testing_ui: testing_ui::State::default(),
             packages_panel: PackagesPanel::default(),
+            composer_panel: Default::default(),
+            composer_ui: Default::default(),
             hierarchy_panel: HierarchyPanel::default(),
             services_panel: ServicesPanel::default(),
             coverage_panel: CoveragePanel::default(),
@@ -2331,6 +2339,9 @@ impl IdeApp {
 
     /// Lines of the active editor that show a ▶ gutter icon.
     fn run_lines(&mut self, i: usize) -> Vec<usize> {
+        if let Some(lines) = self.composer_run_lines(i) {
+            return lines;
+        }
         let tab = &mut self.tabs[i];
         if tab
             .state
@@ -3251,6 +3262,9 @@ impl IdeApp {
     }
 
     fn go_to_declaration(&mut self, offset: TextSize) {
+        if self.composer_navigation(offset) {
+            return;
+        }
         if self.template_url_declaration(offset) {
             return;
         }
@@ -3299,6 +3313,9 @@ impl IdeApp {
             return;
         }
         if self.open_markdown_completion(explicit) {
+            return;
+        }
+        if self.open_composer_completion(explicit) {
             return;
         }
         if self.open_data_completion(explicit) {
@@ -7146,6 +7163,23 @@ impl IdeApp {
                 self.launch_selected_or_context(false, crate::run_context::RunMode::Concurrency)
             }
             ToggleConcurrencyView => self.toggle_bottom(BottomTool::Concurrency),
+            ToggleComposerView => self.toggle_bottom(BottomTool::Composer),
+            ComposerInstall => {
+                self.composer_run(rustphp_packages::composer::ComposerAction::Install)
+            }
+            ComposerUpdate => {
+                self.composer_run(rustphp_packages::composer::ComposerAction::Update {
+                    packages: Vec::new(),
+                })
+            }
+            ComposerDumpAutoload => {
+                self.composer_run(rustphp_packages::composer::ComposerAction::DumpAutoload {
+                    optimize: true,
+                })
+            }
+            ComposerValidate => {
+                self.composer_run(rustphp_packages::composer::ComposerAction::Validate)
+            }
             ToggleProfilerView => self.toggle_bottom(BottomTool::Profiler),
             RunWithCoverage | ProfileRun => {
                 let mode = if action == RunWithCoverage {
@@ -8790,6 +8824,7 @@ impl IdeApp {
             return;
         }
         let controls_available = self.non_text_controls_available(ui.ctx());
+        self.composer_editor_banner(ui, i);
         self.data_files_toolbar(ui, i);
         if ui
             .add_enabled_ui(controls_available, |ui| self.csv_table_area(ui, i))
@@ -10424,6 +10459,7 @@ impl IdeApp {
                     }
                 }
             }
+            BottomTool::Composer => self.composer_tool_ui(ui),
             BottomTool::Packages => {
                 self.configure_package_context();
                 let mono = egui::FontId::new(
@@ -12599,6 +12635,7 @@ impl eframe::App for IdeApp {
         if self.packages_panel.poll() {
             ctx.request_repaint();
         }
+        self.poll_composer_completion(&ctx);
         if self.packages_panel.take_packages_changed() {
             self.packages_changed();
         }
@@ -13147,6 +13184,11 @@ impl eframe::App for IdeApp {
                 "debug" => Some(BottomTool::Debug),
                 "tests" => Some(BottomTool::Tests),
                 "packages" => Some(BottomTool::Packages),
+                "composer" => Some(BottomTool::Composer),
+                "composer-vuln" => {
+                    self.composer_panel.audit_pending = true;
+                    Some(BottomTool::Composer)
+                }
                 "hierarchy" => Some(BottomTool::Hierarchy),
                 "services" => Some(BottomTool::Services),
                 "coverage" => Some(BottomTool::Coverage),

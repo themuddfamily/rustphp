@@ -464,6 +464,18 @@ fn form(
                 ui.label(args.iter().map(|a| if a.contains(char::is_whitespace) || a.is_empty() { format!("\"{a}\"") } else { a.clone() }).collect::<Vec<_>>().join(" "));
                 ui.end_row();
             }
+            RunConfigKind::ComposerScript { script, composer } => {
+                ui.label("Script:");
+                changed |= ui.add(egui::TextEdit::singleline(script).desired_width(FIELD_WIDTH).hint_text("a composer.json script name (composer run-script)")).changed();
+                ui.end_row();
+                ui.label("Composer:");
+                let mut text = composer.as_ref().map(|c| c.display().to_string()).unwrap_or_default();
+                if ui.add(egui::TextEdit::singleline(&mut text).desired_width(FIELD_WIDTH).hint_text("composer on PATH, a composer executable or a composer.phar")).changed() {
+                    *composer = (!text.trim().is_empty()).then(|| PathBuf::from(text.trim()));
+                    changed = true;
+                }
+                ui.end_row();
+            }
         }
         } // type-specific targets are edited above.
         ui.label(if is_test { "Additional arguments:" } else { "Parameters:" });

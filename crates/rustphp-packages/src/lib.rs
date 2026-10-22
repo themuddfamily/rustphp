@@ -1,4 +1,4 @@
-//! Python package management backend (PyCharm "Python Packages" tool window,
+//! Package management backends: Composer ([`composer`]) and Python (PyCharm "Python Packages" tool window,
 //! `requirements.txt` inspections): installed-package listing through pip (or
 //! `importlib.metadata` when pip is missing), `pip show` details, background
 //! install/uninstall/upgrade tasks with streamed output, PyPI JSON lookups,
@@ -9,6 +9,7 @@
 //! (typically well under a second for `list`, longer for `--outdated`, which
 //! talks to the index); call them from a worker thread in the UI.
 
+pub mod composer;
 pub mod distributions;
 pub mod pip;
 pub mod project;
@@ -33,8 +34,9 @@ pub use pypi::{pypi_project, pypi_versions, search_pypi, PypiProject, PypiSummar
 pub use requirements::{normalize_name, parse_requirements, unsatisfied, Requirement};
 pub use version::{parse_version, specifier_matches, Version};
 pub use vuln::{
-    check_requirements, check_vulnerabilities, parse_osv_batch, parse_osv_vuln, pinned_version,
-    severity_rank, suggested_upgrade, Vulnerability, MAX_DETAIL_LOOKUPS,
+    check_requirements, check_vulnerabilities, check_vulnerabilities_in, parse_osv_batch,
+    parse_osv_vuln, parse_osv_vuln_in, pinned_version, severity_rank, suggested_upgrade, Ecosystem,
+    Vulnerability, MAX_DETAIL_LOOKUPS,
 };
 
 /// One installed distribution.
