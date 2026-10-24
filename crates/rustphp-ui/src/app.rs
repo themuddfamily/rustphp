@@ -218,6 +218,7 @@ mod php_bdd_ui;
 mod php_code_style_ui;
 mod php_debug_ui;
 mod php_docs;
+mod php_format_ui;
 mod php_new_class_ui;
 mod php_project_ui;
 mod php_quality_ui;
@@ -4745,10 +4746,13 @@ impl IdeApp {
             return;
         }
         let tab = &self.tabs[index];
-        if tab.state.language == Language::Php && self.php_external_format(index) {
+        if tab.state.language == Language::Php {
+            // A configured external formatter (PHP CS Fixer, phpcbf, Pint) wins over the native one.
+            if !self.php_external_format(index) {
+                self.php_reformat(index, true);
+            }
             return;
         }
-        let tab = &self.tabs[index];
         if tab.state.language != Language::Python {
             self.data_format_active();
             return;

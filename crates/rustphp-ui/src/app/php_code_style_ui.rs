@@ -327,6 +327,9 @@ fn choice_label(name: &str) -> String {
         "mixed" => "Mixed".into(),
         "camel_case" => "camelCase".into(),
         "snake_case" => "Snake case (snake_case)".into(),
+        "alphabetical" => "Alphabetically".into(),
+        "length" => "By length".into(),
+        "none" => "Do not sort".into(),
         other => other.into(),
     }
 }

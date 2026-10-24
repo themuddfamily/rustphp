@@ -1,0 +1,504 @@
+use super::*;
+use rustphp_settings::php_style::PhpStyle;
+
+fn psr12() -> PhpStyle {
+    PhpStyle::preset("PSR-12").expect("preset")
+}
+
+fn fmt(text: &str) -> String {
+    let style = psr12();
+    let once = format_php(text, &style).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    let twice = format_php(&once, &style).unwrap_or_else(|e| panic!("second pass: {e}\n{once}"));
+    assert_eq!(once, twice, "not idempotent");
+    once
+}
+
+fn with(pairs: &[(&str, &str)]) -> PhpStyle {
+    let mut style = psr12();
+    for (k, v) in pairs {
+        assert!(style.set(k, v), "{k}");
+    }
+    style
+}
+
+#[test]
+fn spaces_around_operators_and_commas() {
+    assert_eq!(
+        fmt("<?php\n$a=$b+$c*2;foo($a,$b);\n"),
+        "<?php\n\n$a = $b + $c * 2;\nfoo($a, $b);\n"
+    );
+    assert_eq!(
+        fmt("<?php\n$x = !$y && $z ?? 1;\n"),
+        "<?php\n\n$x = !$y && $z ?? 1;\n"
+    );
+    assert_eq!(
+        fmt("<?php\n$o -> m ( 1 ) :: C;\n"),
+        "<?php\n\n$o->m(1)::C;\n"
+    );
+    assert_eq!(fmt("<?php\n$s = 'a'.'b';\n"), "<?php\n\n$s = 'a' . 'b';\n");
+    assert_eq!(
+        fmt("<?php\n$i ++; -- $j; $k = - 1;\n"),
+        "<?php\n\n$i++;\n--$j;\n$k = -1;\n"
+    );
+    assert_eq!(fmt("<?php\n$v = (int)$x;\n"), "<?php\n\n$v = (int) $x;\n");
+    assert_eq!(
+        fmt("<?php\n$t = $a?$b:$c; $u = $a ?: $b;\n"),
+        "<?php\n\n$t = $a ? $b : $c;\n$u = $a ?: $b;\n"
+    );
+}
+
+#[test]
+fn keywords_used_as_names() {
+    assert_eq!(
+        fmt("<?php\n$a = T::ARRAY;\n$b = $o->list();\n$c = $o->{__FUNCTION__}();\nclass A\n{\n    public function match($x)\n    {\n    }\n}\n"),
+        "<?php\n\n$a = T::ARRAY;\n$b = $o->list();\n$c = $o->{__FUNCTION__}();\n\nclass A\n{\n    public function match($x)\n    {\n    }\n}\n"
+    );
+}
+
+#[test]
+fn references_empty_list_items_and_trailing_comments() {
+    assert_eq!(
+        fmt("<?php\n[, , $c] = $x;\n$r = &$s;\n$a = 1;   // aligned\n"),
+        "<?php\n\n[, , $c] = $x;\n$r = &$s;\n$a = 1;   // aligned\n"
+    );
+}
+
+#[test]
+fn multiline_conditions_and_chains() {
+    let input = "<?php\nif ($a &&\n$b) {\nf();\n}\nif (\n$a\n|| $b\n) {\nf();\n}\n$x\n->a()\n;\n";
+    assert_eq!(
+        fmt(input),
+        "<?php\n\nif ($a &&\n    $b) {\n    f();\n}\nif (\n    $a\n    || $b\n) {\n    f();\n}\n$x\n    ->a()\n;\n"
+    );
+}
+
+#[test]
+fn aligned_parameters() {
+    let style = with(&[
+        ("ALIGN_MULTILINE_PARAMETERS", "true"),
+        ("METHOD_PARAMETERS_WRAP", "off"),
+    ]);
+    assert_eq!(
+        format_php("<?php\nfunction f($a,\n$b) {\n}\n", &style).unwrap(),
+        "<?php\n\nfunction f($a,\n           $b) {\n}\n"
+    );
+}
+
+#[test]
+fn chop_down_argument_and_parameter_lists() {
+    // PSR-12: a list split across lines gets one item per line.
+    assert_eq!(
+        fmt("<?php\nfoo(\n$a, $b,\n$c);\nfunction f($a,\n$b) {\n}\n"),
+        "<?php\n\nfoo(\n    $a,\n    $b,\n    $c\n);\n\nfunction f(\n    $a,\n    $b\n) {\n}\n"
+    );
+    // Lists past the right margin are chopped too; short ones stay.
+    let long = format!("<?php\nfoo(${}, $b);\nbar($x, $y);\n", "a".repeat(120));
+    let out = fmt(&long);
+    assert!(out.contains("foo(\n    $aaaa"), "{out}");
+    assert!(out.contains("bar($x, $y);"), "{out}");
+    let trailing = with(&[("COMMA_AFTER_LAST_ARGUMENT", "true")]);
+    assert_eq!(
+        format_php("<?php\nfoo(\n$a\n);\n", &trailing).unwrap(),
+        "<?php\n\nfoo(\n    $a,\n);\n"
+    );
+}
+
+#[test]
+fn new_line_after_opening_tag() {
+    assert_eq!(fmt("<?php return [1];\n"), "<?php\n\nreturn [1];\n");
+}
+
+#[test]
+fn braces_and_indentation() {
+    let input = "<?php\nnamespace App;\nclass A extends B implements C {\npublic function f(int $a):?int {\nif($a){return 1;}else{return 2;}\n}\n}\n";
+    assert_eq!(
+        fmt(input),
+        "<?php\n\nnamespace App;\n\nclass A extends B implements C\n{\n    public function f(int $a): ?int\n    {\n        if ($a) {\n            return 1;\n        } else {\n            return 2;\n        }\n    }\n}\n"
+    );
+}
+
+#[test]
+fn closures_arrays_and_continuation() {
+    let input = "<?php\n$f = function($x) use($y){\nreturn $x;\n};\n$a = [\n1,\n2\n];\n$b = $c\n->d()\n->e();\n";
+    assert_eq!(
+        fmt(input),
+        "<?php\n\n$f = function ($x) use ($y) {\n    return $x;\n};\n$a = [\n    1,\n    2\n];\n$b = $c\n    ->d()\n    ->e();\n"
+    );
+}
+
+#[test]
+fn switch_and_alternative_syntax() {
+    let input = "<?php\nswitch ($a) {\ncase 1:\nfoo();\nbreak;\ndefault:\nbar();\n}\nif ($a):\nfoo();\nelse:\nbar();\nendif;\n";
+    assert_eq!(
+        fmt(input),
+        "<?php\n\nswitch ($a) {\n    case 1:\n        foo();\n        break;\n    default:\n        bar();\n}\nif ($a):\n    foo();\nelse:\n    bar();\nendif;\n"
+    );
+}
+
+#[test]
+fn comments_are_kept_and_doc_comments_reindented() {
+    let input =
+        "<?php\nclass A\n{\n/**\n   * Doc.\n   */\npublic $a; // trailing   \n  # hash\n}\n";
+    assert_eq!(
+        fmt(input),
+        "<?php\n\nclass A\n{\n    /**\n     * Doc.\n     */\n    public $a; // trailing\n    # hash\n}\n"
+    );
+}
+
+#[test]
+fn blank_lines_are_capped_and_methods_separated() {
+    let input = "<?php\nclass A\n{\n    public function a()\n    {\n    }\n    public function b()\n    {\n\n\n\n        x();\n    }\n}\n";
+    let out = fmt(input);
+    assert!(out.contains("    }\n\n    public function b()"), "{out}");
+    assert!(out.contains("    {\n        x();"), "{out}");
+}
+
+#[test]
+fn strings_and_heredocs_are_untouched() {
+    let input = "<?php\n$a = \"x  {$b [ 1 ]}  y\";\n$h = <<<EOT\n  a  =  b\n    {$c}\nEOT;\n";
+    assert_eq!(fmt(input), format!("<?php\n\n{}", &input[6..]));
+}
+
+#[test]
+fn mixed_html_is_formatted_conservatively() {
+    let input = "<html>\n<?php if($a){ ?>\n  <b><?=$x?></b>\n<?php } ?>\n</html>\n";
+    let out = fmt(input);
+    assert_eq!(
+        out,
+        "<html>\n<?php if ($a) { ?>\n  <b><?=$x?></b>\n<?php } ?>\n</html>\n"
+    );
+}
+
+#[test]
+fn conversions() {
+    let style = with(&[
+        ("FORCE_SHORT_DECLARATION_ARRAY_STYLE", "true"),
+        ("COMMA_AFTER_LAST_ARRAY_ELEMENT", "true"),
+    ]);
+    let out = format_php(
+        "<?php\n$a = ARRAY(1, TRUE, Null);\n$b = array(\n1\n);\nIF ($a) {}\n",
+        &style,
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        "<?php\n\n$a = [1, true, null];\n$b = [\n    1,\n];\nif ($a) {\n}\n"
+    );
+    let upper = with(&[
+        ("UPPER_CASE_BOOLEAN_CONST", "true"),
+        ("LOWER_CASE_BOOLEAN_CONST", "false"),
+    ]);
+    assert_eq!(
+        format_php("<?php\nf(true);\n", &upper).unwrap(),
+        "<?php\n\nf(TRUE);\n"
+    );
+}
+
+#[test]
+fn brace_style_options() {
+    let style = with(&[
+        ("CLASS_BRACE_STYLE", "end_of_line"),
+        ("BRACE_STYLE", "next_line"),
+        ("ELSE_ON_NEW_LINE", "true"),
+    ]);
+    let out = format_php(
+        "<?php\nclass A\n{\n}\nif ($a) {\nf();\n} else {\ng();\n}\n",
+        &style,
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        "<?php\n\nclass A {\n}\n\nif ($a)\n{\n    f();\n}\nelse\n{\n    g();\n}\n"
+    );
+}
+
+#[test]
+fn tabs_and_indent_size() {
+    let style = with(&[("USE_TAB_CHARACTER", "true")]);
+    assert_eq!(
+        format_php("<?php\nfunction f()\n{\nreturn 1;\n}\n", &style).unwrap(),
+        "<?php\n\nfunction f()\n{\n\treturn 1;\n}\n"
+    );
+    let two = with(&[("INDENT_SIZE", "2")]);
+    assert_eq!(
+        format_php("<?php\nfunction f()\n{\nreturn 1;\n}\n", &two).unwrap(),
+        "<?php\n\nfunction f()\n{\n  return 1;\n}\n"
+    );
+}
+
+#[test]
+fn crlf_is_kept() {
+    let out = format_php("<?php\r\nif($a){\r\nf();\r\n}\r\n", &psr12()).unwrap();
+    assert_eq!(out, "<?php\r\n\r\nif ($a) {\r\n    f();\r\n}\r\n");
+}
+
+#[test]
+fn syntax_errors_are_refused() {
+    assert!(matches!(
+        format_php("<?php\nif ($a {\n", &psr12()),
+        Err(PhpFormatError::Syntax { .. })
+    ));
+}
+
+#[test]
+fn range_formatting_only_touches_the_range() {
+    let text = "<?php\n$a=1;\n$b=2;\n$c=3;\n";
+    let start = text.find("$b").unwrap() as u32;
+    let range = TextRange::new(start.into(), (start + 4).into());
+    assert_eq!(
+        format_php_range(text, &psr12(), range).unwrap(),
+        "<?php\n$a=1;\n$b = 2;\n$c=3;\n"
+    );
+}
+
+#[test]
+fn on_type_reindents_the_line() {
+    let text = "<?php\nif ($a) {\nf();\n}\n";
+    let offset = text.find("f();").unwrap() as u32 + 4;
+    let edits = php_on_type_edits(text, &psr12(), offset.into()).expect("edits");
+    assert_eq!(apply(text, &edits), "<?php\nif ($a) {\n    f();\n}\n");
+}
+
+#[test]
+fn fingerprint_ignores_whitespace_only() {
+    let a = rustphp_syntax::php::parse("<?php $a=[1,2];");
+    let b = rustphp_syntax::php::parse("<?php\n$a = array(1, 2,);");
+    assert_eq!(fingerprint(&a.syntax_node()), fingerprint(&b.syntax_node()));
+    let c = rustphp_syntax::php::parse("<?php $a=[1,3];");
+    assert_ne!(fingerprint(&a.syntax_node()), fingerprint(&c.syntax_node()));
+}
+
+// ----- Optimize Imports -----------------------------------------------------
+
+#[test]
+fn optimize_imports_removes_unused_and_sorts() {
+    let text = "<?php\nnamespace App;\n\nuse Zed\\Z;\nuse function Foo\\bar, Foo\\unused;\nuse Acme\\{B, C as D};\nuse Unused\\Thing;\nuse const Foo\\X;\nuse Acme\\Doc;\n\n/** @var Doc $d */\nnew Z(D::f(), X, bar());\nfunction g(B $b) {}\n";
+    let out = optimize_php_imports(text, &psr12()).unwrap();
+    assert_eq!(
+        out,
+        "<?php\nnamespace App;\n\nuse Acme\\{B, C as D};\nuse Acme\\Doc;\nuse Zed\\Z;\n\nuse function Foo\\bar;\n\nuse const Foo\\X;\n\n/** @var Doc $d */\nnew Z(D::f(), X, bar());\nfunction g(B $b) {}\n"
+    );
+    let unused = unused_php_imports(text);
+    let names: Vec<&str> = unused.iter().map(|r| &text[*r]).collect();
+    assert_eq!(names, ["Foo\\unused", "Unused\\Thing"]);
+}
+
+#[test]
+fn optimize_imports_drops_an_empty_block() {
+    let text = "<?php\n\nuse A\\B;\nuse C\\D;\n\necho 1;\n";
+    assert_eq!(
+        optimize_php_imports(text, &psr12()).unwrap(),
+        "<?php\n\necho 1;\n"
+    );
+}
+
+#[test]
+fn optimize_imports_keeps_blocks_with_comments() {
+    let text = "<?php\nuse B\\B; // keep\nuse A\\A;\n";
+    assert_eq!(optimize_php_imports(text, &psr12()).unwrap(), text);
+}
+
+#[test]
+fn optimize_imports_per_braced_namespace() {
+    let text = "<?php\nnamespace A {\n    use X\\Y;\n    use X\\Unused;\n    new Y();\n}\nnamespace B {\n    use X\\Y;\n}\n";
+    assert_eq!(
+        optimize_php_imports(text, &psr12()).unwrap(),
+        "<?php\nnamespace A {\n    use X\\Y;\n    new Y();\n}\nnamespace B {\n}\n"
+    );
+}
+
+// ----- Rearrange -------------------------------------------------------------
+
+#[test]
+fn rearrange_orders_members_and_keeps_comments() {
+    let text = "<?php\nclass A\n{\n    public function b() {}\n\n    /** Doc. */\n    private $p; // note\n\n    const C = 1;\n\n    public function __construct() {}\n    use T;\n}\n";
+    let out = rearrange_php(text, &psr12()).unwrap();
+    let order: Vec<usize> = [
+        "use T;",
+        "const C",
+        "private $p; // note",
+        "__construct",
+        "function b",
+    ]
+    .iter()
+    .map(|needle| {
+        out.find(needle)
+            .unwrap_or_else(|| panic!("{needle}\n{out}"))
+    })
+    .collect();
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{out}");
+    assert!(out.contains("/** Doc. */\n    private $p;"), "{out}");
+    // Already arranged: no change.
+    assert_eq!(rearrange_php(&out, &psr12()).unwrap(), out);
+}
+
+// ----- Corpus and PSR-12 golden checks ---------------------------------------
+
+/// Idempotence and parse-equivalence over the laravel / symfony corpus
+/// (`RUSTPHP_PHP_CORPUS`, default `/tmp/rustpy-work/tmp/phpcorpus`, list
+/// `fw.list`; `RUSTPHP_PHP_CORPUS_LIMIT` files at most).
+#[test]
+#[ignore = "needs the PHP framework corpus"]
+fn corpus_idempotent_and_equivalent() {
+    let root =
+        std::env::var("RUSTPHP_PHP_CORPUS").unwrap_or("/tmp/rustpy-work/tmp/phpcorpus".into());
+    let list = std::fs::read_to_string(format!("{root}/fw.list")).expect("fw.list");
+    let limit: usize = std::env::var("RUSTPHP_PHP_CORPUS_LIMIT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(usize::MAX);
+    let styles = [
+        ("PSR-12", psr12()),
+        ("Laravel", PhpStyle::preset("Laravel").unwrap()),
+        ("Drupal", PhpStyle::preset("Drupal").unwrap()),
+    ];
+    let (mut files, mut refused, mut unsafe_, mut unstable, mut changed) = (0, 0, 0, 0, 0);
+    let mut failures = Vec::new();
+    for (i, path) in list.lines().take(limit).enumerate() {
+        let Ok(text) = std::fs::read_to_string(format!("{root}/{path}")) else {
+            continue;
+        };
+        files += 1;
+        let (name, style) = &styles[i % styles.len()];
+        // Optimize Imports and Rearrange Code must keep the file parseable.
+        for (what, result) in [
+            ("imports", optimize_php_imports(&text, style)),
+            ("arrange", rearrange_php(&text, style)),
+        ] {
+            if let Ok(out) = result {
+                if !rustphp_syntax::php::parse(&out).ok() {
+                    unsafe_ += 1;
+                    if failures.len() < 20 {
+                        failures.push(format!("{what} broke {path}"));
+                    }
+                }
+            }
+        }
+        match format_php(&text, style) {
+            Err(PhpFormatError::Syntax { .. }) => refused += 1,
+            Err(PhpFormatError::Unsafe(e)) => {
+                unsafe_ += 1;
+                if failures.len() < 20 {
+                    failures.push(format!("unsafe {path} [{name}]: {e}"));
+                }
+            }
+            Ok(once) => {
+                changed += usize::from(once != text);
+                match format_php(&once, style) {
+                    Ok(twice) if twice == once => {}
+                    other => {
+                        unstable += 1;
+                        if failures.len() < 20 {
+                            let detail = match other {
+                                Ok(twice) => {
+                                    let line = once
+                                        .lines()
+                                        .zip(twice.lines())
+                                        .position(|(a, b)| a != b)
+                                        .unwrap_or(0);
+                                    format!(
+                                        "line {}: {:?} → {:?}",
+                                        line + 1,
+                                        once.lines().nth(line),
+                                        twice.lines().nth(line)
+                                    )
+                                }
+                                Err(e) => e.to_string(),
+                            };
+                            failures.push(format!("unstable {path} [{name}]: {detail}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("corpus: {files} files, {changed} reformatted, {refused} refused (syntax), {unsafe_} unsafe, {unstable} not idempotent");
+    for f in &failures {
+        eprintln!("  {f}");
+    }
+    assert!(files > 0);
+    assert_eq!(unsafe_ + unstable, 0, "{failures:#?}");
+}
+
+/// PSR-12 golden snippets: `tests/php_psr12/<name>.php` formatted with the
+/// PSR-12 preset vs `<name>.expected.php` (php-cs-fixer `--rules=@PSR12`
+/// output). Reports the agreement rate; known differences are listed in
+/// `tests/php_psr12/KNOWN_DIFFERENCES`.
+#[test]
+fn psr12_golden_agreement() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/php_psr12");
+    let known = std::fs::read_to_string(dir.join("KNOWN_DIFFERENCES")).unwrap_or_default();
+    let known: Vec<&str> = known
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|l| !l.starts_with('#'))
+        .collect();
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .expect("fixtures")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".php") && !n.ends_with(".expected.php"))
+        .collect();
+    names.sort();
+    let (mut agree, mut total) = (0, 0);
+    let mut unexpected = Vec::new();
+    for name in &names {
+        let input = std::fs::read_to_string(dir.join(name)).unwrap();
+        let expected =
+            std::fs::read_to_string(dir.join(name.replace(".php", ".expected.php"))).unwrap();
+        let out = format_php(&input, &psr12()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            format_php(&out, &psr12()).unwrap(),
+            out,
+            "{name}: not idempotent"
+        );
+        total += 1;
+        let stem = name.trim_end_matches(".php");
+        if out == expected {
+            agree += 1;
+            assert!(
+                !known.contains(&stem),
+                "{name} now agrees; remove it from KNOWN_DIFFERENCES"
+            );
+        } else if !known.contains(&stem) {
+            unexpected.push(format!(
+                "{name}:\n--- ours\n{out}--- php-cs-fixer\n{expected}"
+            ));
+        }
+    }
+    eprintln!("PSR-12 agreement with php-cs-fixer: {agree}/{total}");
+    assert!(total > 0);
+    assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
+}
+
+/// Development aid: `RUSTPHP_PHP_FORMAT_PROBE=<file>` prints the formatted
+/// file (PSR-12, or the preset in `RUSTPHP_PHP_FORMAT_PRESET`).
+#[test]
+#[ignore = "development aid"]
+fn probe() {
+    let Ok(path) = std::env::var("RUSTPHP_PHP_FORMAT_PROBE") else {
+        return;
+    };
+    let text = std::fs::read_to_string(&path).unwrap();
+    let style = std::env::var("RUSTPHP_PHP_FORMAT_PRESET")
+        .ok()
+        .and_then(|p| PhpStyle::preset(&p))
+        .unwrap_or_else(psr12);
+    match std::env::var("RUSTPHP_PHP_FORMAT_MODE").as_deref() {
+        Ok("imports") => print!("{}", optimize_php_imports(&text, &style).unwrap()),
+        Ok("arrange") => print!("{}", rearrange_php(&text, &style).unwrap()),
+        Ok("tree") => print!(
+            "{}",
+            rustphp_syntax::php::parser::debug_tree(
+                &rustphp_syntax::php::parse(&text).syntax_node()
+            )
+        ),
+        _ => {
+            let out = format_php(&text, &style).unwrap_or_else(|e| format!("ERROR: {e}\n"));
+            match std::env::var("RUSTPHP_PHP_FORMAT_OUT") {
+                Ok(target) => std::fs::write(target, out).unwrap(),
+                Err(_) => print!("{out}"),
+            }
+        }
+    }
+}
