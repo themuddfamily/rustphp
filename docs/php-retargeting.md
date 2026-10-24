@@ -123,8 +123,14 @@ Python-flavoured defaults.
   - P2: a **PHP lexer** covering inline HTML, `<?php`/`<?=`/`?>`, heredoc/nowdoc,
     string interpolation, casts and attributes, plus language-level aware keywords.
     It feeds highlighting and smart keys before the parser exists.
-  - P4: a **lossless PHP parser**: PHP 5.6–8.4 grammar, error recovery,
-    incremental reparse, and a typed AST layer over the CST.
+  - P4: a **lossless PHP parser**: PHP 5.6–8.5 grammar, error recovery,
+    incremental reparse, and a typed AST layer over the CST. Landed as
+    `php::{syntax_kind, parser, ast, query, reparse}`. It mirrors the Python
+    layer: an event-based recursive-descent parser over the native lexer's
+    significant tokens, a sink that attaches trivia (so the tree text is the
+    source), and typed `PhpAstNode` wrappers whose node kinds follow
+    `nikic/php-parser` names. `examples/php_golden.rs` compares a normalized
+    lowering of the CST with nikic's AST (`examples/support/php/`).
   - P5: **Blade**, **Twig** and **Smarty** template lexers/parsers that embed PHP or
     expression sub-trees.
 - **New modules**: `php::{lexer, syntax_kind, parser, ast, reparse, interpolation,
