@@ -34,6 +34,7 @@ use rustphp_syntax::ast::AstNode;
 mod a11y_ui;
 mod composer_ui;
 mod php_config_ui;
+mod template_php_ui;
 pub(crate) use composer_ui::composer_json_diagnostics;
 #[cfg(test)]
 mod accessibility_connected_tests;
@@ -3298,6 +3299,9 @@ impl IdeApp {
         if self.composer_navigation(offset) {
             return;
         }
+        if self.template_php_navigation(offset) {
+            return;
+        }
         if self.template_url_declaration(offset) {
             return;
         }
@@ -3346,6 +3350,9 @@ impl IdeApp {
             return;
         }
         if self.open_markdown_completion(explicit) {
+            return;
+        }
+        if self.open_template_php_completion(explicit) {
             return;
         }
         if self.open_php_config_completion(explicit) {

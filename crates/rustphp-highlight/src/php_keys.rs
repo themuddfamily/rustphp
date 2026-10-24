@@ -116,6 +116,42 @@ pub const PHP_ATTRIBUTE_KEYS: &[(&str, T, &str)] = &[
         T::PhpDocIdentifier,
         "PHPDoc//Type / variable",
     ),
+    ("BLADE_DIRECTIVE", T::BladeDirective, "Directive"),
+    (
+        "BLADE_TEMPLATE_BRACES",
+        T::BladeEchoBraces,
+        "Echo braces ({{ }}, {!! !!})",
+    ),
+    ("BLADE_COMMENT", T::BladeComment, "Comment"),
+    (
+        "TWIG_STATEMENT_BRACES",
+        T::TwigTagBraces,
+        "Braces//Tag braces ({% %})",
+    ),
+    (
+        "TWIG_PRINT_BRACES",
+        T::TwigVarBraces,
+        "Braces//Output braces ({{ }})",
+    ),
+    ("TWIG_TAG_NAME", T::TwigTagName, "Tag name"),
+    ("TWIG_KEYWORD", T::TwigKeyword, "Keyword"),
+    ("TWIG_VARIABLE", T::TwigVariable, "Variables//Variable"),
+    ("TWIG_PROPERTY", T::TwigProperty, "Variables//Property"),
+    (
+        "TWIG_FILTER",
+        T::TwigFilter,
+        "Filters, functions, tests//Filter",
+    ),
+    (
+        "TWIG_FUNCTION",
+        T::TwigFunction,
+        "Filters, functions, tests//Function",
+    ),
+    ("TWIG_TEST", T::TwigTest, "Filters, functions, tests//Test"),
+    ("TWIG_STRING", T::TwigString, "String"),
+    ("TWIG_NUMBER", T::TwigNumber, "Number"),
+    ("TWIG_OPERATOR", T::TwigOperator, "Operator"),
+    ("TWIG_COMMENT", T::TwigComment, "Comment"),
 ];
 
 /// Color-scheme settings pages for PHP attributes.
@@ -123,12 +159,28 @@ pub const PHP_ATTRIBUTE_KEYS: &[(&str, T, &str)] = &[
 pub enum PhpSchemePage {
     Php,
     PhpDoc,
+    Blade,
+    Twig,
 }
 
 /// The page (PHP or PHPDoc) listing a PHP attribute; `None` for other tags.
 pub fn php_attribute_page(tag: T) -> Option<PhpSchemePage> {
     match tag {
         T::PhpDocComment | T::PhpDocTag | T::PhpDocIdentifier => Some(PhpSchemePage::PhpDoc),
+        T::BladeDirective | T::BladeEchoBraces | T::BladeComment => Some(PhpSchemePage::Blade),
+        T::TwigTagBraces
+        | T::TwigVarBraces
+        | T::TwigTagName
+        | T::TwigKeyword
+        | T::TwigVariable
+        | T::TwigProperty
+        | T::TwigFilter
+        | T::TwigFunction
+        | T::TwigTest
+        | T::TwigString
+        | T::TwigNumber
+        | T::TwigOperator
+        | T::TwigComment => Some(PhpSchemePage::Twig),
         _ if PHP_ATTRIBUTE_KEYS.iter().any(|(_, t, _)| *t == tag) => Some(PhpSchemePage::Php),
         _ => None,
     }
@@ -168,6 +220,17 @@ pub(crate) fn php_fallback(tag: T) -> Option<(T, bool)> {
         T::PhpDocTag => (T::DocCommentTag, false),
         T::PhpDocIdentifier => (T::DocCommentTag, false),
         T::PhpBadCharacter => (T::Error, false),
+        // Template delimiters read like PHP tags; directives and tag names
+        // like keywords.
+        T::BladeDirective | T::TwigTagName | T::TwigKeyword => (T::PhpKeyword, false),
+        T::BladeEchoBraces | T::TwigTagBraces | T::TwigVarBraces => (T::PhpTag, false),
+        T::BladeComment | T::TwigComment => (T::Comment, false),
+        T::TwigVariable => (T::PhpVar, false),
+        T::TwigProperty => (T::PhpField, false),
+        T::TwigFilter | T::TwigFunction | T::TwigTest => (T::PhpFunctionCall, false),
+        T::TwigString => (T::PhpString, false),
+        T::TwigNumber => (T::PhpNumber, false),
+        T::TwigOperator => (T::PhpOperator, false),
         _ => return None,
     })
 }

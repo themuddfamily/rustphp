@@ -36,6 +36,7 @@ pub mod rst;
 pub mod scheme;
 pub mod shell;
 pub mod sql;
+pub mod template_php;
 pub mod toml;
 pub mod yaml;
 
@@ -57,6 +58,7 @@ pub use rustphp_core::TextRange;
 pub use scheme::{ColorScheme, Rgb, TextStyle};
 pub use shell::highlight_shell;
 pub use sql::highlight_sql;
+pub use template_php::{highlight_blade, highlight_twig};
 pub use toml::highlight_toml;
 pub use yaml::highlight_yaml;
 
@@ -172,6 +174,23 @@ pub enum HighlightTag {
     PhpDocTag,
     PhpDocIdentifier,
     PhpBadCharacter,
+    // Blade and Twig attributes (also in [`PHP_ATTRIBUTE_KEYS`]).
+    BladeDirective,
+    BladeEchoBraces,
+    BladeComment,
+    TwigTagBraces,
+    TwigVarBraces,
+    TwigTagName,
+    TwigKeyword,
+    TwigVariable,
+    TwigProperty,
+    TwigFilter,
+    TwigFunction,
+    TwigTest,
+    TwigString,
+    TwigNumber,
+    TwigOperator,
+    TwigComment,
 }
 
 /// A highlighted byte range.
@@ -195,6 +214,8 @@ pub fn highlight_for(language: &str, src: &str) -> Vec<Span> {
         "json" | "jsonc" | "json5" | "ipynb" => highlight_json(src),
         "yaml" | "yml" => highlight_yaml(src),
         "toml" => highlight_toml(src),
+        "blade" | "blade.php" => highlight_blade(src),
+        "twig" | "html.twig" => highlight_twig(src),
         "neon" => highlight_neon(src),
         "ini" | "cfg" | "editorconfig" => highlight_ini(src),
         "properties" => highlight_properties(src),
