@@ -131,6 +131,7 @@ fn batched_web_prefix_and_space_preserve_exact_typed_text_with_native_completion
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn single_python_context_character_still_commits_but_earlier_text_does_not() {
     for (events, expected) in [
@@ -291,6 +292,7 @@ fn lookup_labels(app: &IdeApp) -> Vec<String> {
         .collect()
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn ctrl_space_shows_drawn_lookups_through_real_action_dispatch() {
     for (name, source, expected) in [
@@ -378,6 +380,7 @@ fn typing_auto_pops_drawn_lookups_in_non_python_documents() {
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn lookups_survive_an_inactive_window_but_close_when_ide_focus_moves() {
     for (name, source) in [
@@ -548,6 +551,7 @@ fn template_space_after_open_delimiter_never_commits_an_empty_prefix_lookup() {
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn python_context_characters_follow_the_insert_by_context_characters_setting() {
     // Setting on (default): with a typed prefix, the preselected item of the
@@ -577,6 +581,7 @@ fn python_context_characters_follow_the_insert_by_context_characters_setting() {
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn python_empty_prefix_member_lookup_commits_only_a_navigated_item() {
     let source = "class Box:\n    alpha = 1\n    beta = 2\n\n\nBox";
@@ -603,6 +608,7 @@ fn python_empty_prefix_member_lookup_commits_only_a_navigated_item() {
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn python_dot_commits_the_preselected_item_of_a_multi_match_prefix() {
     let source = "class Box:\n    path = 1\n    pardir = 2\n\n\nBox.pa";
@@ -617,6 +623,7 @@ fn python_dot_commits_the_preselected_item_of_a_multi_match_prefix() {
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn explicit_lookup_with_typed_prefix_still_commits_on_context_character() {
     let (_root, mut app, ctx) = document("explicit.py", "xa = 1\nxb = 2\nx");
@@ -672,6 +679,7 @@ fn fast_python_typing_never_context_commits_a_fuzzy_non_prefix_match() {
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn fast_python_typing_commits_only_real_prefix_matches_and_prefers_the_submodule() {
     let source = "import os\n";
@@ -695,6 +703,7 @@ fn fast_python_typing_commits_only_real_prefix_matches_and_prefers_the_submodule
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn a_long_lookup_lays_out_only_the_rows_in_view() {
     let source: String = (0..3000)

@@ -474,6 +474,7 @@ mod tests {
         ))));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn external_change_prompts_without_publishing_pending_notebook_model() {
         let dir = tempfile::tempdir().unwrap();

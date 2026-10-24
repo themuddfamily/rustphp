@@ -36,6 +36,7 @@ fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, enter: bool) {
     .drop_without_applying_deltas();
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn generation_catalog_retains_project_overrides_disabled_defaults_and_origin_groups() {
     let config = tempfile::tempdir().unwrap();
@@ -205,6 +206,7 @@ fn actual_project_catalog_tracks_successful_save_and_queued_external_template_ev
     assert!(names(&app).contains(&"TypeScript File".to_owned()));
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn actual_new_dialog_creates_typescript_notebook_and_http_with_matching_openers() {
     for (template, file, expected, language) in [
@@ -256,6 +258,7 @@ fn default_http_section_header_is_literal_not_a_velocity_comment() {
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn python_templates_are_classified_for_the_php_only_build() {
     let set = generation_defaults(ft::TemplateSet::merged(&Default::default(), None));
@@ -288,4 +291,44 @@ fn python_templates_are_classified_for_the_php_only_build() {
     let menu = set.new_menu();
     assert_eq!(menu.contains(&"Python File".to_owned()), crate::PYTHON);
     assert!(menu.contains(&"HTML File".to_owned()));
+}
+
+#[test]
+fn php_only_build_project_files_and_new_project_defaults_have_no_python() {
+    let set = generation_defaults(ft::TemplateSet::merged(&Default::default(), None));
+    let body = |name: &str| {
+        set.templates
+            .iter()
+            .find(|(template, _)| template.name == name)
+            .map(|(template, _)| template.body.clone())
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    for name in ["Dockerfile", ".dockerignore", ".gitignore", ".editorconfig"] {
+        let text = body(name);
+        if crate::PYTHON {
+            assert!(text.contains("py"), "{name}: {text}");
+        } else {
+            assert_eq!(Some(text.clone()), php_project_file_body(name), "{name}");
+            for python in ["python", "pip ", "__pycache__", ".venv", "*.py"] {
+                assert!(!text.contains(python), "{name} mentions {python}: {text}");
+            }
+        }
+    }
+    if !crate::PYTHON {
+        assert!(body("Dockerfile").contains("FROM php:"));
+        assert!(body(".gitignore").contains("/vendor/"));
+        assert!(body(".editorconfig").contains("[*.php]"));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let state = NewProjectState::new(dir.path().to_path_buf());
+    use rustphp_project::setup::ProjectKind;
+    let kinds = crate::app::project_dialogs::offered_project_kinds();
+    assert_eq!(state.name == "pythonProject", crate::PYTHON);
+    assert_eq!(kinds.contains(&ProjectKind::Django), crate::PYTHON);
+    assert_eq!(kinds.contains(&ProjectKind::Pure), crate::PYTHON);
+    assert!(kinds.contains(&ProjectKind::Empty) && kinds.contains(&state.kind));
+    if !crate::PYTHON {
+        assert_eq!(state.name, "untitled");
+        assert!(state.interp_rx.is_none() && !state.create_venv && !state.create_main);
+    }
 }

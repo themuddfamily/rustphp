@@ -47,6 +47,7 @@ fn command(key: egui::Key, shift: bool) -> Vec<egui::Event> {
     ]
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn actual_disk_stub_text_save_undo_save_redo_save_is_one_transaction() {
     let directory = tempfile::tempdir().unwrap();

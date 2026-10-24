@@ -24,16 +24,16 @@ rustphp-run = { path = "crates/rustphp-run", version = "0.1.0" }
 rustphp-terminal = { path = "crates/rustphp-terminal", version = "0.1.0" }
 rustphp-vcs = { path = "crates/rustphp-vcs", version = "0.1.0" }
 rustphp-search = { path = "crates/rustphp-search", version = "0.1.0" }
-rustphp-debug = { path = "crates/rustphp-debug", version = "0.1.0" }
+rustphp-debug = { path = "crates/rustphp-debug", version = "0.1.0", default-features = false }
 rustphp-templates = { path = "crates/rustphp-templates", version = "0.1.0" }
 rustphp-test = { path = "crates/rustphp-test", version = "0.1.0" }
 rustphp-format = { path = "crates/rustphp-format", version = "0.1.0" }
-rustphp-packages = { path = "crates/rustphp-packages", version = "0.1.0" }
+rustphp-packages = { path = "crates/rustphp-packages", version = "0.1.0", default-features = false }
 rustphp-updates = { path = "crates/rustphp-updates", version = "0.1.0" }
 rustphp-http = { path = "crates/rustphp-http", version = "0.1.0" }
 rustphp-db = { path = "crates/rustphp-db", version = "0.1.0" }
 rustphp-regex = { path = "crates/rustphp-regex", version = "0.1.0" }
-rustphp-console = { path = "crates/rustphp-console", version = "0.1.0" }
+rustphp-console = { path = "crates/rustphp-console", version = "0.1.0", default-features = false }
 rustphp-i18n = { path = "crates/rustphp-i18n", version = "0.1.0" }
 rustphp-plugins = { path = "crates/rustphp-plugins", version = "0.1.0" }
 rustphp-grammar = { path = "crates/rustphp-grammar", version = "0.1.0" }

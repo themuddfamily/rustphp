@@ -137,6 +137,7 @@ fn failed_latin1_save_does_not_publish_import_optimization_or_analysis_text() {
         original_analysis
     );
 }
+#[cfg(feature = "python")]
 #[test]
 fn combined_save_publishes_one_full_format_history_unit_and_mapped_markers() {
     let original = "import os\nimport sys\nx=1  \ny=2  ";
@@ -223,6 +224,7 @@ fn combined_save_publishes_one_full_format_history_unit_and_mapped_markers() {
     assert!(!app.tabs[0].state.doc.is_modified());
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }
+#[cfg(feature = "python")]
 #[test]
 fn save_respects_primary_selection_and_active_python_scope() {
     let text = "x=1\ny=2\n";
@@ -286,6 +288,7 @@ fn successful_save_joins_outer_transaction_and_noop_save_creates_no_history() {
     assert_eq!(app.tabs[0].state.doc.undo_history(), history);
     assert_eq!(std::fs::read(&path).unwrap(), b"x=1\r\ny=2\r\n");
 }
+#[cfg(feature = "python")]
 #[test]
 fn dirty_notebook_conflict_preserves_model_document_and_sync_state() {
     let notebook = rustphp_notebook::new_notebook();
@@ -299,6 +302,7 @@ fn dirty_notebook_conflict_preserves_model_document_and_sync_state() {
     assert_eq!(proof(&app, &path), before);
     assert_eq!(std::fs::read(&path).unwrap(), b"external conflict");
 }
+#[cfg(feature = "python")]
 #[test]
 fn dirty_notebook_save_publishes_json_only_after_success_and_save_all_sees_it() {
     let notebook = rustphp_notebook::new_notebook();
@@ -324,6 +328,7 @@ fn dirty_notebook_save_publishes_json_only_after_success_and_save_all_sees_it() 
     assert!(app.tabs[0].state.undo());
     assert_eq!(app.tabs[0].state.doc.text(), notebook.to_string());
 }
+#[cfg(feature = "python")]
 #[test]
 fn caret_whitespace_toggle_preserves_markdown_and_python_strings_independently() {
     let (_directory, mut app, path) = fixture(
@@ -375,6 +380,7 @@ fn external_provider(app: &mut IdeApp, root: &Path, body: &str) -> bool {
     true
 }
 #[cfg(unix)]
+#[cfg(feature = "python")]
 #[test]
 fn late_os_write_failure_after_external_format_and_cleanup_preserves_everything() {
     let (directory, mut app, path) = fixture(
@@ -449,6 +455,7 @@ fn late_os_write_failure_after_external_format_and_cleanup_preserves_everything(
     std::fs::set_permissions(&path, permissions).unwrap();
 }
 #[cfg(unix)]
+#[cfg(feature = "python")]
 #[test]
 fn external_formatter_failure_aborts_save_and_safe_mode_never_executes_it() {
     let (directory, mut app, path) = fixture("m.py", b"x=1  \n", "");
@@ -478,6 +485,7 @@ fn external_formatter_failure_aborts_save_and_safe_mode_never_executes_it() {
     assert!(app.status.as_ref().unwrap().0.contains("trust the project"));
 }
 #[cfg(unix)]
+#[cfg(feature = "python")]
 #[test]
 fn external_formatter_process_formats_whole_file_with_selected_project_environment() {
     let (directory, mut app, path) = fixture("m.py", b"x=1\ny=2\n", "");
@@ -503,6 +511,7 @@ fn external_formatter_process_formats_whole_file_with_selected_project_environme
         .unwrap()
         .starts_with(&directory.path().display().to_string()));
 }
+#[cfg(feature = "python")]
 #[test]
 fn dirty_notebook_encoding_refusal_preserves_pending_model_without_sync() {
     let notebook = rustphp_notebook::new_notebook();
@@ -541,6 +550,7 @@ fn caret_whitespace_protection_applies_to_every_head_and_final_newline_independe
     assert_eq!(std::fs::read(&path).unwrap(), b"a=1\nb=2\nc=3\n");
 }
 #[cfg(unix)]
+#[cfg(feature = "python")]
 #[test]
 fn checked_write_conflict_after_formatter_does_not_reload_clean_editor() {
     let (directory, mut app, path) = fixture("m.py", b"x=1\n", "");

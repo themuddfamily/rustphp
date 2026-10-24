@@ -866,6 +866,7 @@ mod tests {
         assert!(app.tabs[index].state.semantic_highlighting);
         assert!(!app.sync_inspection_highlighting());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_project_batch_collects_warning_results_and_retains_scope_for_rerun() {
         let (mut app, root, path) = app();

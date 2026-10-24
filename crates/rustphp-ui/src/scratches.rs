@@ -389,6 +389,7 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn picker_files_reopen_as_every_builtin_language() {
         use crate::editor::Language;
@@ -430,6 +431,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn legacy_requirements_filename_can_really_become_plain_text_and_back() {
         use crate::editor::Language;
@@ -455,6 +457,7 @@ mod tests {
         assert_eq!(list(root.path()), [requirements]);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn requirements_buffer_language_is_idempotent_and_round_trips_to_plain_text() {
         use crate::editor::Language;

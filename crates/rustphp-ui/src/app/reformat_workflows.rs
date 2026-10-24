@@ -1706,6 +1706,7 @@ mod tests {
         assert!(output.contains("return  2"));
         assert_eq!(app.tabs[0].state.doc.text(), source);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn silent_cleanup_ignores_selection_and_publishes_one_undoable_candidate() {
         let source = "import os\nfirst=1\nsecond=2\n";
@@ -1727,6 +1728,7 @@ mod tests {
         assert!(app.tabs[0].state.undo());
         assert_eq!(app.tabs[0].state.doc.text(), source);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn silent_cleanup_honors_editorconfig_exclusion_and_formatter_regions() {
         let source = "# @formatter:off\nimport os\nkeep= 1\n# @formatter:on\nchange=2\n";
@@ -1769,6 +1771,7 @@ mod tests {
         assert_eq!(app.tabs[0].state.doc.current_history(), before);
         assert_eq!(app.tabs[0].state.doc.transaction_depth(), 0);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn explicit_whole_file_save_policy_formats_inactive_file_despite_selection() {
         let (dir, mut app, path) = app("first=1\nsecond=2\n");

@@ -6,6 +6,13 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: Composer integration (composer.json/lock model and editing, Packagist, audit), pip integration (installed packages, install/uninstall with streamed output), PyPI lookups, requirements.txt analysis and OSV vulnerability checks"
 
+[features]
+default = ["python"]
+# Running pip / uv / conda / Poetry and other Python package managers. Without
+# it (the default `rustphp` binary) the process-running entry points fail with
+# "not available"; manifest parsing and PyPI/OSV data types stay.
+python = []
+
 [dependencies]
 rustphp-core.workspace = true
 anyhow.workspace = true

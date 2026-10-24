@@ -96,6 +96,7 @@ fn wait(fixture: &mut Fixture, wanted: impl Fn(&egui::accesskit::TreeUpdate) -> 
         time += 0.02;
     }
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_python_variable_tab_expansion_menu_and_retired_focus_are_guarded() {
     let Some(mut fixture) = fixture() else { return };
@@ -202,6 +203,7 @@ fn actual_python_variable_tab_expansion_menu_and_retired_focus_are_guarded() {
     assert_eq!(fixture.app.tabs[0].state.doc.text(), "π = 1\n");
     assert!(!fixture.app.tabs[0].state.doc.can_undo());
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_python_prompt_announces_output_and_settings_suppresses_it() {
     let Some(mut fixture) = fixture() else { return };
@@ -228,6 +230,7 @@ fn actual_python_prompt_announces_output_and_settings_suppresses_it() {
     assert!(!fixture.app.tabs[0].state.doc.can_undo());
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn actual_settings_owner_prevents_retained_python_row_enter_and_space_expansion() {
     let Some(mut fixture) = fixture() else { return };

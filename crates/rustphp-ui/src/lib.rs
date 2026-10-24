@@ -1,5 +1,8 @@
 //! RustPHP IDE — egui/eframe front-end (roadmap §0.3, §1, §5).
 
+// Test helpers shared by the Python-only tests are unused when the `python` feature is off.
+#![cfg_attr(all(test, not(feature = "python")), allow(dead_code, unused_imports))]
+
 /// Whether this build carries the Python subsystems inherited from RustPy
 /// (the `python` cargo feature): Python tool windows, settings pages, actions,
 /// file templates, interpreter widgets, Jupyter notebooks and SciView. The

@@ -634,6 +634,7 @@ mod tests {
             egui::Event::ModifiersChanged(egui::Modifiers::NONE),
         ]
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_generate_modal_owns_paste_then_escape_restores_real_editor_input() {
         let source = "class Record:\n    π: int\n    pass\n";
@@ -737,6 +738,7 @@ mod tests {
         assert_eq!(app.tabs[0].state.selections(), selections);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_generate_selection_applies_selected_fields_once_and_undo_restores_selection() {
         let source = "class Record:\n    one: int\n    two: str\n    pass\n";
@@ -767,6 +769,7 @@ mod tests {
         assert_eq!(app.tabs[0].state.doc.text(), changed);
         assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn stale_source_and_readonly_refuse_actual_generation_without_history() {
         let source = "class Record:\n    pass\n";

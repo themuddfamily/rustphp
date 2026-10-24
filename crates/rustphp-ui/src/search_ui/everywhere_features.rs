@@ -64,7 +64,12 @@ pub fn snapshot(
         snapshot.sources.push((path, text));
     }
     progress.check()?;
-    let endpoints = rustphp_semantic::endpoints::scan_project(&snapshot.sources);
+    // Python framework routes (Flask/FastAPI/Django): none in the PHP-only build.
+    let endpoints = if crate::PYTHON {
+        rustphp_semantic::endpoints::scan_project(&snapshot.sources)
+    } else {
+        Vec::new()
+    };
     for endpoint in endpoints.into_iter().take(512) {
         snapshot.entries.push(ExtraItem {
             label: format!("{} {}", endpoint.methods.join("|"), endpoint.path),
@@ -741,6 +746,7 @@ mod tests {
         rebuild(&mut popup, "needle", EverywhereTab::Text);
         assert_eq!(popup.items.len(), 1);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn provider_snapshot_uses_unsaved_text_and_actual_endpoint_locations() {
         let directory = tempfile::tempdir().unwrap();

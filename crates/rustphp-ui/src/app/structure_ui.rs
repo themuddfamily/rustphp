@@ -771,6 +771,7 @@ mod tests {
         assert_eq!(row.key(), (row.path.clone(), row.item.name_range, None));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn shared_model_has_import_aliases_instance_fields_and_physical_inherited_targets() {
         let source="import os as operating\nclass Base:\n    def inherited(self): pass\n    def replace(self): pass\nclass Child(Base):\n    class Nested: pass\n    class_value:int=1\n    def __init__(this):\n        this.instance_value=1\n    def replace(self): pass\n";
@@ -809,6 +810,7 @@ mod tests {
             inherited.item.name_range
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn filters_sorting_speed_search_and_expansion_preserve_tree_ancestry() {
         let source="import os\nclass Example:\n    z=1\n    __private=2\n    _protected=3\n    a=4\n    def readValue(self): pass\n    def __str__(self): return ''\n";
@@ -849,6 +851,7 @@ mod tests {
             .iter()
             .any(|index| rows[*index].item.kind == K::Import));
     }
+    #[cfg(feature = "python")]
     #[test]
     fn edited_outline_invalidates_cache_and_inherited_navigation_opens_owner_file() {
         let (_directory, mut app, path) = app("from base import Base\nclass Child(Base): pass\n");

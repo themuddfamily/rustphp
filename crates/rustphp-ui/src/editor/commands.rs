@@ -14,7 +14,7 @@ mod column_paste;
 use clipboard_payload::ClipboardPayload;
 
 use super::soft_wrap::{SoftWrap, WrappedLine};
-use super::state::{map_offset, Caret, EditOptions, EditorState, LastOp};
+use super::state::{map_offset, Caret, EditOptions, EditorState, Language, LastOp};
 
 fn ts(n: usize) -> TextSize {
     TextSize::new(n as u32)
@@ -108,6 +108,9 @@ impl EditorState {
         }
         if self.has_selection() {
             return false;
+        }
+        if self.php_smart_char(c, opts) {
+            return true;
         }
         if self.language.is_pythonic() {
             if c == ':' && opts.auto_indent && self.dedent_clause_on_colon(opts) {
@@ -253,6 +256,9 @@ impl EditorState {
         if self.edit_in_virtual_space("Enter", |state| state.newline(opts)) {
             return;
         }
+        if self.php_newline(opts) {
+            return;
+        }
         let group = self.group_for(LastOp::Other);
         let mut edits = Vec::new();
         let mut new_heads = Vec::new();
@@ -301,6 +307,16 @@ impl EditorState {
                             matches!(self.doc.char_at(k.range().end()), Some(')' | ']' | '}'));
                     }
                 }
+            } else if opts.auto_indent && self.language == Language::Php {
+                let (php_indent, close, closer) = super::php_editing::enter_indent(
+                    before_caret,
+                    indent,
+                    self.doc.char_at(k.range().end()),
+                    opts,
+                );
+                indent = php_indent;
+                insert_closing_line = close;
+                closer_indent = closer;
             } else if opts.auto_indent && self.language.is_pythonic() {
                 if trimmed.ends_with(':') && !trimmed.trim_start().starts_with('#') {
                     indent += opts.indent_size;
@@ -1090,7 +1106,17 @@ impl EditorState {
     }
 
     pub fn toggle_line_comment_with_style(&mut self, first_column: bool, space: bool) {
-        let Some(prefix) = self.language.line_comment() else {
+        let php = self.language == Language::Php;
+        let line_comment = if php {
+            self.php_line_comment_prefix()
+        } else {
+            self.language.line_comment()
+        };
+        let Some(prefix) = line_comment else {
+            if php {
+                self.toggle_lines_block_wrapped("<!--", "-->");
+                return;
+            }
             if let Some((open, close)) = self.language.block_comment() {
                 self.toggle_lines_block_wrapped(open, close);
             }
@@ -1108,15 +1134,29 @@ impl EditorState {
         } else {
             non_blank
         };
+        // PHP accepts both `//` and `#` (not `#[`) when uncommenting.
+        let comment_len = |text: &str| -> Option<usize> {
+            let t = text.trim_start();
+            if t.starts_with(prefix) {
+                Some(prefix.len())
+            } else if php && t.starts_with("//") {
+                Some(2)
+            } else if php && t.starts_with('#') && !t.starts_with("#[") {
+                Some(1)
+            } else {
+                None
+            }
+        };
         let all_commented = targets
             .iter()
-            .all(|&l| self.doc.line_text(l).trim_start().starts_with(prefix));
+            .all(|&l| comment_len(&self.doc.line_text(l)).is_some());
         let mut edits = Vec::new();
         if all_commented {
             for &l in &targets {
                 let text = self.doc.line_text(l);
                 let ws = leading_whitespace(&text).len();
-                let after = &text[ws + prefix.len()..];
+                let prefix_len = comment_len(&text).unwrap_or(prefix.len());
+                let after = &text[ws + prefix_len..];
                 let extra = if after.starts_with(' ') && (space || !first_column) {
                     1
                 } else {
@@ -1125,7 +1165,7 @@ impl EditorState {
                 let start = self.doc.line_range(l).start() + ts(ws);
                 edits.push(Edit::delete(TextRange::new(
                     start,
-                    start + ts(prefix.len() + extra),
+                    start + ts(prefix_len + extra),
                 )));
             }
         } else {

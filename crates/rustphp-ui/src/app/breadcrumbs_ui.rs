@@ -191,6 +191,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn top_position_round_trips_and_sibling_navigation_keeps_back_location() {
         let directory = tempfile::tempdir().unwrap();

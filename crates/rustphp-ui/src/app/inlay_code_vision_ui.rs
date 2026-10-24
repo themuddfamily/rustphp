@@ -611,6 +611,7 @@ mod tests {
             std::thread::yield_now();
         }
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_app_tick_publishes_flags_and_hides_on_safe_mode_edit_and_incomplete_index() {
         let (_directory, mut app, mut runtime, ctx) = fixture();
@@ -643,6 +644,7 @@ mod tests {
             .usages
             .is_empty());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn uncached_or_stale_parse_stays_pending_without_ui_parsing() {
         let (_directory, mut app, mut runtime, ctx) = fixture();
@@ -667,6 +669,7 @@ mod tests {
         app.sync_open_tabs_now();
         ready(&mut app, &mut runtime, &ctx);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn real_owned_watcher_changes_content_authority_without_index_membership_change() {
         let (directory, mut app, mut runtime, ctx) = fixture();
@@ -703,6 +706,7 @@ mod tests {
             .usages
             .is_empty());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn exact_declaration_click_runs_real_app_find_tool_without_replaying_caret() {
         let (_directory, mut app, mut runtime, ctx) = fixture();
@@ -738,6 +742,7 @@ mod tests {
         assert_eq!(app.tabs[0].state.carets, before);
         assert_eq!(app.tabs[0].state.doc.text(), source);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_unborn_git_head_is_loaded_on_worker_and_rescan_invalidates_cached_identity() {
         let (directory, mut app, mut runtime, ctx) = fixture();
