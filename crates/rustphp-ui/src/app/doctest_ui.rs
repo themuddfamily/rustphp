@@ -170,10 +170,9 @@ pub(super) fn is_doctest_prompt(text: &str, caret: TextSize) -> bool {
         })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
-    #[cfg(feature = "python")]
     #[test]
     fn prompt_completion_uses_module_and_prior_example_values_then_actual_accept_undo() {
         let root = tempfile::tempdir().unwrap();

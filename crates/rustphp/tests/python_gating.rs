@@ -17,7 +17,10 @@ fn python_only_commands_are_not_available_without_the_python_feature() {
     for (name, args) in [
         ("lsp", vec!["lsp"]),
         ("format", vec!["format", file.as_str()]),
-        ("inspect", vec!["inspect", project.as_str(), "Default", out.as_str()]),
+        (
+            "inspect",
+            vec!["inspect", project.as_str(), "Default", out.as_str()],
+        ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_rustphp"))
             .args(&args)

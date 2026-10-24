@@ -600,7 +600,7 @@ impl IdeApp {
             }
         }
         e.encoding_rules.retain(|r| r.encoding != "remove");
-        ui.label("Set a rule's encoding to remove to delete it. Supported keys: utf-8, utf-8-bom, latin1, utf-16le, utf-16be (status-bar encoding menu provides explicit Convert/Reload).");
+        ui.label("Set a rule's encoding to remove to delete it. Supported keys: utf-8, utf-8-bom, latin1, utf-16le, utf-16be, and legacy code pages such as windows-1250 … windows-1258, iso-8859-2 … iso-8859-16, koi8-r (status-bar encoding menu provides explicit Convert/Reload). PHP files without a BOM or rule follow their declare(encoding='…').");
     }
 }
 

@@ -14,7 +14,8 @@ pub use document::{
     Selection,
 };
 pub use encoding::{
-    is_python_source_path, Encoding, EncodingConversion, EncodingError, LineEnding, SourcePolicy,
+    is_php_source_path, is_python_source_path, php_declared_encoding, php_declared_encoding_name,
+    Encoding, EncodingConversion, EncodingError, LegacyCodec, LineEnding, SourcePolicy,
 };
 pub use position::{line_column, line_offset, text_position, ColumnUnits, TextIndex, TextPosition};
 pub use rustphp_core::{Position, TextRange, TextSize};
