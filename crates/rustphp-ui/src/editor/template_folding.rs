@@ -127,9 +127,70 @@ pub fn caret_in_markup(language: Language, text: &str, offset: usize) -> bool {
     }
 }
 
+/// The paired block delimiters at `offset` (on a Blade opening or closing
+/// directive, or a Twig opening or closing tag): `(opener, closer)`, for
+/// the matching-brace highlight.
+pub fn matching_block(
+    language: Language,
+    text: &str,
+    offset: usize,
+) -> Option<(TextRange, TextRange)> {
+    let on = |r: &std::ops::Range<usize>| r.start <= offset && offset <= r.end;
+    let pair = match language {
+        Language::Blade => {
+            let tokens = blade::tokenize(text);
+            let (blocks, _) = blade::blocks(text, &tokens);
+            blocks
+                .into_iter()
+                .filter_map(|b| Some((b.open, b.close?)))
+                .find(|(open, close)| on(open) || on(close))
+        }
+        Language::Twig => {
+            let tokens = twig::tokenize(text);
+            let (blocks, _) = twig::blocks(text, &tokens);
+            blocks
+                .into_iter()
+                .filter_map(|b| Some((b.open, b.close?)))
+                .find(|(open, close)| on(open) || on(close))
+        }
+        _ => None,
+    }?;
+    let range = |r: std::ops::Range<usize>| TextRange::new(ts(r.start), ts(r.end));
+    Some((range(pair.0), range(pair.1)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caret_on_a_directive_or_tag_matches_its_partner() {
+        let blade = "@if ($a)\n  x\n@endif\n";
+        let (open, close) = matching_block(Language::Blade, blade, 1).unwrap();
+        assert_eq!(&blade[open], "@if");
+        assert_eq!(&blade[close], "@endif");
+        assert_eq!(
+            matching_block(Language::Blade, blade, blade.len() - 2),
+            Some((open, close))
+        );
+        assert_eq!(matching_block(Language::Blade, blade, 11), None);
+        let twig = "{% for u in us %}{{ u }}{% endfor %}";
+        let (open, close) = matching_block(Language::Twig, twig, 4).unwrap();
+        assert_eq!(&twig[open], "{% for u in us %}");
+        assert_eq!(&twig[close], "{% endfor %}");
+    }
+
+    #[test]
+    fn move_to_matching_brace_jumps_between_template_blocks() {
+        let mut state = crate::editor::EditorState::from_text(
+            "@foreach ($xs as $x)\n  {{ $x }}\n@endforeach\n",
+            Language::Blade,
+        );
+        state.move_to_matching_brace();
+        assert_eq!(usize::from(state.primary().head()), 32);
+        state.move_to_matching_brace();
+        assert_eq!(usize::from(state.primary().head()), 0);
+    }
 
     fn line_of(text: &str) -> impl Fn(TextSize) -> usize + '_ {
         move |off| {
