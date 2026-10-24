@@ -2510,7 +2510,7 @@ impl IdeApp {
             .open(&mut open)
             .resizable(true)
             .default_width(620.0)
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 ui.monospace(path.display().to_string());
                 ui.separator();
                 for line in summary.lines() {
