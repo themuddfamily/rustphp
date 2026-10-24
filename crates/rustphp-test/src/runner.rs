@@ -36,6 +36,15 @@ pub enum Framework {
     PhpUnit,
     /// Pest (`pest --teamcity`).
     Pest,
+    /// Codeception (`codecept run --xml`).
+    Codeception,
+    /// Behat (`behat --format=junit`); scenarios of `.feature` files.
+    Behat,
+    /// PHPSpec (`phpspec run --format=junit`).
+    #[serde(rename = "phpspec")]
+    PhpSpec,
+    /// Infection mutation testing (escaped mutants as failures).
+    Infection,
 }
 
 impl Framework {
@@ -52,11 +61,23 @@ impl Framework {
             Framework::Trial => "trial",
             Framework::PhpUnit => "PHPUnit",
             Framework::Pest => "Pest",
+            Framework::Codeception => "Codeception",
+            Framework::Behat => "Behat",
+            Framework::PhpSpec => "PHPSpec",
+            Framework::Infection => "Infection",
         }
     }
     /// The PHP test frameworks (TeamCity output, PHP interpreters).
     pub fn is_php(self) -> bool {
-        matches!(self, Framework::PhpUnit | Framework::Pest)
+        matches!(
+            self,
+            Framework::PhpUnit
+                | Framework::Pest
+                | Framework::Codeception
+                | Framework::Behat
+                | Framework::PhpSpec
+                | Framework::Infection
+        )
     }
 }
 
@@ -504,6 +525,8 @@ pub(crate) enum Mode {
     Trial(Box<TrialRun>),
     /// PHPUnit / Pest TeamCity service messages.
     TeamCity(Box<crate::php::teamcity::TeamCityParser>),
+    /// Codeception / Behat / PHPSpec / Infection: reports read when the process ends.
+    Report(Box<crate::php::report::ReportRun>),
 }
 
 /// A running (or finished) test process.
@@ -670,7 +693,7 @@ impl TestRun {
                     }
                 })
                 .filter(|d| d != project_root),
-            Framework::Behave | Framework::Trial | Framework::PhpUnit | Framework::Pest => None,
+            _ => None,
         };
         let (args, mode, pending) = match framework {
             Framework::Pytest
@@ -744,7 +767,7 @@ impl TestRun {
                 let (run, collected) = TrialRun::new(plan);
                 (args, Mode::Trial(Box::new(run)), collected)
             }
-            Framework::PhpUnit | Framework::Pest => unreachable!("PHP runs start in php::start"),
+            _ => unreachable!("PHP runs start in php::start"),
         };
 
         if let Some(cwd) = reporter_cwd.as_ref().filter(|d| !d.is_dir()) {
@@ -993,6 +1016,7 @@ impl TestRun {
                         }
                     }
                     Mode::TeamCity(parser) => events.extend(parser.line(&text, is_stderr)),
+                    Mode::Report(run) => events.extend(run.line(text, is_stderr)),
                 },
                 Raw::Eof => self.eofs += 1,
                 Raw::Exited(code) => self.exit_code = Some(code),
@@ -1009,6 +1033,7 @@ impl TestRun {
                     Mode::Behave(run) => events.extend(run.finish(code, &self.interpreter)),
                     Mode::Trial(run) => events.extend(run.finish(code, &self.interpreter)),
                     Mode::TeamCity(parser) => events.extend(parser.finish(code)),
+                    Mode::Report(run) => events.extend(run.finish(code)),
                 }
                 self.note_terminal_events(&events);
                 if !self.done_seen && !self.failed_seen {
