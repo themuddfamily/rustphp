@@ -9,6 +9,7 @@
 pub mod console_filters;
 pub mod interpreter;
 pub mod preview;
+pub mod symfony;
 pub mod web;
 pub mod xdebug_profile;
 

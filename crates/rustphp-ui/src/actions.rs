@@ -432,6 +432,7 @@ actions! {
     RunDatabaseSql => ("Database.RunSqlFromEditor", "Run SQL from Selection / Python String", []),
     DatabaseResolutionScope => ("Database.ResolutionScope", "SQL Dialect and Resolution Scope…", []),
     RunHttpRequest => ("HttpClient.RunRequest", "Run HTTP Request at Caret", []),
+    SymfonyConsole => ("Symfony.RunCommand", "Run Symfony Command…", []),
     ToggleServicesView => ("ActivateServicesToolWindow", "Services", ["Alt+Num8"]),
     ToggleBranchesView => ("ActivateBranchesToolWindow", "Branches", []),
     ToggleGitView => ("ActivateVersionControlToolWindow", "Git", ["Alt+Num9"]),

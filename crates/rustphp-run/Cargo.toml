@@ -20,6 +20,7 @@ regex.workspace = true
 once_cell.workspace = true
 portable-pty.workspace = true
 flate2 = "1"
+ignore.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

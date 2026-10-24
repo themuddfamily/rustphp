@@ -1,0 +1,341 @@
+//! Symfony support (roadmap §8): project detection and settings, the routes,
+//! services, parameters and console commands of the application (from the
+//! compiled container XML dump, `bin/console` JSON output and the sources),
+//! and the completion/navigation contexts in PHP, YAML and Twig-related code.
+pub mod context;
+pub mod scan;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Settings › PHP › Frameworks › Symfony (`.rustphp/symfony.json`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SymfonySettings {
+    /// `None` follows detection; `Some(false)` turns support off.
+    pub enabled: Option<bool>,
+    /// The console script (blank: `bin/console`).
+    pub console: String,
+    /// The compiled container XML (blank: `var/cache/dev/*Container.xml`).
+    pub container_xml: String,
+    /// Templates directory (blank: `templates`).
+    pub templates: String,
+    /// Run `bin/console` for routes and commands (else sources only).
+    pub use_console: bool,
+}
+
+impl Default for SymfonySettings {
+    fn default() -> Self {
+        Self {
+            enabled: None,
+            console: String::new(),
+            container_xml: String::new(),
+            templates: String::new(),
+            use_console: true,
+        }
+    }
+}
+
+pub fn settings_path(root: &Path) -> PathBuf {
+    root.join(".rustphp").join("symfony.json")
+}
+
+impl SymfonySettings {
+    pub fn load(root: &Path) -> Self {
+        std::fs::read(settings_path(root))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, root: &Path) -> std::io::Result<()> {
+        let path = settings_path(root);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        std::fs::write(path, json + "\n")
+    }
+
+    pub fn console_path(&self, root: &Path) -> PathBuf {
+        let path = self.console.trim();
+        if path.is_empty() {
+            root.join("bin/console")
+        } else {
+            root.join(path)
+        }
+    }
+
+    pub fn templates_dir(&self, root: &Path) -> PathBuf {
+        let path = self.templates.trim();
+        root.join(if path.is_empty() { "templates" } else { path })
+    }
+
+    /// The compiled container: the configured file, else the newest
+    /// `var/cache/dev/*Container.xml`.
+    pub fn container_path(&self, root: &Path) -> Option<PathBuf> {
+        if !self.container_xml.trim().is_empty() {
+            return Some(root.join(self.container_xml.trim()));
+        }
+        let dir = root.join("var/cache/dev");
+        let mut found: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|name| name.ends_with("Container.xml"))
+            })
+            .filter_map(|path| Some((path.metadata().ok()?.modified().ok()?, path)))
+            .collect();
+        found.sort();
+        found.pop().map(|(_, path)| path)
+    }
+}
+
+/// Is `root` a Symfony application (`symfony/framework-bundle` required, or a
+/// kernel with `config/bundles.php` and `bin/console`)?
+pub fn detect(root: &Path) -> bool {
+    let composer = std::fs::read_to_string(root.join("composer.json")).unwrap_or_default();
+    let manifest: serde_json::Value = serde_json::from_str(&composer).unwrap_or_default();
+    let requires = ["require", "require-dev"]
+        .iter()
+        .any(|section| manifest[*section].get("symfony/framework-bundle").is_some());
+    requires || (root.join("config/bundles.php").is_file() && root.join("bin/console").is_file())
+}
+
+/// Is Symfony support on for this project (settings, else detection)?
+pub fn enabled(root: &Path, settings: &SymfonySettings) -> bool {
+    settings.enabled.unwrap_or_else(|| detect(root))
+}
+
+/// A source location (1-based line).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Location {
+    pub path: PathBuf,
+    pub line: usize,
+}
+
+/// A route.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Route {
+    pub name: String,
+    pub path: String,
+    /// `GET|HEAD`, or `ANY`.
+    pub methods: String,
+    /// `App\Controller\BlogController::show`.
+    pub controller: String,
+    /// Where the route is declared (attribute or YAML), else the controller method.
+    pub location: Option<Location>,
+}
+
+/// A container service (or alias).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Service {
+    pub id: String,
+    pub class: String,
+    /// The aliased id for aliases.
+    pub alias: String,
+    pub public: bool,
+    pub tags: Vec<String>,
+    /// The definition in `config/services.*`, else the class file.
+    pub location: Option<Location>,
+}
+
+/// A console command.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Command {
+    pub name: String,
+    pub description: String,
+    pub usage: String,
+    /// The `#[AsCommand]` class, when it is in the project.
+    pub location: Option<Location>,
+}
+
+/// What the IDE knows about a Symfony application.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymfonyProject {
+    pub routes: Vec<Route>,
+    pub services: Vec<Service>,
+    pub parameters: BTreeMap<String, String>,
+    pub commands: Vec<Command>,
+    /// Template paths relative to the templates directory.
+    pub templates: Vec<String>,
+    /// Problems while loading (console failures, unreadable container).
+    pub errors: Vec<String>,
+}
+
+impl SymfonyProject {
+    pub fn route(&self, name: &str) -> Option<&Route> {
+        self.routes.iter().find(|r| r.name == name)
+    }
+    pub fn service(&self, id: &str) -> Option<&Service> {
+        self.services.iter().find(|s| s.id == id)
+    }
+    pub fn command(&self, name: &str) -> Option<&Command> {
+        self.commands.iter().find(|c| c.name == name)
+    }
+}
+
+/// Runs `php bin/console <args>` (with `--no-interaction`) and returns its stdout.
+pub fn console(
+    php: &Path,
+    root: &Path,
+    settings: &SymfonySettings,
+    args: &[&str],
+) -> Result<String, String> {
+    let console = settings.console_path(root);
+    if !console.is_file() {
+        return Err(format!("{} not found", console.display()));
+    }
+    let output = std::process::Command::new(php)
+        .arg(&console)
+        .args(args)
+        .arg("--no-interaction")
+        .current_dir(root)
+        .env("APP_ENV", "dev")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("Cannot run {}: {error}", php.display()))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(format!(
+            "bin/console {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+                .trim()
+                .lines()
+                .last()
+                .unwrap_or("")
+        ))
+    }
+}
+
+/// Routes from `bin/console debug:router --format=json`.
+pub fn routes_from_router_json(json: &str) -> Vec<Route> {
+    let value: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let mut routes: Vec<Route> = value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, route)| Route {
+            name: name.clone(),
+            path: route["path"].as_str().unwrap_or_default().to_string(),
+            methods: route["method"].as_str().unwrap_or("ANY").to_string(),
+            controller: route["defaults"]["_controller"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            location: None,
+        })
+        .collect();
+    routes.sort_by(|a, b| a.name.cmp(&b.name));
+    routes
+}
+
+/// Commands from `bin/console list --format=json` (hidden ones skipped).
+pub fn commands_from_list_json(json: &str) -> Vec<Command> {
+    let value: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    value["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|command| !command["hidden"].as_bool().unwrap_or(false))
+        .filter_map(|command| {
+            let name = command["name"].as_str()?.to_string();
+            (!name.starts_with('_')).then(|| Command {
+                name,
+                description: command["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                usage: command["usage"]
+                    .as_array()
+                    .and_then(|u| u.first())
+                    .and_then(|u| u.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                location: None,
+            })
+        })
+        .collect()
+}
+
+/// Loads the application model: the container dump, the console (when
+/// enabled) and the sources, merged (sources add locations and anything the
+/// console does not know yet).
+pub fn load(root: &Path, settings: &SymfonySettings, php: &Path) -> SymfonyProject {
+    let mut project = SymfonyProject::default();
+    let sources = scan::scan_sources(root);
+    // Services and parameters from the compiled container.
+    if let Some(xml) = settings.container_path(root) {
+        match std::fs::read_to_string(&xml) {
+            Ok(text) => {
+                let (services, parameters) = scan::container_xml(&text);
+                project.services = services;
+                project.parameters = parameters;
+            }
+            Err(error) => project.errors.push(format!("{}: {error}", xml.display())),
+        }
+    }
+    if settings.use_console {
+        match console(php, root, settings, &["debug:router", "--format=json"]) {
+            Ok(json) => project.routes = routes_from_router_json(&json),
+            Err(error) => project.errors.push(error),
+        }
+        match console(php, root, settings, &["list", "--format=json"]) {
+            Ok(json) => project.commands = commands_from_list_json(&json),
+            Err(error) => project.errors.push(error),
+        }
+    }
+    // Sources: route/command/service definitions and their locations.
+    for route in sources.routes {
+        match project.routes.iter_mut().find(|r| r.name == route.name) {
+            Some(known) => known.location = route.location,
+            None => project.routes.push(route),
+        }
+    }
+    for route in &mut project.routes {
+        if route.location.is_none() {
+            route.location = scan::method_location(root, &sources.classes, &route.controller);
+        }
+    }
+    for command in sources.commands {
+        match project.commands.iter_mut().find(|c| c.name == command.name) {
+            Some(known) => known.location = command.location,
+            None => project.commands.push(command),
+        }
+    }
+    for service in sources.services {
+        match project.services.iter_mut().find(|s| s.id == service.id) {
+            Some(known) => known.location = service.location,
+            None => project.services.push(service),
+        }
+    }
+    for (key, value) in sources.parameters {
+        project.parameters.entry(key).or_insert(value);
+    }
+    for service in &mut project.services {
+        if service.location.is_none() {
+            if let Some(path) = sources.classes.get(&service.class) {
+                service.location = Some(Location {
+                    path: path.clone(),
+                    line: 1,
+                });
+            }
+        }
+    }
+    project.templates = scan::templates(&settings.templates_dir(root));
+    project.routes.sort_by(|a, b| a.name.cmp(&b.name));
+    project.commands.sort_by(|a, b| a.name.cmp(&b.name));
+    project.services.sort_by(|a, b| a.id.cmp(&b.id));
+    project
+}
+
+#[cfg(test)]
+mod tests;

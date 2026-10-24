@@ -1074,6 +1074,7 @@ impl IdeApp {
         match section {
             PhpSection::Debug => return self.page_php_debug(ui),
             PhpSection::Servers => return self.page_php_servers(ui),
+            PhpSection::Frameworks => return self.page_php_symfony(ui),
             _ => {}
         }
         let dim = self.theme.text_dim;
