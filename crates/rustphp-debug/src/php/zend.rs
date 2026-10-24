@@ -844,14 +844,16 @@ mod tests {
     }
 
     fn wait(backend: &mut ZendBackend) -> Vec<BackendEvent> {
+        // Output and the stop may arrive in different polls: keep them all.
         let deadline = Instant::now() + Duration::from_secs(10);
+        let mut all = Vec::new();
         loop {
-            let events = backend.poll_events(Duration::from_millis(50));
-            if events
+            all.extend(backend.poll_events(Duration::from_millis(50)));
+            if all
                 .iter()
                 .any(|e| matches!(e, BackendEvent::Stopped { .. } | BackendEvent::Terminated))
             {
-                return events;
+                return all;
             }
             assert!(Instant::now() < deadline, "no event");
         }
