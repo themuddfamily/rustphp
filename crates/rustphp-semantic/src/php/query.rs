@@ -101,7 +101,7 @@ pub fn unit_at(db: &PhpDb, path: &Path, root: &PhpSyntaxNode, offset: TextSize) 
     let unit_node = func
         .as_ref()
         .map_or_else(|| root.clone(), |f| f.syntax().clone());
-    // Top-level code: the namespace / imports in effect at the offset.
+    // Top-level code: the namespace and imports in effect at the offset.
     let names = NameContext::at(
         root,
         if func.is_some() {

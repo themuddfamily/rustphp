@@ -3,6 +3,7 @@
 pub mod file_analysis;
 pub mod inspections;
 pub mod intentions;
+pub mod php;
 
 #[cfg(test)]
 mod import_tests;

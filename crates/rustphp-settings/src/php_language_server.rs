@@ -39,6 +39,19 @@ impl Engine {
     }
 }
 
+impl PhpLanguageServer {
+    /// Whether the native engine answers completion, Parameter Info and
+    /// Quick Documentation (the language server, when chosen for them, is
+    /// asked instead; the two are never merged).
+    pub fn native_code_insight(&self) -> bool {
+        match self.engine {
+            Engine::Native => true,
+            Engine::Off => false,
+            Engine::Intelephense | Engine::Phpactor => !self.lsp_code_insight,
+        }
+    }
+}
+
 /// PHP language levels offered by the page (rustphp's list from 7.0).
 pub const LANGUAGE_LEVELS: &[&str] = &[
     "7.0", "7.1", "7.2", "7.3", "7.4", "8.0", "8.1", "8.2", "8.3", "8.4",
@@ -126,6 +139,9 @@ pub struct PhpLanguageServer {
     pub engine: Engine,
     /// Start the server for PHP files of trusted projects without asking.
     pub automatic: bool,
+    /// Native PHP inspections own diagnostics (the stopgap hand-over): the
+    /// language server's diagnostics are then ignored, never merged.
+    pub native_inspections: bool,
     /// Intelephense: a user-specified `intelephense` executable or its
     /// `lib/intelephense.js` entry. Empty: the managed install in the system
     /// directory, then `intelephense` on PATH.
@@ -146,6 +162,10 @@ pub struct PhpLanguageServer {
     pub licence_key_stored: bool,
     /// Extra initialization options merged over the generated ones.
     pub initialization: Value,
+    /// "Use language server for PHP completion, parameter info and
+    /// documentation": off, the native engine answers them (the stopgap
+    /// hand-over); the server keeps the features the native engine lacks.
+    pub lsp_code_insight: bool,
 }
 
 impl Default for PhpLanguageServer {
@@ -153,6 +173,7 @@ impl Default for PhpLanguageServer {
         Self {
             engine: Engine::Intelephense,
             automatic: true,
+            native_inspections: true,
             intelephense_path: String::new(),
             node: String::new(),
             phpactor_path: String::new(),
@@ -164,6 +185,7 @@ impl Default for PhpLanguageServer {
             max_memory: 0,
             licence_key_stored: false,
             initialization: json!({}),
+            lsp_code_insight: false,
         }
     }
 }
@@ -303,6 +325,19 @@ fn full_version(level: &str) -> String {
 #[cfg(test)]
 mod fixtures {
     use super::*;
+    #[test]
+    fn native_engine_answers_code_insight_unless_the_server_is_chosen_for_it() {
+        let mut settings = PhpLanguageServer::default();
+        assert!(settings.native_code_insight(), "native is the default");
+        settings.lsp_code_insight = true;
+        assert!(!settings.native_code_insight());
+        settings.engine = Engine::Native;
+        assert!(settings.native_code_insight());
+        settings.engine = Engine::Off;
+        assert!(!settings.native_code_insight());
+        let old: PhpLanguageServer = serde_json::from_str(r#"{"engine":"Phpactor"}"#).unwrap();
+        assert!(old.native_code_insight() && !old.lsp_code_insight);
+    }
     #[test]
     fn intelephense_configuration_carries_language_level_paths_and_memory() {
         let mut settings = PhpLanguageServer {

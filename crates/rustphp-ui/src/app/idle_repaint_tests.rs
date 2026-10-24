@@ -64,8 +64,20 @@ fn an_idle_app_with_no_pending_work_waits_for_the_caret_blink() {
     // startup work (analysis, indexes, tool windows) has settled.
     let mut idle_run = 0;
     let mut delays = Vec::new();
+    // Focus changes after the click (frame, focused id, editor focused).
+    let mut focus_changes = Vec::new();
+    let mut last_focus = ctx.memory(|m| m.focused());
     while started.elapsed() < Duration::from_secs(60) && idle_run < 8 {
         let delay = frame(&mut app, &ctx, now(), vec![]);
+        let focus = ctx.memory(|m| m.focused());
+        if focus != last_focus {
+            focus_changes.push((
+                delays.len(),
+                focus,
+                app.active.is_some_and(|i| app.tabs[i].view.focused),
+            ));
+            last_focus = focus;
+        }
         delays.push(delay);
         if delay >= Duration::from_millis(100) {
             idle_run += 1;
@@ -84,6 +96,12 @@ fn an_idle_app_with_no_pending_work_waits_for_the_caret_blink() {
     let last = *delays.last().unwrap();
     assert!(
         last <= Duration::from_millis(600),
-        "blink not scheduled: {last:?}"
+        "blink not scheduled: {last:?}; focus {:?}, editor view {:?}, focused view {}, dialog none {}, bottom {:?}, delays {recent:?}, focus changes {focus_changes:?}, notifications {:?}",
+        ctx.memory(|m| m.focused()),
+        app.active.map(|i| app.tabs[i].view.id),
+        app.active.is_some_and(|i| app.tabs[i].view.focused),
+        matches!(app.dialog, Dialog::None),
+        app.bottom,
+        app.notifications.items().iter().map(|n| (n.title.clone(), n.posted)).collect::<Vec<_>>(),
     );
 }

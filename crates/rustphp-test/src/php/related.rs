@@ -44,7 +44,7 @@ pub fn test_roots(root: &Path) -> Vec<PathBuf> {
         .filter(|r| r.dev && r.dir.is_dir())
         .map(|r| r.dir)
         .collect();
-    for name in ["tests", "test"] {
+    for name in ["tests", "test", "spec"] {
         let dir = root.join(name);
         if dir.is_dir() && !dirs.iter().any(|d| d == &dir) {
             dirs.push(dir);
@@ -95,7 +95,12 @@ pub fn test_candidates(root: &Path, path: &Path) -> Vec<PathBuf> {
     if stem.is_empty() {
         return Vec::new();
     }
-    let names = [format!("{stem}Test.php"), format!("{stem}Tests.php")];
+    let names = [
+        format!("{stem}Test.php"),
+        format!("{stem}Tests.php"),
+        format!("{stem}Cest.php"),
+        format!("{stem}Spec.php"),
+    ];
     let sub = sub_path(root, path);
     let mut found: Vec<(usize, PathBuf)> = Vec::new();
     for dir in test_roots(root) {
@@ -120,6 +125,8 @@ pub fn subject_candidates(root: &Path, path: &Path) -> Vec<PathBuf> {
     let Some(subject) = stem
         .strip_suffix("Tests")
         .or_else(|| stem.strip_suffix("Test"))
+        .or_else(|| stem.strip_suffix("Cest"))
+        .or_else(|| stem.strip_suffix("Spec"))
         .filter(|s| !s.is_empty())
     else {
         return Vec::new();
@@ -168,6 +175,10 @@ pub fn subject_candidates(root: &Path, path: &Path) -> Vec<PathBuf> {
 pub enum TestFlavour {
     PhpUnit,
     Pest,
+    /// Codeception Cest (`FooCest` with `UnitTester $I` methods).
+    Cest,
+    /// PHPSpec (`spec\App\FooSpec extends ObjectBehavior`, `it_*` examples).
+    Spec,
 }
 
 /// What the Create Test dialog generates.
@@ -244,7 +255,19 @@ impl NewTest {
     }
 
     pub fn file(&self) -> PathBuf {
-        self.directory.join(format!("{}.php", self.class))
+        let name = match self.flavour {
+            TestFlavour::Cest => self.class.trim_end_matches("Test").to_string() + "Cest",
+            TestFlavour::Spec => {
+                self.subject
+                    .rsplit('\\')
+                    .next()
+                    .unwrap_or(&self.subject)
+                    .to_string()
+                    + "Spec"
+            }
+            _ => self.class.clone(),
+        };
+        self.directory.join(format!("{name}.php"))
     }
 
     /// The generated source.
@@ -289,6 +312,72 @@ impl NewTest {
                     ));
                 }
                 out.push_str(&members.join("\n"));
+                out.push_str("}\n");
+                out
+            }
+            TestFlavour::Cest => {
+                let class = self.class.trim_end_matches("Test").to_string() + "Cest";
+                let mut out = String::from("<?php\n\ndeclare(strict_types=1);\n\n");
+                if !self.namespace.is_empty() {
+                    out.push_str(&format!("namespace {};\n\n", self.namespace));
+                }
+                if self.subject.contains('\\') {
+                    out.push_str(&format!("use {};\n", self.subject));
+                }
+                out.push_str("use Tests\\Support\\UnitTester;\n\n");
+                out.push_str(&format!("final class {class}\n{{\n"));
+                let mut members: Vec<String> = Vec::new();
+                if self.set_up {
+                    members.push(
+                        "    public function _before(UnitTester $I): void\n    {\n    }\n".into(),
+                    );
+                }
+                for method in &self.methods {
+                    members.push(format!(
+                        "    public function {method}Works(UnitTester $I): void\n    {{\n        $I->markTestIncomplete('Not implemented yet.');\n    }}\n"
+                    ));
+                }
+                if members.is_empty() {
+                    members.push(
+                        "    public function works(UnitTester $I): void\n    {\n    }\n".into(),
+                    );
+                }
+                out.push_str(&members.join("\n"));
+                out.push_str("}\n");
+                out
+            }
+            TestFlavour::Spec => {
+                let short = self
+                    .subject
+                    .rsplit('\\')
+                    .next()
+                    .unwrap_or(&self.subject)
+                    .to_string();
+                let namespace = format!(
+                    "spec\\{}",
+                    self.subject
+                        .rsplit_once('\\')
+                        .map(|(ns, _)| ns)
+                        .unwrap_or("")
+                );
+                let mut out = format!(
+                    "<?php\n\nnamespace {};\n\nuse {};\nuse PhpSpec\\ObjectBehavior;\n\nclass {short}Spec extends ObjectBehavior\n{{\n    function it_is_initializable()\n    {{\n        $this->shouldHaveType({short}::class);\n    }}\n",
+                    namespace.trim_end_matches('\\'),
+                    self.subject
+                );
+                for method in &self.methods {
+                    let snake: String = method
+                        .chars()
+                        .flat_map(|c| {
+                            if c.is_uppercase() {
+                                vec!['_', c.to_ascii_lowercase()]
+                            } else {
+                                vec![c]
+                            }
+                        })
+                        .collect();
+                    out.push_str(&format!("\n    function it_{snake}()\n    {{\n    }}\n"));
+                }
                 out.push_str("}\n");
                 out
             }

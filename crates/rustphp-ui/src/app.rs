@@ -38,6 +38,7 @@ mod a11y_ui;
 mod composer_ui;
 mod php_config_ui;
 mod php_profiler_ui;
+mod template_php_ui;
 pub(crate) use composer_ui::composer_json_diagnostics;
 #[cfg(test)]
 mod accessibility_connected_tests;
@@ -213,9 +214,13 @@ mod param_info;
 mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
+mod php_bdd_ui;
 mod php_code_style_ui;
 mod php_debug_ui;
 mod php_docs;
+mod php_format_ui;
+mod php_inspections_ui;
+mod php_native_ui;
 mod php_new_class_ui;
 mod php_project_ui;
 mod php_quality_ui;
@@ -894,6 +899,7 @@ pub struct IdeApp {
     completion: CompletionPopup,
     completion_ui: completion_ui::CompletionUiState,
     basic_completion_ui: basic_completion_ui::BasicCompletionUi,
+    php_native: php_native_ui::PhpNativeUi,
     import_completion: Option<index_ui::ImportCompletionJob>,
     completion_worker: completion_worker::CompletionWorker,
     import_workflows: import_workflows::State,
@@ -1103,6 +1109,8 @@ pub struct IdeApp {
     symbol_indexes: crate::symbol_index::SymbolIndexes,
     /// The project's PHP symbol index (autoload roots, stubs, Phar archives).
     php_index: crate::php_index::PhpIndexService,
+    /// Native PHP inspections of the active editor.
+    php_inspections: php_inspections_ui::PhpInspections,
     /// Phar Info window: (archive, manifest summary, loader stub).
     phar_info: Option<(PathBuf, String, String)>,
     /// PHP gutter icons of one editor version and PHP index generation.
@@ -1245,6 +1253,7 @@ impl IdeApp {
             completion: CompletionPopup::default(),
             completion_ui: Default::default(),
             basic_completion_ui: Default::default(),
+            php_native: Default::default(),
             import_completion: None,
             completion_worker: Default::default(),
             import_workflows: Default::default(),
@@ -1459,6 +1468,7 @@ impl IdeApp {
             project_view: Default::default(),
             symbol_indexes: Default::default(),
             php_index: Default::default(),
+            php_inspections: Default::default(),
             phar_info: None,
             php_gutter: None,
             dumb_mode: Default::default(),
@@ -2751,26 +2761,12 @@ impl IdeApp {
         }
         // PHP: spelling of comments, PHPDoc, string literals and declared
         // names, from the native PHP lexer (`rustphp_spell::check_php`).
+        // Native PHP inspections (and parser errors) run in the background.
         if tab.state.language == Language::Php {
-            let v = tab.state.doc.version();
-            if !tab.state.is_large_file()
-                && tab.state.semantic_version != Some(v)
-                && now - self.last_edit_time
-                    > self.settings.editor.preferences.reparse_delay_ms.min(5000) as f64 / 1000.0
-            {
-                let (diags, fixes) = if spelling_on {
-                    spelling_diagnostics(&rustphp_spell::check_php(
-                        &tab.state.doc.text(),
-                        &spell_dictionary_for(
-                            self.project.as_ref().map(|project| project.root.as_path()),
-                        ),
-                        rustphp_spell::CheckOptions::default(),
-                    ))
-                } else {
-                    Default::default()
-                };
-                tab.state.set_prose_diagnostics(diags, fixes);
-            }
+            let dictionary = spelling_on.then(|| {
+                spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path()))
+            });
+            self.php_inspections_tick(i, now, dictionary);
             return;
         }
         if tab.state.language != Language::Python || path.starts_with("<typeshed>") {
@@ -3124,6 +3120,10 @@ impl IdeApp {
                 defs.extend(rustphp_gherkin::scan_step_definitions(&text, &p));
             }
         }
+        // Behat: step definitions of the PHP Context classes.
+        if self.behat_project() {
+            defs.extend(self.php_step_definitions());
+        }
         self.step_defs_cache = Some((now, defs.clone()));
         defs
     }
@@ -3177,7 +3177,7 @@ impl IdeApp {
     }
 
     /// Undefined steps of a `.feature` file as weak warnings with a create fix.
-    fn gherkin_diagnostics(&mut self, i: usize) {
+    pub(super) fn gherkin_diagnostics(&mut self, i: usize) {
         let text = self.tabs[i].state.doc.text();
         let feature = rustphp_gherkin::parse(&text);
         let defs = self.step_definitions();
@@ -3222,6 +3222,9 @@ impl IdeApp {
 
     /// Appends a behave stub for `step_line` ("Given I have 3 apples") to the steps module.
     fn create_step_definition(&mut self, step_line: &str) {
+        if self.create_behat_step_definition(step_line) {
+            return;
+        }
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
             return;
         };
@@ -3463,6 +3466,9 @@ impl IdeApp {
         if self.composer_navigation(offset) {
             return;
         }
+        if self.template_php_navigation(offset) {
+            return;
+        }
         if self.template_url_declaration(offset) {
             return;
         }
@@ -3501,6 +3507,10 @@ impl IdeApp {
         if self.open_remote_completion(explicit) {
             return;
         }
+        // PHP: the native engine unless the language server is chosen for completion.
+        if self.open_php_completion(explicit, false) {
+            return;
+        }
         if self.web_completion(explicit) {
             return;
         }
@@ -3511,6 +3521,9 @@ impl IdeApp {
             return;
         }
         if self.open_markdown_completion(explicit) {
+            return;
+        }
+        if self.open_template_php_completion(explicit) {
             return;
         }
         if self.open_php_config_completion(explicit) {
@@ -3763,7 +3776,9 @@ impl IdeApp {
     fn open_smart_completion(&mut self) {
         let Some(i) = self.active else { return };
         if self.tabs[i].state.language != Language::Python {
-            self.open_completion(true);
+            if !self.open_php_completion(true, true) {
+                self.open_completion(true);
+            }
             return;
         }
         let Some((analysis, file)) = self.analysis_file(i) else {
@@ -3834,6 +3849,9 @@ impl IdeApp {
             return;
         };
         self.remember_completion(&item.label);
+        if self.accept_php_import(&item, replace) {
+            return;
+        }
         if self.accept_virtual_completion(&item, replace) {
             return;
         }
@@ -4733,10 +4751,13 @@ impl IdeApp {
             return;
         }
         let tab = &self.tabs[index];
-        if tab.state.language == Language::Php && self.php_external_format(index) {
+        if tab.state.language == Language::Php {
+            // A configured external formatter (PHP CS Fixer, phpcbf, Pint) wins over the native one.
+            if !self.php_external_format(index) {
+                self.php_reformat(index, true);
+            }
             return;
         }
-        let tab = &self.tabs[index];
         if tab.state.language != Language::Python {
             self.data_format_active();
             return;
@@ -5763,6 +5784,9 @@ impl IdeApp {
 
     /// Ctrl+P / auto: parameter info for the call around the caret.
     fn update_param_info(&mut self, explicit: bool) {
+        if self.php_parameter_info(explicit) {
+            return;
+        }
         if self.web_signature_help(explicit) {
             return;
         }
@@ -6678,7 +6702,10 @@ impl IdeApp {
             GenerateNativeStub => self.generate_native_stub(),
             GenerateDocstring => self.generate_docstring(),
             QuickDocumentation => {
-                if !self.php_keyword_documentation() && !self.web_hover() {
+                if !self.php_keyword_documentation()
+                    && !self.php_native_documentation()
+                    && !self.web_hover()
+                {
                     self.quick_documentation();
                 }
             }
@@ -9474,6 +9501,7 @@ impl IdeApp {
         self.draw_source_intentions(ui, i);
         if self.tabs[i].state.language != Language::Python || self.project.is_none() {
             self.document_completion_frame(ui, i, &typed, caret_rect, lookup_focused, now);
+            self.php_parameter_info_frame(ui, i, &typed, caret_rect);
             // Quick Documentation from a language server or the PHP keyword
             // reference: closes when the caret moves, like the Python popup.
             let here = Some((self.tabs[i].view.id, version, caret));

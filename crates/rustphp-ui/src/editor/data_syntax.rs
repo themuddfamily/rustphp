@@ -42,6 +42,8 @@ pub(super) fn supports(language: Language) -> bool {
             | Language::Sql
             | Language::Http
             | Language::Neon
+            | Language::Blade
+            | Language::Twig
     )
 }
 impl Cache {
@@ -259,6 +261,24 @@ fn parse(
                         Diagnostic::warning(range(source, p.range), "php-ini", p.message)
                     }
                 })
+                .collect()
+        }
+        Language::Blade => {
+            let tokens = rustphp_syntax::blade::tokenize(source);
+            rustphp_syntax::blade::blocks(source, &tokens)
+                .1
+                .into_iter()
+                .take(MAX_DIAGNOSTICS + 1)
+                .map(|p| Diagnostic::error(range(source, p.range), "blade-syntax", p.message))
+                .collect()
+        }
+        Language::Twig => {
+            let tokens = rustphp_syntax::twig::tokenize(source);
+            rustphp_syntax::twig::blocks(source, &tokens)
+                .1
+                .into_iter()
+                .take(MAX_DIAGNOSTICS + 1)
+                .map(|p| Diagnostic::error(range(source, p.range), "twig-syntax", p.message))
                 .collect()
         }
         Language::Neon => rustphp_project::php_config::phpstan::validate(

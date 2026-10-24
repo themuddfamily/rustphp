@@ -41,6 +41,7 @@ pub(crate) mod string_paste;
 pub mod structure_moves;
 pub(crate) mod svg_preview;
 pub mod syntax_support;
+pub mod template_folding;
 #[cfg(test)]
 mod tests;
 pub mod text_folding;

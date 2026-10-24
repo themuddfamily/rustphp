@@ -1,0 +1,23 @@
+# Fixtures whose PSR-12-preset output differs from `php-cs-fixer fix --rules=@PSR12`
+# (3.95, the `.expected.php` files). php-cs-fixer's @PSR12 set leaves many
+# things as written that the rustphp-style formatter normalizes; the other
+# differences are non-whitespace fixers the formatter does not perform.
+01_operators       spaces around '.' (CONCAT_SPACES); @PSR12 keeps '.' as written
+02_class           blank lines around methods (BLANK_LINES_AROUND_METHOD); 'public' added to const (visibility_required, not whitespace)
+03_control         space after ';' in for(); @PSR12 keeps it as written
+07_arrays          space after ',' and indentation inside arrays; @PSR12 keeps them as written
+08_chains          continuation indent of '->' chains; @PSR12 keeps it as written
+09_casts           space after casts (SPACE_AFTER_TYPE_CAST); @PSR12 keeps it as written
+10_functions       blank line between top-level functions (BLANK_LINES_AROUND_CLASS)
+11_comments        blank line before a top-level function
+12_interfaces      blank lines around classes and members
+13_enums           blank line before a method; space in 'match (' (SPACE_BEFORE_SWITCH_PARENTHESES)
+15_blank_lines     blank-line caps (KEEP_BLANK_LINES_*), blank lines around classes/methods
+16_new_and_static  'new Foo' -> 'new Foo()' (new_with_parentheses, not whitespace)
+21_attributes      space after ':' of named arguments; @PSR12 keeps it as written
+22_named_args      space after ':' of named arguments; @PSR12 keeps it as written
+23_multiline_args  blank line before a top-level function
+24_list_global     space after ',' in global/unset/[] lists; @PSR12 keeps it as written
+25_union_types     blank line before a class
+26_goto_labels     braces added around the 'if' body (control_structure_braces, not whitespace)
+28_echo_print      space after ',' in echo; @PSR12 keeps it as written

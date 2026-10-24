@@ -136,18 +136,7 @@ impl Collector {
             extends: Vec::new(),
             implements: Vec::new(),
             uses: Vec::new(),
-            body_end: decl
-                .children()
-                .find(|c| {
-                    matches!(
-                        c.kind().node(),
-                        Some(
-                            rustphp_syntax::php::PhpNodeKind::Block
-                                | rustphp_syntax::php::PhpNodeKind::MemberList
-                        )
-                    )
-                })
-                .map_or(0, |b| b.text_range().end().into()),
+            body_end: body_end(kind, decl),
             available_from: from,
             available_to: to,
             since: version("@since"),
@@ -324,18 +313,14 @@ impl Collector {
         let name = token.text().to_owned();
         let fqn = scope.qualify(&name);
         let index = self.push(kind, &token, name, fqn.clone(), node);
-        let extends: Vec<String> = class
-            .extends()
-            .iter()
-            .map(|n| scope.resolve_class(&n.text_name()))
-            .collect();
-        let implements: Vec<String> = class
-            .implements()
-            .iter()
-            .map(|n| scope.resolve_class(&n.text_name()))
-            .collect();
-        self.out.symbols[index].extends = extends;
-        self.out.symbols[index].implements = implements;
+        let resolve = |names: Vec<_>| -> Vec<String> {
+            names
+                .iter()
+                .map(|n: &rustphp_syntax::php::ast::Name| scope.resolve_class(&n.text_name()))
+                .collect()
+        };
+        self.out.symbols[index].extends = resolve(class.extends());
+        self.out.symbols[index].implements = resolve(class.implements());
         for member in class.members() {
             match member {
                 Member::MethodDecl(m) => {
@@ -392,8 +377,8 @@ impl Collector {
                         );
                     }
                 }
-                Member::TraitUse(u) => {
-                    let traits: Vec<String> = u
+                Member::TraitUse(t) => {
+                    let traits: Vec<String> = t
                         .traits()
                         .iter()
                         .map(|n| scope.resolve_class(&n.text_name()))
@@ -442,6 +427,24 @@ fn attributes(decl: &PhpSyntaxNode) -> (Option<String>, Option<String>, bool) {
         }
     }
     (from, to, deprecated)
+}
+
+/// Where the body of a class-like or function-like declaration ends (its
+/// closing `}`), as the token scanner records it; 0 without a body.
+fn body_end(kind: PhpSymbolKind, decl: &PhpSyntaxNode) -> u32 {
+    let has_body = matches!(
+        kind,
+        PhpSymbolKind::Class
+            | PhpSymbolKind::Interface
+            | PhpSymbolKind::Trait
+            | PhpSymbolKind::Enum
+            | PhpSymbolKind::Function
+            | PhpSymbolKind::Method
+    );
+    match decl.last_token() {
+        Some(t) if has_body && t.text() == "}" => t.text_range().end().into(),
+        _ => 0,
+    }
 }
 
 #[cfg(test)]

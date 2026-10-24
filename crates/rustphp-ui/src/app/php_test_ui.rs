@@ -55,10 +55,13 @@ impl IdeApp {
             return true;
         }
         let root = self.project_root();
-        let framework = if spec.kind == ConfigurationType::Pest {
-            Framework::Pest
-        } else {
-            Framework::PhpUnit
+        let framework = match spec.kind {
+            ConfigurationType::Pest => Framework::Pest,
+            ConfigurationType::Codeception => Framework::Codeception,
+            ConfigurationType::Behat => Framework::Behat,
+            ConfigurationType::PhpSpec => Framework::PhpSpec,
+            ConfigurationType::Infection => Framework::Infection,
+            _ => Framework::PhpUnit,
         };
         let frameworks = PhpTestFrameworks::load(&root);
         let mut php = frameworks.options(
@@ -288,6 +291,12 @@ impl IdeApp {
                                 "PHPUnit",
                             );
                             ui.radio_value(&mut state.test.flavour, TestFlavour::Pest, "Pest");
+                            ui.radio_value(
+                                &mut state.test.flavour,
+                                TestFlavour::Cest,
+                                "Codeception Cest",
+                            );
+                            ui.radio_value(&mut state.test.flavour, TestFlavour::Spec, "PHPSpec");
                         });
                         ui.end_row();
                         ui.label("Test class / file name");

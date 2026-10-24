@@ -29,6 +29,72 @@ pub trait PhpSource: Send + Sync {
     fn constant_files(&self, fqn: &str) -> Vec<PathBuf>;
     /// The text of a file.
     fn read(&self, path: &Path) -> Option<Arc<str>>;
+    /// Global declarations (class-likes, functions, constants) whose short
+    /// name starts with `first` (case-insensitive; every one when empty),
+    /// one per FQN, best scope first, at most `limit`: completion candidates.
+    fn symbols(&self, _first: &str, _limit: usize) -> Vec<SymbolEntry> {
+        Vec::new()
+    }
+    /// Class-likes declaring `fqn` as a direct supertype.
+    fn direct_subtypes(&self, _fqn: &str) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// A kind of global declaration.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SymbolKind {
+    Class,
+    Interface,
+    Trait,
+    Enum,
+    Function,
+    Constant,
+}
+
+impl SymbolKind {
+    pub fn is_class_like(self) -> bool {
+        !matches!(self, SymbolKind::Function | SymbolKind::Constant)
+    }
+}
+
+/// Where a declaration comes from (completion shows library declarations
+/// on the second invocation).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SymbolScope {
+    Project,
+    /// Composer packages, the include path, Phar archives.
+    Library,
+    /// The runtime stubs (core and extensions).
+    Runtime,
+}
+
+/// A global declaration found by [`PhpSource::symbols`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SymbolEntry {
+    pub kind: SymbolKind,
+    /// Without a leading `\`.
+    pub fqn: String,
+    pub scope: SymbolScope,
+    pub deprecated: bool,
+}
+
+impl SymbolEntry {
+    /// The short name (after the last `\\`).
+    pub fn name(&self) -> &str {
+        self.fqn.rsplit('\\').next().unwrap_or(&self.fqn)
+    }
+    /// The namespace (`` for the global one).
+    pub fn namespace(&self) -> &str {
+        self.fqn.rsplit_once('\\').map_or("", |(ns, _)| ns)
+    }
+}
+
+fn first_matches(name: &str, first: &str) -> bool {
+    first.is_empty()
+        || name
+            .get(..first.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(first))
 }
 
 /// Files held in memory, indexed by parsing them.
@@ -125,6 +191,91 @@ impl PhpSource for MemorySource {
     }
     fn read(&self, path: &Path) -> Option<Arc<str>> {
         self.files.read().get(path).cloned()
+    }
+    fn symbols(&self, first: &str, limit: usize) -> Vec<SymbolEntry> {
+        let mut out: Vec<SymbolEntry> = Vec::new();
+        let mut files: Vec<(PathBuf, Arc<str>)> = self
+            .files
+            .read()
+            .iter()
+            .map(|(p, t)| (p.clone(), t.clone()))
+            .collect();
+        files.sort();
+        for (path, text) in files {
+            let model = model::build(&path, &parse(&text).syntax_node());
+            let scope = if path.components().any(|c| c.as_os_str() == "vendor") {
+                SymbolScope::Library
+            } else if path.components().any(|c| c.as_os_str() == "stubs") {
+                SymbolScope::Runtime
+            } else {
+                SymbolScope::Project
+            };
+            let entries = model
+                .classes
+                .iter()
+                .map(|c| {
+                    let kind = match c.kind {
+                        model::ClassKind::Class => SymbolKind::Class,
+                        model::ClassKind::Interface => SymbolKind::Interface,
+                        model::ClassKind::Trait => SymbolKind::Trait,
+                        model::ClassKind::Enum => SymbolKind::Enum,
+                    };
+                    (kind, c.fqn.clone(), c.deprecated)
+                })
+                .chain(
+                    model
+                        .functions
+                        .iter()
+                        .map(|f| (SymbolKind::Function, f.fqn.clone(), f.deprecated)),
+                )
+                .chain(
+                    model
+                        .constants
+                        .iter()
+                        .map(|c| (SymbolKind::Constant, c.fqn.clone(), false)),
+                );
+            for (kind, fqn, deprecated) in entries {
+                let entry = SymbolEntry {
+                    kind,
+                    fqn,
+                    scope,
+                    deprecated,
+                };
+                if first_matches(entry.name(), first)
+                    && !out
+                        .iter()
+                        .any(|e| e.kind == entry.kind && e.fqn.eq_ignore_ascii_case(&entry.fqn))
+                {
+                    out.push(entry);
+                }
+            }
+        }
+        out.sort_by_key(|e| e.scope);
+        out.truncate(limit);
+        out
+    }
+    fn direct_subtypes(&self, fqn: &str) -> Vec<String> {
+        let files: Vec<(PathBuf, Arc<str>)> = self
+            .files
+            .read()
+            .iter()
+            .map(|(p, t)| (p.clone(), t.clone()))
+            .collect();
+        let mut out = Vec::new();
+        for (path, text) in files {
+            let model = model::build(&path, &parse(&text).syntax_node());
+            for c in &model.classes {
+                if c.parent
+                    .iter()
+                    .chain(&c.interfaces)
+                    .any(|s| s.eq_ignore_ascii_case(fqn))
+                {
+                    out.push(c.fqn.clone());
+                }
+            }
+        }
+        out.sort();
+        out
     }
 }
 
@@ -257,7 +408,18 @@ impl PhpDb {
                 }
             }
         }
-        None
+        // Open editors' declarations not in the source (unsaved files).
+        self.overlay_models().into_iter().find_map(|m| {
+            m.classes
+                .iter()
+                .find(|c| c.fqn.eq_ignore_ascii_case(fqn))
+                .cloned()
+        })
+    }
+
+    fn overlay_models(&self) -> Vec<Arc<FileModel>> {
+        let paths: Vec<PathBuf> = self.overlay.read().keys().cloned().collect();
+        paths.iter().filter_map(|p| self.file_model(p)).collect()
     }
 
     pub fn function(&self, fqn: &str) -> Option<Arc<FunctionInfo>> {
@@ -273,7 +435,12 @@ impl PhpDb {
                 }
             }
         }
-        None
+        self.overlay_models().into_iter().find_map(|m| {
+            m.functions
+                .iter()
+                .find(|f| f.fqn.eq_ignore_ascii_case(fqn))
+                .cloned()
+        })
     }
 
     pub fn constant(&self, fqn: &str) -> Option<ConstInfo> {
@@ -285,7 +452,9 @@ impl PhpDb {
                 }
             }
         }
-        None
+        self.overlay_models()
+            .into_iter()
+            .find_map(|m| m.constants.iter().find(|c| c.fqn == fqn).cloned())
     }
 
     /// The first of `candidates` that names an existing function.
@@ -404,7 +573,7 @@ impl PhpDb {
                     visibility: m.visibility,
                     location: m.location.clone(),
                     magic: m.magic,
-                    method: Some(m.clone()),
+                    method: Some(resolve_method(m, &resolve)),
                 });
             }
             for p in &class.properties {
@@ -471,7 +640,7 @@ impl PhpDb {
                             visibility: m.visibility,
                             location: m.location.clone(),
                             magic: m.magic,
-                            method: Some(m.clone()),
+                            method: Some(resolve_method(m, &resolve)),
                         });
                     }
                 }
@@ -515,6 +684,16 @@ impl PhpDb {
     }
 }
 
+/// `m` with its parameter and return types resolved for the receiver.
+fn resolve_method(m: &MethodInfo, resolve: &impl Fn(&PhpType) -> PhpType) -> MethodInfo {
+    let mut m = m.clone();
+    for p in &mut m.params {
+        p.ty = resolve(&p.ty);
+    }
+    m.return_type = resolve(&m.return_type);
+    m
+}
+
 /// The type `static`/`self` resolve to for members of `ty`: the class
 /// types in it (with their arguments).
 fn receiver_type(ty: &PhpType) -> Option<PhpType> {
@@ -527,17 +706,30 @@ fn receiver_type(ty: &PhpType) -> Option<PhpType> {
     (!classes.is_empty()).then(|| PhpType::union(classes))
 }
 
+/// Access to a project index held by the caller (the IDE keeps it inside
+/// its build record).
+pub trait IndexHandle: Send + Sync {
+    fn php_index(&self) -> &rustphp_index::php::PhpIndex;
+}
+
+impl IndexHandle for rustphp_index::php::PhpIndex {
+    fn php_index(&self) -> &rustphp_index::php::PhpIndex {
+        self
+    }
+}
+
 /// Declarations from the project index (`rustphp_index::php::PhpIndex`,
 /// with the runtime stubs and the stub-extension/language-level filter);
 /// file texts from disk.
 pub struct IndexSource {
-    pub index: Arc<rustphp_index::php::PhpIndex>,
+    pub index: Arc<dyn IndexHandle>,
     pub filter: rustphp_index::php::PhpIndexFilter,
 }
 
 impl PhpSource for IndexSource {
     fn class_files(&self, fqn: &str) -> Vec<PathBuf> {
         self.index
+            .php_index()
             .classes(fqn, &self.filter)
             .iter()
             .map(|h| h.file.path.clone())
@@ -545,6 +737,7 @@ impl PhpSource for IndexSource {
     }
     fn function_files(&self, fqn: &str) -> Vec<PathBuf> {
         self.index
+            .php_index()
             .functions(fqn, &self.filter)
             .iter()
             .map(|h| h.file.path.clone())
@@ -552,6 +745,7 @@ impl PhpSource for IndexSource {
     }
     fn constant_files(&self, fqn: &str) -> Vec<PathBuf> {
         self.index
+            .php_index()
             .constants(fqn, &self.filter)
             .iter()
             .map(|h| h.file.path.clone())
@@ -559,6 +753,69 @@ impl PhpSource for IndexSource {
     }
     fn read(&self, path: &Path) -> Option<Arc<str>> {
         std::fs::read_to_string(path).ok().map(Arc::from)
+    }
+    fn symbols(&self, first: &str, limit: usize) -> Vec<SymbolEntry> {
+        use rustphp_index::php::{PhpHit, PhpOrigin, PhpSymbolKind as K};
+        let mut seen: rustc_hash::FxHashSet<(SymbolKind, String)> = Default::default();
+        let mut out = Vec::new();
+        // Files are sorted by origin (project, vendor, …, stubs).
+        for file in self.index.php_index().files() {
+            let scope = match file.origin {
+                PhpOrigin::Project => SymbolScope::Project,
+                PhpOrigin::Stub(_) => SymbolScope::Runtime,
+                _ => SymbolScope::Library,
+            };
+            for symbol in &file.symbols {
+                let kind = match symbol.kind {
+                    K::Class => SymbolKind::Class,
+                    K::Interface => SymbolKind::Interface,
+                    K::Trait => SymbolKind::Trait,
+                    K::Enum => SymbolKind::Enum,
+                    K::Function => SymbolKind::Function,
+                    K::Constant => SymbolKind::Constant,
+                    _ => continue,
+                };
+                if !first_matches(&symbol.name, first)
+                    || !self.filter.admits(&PhpHit { symbol, file })
+                {
+                    continue;
+                }
+                let key = if kind == SymbolKind::Constant {
+                    symbol.fqn.clone()
+                } else {
+                    symbol.fqn.to_ascii_lowercase()
+                };
+                if seen.insert((kind, key)) {
+                    out.push(SymbolEntry {
+                        kind,
+                        fqn: symbol.fqn.trim_start_matches('\\').to_string(),
+                        scope,
+                        deprecated: symbol.deprecated,
+                    });
+                }
+            }
+        }
+        out.sort_by_key(|e| e.scope);
+        out.truncate(limit);
+        out
+    }
+    fn direct_subtypes(&self, fqn: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for file in self.index.php_index().files() {
+            for symbol in &file.symbols {
+                if symbol.kind.is_class_like()
+                    && symbol
+                        .extends
+                        .iter()
+                        .chain(&symbol.implements)
+                        .any(|s| s.trim_start_matches('\\').eq_ignore_ascii_case(fqn))
+                    && !out.contains(&symbol.fqn)
+                {
+                    out.push(symbol.fqn.clone());
+                }
+            }
+        }
+        out
     }
 }
 

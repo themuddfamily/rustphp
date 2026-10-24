@@ -81,6 +81,7 @@ const TWIG_DEMO: &str = r#"{% extends "base.html.twig" %}
     <h1>{{ page.title|upper }}</h1>
     {% for user in users if user.active %}
         <li>{{ user.name ~ ' (' ~ loop.index ~ ')' }}</li>
+        {% if user is defined and loop.index > 1 %}<a href="{{ path('home') }}">…</a>{% endif %}
     {% endfor %}
     {# comment #}
 {% endblock %}
@@ -110,35 +111,24 @@ impl LanguagePage {
             LanguagePage::Php | LanguagePage::PhpDoc => {
                 rustphp_highlight::highlight_php(self.demo())
             }
-            // Twig's syntax is close enough to Jinja for the preview.
-            LanguagePage::Twig => rustphp_highlight::highlight_jinja(self.demo()),
-            // No native Blade highlighter yet: the markup is shown as HTML.
-            LanguagePage::Blade => rustphp_highlight::highlight_html(self.demo()),
+            LanguagePage::Twig => rustphp_highlight::highlight_twig(self.demo()),
+            LanguagePage::Blade => rustphp_highlight::highlight_blade(self.demo()),
         }
     }
 
     /// The attributes listed on the page.
     pub(super) fn attributes(self) -> Vec<HighlightTag> {
-        let php_page = match self {
-            LanguagePage::Php => Some(PhpSchemePage::Php),
-            LanguagePage::PhpDoc => Some(PhpSchemePage::PhpDoc),
-            _ => None,
+        let page = match self {
+            LanguagePage::Php => PhpSchemePage::Php,
+            LanguagePage::PhpDoc => PhpSchemePage::PhpDoc,
+            LanguagePage::Blade => PhpSchemePage::Blade,
+            LanguagePage::Twig => PhpSchemePage::Twig,
         };
-        match php_page {
-            Some(page) => PHP_ATTRIBUTE_KEYS
-                .iter()
-                .map(|(_, tag, _)| *tag)
-                .filter(|tag| php_attribute_page(*tag) == Some(page))
-                .collect(),
-            None => {
-                // Placeholder until template grammars provide their own
-                // attributes: the shared attributes the preview uses.
-                let mut tags: Vec<_> = self.spans().into_iter().map(|s| s.tag).collect();
-                tags.sort();
-                tags.dedup();
-                tags
-            }
-        }
+        PHP_ATTRIBUTE_KEYS
+            .iter()
+            .map(|(_, tag, _)| *tag)
+            .filter(|tag| php_attribute_page(*tag) == Some(page))
+            .collect()
     }
 }
 
@@ -235,9 +225,23 @@ mod tests {
     fn pages_list_disjoint_php_attributes() {
         let php = LanguagePage::Php.attributes();
         let doc = LanguagePage::PhpDoc.attributes();
-        assert_eq!(php.len() + doc.len(), PHP_ATTRIBUTE_KEYS.len());
+        let blade = LanguagePage::Blade.attributes();
+        let twig = LanguagePage::Twig.attributes();
+        assert_eq!(
+            php.len() + doc.len() + blade.len() + twig.len(),
+            PHP_ATTRIBUTE_KEYS.len()
+        );
         assert!(php.iter().all(|t| !doc.contains(t)));
-        assert!(!LanguagePage::Twig.attributes().is_empty());
-        assert!(!LanguagePage::Blade.attributes().is_empty());
+        // The template demos show every attribute of their page.
+        for page in [LanguagePage::Blade, LanguagePage::Twig] {
+            let used: Vec<HighlightTag> = page.spans().into_iter().map(|s| s.tag).collect();
+            for tag in page.attributes() {
+                assert!(
+                    used.contains(&tag),
+                    "{tag:?} missing from the {} demo",
+                    page.title()
+                );
+            }
+        }
     }
 }
