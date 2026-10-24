@@ -816,6 +816,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn template_folders_make_html_templates() {
         let dirs: std::collections::HashSet<PathBuf> =

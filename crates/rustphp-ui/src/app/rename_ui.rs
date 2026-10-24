@@ -770,6 +770,7 @@ impl IdeApp {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     #[test]
     fn dialog_exposes_hierarchy_scope_and_related_name_choices_without_editing_source() {
         let root = tempfile::tempdir().unwrap();

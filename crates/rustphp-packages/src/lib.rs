@@ -1,4 +1,4 @@
-//! Python package management backend (PyCharm "Python Packages" tool window,
+//! Package management backends: Composer ([`composer`]) and Python (PyCharm "Python Packages" tool window,
 //! `requirements.txt` inspections): installed-package listing through pip (or
 //! `importlib.metadata` when pip is missing), `pip show` details, background
 //! install/uninstall/upgrade tasks with streamed output, PyPI JSON lookups,
@@ -9,6 +9,7 @@
 //! (typically well under a second for `list`, longer for `--outdated`, which
 //! talks to the index); call them from a worker thread in the UI.
 
+pub mod composer;
 pub mod distributions;
 pub mod pip;
 pub mod project;
@@ -33,8 +34,9 @@ pub use pypi::{pypi_project, pypi_versions, search_pypi, PypiProject, PypiSummar
 pub use requirements::{normalize_name, parse_requirements, unsatisfied, Requirement};
 pub use version::{parse_version, specifier_matches, Version};
 pub use vuln::{
-    check_requirements, check_vulnerabilities, parse_osv_batch, parse_osv_vuln, pinned_version,
-    severity_rank, suggested_upgrade, Vulnerability, MAX_DETAIL_LOOKUPS,
+    check_requirements, check_vulnerabilities, check_vulnerabilities_in, parse_osv_batch,
+    parse_osv_vuln, parse_osv_vuln_in, pinned_version, severity_rank, suggested_upgrade, Ecosystem,
+    Vulnerability, MAX_DETAIL_LOOKUPS,
 };
 
 /// One installed distribution.
@@ -183,8 +185,21 @@ fn pip_command_raw(interpreter: &Path, args: &[&str]) -> Command {
     cmd
 }
 
+/// The error of every interpreter- or manager-running entry point in a build
+/// without the `python` feature (the PHP-only `rustphp` binary).
+pub const UNAVAILABLE: &str = "Python package management is not available in this build";
+
+/// Fails with [`UNAVAILABLE`] unless Python package managers are compiled in.
+pub fn python_managers() -> Result<()> {
+    if !cfg!(feature = "python") {
+        bail!(UNAVAILABLE);
+    }
+    Ok(())
+}
+
 /// Runs the command and returns stdout, or an error carrying stderr.
 fn run_capture(mut cmd: Command, what: &str) -> Result<String> {
+    python_managers()?;
     let out = cmd.output().with_context(|| format!("cannot run {what}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -213,6 +228,9 @@ pub fn pip_available(interpreter: &Path) -> bool {
 }
 
 fn pip_available_raw(interpreter: &Path) -> bool {
+    if python_managers().is_err() {
+        return false;
+    }
     pip_command_raw(interpreter, &["--version"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -234,6 +252,9 @@ pub fn pip_version(interpreter: &Path) -> Result<String> {
 /// in the stdlib directory): pip refuses to install into them unless
 /// `--break-system-packages` is passed; the IDE should suggest a virtualenv.
 pub fn is_externally_managed(interpreter: &Path) -> bool {
+    if python_managers().is_err() {
+        return false;
+    }
     let mut cmd = rustphp_core::interpreter_launch::interpreter_command(interpreter);
     cmd.arg("-c").arg("import os, sys, sysconfig; print(int(os.path.exists(os.path.join(sysconfig.get_path('stdlib'), 'EXTERNALLY-MANAGED')) and sys.prefix == sys.base_prefix))").stdin(Stdio::null());
     cmd.output()

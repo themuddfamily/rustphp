@@ -32,6 +32,7 @@ fn actual_declaration_action_opens_target_then_shows_usages_at_definition() {
     assert_eq!(app.tabs[index].state.doc.text(), source);
     assert!(!app.tabs[index].state.doc.can_undo());
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_source_stub_action_and_preference_navigate_matching_physical_files() {
     let (_directory, mut app, context) = project("from api import run\nrun(1)\n");
@@ -85,6 +86,7 @@ fn declaration_at(app: &mut IdeApp, context: &egui::Context, file: &Path, needle
         .set_carets(vec![crate::editor::Caret::at(offset)]);
     app.handle_action(Action::GoToDeclaration, context);
 }
+#[cfg(feature = "python")]
 #[test]
 fn declaration_action_follows_template_extends_include_and_blocks_to_app_and_settings_dirs() {
     let child = "{% extends \"shop/base.html\" %}\n{% block content %}{% include 'partials/nav.html' %}{% endblock %}\n";
@@ -131,6 +133,7 @@ fn declaration_action_follows_template_extends_include_and_blocks_to_app_and_set
     assert_eq!(app.tabs[index].state.primary().range().start(), block);
     drop(directory);
 }
+#[cfg(feature = "python")]
 #[test]
 fn flask_template_editor_receives_project_inputs_and_reports_jinja_problems() {
     let (directory, mut app, _context) = template_project(&[

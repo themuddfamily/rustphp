@@ -16,4 +16,4 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-rustphp-packages.workspace = true
+rustphp-packages = { workspace = true, features = ["python"] }

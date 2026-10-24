@@ -2180,6 +2180,7 @@ mod scientific_console_tests {
         console.show_special_variables = true;
         assert_eq!(names(&console).len(), 8);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn semantic_overlay_resolves_previous_definitions_but_reports_current_unknown_names() {
         let root = Path::new("/rustphp-console-overlay-fixture");

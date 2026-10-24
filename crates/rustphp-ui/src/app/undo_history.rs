@@ -145,6 +145,7 @@ mod tests {
         assert_eq!(app.tabs[0].state.doc.undo_history().len(), 3);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn cleanup_nested_commands_form_one_undo_unit() {
         let (_dir, mut app) = fixture();

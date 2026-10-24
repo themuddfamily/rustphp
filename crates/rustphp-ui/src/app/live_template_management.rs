@@ -1079,6 +1079,7 @@ mod ownership_regression_tests {
 #[cfg(test)]
 mod actual_semantic_choice_tests {
     use super::*;
+    #[cfg(feature = "python")]
     #[test]
     fn complete_queries_inserted_member_context_and_iterable_queries_current_scope() {
         let dir = tempfile::tempdir().unwrap();

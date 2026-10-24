@@ -148,6 +148,7 @@ fn external_conflict_and_modal_preserve_dirty_source_without_automatic_retry() {
     fixture.frame(22., true, vec![]);
     assert_eq!(std::fs::read(&fixture.path).unwrap(), "editor π".as_bytes());
 }
+#[cfg(feature = "python")]
 #[test]
 fn pending_notebook_model_is_saved_and_active_transactions_defer_publication() {
     let notebook = rustphp_notebook::new_notebook();

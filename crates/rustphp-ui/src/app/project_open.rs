@@ -464,6 +464,7 @@ mod tests {
         assert_eq!(probes() - before, 3);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn switching_prompts_for_unsynced_notebook_after_save_conflict() {
         let dir = tempfile::tempdir().unwrap();

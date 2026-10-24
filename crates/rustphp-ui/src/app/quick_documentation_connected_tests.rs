@@ -89,6 +89,7 @@ fn actual_ctrl_q_escape_pin_and_dock_action_preserve_document_and_keyboard_owner
     assert_eq!(app.tabs[i].state.doc.version(), version);
     assert_eq!(app.tabs[i].state.doc.undo_label().as_deref(), None);
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_view_pointer_hover_obeys_delay_disabled_and_modal_owner() {
     let (_root, mut app, ctx, source) = fixture();

@@ -86,6 +86,7 @@ fn announcement(update: &egui::accesskit::TreeUpdate, prefix: &str) -> String {
         .unwrap()
         .to_owned()
 }
+#[cfg(feature = "python")]
 #[test]
 fn typing_and_ctrl_p_cycle_actual_signature_announcement_without_editing() {
     let (_root, mut app, ctx) = fixture();

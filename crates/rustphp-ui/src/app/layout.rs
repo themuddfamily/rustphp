@@ -149,6 +149,7 @@ pub(super) const BOTTOM_TOOLS: &[BottomTool] = &[
     BottomTool::Debug,
     BottomTool::Tests,
     BottomTool::Packages,
+    BottomTool::Composer,
     BottomTool::Hierarchy,
     BottomTool::Services,
     BottomTool::Coverage,

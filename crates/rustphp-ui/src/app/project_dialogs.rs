@@ -201,7 +201,11 @@ impl FileBrowser {
 /// `project.json` (content roots and folder marks, so teammates who clone get
 /// the same layout), the run configurations and the data sources.
 pub(super) fn new_project_gitignore(existing: &str) -> String {
-    rustphp_vcs::gitignore_templates::new_project_gitignore(existing)
+    if crate::PYTHON {
+        rustphp_vcs::gitignore_templates::new_project_gitignore(existing)
+    } else {
+        rustphp_vcs::gitignore_templates::new_php_project_gitignore(existing)
+    }
 }
 
 fn dirs_home() -> PathBuf {
@@ -238,22 +242,32 @@ pub(super) struct NewProjectState {
 
 impl NewProjectState {
     pub fn new(start: PathBuf) -> Self {
-        let rx = rustphp_project::interpreter::discovery_receiver(None, true, None);
-        let uv = super::project_setup::find_on_path("uv");
+        // The PHP-only build neither probes Python interpreters nor offers an
+        // environment: its projects are created without one.
+        let python = crate::PYTHON;
+        let rx = python.then(|| rustphp_project::interpreter::discovery_receiver(None, true, None));
+        let uv = python
+            .then(|| super::project_setup::find_on_path("uv"))
+            .flatten();
         Self {
             browser: FileBrowser::for_creation(start),
-            name: "pythonProject".into(),
-            kind: ProjectKind::Pure,
-            create_venv: true,
+            name: if python { "pythonProject" } else { "untitled" }.into(),
+            kind: if python {
+                ProjectKind::Pure
+            } else {
+                ProjectKind::Empty
+            },
+            create_venv: python,
             use_uv: false,
             uv,
             inherit_site_packages: false,
             base_interpreter: None,
             interpreters: Vec::new(),
-            interp_rx: Some(rx),
-            create_main: true,
+            interp_rx: rx,
+            create_main: python,
             git_init: false,
-            environment_manager: None,
+            environment_manager: (!python)
+                .then_some(rustphp_project::environment_manager::Manager::System),
             environment_location: ".venv".into(),
             manager_executable: String::new(),
             python_version: "3.13".into(),
@@ -263,6 +277,132 @@ impl NewProjectState {
             error: None,
         }
     }
+}
+
+/// The project types the New Project dialog offers: the PHP-only build leaves
+/// out the Python ones (PHP project types are a separate roadmap item).
+pub(super) fn offered_project_kinds() -> Vec<ProjectKind> {
+    ProjectKind::all()
+        .iter()
+        .copied()
+        .filter(|kind| {
+            crate::PYTHON
+                || matches!(
+                    kind,
+                    ProjectKind::Empty
+                        | ProjectKind::Angular
+                        | ProjectKind::React
+                        | ProjectKind::Vue
+                        | ProjectKind::Html5
+                )
+        })
+        .collect()
+}
+
+/// New Project's Python interpreter / environment section (`python` feature only).
+fn new_project_interpreter_options(ui: &mut egui::Ui, st: &mut NewProjectState) {
+    ui.separator();
+    let interpreter_type = ui.label(egui::RichText::new("Interpreter type").strong());
+    use rustphp_project::environment_manager::Manager;
+    let previous_manager = st.environment_manager.unwrap_or(if st.use_uv {
+        Manager::Uv
+    } else {
+        Manager::Virtualenv
+    });
+    let mut manager = previous_manager;
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("new_project_environment_manager")
+            .selected_text(manager.name())
+            .show_ui(ui, |ui| {
+                for value in Manager::ALL {
+                    ui.selectable_value(&mut manager, value, value.name());
+                }
+            })
+            .combo_labelled(&interpreter_type);
+        if manager != Manager::System {
+            ui.radio_value(&mut st.create_venv, true, "Create new environment");
+            ui.radio_value(&mut st.create_venv, false, "Existing environment");
+        } else {
+            st.create_venv = false;
+        }
+    });
+    if manager != previous_manager {
+        st.manager_executable.clear();
+    }
+    st.environment_manager = Some(manager);
+    if manager != Manager::System {
+        ui.horizontal(|ui| {
+            ui.label("Environment location");
+            ui.text_edit_singleline(&mut st.environment_location);
+        });
+    }
+    if !matches!(manager, Manager::Virtualenv | Manager::System) {
+        ui.horizontal(|ui| {
+            ui.label("Manager executable (PATH when empty)");
+            ui.text_edit_singleline(&mut st.manager_executable);
+        });
+    }
+    if st.create_venv {
+        ui.add_enabled_ui(matches!(manager, Manager::Virtualenv | Manager::Uv), |ui| {
+            ui.checkbox(
+                &mut st.inherit_site_packages,
+                "Inherit global site-packages",
+            );
+        });
+        if manager == Manager::Conda {
+            ui.horizontal(|ui| {
+                ui.label("Python version");
+                ui.text_edit_singleline(&mut st.python_version);
+            });
+        }
+        ui.checkbox(
+            &mut st.install_requirements,
+            "Install project requirements / dependencies",
+        );
+    }
+    ui.checkbox(
+        &mut st.make_available_all,
+        "Make interpreter available to all projects",
+    );
+    ui.horizontal(|ui| {
+        let interpreter_label = ui.label(if st.create_venv {
+            "Base interpreter:"
+        } else {
+            "Interpreter:"
+        });
+        let current = st
+            .base_interpreter
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "(detecting…)".into());
+        egui::ComboBox::from_id_salt("newproj_interp")
+            .selected_text(current)
+            .width(380.0)
+            .show_ui(ui, |ui| {
+                for i in &st.interpreters {
+                    let label = format!("Python {} — {} ({})", i.version, i.path.display(), i.kind);
+                    if ui
+                        .selectable_label(st.base_interpreter.as_ref() == Some(&i.path), label)
+                        .clicked()
+                    {
+                        st.base_interpreter = Some(i.path.clone());
+                    }
+                }
+            })
+            .combo_labelled(&interpreter_label);
+    });
+    ui.horizontal(|ui| {
+        ui.label("Python executable");
+        let mut value = st
+            .base_interpreter
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if ui.text_edit_singleline(&mut value).changed() {
+            st.base_interpreter = (!value.trim().is_empty()).then(|| PathBuf::from(value.trim()));
+        }
+    });
+    ui.checkbox(&mut st.create_main, "Create a welcome script (main.py)");
 }
 
 pub(super) struct CloneState {
@@ -768,8 +908,8 @@ impl IdeApp {
                     egui::ComboBox::from_id_salt("new_project_kind")
                         .selected_text(st.kind.label())
                         .show_ui(ui, |ui| {
-                            for kind in ProjectKind::all() {
-                                ui.selectable_value(&mut st.kind, *kind, kind.label());
+                            for kind in offered_project_kinds() {
+                                ui.selectable_value(&mut st.kind, kind, kind.label());
                             }
                         })
                         .combo_labelled(&kind_label);
@@ -777,117 +917,9 @@ impl IdeApp {
                 self.new_project_template_options(ui, &mut st);
                 ui.label(egui::RichText::new("Parent directory").strong());
                 let _ = st.browser.ui(ui, &theme, false, 170.0);
-                ui.separator();
-                let interpreter_type = ui.label(egui::RichText::new("Interpreter type").strong());
-                use rustphp_project::environment_manager::Manager;
-                let previous_manager = st.environment_manager.unwrap_or(if st.use_uv {
-                    Manager::Uv
-                } else {
-                    Manager::Virtualenv
-                });
-                let mut manager = previous_manager;
-                ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("new_project_environment_manager")
-                        .selected_text(manager.name())
-                        .show_ui(ui, |ui| {
-                            for value in Manager::ALL {
-                                ui.selectable_value(&mut manager, value, value.name());
-                            }
-                        })
-                        .combo_labelled(&interpreter_type);
-                    if manager != Manager::System {
-                        ui.radio_value(&mut st.create_venv, true, "Create new environment");
-                        ui.radio_value(&mut st.create_venv, false, "Existing environment");
-                    } else {
-                        st.create_venv = false;
-                    }
-                });
-                if manager != previous_manager {
-                    st.manager_executable.clear();
+                if crate::PYTHON {
+                    new_project_interpreter_options(ui, &mut st);
                 }
-                st.environment_manager = Some(manager);
-                if manager != Manager::System {
-                    ui.horizontal(|ui| {
-                        ui.label("Environment location");
-                        ui.text_edit_singleline(&mut st.environment_location);
-                    });
-                }
-                if !matches!(manager, Manager::Virtualenv | Manager::System) {
-                    ui.horizontal(|ui| {
-                        ui.label("Manager executable (PATH when empty)");
-                        ui.text_edit_singleline(&mut st.manager_executable);
-                    });
-                }
-                if st.create_venv {
-                    ui.add_enabled_ui(matches!(manager, Manager::Virtualenv | Manager::Uv), |ui| {
-                        ui.checkbox(
-                            &mut st.inherit_site_packages,
-                            "Inherit global site-packages",
-                        );
-                    });
-                    if manager == Manager::Conda {
-                        ui.horizontal(|ui| {
-                            ui.label("Python version");
-                            ui.text_edit_singleline(&mut st.python_version);
-                        });
-                    }
-                    ui.checkbox(
-                        &mut st.install_requirements,
-                        "Install project requirements / dependencies",
-                    );
-                }
-                ui.checkbox(
-                    &mut st.make_available_all,
-                    "Make interpreter available to all projects",
-                );
-                ui.horizontal(|ui| {
-                    let interpreter_label = ui.label(if st.create_venv {
-                        "Base interpreter:"
-                    } else {
-                        "Interpreter:"
-                    });
-                    let current = st
-                        .base_interpreter
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "(detecting…)".into());
-                    egui::ComboBox::from_id_salt("newproj_interp")
-                        .selected_text(current)
-                        .width(380.0)
-                        .show_ui(ui, |ui| {
-                            for i in &st.interpreters {
-                                let label = format!(
-                                    "Python {} — {} ({})",
-                                    i.version,
-                                    i.path.display(),
-                                    i.kind
-                                );
-                                if ui
-                                    .selectable_label(
-                                        st.base_interpreter.as_ref() == Some(&i.path),
-                                        label,
-                                    )
-                                    .clicked()
-                                {
-                                    st.base_interpreter = Some(i.path.clone());
-                                }
-                            }
-                        })
-                        .combo_labelled(&interpreter_label);
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Python executable");
-                    let mut value = st
-                        .base_interpreter
-                        .as_ref()
-                        .map(|path| path.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    if ui.text_edit_singleline(&mut value).changed() {
-                        st.base_interpreter =
-                            (!value.trim().is_empty()).then(|| PathBuf::from(value.trim()));
-                    }
-                });
-                ui.checkbox(&mut st.create_main, "Create a welcome script (main.py)");
                 ui.checkbox(&mut st.git_init, "Create Git repository");
                 if let Some(e) = &st.error {
                     ui.colored_label(theme.error, e);
@@ -1413,6 +1445,7 @@ impl IdeApp {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     #[test]
     fn creation_refuses_unsynced_notebook_when_save_conflicts() {
         let dir = tempfile::tempdir().unwrap();
@@ -1509,9 +1542,15 @@ mod tests {
         ] {
             assert!(ignored(per_user, false), "{per_user}");
         }
-        assert!(ignored(".venv", true));
-        assert!(ignored("pkg/__pycache__/m.cpython-312.pyc", false));
-        assert!(!ignored("main.py", false));
+        if crate::PYTHON {
+            assert!(ignored(".venv", true));
+            assert!(ignored("pkg/__pycache__/m.cpython-312.pyc", false));
+            assert!(!ignored("main.py", false));
+        } else {
+            assert!(ignored("vendor", true));
+            assert!(ignored("composer.phar", false));
+            assert!(!ignored("index.php", false) && !ignored("composer.lock", false));
+        }
     }
 
     #[test]

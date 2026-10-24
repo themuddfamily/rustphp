@@ -47,6 +47,7 @@ pub struct PipTask {
 
 impl PipTask {
     fn spawn(kind: PipTaskKind, interpreter: &Path, args: &[String]) -> Result<PipTask> {
+        crate::python_managers()?;
         let manager = crate::package_manager(interpreter);
         let (cmd, command_line) = match &manager {
             crate::PackageManager::Uv { exe } => {

@@ -234,28 +234,34 @@ fn check(source: &str, call: &str, expected_insert: &str, pointer: Option<Pos2>)
     );
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_smart_zero_lambda_popup_sustains_and_inserts_with_body_caret() {
     check(LAMBDA, "zero()", "lambda: ", None);
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_smart_one_lambda_popup_sustains_and_inserts_with_body_caret() {
     check(LAMBDA, "one()", "lambda value, /: ", None);
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_smart_await_popup_sustains_and_inserts_matching_initialized_variable() {
     check(AWAIT, "use()", "await pending", None);
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn actual_short_document_far_blank_click_retains_editor_focus_for_smart_shortcut() {
     check(LAMBDA, "zero()", "lambda: ", Some(Pos2::new(1050.0, 300.0)));
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn actual_short_document_inside_blank_click_retains_editor_focus_for_smart_shortcut() {
     check(LAMBDA, "zero()", "lambda: ", Some(Pos2::new(500.0, 300.0)));
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_smart_constructor_and_constant_items_share_keyboard_acceptance_and_undo() {
     // Constructor bodies have an editable inner caret, while constants finish

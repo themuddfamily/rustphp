@@ -1350,6 +1350,7 @@ mod tests {
         store
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn the_default_scheme_edits_the_ide_template_not_the_projects() {
         let dir = TempDir::new("schemes");

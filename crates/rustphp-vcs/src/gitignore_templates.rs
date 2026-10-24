@@ -23,6 +23,11 @@ pub const TEMPLATES: &[GitignoreTemplate] = &[
         patterns: "__pycache__/\n*.py[cod]\n*$py.class\n*.so\nbuild/\ndist/\n*.egg-info/\n.eggs/\n*.egg\npip-log.txt\n.pytest_cache/\n.tox/\n.nox/\n.coverage\n.coverage.*\ncoverage.xml\nhtmlcov/\n.mypy_cache/\n.ruff_cache/\n.pyre/\n.pytype/\n.hypothesis/\n",
     },
     GitignoreTemplate {
+        name: "Composer",
+        description: "Composer dependencies and PHP tool caches",
+        patterns: "/vendor/\ncomposer.phar\n.phpunit.cache/\n.phpunit.result.cache\n.php-cs-fixer.cache\n.phpstan.cache/\n.psalm-cache/\n.env.local\n",
+    },
+    GitignoreTemplate {
         name: "Jupyter",
         description: "Notebook checkpoints and IPython profiles",
         patterns: ".ipynb_checkpoints/\nprofile_default/\nipython_config.py\n",
@@ -88,7 +93,16 @@ pub fn template(name: &str) -> Option<&'static GitignoreTemplate> {
 /// Node templates, then RustPHP's shared-settings exceptions (last, so its `!`
 /// exceptions win).
 pub fn new_project_gitignore(existing: &str) -> String {
-    let names = ["Python", "VirtualEnv", "Node"];
+    project_gitignore(existing, &["Python", "VirtualEnv", "Node"])
+}
+
+/// [`new_project_gitignore`] for a PHP project: the Composer and Node
+/// templates instead of Python's.
+pub fn new_php_project_gitignore(existing: &str) -> String {
+    project_gitignore(existing, &["Composer", "Node"])
+}
+
+fn project_gitignore(existing: &str, names: &[&str]) -> String {
     let mut text = merge_templates(existing, names.iter().filter_map(|n| template(n))).text;
     if !text.lines().any(|line| line.trim() == ".rustphp/*") {
         if !text.is_empty() {
@@ -195,6 +209,7 @@ mod tests {
     fn bundles_the_documented_templates_with_distinct_patterns() {
         for name in [
             "Python",
+            "Composer",
             "Jupyter",
             "Django",
             "Flask",
@@ -288,5 +303,18 @@ mod tests {
         assert_eq!(merged.matches("node_modules/").count(), 1);
         assert_eq!(merged.matches(".rustphp/*").count(), 1);
         assert_eq!(new_project_gitignore(&merged), merged);
+    }
+
+    #[test]
+    fn new_php_project_gitignore_ignores_vendor_and_no_python_files() {
+        let text = new_php_project_gitignore("");
+        assert!(
+            text.starts_with("# Composer\n/vendor/\ncomposer.phar\n"),
+            "{text}"
+        );
+        assert!(text.contains("\n# Node\nnode_modules/\n"));
+        assert!(!text.contains("__pycache__") && !text.contains(".venv"));
+        assert!(text.ends_with(RUSTPHP_PROJECT_SETTINGS));
+        assert_eq!(new_php_project_gitignore(&text), text);
     }
 }

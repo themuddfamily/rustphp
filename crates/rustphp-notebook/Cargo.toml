@@ -8,7 +8,7 @@ description = "RustPHP IDE: Jupyter notebook support (.ipynb model, .py conversi
 
 [dependencies]
 rustphp-core.workspace = true
-rustphp-console.workspace = true
+rustphp-console = { workspace = true, features = ["python"] }
 crossbeam-channel.workspace = true
 libc.workspace = true
 url.workspace = true
@@ -20,6 +20,6 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [dev-dependencies]
-rustphp-debug.workspace = true
+rustphp-debug = { workspace = true, features = ["python"] }
 which.workspace = true
 tempfile.workspace = true

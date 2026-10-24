@@ -937,6 +937,7 @@ mod tests {
         app.settings.file_watchers.push(watcher);
         (dir, app, path)
     }
+    #[cfg(feature = "python")]
     #[test]
     fn saved_project_file_before_index_publication_queues_without_admitting_exclusions() {
         let (dir, mut app, path) = queue_fixture();
@@ -980,6 +981,7 @@ mod tests {
         assert!(app.file_watcher_pending_labels().is_empty());
         assert_eq!(app.run_panel.sessions.len(), dispatched);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn repeated_notifications_coalesce_and_new_source_replaces_capture_without_spawning() {
         let (_dir, mut app, path) = queue_fixture();
@@ -1007,6 +1009,7 @@ mod tests {
         );
         assert!(app.run_panel.sessions.is_empty());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn external_opt_in_safe_mode_and_project_cancellation_guard_dispatch() {
         let (_dir, mut app, path) = queue_fixture();
@@ -1021,6 +1024,7 @@ mod tests {
         assert!(app.watcher_runtime.pending.is_empty());
         assert!(app.run_panel.sessions.is_empty());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn revoked_project_trust_cancels_captured_watchers_despite_cached_ui_flag() {
         let (_dir, mut app, path) = queue_fixture();
@@ -1035,6 +1039,7 @@ mod tests {
         assert!(app.watcher_runtime.pending.is_empty());
         assert!(app.run_panel.sessions.is_empty());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn project_level_round_trip_is_separate_from_global_and_shared_scopes_restrict_capture() {
         let (_dir, mut app, path) = queue_fixture();

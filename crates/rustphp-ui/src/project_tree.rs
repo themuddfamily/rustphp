@@ -2452,6 +2452,7 @@ fn copy_target_menu(ui: &mut egui::Ui, entry: &Entry, action: &mut Option<TreeAc
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     #[test]
     fn row_details_use_cached_kinds_and_path_spelling_without_populating_children() {
         let root = PathBuf::from("/cached-details-project");
@@ -2479,6 +2480,7 @@ mod tests {
             "descriptions must not enumerate any directory or file children"
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn cached_project_row_toggle_changes_only_secondary_paint() {
         let mut tree = ProjectTree::new(PathBuf::from("/cached-details-project"));
