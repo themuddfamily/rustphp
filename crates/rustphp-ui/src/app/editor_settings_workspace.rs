@@ -142,6 +142,34 @@ impl IdeApp {
                     "Exclude from import and completion (qualified prefixes or wildcard masks)",
                     &mut e.excluded_imports,
                 );
+                ui.separator();
+                ui.strong("PHP");
+                let php = &mut e.php_auto_import;
+                ui.checkbox(
+                    &mut php.in_namespace_scope,
+                    "Enable auto-import in namespace scope",
+                );
+                ui.checkbox(&mut php.in_file_scope, "Enable auto-import in file scope");
+                ui.horizontal(|ui| {
+                    use rustphp_settings::editor_pages::ImportOnPaste;
+                    ui.label("Insert imports on paste");
+                    for (value, label) in [
+                        (ImportOnPaste::Ask, "Ask"),
+                        (ImportOnPaste::Always, "Always"),
+                        (ImportOnPaste::Never, "Never"),
+                    ] {
+                        ui.radio_value(&mut php.on_paste, value, label);
+                    }
+                });
+                ui.checkbox(
+                    &mut php.prefer_fqn_global_functions,
+                    "Prefer FQN for global functions and constants",
+                );
+                lines(
+                    ui,
+                    "Exclude PHP namespaces and classes from import and completion",
+                    &mut php.excluded,
+                );
             }
             SettingsPage::Breadcrumbs => {
                 let e = &mut self.settings.editor;

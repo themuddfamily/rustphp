@@ -101,7 +101,15 @@ pub fn unit_at(db: &PhpDb, path: &Path, root: &PhpSyntaxNode, offset: TextSize) 
     let unit_node = func
         .as_ref()
         .map_or_else(|| root.clone(), |f| f.syntax().clone());
-    let names = NameContext::at(root, unit_node.text_range().start());
+    // Top-level code: the namespace and imports in effect at the offset.
+    let names = NameContext::at(
+        root,
+        if func.is_some() {
+            unit_node.text_range().start()
+        } else {
+            offset
+        },
+    );
     let class = enclosing_class(db, path, &unit_node);
     let mut analyzer = Analyzer::new(db, names.clone(), class.clone());
     match &func {
