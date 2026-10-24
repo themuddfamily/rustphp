@@ -100,6 +100,8 @@ impl Scheme {
         let s = &self.style;
         let mut output=format!("root = true\n\n[*.{{py,pyi}}]\nindent_style = {}\nindent_size = {}\ntab_width = {}\nmax_line_length = {}\nij_python_blank_lines_around_top_level_classes_functions = {}\nij_python_blank_lines_around_method = {}\nij_python_quote_style = {}\nij_python_magic_trailing_comma = {}\nij_formatter_tags_enabled = {}\nij_formatter_off_tag = {}\nij_formatter_on_tag = {}\nij_python_keep_line_breaks = {}\nij_python_keep_simple_blocks_in_one_line = {}\nij_python_keep_first_column_comment = {}\n",if self.indent.tabs{"tab"}else{"space"},self.indent.indent,self.indent.tab_size,self.indent.margin,s.blank_lines_top_level,s.blank_lines_in_class,s.quote_style,s.magic_trailing_comma,s.formatter_markers,s.formatter_off.replace(['\r','\n'],""),s.formatter_on.replace(['\r','\n'],""),s.keep_line_breaks,s.keep_simple_blocks,s.keep_first_column_comments);
         output.push_str(&s.python.editorconfig());
+        output.push('\n');
+        output.push_str(&s.php.editorconfig());
         output
     }
     pub fn import_editorconfig(&mut self, text: &str) -> Result<(), String> {
@@ -108,6 +110,8 @@ impl Scheme {
         }
         // Only the Python section/common properties; filesystem matching is handled
         // by the ordinary EditorConfig resolver when formatting individual files.
+        // PHP sections go to the PHP code style.
+        self.style.php.import_editorconfig(text);
         let mut python = true;
         for line in text.lines() {
             let line = line.trim();
@@ -115,7 +119,7 @@ impl Scheme {
                 continue;
             }
             if line.starts_with('[') {
-                python = line.contains("py") || line == "[*]";
+                python = (line.contains("py") && !line.contains("php")) || line == "[*]";
                 continue;
             }
             if !python {
@@ -358,6 +362,31 @@ mod tests {
         assert!(s.select_code_style("Team").is_err());
         s.select_code_style("Default").unwrap();
         assert_eq!(s.editor.indent_size, 4)
+    }
+    #[test]
+    fn schemes_carry_the_php_style_through_json_and_editorconfig() {
+        let mut scheme = Scheme::default();
+        scheme.style.php = crate::php_style::PhpStyle::preset("Laravel").unwrap();
+        let json = scheme.export_json().unwrap();
+        assert_eq!(
+            Scheme::import_json(&json).unwrap().style.php,
+            scheme.style.php
+        );
+        let text = scheme.editorconfig();
+        assert!(
+            text.contains("[*.{php,phtml,inc}]")
+                && text.contains("ij_php_space_after_unary_not = true")
+        );
+        let mut back = Scheme::default();
+        back.import_editorconfig(&text).unwrap();
+        assert_eq!(back.style.php.values, scheme.style.php.values);
+        // The PHP section's indent does not leak into the Python indent.
+        let mut python = Scheme::default();
+        python
+            .import_editorconfig("[*.php]\nindent_size = 2\n[*.py]\nindent_size = 4\n")
+            .unwrap();
+        assert_eq!(python.indent.indent, 4);
+        assert_eq!(python.style.php.number("INDENT_SIZE"), 2);
     }
     #[test]
     fn presets_and_editorconfig_round_trip_supported_python_fields() {
