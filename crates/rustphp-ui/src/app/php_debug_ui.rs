@@ -355,7 +355,10 @@ impl IdeApp {
         let php = cfg
             .type_options
             .as_ref()
-            .map(|spec| rustphp_run::php::php_executable(spec, &rustphp_run::php::PathInterpreter))
+            .and_then(|spec| rustphp_run::php::select_runtime(spec, &self.php_registry()).ok())
+            .as_ref()
+            .and_then(rustphp_run::php::local_php)
+            .map(|(php, _)| php)
             .unwrap_or_else(|| PathBuf::from("php"));
         let load = xdebug_extension_to_load(&php);
         let environment = debug_environment(
