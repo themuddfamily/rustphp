@@ -5,6 +5,7 @@
 //! in the selected code-style scheme (`settings.code_style.php`).
 
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustphp_settings::php_style::{
     ArrangementRule, Kind, MemberKind, PhpStyle, Tab, OPTIONS, PRESETS,
 };
@@ -177,7 +178,8 @@ impl IdeApp {
                                         choice_label(name),
                                     );
                                 }
-                            });
+                            })
+                            .combo_named(label);
                         ui.label(label);
                     });
                     if selected != current {
@@ -230,7 +232,8 @@ impl IdeApp {
                         ] {
                             ui.selectable_value(&mut rule.kind, kind, kind_label(kind));
                         }
-                    });
+                    })
+                    .combo_named(crate::i18n::tr_static("Member kind"));
                 egui::ComboBox::from_id_salt(("php-rule-visibility", i))
                     .selected_text(rule.visibility.clone().unwrap_or_else(|| "any".into()))
                     .width(90.0)
@@ -242,7 +245,8 @@ impl IdeApp {
                                 v.unwrap_or("any"),
                             );
                         }
-                    });
+                    })
+                    .combo_named(crate::i18n::tr_static("Visibility"));
                 egui::ComboBox::from_id_salt(("php-rule-static", i))
                     .selected_text(match rule.is_static {
                         Some(true) => "static",
@@ -254,7 +258,8 @@ impl IdeApp {
                         ui.selectable_value(&mut rule.is_static, None, "any");
                         ui.selectable_value(&mut rule.is_static, Some(true), "static");
                         ui.selectable_value(&mut rule.is_static, Some(false), "instance");
-                    });
+                    })
+                    .combo_named(crate::i18n::tr_static("Static"));
                 ui.add(
                     egui::TextEdit::singleline(&mut rule.name)
                         .hint_text("name")
