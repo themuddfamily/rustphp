@@ -800,6 +800,9 @@ impl IdeApp {
                 Err(e) => self.set_status(format!("Cannot run with coverage: {e}")),
             }
         } else {
+            if self.start_php_profile(id, &launch, &cfg.name) {
+                return;
+            }
             let options = self.profiler_options();
             let mut launch = launch;
             if self.settings.profiler.disable_server_reload {

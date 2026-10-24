@@ -107,6 +107,9 @@ pub struct PhpProjectSettings {
     /// PHP Runtime overrides: extension → enabled. Extensions without an
     /// override follow detection (interpreter `php -m`, composer `ext-*`).
     pub extensions: BTreeMap<String, bool>,
+    /// Custom stub directories (PHP Runtime › Stubs): absolute, or
+    /// `$PROJECT_DIR$/…`. Indexed like the bundled stubs, always enabled.
+    pub stub_dirs: Vec<String>,
     /// Settings › PHP › Servers.
     pub servers: Vec<PhpServer>,
     /// Settings › PHP › Debug.
@@ -183,6 +186,16 @@ pub struct PhpDebugSettings {
     pub max_connections: usize,
     /// Accept connections from other hosts (Docker, VMs, remote servers).
     pub accept_external: bool,
+    /// Zend Debugger port (0: not listening for Zend Debugger).
+    pub zend_port: u16,
+    /// Step filters: skipped directories (`$PROJECT_DIR$/vendor`) and
+    /// functions / methods (`Class::method`).
+    pub step_filters: bool,
+    pub skipped_paths: Vec<String>,
+    pub skipped_functions: Vec<String>,
+    /// DBGp proxy (`host:port`) and the IDE key registered there.
+    pub proxy_address: String,
+    pub proxy_idekey: String,
 }
 
 impl Default for PhpDebugSettings {
@@ -197,6 +210,12 @@ impl Default for PhpDebugSettings {
             resolve_breakpoints: true,
             max_connections: 5,
             accept_external: true,
+            zend_port: 10137,
+            step_filters: true,
+            skipped_paths: Vec::new(),
+            skipped_functions: Vec::new(),
+            proxy_address: String::new(),
+            proxy_idekey: String::new(),
         }
     }
 }
@@ -209,6 +228,7 @@ impl Default for PhpProjectSettings {
             interpreter: None,
             include_path: Vec::new(),
             extensions: BTreeMap::new(),
+            stub_dirs: Vec::new(),
             servers: Vec::new(),
             debug: PhpDebugSettings::default(),
             document: Element::new("project"),
@@ -290,6 +310,16 @@ impl PhpProjectSettings {
                     ))
                 })
                 .collect();
+            settings.stub_dirs = component
+                .children
+                .iter()
+                .filter(|c| c.name == "stub_paths")
+                .flat_map(|c| &c.children)
+                .filter(|c| c.name == "path")
+                .filter_map(|c| c.attr("value"))
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+                .collect();
         }
         if let Some(component) = settings.document.component(SERVERS_COMPONENT) {
             settings.servers = component
@@ -348,6 +378,25 @@ impl PhpProjectSettings {
             if let Some(n) = c.attr("max_connections").and_then(|n| n.parse().ok()) {
                 d.max_connections = n;
             }
+            if let Some(n) = c.attr("zend_debug_port").and_then(|n| n.parse().ok()) {
+                d.zend_port = n;
+            }
+            d.step_filters = flag("step_filters", d.step_filters);
+            let list = |key: &str| -> Vec<String> {
+                c.attr(key)
+                    .map(|v| {
+                        v.split(';')
+                            .map(str::trim)
+                            .filter(|p| !p.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            d.skipped_paths = list("skipped_paths");
+            d.skipped_functions = list("skipped_functions");
+            d.proxy_address = c.attr("proxy_address").unwrap_or_default().to_string();
+            d.proxy_idekey = c.attr("proxy_idekey").unwrap_or_default().to_string();
         }
         Some(settings)
     }
@@ -390,7 +439,7 @@ impl PhpProjectSettings {
             component.children.retain(|c| c.name != "include_path");
             component.children.push(list);
         }
-        if self.extensions.is_empty() {
+        if self.extensions.is_empty() && self.stub_dirs.is_empty() {
             remove(&mut document, RUNTIME_COMPONENT);
         } else {
             let mut list = Element::new("extensions");
@@ -400,9 +449,22 @@ impl PhpProjectSettings {
                 entry.set_attr("enabled", if *enabled { "true" } else { "false" });
                 list.children.push(entry);
             }
+            let mut stubs = Element::new("stub_paths");
+            for path in &self.stub_dirs {
+                let mut entry = Element::new("path");
+                entry.set_attr("value", path);
+                stubs.children.push(entry);
+            }
             let component = document.component_mut(RUNTIME_COMPONENT);
-            component.children.retain(|c| c.name != "extensions");
-            component.children.push(list);
+            component
+                .children
+                .retain(|c| c.name != "extensions" && c.name != "stub_paths");
+            if !self.extensions.is_empty() {
+                component.children.push(list);
+            }
+            if !self.stub_dirs.is_empty() {
+                component.children.push(stubs);
+            }
         }
         if self.servers.is_empty() {
             remove(&mut document, SERVERS_COMPONENT);
@@ -463,6 +525,12 @@ impl PhpProjectSettings {
             c.set_attr("resolve_breakpoints", b(d.resolve_breakpoints));
             c.set_attr("accept_external", b(d.accept_external));
             c.set_attr("max_connections", &d.max_connections.to_string());
+            c.set_attr("zend_debug_port", &d.zend_port.to_string());
+            c.set_attr("step_filters", b(d.step_filters));
+            c.set_attr("skipped_paths", &d.skipped_paths.join(";"));
+            c.set_attr("skipped_functions", &d.skipped_functions.join(";"));
+            c.set_attr("proxy_address", &d.proxy_address);
+            c.set_attr("proxy_idekey", &d.proxy_idekey);
         }
         let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         document.write(&mut out, 0);
@@ -486,19 +554,12 @@ impl PhpProjectSettings {
 
     /// Include path entries as absolute directories.
     pub fn include_path_dirs(&self, project_root: &Path) -> Vec<PathBuf> {
-        self.include_path
-            .iter()
-            .map(|entry| match entry.strip_prefix(PROJECT_DIR_MACRO) {
-                Some(rest) => {
-                    let mut path = project_root.to_path_buf();
-                    for part in rest.split(['/', '\\']).filter(|p| !p.is_empty()) {
-                        path.push(part);
-                    }
-                    path
-                }
-                None => PathBuf::from(entry),
-            })
-            .collect()
+        expand_project_dirs(&self.include_path, project_root)
+    }
+
+    /// Custom stub directories as absolute paths.
+    pub fn stub_dir_paths(&self, project_root: &Path) -> Vec<PathBuf> {
+        expand_project_dirs(&self.stub_dirs, project_root)
     }
 
     /// Adds a directory (stored with `$PROJECT_DIR$` inside the project);
@@ -754,6 +815,11 @@ mod debug_settings_tests {
         settings.debug.xdebug_ports = vec![9003, 9000];
         settings.debug.break_at_first_line = true;
         settings.debug.max_connections = 2;
+        settings.debug.skipped_paths = vec!["$PROJECT_DIR$/vendor".into(), "/usr/share/php".into()];
+        settings.debug.skipped_functions = vec!["Logger::log".into()];
+        settings.debug.proxy_address = "proxy:9001".into();
+        settings.debug.proxy_idekey = "ada".into();
+        settings.debug.zend_port = 0;
         let xml = settings.to_xml();
         assert!(
             xml.contains("PhpServers") && xml.contains("remote-root=\"/var/www/html\""),
@@ -779,6 +845,22 @@ mod debug_settings_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_stub_directories_round_trip_with_the_runtime_component() {
+        let settings = PhpProjectSettings {
+            stub_dirs: vec!["$PROJECT_DIR$/stubs".into(), "/opt/stubs".into()],
+            ..Default::default()
+        };
+        let xml = settings.to_xml();
+        let back = PhpProjectSettings::from_xml(&xml).unwrap();
+        assert_eq!(back.stub_dirs, settings.stub_dirs);
+        assert!(back.extensions.is_empty());
+        assert_eq!(
+            back.stub_dir_paths(Path::new("/p")),
+            [PathBuf::from("/p/stubs"), PathBuf::from("/opt/stubs")]
+        );
+    }
 
     #[test]
     fn round_trip_preserves_unknown_components() {
@@ -889,4 +971,21 @@ mod tests {
             "{xml}"
         );
     }
+}
+
+/// `$PROJECT_DIR$/…` entries resolved against the project root.
+fn expand_project_dirs(entries: &[String], project_root: &Path) -> Vec<PathBuf> {
+    entries
+        .iter()
+        .map(|entry| match entry.strip_prefix(PROJECT_DIR_MACRO) {
+            Some(rest) => {
+                let mut path = project_root.to_path_buf();
+                for part in rest.split(['/', '\\']).filter(|p| !p.is_empty()) {
+                    path.push(part);
+                }
+                path
+            }
+            None => PathBuf::from(entry),
+        })
+        .collect()
 }

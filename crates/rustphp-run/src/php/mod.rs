@@ -12,6 +12,7 @@ pub mod interpreter;
 pub mod preview;
 pub mod quality;
 pub mod web;
+pub mod xdebug_profile;
 
 use std::path::Path;
 

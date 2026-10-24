@@ -94,8 +94,7 @@ impl IdeApp {
             self.php_tests.coverage = Some((file, cfg.name.clone()));
         }
         if mode == RunMode::Debug {
-            php.debug = Some((DEBUG_PORT, DEBUG_IDE_KEY.into()));
-            self.php_test_debug_started(DEBUG_PORT);
+            php.debug = Some(self.php_test_debug_started(&cfg.name));
         }
         let launch = self.launch_cfg(cfg);
         let (env, errors) = launch.load_env(&root);
@@ -132,13 +131,18 @@ impl IdeApp {
         true
     }
 
-    /// The Debug seam for PHP tests: the run carries the Xdebug debug
-    /// directives (client 127.0.0.1:`port`, IDE key `RUSTPHP`); the PHP
-    /// debugger accepts the connection when it is listening.
-    pub(super) fn php_test_debug_started(&mut self, port: u16) {
-        self.set_status(format!(
-            "Debugging PHP tests: Xdebug connects to 127.0.0.1:{port} (IDE key {DEBUG_IDE_KEY}); start listening for PHP debug connections"
-        ));
+    /// Debug for PHP tests: listen for PHP debug connections and register a
+    /// test launch under a fresh IDE key, so the test process's Xdebug
+    /// connection opens a debug session. Returns the `(port, IDE key)` the
+    /// run's Xdebug directives use (the defaults when listening failed).
+    pub(super) fn php_test_debug_started(&mut self, name: &str) -> (u16, String) {
+        match self.ensure_php_listening() {
+            Some(port) => {
+                let key = self.register_php_test_debug(name);
+                (port, key)
+            }
+            None => (DEBUG_PORT, DEBUG_IDE_KEY.into()),
+        }
     }
 
     /// Debug one node of the Tests tool window (PHPUnit / Pest).
@@ -148,10 +152,9 @@ impl IdeApp {
         };
         let mut options = last.options.clone();
         let mut php = options.php.clone().unwrap_or_default();
-        php.debug = Some((DEBUG_PORT, DEBUG_IDE_KEY.into()));
         php.coverage = None;
+        php.debug = Some(self.php_test_debug_started(&id));
         options.php = Some(php);
-        self.php_test_debug_started(DEBUG_PORT);
         if let Err(error) = self.test_panel.start_with(
             last.framework,
             &last.interpreter,
@@ -568,7 +571,11 @@ mod tests {
             !app.coverage_panel.lines_for(&calc).is_empty(),
             "gutter marks"
         );
-        // Debug seam: the run carries the Xdebug debug directives.
+        // Debug: the run connects to the IDE's listener under its own IDE key
+        // and stops at the breakpoint in the code under test.
+        app.settings_ui.php.ensure_loaded(Some(&root));
+        app.settings_ui.php.project.debug.xdebug_ports = vec![0];
+        app.breakpoints.toggle(&calc, 8);
         app.debug_php_test_node(format!("{class}::testAddPasses"));
         let php = app
             .test_panel
@@ -578,8 +585,34 @@ mod tests {
             .php
             .clone()
             .unwrap();
-        assert_eq!(php.debug, Some((9003, "RUSTPHP".into())));
+        let (port, key) = php.debug.clone().expect("debug directives");
+        assert_eq!(Some(port), app.php_debug_listening);
+        assert!(key.starts_with("RUSTPHP-TEST-"), "{key}");
+        let ctx = egui::Context::default();
+        let start = std::time::Instant::now();
+        loop {
+            assert!(
+                start.elapsed().as_secs() < 60,
+                "no stop: {:?} {:?}",
+                app.status,
+                app.debug.as_ref().map(|d| d.state.clone())
+            );
+            app.test_panel.poll();
+            app.poll_php_debug(&ctx);
+            if let Some(session) = app.debug.as_mut() {
+                session.poll();
+                if session.is_stopped() && !session.frames.is_empty() {
+                    assert_eq!(session.frames[0].path.as_deref(), Some(calc.as_path()));
+                    assert_eq!(session.frames[0].line, 8);
+                    assert_eq!(session.frames[0].name, "App\\Calc->add");
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        app.debug.as_mut().unwrap().stop();
         wait(&mut app);
+        app.breakpoints.toggle(&calc, 8);
     }
 
     #[test]

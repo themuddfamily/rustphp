@@ -503,6 +503,15 @@ fn translations_keep_placeholders_ellipses_and_breadcrumbs() {
 fn cjk_locales_are_not_left_in_english() {
     // Product names and conventions remain in Latin script; × is a language-neutral close symbol.
     const VERBATIM: &[&str] = &[
+        // PHP product and tool names.
+        "Composer",
+        "PHP",
+        "PHP/Blade",
+        "PHP/Composer",
+        "PHP/Phing",
+        "PHP/Smarty",
+        "PHP/Twig",
+        "phpinfo()",
         "Git",
         "TODO",
         "AI Assistant",

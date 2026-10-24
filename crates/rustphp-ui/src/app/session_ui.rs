@@ -213,7 +213,7 @@ impl IdeApp {
 
     /// Navigation proceeds only in the requested editor after a successful open.
     pub(super) fn opened_editor_index(&self, path: &Path) -> Option<usize> {
-        let normalized = if path.starts_with("<typeshed>") {
+        let normalized = if crate::archive_path::is_virtual(path) {
             path.to_path_buf()
         } else {
             rustphp_core::vfs::normalize_path(path)

@@ -335,7 +335,14 @@ pub(super) fn initialize(
         app.open_cli_targets(&args.targets, true);
         if let Some(file) = &args.open_file {
             let file = match &project {
-                Some(root) if file.is_relative() && !file.exists() => root.join(file),
+                // `phar://…` entries parse as relative paths but are absolute.
+                Some(root)
+                    if file.is_relative()
+                        && !file.exists()
+                        && !crate::archive_path::is_virtual(file) =>
+                {
+                    root.join(file)
+                }
                 _ => file.clone(),
             };
             app.open_file(&file);

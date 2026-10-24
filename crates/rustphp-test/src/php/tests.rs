@@ -467,8 +467,14 @@ fn spec_and_cest_navigation_and_templates() {
     std::fs::write(&subject, "<?php\nnamespace App;\nfinal class Calc\n{\n    public function addTwo(): int { return 2; }\n}\n").unwrap();
     let spec = root.join("spec/App/CalcSpec.php");
     std::fs::write(&spec, "<?php").unwrap();
-    assert_eq!(related::test_candidates(root, &subject), std::slice::from_ref(&spec));
-    assert_eq!(related::subject_candidates(root, &spec), std::slice::from_ref(&subject));
+    assert_eq!(
+        related::test_candidates(root, &subject),
+        std::slice::from_ref(&spec)
+    );
+    assert_eq!(
+        related::subject_candidates(root, &spec),
+        std::slice::from_ref(&subject)
+    );
     let source = std::fs::read_to_string(&subject).unwrap();
     let mut new =
         related::NewTest::for_subject(root, &subject, &source, related::TestFlavour::Spec);

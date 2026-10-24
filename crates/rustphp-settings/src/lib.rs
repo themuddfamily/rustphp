@@ -38,6 +38,7 @@ pub mod notifications;
 pub mod other_vcs;
 pub mod path_variables;
 pub mod persist;
+pub mod php_style;
 pub mod plugins;
 pub mod profiler;
 pub mod project_directory;
@@ -628,6 +629,8 @@ pub struct CodeStyleSettings {
     pub external_formatters: Vec<ExternalFormatterSettings>,
     pub use_black_default: bool,
     pub python: python_style::PythonStyle,
+    /// Settings › Editor › Code Style › PHP.
+    pub php: php_style::PhpStyle,
     pub languages: std::collections::BTreeMap<String, code_style_schemes::LanguageStyle>,
     /// all | changed | vcs (HEAD-relative current document ranges).
     pub reformat_scope: String,
@@ -668,6 +671,7 @@ impl Default for CodeStyleSettings {
                 .collect(),
             use_black_default: false,
             python: Default::default(),
+            php: Default::default(),
             languages: Default::default(),
             reformat_scope: "all".into(),
             formatter_markers: false,
@@ -1088,6 +1092,9 @@ pub struct Settings {
     pub web_browsers: web_browsers::Settings,
     /// External Documentation URL patterns that override the built-in ones.
     pub external_doc_urls: Vec<ExternalDocUrl>,
+    /// External documentation URL of PHP core functions (`%s` = function
+    /// name); empty = `https://www.php.net/manual/en/function.%s.php`.
+    pub php_external_doc_url: String,
     /// Semantic highlighting of local variables and parameters ("rainbow").
     pub semantic_highlighting: bool,
     /// Action ids shown by the Quick List popup.

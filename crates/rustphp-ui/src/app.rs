@@ -1,6 +1,9 @@
 //! The IDE application: window layout, menus, tabs, tool windows, dialogs.
 
 #[cfg(test)]
+#[path = "app/phar_tests.rs"]
+mod phar_tests;
+#[cfg(test)]
 #[path = "app/project_tab_discovery_transition_tests.rs"]
 mod project_tab_discovery_transition_tests;
 
@@ -34,6 +37,7 @@ use rustphp_syntax::ast::AstNode;
 mod a11y_ui;
 mod composer_ui;
 mod php_config_ui;
+mod php_profiler_ui;
 pub(crate) use composer_ui::composer_json_diagnostics;
 #[cfg(test)]
 mod accessibility_connected_tests;
@@ -207,7 +211,9 @@ mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
 mod php_bdd_ui;
+mod php_code_style_ui;
 mod php_debug_ui;
+mod php_docs;
 mod php_new_class_ui;
 mod php_project_ui;
 mod php_quality_ui;
@@ -1090,6 +1096,10 @@ pub struct IdeApp {
     background_status: Vec<std::sync::mpsc::Receiver<String>>,
     /// Persistent symbol indexes of the project and its interpreter's libraries.
     symbol_indexes: crate::symbol_index::SymbolIndexes,
+    /// The project's PHP symbol index (autoload roots, stubs, Phar archives).
+    php_index: crate::php_index::PhpIndexService,
+    /// Phar Info window: (archive, manifest summary, loader stub).
+    phar_info: Option<(PathBuf, String, String)>,
     /// Actions refused or queued while the indexes are built (dumb mode).
     dumb_mode: crate::dumb_mode::DumbMode,
     learn_seen_version: Option<u64>,
@@ -1438,6 +1448,8 @@ impl IdeApp {
             project_navigation: Default::default(),
             project_view: Default::default(),
             symbol_indexes: Default::default(),
+            php_index: Default::default(),
+            phar_info: None,
             dumb_mode: Default::default(),
             updates: Default::default(),
             help_workspace: Default::default(),
@@ -1664,7 +1676,7 @@ impl IdeApp {
     }
 
     fn record_recent(&mut self, path: &Path) {
-        if path.starts_with("<typeshed>") {
+        if crate::archive_path::is_virtual(path) {
             return;
         }
         self.recent_files.retain(|p| p != path);
@@ -1678,12 +1690,16 @@ impl IdeApp {
     }
 
     pub fn open_file(&mut self, path: &Path) {
-        let normalized = if path.starts_with("<typeshed>") {
+        let normalized = if crate::archive_path::is_virtual(path) {
             path.to_path_buf()
         } else {
             rustphp_core::vfs::normalize_path(path)
         };
         let path = normalized.as_path();
+        if crate::archive_path::is_phar_url(path) {
+            self.open_phar_entry(path);
+            return;
+        }
         if self.open_associated_editor_file(path, false, "") {
             return;
         }
@@ -1693,6 +1709,10 @@ impl IdeApp {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
         {
             self.open_data_archive(path);
+            return;
+        }
+        if rustphp_run::php::xdebug_profile::is_snapshot_name(path) && path.is_file() {
+            self.open_xdebug_snapshot(path);
             return;
         }
         if path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -2449,6 +2469,93 @@ impl IdeApp {
         }
         // Tests (methods, nested classes, TestCase subclasses), main guard, doctests.
         self.python_run_lines(i)
+    }
+
+    /// Opens a read-only tab for a Phar archive entry (`phar://…/src/A.php`).
+    fn open_phar_entry(&mut self, path: &Path) {
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.state.path.as_deref() == Some(path))
+        {
+            self.active = Some(i);
+            self.focus_editor = true;
+            return;
+        }
+        let text = match crate::archive_path::read_entry(path) {
+            Ok(text) => text,
+            Err(error) => {
+                self.set_status(format!("Cannot open {}: {error}", path.display()));
+                return;
+            }
+        };
+        let mut doc = Document::new(&text);
+        doc.set_read_only(true);
+        let mut state = EditorState::new(doc, Some(path.to_path_buf()));
+        state.language = Language::from_path(path);
+        self.push_tab(state);
+        self.set_status(format!("{} (read-only Phar entry)", path.display()));
+    }
+
+    /// Project view › Phar Info…: manifest, signature and loader stub.
+    fn show_phar_info(&mut self, path: &Path) {
+        match crate::archive_path::describe(path) {
+            Ok((summary, stub)) => self.phar_info = Some((path.to_path_buf(), summary, stub)),
+            Err(error) => self.set_status(error),
+        }
+    }
+
+    fn phar_info_window(&mut self, ctx: &egui::Context) {
+        let Some((path, summary, stub)) = &self.phar_info else {
+            return;
+        };
+        let mut open = true;
+        let mut run = false;
+        let title = format!(
+            "Phar · {}",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
+        egui::Window::new(title)
+            .id(egui::Id::new("phar_info"))
+            .open(&mut open)
+            .resizable(true)
+            .default_width(620.0)
+            .show_modeless(ctx, |ui| {
+                ui.monospace(path.display().to_string());
+                ui.separator();
+                for line in summary.lines() {
+                    ui.label(line);
+                }
+                ui.separator();
+                ui.label("Loader stub");
+                egui::ScrollArea::vertical()
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        let mut text = stub.as_str();
+                        ui.add(
+                            egui::TextEdit::multiline(&mut text)
+                                .code_editor()
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+                if ui.button("Run with PHP").clicked() {
+                    run = true;
+                }
+            });
+        let path = path.clone();
+        if !open {
+            self.phar_info = None;
+        }
+        if run {
+            self.run_phar(&path);
+        }
+    }
+
+    /// `php tool.phar` through the PHP Script configuration (the project's
+    /// PHP interpreter from the interpreter registry).
+    pub(super) fn run_phar(&mut self, path: &Path) {
+        let cfg = rustphp_project::configuration_types::php_script_config(path);
+        self.launch_context(cfg, crate::run_context::RunMode::Run);
     }
 
     /// Opens a read-only tab for a bundled stub (`<typeshed>/os/path.pyi`).
@@ -6564,7 +6671,7 @@ impl IdeApp {
             GenerateNativeStub => self.generate_native_stub(),
             GenerateDocstring => self.generate_docstring(),
             QuickDocumentation => {
-                if !self.web_hover() {
+                if !self.php_keyword_documentation() && !self.web_hover() {
                     self.quick_documentation();
                 }
             }
@@ -6782,6 +6889,7 @@ impl IdeApp {
                 };
             }
             OpenTask => self.open_task_dialog(),
+            CompareWithDeployed => self.compare_with_deployed(),
             DeploymentConfiguration
             | DeploymentUpload
             | DeploymentDownload
@@ -7444,6 +7552,7 @@ impl IdeApp {
             NextBookmark | PreviousBookmark => self.cycle_bookmark(action == NextBookmark),
             Generate => self.open_generate(),
             AnalyzeStackTrace => self.open_stack_trace_analysis(None, None, false),
+            AnalyzeXdebugSnapshot => self.analyze_xdebug_snapshot(),
             DebugLogSettings => self.open_debug_log_settings(),
             Run => self.run_action(false),
             CoverageContext => self.focused_context_action(
@@ -8456,6 +8565,7 @@ impl IdeApp {
                 item(ui,&mut pending,Action::DataFileTools);
                 item(ui, &mut pending, Action::Frameworks);
                 item(ui, &mut pending, Action::AnalyzeStackTrace);
+                item(ui, &mut pending, Action::AnalyzeXdebugSnapshot);
                 if crate::PYTHON { ui.menu_button("Python formatters", |ui| {
                     for (label, tool) in [("Black", "black"), ("Ruff", "ruff"), ("isort", "isort"), ("autopep8", "autopep8"), ("yapf", "yapf")] {
                         if ui.button(crate::i18n::tr_static(label)).clicked() { self.start_external_formatter(tool, false); ui.close(); }
@@ -8472,7 +8582,7 @@ impl IdeApp {
                 }
                 item(ui, &mut pending, Action::CreateLauncherScript);
                 ui.menu_button("Deployment", |ui| {
-                    for a in [Action::DeploymentConfiguration, Action::DeploymentUpload, Action::DeploymentDownload, Action::DeploymentSync, Action::DeploymentBrowse] {
+                    for a in [Action::DeploymentConfiguration, Action::DeploymentUpload, Action::DeploymentDownload, Action::DeploymentSync, Action::CompareWithDeployed, Action::DeploymentBrowse] {
                         item(ui, &mut pending, a);
                     }
                 });
@@ -9356,6 +9466,23 @@ impl IdeApp {
         self.draw_source_intentions(ui, i);
         if self.tabs[i].state.language != Language::Python || self.project.is_none() {
             self.document_completion_frame(ui, i, &typed, caret_rect, lookup_focused, now);
+            // Quick Documentation from a language server or the PHP keyword
+            // reference: closes when the caret moves, like the Python popup.
+            let here = Some((self.tabs[i].view.id, version, caret));
+            if self.active == Some(i) {
+                if self.quick_doc.is_some()
+                    && !self.documentation.pinned
+                    && self.quick_doc_at != here
+                {
+                    self.quick_doc = None;
+                }
+                self.draw_quick_documentation(
+                    ui,
+                    caret_rect.unwrap_or_else(|| {
+                        Rect::from_min_size(Pos2::new(200.0, 200.0), Vec2::ZERO)
+                    }),
+                );
+            }
             return;
         }
         self.import_workflow_frame(i, &typed, now, focused, ui.ctx());
@@ -10768,6 +10895,7 @@ impl IdeApp {
 
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.php_incoming_dialog(ctx);
+        self.phar_info_window(ctx);
         self.test_main_choice_dialog(ctx);
         self.collect_refactoring_undo_request();
         if self.bg.problems.infrastructure.dialog {
@@ -13246,6 +13374,8 @@ impl eframe::App for IdeApp {
             if let Some(page) = tool.strip_prefix("settings:") {
                 self.settings_ui.page = match page {
                     "keymap" => settings_ui::SettingsPage::Keymap,
+                    "code-style" => settings_ui::SettingsPage::CodeStyle,
+                    "code-style-php" => settings_ui::SettingsPage::CodeStylePhp,
                     "font" => settings_ui::SettingsPage::EditorFont,
                     "scheme" => settings_ui::SettingsPage::ColorScheme,
                     "templates" => settings_ui::SettingsPage::LiveTemplates,

@@ -48,6 +48,8 @@ pub enum ConfigurationType {
     PhpBuiltInServer,
     PhpWebPage,
     PhpHttpRequest,
+    /// PHP Remote Debug: wait for Xdebug connections of a server / IDE key.
+    PhpRemoteDebug,
     PhpUnit,
     Pest,
     Codeception,
@@ -96,6 +98,7 @@ impl ConfigurationType {
         Self::PhpBuiltInServer,
         Self::PhpWebPage,
         Self::PhpHttpRequest,
+        Self::PhpRemoteDebug,
         Self::PhpUnit,
         Self::Pest,
         Self::Codeception,
@@ -144,6 +147,7 @@ impl ConfigurationType {
             Self::PhpBuiltInServer => "PHP Built-in Web Server",
             Self::PhpWebPage => "PHP Web Page",
             Self::PhpHttpRequest => "PHP HTTP Request (legacy)",
+            Self::PhpRemoteDebug => "PHP Remote Debug",
             Self::PhpUnit => "PHPUnit",
             Self::Pest => "Pest",
             Self::Codeception => "Codeception",
@@ -177,6 +181,7 @@ impl ConfigurationType {
                 | Self::HttpRequest
                 | Self::PhpWebPage
                 | Self::PhpHttpRequest
+                | Self::PhpRemoteDebug
                 | Self::PhpUnit
                 | Self::Pest
                 | Self::Codeception
@@ -205,6 +210,7 @@ impl ConfigurationType {
                 | Self::PhpBuiltInServer
                 | Self::PhpWebPage
                 | Self::PhpHttpRequest
+                | Self::PhpRemoteDebug
                 | Self::PhpUnit
                 | Self::Pest
                 | Self::Codeception
@@ -465,6 +471,7 @@ impl ConfigurationSpec {
             ConfigurationType::PhpBuiltInServer
                 | ConfigurationType::PhpWebPage
                 | ConfigurationType::PhpHttpRequest
+                | ConfigurationType::PhpRemoteDebug
                 | ConfigurationType::PhpUnit
                 | ConfigurationType::Pest
                 | ConfigurationType::Codeception
@@ -556,6 +563,11 @@ impl ConfigurationSpec {
     fn validate_php(&self) -> Result<(), String> {
         self.php.validate()?;
         match self.kind {
+            ConfigurationType::PhpRemoteDebug => {
+                if self.php.filter_by_ide_key && self.php.ide_key.trim().is_empty() {
+                    return Err("Specify the IDE key to filter debug connections by".into());
+                }
+            }
             ConfigurationType::PhpBuiltInServer => {
                 let host = self.host.trim();
                 if host.is_empty() || host.contains(char::is_whitespace) || host.contains('/') {
@@ -924,8 +936,8 @@ impl ConfigurationSpec {
                 }
             }
             Compound | PythonDebugServer | AttachProcess | JavaScriptDebug | HttpRequest
-            | PhpWebPage | PhpHttpRequest | PhpUnit | Pest | Codeception | Behat | PhpSpec
-            | Infection => RunConfigKind::Program {
+            | PhpWebPage | PhpHttpRequest | PhpRemoteDebug | PhpUnit | Pest | Codeception
+            | Behat | PhpSpec | Infection => RunConfigKind::Program {
                 program: PathBuf::new(),
                 args: Vec::new(),
             },

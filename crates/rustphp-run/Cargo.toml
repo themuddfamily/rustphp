@@ -19,6 +19,7 @@ anyhow.workspace = true
 regex.workspace = true
 once_cell.workspace = true
 portable-pty.workspace = true
+flate2 = "1"
 tempfile.workspace = true
 
 [dev-dependencies]

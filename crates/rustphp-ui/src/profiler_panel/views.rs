@@ -40,7 +40,7 @@ impl ProfilerPanel {
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.file_path)
-                    .hint_text(".pstat / .prof / .json / .svg path"),
+                    .hint_text(".pstat / .prof / .json / cachegrind.out.* / .svg path"),
             );
             for (label, action) in [
                 ("Open pstat file", 0),
@@ -89,6 +89,10 @@ impl ProfilerPanel {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let result = match action {
+                0 | 2 if rustphp_run::php::xdebug_profile::is_snapshot_name(&path) => {
+                    rustphp_run::php::xdebug_profile::load_snapshot(&path)
+                        .map(|report| FileResult::Imported(report, action == 2))
+                }
                 0 | 2 => rustphp_run::profile_tools::import_report(&path, &python, &root)
                     .map(|report| FileResult::Imported(report, action == 2)),
                 1 => {

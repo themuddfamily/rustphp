@@ -57,7 +57,7 @@ pub(super) struct FilePermissionState {
 impl FilePermissionState {
     pub(super) fn open(editor: &mut EditorState, protection: Protection) -> io::Result<Self> {
         let path = editor.path.clone().ok_or_else(|| invalid("No disk file"))?;
-        if path.starts_with("<typeshed>") {
+        if crate::archive_path::is_virtual(&path) {
             return Err(invalid("Bundled stubs have no mutable disk attribute"));
         }
         let (file, metadata) = open_regular(&path, false)?;
@@ -360,7 +360,7 @@ impl super::IdeApp {
                 .state
                 .path
                 .as_ref()
-                .is_some_and(|p| p.starts_with("<typeshed>"))
+                .is_some_and(|p| crate::archive_path::is_virtual(p))
             || self.is_large_file_placeholder(index)
             || u64::from(u32::from(tab.state.doc.len())) > super::background::READ_ONLY_FILE_BYTES
         {
@@ -382,7 +382,7 @@ impl super::IdeApp {
         let Some(path) = tab.state.path.clone() else {
             return;
         };
-        if path.starts_with("<typeshed>") || self.is_large_file_placeholder(index) {
+        if crate::archive_path::is_virtual(&path) || self.is_large_file_placeholder(index) {
             return;
         }
         let document = tab.state.doc.identity();
@@ -456,7 +456,7 @@ impl super::IdeApp {
         let Some(path) = tab.state.path.as_ref() else {
             return true;
         };
-        if path.starts_with("<typeshed>")
+        if crate::archive_path::is_virtual(path)
             || self.is_large_file_placeholder(index)
             || tab.image.is_some()
         {

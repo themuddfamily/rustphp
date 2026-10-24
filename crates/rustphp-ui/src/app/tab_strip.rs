@@ -262,7 +262,7 @@ impl IdeApp {
     /// tab was (files deleted since are skipped).
     pub(super) fn reopen_closed_tab(&mut self) {
         while let Some(closed) = self.closed_tabs.pop() {
-            if !closed.path.starts_with("<typeshed>") && !closed.path.exists() {
+            if !crate::archive_path::is_virtual(&closed.path) && !closed.path.exists() {
                 continue;
             }
             let before = self.tabs.len();

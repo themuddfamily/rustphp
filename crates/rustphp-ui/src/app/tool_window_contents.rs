@@ -113,6 +113,8 @@ impl IdeApp {
             Some(TreeAction::Encoding(path, encoding)) => self.project_encoding(path, encoding),
             Some(TreeAction::LineEndings(path, ending)) => self.project_line_endings(path, ending),
             Some(TreeAction::CreateGist(path)) => self.project_create_gist(path, ui.ctx()),
+            Some(TreeAction::RunPhar(path)) => self.run_phar(&path),
+            Some(TreeAction::PharInfo(path)) => self.show_phar_info(&path),
             Some(TreeAction::OpenFile(path)) => {
                 if self.settings.editor.open_in_preview_tab {
                     self.open_preview(&path);
