@@ -110,7 +110,7 @@ impl IdeApp {
     /// reads those files from disk again.
     pub(super) fn release_closed_editors(&self, analysis: &Analysis) {
         for f in analysis.open_files() {
-            if !f.path.starts_with("<typeshed>") && self.tab_of(&f.path).is_none() {
+            if !crate::archive_path::is_virtual(&f.path) && self.tab_of(&f.path).is_none() {
                 analysis.close_file(&f.path);
             }
         }
@@ -175,7 +175,7 @@ impl IdeApp {
             };
             // A large-file placeholder is empty (not loaded): the analysis keeps reading the disk.
             if tab.state.language != Language::Python
-                || path.starts_with("<typeshed>")
+                || crate::archive_path::is_virtual(&path)
                 || self.bg.large_files.contains_key(&path)
             {
                 continue;

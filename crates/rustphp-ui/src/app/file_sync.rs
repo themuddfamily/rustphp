@@ -36,7 +36,7 @@ impl IdeApp {
             .tabs
             .iter()
             .filter_map(|t| t.state.path.as_ref())
-            .filter(|p| !p.starts_with("<typeshed>"))
+            .filter(|p| !crate::archive_path::is_virtual(p))
             .filter_map(|p| p.parent())
             .filter(|p| {
                 !self
@@ -99,7 +99,7 @@ impl IdeApp {
             .tabs
             .iter()
             .filter_map(|t| t.state.path.as_ref())
-            .filter(|p| !p.starts_with("<typeshed>"))
+            .filter(|p| !crate::archive_path::is_virtual(p))
         {
             if !self.external_changes.contains(path) {
                 self.external_changes.push(path.clone());

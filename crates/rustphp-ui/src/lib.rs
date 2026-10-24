@@ -17,6 +17,7 @@ pub mod actions;
 pub mod ai_panel;
 pub mod app;
 mod appearance_assets;
+pub mod archive_path;
 mod branding;
 pub mod breakpoints;
 mod collaboration;

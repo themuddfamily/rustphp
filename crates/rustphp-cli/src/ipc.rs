@@ -1452,7 +1452,8 @@ pub fn forward_native_window(
     let mut args = args.clone();
     args.targets = absolute_targets(&args.targets, cwd);
     if let Some(path) = &args.open_file {
-        if path.is_relative() {
+        // `phar://…` archive entries are absolute although they parse as relative.
+        if path.is_relative() && !path.to_string_lossy().starts_with("phar://") {
             args.open_file = Some(cwd.join(path));
         }
     }
