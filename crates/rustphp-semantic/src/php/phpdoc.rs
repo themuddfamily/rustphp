@@ -67,7 +67,9 @@ fn lines(doc: &str) -> Vec<String> {
 pub fn template_names(doc: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in lines(doc) {
-        let Some(rest) = line.trim_start().strip_prefix('@') else { continue };
+        let Some(rest) = line.trim_start().strip_prefix('@') else {
+            continue;
+        };
         let (tag, body) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
         let tag = strip_prefixes(tag);
         if tag.starts_with("template") {
@@ -166,7 +168,9 @@ pub fn parse(doc: &str, names: &dyn TypeNames) -> DocBlock {
             }
             "method" => {
                 if let Some(m) = parse_method(body, names) {
-                    block.methods.retain(|x| !x.name.eq_ignore_ascii_case(&m.name));
+                    block
+                        .methods
+                        .retain(|x| !x.name.eq_ignore_ascii_case(&m.name));
                     block.methods.push(m);
                 }
             }
@@ -178,7 +182,10 @@ pub fn parse(doc: &str, names: &dyn TypeNames) -> DocBlock {
             "template" | "template-covariant" | "template-contravariant" => {
                 let mut words = body.split_whitespace();
                 if let Some(name) = words.next() {
-                    let bound = match (words.next(), body.find(" of ").or_else(|| body.find(" as "))) {
+                    let bound = match (
+                        words.next(),
+                        body.find(" of ").or_else(|| body.find(" as ")),
+                    ) {
                         (Some("of" | "as"), Some(i)) => {
                             parse_doc_type(body[i + 4..].trim_start(), names).map(|(t, _)| t)
                         }
@@ -322,8 +329,17 @@ mod tests {
         assert_eq!(find.return_type.to_string(), "\\User|null");
         assert_eq!(find.params[0], ("id".into(), PhpType::Int));
         assert_eq!(b.methods[1].return_type, PhpType::Void);
-        assert_eq!(b.params, [("map".into(), PhpType::array(PhpType::Int, PhpType::String)), ("plain".into(), PhpType::Int)]);
-        assert_eq!(b.return_type.unwrap().to_string(), "array{a: int, b: string}");
+        assert_eq!(
+            b.params,
+            [
+                ("map".into(), PhpType::array(PhpType::Int, PhpType::String)),
+                ("plain".into(), PhpType::Int)
+            ]
+        );
+        assert_eq!(
+            b.return_type.unwrap().to_string(),
+            "array{a: int, b: string}"
+        );
         assert_eq!(b.throws.len(), 1);
         assert!(b.deprecated);
         assert_eq!(template_names(doc), ["TModel"]);

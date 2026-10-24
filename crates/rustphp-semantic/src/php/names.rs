@@ -11,11 +11,11 @@
 //!   imports, else the current namespace **with a fallback to the global
 //!   one** (resolved by the caller, which knows what exists).
 
-use rustphp_syntax::rowan::NodeOrToken;
 use rustc_hash::FxHashMap;
 use rustphp_core::TextSize;
 use rustphp_syntax::php::ast::{PhpAstNode, UseDecl, UseKind};
 use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode};
+use rustphp_syntax::rowan::NodeOrToken;
 
 use super::types::TypeNames;
 
@@ -60,7 +60,13 @@ impl NameContext {
                     let name = node
                         .children()
                         .find(|c| c.kind() == N::Name)
-                        .map(|n| n.text().to_string().trim().trim_start_matches('\\').to_string())
+                        .map(|n| {
+                            n.text()
+                                .to_string()
+                                .trim()
+                                .trim_start_matches('\\')
+                                .to_string()
+                        })
                         .unwrap_or_default();
                     let body = node.children().find(|c| c.kind() == N::Block);
                     match body {
@@ -97,7 +103,8 @@ impl NameContext {
         let kind = decl.kind();
         let mut add = |kind: UseKind, fqn: String, alias: Option<String>| {
             let fqn = fqn.trim_start_matches('\\').to_string();
-            let alias = alias.unwrap_or_else(|| fqn.rsplit('\\').next().unwrap_or(&fqn).to_string());
+            let alias =
+                alias.unwrap_or_else(|| fqn.rsplit('\\').next().unwrap_or(&fqn).to_string());
             match kind {
                 UseKind::Class => {
                     self.classes.insert(alias.to_ascii_lowercase(), fqn);
@@ -119,7 +126,9 @@ impl NameContext {
             );
         }
         for group in decl.groups() {
-            let Some(prefix) = group.prefix() else { continue };
+            let Some(prefix) = group.prefix() else {
+                continue;
+            };
             let prefix = prefix.text_name();
             for clause in group.clauses() {
                 let Some(name) = clause.name() else { continue };
@@ -231,9 +240,18 @@ mod tests {
         assert_eq!(here.resolve_class_name("Pkg\\Thing"), "Vendor\\Pkg\\Thing");
         assert_eq!(here.resolve_class_name("Request"), "App\\Http\\Request");
         assert_eq!(here.resolve_class_name("\\DateTime"), "DateTime");
-        assert_eq!(here.resolve_class_name("namespace\\Sub\\X"), "App\\Http\\Sub\\X");
-        assert_eq!(here.resolve_function_or_constant("bar", NameRole::Function), ["Foo\\bar"]);
-        assert_eq!(here.resolve_function_or_constant("BAZ", NameRole::Constant), ["Foo\\BAZ"]);
+        assert_eq!(
+            here.resolve_class_name("namespace\\Sub\\X"),
+            "App\\Http\\Sub\\X"
+        );
+        assert_eq!(
+            here.resolve_function_or_constant("bar", NameRole::Function),
+            ["Foo\\bar"]
+        );
+        assert_eq!(
+            here.resolve_function_or_constant("BAZ", NameRole::Constant),
+            ["Foo\\BAZ"]
+        );
         assert_eq!(
             here.resolve_function_or_constant("strlen", NameRole::Function),
             ["App\\Http\\strlen", "strlen"]

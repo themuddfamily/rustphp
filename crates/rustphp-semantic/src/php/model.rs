@@ -161,16 +161,19 @@ pub struct FileModel {
 pub fn declared_type(ty: &Type, names: &NameContext) -> PhpType {
     match ty {
         Type::NamedType(t) => {
-            let Some(name) = t.name() else { return PhpType::Mixed };
+            let Some(name) = t.name() else {
+                return PhpType::Mixed;
+            };
             let text = name.text_name();
             if let Some(k) = keyword_type(&text) {
                 return k;
             }
             PhpType::named(names.resolve_class_name(&text))
         }
-        Type::NullableType(t) => {
-            PhpType::nullable(t.inner().map_or(PhpType::Mixed, |i| declared_type(&i, names)))
-        }
+        Type::NullableType(t) => PhpType::nullable(
+            t.inner()
+                .map_or(PhpType::Mixed, |i| declared_type(&i, names)),
+        ),
         Type::UnionType(t) => PhpType::union(t.types().map(|i| declared_type(&i, names))),
         Type::IntersectionType(t) => {
             PhpType::Intersection(t.types().map(|i| declared_type(&i, names)).collect())
@@ -265,7 +268,10 @@ fn params(func: &FunctionLike, names: &NameContext, doc: Option<&DocBlock>) -> V
                     .map(|(_, t)| t.clone())
             });
             let mut ty = effective(declared, doc_ty);
-            if p.default().is_some_and(|d| literal_type(&d) == PhpType::Null) && ty.is_known() {
+            if p.default()
+                .is_some_and(|d| literal_type(&d) == PhpType::Null)
+                && ty.is_known()
+            {
                 ty = PhpType::nullable(ty);
             }
             if p.is_variadic() {
@@ -330,16 +336,21 @@ pub fn build(path: &Path, root: &PhpSyntaxNode) -> FileModel {
             Some(N::FuncCall) => {
                 // `define('NAME', value)` (global constants by string name).
                 if let Some(call) = ast::FuncCall::cast(node.clone()) {
-                    if call
-                        .name()
-                        .is_some_and(|n| n.text_name().trim_start_matches('\\').eq_ignore_ascii_case("define"))
-                    {
-                        let args: Vec<_> = call.args().map(|a| a.args().collect()).unwrap_or_default();
-                        if let (Some(Some(Expr::Literal(name))), Some(value)) =
-                            (args.first().map(|a: &ast::Arg| a.value()), args.get(1).and_then(|a| a.value()))
-                        {
+                    if call.name().is_some_and(|n| {
+                        n.text_name()
+                            .trim_start_matches('\\')
+                            .eq_ignore_ascii_case("define")
+                    }) {
+                        let args: Vec<_> =
+                            call.args().map(|a| a.args().collect()).unwrap_or_default();
+                        if let (Some(Some(Expr::Literal(name))), Some(value)) = (
+                            args.first().map(|a: &ast::Arg| a.value()),
+                            args.get(1).and_then(|a| a.value()),
+                        ) {
                             let text = name.text();
-                            let fqn = text.trim_matches(|c| c == '\'' || c == '"').trim_start_matches('\\');
+                            let fqn = text
+                                .trim_matches(|c| c == '\'' || c == '"')
+                                .trim_start_matches('\\');
                             if !fqn.is_empty() && !fqn.contains(['$', '{']) {
                                 model.constants.push(ConstInfo {
                                     fqn: fqn.to_string(),
@@ -549,13 +560,15 @@ fn class_info(path: &Path, class: &ClassLike, names: &NameContext) -> Option<Cla
                     });
                 }
                 // A declared method replaces an `@method` of the same name.
-                info.methods.retain(|x| !(x.magic && x.name.eq_ignore_ascii_case(&mname.name())));
+                info.methods
+                    .retain(|x| !(x.magic && x.name.eq_ignore_ascii_case(&mname.name())));
                 info.methods.push(MethodInfo {
                     name: mname.name(),
                     location: location(path, Some(mname.syntax()), &mnode),
                     visibility: visibility(mods.as_ref()),
                     is_static: has(mods.as_ref(), Modifier::Static),
-                    is_abstract: has(mods.as_ref(), Modifier::Abstract) || kind == ClassKind::Interface,
+                    is_abstract: has(mods.as_ref(), Modifier::Abstract)
+                        || kind == ClassKind::Interface,
                     is_final: has(mods.as_ref(), Modifier::Final),
                     params: method_params,
                     return_type: effective(declared.clone(), doc_ret),
@@ -610,7 +623,9 @@ fn class_info(path: &Path, class: &ClassLike, names: &NameContext) -> Option<Cla
                 let mods = c.modifiers();
                 for item in c.items() {
                     let Some(name) = item.name() else { continue };
-                    let doc_ty = cdoc.as_ref().and_then(|d| d.vars.first().map(|(_, t)| t.clone()));
+                    let doc_ty = cdoc
+                        .as_ref()
+                        .and_then(|d| d.vars.first().map(|(_, t)| t.clone()));
                     let value_ty = item.value().map_or(PhpType::Mixed, |v| literal_type(&v));
                     let ty = effective(declared.clone(), doc_ty);
                     info.constants.push(ConstantInfo {
@@ -642,7 +657,9 @@ fn class_info(path: &Path, class: &ClassLike, names: &NameContext) -> Option<Cla
 
 impl ClassInfo {
     pub fn method(&self, name: &str) -> Option<&MethodInfo> {
-        self.methods.iter().find(|m| m.name.eq_ignore_ascii_case(name))
+        self.methods
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(name))
     }
     pub fn property(&self, name: &str) -> Option<&PropertyInfo> {
         self.properties.iter().find(|p| p.name == name)
@@ -717,20 +734,35 @@ define('APP_ROOT', __DIR__);
         assert_eq!(model.classes.len(), 2);
         let user = &model.classes[0];
         assert_eq!(user.fqn, "App\\Models\\User");
-        assert_eq!(user.parent.as_deref(), Some("Illuminate\\Database\\Eloquent\\Model"));
+        assert_eq!(
+            user.parent.as_deref(),
+            Some("Illuminate\\Database\\Eloquent\\Model")
+        );
         assert_eq!(user.interfaces, ["JsonSerializable"]);
         assert_eq!(user.traits, ["App\\Models\\Notifiable"]);
         assert!(user.is_final);
         assert_eq!(user.templates[0].0, "TKey");
-        assert_eq!(user.mixins[0].to_string(), "\\Illuminate\\Database\\Query\\Builder");
-        assert_eq!(user.supertype_args[0].0, "Illuminate\\Database\\Eloquent\\Model");
+        assert_eq!(
+            user.mixins[0].to_string(),
+            "\\Illuminate\\Database\\Query\\Builder"
+        );
+        assert_eq!(
+            user.supertype_args[0].0,
+            "Illuminate\\Database\\Eloquent\\Model"
+        );
         assert_eq!(user.property("id").unwrap().ty, PhpType::Int);
         assert!(user.property("email").unwrap().read_only);
-        assert_eq!(user.property("posts").unwrap().ty.to_string(), "array<int, \\App\\Models\\Post>");
+        assert_eq!(
+            user.property("posts").unwrap().ty.to_string(),
+            "array<int, \\App\\Models\\Post>"
+        );
         assert_eq!(user.property("name").unwrap().ty.to_string(), "string|null");
         assert!(user.property("count").unwrap().is_static);
         let age = user.property("age").unwrap();
-        assert_eq!((age.ty.clone(), age.visibility, age.readonly), (PhpType::Int, Visibility::Private, true));
+        assert_eq!(
+            (age.ty.clone(), age.visibility, age.readonly),
+            (PhpType::Int, Visibility::Private, true)
+        );
         assert_eq!(user.constant("ROLE").unwrap().ty, PhpType::String);
         assert_eq!(user.constant("LIMIT").unwrap().ty, PhpType::Int);
         assert_eq!(
@@ -747,10 +779,20 @@ define('APP_ROOT', __DIR__);
         assert_eq!(status.kind, ClassKind::Enum);
         assert_eq!(status.interfaces, ["BackedEnum"]);
         assert_eq!(status.property("value").unwrap().ty, PhpType::String);
-        assert_eq!(status.constant("Active").unwrap().ty, PhpType::named("App\\Models\\Status"));
+        assert_eq!(
+            status.constant("Active").unwrap().ty,
+            PhpType::named("App\\Models\\Status")
+        );
         let helper = &model.functions[0];
         assert_eq!(helper.fqn, "App\\Models\\helper");
         assert_eq!(helper.return_type, PhpType::mixed_array());
-        assert_eq!(model.constants.iter().map(|c| c.fqn.as_str()).collect::<Vec<_>>(), ["App\\Models\\VERSION", "APP_ROOT"]);
+        assert_eq!(
+            model
+                .constants
+                .iter()
+                .map(|c| c.fqn.as_str())
+                .collect::<Vec<_>>(),
+            ["App\\Models\\VERSION", "APP_ROOT"]
+        );
     }
 }

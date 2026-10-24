@@ -4,6 +4,7 @@
 
 pub mod extract;
 pub mod index;
+pub mod parse_scan;
 pub mod phar;
 pub mod stubs;
 
@@ -14,4 +15,5 @@ pub use index::{
     expected_class_paths, NamespaceRule, PhpFile, PhpHit, PhpIndex, PhpIndexFilter, PhpIndexInput,
     PhpIndexStats, PhpOrigin, PhpRoot,
 };
+pub use parse_scan::{parse_scan, ParserScanner};
 pub use phar::{phar_url, split_phar_url, PharArchive, PharEntry, PharError, PharSignature};

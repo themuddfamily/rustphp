@@ -170,7 +170,7 @@ struct Scanner<'a> {
 }
 
 /// The first `@tag value` of a doc comment.
-fn doc_tag<'a>(doc: &'a str, tag: &str) -> Option<&'a str> {
+pub(super) fn doc_tag<'a>(doc: &'a str, tag: &str) -> Option<&'a str> {
     doc.lines().find_map(|line| {
         let line = line
             .trim_start()

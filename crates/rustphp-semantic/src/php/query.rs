@@ -25,11 +25,23 @@ use super::types::PhpType;
 /// What a name, member or variable refers to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Resolved {
-    Class { fqn: String, class: Option<Arc<ClassInfo>> },
-    Function { fqn: String, function: Option<Arc<FunctionInfo>> },
-    Constant { fqn: String, constant: Option<ConstInfo> },
-    Member(MemberRef),
-    Variable { name: String, ty: PhpType },
+    Class {
+        fqn: String,
+        class: Option<Arc<ClassInfo>>,
+    },
+    Function {
+        fqn: String,
+        function: Option<Arc<FunctionInfo>>,
+    },
+    Constant {
+        fqn: String,
+        constant: Option<ConstInfo>,
+    },
+    Member(Box<MemberRef>),
+    Variable {
+        name: String,
+        ty: PhpType,
+    },
 }
 
 impl Resolved {
@@ -69,14 +81,26 @@ fn enclosing_class(db: &PhpDb, path: &Path, node: &PhpSyntaxNode) -> Option<Arc<
 /// Analyses the unit containing `offset` of the parsed file `root`.
 pub fn unit_at(db: &PhpDb, path: &Path, root: &PhpSyntaxNode, offset: TextSize) -> Unit {
     let token = significant_token_at(root, offset);
-    let anchor = token.as_ref().and_then(|t| t.parent()).unwrap_or_else(|| root.clone());
+    let anchor = token
+        .as_ref()
+        .and_then(|t| t.parent())
+        .unwrap_or_else(|| root.clone());
     // The outermost named function-like (closures are walked inside it).
     let func = anchor
         .ancestors()
         .filter_map(FunctionLike::cast)
-        .filter(|f| matches!(f, FunctionLike::FunctionDecl(_) | FunctionLike::MethodDecl(_) | FunctionLike::PropertyHook(_)))
+        .filter(|f| {
+            matches!(
+                f,
+                FunctionLike::FunctionDecl(_)
+                    | FunctionLike::MethodDecl(_)
+                    | FunctionLike::PropertyHook(_)
+            )
+        })
         .last();
-    let unit_node = func.as_ref().map_or_else(|| root.clone(), |f| f.syntax().clone());
+    let unit_node = func
+        .as_ref()
+        .map_or_else(|| root.clone(), |f| f.syntax().clone());
     let names = NameContext::at(root, unit_node.text_range().start());
     let class = enclosing_class(db, path, &unit_node);
     let mut analyzer = Analyzer::new(db, names.clone(), class.clone());
@@ -106,14 +130,21 @@ pub fn type_at(db: &PhpDb, path: &Path, offset: TextSize) -> Option<PhpType> {
 
 fn type_of_token(unit: &Unit, token: &PhpSyntaxToken) -> Option<PhpType> {
     let parent = token.parent()?;
-    if let Some(t) = unit.types.exprs.get(&(token.text_range(), parent.kind().raw())) {
+    if let Some(t) = unit
+        .types
+        .exprs
+        .get(&(token.text_range(), parent.kind().raw()))
+    {
         return Some(t.clone());
     }
     for node in token.parent_ancestors() {
         if let Some(t) = unit.types.type_of(&node) {
             return Some(t.clone());
         }
-        if matches!(node.kind().node(), Some(N::ExprStmt | N::Block | N::SourceFile)) {
+        if matches!(
+            node.kind().node(),
+            Some(N::ExprStmt | N::Block | N::SourceFile)
+        ) {
             break;
         }
     }
@@ -128,7 +159,9 @@ pub fn members_of(db: &PhpDb, ty: &PhpType) -> Vec<MemberRef> {
 /// The variables in scope at `offset` with their types (from the statement
 /// before it in the unit).
 pub fn variables_at(db: &PhpDb, path: &Path, offset: TextSize) -> Vec<(String, PhpType)> {
-    let Some(parse) = db.parse(path) else { return Vec::new() };
+    let Some(parse) = db.parse(path) else {
+        return Vec::new();
+    };
     let root = parse.syntax_node();
     let unit = unit_at(db, path, &root, offset);
     let env = unit
@@ -139,10 +172,8 @@ pub fn variables_at(db: &PhpDb, path: &Path, offset: TextSize) -> Vec<(String, P
         .max_by_key(|(range, _)| range.end())
         .map(|(_, env)| env.clone())
         .unwrap_or_default();
-    let mut vars: Vec<(String, PhpType)> = env
-        .into_iter()
-        .filter(|(k, _)| !k.contains("->"))
-        .collect();
+    let mut vars: Vec<(String, PhpType)> =
+        env.into_iter().filter(|(k, _)| !k.contains("->")).collect();
     vars.sort_by(|a, b| a.0.cmp(&b.0));
     vars
 }
@@ -184,7 +215,9 @@ pub fn resolve_at(db: &PhpDb, path: &Path, offset: TextSize) -> Option<Resolved>
                     let candidates = names.resolve_function_or_constant(&text, NameRole::Function);
                     let function = db.first_function(&candidates);
                     Some(Resolved::Function {
-                        fqn: function.as_ref().map_or_else(|| candidates[0].clone(), |f| f.fqn.clone()),
+                        fqn: function
+                            .as_ref()
+                            .map_or_else(|| candidates[0].clone(), |f| f.fqn.clone()),
                         function,
                     })
                 }
@@ -195,7 +228,9 @@ pub fn resolve_at(db: &PhpDb, path: &Path, offset: TextSize) -> Option<Resolved>
                     let candidates = names.resolve_function_or_constant(&text, NameRole::Constant);
                     let constant = db.first_constant(&candidates);
                     Some(Resolved::Constant {
-                        fqn: constant.as_ref().map_or_else(|| candidates[0].clone(), |c| c.fqn.clone()),
+                        fqn: constant
+                            .as_ref()
+                            .map_or_else(|| candidates[0].clone(), |c| c.fqn.clone()),
                         constant,
                     })
                 }
@@ -211,16 +246,23 @@ pub fn resolve_at(db: &PhpDb, path: &Path, offset: TextSize) -> Option<Resolved>
             let parent = node.parent()?;
             let ident = token.text().to_string();
             match parent.kind().node()? {
-                N::MethodCall | N::NullsafeMethodCall | N::PropertyFetch | N::NullsafePropertyFetch => {
+                N::MethodCall
+                | N::NullsafeMethodCall
+                | N::PropertyFetch
+                | N::NullsafePropertyFetch => {
                     let receiver = parent.first_child()?;
                     let unit = unit_at(db, path, &root, offset);
                     let ty = unit.types.type_of(&receiver)?.without_null();
-                    let kind = if matches!(parent.kind().node(), Some(N::MethodCall | N::NullsafeMethodCall)) {
+                    let kind = if matches!(
+                        parent.kind().node(),
+                        Some(N::MethodCall | N::NullsafeMethodCall)
+                    ) {
                         MemberKind::Method
                     } else {
                         MemberKind::Property
                     };
-                    db.member(&ty, kind, &ident).map(Resolved::Member)
+                    db.member(&ty, kind, &ident)
+                        .map(|m| Resolved::Member(Box::new(m)))
                 }
                 N::StaticCall | N::ClassConstFetch => {
                     let class = parent.first_child()?;
@@ -234,7 +276,8 @@ pub fn resolve_at(db: &PhpDb, path: &Path, offset: TextSize) -> Option<Resolved>
                     } else {
                         MemberKind::Constant
                     };
-                    db.member(&ty, kind, &ident).map(Resolved::Member)
+                    db.member(&ty, kind, &ident)
+                        .map(|m| Resolved::Member(Box::new(m)))
                 }
                 // A declaration's own name.
                 N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl => {
@@ -258,7 +301,8 @@ pub fn resolve_at(db: &PhpDb, path: &Path, offset: TextSize) -> Option<Resolved>
                         N::MethodDecl => MemberKind::Method,
                         _ => MemberKind::Constant,
                     };
-                    db.member(&class.self_type(), kind, &ident).map(Resolved::Member)
+                    db.member(&class.self_type(), kind, &ident)
+                        .map(|m| Resolved::Member(Box::new(m)))
                 }
                 _ => None,
             }
@@ -267,11 +311,16 @@ pub fn resolve_at(db: &PhpDb, path: &Path, offset: TextSize) -> Option<Resolved>
             let name = token.text().trim_start_matches('$').to_string();
             let parent = node.parent();
             // `A::$prop`: a static property.
-            if let Some(p) = parent.as_ref().filter(|p| p.kind() == N::StaticPropertyFetch) {
+            if let Some(p) = parent
+                .as_ref()
+                .filter(|p| p.kind() == N::StaticPropertyFetch)
+            {
                 if p.first_child().as_ref() != Some(&node) {
                     let class = p.first_child()?;
                     let ty = static_class_type(db, path, &root, &class, offset, &names)?;
-                    return db.member(&ty, MemberKind::Property, &name).map(Resolved::Member);
+                    return db
+                        .member(&ty, MemberKind::Property, &name)
+                        .map(|m| Resolved::Member(Box::new(m)));
                 }
             }
             let unit = unit_at(db, path, &root, offset);
@@ -285,7 +334,7 @@ pub fn resolve_at(db: &PhpDb, path: &Path, offset: TextSize) -> Option<Resolved>
             let name = token.text().trim_start_matches('$').to_string();
             let class = enclosing_class(db, path, &node)?;
             db.member(&class.self_type(), MemberKind::Property, &name)
-                .map(Resolved::Member)
+                .map(|m| Resolved::Member(Box::new(m)))
                 .or_else(|| {
                     let unit = unit_at(db, path, &root, offset);
                     let ty = type_of_token(&unit, &token).unwrap_or(PhpType::Mixed);
@@ -471,7 +520,11 @@ class Controller {
         let db = setup(&[("/p/Models.php", MODELS), ("/p/Controller.php", CODE)]);
         let at = |needle: &str, delta: usize| {
             let offset = CODE.find(needle).unwrap() + delta;
-            resolve_at(&db, Path::new("/p/Controller.php"), TextSize::new(offset as u32))
+            resolve_at(
+                &db,
+                Path::new("/p/Controller.php"),
+                TextSize::new(offset as u32),
+            )
         };
         match at("User::find", 0) {
             Some(Resolved::Class { fqn, class }) => {
@@ -499,7 +552,9 @@ class Controller {
             other => panic!("{other:?}"),
         }
         match at("$name;", 0) {
-            Some(Resolved::Variable { name, ty }) => assert_eq!((name.as_str(), ty), ("name", PhpType::String)),
+            Some(Resolved::Variable { name, ty }) => {
+                assert_eq!((name.as_str(), ty), ("name", PhpType::String))
+            }
             other => panic!("{other:?}"),
         }
         let members = members_of(&db, &PhpType::named("App\\Models\\User"));
@@ -507,10 +562,17 @@ class Controller {
         for expected in ["name", "profile", "self", "find", "all", "id", "posts"] {
             assert!(names.contains(&expected), "{expected} in {names:?}");
         }
-        let vars: Vec<String> = variables_at(&db, Path::new("/p/Controller.php"), TextSize::new(CODE.find("$all = ").unwrap() as u32))
-            .into_iter()
-            .map(|(n, _)| n)
-            .collect();
-        assert!(vars.contains(&"u".to_string()) && vars.contains(&"this".to_string()), "{vars:?}");
+        let vars: Vec<String> = variables_at(
+            &db,
+            Path::new("/p/Controller.php"),
+            TextSize::new(CODE.find("$all = ").unwrap() as u32),
+        )
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+        assert!(
+            vars.contains(&"u".to_string()) && vars.contains(&"this".to_string()),
+            "{vars:?}"
+        );
     }
 }

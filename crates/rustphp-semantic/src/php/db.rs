@@ -16,7 +16,9 @@ use parking_lot::RwLock;
 use rustc_hash::{FxHashMap, FxHasher};
 use rustphp_syntax::php::{parse, PhpParse};
 
-use super::model::{self, ClassInfo, ConstInfo, FileModel, FunctionInfo, Location, MethodInfo, Visibility};
+use super::model::{
+    self, ClassInfo, ConstInfo, FileModel, FunctionInfo, Location, MethodInfo, Visibility,
+};
 use super::types::PhpType;
 
 /// Where declarations live and what files contain.
@@ -57,13 +59,22 @@ impl MemorySource {
             }
         }
         for c in &model.classes {
-            classes.entry(c.fqn.to_ascii_lowercase()).or_default().push(path.clone());
+            classes
+                .entry(c.fqn.to_ascii_lowercase())
+                .or_default()
+                .push(path.clone());
         }
         for f in &model.functions {
-            functions.entry(f.fqn.to_ascii_lowercase()).or_default().push(path.clone());
+            functions
+                .entry(f.fqn.to_ascii_lowercase())
+                .or_default()
+                .push(path.clone());
         }
         for c in &model.constants {
-            constants.entry(c.fqn.clone()).or_default().push(path.clone());
+            constants
+                .entry(c.fqn.clone())
+                .or_default()
+                .push(path.clone());
         }
         self.files.write().insert(path, Arc::from(text));
     }
@@ -71,7 +82,9 @@ impl MemorySource {
     /// Adds every `.php` file under `dir` (sorted, for stable results).
     pub fn insert_dir(&self, dir: &Path) {
         fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-            let Ok(entries) = std::fs::read_dir(dir) else { return };
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
             let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
             entries.sort();
             for p in entries {
@@ -94,10 +107,18 @@ impl MemorySource {
 
 impl PhpSource for MemorySource {
     fn class_files(&self, fqn: &str) -> Vec<PathBuf> {
-        self.classes.read().get(&fqn.to_ascii_lowercase()).cloned().unwrap_or_default()
+        self.classes
+            .read()
+            .get(&fqn.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default()
     }
     fn function_files(&self, fqn: &str) -> Vec<PathBuf> {
-        self.functions.read().get(&fqn.to_ascii_lowercase()).cloned().unwrap_or_default()
+        self.functions
+            .read()
+            .get(&fqn.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default()
     }
     fn constant_files(&self, fqn: &str) -> Vec<PathBuf> {
         self.constants.read().get(fqn).cloned().unwrap_or_default()
@@ -216,7 +237,9 @@ impl PhpDb {
         }
         let parse = parse(&text);
         let model = Arc::new(model::build(path, &parse.syntax_node()));
-        self.models.write().insert(path.to_path_buf(), (h, model.clone()));
+        self.models
+            .write()
+            .insert(path.to_path_buf(), (h, model.clone()));
         Some(model)
     }
 
@@ -225,7 +248,11 @@ impl PhpDb {
         let fqn = fqn.trim_start_matches('\\');
         for path in self.source.class_files(fqn) {
             if let Some(model) = self.file_model(&path) {
-                if let Some(c) = model.classes.iter().find(|c| c.fqn.eq_ignore_ascii_case(fqn)) {
+                if let Some(c) = model
+                    .classes
+                    .iter()
+                    .find(|c| c.fqn.eq_ignore_ascii_case(fqn))
+                {
                     return Some(c.clone());
                 }
             }
@@ -237,7 +264,11 @@ impl PhpDb {
         let fqn = fqn.trim_start_matches('\\');
         for path in self.source.function_files(fqn) {
             if let Some(model) = self.file_model(&path) {
-                if let Some(f) = model.functions.iter().find(|f| f.fqn.eq_ignore_ascii_case(fqn)) {
+                if let Some(f) = model
+                    .functions
+                    .iter()
+                    .find(|f| f.fqn.eq_ignore_ascii_case(fqn))
+                {
                     return Some(f.clone());
                 }
             }
@@ -268,9 +299,10 @@ impl PhpDb {
 
     /// Whether `class` is `ancestor` or inherits from / implements / uses it.
     pub fn is_subclass(&self, class: &str, ancestor: &str) -> bool {
-        self.hierarchy(&PhpType::named(class))
-            .iter()
-            .any(|(c, _)| c.fqn.eq_ignore_ascii_case(ancestor.trim_start_matches('\\')))
+        self.hierarchy(&PhpType::named(class)).iter().any(|(c, _)| {
+            c.fqn
+                .eq_ignore_ascii_case(ancestor.trim_start_matches('\\'))
+        })
     }
 
     /// The classes whose members a value of type `ty` has, in lookup order
@@ -357,7 +389,10 @@ impl PhpDb {
         for (class, bindings) in self.hierarchy(ty) {
             let resolve = |t: &PhpType| t.substitute(receiver.as_ref(), &bindings);
             for m in &class.methods {
-                if out.iter().any(|x| x.kind == MemberKind::Method && x.name.eq_ignore_ascii_case(&m.name)) {
+                if out
+                    .iter()
+                    .any(|x| x.kind == MemberKind::Method && x.name.eq_ignore_ascii_case(&m.name))
+                {
                     continue;
                 }
                 out.push(MemberRef {
@@ -373,7 +408,10 @@ impl PhpDb {
                 });
             }
             for p in &class.properties {
-                if out.iter().any(|x| x.kind == MemberKind::Property && x.name == p.name) {
+                if out
+                    .iter()
+                    .any(|x| x.kind == MemberKind::Property && x.name == p.name)
+                {
                     continue;
                 }
                 out.push(MemberRef {
@@ -394,7 +432,10 @@ impl PhpDb {
                 } else {
                     MemberKind::Constant
                 };
-                if out.iter().any(|x| matches!(x.kind, MemberKind::Constant | MemberKind::EnumCase) && x.name == c.name) {
+                if out.iter().any(|x| {
+                    matches!(x.kind, MemberKind::Constant | MemberKind::EnumCase)
+                        && x.name == c.name
+                }) {
                     continue;
                 }
                 out.push(MemberRef {
@@ -486,6 +527,41 @@ fn receiver_type(ty: &PhpType) -> Option<PhpType> {
     (!classes.is_empty()).then(|| PhpType::union(classes))
 }
 
+/// Declarations from the project index (`rustphp_index::php::PhpIndex`,
+/// with the runtime stubs and the stub-extension/language-level filter);
+/// file texts from disk.
+pub struct IndexSource {
+    pub index: Arc<rustphp_index::php::PhpIndex>,
+    pub filter: rustphp_index::php::PhpIndexFilter,
+}
+
+impl PhpSource for IndexSource {
+    fn class_files(&self, fqn: &str) -> Vec<PathBuf> {
+        self.index
+            .classes(fqn, &self.filter)
+            .iter()
+            .map(|h| h.file.path.clone())
+            .collect()
+    }
+    fn function_files(&self, fqn: &str) -> Vec<PathBuf> {
+        self.index
+            .functions(fqn, &self.filter)
+            .iter()
+            .map(|h| h.file.path.clone())
+            .collect()
+    }
+    fn constant_files(&self, fqn: &str) -> Vec<PathBuf> {
+        self.index
+            .constants(fqn, &self.filter)
+            .iter()
+            .map(|h| h.file.path.clone())
+            .collect()
+    }
+    fn read(&self, path: &Path) -> Option<Arc<str>> {
+        std::fs::read_to_string(path).ok().map(Arc::from)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,21 +591,61 @@ mod tests {
             ("/p/Posts.php", "<?php namespace App;\n/** @extends Base<Post> */\nclass Posts extends Base {}\n"),
         ]);
         let users = PhpType::named("App\\Users");
-        let names: Vec<String> = db.hierarchy(&users).iter().map(|(c, _)| c.fqn.clone()).collect();
-        assert_eq!(names, ["App\\Users", "App\\Base", "App\\Helpers", "App\\Countable", "App\\Extra"]);
+        let names: Vec<String> = db
+            .hierarchy(&users)
+            .iter()
+            .map(|(c, _)| c.fqn.clone())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "App\\Users",
+                "App\\Base",
+                "App\\Helpers",
+                "App\\Countable",
+                "App\\Extra"
+            ]
+        );
         let member = |ty: &PhpType, kind, name| db.member(ty, kind, name).map(|m| m.ty.to_string());
         // The override wins over the generic parent method.
-        assert_eq!(member(&users, MemberKind::Method, "first").as_deref(), Some("\\App\\User|null"));
+        assert_eq!(
+            member(&users, MemberKind::Method, "first").as_deref(),
+            Some("\\App\\User|null")
+        );
         // `static` resolves to the receiver; templates to the @extends argument.
-        assert_eq!(member(&users, MemberKind::Method, "fluent").as_deref(), Some("\\App\\Users"));
+        assert_eq!(
+            member(&users, MemberKind::Method, "fluent").as_deref(),
+            Some("\\App\\Users")
+        );
         let posts = PhpType::named("App\\Posts");
-        assert_eq!(member(&posts, MemberKind::Method, "first").as_deref(), Some("\\App\\Post"));
-        assert_eq!(member(&users, MemberKind::Method, "HELP").as_deref(), Some("string"));
-        assert_eq!(member(&users, MemberKind::Method, "count").as_deref(), Some("int"));
-        assert_eq!(member(&users, MemberKind::Method, "magic").as_deref(), Some("\\App\\User"));
-        assert_eq!(member(&users, MemberKind::Method, "extra").as_deref(), Some("bool"));
-        assert_eq!(member(&users, MemberKind::Property, "total").as_deref(), Some("int"));
-        assert_eq!(member(&users, MemberKind::Property, "shared").as_deref(), Some("int"));
+        assert_eq!(
+            member(&posts, MemberKind::Method, "first").as_deref(),
+            Some("\\App\\Post")
+        );
+        assert_eq!(
+            member(&users, MemberKind::Method, "HELP").as_deref(),
+            Some("string")
+        );
+        assert_eq!(
+            member(&users, MemberKind::Method, "count").as_deref(),
+            Some("int")
+        );
+        assert_eq!(
+            member(&users, MemberKind::Method, "magic").as_deref(),
+            Some("\\App\\User")
+        );
+        assert_eq!(
+            member(&users, MemberKind::Method, "extra").as_deref(),
+            Some("bool")
+        );
+        assert_eq!(
+            member(&users, MemberKind::Property, "total").as_deref(),
+            Some("int")
+        );
+        assert_eq!(
+            member(&users, MemberKind::Property, "shared").as_deref(),
+            Some("int")
+        );
         let all = db.members(&users);
         assert!(all.iter().filter(|m| m.name == "first").count() == 1);
         assert!(db.is_subclass("App\\Users", "app\\countable"));

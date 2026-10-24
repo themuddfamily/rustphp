@@ -41,7 +41,10 @@ pub enum PhpType {
     Resource,
     /// A class, interface, trait or enum type with generic arguments
     /// (`Collection<int, User>`); the name is fully qualified, without `\`.
-    Named { fqn: String, args: Vec<PhpType> },
+    Named {
+        fqn: String,
+        args: Vec<PhpType>,
+    },
     /// `static` / `$this` (late static binding, resolved against the receiver).
     Static,
     /// `self` before resolution.
@@ -129,12 +132,19 @@ impl PhpType {
     }
 
     pub fn is_nullable(&self) -> bool {
-        self.members().iter().any(|t| matches!(t, PhpType::Null | PhpType::Mixed))
+        self.members()
+            .iter()
+            .any(|t| matches!(t, PhpType::Null | PhpType::Mixed))
     }
 
     /// This type without `null`.
     pub fn without_null(&self) -> PhpType {
-        PhpType::union(self.members().into_iter().filter(|t| **t != PhpType::Null).cloned())
+        PhpType::union(
+            self.members()
+                .into_iter()
+                .filter(|t| **t != PhpType::Null)
+                .cloned(),
+        )
     }
 
     /// This type without the members `drop` matches.
@@ -366,10 +376,20 @@ pub fn keyword_type(name: &str) -> Option<PhpType> {
         "int" | "integer" | "positive-int" | "negative-int" | "non-positive-int"
         | "non-negative-int" | "non-zero-int" | "int-mask" | "int-mask-of" => PhpType::Int,
         "float" | "double" => PhpType::Float,
-        "string" | "non-empty-string" | "numeric-string" | "literal-string"
-        | "non-falsy-string" | "truthy-string" | "lowercase-string" | "uppercase-string"
-        | "callable-string" | "trait-string" | "interface-string" | "enum-string"
-        | "non-empty-lowercase-string" | "non-empty-literal-string" => PhpType::String,
+        "string"
+        | "non-empty-string"
+        | "numeric-string"
+        | "literal-string"
+        | "non-falsy-string"
+        | "truthy-string"
+        | "lowercase-string"
+        | "uppercase-string"
+        | "callable-string"
+        | "trait-string"
+        | "interface-string"
+        | "enum-string"
+        | "non-empty-lowercase-string"
+        | "non-empty-literal-string" => PhpType::String,
         "scalar" => PhpType::union([PhpType::Int, PhpType::Float, PhpType::String, PhpType::Bool]),
         "numeric" | "number" => PhpType::union([PhpType::Int, PhpType::Float]),
         "array-key" => PhpType::union([PhpType::Int, PhpType::String]),
@@ -429,7 +449,8 @@ fn lex(text: &str) -> Vec<Tok<'_>> {
             }
             i += 1;
             out.push(Tok::Str);
-        } else if c.is_ascii_digit() || (c == b'-' && b.get(i + 1).is_some_and(u8::is_ascii_digit)) {
+        } else if c.is_ascii_digit() || (c == b'-' && b.get(i + 1).is_some_and(u8::is_ascii_digit))
+        {
             i += 1;
             let start = i - 1;
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'.' || b[i] == b'_') {
@@ -529,7 +550,12 @@ fn doc_type_end(text: &str) -> Option<usize> {
                     i += text[i..].len() - after.len();
                     continue;
                 }
-                if i > 0 && (b[i - 1] == b'|' || b[i - 1] == b'&' || b[i - 1] == b':' || b[i - 1] == b',') {
+                if i > 0
+                    && (b[i - 1] == b'|'
+                        || b[i - 1] == b'&'
+                        || b[i - 1] == b':'
+                        || b[i - 1] == b',')
+                {
                     i += 1;
                     continue;
                 }
@@ -590,7 +616,9 @@ impl<'a> DocParser<'_, 'a> {
 
     fn postfix(&mut self) -> Option<PhpType> {
         let mut t = self.atom()?;
-        while self.peek() == Some(Tok::Punct('[')) && self.tokens.get(self.pos + 1) == Some(&Tok::Punct(']')) {
+        while self.peek() == Some(Tok::Punct('['))
+            && self.tokens.get(self.pos + 1) == Some(&Tok::Punct(']'))
+        {
             self.pos += 2;
             t = PhpType::array(PhpType::Mixed, t);
         }
@@ -655,7 +683,7 @@ impl<'a> DocParser<'_, 'a> {
             }
             Tok::Str => Some(PhpType::String),
             Tok::Num(_) => Some(PhpType::Int),
-            Tok::Var(v) if v == "$this" => Some(PhpType::Static),
+            Tok::Var("$this") => Some(PhpType::Static),
             Tok::Name(name) => self.named(name),
             _ => None,
         }
@@ -664,7 +692,9 @@ impl<'a> DocParser<'_, 'a> {
     fn named(&mut self, name: &'a str) -> Option<PhpType> {
         let lower = name.to_ascii_lowercase();
         // `Foo::BAR` / `Foo::*` constant references: their type is unknown here.
-        if self.peek() == Some(Tok::Punct(':')) && self.tokens.get(self.pos + 1) == Some(&Tok::Punct(':')) {
+        if self.peek() == Some(Tok::Punct(':'))
+            && self.tokens.get(self.pos + 1) == Some(&Tok::Punct(':'))
+        {
             self.pos += 2;
             while matches!(self.peek(), Some(Tok::Name(_) | Tok::Punct('*'))) {
                 self.pos += 1;
@@ -679,8 +709,22 @@ impl<'a> DocParser<'_, 'a> {
                 }
                 let args = self.args()?;
                 let (key, value) = match (is_list, args.len()) {
-                    (_, 0) => (if is_list { PhpType::Int } else { PhpType::Mixed }, PhpType::Mixed),
-                    (true, _) | (false, 1) => (if is_list { PhpType::Int } else { PhpType::Mixed }, args[0].clone()),
+                    (_, 0) => (
+                        if is_list {
+                            PhpType::Int
+                        } else {
+                            PhpType::Mixed
+                        },
+                        PhpType::Mixed,
+                    ),
+                    (true, _) | (false, 1) => (
+                        if is_list {
+                            PhpType::Int
+                        } else {
+                            PhpType::Mixed
+                        },
+                        args[0].clone(),
+                    ),
                     (false, _) => (args[0].clone(), args[1].clone()),
                 };
                 return Some(if lower == "iterable" {
@@ -827,7 +871,8 @@ impl<'a> DocParser<'_, 'a> {
             }
             let t = self.union()?;
             let name = if keyed {
-                key.filter(|k| !k.is_empty()).unwrap_or_else(|| index.to_string())
+                key.filter(|k| !k.is_empty())
+                    .unwrap_or_else(|| index.to_string())
             } else {
                 index.to_string()
             };
@@ -874,7 +919,10 @@ mod tests {
         assert_eq!(t("array<int, \\Foo\\Bar>"), "array<int, \\Foo\\Bar>");
         assert_eq!(t("list<string>"), "array<int, string>");
         assert_eq!(t("Collection<TKey, T>"), "\\App\\Collection<TKey, T>");
-        assert_eq!(t("array{id: int, name?: string, 0: bool}"), "array{id: int, name?: string, 0: bool}");
+        assert_eq!(
+            t("array{id: int, name?: string, 0: bool}"),
+            "array{id: int, name?: string, 0: bool}"
+        );
         assert_eq!(t("class-string<T>"), "class-string<T>");
         assert_eq!(t("int<0, max>|positive-int"), "int");
         assert_eq!(t("non-empty-string"), "string");
@@ -884,7 +932,10 @@ mod tests {
         assert_eq!(t("true|false"), "bool");
         assert_eq!(t("'a'|'b'"), "string");
         assert_eq!(t("($x is int ? A : B)"), "mixed");
-        assert_eq!(t("Countable&Traversable"), "\\App\\Countable&\\App\\Traversable");
+        assert_eq!(
+            t("Countable&Traversable"),
+            "\\App\\Countable&\\App\\Traversable"
+        );
         assert_eq!(t("Foo::BAR_*"), "mixed");
     }
 
@@ -904,7 +955,10 @@ mod tests {
         assert_eq!(u.to_string(), "\\A|null");
         assert!(u.is_nullable());
         assert_eq!(u.without_null().to_string(), "\\A");
-        assert_eq!(PhpType::union([PhpType::Int, PhpType::Mixed]), PhpType::Mixed);
+        assert_eq!(
+            PhpType::union([PhpType::Int, PhpType::Mixed]),
+            PhpType::Mixed
+        );
         assert_eq!(PhpType::union(Vec::new()), PhpType::Never);
         let arr = PhpType::array(PhpType::Int, PhpType::named("U"));
         assert_eq!(arr.iteration().1, PhpType::named("U"));
