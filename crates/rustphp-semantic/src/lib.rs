@@ -24,6 +24,7 @@ pub mod infer;
 pub mod match_support;
 pub mod module;
 pub mod narrow;
+pub mod php;
 pub mod native_skeletons;
 pub mod native_state;
 pub mod pytest_fixtures;

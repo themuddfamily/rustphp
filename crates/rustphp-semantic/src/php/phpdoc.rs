@@ -1,0 +1,357 @@
+//! PHPDoc blocks: the tags that carry types (`@var`, `@param`, `@return`,
+//! `@property(-read|-write)`, `@method`, `@mixin`, `@template`, `@extends`,
+//! `@implements`, `@use`, `@throws`, `@deprecated`), including their
+//! `@psalm-` / `@phpstan-` variants, which win over the plain ones.
+
+use super::types::{parse_doc_type, PhpType, TypeNames};
+
+/// A parsed PHPDoc block.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DocBlock {
+    /// `@var T [$name]` (the variable name, when given, without `$`).
+    pub vars: Vec<(Option<String>, PhpType)>,
+    /// `@param T $name`.
+    pub params: Vec<(String, PhpType)>,
+    pub return_type: Option<PhpType>,
+    /// `@property T $name` (`read`, `write` flags for `-read`/`-write`).
+    pub properties: Vec<DocProperty>,
+    pub methods: Vec<DocMethod>,
+    pub mixins: Vec<PhpType>,
+    /// `@template T [of Bound]` (also `-covariant`/`-contravariant`).
+    pub templates: Vec<(String, Option<PhpType>)>,
+    /// `@extends Parent<A, B>` / `@implements I<A>` / `@use Trait<A>`.
+    pub extends: Vec<PhpType>,
+    pub implements: Vec<PhpType>,
+    pub uses: Vec<PhpType>,
+    pub throws: Vec<PhpType>,
+    pub deprecated: bool,
+    /// The summary and description (tags removed).
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocProperty {
+    pub name: String,
+    pub ty: PhpType,
+    pub read_only: bool,
+    pub write_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocMethod {
+    pub name: String,
+    pub is_static: bool,
+    pub return_type: PhpType,
+    pub params: Vec<(String, PhpType)>,
+}
+
+/// The text of a doc comment without `/**`, `*/` and leading `*`s, one line
+/// per line.
+fn lines(doc: &str) -> Vec<String> {
+    let body = doc
+        .strip_prefix("/**")
+        .unwrap_or(doc)
+        .strip_suffix("*/")
+        .unwrap_or_else(|| doc.strip_prefix("/**").unwrap_or(doc));
+    body.lines()
+        .map(|l| {
+            let t = l.trim_start();
+            let t = t.strip_prefix('*').unwrap_or(t);
+            t.strip_prefix(' ').unwrap_or(t).trim_end().to_string()
+        })
+        .collect()
+}
+
+/// Template names declared in a doc comment (needed before its types are
+/// parsed, so `T` is not taken for a class).
+pub fn template_names(doc: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in lines(doc) {
+        let Some(rest) = line.trim_start().strip_prefix('@') else {
+            continue;
+        };
+        let (tag, body) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let tag = strip_prefixes(tag);
+        if tag.starts_with("template") {
+            if let Some(name) = body.split_whitespace().next() {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn strip_prefixes(tag: &str) -> &str {
+    tag.strip_prefix("psalm-")
+        .or_else(|| tag.strip_prefix("phpstan-"))
+        .unwrap_or(tag)
+}
+
+/// Parses a doc comment's tags; types are resolved with `names`.
+pub fn parse(doc: &str, names: &dyn TypeNames) -> DocBlock {
+    let mut block = DocBlock::default();
+    // Prefixed tags (`@psalm-return`) win: remember which plain ones to skip.
+    let mut prefixed_return = false;
+    let mut prefixed_params: Vec<String> = Vec::new();
+    let mut prefixed_var = false;
+    let mut description = Vec::new();
+    // Join continuation lines of multi-line types (`@return array{\n a: int\n}`).
+    let mut tags: Vec<String> = Vec::new();
+    for line in lines(doc) {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('@') {
+            tags.push(trimmed.to_string());
+        } else if let Some(last) = tags.last_mut().filter(|t| unbalanced(t)) {
+            last.push(' ');
+            last.push_str(trimmed);
+        } else if tags.is_empty() {
+            description.push(line);
+        }
+    }
+    block.description = description.join("\n").trim().to_string();
+    for tag_line in &tags {
+        let rest = &tag_line[1..];
+        let (full_tag, body) = match rest.find(char::is_whitespace) {
+            Some(i) => (&rest[..i], rest[i..].trim_start()),
+            None => (rest, ""),
+        };
+        let prefixed = full_tag.starts_with("psalm-") || full_tag.starts_with("phpstan-");
+        let tag = strip_prefixes(full_tag);
+        match tag {
+            "var" => {
+                if let Some((ty, used)) = parse_doc_type(body, names) {
+                    let name = variable_name(&body[used..]);
+                    if prefixed {
+                        if !prefixed_var {
+                            block.vars.retain(|(n, _)| n != &name);
+                        }
+                        prefixed_var = true;
+                    } else if prefixed_var {
+                        continue;
+                    }
+                    block.vars.push((name, ty));
+                }
+            }
+            "param" => {
+                if let Some((ty, used)) = parse_doc_type(body, names) {
+                    if let Some(name) = variable_name(&body[used..]) {
+                        if prefixed {
+                            block.params.retain(|(n, _)| n != &name);
+                            prefixed_params.push(name.clone());
+                        } else if prefixed_params.contains(&name) {
+                            continue;
+                        }
+                        block.params.push((name, ty));
+                    }
+                }
+            }
+            "return" => {
+                if let Some((ty, _)) = parse_doc_type(body, names) {
+                    if prefixed || !prefixed_return {
+                        block.return_type = Some(ty);
+                    }
+                    prefixed_return |= prefixed;
+                }
+            }
+            "property" | "property-read" | "property-write" => {
+                if let Some((ty, used)) = parse_doc_type(body, names) {
+                    if let Some(name) = variable_name(&body[used..]) {
+                        block.properties.retain(|p| p.name != name);
+                        block.properties.push(DocProperty {
+                            name,
+                            ty,
+                            read_only: tag == "property-read",
+                            write_only: tag == "property-write",
+                        });
+                    }
+                }
+            }
+            "method" => {
+                if let Some(m) = parse_method(body, names) {
+                    block
+                        .methods
+                        .retain(|x| !x.name.eq_ignore_ascii_case(&m.name));
+                    block.methods.push(m);
+                }
+            }
+            "mixin" => {
+                if let Some((ty, _)) = parse_doc_type(body, names) {
+                    block.mixins.push(ty);
+                }
+            }
+            "template" | "template-covariant" | "template-contravariant" => {
+                let mut words = body.split_whitespace();
+                if let Some(name) = words.next() {
+                    let bound = match (
+                        words.next(),
+                        body.find(" of ").or_else(|| body.find(" as ")),
+                    ) {
+                        (Some("of" | "as"), Some(i)) => {
+                            parse_doc_type(body[i + 4..].trim_start(), names).map(|(t, _)| t)
+                        }
+                        _ => None,
+                    };
+                    block.templates.retain(|(n, _)| n != name);
+                    block.templates.push((name.to_string(), bound));
+                }
+            }
+            "extends" | "template-extends" => {
+                if let Some((ty, _)) = parse_doc_type(body, names) {
+                    block.extends.push(ty);
+                }
+            }
+            "implements" | "template-implements" => {
+                if let Some((ty, _)) = parse_doc_type(body, names) {
+                    block.implements.push(ty);
+                }
+            }
+            "use" | "template-use" => {
+                if let Some((ty, _)) = parse_doc_type(body, names) {
+                    block.uses.push(ty);
+                }
+            }
+            "throws" => {
+                if let Some((ty, _)) = parse_doc_type(body, names) {
+                    block.throws.push(ty);
+                }
+            }
+            "deprecated" => block.deprecated = true,
+            _ => {}
+        }
+    }
+    block
+}
+
+/// Whether brackets are still open (a type continues on the next line).
+fn unbalanced(text: &str) -> bool {
+    let mut depth = 0i32;
+    for c in text.chars() {
+        match c {
+            '<' | '{' | '(' | '[' => depth += 1,
+            '>' | '}' | ')' | ']' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth > 0
+}
+
+/// `$name` at the start of `rest` (after the type).
+fn variable_name(rest: &str) -> Option<String> {
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix("...").unwrap_or(rest);
+    let rest = rest.strip_prefix('&').unwrap_or(rest);
+    let name = rest.strip_prefix('$')?;
+    let end = name
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(name.len());
+    (end > 0).then(|| name[..end].to_string())
+}
+
+/// `@method [static] [ReturnType] name(params) [description]`.
+fn parse_method(body: &str, names: &dyn TypeNames) -> Option<DocMethod> {
+    let mut rest = body.trim_start();
+    let mut is_static = false;
+    if let Some(r) = rest.strip_prefix("static ") {
+        // `@method static T name()`; `@method static name()` is read as a
+        // static method too (and returns `static`, see below).
+        is_static = true;
+        rest = r.trim_start();
+    }
+    let paren = rest.find('(')?;
+    let head = rest[..paren].trim_end();
+    let (return_type, name) = match head.rfind(char::is_whitespace) {
+        Some(i) => {
+            let ty = parse_doc_type(head[..i].trim(), names)
+                .map(|(t, _)| t)
+                .unwrap_or(PhpType::Mixed);
+            (ty, head[i..].trim().to_string())
+        }
+        None => (
+            if is_static && head.is_empty() {
+                PhpType::Static
+            } else {
+                PhpType::Mixed
+            },
+            head.to_string(),
+        ),
+    };
+    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let close = rest[paren..].find(')').map(|i| paren + i)?;
+    let params = rest[paren + 1..close]
+        .split(',')
+        .filter_map(|p| {
+            let p = p.trim();
+            let dollar = p.find('$')?;
+            let ty = parse_doc_type(p[..dollar].trim(), names)
+                .map(|(t, _)| t)
+                .unwrap_or(PhpType::Mixed);
+            Some((variable_name(&p[dollar..])?, ty))
+        })
+        .collect();
+    Some(DocMethod {
+        name,
+        is_static,
+        return_type,
+        params,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Ns;
+    impl TypeNames for Ns {
+        fn resolve_class(&self, name: &str) -> String {
+            name.trim_start_matches('\\').to_string()
+        }
+        fn is_template(&self, name: &str) -> bool {
+            name == "TModel"
+        }
+    }
+
+    #[test]
+    fn tags() {
+        let doc = "/**\n * Summary line.\n *\n * @template TModel of Model\n * @extends Builder<TModel>\n * @mixin Query\n * @property int $id\n * @property-read string $name The name\n * @method static User|null find(int $id, array $columns = [])\n * @method void touch()\n * @param array<int, string> $map\n * @param int $plain\n * @psalm-param positive-int $plain\n * @return array{\n *   a: int,\n *   b: string\n * }\n * @throws RuntimeException\n * @deprecated\n */";
+        let b = parse(doc, &Ns);
+        assert_eq!(b.description, "Summary line.");
+        assert_eq!(b.templates.len(), 1);
+        assert_eq!(b.templates[0].0, "TModel");
+        assert_eq!(b.extends[0].to_string(), "\\Builder<TModel>");
+        assert_eq!(b.mixins[0].to_string(), "\\Query");
+        assert_eq!(b.properties[0].name, "id");
+        assert!(b.properties[1].read_only);
+        let find = &b.methods[0];
+        assert!(find.is_static);
+        assert_eq!(find.name, "find");
+        assert_eq!(find.return_type.to_string(), "\\User|null");
+        assert_eq!(find.params[0], ("id".into(), PhpType::Int));
+        assert_eq!(b.methods[1].return_type, PhpType::Void);
+        assert_eq!(
+            b.params,
+            [
+                ("map".into(), PhpType::array(PhpType::Int, PhpType::String)),
+                ("plain".into(), PhpType::Int)
+            ]
+        );
+        assert_eq!(
+            b.return_type.unwrap().to_string(),
+            "array{a: int, b: string}"
+        );
+        assert_eq!(b.throws.len(), 1);
+        assert!(b.deprecated);
+        assert_eq!(template_names(doc), ["TModel"]);
+    }
+
+    #[test]
+    fn var_tags() {
+        let b = parse("/** @var \\App\\User $user */", &Ns);
+        assert_eq!(b.vars, [(Some("user".into()), PhpType::named("App\\User"))]);
+        let b = parse("/** @var int */", &Ns);
+        assert_eq!(b.vars, [(None, PhpType::Int)]);
+        let b = parse("/** @var int $a @phpstan-var positive-int $a */", &Ns);
+        assert_eq!(b.vars.len(), 1);
+    }
+}
