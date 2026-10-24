@@ -9,6 +9,7 @@ pub mod connection;
 pub mod dbgp;
 pub mod launch;
 pub mod mapping;
+pub mod routing;
 
 pub use backend::{DbgpBackend, DbgpOptions, DebugBackend};
 pub use bridge::start_bridge;

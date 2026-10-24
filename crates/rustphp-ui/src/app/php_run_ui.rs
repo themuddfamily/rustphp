@@ -1,15 +1,11 @@
 //! PHP run configurations in the IDE (roadmap §3.1): PHP Web Page and legacy
 //! PHP HTTP Request launches, "Open in browser on start" of the built-in
-//! server, and the P2 debug-mode notice. PHP Script and the built-in server
+//! server; Debug of PHP processes goes to `php_debug_ui.rs`. PHP Script and the built-in server
 //! themselves run through the ordinary process pipeline (Run tool window,
 //! Services) after `ConfigurationSpec::materialize` lowers them to `php …`.
 use super::*;
 use rustphp_project::configuration_types::ConfigurationType;
 use rustphp_run::php::{BuiltinServer, ServerPoll};
-
-/// Shown when a PHP configuration is debugged before the Xdebug client exists.
-const PHP_DEBUG_P3: &str = "PHP debugging (Xdebug DBGp client) is not available yet; \
-     enable \"Use Xdebug\" and Run to pass the debug directives";
 
 impl IdeApp {
     /// Launches the PHP configuration types that are not a process, and
@@ -32,9 +28,11 @@ impl IdeApp {
                             .map(str::to_string);
                         self.open_web_url(&url, profile, false);
                         if debug {
-                            self.set_status(format!(
-                                "Opened {url} with the Xdebug trigger; listening for PHP debug connections arrives with the debugger"
-                            ));
+                            if let Some(port) = self.prepare_php_web_debug() {
+                                self.set_status(format!(
+                                    "Opened {url} with the Xdebug trigger; listening for PHP debug connections on {port}"
+                                ));
+                            }
                         }
                     }
                     Err(error) => self.set_status(error),
@@ -42,6 +40,9 @@ impl IdeApp {
                 true
             }
             ConfigurationType::PhpHttpRequest => {
+                if debug {
+                    self.prepare_php_web_debug();
+                }
                 let root = self.project_root();
                 let text = match rustphp_run::php::http_request_text(spec, debug) {
                     Ok(text) => text,
@@ -58,8 +59,7 @@ impl IdeApp {
                 true
             }
             ConfigurationType::PhpScript | ConfigurationType::PhpBuiltInServer if debug => {
-                self.set_status(PHP_DEBUG_P3);
-                true
+                self.launch_php_debug(cfg)
             }
             ConfigurationType::PhpScript | ConfigurationType::PhpBuiltInServer
                 if mode != crate::run_context::RunMode::Run =>
@@ -125,11 +125,11 @@ impl IdeApp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::run_context::RunMode;
 
-    fn app_with_project(root: &Path) -> IdeApp {
+    pub(in crate::app) fn app_with_project(root: &Path) -> IdeApp {
         let mut settings = Settings::default();
         settings.trust_project(root);
         let mut app = IdeApp::new(settings, None);
@@ -162,12 +162,6 @@ mod tests {
         let script = dir.0.join("hello.php");
         std::fs::write(&script, "<?php\necho 'hello ', PHP_SAPI, \"\\n\";\n").unwrap();
         let mut app = app_with_project(&dir.0);
-        app.launch_path(&script, RunMode::Debug);
-        assert!(app.run_panel.sessions.is_empty(), "debugging is P3");
-        assert!(app
-            .status
-            .as_ref()
-            .is_some_and(|(text, _)| text.contains("Xdebug")));
         app.launch_path(&script, RunMode::Run);
         let session = app
             .run_panel

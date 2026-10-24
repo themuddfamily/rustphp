@@ -16,7 +16,7 @@ pub use model::{
     PhpInterpreterList, PhpInterpreters,
 };
 pub use probe::{probe, probe_state, InterpreterState, PhpDebugger, PhpInfo};
-pub use project_settings::PhpProjectSettings;
+pub use project_settings::{PhpDebugSettings, PhpProjectSettings, PhpServer, PhpServerDebugger};
 pub use remote::{
     CommandLine, ComposeMode, ComposeTarget, DockerTarget, PathMapping, PhpTarget, SshAuth,
     SshTarget, VagrantTarget, WslTarget,

@@ -11,6 +11,8 @@ const COMPONENT: &str = "PhpProjectSharedConfiguration";
 const INTERPRETER_COMPONENT: &str = "PhpInterpreterSelection";
 const INCLUDE_PATH_COMPONENT: &str = "PhpIncludePathManager";
 const RUNTIME_COMPONENT: &str = "PhpRuntimeConfiguration";
+const SERVERS_COMPONENT: &str = "PhpServers";
+const DEBUG_COMPONENT: &str = "PhpDebugGeneral";
 /// Prefix of include-path entries inside the project.
 pub const PROJECT_DIR_MACRO: &str = "$PROJECT_DIR$";
 
@@ -105,7 +107,98 @@ pub struct PhpProjectSettings {
     /// PHP Runtime overrides: extension → enabled. Extensions without an
     /// override follow detection (interpreter `php -m`, composer `ext-*`).
     pub extensions: BTreeMap<String, bool>,
+    /// Settings › PHP › Servers.
+    pub servers: Vec<PhpServer>,
+    /// Settings › PHP › Debug.
+    pub debug: PhpDebugSettings,
     document: Element,
+}
+
+/// The debugger extension a server uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PhpServerDebugger {
+    #[default]
+    Xdebug,
+    ZendDebugger,
+}
+
+/// A web server the IDE debugs (Settings › PHP › Servers). Its `name` is
+/// the `serverName` of `PHP_IDE_CONFIG`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhpServer {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub debugger: PhpServerDebugger,
+    pub use_path_mappings: bool,
+    /// `(local, remote)`; local may start with `$PROJECT_DIR$`.
+    pub mappings: Vec<(String, String)>,
+}
+
+impl PhpServer {
+    /// The path mappings with `$PROJECT_DIR$` expanded.
+    pub fn path_mappings(&self, project_root: &Path) -> Vec<super::remote::PathMapping> {
+        if !self.use_path_mappings {
+            return Vec::new();
+        }
+        self.mappings
+            .iter()
+            .filter(|(local, remote)| !local.trim().is_empty() && !remote.trim().is_empty())
+            .map(|(local, remote)| {
+                let local = match local.strip_prefix(PROJECT_DIR_MACRO) {
+                    Some(rest) => project_root.join(rest.trim_start_matches(['/', '\\'])),
+                    None => PathBuf::from(local),
+                };
+                super::remote::PathMapping::new(local, remote.trim())
+            })
+            .collect()
+    }
+
+    /// Whether this server is the one a request reports.
+    pub fn matches(
+        &self,
+        server_name: Option<&str>,
+        host: Option<&str>,
+        port: Option<u16>,
+    ) -> bool {
+        if let Some(name) = server_name {
+            return self.name == name;
+        }
+        host.is_some_and(|h| h.eq_ignore_ascii_case(&self.host))
+            && port.is_none_or(|p| p == self.port || self.port == 0)
+    }
+}
+
+/// Settings › PHP › Debug.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhpDebugSettings {
+    /// Xdebug ports (`9003`, plus `9000` for Xdebug 2).
+    pub xdebug_ports: Vec<u16>,
+    pub break_at_first_line: bool,
+    pub force_break_no_mapping: bool,
+    pub force_break_outside_project: bool,
+    pub ignore_unregistered: bool,
+    pub notify_not_paused: bool,
+    pub resolve_breakpoints: bool,
+    pub max_connections: usize,
+    /// Accept connections from other hosts (Docker, VMs, remote servers).
+    pub accept_external: bool,
+}
+
+impl Default for PhpDebugSettings {
+    fn default() -> Self {
+        Self {
+            xdebug_ports: vec![9003],
+            break_at_first_line: false,
+            force_break_no_mapping: true,
+            force_break_outside_project: true,
+            ignore_unregistered: false,
+            notify_not_paused: true,
+            resolve_breakpoints: true,
+            max_connections: 5,
+            accept_external: true,
+        }
+    }
 }
 
 impl Default for PhpProjectSettings {
@@ -116,6 +209,8 @@ impl Default for PhpProjectSettings {
             interpreter: None,
             include_path: Vec::new(),
             extensions: BTreeMap::new(),
+            servers: Vec::new(),
+            debug: PhpDebugSettings::default(),
             document: Element::new("project"),
         }
     }
@@ -196,6 +291,64 @@ impl PhpProjectSettings {
                 })
                 .collect();
         }
+        if let Some(component) = settings.document.component(SERVERS_COMPONENT) {
+            settings.servers = component
+                .children
+                .iter()
+                .filter(|c| c.name == "servers")
+                .flat_map(|c| &c.children)
+                .filter(|c| c.name == "server")
+                .map(|c| PhpServer {
+                    name: c.attr("name").unwrap_or_default().to_string(),
+                    host: c.attr("host").unwrap_or_default().to_string(),
+                    port: c.attr("port").and_then(|p| p.parse().ok()).unwrap_or(80),
+                    debugger: if c.attr("debugger") == Some("Zend Debugger") {
+                        PhpServerDebugger::ZendDebugger
+                    } else {
+                        PhpServerDebugger::Xdebug
+                    },
+                    use_path_mappings: c.attr("use_path_mappings") == Some("true"),
+                    mappings: c
+                        .children
+                        .iter()
+                        .filter(|m| m.name == "path_mappings")
+                        .flat_map(|m| &m.children)
+                        .filter(|m| m.name == "mapping")
+                        .map(|m| {
+                            (
+                                m.attr("local-root").unwrap_or_default().to_string(),
+                                m.attr("remote-root").unwrap_or_default().to_string(),
+                            )
+                        })
+                        .collect(),
+                })
+                .collect();
+        }
+        if let Some(c) = settings.document.component(DEBUG_COMPONENT) {
+            let d = &mut settings.debug;
+            if let Some(ports) = c.attr("xdebug_debug_ports") {
+                let ports: Vec<u16> = ports
+                    .split(',')
+                    .filter_map(|p| p.trim().parse().ok())
+                    .filter(|p| *p != 0)
+                    .collect();
+                if !ports.is_empty() {
+                    d.xdebug_ports = ports;
+                }
+            }
+            let flag = |key: &str, default: bool| c.attr(key).map_or(default, |v| v == "true");
+            d.break_at_first_line = flag("break_at_first_line", d.break_at_first_line);
+            d.force_break_no_mapping = flag("force_break_no_mapping", d.force_break_no_mapping);
+            d.force_break_outside_project =
+                flag("force_break_outside_project", d.force_break_outside_project);
+            d.ignore_unregistered = flag("ignore_unregistered", d.ignore_unregistered);
+            d.notify_not_paused = flag("notify_not_paused", d.notify_not_paused);
+            d.resolve_breakpoints = flag("resolve_breakpoints", d.resolve_breakpoints);
+            d.accept_external = flag("accept_external", d.accept_external);
+            if let Some(n) = c.attr("max_connections").and_then(|n| n.parse().ok()) {
+                d.max_connections = n;
+            }
+        }
         Some(settings)
     }
 
@@ -250,6 +403,66 @@ impl PhpProjectSettings {
             let component = document.component_mut(RUNTIME_COMPONENT);
             component.children.retain(|c| c.name != "extensions");
             component.children.push(list);
+        }
+        if self.servers.is_empty() {
+            remove(&mut document, SERVERS_COMPONENT);
+        } else {
+            let mut list = Element::new("servers");
+            for server in &self.servers {
+                let mut entry = Element::new("server");
+                entry.set_attr("name", &server.name);
+                entry.set_attr("host", &server.host);
+                entry.set_attr("port", &server.port.to_string());
+                entry.set_attr(
+                    "debugger",
+                    match server.debugger {
+                        PhpServerDebugger::Xdebug => "Xdebug",
+                        PhpServerDebugger::ZendDebugger => "Zend Debugger",
+                    },
+                );
+                entry.set_attr(
+                    "use_path_mappings",
+                    if server.use_path_mappings {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                );
+                if !server.mappings.is_empty() {
+                    let mut mappings = Element::new("path_mappings");
+                    for (local, remote) in &server.mappings {
+                        let mut mapping = Element::new("mapping");
+                        mapping.set_attr("local-root", local);
+                        mapping.set_attr("remote-root", remote);
+                        mappings.children.push(mapping);
+                    }
+                    entry.children.push(mappings);
+                }
+                list.children.push(entry);
+            }
+            let component = document.component_mut(SERVERS_COMPONENT);
+            component.children.retain(|c| c.name != "servers");
+            component.children.push(list);
+        }
+        if self.debug == PhpDebugSettings::default() {
+            remove(&mut document, DEBUG_COMPONENT);
+        } else {
+            let d = &self.debug;
+            let c = document.component_mut(DEBUG_COMPONENT);
+            let ports: Vec<String> = d.xdebug_ports.iter().map(u16::to_string).collect();
+            c.set_attr("xdebug_debug_ports", &ports.join(","));
+            let b = |v: bool| if v { "true" } else { "false" };
+            c.set_attr("break_at_first_line", b(d.break_at_first_line));
+            c.set_attr("force_break_no_mapping", b(d.force_break_no_mapping));
+            c.set_attr(
+                "force_break_outside_project",
+                b(d.force_break_outside_project),
+            );
+            c.set_attr("ignore_unregistered", b(d.ignore_unregistered));
+            c.set_attr("notify_not_paused", b(d.notify_not_paused));
+            c.set_attr("resolve_breakpoints", b(d.resolve_breakpoints));
+            c.set_attr("accept_external", b(d.accept_external));
+            c.set_attr("max_connections", &d.max_connections.to_string());
         }
         let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         document.write(&mut out, 0);
@@ -520,6 +733,46 @@ fn parse_tag(text: &str) -> Option<(Element, bool, &str)> {
         let value_end = rest[1..].find(quote)? + 1;
         element.attrs.push((key, unescape(&rest[1..value_end])));
         rest = &rest[value_end + 1..];
+    }
+}
+
+#[cfg(test)]
+mod debug_settings_tests {
+    use super::*;
+
+    #[test]
+    fn servers_and_debug_settings_round_trip() {
+        let mut settings = PhpProjectSettings::default();
+        settings.servers.push(PhpServer {
+            name: "docker".into(),
+            host: "localhost".into(),
+            port: 8080,
+            debugger: PhpServerDebugger::Xdebug,
+            use_path_mappings: true,
+            mappings: vec![("$PROJECT_DIR$".into(), "/var/www/html".into())],
+        });
+        settings.debug.xdebug_ports = vec![9003, 9000];
+        settings.debug.break_at_first_line = true;
+        settings.debug.max_connections = 2;
+        let xml = settings.to_xml();
+        assert!(
+            xml.contains("PhpServers") && xml.contains("remote-root=\"/var/www/html\""),
+            "{xml}"
+        );
+        let back = PhpProjectSettings::from_xml(&xml).unwrap();
+        assert_eq!(back.servers, settings.servers);
+        assert_eq!(back.debug, settings.debug);
+        let mappings = back.servers[0].path_mappings(Path::new("/home/u/app"));
+        assert_eq!(mappings[0].local, PathBuf::from("/home/u/app"));
+        assert_eq!(mappings[0].remote, "/var/www/html");
+        assert!(back.servers[0].matches(Some("docker"), None, None));
+        assert!(!back.servers[0].matches(Some("other"), Some("localhost"), Some(8080)));
+        assert!(back.servers[0].matches(None, Some("LOCALHOST"), Some(8080)));
+        assert!(!back.servers[0].matches(None, Some("localhost"), Some(80)));
+        // Defaults are not written.
+        assert!(!PhpProjectSettings::default()
+            .to_xml()
+            .contains("PhpDebugGeneral"));
     }
 }
 
