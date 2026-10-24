@@ -76,7 +76,17 @@ pub struct ComposerPanel {
     exe_status: Option<String>,
     download_rx: Rx<PathBuf>,
     packagist: Packagist,
+    /// The project is trusted. Untrusted projects never run Composer (it
+    /// loads the project's plugins and scripts, and the selected executable
+    /// may be a project-local `composer.phar`): no `outdated`, `audit` or
+    /// version check. Reading `composer.json` / `composer.lock`, Packagist
+    /// and OSV lookups still work.
+    trusted: bool,
 }
+
+/// Why a Composer process does not start in an untrusted project.
+pub const UNTRUSTED: &str =
+    "Safe mode: Composer does not run in an untrusted project (File → Trust Project)";
 
 fn stamp(path: &Path) -> Option<std::time::SystemTime> {
     path.metadata().ok()?.modified().ok()
@@ -110,6 +120,7 @@ impl ComposerPanel {
             project: root.map(Path::to_path_buf),
             settings: root.map(ComposerSettings::load).unwrap_or_default(),
             launcher: self.launcher.take(),
+            trusted: self.trusted,
             show_transitive: true,
             ..Default::default()
         };
@@ -124,6 +135,23 @@ impl ComposerPanel {
     pub fn executable(&self) -> Option<ComposerExecutable> {
         let root = self.project.as_deref()?;
         self.settings.executable(root, self.launcher.clone())
+    }
+
+    /// Marks the bound project trusted or not; becoming trusted reloads the
+    /// lists (the outdated check runs Composer).
+    pub fn set_trusted(&mut self, trusted: bool) {
+        if self.trusted == trusted {
+            return;
+        }
+        self.trusted = trusted;
+        if trusted {
+            self.refresh();
+        }
+    }
+
+    /// [`Self::executable`] when the panel may run it: only in a trusted project.
+    fn runnable(&self) -> Option<ComposerExecutable> {
+        self.trusted.then(|| self.executable()).flatten()
     }
 
     fn files(&self) -> Vec<PathBuf> {
@@ -149,7 +177,7 @@ impl ComposerPanel {
             composer::project_packages(&r).map_err(|e| format!("{e:#}"))
         }));
         if root.join("composer.lock").is_file() {
-            if let Some(exe) = self.executable() {
+            if let Some(exe) = self.runnable() {
                 self.outdated_rx = Some(spawn(move || {
                     let (_, out, err) = exe
                         .run(&root, &ComposerAction::Outdated { direct: false }.args())
@@ -184,8 +212,13 @@ impl ComposerPanel {
             self.audit_status = Some("No composer.lock: run Install first".into());
             return;
         }
-        let exe = self.executable();
-        self.audit_status = Some("Checking composer.lock (OSV, composer audit)…".into());
+        // Untrusted: OSV only, without `composer audit`.
+        let exe = self.runnable();
+        self.audit_status = Some(if exe.is_some() {
+            "Checking composer.lock (OSV, composer audit)…".into()
+        } else {
+            "Checking composer.lock (OSV)…".into()
+        });
         self.audit_rx = Some(spawn(move || {
             composer::check_project(&root, exe.as_ref(), true).map_err(|e| format!("{e:#}"))
         }));
@@ -563,7 +596,9 @@ impl ComposerPanel {
                     self.download_rx = Some(spawn(move || composer::download_phar(&dir).map_err(|e| format!("{e:#}"))));
                 }
                 if ui.add_enabled(self.exe_check_rx.is_none(), egui::Button::new("Test")).on_hover_text("composer --version").clicked() {
-                    if let Some(exe) = self.executable() {
+                    if !self.trusted {
+                        self.exe_status = Some(UNTRUSTED.into());
+                    } else if let Some(exe) = self.executable() {
                         let dir = root.to_path_buf();
                         self.exe_check_rx = Some(spawn(move || exe.version(&dir).map_err(|e| format!("{e:#}"))));
                     } else {
@@ -1011,6 +1046,36 @@ impl ComposerPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn untrusted_projects_never_start_composer_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("composer.json"), "{}").unwrap();
+        std::fs::write(dir.path().join("composer.lock"), r#"{"packages": []}"#).unwrap();
+        ComposerSettings {
+            executable: ComposerChoice::Executable {
+                path: dir.path().join("vendor/bin/composer"),
+            },
+            ..Default::default()
+        }
+        .save(dir.path())
+        .unwrap();
+        let mut panel = ComposerPanel::default();
+        panel.set_project(Some(dir.path()), None);
+        assert!(panel.executable().is_some());
+        assert!(panel.runnable().is_none());
+        // No `composer outdated`, and the audit is OSV-only.
+        assert!(panel.outdated_rx.is_none());
+        panel.check_vulnerabilities();
+        assert_eq!(
+            panel.audit_status.as_deref(),
+            Some("Checking composer.lock (OSV)…")
+        );
+        // Trusting the project starts the outdated check with that executable.
+        panel.set_trusted(true);
+        assert!(panel.outdated_rx.is_some());
+        assert!(panel.runnable().is_some());
+    }
 
     #[test]
     fn binds_to_a_project_and_lists_its_packages() {

@@ -26,6 +26,16 @@ pub enum TemplateContext {
     JavaScript,
     Django,
     Any,
+    /// Anywhere in PHP code (statement, expression or class member).
+    Php,
+    PhpStatement,
+    PhpExpression,
+    /// Directly inside a class, interface, trait or enum body.
+    PhpClassMember,
+    PhpComment,
+    PhpString,
+    /// Inside a `/** … */` PHPDoc comment.
+    PhpDoc,
 }
 
 impl TemplateContext {
@@ -38,6 +48,13 @@ impl TemplateContext {
                 TemplateContext::Statement
                     | TemplateContext::Module
                     | TemplateContext::ClassBody
+                    | TemplateContext::Any
+            ),
+            TemplateContext::Php => matches!(
+                at,
+                TemplateContext::PhpStatement
+                    | TemplateContext::PhpExpression
+                    | TemplateContext::PhpClassMember
                     | TemplateContext::Any
             ),
             other => other == at || at == TemplateContext::Any,
@@ -161,6 +178,8 @@ pub struct ExpandContext {
     pub clipboard: Option<String>,
     /// 1-based line number of the caret.
     pub line_number: usize,
+    /// Enclosing PHP namespace (`phpNamespace()`).
+    pub namespace: Option<String>,
 }
 
 /// Result of expanding a template.
@@ -297,8 +316,15 @@ pub(crate) fn eval_expression(
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default(),
-        "className" | "pyClassName" => ctx.class_name.clone()?,
-        "methodName" | "functionName" | "pyFunctionName" => ctx.function_name.clone()?,
+        "className" | "pyClassName" | "phpClassName" => ctx.class_name.clone()?,
+        "methodName" | "functionName" | "pyFunctionName" | "phpFunctionName" | "phpMethodName" => {
+            ctx.function_name.clone()?
+        }
+        "phpNamespace" => ctx.namespace.clone()?,
+        // Variables in scope and element types need code insight (phase 4):
+        // the template variable's default applies.
+        "phpVar" | "phpCollectionVar" | "phpElementType" => return None,
+        "phpSuggestVariableName" => crate::php_live::singular_variable_name(&arg(0)?),
         "clipboard" => ctx.clipboard.clone()?,
         "lineNumber" => ctx.line_number.to_string(),
         "suggestVariableName" | "pyVariableName" => arg(0).unwrap_or_else(|| "item".into()),
@@ -881,18 +907,25 @@ static BUILTIN: Lazy<Vec<LiveTemplate>> = Lazy::new(|| {
 
 /// PyCharm's bundled Python live templates.
 pub fn builtin_templates() -> Vec<LiveTemplate> {
-    BUILTIN.clone()
+    ALL_BUILTIN.clone()
 }
+
+/// The Python templates followed by the bundled PHP ones.
+static ALL_BUILTIN: Lazy<Vec<LiveTemplate>> = Lazy::new(|| {
+    let mut all = BUILTIN.clone();
+    all.extend(crate::php_live::php_live_templates());
+    all
+});
 
 /// Looks up a bundled template by abbreviation.
 pub fn find(abbrev: &str) -> Option<&'static LiveTemplate> {
-    BUILTIN.iter().find(|t| t.abbreviation == abbrev)
+    ALL_BUILTIN.iter().find(|t| t.abbreviation == abbrev)
 }
 
 /// Bundled templates whose abbreviation starts with `prefix` and that apply
 /// in `context`.
 pub fn matching(prefix: &str, context: TemplateContext) -> Vec<&'static LiveTemplate> {
-    BUILTIN
+    ALL_BUILTIN
         .iter()
         .filter(|t| t.abbreviation.starts_with(prefix) && t.applies_in(context))
         .collect()
@@ -965,7 +998,9 @@ static SURROUND: Lazy<Vec<LiveTemplate>> = Lazy::new(|| {
 
 /// Surround-with templates (Ctrl+Alt+T).
 pub fn surround_templates() -> Vec<LiveTemplate> {
-    SURROUND.clone()
+    let mut all = SURROUND.clone();
+    all.extend(crate::php_live::php_surround_templates());
+    all
 }
 
 /// Loads user templates from a JSON file (an empty list if missing/invalid).
@@ -999,6 +1034,7 @@ mod tests {
             user: "ada".into(),
             clipboard: Some("clip".into()),
             line_number: 7,
+            namespace: None,
         }
     }
 

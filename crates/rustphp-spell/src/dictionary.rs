@@ -20,9 +20,9 @@ const MAX_QUERY_LEN: usize = 64;
 /// A set of known words.
 ///
 /// [`Dictionary::bundled`] knows about 370,000 English words (from
-/// dwyl/english-words), the identifier vocabulary of the Python standard
-/// library (from typeshed), programming jargon, and Python keywords and
-/// builtins. User and project words come on top
+/// dwyl/english-words), the identifier vocabulary of PHP's core and extension
+/// API (from rustphp/rustphp-stubs), programming jargon, and Python
+/// keywords and builtins. User and project words come on top
 /// ([`with_user_words`](Self::with_user_words), [`add_word`](Self::add_word)).
 ///
 /// Cloning is cheap apart from the user words: the bundled list is shared,
@@ -267,7 +267,7 @@ mod tests {
             assert!(!d.contains(w), "{w:?}");
         }
         // Misspellings that the source list has are dropped, including `creat`
-        // (which typeshed's `O_CREAT` would bring back).
+        // (which an API constant such as `O_CREAT` would bring back).
         for w in [
             "creat",
             "formating",

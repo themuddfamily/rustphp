@@ -365,7 +365,8 @@ pub fn builtin_templates() -> Vec<FileTemplate> {
     let py = |name: &str, file: &str, body: &str, desc: &str| {
         FileTemplate::new(name, "py", file, &format!("{HEADER_LINE}{body}"), desc)
     };
-    vec![
+    let mut out = crate::php_file::php_templates();
+    out.extend([
         py("Python File", "script", "\"\"\"${NAME}.\n\nCreated on ${DATE}.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n", "A Python module with a main() function"),
         py("Python Unit Test", "test_something", "import unittest\n\n\nclass ${CLASS_NAME}(unittest.TestCase):\n    def test_something(self) -> None:\n        self.assertEqual(True, True)  # add assertion here\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n", "A unittest.TestCase"),
         py("Python pytest", "test_something", "import pytest\n\n\ndef test_something() -> None:\n    assert True\n", "A pytest test module"),
@@ -385,20 +386,23 @@ pub fn builtin_templates() -> Vec<FileTemplate> {
         FileTemplate::new("Dockerfile", "", "Dockerfile", "#parse(\"File Header.py\")\nFROM python:3.12-slim\n\nWORKDIR /app\nCOPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt\nCOPY . .\n\nCMD [\"python\", \"main.py\"]\n", "A Docker image for the project"),
         FileTemplate::new(".dockerignore", "", ".dockerignore", ".git\n.gitignore\n.dockerignore\nDockerfile*\n**/__pycache__\n**/*.py[cod]\n.venv\nvenv\n.env\n.pytest_cache\n.mypy_cache\n.ruff_cache\n.coverage\nhtmlcov\nbuild\ndist\n*.egg-info\n.idea\n.rustphp\n*.md\n!README.md\n", "Files kept out of the Docker build context"),
         FileTemplate::new(".gitignore", "", ".gitignore", &format!("__pycache__/\n*.py[cod]\n.venv/\nvenv/\n.env\nbuild/\ndist/\n*.egg-info/\n.pytest_cache/\n.mypy_cache/\n.coverage\nhtmlcov/\n.idea/\n{GITIGNORE_RUSTPHP}"), "Files Git should not track"),
-        FileTemplate::new(".editorconfig", "", ".editorconfig", "root = true\n\n[*]\ncharset = utf-8\nend_of_line = lf\ninsert_final_newline = true\ntrim_trailing_whitespace = true\n\n[*.py]\nindent_style = space\nindent_size = 4\nmax_line_length = 88\n", "EditorConfig code style"),
-    ]
+        FileTemplate::new(".editorconfig", "", ".editorconfig", "root = true\n\n[*]\ncharset = utf-8\nend_of_line = lf\ninsert_final_newline = true\ntrim_trailing_whitespace = true\n\n[*.py]\nindent_style = space\nindent_size = 4\nmax_line_length = 88\n\n[*.php]\nindent_style = space\nindent_size = 4\n", "EditorConfig code style"),
+    ]);
+    out
 }
 
 /// The builtin includes: *File Header* (the copyright notice when Settings ›
-/// Editor › Code Style › "Add to new Python files" is on).
+/// Editor › Code Style › "Add copyright to new file headers" is on).
 pub fn builtin_includes() -> Vec<FileTemplate> {
-    vec![FileTemplate::new(
+    let mut out = vec![FileTemplate::new(
         FILE_HEADER,
         "py",
         "",
         "#if (${COPYRIGHT})\n${COPYRIGHT}\n\n#end\n",
         "Included by #parse(\"File Header.py\") at the top of new files",
-    )]
+    )];
+    out.extend(crate::php_file::php_includes());
+    out
 }
 
 /// Variables offered to templates: `(name, description)`.
@@ -433,6 +437,16 @@ pub const VARIABLES: &[(&str, &str)] = &[
         "Copyright notice as a comment (empty unless Code Style › Add to new files is on)",
     ),
     ("DS", "A dollar sign"),
+    (
+        "NAMESPACE",
+        "PHP namespace of the directory from its PSR-4 root (App\\Http; empty in the global namespace)",
+    ),
+    ("PARENT", "PHP parent class (New PHP Class)"),
+    ("INTERFACES", "PHP interfaces, comma separated (New PHP Class)"),
+    ("BACKED_TYPE", "Backing type of a PHP enum: string or int"),
+    ("TYPE_HINT", "PHP type of the generated element (code templates)"),
+    ("STATIC", "\"static\" for static members (code templates)"),
+    ("FIELD_NAME", "Field name of a generated getter or setter (code templates)"),
 ];
 
 /// What a new file's variables are computed from.
@@ -518,6 +532,18 @@ pub fn variables(file: &NewFile, now: chrono::NaiveDateTime) -> BTreeMap<String,
     }
     set("COPYRIGHT", file.copyright.clone().unwrap_or_default());
     set("DS", "$".to_string());
+    // PHP: the caller fills these in (New PHP Class, the PSR-4 namespace).
+    for key in [
+        "NAMESPACE",
+        "PARENT",
+        "INTERFACES",
+        "BACKED_TYPE",
+        "TYPE_HINT",
+        "STATIC",
+        "FIELD_NAME",
+    ] {
+        set(key, String::new());
+    }
     v
 }
 
@@ -1523,7 +1549,7 @@ mod tests {
             "# header by ${USER}\n"
         );
         let menu = set.new_menu();
-        assert_eq!(menu.first().map(String::as_str), Some("Python File"));
+        assert_eq!(menu.first().map(String::as_str), Some("PHP File"));
         assert!(menu.contains(&"Fixture".to_string()));
         // Disabled templates leave the New menu; an IDE store without a project.
         let mut hidden = ide.clone();

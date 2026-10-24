@@ -50,6 +50,8 @@ pub enum ConfigurationType {
     PhpHttpRequest,
     /// PHP Remote Debug: wait for Xdebug connections of a server / IDE key.
     PhpRemoteDebug,
+    PhpUnit,
+    Pest,
 }
 impl ConfigurationType {
     pub const ALL: &'static [Self] = &[
@@ -93,6 +95,8 @@ impl ConfigurationType {
         Self::PhpWebPage,
         Self::PhpHttpRequest,
         Self::PhpRemoteDebug,
+        Self::PhpUnit,
+        Self::Pest,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -136,6 +140,8 @@ impl ConfigurationType {
             Self::PhpWebPage => "PHP Web Page",
             Self::PhpHttpRequest => "PHP HTTP Request (legacy)",
             Self::PhpRemoteDebug => "PHP Remote Debug",
+            Self::PhpUnit => "PHPUnit",
+            Self::Pest => "Pest",
         }
     }
     pub fn is_test(self) -> bool {
@@ -164,7 +170,13 @@ impl ConfigurationType {
                 | Self::PhpWebPage
                 | Self::PhpHttpRequest
                 | Self::PhpRemoteDebug
+                | Self::PhpUnit
+                | Self::Pest
         )
+    }
+    /// PHPUnit / Pest (run in the Test Runner).
+    pub fn is_php_test(self) -> bool {
+        matches!(self, Self::PhpUnit | Self::Pest)
     }
     /// The PHP configuration types (their options live in [`ConfigurationSpec::php`]).
     pub fn is_php(self) -> bool {
@@ -175,6 +187,8 @@ impl ConfigurationType {
                 | Self::PhpWebPage
                 | Self::PhpHttpRequest
                 | Self::PhpRemoteDebug
+                | Self::PhpUnit
+                | Self::Pest
         )
     }
 }
@@ -430,6 +444,8 @@ impl ConfigurationSpec {
                 | ConfigurationType::PhpWebPage
                 | ConfigurationType::PhpHttpRequest
                 | ConfigurationType::PhpRemoteDebug
+                | ConfigurationType::PhpUnit
+                | ConfigurationType::Pest
                 | ConfigurationType::Pytest
                 | ConfigurationType::Unittest
                 | ConfigurationType::Nose
@@ -888,10 +904,12 @@ impl ConfigurationSpec {
                 }
             }
             Compound | PythonDebugServer | AttachProcess | JavaScriptDebug | HttpRequest
-            | PhpWebPage | PhpHttpRequest | PhpRemoteDebug => RunConfigKind::Program {
-                program: PathBuf::new(),
-                args: Vec::new(),
-            },
+            | PhpWebPage | PhpHttpRequest | PhpRemoteDebug | PhpUnit | Pest => {
+                RunConfigKind::Program {
+                    program: PathBuf::new(),
+                    args: Vec::new(),
+                }
+            }
         };
         if self.kind == ConsoleFile {
             result.run_with_console = true;
@@ -1069,6 +1087,43 @@ pub fn php_script_config(script: &Path) -> RunConfig {
         cfg.add_source_roots = false;
     }
     cfg
+}
+/// A temporary PHPUnit / Pest configuration for a test id, file or directory
+/// (relative to `root`), named like rustphp (`CalcTest::testAdd (PHPUnit)`).
+pub fn php_test_config(kind: ConfigurationType, root: &Path, target: &str) -> RunConfig {
+    let mut spec = ConfigurationSpec::new(kind);
+    spec.target = target.to_string();
+    let parts: Vec<&str> = target.split("::").collect();
+    let name = match parts.as_slice() {
+        [file] => Path::new(file)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        [_, rest @ ..] => rest
+            .iter()
+            .map(|part| part.rsplit('\\').next().unwrap_or(part).to_string())
+            .collect::<Vec<_>>()
+            .join("::"),
+        [] => String::new(),
+    };
+    let name = if name.is_empty() {
+        kind.label().to_string()
+    } else {
+        format!("{name} ({})", kind.label())
+    };
+    RunConfig {
+        name,
+        working_dir: Some(root.to_path_buf()),
+        temporary: true,
+        type_options: Some(spec),
+        add_content_roots: false,
+        add_source_roots: false,
+        kind: RunConfigKind::Program {
+            program: PathBuf::new(),
+            args: Vec::new(),
+        },
+        ..Default::default()
+    }
 }
 pub fn new_config(kind: ConfigurationType, root: &Path, names: &[&str]) -> RunConfig {
     let spec = ConfigurationSpec::new(kind);

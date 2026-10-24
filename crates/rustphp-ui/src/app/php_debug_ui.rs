@@ -57,6 +57,8 @@ struct PhpLaunch {
     /// The Run session of the launched process; `None` for PHP Remote Debug
     /// configurations, which wait until listening stops.
     run_session: Option<u64>,
+    /// A PHPUnit / Pest run in the Test Runner: kept while tests run.
+    test_run: bool,
     connections: usize,
 }
 
@@ -179,7 +181,11 @@ impl IdeApp {
             .map(|s| s.id)
             .collect();
         let mut missing = Vec::new();
+        let tests_running = self.test_panel.is_running();
         self.php_debug.launches.retain(|launch| {
+            if launch.test_run {
+                return tests_running;
+            }
             let Some(run_session) = launch.run_session else {
                 return true;
             };
@@ -497,7 +503,7 @@ impl IdeApp {
         // Remote interpreters (Docker, Compose, SSH, WSL, Vagrant) connect back
         // through their host address and map their paths to the project.
         let root = self.project_root();
-        let registry = rustphp_run::php::PhpInterpreterRegistry::load(&root);
+        let registry = self.php_registry();
         let runtime = match cfg
             .type_options
             .as_ref()
@@ -579,10 +585,36 @@ impl IdeApp {
             config: cfg.clone(),
             mappings,
             run_session: Some(run_session),
+            test_run: false,
             connections: 0,
         });
         self.launch_after_workflow(debug_cfg, crate::run_context::RunMode::Run, None);
         true
+    }
+
+    /// Registers a PHPUnit / Pest debug run: its Xdebug connections (by the
+    /// returned IDE key) open debug sessions while the tests run.
+    pub(super) fn register_php_test_debug(&mut self, name: &str) -> String {
+        self.php_debug.next_key += 1;
+        let key = format!(
+            "RUSTPHP-TEST-{}-{}",
+            std::process::id(),
+            self.php_debug.next_key
+        );
+        self.php_debug.launches.retain(|l| !l.test_run);
+        self.php_debug.launches.push(PhpLaunch {
+            key: key.clone(),
+            name: name.to_string(),
+            config: RunConfig {
+                name: name.to_string(),
+                ..RunConfig::default()
+            },
+            mappings: Vec::new(),
+            run_session: None,
+            test_run: true,
+            connections: 0,
+        });
+        key
     }
 
     /// PHP Remote Debug: listen and route connections with the configured
@@ -612,6 +644,7 @@ impl IdeApp {
                 config: cfg.clone(),
                 mappings,
                 run_session: None,
+                test_run: false,
                 connections: 0,
             });
             self.set_status(format!(

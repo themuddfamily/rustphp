@@ -241,7 +241,11 @@ impl PhpLanguageServer {
                 }
                 options
             }
-            Engine::Phpactor => self.phpactor_options(),
+            Engine::Phpactor => {
+                let mut options = self.phpactor_options();
+                options["indexer.index_path"] = json!(storage);
+                options
+            }
             Engine::Native | Engine::Off => json!({}),
         };
         if let (Some(target), Some(extra)) =
@@ -330,6 +334,7 @@ mod fixtures {
         let init = settings.initialization_options("/cache", Some("ignored"));
         assert_eq!(init["language_server_phpstan.enabled"], true);
         assert_eq!(init["indexer.stub_paths"][0], "/opt/lib");
+        assert_eq!(init["indexer.index_path"], "/cache");
         assert!(init.get("licenceKey").is_none());
     }
     #[test]

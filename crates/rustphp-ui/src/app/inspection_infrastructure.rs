@@ -737,6 +737,23 @@ impl IdeApp {
                     policy.apply(&path, &mut problems);
                 }
                 problems
+            } else if language == Language::Php {
+                let text = self.tabs[index].state.doc.text();
+                let mut problems = Vec::new();
+                if let Some(dictionary) = inputs.dictionary.as_deref() {
+                    problems.extend(rustphp_analysis::file_analysis::spelling_problems(
+                        &rustphp_spell::check_php(
+                            &text,
+                            dictionary,
+                            rustphp_spell::CheckOptions::default(),
+                        ),
+                        rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly,
+                    ));
+                }
+                if let Some(policy) = &inputs.inspections.policy {
+                    policy.apply(&path, &mut problems);
+                }
+                problems
             } else {
                 continue;
             };

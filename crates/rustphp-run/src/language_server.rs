@@ -270,7 +270,7 @@ pub fn client_capabilities() -> Value {
         "workspace": {
             "workspaceFolders": true,
             "configuration": true,
-            "applyEdit": false,
+            "applyEdit": true,
             "symbol": {"symbolKind": {"valueSet": symbol_kinds}},
             "semanticTokens": {"refreshSupport": false},
             "inlayHint": {"refreshSupport": false}

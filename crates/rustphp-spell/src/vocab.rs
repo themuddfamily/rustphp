@@ -1,5 +1,5 @@
-//! Built-in vocabulary that is never reported: programming jargon, Python
-//! keywords and builtins, dunder names, and tool directives in comments.
+//! Built-in vocabulary that is never reported: programming jargon (PHP and
+//! Python), Python keywords and builtins, dunder names, and tool directives in comments.
 
 use std::sync::OnceLock;
 
@@ -42,6 +42,15 @@ const PROGRAMMING_JARGON: &[&str] = &[
     "scrapy", "seaborn", "setuptools", "sklearn", "sphinx", "sqlalchemy", "starlette", "sympy",
     "tensorflow", "tkinter", "tomli", "torch", "tox", "ttk", "ujson", "uvicorn", "xarray", "yapf",
     "autoflake", "autoreload", "huggingface", "pylance", "pyupgrade",
+    // PHP language, PHPDoc and ecosystem
+    "autoload", "autoloader", "autoloading", "autowire", "autowiring", "behat", "blade",
+    "codeception", "composer", "dbgp", "doctrine", "elseif", "eloquent", "endfor",
+    "endforeach", "endif", "endswitch", "enddeclare", "endwhile", "foreach", "heredoc",
+    "heredocs", "infection", "insteadof", "intelephense", "isset", "laravel", "mixin", "mixins", "nowdoc",
+    "nowdocs", "nullable", "opcache", "packagist", "pecl", "pest", "phar", "phars", "phpactor",
+    "phpcbf", "phpcs", "phpdoc", "phpdocs", "phpmd", "phpstan", "phpt", "phpunit", "phtml",
+    "psalm", "psr", "readonly", "rector", "stdclass", "symfony", "twig", "unset", "xdebug",
+    "yii", "zend",
     // Editors, platforms and languages
     "bash", "cargo", "clang", "cmake", "csharp", "dockerfile", "emacs", "gcc", "github", "gitlab",
     "golang", "intellij", "java", "javascript", "rustphp", "jdk", "jre", "jvm", "kotlin", "linux",
