@@ -1086,6 +1086,8 @@ pub struct IdeApp {
     background_status: Vec<std::sync::mpsc::Receiver<String>>,
     /// Persistent symbol indexes of the project and its interpreter's libraries.
     symbol_indexes: crate::symbol_index::SymbolIndexes,
+    /// The project's PHP symbol index (autoload roots, stubs, Phar archives).
+    php_index: crate::php_index::PhpIndexService,
     /// Actions refused or queued while the indexes are built (dumb mode).
     dumb_mode: crate::dumb_mode::DumbMode,
     learn_seen_version: Option<u64>,
@@ -1425,6 +1427,7 @@ impl IdeApp {
             project_navigation: Default::default(),
             project_view: Default::default(),
             symbol_indexes: Default::default(),
+            php_index: Default::default(),
             dumb_mode: Default::default(),
             updates: Default::default(),
             help_workspace: Default::default(),

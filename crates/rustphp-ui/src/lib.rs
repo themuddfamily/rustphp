@@ -73,6 +73,7 @@ pub mod other_vcs_panel;
 pub mod packages_panel;
 pub mod parsed_field;
 mod performance_trace;
+pub mod php_index;
 pub mod plugin_host;
 pub mod profiler_panel;
 pub mod progress_ui;

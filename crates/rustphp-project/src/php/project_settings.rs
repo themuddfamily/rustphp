@@ -107,6 +107,9 @@ pub struct PhpProjectSettings {
     /// PHP Runtime overrides: extension → enabled. Extensions without an
     /// override follow detection (interpreter `php -m`, composer `ext-*`).
     pub extensions: BTreeMap<String, bool>,
+    /// Custom stub directories (PHP Runtime › Stubs): absolute, or
+    /// `$PROJECT_DIR$/…`. Indexed like the bundled stubs, always enabled.
+    pub stub_dirs: Vec<String>,
     /// Settings › PHP › Servers.
     pub servers: Vec<PhpServer>,
     /// Settings › PHP › Debug.
@@ -209,6 +212,7 @@ impl Default for PhpProjectSettings {
             interpreter: None,
             include_path: Vec::new(),
             extensions: BTreeMap::new(),
+            stub_dirs: Vec::new(),
             servers: Vec::new(),
             debug: PhpDebugSettings::default(),
             document: Element::new("project"),
@@ -289,6 +293,16 @@ impl PhpProjectSettings {
                         c.attr("enabled") != Some("false"),
                     ))
                 })
+                .collect();
+            settings.stub_dirs = component
+                .children
+                .iter()
+                .filter(|c| c.name == "stub_paths")
+                .flat_map(|c| &c.children)
+                .filter(|c| c.name == "path")
+                .filter_map(|c| c.attr("value"))
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
                 .collect();
         }
         if let Some(component) = settings.document.component(SERVERS_COMPONENT) {
@@ -390,7 +404,7 @@ impl PhpProjectSettings {
             component.children.retain(|c| c.name != "include_path");
             component.children.push(list);
         }
-        if self.extensions.is_empty() {
+        if self.extensions.is_empty() && self.stub_dirs.is_empty() {
             remove(&mut document, RUNTIME_COMPONENT);
         } else {
             let mut list = Element::new("extensions");
@@ -400,9 +414,22 @@ impl PhpProjectSettings {
                 entry.set_attr("enabled", if *enabled { "true" } else { "false" });
                 list.children.push(entry);
             }
+            let mut stubs = Element::new("stub_paths");
+            for path in &self.stub_dirs {
+                let mut entry = Element::new("path");
+                entry.set_attr("value", path);
+                stubs.children.push(entry);
+            }
             let component = document.component_mut(RUNTIME_COMPONENT);
-            component.children.retain(|c| c.name != "extensions");
-            component.children.push(list);
+            component
+                .children
+                .retain(|c| c.name != "extensions" && c.name != "stub_paths");
+            if !self.extensions.is_empty() {
+                component.children.push(list);
+            }
+            if !self.stub_dirs.is_empty() {
+                component.children.push(stubs);
+            }
         }
         if self.servers.is_empty() {
             remove(&mut document, SERVERS_COMPONENT);
@@ -486,19 +513,12 @@ impl PhpProjectSettings {
 
     /// Include path entries as absolute directories.
     pub fn include_path_dirs(&self, project_root: &Path) -> Vec<PathBuf> {
-        self.include_path
-            .iter()
-            .map(|entry| match entry.strip_prefix(PROJECT_DIR_MACRO) {
-                Some(rest) => {
-                    let mut path = project_root.to_path_buf();
-                    for part in rest.split(['/', '\\']).filter(|p| !p.is_empty()) {
-                        path.push(part);
-                    }
-                    path
-                }
-                None => PathBuf::from(entry),
-            })
-            .collect()
+        expand_project_dirs(&self.include_path, project_root)
+    }
+
+    /// Custom stub directories as absolute paths.
+    pub fn stub_dir_paths(&self, project_root: &Path) -> Vec<PathBuf> {
+        expand_project_dirs(&self.stub_dirs, project_root)
     }
 
     /// Adds a directory (stored with `$PROJECT_DIR$` inside the project);
@@ -781,6 +801,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn custom_stub_directories_round_trip_with_the_runtime_component() {
+        let settings = PhpProjectSettings {
+            stub_dirs: vec!["$PROJECT_DIR$/stubs".into(), "/opt/stubs".into()],
+            ..Default::default()
+        };
+        let xml = settings.to_xml();
+        let back = PhpProjectSettings::from_xml(&xml).unwrap();
+        assert_eq!(back.stub_dirs, settings.stub_dirs);
+        assert!(back.extensions.is_empty());
+        assert_eq!(
+            back.stub_dir_paths(Path::new("/p")),
+            [PathBuf::from("/p/stubs"), PathBuf::from("/opt/stubs")]
+        );
+    }
+
+    #[test]
     fn round_trip_preserves_unknown_components() {
         let text = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!-- shared -->
@@ -889,4 +925,21 @@ mod tests {
             "{xml}"
         );
     }
+}
+
+/// `$PROJECT_DIR$/…` entries resolved against the project root.
+fn expand_project_dirs(entries: &[String], project_root: &Path) -> Vec<PathBuf> {
+    entries
+        .iter()
+        .map(|entry| match entry.strip_prefix(PROJECT_DIR_MACRO) {
+            Some(rest) => {
+                let mut path = project_root.to_path_buf();
+                for part in rest.split(['/', '\\']).filter(|p| !p.is_empty()) {
+                    path.push(part);
+                }
+                path
+            }
+            None => PathBuf::from(entry),
+        })
+        .collect()
 }

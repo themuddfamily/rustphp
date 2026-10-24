@@ -304,6 +304,7 @@ impl IdeApp {
                 project.git_refreshed = -100.0;
             }
             self.symbol_indexes.files_changed();
+            self.php_index.files_changed();
             self.after_fs_changes();
             self.reconcile_external_changes();
         }

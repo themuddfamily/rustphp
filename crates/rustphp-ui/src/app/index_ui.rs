@@ -333,6 +333,17 @@ impl IdeApp {
             self.project.as_ref().and_then(|p| p.interpreter.as_ref()),
         );
         self.symbol_indexes.maintain();
+        self.php_index.sync(
+            self.project.as_ref().map(|p| p.root.as_path()),
+            self.project
+                .as_ref()
+                .map(|p| p.tree.excluded.iter().cloned().collect::<Vec<_>>())
+                .unwrap_or_default()
+                .into_iter(),
+        );
+        if self.php_index.maintain(&crate::symbol_index::index_dir()) {
+            self.everywhere.set_php_index(self.php_index.current());
+        }
         crate::performance_trace::mode(self.settings.power_save_mode, self.symbol_indexes.busy());
         self.symbol_indexes.poll();
         // Cheap: the snapshot only shares what the index jobs computed.
@@ -365,7 +376,7 @@ impl IdeApp {
         for pending in self.dumb_mode.take_ready(self.indexes_dumb()) {
             self.replay_after_indexing(pending, ctx);
         }
-        if self.symbol_indexes.busy() {
+        if self.symbol_indexes.busy() || self.php_index.busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
