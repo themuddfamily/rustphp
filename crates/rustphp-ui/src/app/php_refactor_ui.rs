@@ -255,7 +255,9 @@ impl IdeApp {
                     ..base
                 },
                 None => {
-                    self.set_status("Nothing to rename here (library code or no symbol at the caret)");
+                    self.set_status(
+                        "Nothing to rename here (library code or no symbol at the caret)",
+                    );
                     return true;
                 }
             },
