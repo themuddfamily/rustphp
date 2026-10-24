@@ -1,0 +1,915 @@
+//! PHP types (roadmap "Type system"): declared types, PHPDoc types and the
+//! inferred types of expressions share one representation.
+//!
+//! Advanced PHPDoc forms are kept where they matter for inference and member
+//! lookup (generic class types, `array<K, V>` / `list<T>`, shapes,
+//! `class-string<T>`, templates) and folded to their base type otherwise
+//! (`positive-int` → `int`, `non-empty-string` → `string`, literal types →
+//! their base type, `int<0, max>` → `int`).
+
+use std::fmt;
+
+/// A PHP type.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PhpType {
+    /// Unknown or `mixed`.
+    Mixed,
+    Never,
+    Void,
+    Null,
+    Bool,
+    True,
+    False,
+    Int,
+    Float,
+    String,
+    /// `array<K, V>` (`list<T>` has an `int` key); `array` is
+    /// `array<mixed, mixed>`.
+    Array {
+        key: Box<PhpType>,
+        value: Box<PhpType>,
+    },
+    /// `array{a: int, b?: string}`: keys, types and whether a key is optional.
+    Shape(Vec<(String, PhpType, bool)>),
+    /// `iterable<K, V>`.
+    Iterable {
+        key: Box<PhpType>,
+        value: Box<PhpType>,
+    },
+    Callable,
+    Object,
+    Resource,
+    /// A class, interface, trait or enum type with generic arguments
+    /// (`Collection<int, User>`); the name is fully qualified, without `\`.
+    Named { fqn: String, args: Vec<PhpType> },
+    /// `static` / `$this` (late static binding, resolved against the receiver).
+    Static,
+    /// `self` before resolution.
+    SelfType,
+    /// `parent` before resolution.
+    Parent,
+    /// `class-string` / `class-string<T>`.
+    ClassString(Option<Box<PhpType>>),
+    /// A template parameter (`@template T`).
+    Template(String),
+    Union(Vec<PhpType>),
+    Intersection(Vec<PhpType>),
+}
+
+impl PhpType {
+    pub fn named(fqn: impl Into<String>) -> PhpType {
+        PhpType::Named {
+            fqn: fqn.into().trim_start_matches('\\').to_string(),
+            args: Vec::new(),
+        }
+    }
+
+    pub fn array(key: PhpType, value: PhpType) -> PhpType {
+        PhpType::Array {
+            key: Box::new(key),
+            value: Box::new(value),
+        }
+    }
+
+    pub fn mixed_array() -> PhpType {
+        PhpType::array(PhpType::Mixed, PhpType::Mixed)
+    }
+
+    pub fn nullable(inner: PhpType) -> PhpType {
+        PhpType::union([inner, PhpType::Null])
+    }
+
+    /// The union of `types`, flattened, deduplicated and simplified
+    /// (`mixed` absorbs everything, `true|false` is `bool`, a lone member is
+    /// itself, no members is `never`).
+    pub fn union(types: impl IntoIterator<Item = PhpType>) -> PhpType {
+        let mut out: Vec<PhpType> = Vec::new();
+        for t in types {
+            match t {
+                PhpType::Union(inner) => {
+                    for i in inner {
+                        push_unique(&mut out, i);
+                    }
+                }
+                PhpType::Never => {}
+                t => push_unique(&mut out, t),
+            }
+        }
+        if out.contains(&PhpType::Mixed) {
+            return PhpType::Mixed;
+        }
+        if out.contains(&PhpType::Bool) {
+            out.retain(|t| !matches!(t, PhpType::True | PhpType::False));
+        } else if out.contains(&PhpType::True) && out.contains(&PhpType::False) {
+            out.retain(|t| !matches!(t, PhpType::True | PhpType::False));
+            out.push(PhpType::Bool);
+        }
+        match out.len() {
+            0 => PhpType::Never,
+            1 => out.pop().unwrap(),
+            _ => PhpType::Union(out),
+        }
+    }
+
+    /// The members of a union (the type itself otherwise).
+    pub fn members(&self) -> Vec<&PhpType> {
+        match self {
+            PhpType::Union(items) => items.iter().collect(),
+            t => vec![t],
+        }
+    }
+
+    pub fn is_mixed(&self) -> bool {
+        matches!(self, PhpType::Mixed)
+    }
+
+    /// Known: anything but `mixed`.
+    pub fn is_known(&self) -> bool {
+        !self.is_mixed()
+    }
+
+    pub fn is_nullable(&self) -> bool {
+        self.members().iter().any(|t| matches!(t, PhpType::Null | PhpType::Mixed))
+    }
+
+    /// This type without `null`.
+    pub fn without_null(&self) -> PhpType {
+        PhpType::union(self.members().into_iter().filter(|t| **t != PhpType::Null).cloned())
+    }
+
+    /// This type without the members `drop` matches.
+    pub fn without(&self, drop: impl Fn(&PhpType) -> bool) -> PhpType {
+        if self.is_mixed() {
+            return PhpType::Mixed;
+        }
+        PhpType::union(self.members().into_iter().filter(|t| !drop(t)).cloned())
+    }
+
+    /// Without `null` and `false` (a truthy check).
+    pub fn truthy(&self) -> PhpType {
+        self.without(|t| matches!(t, PhpType::Null | PhpType::False | PhpType::Void))
+    }
+
+    /// The class names this type can stand for (for member lookup).
+    pub fn class_names(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        self.collect_classes(&mut out);
+        out
+    }
+
+    fn collect_classes<'a>(&'a self, out: &mut Vec<&'a str>) {
+        match self {
+            PhpType::Named { fqn, .. } => out.push(fqn),
+            PhpType::Union(items) | PhpType::Intersection(items) => {
+                for t in items {
+                    t.collect_classes(out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The element type when iterating (`foreach`): `(key, value)`.
+    pub fn iteration(&self) -> (PhpType, PhpType) {
+        match self {
+            PhpType::Array { key, value } | PhpType::Iterable { key, value } => {
+                ((**key).clone(), (**value).clone())
+            }
+            PhpType::Shape(fields) => (
+                PhpType::union(fields.iter().map(|_| PhpType::String)),
+                PhpType::union(fields.iter().map(|(_, t, _)| t.clone())),
+            ),
+            PhpType::Union(items) => {
+                let (keys, values): (Vec<_>, Vec<_>) = items.iter().map(PhpType::iteration).unzip();
+                (PhpType::union(keys), PhpType::union(values))
+            }
+            _ => (PhpType::Mixed, PhpType::Mixed),
+        }
+    }
+
+    /// The type of `$value[...]`.
+    pub fn element(&self, key: Option<&str>) -> PhpType {
+        match self {
+            PhpType::Array { value, .. } => (**value).clone(),
+            PhpType::Shape(fields) => match key {
+                Some(k) => fields
+                    .iter()
+                    .find(|(name, _, _)| name == k)
+                    .map_or(PhpType::Mixed, |(_, t, _)| t.clone()),
+                None => PhpType::union(fields.iter().map(|(_, t, _)| t.clone())),
+            },
+            PhpType::String => PhpType::String,
+            PhpType::Union(items) => PhpType::union(
+                items
+                    .iter()
+                    .filter(|t| !matches!(t, PhpType::Null))
+                    .map(|t| t.element(key)),
+            ),
+            _ => PhpType::Mixed,
+        }
+    }
+
+    /// Replaces `static`/`self`/`$this` by `class` and template names by
+    /// their bindings.
+    pub fn substitute(&self, class: Option<&PhpType>, bindings: &[(String, PhpType)]) -> PhpType {
+        let sub = |t: &PhpType| t.substitute(class, bindings);
+        match self {
+            PhpType::Static | PhpType::SelfType => class.cloned().unwrap_or(PhpType::Object),
+            PhpType::Template(name) => bindings
+                .iter()
+                .find(|(n, _)| n == name)
+                .map_or_else(|| self.clone(), |(_, t)| t.clone()),
+            PhpType::Array { key, value } => PhpType::array(sub(key), sub(value)),
+            PhpType::Iterable { key, value } => PhpType::Iterable {
+                key: Box::new(sub(key)),
+                value: Box::new(sub(value)),
+            },
+            PhpType::Shape(fields) => PhpType::Shape(
+                fields
+                    .iter()
+                    .map(|(k, t, o)| (k.clone(), sub(t), *o))
+                    .collect(),
+            ),
+            PhpType::Named { fqn, args } => PhpType::Named {
+                fqn: fqn.clone(),
+                args: args.iter().map(sub).collect(),
+            },
+            PhpType::ClassString(Some(t)) => PhpType::ClassString(Some(Box::new(sub(t)))),
+            PhpType::Union(items) => PhpType::union(items.iter().map(sub)),
+            PhpType::Intersection(items) => PhpType::Intersection(items.iter().map(sub).collect()),
+            t => t.clone(),
+        }
+    }
+
+    /// Template names that remain unbound become `mixed` (for display and
+    /// member lookup of results).
+    pub fn erase_templates(&self) -> PhpType {
+        match self {
+            PhpType::Template(_) => PhpType::Mixed,
+            PhpType::Array { key, value } => {
+                PhpType::array(key.erase_templates(), value.erase_templates())
+            }
+            PhpType::Iterable { key, value } => PhpType::Iterable {
+                key: Box::new(key.erase_templates()),
+                value: Box::new(value.erase_templates()),
+            },
+            PhpType::Named { fqn, args } => PhpType::Named {
+                fqn: fqn.clone(),
+                args: args.iter().map(PhpType::erase_templates).collect(),
+            },
+            PhpType::Union(items) => PhpType::union(items.iter().map(PhpType::erase_templates)),
+            t => t.clone(),
+        }
+    }
+}
+
+fn push_unique(out: &mut Vec<PhpType>, t: PhpType) {
+    if !out.contains(&t) {
+        out.push(t);
+    }
+}
+
+impl fmt::Display for PhpType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let list = |f: &mut fmt::Formatter<'_>, items: &[PhpType], sep: &str| -> fmt::Result {
+            for (i, t) in items.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(sep)?;
+                }
+                write!(f, "{t}")?;
+            }
+            Ok(())
+        };
+        match self {
+            PhpType::Mixed => f.write_str("mixed"),
+            PhpType::Never => f.write_str("never"),
+            PhpType::Void => f.write_str("void"),
+            PhpType::Null => f.write_str("null"),
+            PhpType::Bool => f.write_str("bool"),
+            PhpType::True => f.write_str("true"),
+            PhpType::False => f.write_str("false"),
+            PhpType::Int => f.write_str("int"),
+            PhpType::Float => f.write_str("float"),
+            PhpType::String => f.write_str("string"),
+            PhpType::Array { key, value } => {
+                if key.is_mixed() && value.is_mixed() {
+                    f.write_str("array")
+                } else if key.is_mixed() {
+                    write!(f, "array<{value}>")
+                } else {
+                    write!(f, "array<{key}, {value}>")
+                }
+            }
+            PhpType::Shape(fields) => {
+                f.write_str("array{")?;
+                for (i, (k, t, optional)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{k}{}: {t}", if *optional { "?" } else { "" })?;
+                }
+                f.write_str("}")
+            }
+            PhpType::Iterable { key, value } => {
+                if key.is_mixed() && value.is_mixed() {
+                    f.write_str("iterable")
+                } else {
+                    write!(f, "iterable<{key}, {value}>")
+                }
+            }
+            PhpType::Callable => f.write_str("callable"),
+            PhpType::Object => f.write_str("object"),
+            PhpType::Resource => f.write_str("resource"),
+            PhpType::Named { fqn, args } => {
+                write!(f, "\\{fqn}")?;
+                if !args.is_empty() {
+                    f.write_str("<")?;
+                    list(f, args, ", ")?;
+                    f.write_str(">")?;
+                }
+                Ok(())
+            }
+            PhpType::Static => f.write_str("static"),
+            PhpType::SelfType => f.write_str("self"),
+            PhpType::Parent => f.write_str("parent"),
+            PhpType::ClassString(None) => f.write_str("class-string"),
+            PhpType::ClassString(Some(t)) => write!(f, "class-string<{t}>"),
+            PhpType::Template(name) => f.write_str(name),
+            PhpType::Union(items) => list(f, items, "|"),
+            PhpType::Intersection(items) => list(f, items, "&"),
+        }
+    }
+}
+
+/// Resolves class names written in types (declared or PHPDoc) and knows
+/// which names are templates.
+pub trait TypeNames {
+    /// The fully qualified class name for `name` as written.
+    fn resolve_class(&self, name: &str) -> String;
+    /// Whether `name` is a template parameter in scope.
+    fn is_template(&self, _name: &str) -> bool {
+        false
+    }
+}
+
+/// The type for a type keyword or class name as written (`int`, `?` not
+/// included), case-insensitive for keywords.
+pub fn keyword_type(name: &str) -> Option<PhpType> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "mixed" => PhpType::Mixed,
+        "never" | "never-return" | "never-returns" | "no-return" | "noreturn" => PhpType::Never,
+        "void" => PhpType::Void,
+        "null" => PhpType::Null,
+        "bool" | "boolean" => PhpType::Bool,
+        "true" => PhpType::True,
+        "false" => PhpType::False,
+        "int" | "integer" | "positive-int" | "negative-int" | "non-positive-int"
+        | "non-negative-int" | "non-zero-int" | "int-mask" | "int-mask-of" => PhpType::Int,
+        "float" | "double" => PhpType::Float,
+        "string" | "non-empty-string" | "numeric-string" | "literal-string"
+        | "non-falsy-string" | "truthy-string" | "lowercase-string" | "uppercase-string"
+        | "callable-string" | "trait-string" | "interface-string" | "enum-string"
+        | "non-empty-lowercase-string" | "non-empty-literal-string" => PhpType::String,
+        "scalar" => PhpType::union([PhpType::Int, PhpType::Float, PhpType::String, PhpType::Bool]),
+        "numeric" | "number" => PhpType::union([PhpType::Int, PhpType::Float]),
+        "array-key" => PhpType::union([PhpType::Int, PhpType::String]),
+        "array" | "non-empty-array" | "associative-array" => PhpType::mixed_array(),
+        "list" | "non-empty-list" => PhpType::array(PhpType::Int, PhpType::Mixed),
+        "iterable" => PhpType::Iterable {
+            key: Box::new(PhpType::Mixed),
+            value: Box::new(PhpType::Mixed),
+        },
+        "callable" | "pure-callable" | "callable-array" | "callable-object" => PhpType::Callable,
+        "object" => PhpType::Object,
+        "resource" | "closed-resource" | "open-resource" => PhpType::Resource,
+        "static" | "$this" => PhpType::Static,
+        "self" => PhpType::SelfType,
+        "parent" => PhpType::Parent,
+        "class-string" => PhpType::ClassString(None),
+        _ => return None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// PHPDoc type parser
+
+#[derive(Clone, Debug, PartialEq)]
+enum Tok<'a> {
+    Name(&'a str),
+    Punct(char),
+    Arrow,
+    Ellipsis,
+    Str,
+    Num,
+    Var(&'a str),
+}
+
+fn lex(text: &str) -> Vec<Tok<'_>> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+        } else if c == b'.' && b[i..].starts_with(b"...") {
+            out.push(Tok::Ellipsis);
+            i += 3;
+        } else if c == b'-' && b.get(i + 1) == Some(&b'>') {
+            out.push(Tok::Arrow);
+            i += 2;
+        } else if c == b'\'' || c == b'"' {
+            let q = c;
+            i += 1;
+            while i < b.len() && b[i] != q {
+                if b[i] == b'\\' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            i += 1;
+            out.push(Tok::Str);
+        } else if c.is_ascii_digit() || (c == b'-' && b.get(i + 1).is_some_and(u8::is_ascii_digit)) {
+            i += 1;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'.' || b[i] == b'_') {
+                i += 1;
+            }
+            out.push(Tok::Num);
+        } else if c == b'$' {
+            let start = i;
+            i += 1;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] >= 0x80) {
+                i += 1;
+            }
+            out.push(Tok::Var(&text[start..i]));
+        } else if c.is_ascii_alphabetic() || c == b'_' || c == b'\\' || c >= 0x80 {
+            let start = i;
+            while i < b.len()
+                && (b[i].is_ascii_alphanumeric()
+                    || b[i] == b'_'
+                    || b[i] == b'\\'
+                    || b[i] >= 0x80
+                    || (b[i] == b'-' && b.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic())))
+            {
+                i += 1;
+            }
+            out.push(Tok::Name(&text[start..i]));
+        } else {
+            // Advance by one character (UTF-8 safe).
+            let ch = text[i..].chars().next().unwrap();
+            out.push(Tok::Punct(ch));
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// Parses the type at the start of a PHPDoc tag body. Returns the type and
+/// how many bytes of `text` it used (the rest is the variable name and the
+/// description).
+pub fn parse_doc_type(text: &str, names: &dyn TypeNames) -> Option<(PhpType, usize)> {
+    let end = doc_type_end(text)?;
+    let tokens = lex(&text[..end]);
+    let mut p = DocParser {
+        tokens: &tokens,
+        pos: 0,
+        names,
+        depth: 0,
+    };
+    let t = p.union()?;
+    Some((t, end))
+}
+
+/// Parses a whole PHPDoc type string.
+pub fn parse_doc_type_str(text: &str, names: &dyn TypeNames) -> Option<PhpType> {
+    let tokens = lex(text);
+    let mut p = DocParser {
+        tokens: &tokens,
+        pos: 0,
+        names,
+        depth: 0,
+    };
+    p.union()
+}
+
+/// The length of the type expression at the start of a tag body: up to the
+/// first whitespace outside brackets (types such as `array<int, string>` or
+/// `array{a: int}` contain spaces).
+fn doc_type_end(text: &str) -> Option<usize> {
+    let b = text.as_bytes();
+    let mut depth = 0i32;
+    let mut i = 0;
+    let mut quote = None;
+    while i < b.len() {
+        let c = b[i];
+        if let Some(q) = quote {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            if c == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            b'\'' | b'"' => quote = Some(c),
+            b'<' | b'(' | b'{' | b'[' => depth += 1,
+            b'>' if i > 0 && b[i - 1] == b'-' => {}
+            b'>' | b')' | b'}' | b']' => depth -= 1,
+            c if c.is_ascii_whitespace() && depth <= 0 => {
+                // `int | string`, `callable(int): string`: keep going over
+                // operators and a return type.
+                let rest = text[i..].trim_start();
+                if rest.starts_with('|') || rest.starts_with('&') {
+                    i += text[i..].len() - rest.len() + 1;
+                    let after = text[i..].trim_start();
+                    i += text[i..].len() - after.len();
+                    continue;
+                }
+                if i > 0 && (b[i - 1] == b'|' || b[i - 1] == b'&' || b[i - 1] == b':' || b[i - 1] == b',') {
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (i > 0).then_some(i)
+}
+
+struct DocParser<'t, 'a> {
+    tokens: &'t [Tok<'a>],
+    pos: usize,
+    names: &'t dyn TypeNames,
+    depth: u32,
+}
+
+impl<'a> DocParser<'_, 'a> {
+    fn peek(&self) -> Option<Tok<'a>> {
+        self.tokens.get(self.pos).cloned()
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        if self.peek() == Some(Tok::Punct(c)) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn union(&mut self) -> Option<PhpType> {
+        self.depth += 1;
+        if self.depth > 64 {
+            return None;
+        }
+        let mut items = vec![self.intersection()?];
+        while self.eat('|') {
+            items.push(self.intersection()?);
+        }
+        self.depth -= 1;
+        Some(PhpType::union(items))
+    }
+
+    fn intersection(&mut self) -> Option<PhpType> {
+        let first = self.postfix()?;
+        if self.peek() != Some(Tok::Punct('&')) {
+            return Some(first);
+        }
+        let mut items = vec![first];
+        while self.eat('&') {
+            items.push(self.postfix()?);
+        }
+        Some(PhpType::Intersection(items))
+    }
+
+    fn postfix(&mut self) -> Option<PhpType> {
+        let mut t = self.atom()?;
+        while self.peek() == Some(Tok::Punct('[')) && self.tokens.get(self.pos + 1) == Some(&Tok::Punct(']')) {
+            self.pos += 2;
+            t = PhpType::array(PhpType::Mixed, t);
+        }
+        Some(t)
+    }
+
+    fn args(&mut self) -> Option<Vec<PhpType>> {
+        let mut args = Vec::new();
+        if !self.eat('<') {
+            return Some(args);
+        }
+        loop {
+            // `covariant T` / `contravariant T` in generic arguments.
+            if let Some(Tok::Name(n)) = self.peek() {
+                if (n == "covariant" || n == "contravariant")
+                    && matches!(self.tokens.get(self.pos + 1), Some(Tok::Name(_)))
+                {
+                    self.pos += 1;
+                }
+            }
+            if self.eat('*') {
+                args.push(PhpType::Mixed);
+            } else {
+                args.push(self.union()?);
+            }
+            if self.eat('>') {
+                return Some(args);
+            }
+            if !self.eat(',') {
+                return None;
+            }
+        }
+    }
+
+    fn atom(&mut self) -> Option<PhpType> {
+        let tok = self.peek()?;
+        self.pos += 1;
+        match tok {
+            Tok::Punct('?') => Some(PhpType::nullable(self.atom()?)),
+            Tok::Punct('(') => {
+                // `(A|B)` or a conditional type `($x is T ? A : B)`.
+                if matches!(self.peek(), Some(Tok::Var(_))) {
+                    let mut depth = 1;
+                    while let Some(t) = self.peek() {
+                        self.pos += 1;
+                        match t {
+                            Tok::Punct('(') => depth += 1,
+                            Tok::Punct(')') => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    return Some(PhpType::Mixed);
+                }
+                let t = self.union()?;
+                self.eat(')');
+                Some(t)
+            }
+            Tok::Str => Some(PhpType::String),
+            Tok::Num => Some(PhpType::Int),
+            Tok::Var(v) if v == "$this" => Some(PhpType::Static),
+            Tok::Name(name) => self.named(name),
+            _ => None,
+        }
+    }
+
+    fn named(&mut self, name: &'a str) -> Option<PhpType> {
+        let lower = name.to_ascii_lowercase();
+        // `Foo::BAR` / `Foo::*` constant references: their type is unknown here.
+        if self.peek() == Some(Tok::Punct(':')) && self.tokens.get(self.pos + 1) == Some(&Tok::Punct(':')) {
+            self.pos += 2;
+            while matches!(self.peek(), Some(Tok::Name(_) | Tok::Punct('*'))) {
+                self.pos += 1;
+            }
+            return Some(PhpType::Mixed);
+        }
+        match lower.as_str() {
+            "array" | "non-empty-array" | "list" | "non-empty-list" | "iterable" => {
+                let is_list = lower.ends_with("list");
+                if self.peek() == Some(Tok::Punct('{')) {
+                    return self.shape();
+                }
+                let args = self.args()?;
+                let (key, value) = match (is_list, args.len()) {
+                    (_, 0) => (if is_list { PhpType::Int } else { PhpType::Mixed }, PhpType::Mixed),
+                    (true, _) | (false, 1) => (if is_list { PhpType::Int } else { PhpType::Mixed }, args[0].clone()),
+                    (false, _) => (args[0].clone(), args[1].clone()),
+                };
+                return Some(if lower == "iterable" {
+                    PhpType::Iterable {
+                        key: Box::new(key),
+                        value: Box::new(value),
+                    }
+                } else {
+                    PhpType::array(key, value)
+                });
+            }
+            "object" if self.peek() == Some(Tok::Punct('{')) => {
+                self.shape()?;
+                return Some(PhpType::Object);
+            }
+            "class-string" | "interface-string" | "enum-string" | "trait-string" => {
+                let args = self.args()?;
+                return Some(PhpType::ClassString(args.into_iter().next().map(Box::new)));
+            }
+            "callable" | "closure" | "\\closure" | "pure-callable" | "pure-closure"
+                if self.peek() == Some(Tok::Punct('(')) =>
+            {
+                self.skip_signature()?;
+                return Some(if lower.contains("closure") {
+                    PhpType::named("Closure")
+                } else {
+                    PhpType::Callable
+                });
+            }
+            "int" if self.peek() == Some(Tok::Punct('<')) => {
+                self.args_lenient();
+                return Some(PhpType::Int);
+            }
+            "key-of" | "value-of" | "int-mask-of" | "int-mask" | "properties-of" => {
+                self.args_lenient();
+                return Some(if lower == "key-of" {
+                    PhpType::union([PhpType::Int, PhpType::String])
+                } else if lower.starts_with("int-mask") {
+                    PhpType::Int
+                } else {
+                    PhpType::Mixed
+                });
+            }
+            _ => {}
+        }
+        if let Some(t) = keyword_type(name) {
+            // `static<T>` and other keywords with arguments: ignore them.
+            if self.peek() == Some(Tok::Punct('<')) {
+                self.args_lenient();
+            }
+            return Some(t);
+        }
+        if self.names.is_template(name) {
+            return Some(PhpType::Template(name.to_string()));
+        }
+        let fqn = self.names.resolve_class(name);
+        let args = self.args()?;
+        let args = if fqn.eq_ignore_ascii_case("Closure") && self.peek() == Some(Tok::Punct('(')) {
+            self.skip_signature()?;
+            Vec::new()
+        } else {
+            args
+        };
+        Some(PhpType::Named { fqn, args })
+    }
+
+    /// `<…>` whose content is not a type list (`int<0, max>`).
+    fn args_lenient(&mut self) {
+        if !self.eat('<') {
+            return;
+        }
+        let mut depth = 1;
+        while let Some(t) = self.peek() {
+            self.pos += 1;
+            match t {
+                Tok::Punct('<') => depth += 1,
+                Tok::Punct('>') => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `(int, string=): bool` of a callable type.
+    fn skip_signature(&mut self) -> Option<()> {
+        self.eat('(');
+        let mut depth = 1;
+        while let Some(t) = self.peek() {
+            self.pos += 1;
+            match t {
+                Tok::Punct('(') => depth += 1,
+                Tok::Punct(')') => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.eat(':') {
+            self.atom()?;
+        }
+        Some(())
+    }
+
+    /// `{key: T, key?: U, 0: V, ...}`.
+    fn shape(&mut self) -> Option<PhpType> {
+        self.eat('{');
+        let mut fields = Vec::new();
+        let mut index = 0usize;
+        loop {
+            if self.eat('}') {
+                break;
+            }
+            if self.peek() == Some(Tok::Ellipsis) {
+                self.pos += 1;
+                self.args_lenient();
+                self.eat(',');
+                continue;
+            }
+            // `key:` / `key?:` or a positional value.
+            let save = self.pos;
+            let key = match self.peek() {
+                Some(Tok::Name(n)) => Some(n.to_string()),
+                Some(Tok::Num) | Some(Tok::Str) => Some(String::new()),
+                _ => None,
+            };
+            let mut keyed = false;
+            let mut optional = false;
+            if key.is_some() {
+                self.pos += 1;
+                optional = self.eat('?');
+                if self.eat(':') {
+                    keyed = true;
+                } else {
+                    self.pos = save;
+                }
+            }
+            let t = self.union()?;
+            let name = if keyed {
+                key.filter(|k| !k.is_empty()).unwrap_or_else(|| index.to_string())
+            } else {
+                index.to_string()
+            };
+            index += 1;
+            fields.push((name, t, optional));
+            if self.eat('}') {
+                break;
+            }
+            if !self.eat(',') {
+                return None;
+            }
+        }
+        Some(PhpType::Shape(fields))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Ns;
+    impl TypeNames for Ns {
+        fn resolve_class(&self, name: &str) -> String {
+            match name.strip_prefix('\\') {
+                Some(fq) => fq.to_string(),
+                None if name == "Model" => "Illuminate\\Database\\Eloquent\\Model".into(),
+                None => format!("App\\{name}"),
+            }
+        }
+        fn is_template(&self, name: &str) -> bool {
+            name == "T" || name == "TKey"
+        }
+    }
+
+    fn t(s: &str) -> String {
+        parse_doc_type_str(s, &Ns).unwrap().to_string()
+    }
+
+    #[test]
+    fn doc_types() {
+        assert_eq!(t("int|string|null"), "int|string|null");
+        assert_eq!(t("?Model"), "\\Illuminate\\Database\\Eloquent\\Model|null");
+        assert_eq!(t("User[]"), "array<\\App\\User>");
+        assert_eq!(t("array<int, \\Foo\\Bar>"), "array<int, \\Foo\\Bar>");
+        assert_eq!(t("list<string>"), "array<int, string>");
+        assert_eq!(t("Collection<TKey, T>"), "\\App\\Collection<TKey, T>");
+        assert_eq!(t("array{id: int, name?: string, 0: bool}"), "array{id: int, name?: string, 0: bool}");
+        assert_eq!(t("class-string<T>"), "class-string<T>");
+        assert_eq!(t("int<0, max>|positive-int"), "int");
+        assert_eq!(t("non-empty-string"), "string");
+        assert_eq!(t("callable(int): string"), "callable");
+        assert_eq!(t("Closure(T): void"), "\\Closure");
+        assert_eq!(t("static|$this"), "static");
+        assert_eq!(t("true|false"), "bool");
+        assert_eq!(t("'a'|'b'"), "string");
+        assert_eq!(t("($x is int ? A : B)"), "mixed");
+        assert_eq!(t("Countable&Traversable"), "\\App\\Countable&\\App\\Traversable");
+        assert_eq!(t("Foo::BAR_*"), "mixed");
+    }
+
+    #[test]
+    fn doc_type_prefix_of_tag_bodies() {
+        let (ty, used) = parse_doc_type("array<int, string> $map The map", &Ns).unwrap();
+        assert_eq!(ty.to_string(), "array<int, string>");
+        assert_eq!(&"array<int, string> $map The map"[used..], " $map The map");
+        let (ty, used) = parse_doc_type("int | null $x", &Ns).unwrap();
+        assert_eq!(ty.to_string(), "int|null");
+        assert_eq!(&"int | null $x"[used..], " $x");
+    }
+
+    #[test]
+    fn unions_and_narrowing_helpers() {
+        let u = PhpType::union([PhpType::named("A"), PhpType::Null, PhpType::named("A")]);
+        assert_eq!(u.to_string(), "\\A|null");
+        assert!(u.is_nullable());
+        assert_eq!(u.without_null().to_string(), "\\A");
+        assert_eq!(PhpType::union([PhpType::Int, PhpType::Mixed]), PhpType::Mixed);
+        assert_eq!(PhpType::union(Vec::new()), PhpType::Never);
+        let arr = PhpType::array(PhpType::Int, PhpType::named("U"));
+        assert_eq!(arr.iteration().1, PhpType::named("U"));
+        assert_eq!(arr.element(None), PhpType::named("U"));
+        let st = PhpType::Static.substitute(Some(&PhpType::named("C")), &[]);
+        assert_eq!(st, PhpType::named("C"));
+        let g = PhpType::Template("T".into()).substitute(None, &[("T".into(), PhpType::Int)]);
+        assert_eq!(g, PhpType::Int);
+    }
+}

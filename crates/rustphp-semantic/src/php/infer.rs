@@ -1,0 +1,1629 @@
+//! Type inference for PHP (roadmap "Type inference"): a forward,
+//! flow-sensitive walk over a function body (or a file's top-level code)
+//! that records the type of every expression it evaluates.
+//!
+//! * Variables get the types of their assignments, parameters (declared and
+//!   `@param`), `foreach` elements, `catch` variables, closure `use` captures,
+//!   inline `/** @var T $x */` and `global`/`static` declarations.
+//! * Expressions get types from literals, operators, `new`, `clone`, calls
+//!   (functions, methods, static methods, through the [`PhpDb`] across
+//!   files, with `static`/`self`/templates resolved), properties, constants,
+//!   array access, `match`, ternaries and `??`.
+//! * Conditions narrow: `instanceof`, `is_*()`, `=== null`/`!== null`,
+//!   truthiness, `isset`/`empty`, `&&`/`||`/`!`, `assert()`, and early
+//!   `return`/`throw`/`continue`/`exit` (the `else` env continues).
+//!   Narrowing also tracks `$var->prop` paths.
+//! * Branches merge (union per variable); loops run their body twice so
+//!   types assigned in the body reach the loop head.
+//!
+//! The recorded types answer "type of the expression at offset"
+//! ([`super::query`]).
+
+use std::sync::Arc;
+
+use rustc_hash::FxHashMap;
+use rustphp_core::TextRange;
+use rustphp_syntax::php::ast::{self, FunctionLike, PhpAstNode, Type};
+use rustphp_syntax::php::query::doc_comment;
+use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as T};
+
+use super::db::{MemberKind, PhpDb};
+use super::model::{declared_type, ClassInfo};
+use super::names::{NameContext, NameRole};
+use super::phpdoc;
+use super::types::PhpType;
+
+/// Variable (and `$var->prop` path) types.
+pub type Env = FxHashMap<String, PhpType>;
+
+/// What the walk of one body found.
+#[derive(Clone, Debug, Default)]
+pub struct BodyTypes {
+    /// The type of each evaluated expression node, by range and kind.
+    pub exprs: FxHashMap<(TextRange, u16), PhpType>,
+    /// The types of `return` statements.
+    pub returns: Vec<PhpType>,
+    /// The environment at the end of each statement (for completion of
+    /// variables): statement range → variables in scope after it.
+    pub scopes: Vec<(TextRange, Env)>,
+}
+
+impl BodyTypes {
+    pub fn type_of(&self, node: &PhpSyntaxNode) -> Option<&PhpType> {
+        self.exprs.get(&(node.text_range(), node.kind().raw()))
+    }
+}
+
+/// Walks one body.
+pub struct Analyzer<'a> {
+    db: &'a PhpDb,
+    names: NameContext,
+    class: Option<Arc<ClassInfo>>,
+    pub out: BodyTypes,
+    depth: u32,
+    /// Infer the return types of untyped functions/methods called (bounded).
+    pub infer_calls: u32,
+}
+
+const SUPERGLOBALS: &[&str] = &[
+    "GLOBALS", "_SERVER", "_GET", "_POST", "_FILES", "_COOKIE", "_SESSION", "_REQUEST", "_ENV",
+];
+
+fn kind(n: &PhpSyntaxNode) -> Option<N> {
+    n.kind().node()
+}
+
+fn first_token(n: &PhpSyntaxNode) -> Option<PhpSyntaxToken> {
+    ast::significant_tokens(n).next()
+}
+
+fn tok(n: &PhpSyntaxNode, k: T) -> bool {
+    ast::significant_tokens(n).any(|t| t.kind() == k)
+}
+
+fn exprs(n: &PhpSyntaxNode) -> Vec<PhpSyntaxNode> {
+    n.children()
+        .filter(|c| ast::Expr::can_cast(c.kind()))
+        .collect()
+}
+
+/// The name of a `$var` node (without `$`).
+fn var_name(n: &PhpSyntaxNode) -> Option<String> {
+    if kind(n) != Some(N::Variable) {
+        return None;
+    }
+    let t = first_token(n)?;
+    Some(t.text().trim_start_matches('$').to_string())
+}
+
+/// The env key of a narrowable place: `x` for `$x`, `x->p` for `$x->p`.
+fn place_key(n: &PhpSyntaxNode) -> Option<String> {
+    match kind(n)? {
+        N::Variable => var_name(n),
+        N::ParenExpr => place_key(&exprs(n).into_iter().next()?),
+        N::PropertyFetch | N::NullsafePropertyFetch => {
+            let mut c = n.children();
+            let obj = var_name(&c.next()?)?;
+            let member = c.next()?;
+            (kind(&member) == Some(N::Identifier))
+                .then(|| format!("{obj}->{}", member.text().to_string().trim()))
+        }
+        _ => None,
+    }
+}
+
+/// Merges branch environments (`None`: the branch does not continue).
+pub fn merge(envs: impl IntoIterator<Item = Option<Env>>) -> Option<Env> {
+    let envs: Vec<Env> = envs.into_iter().flatten().collect();
+    if envs.is_empty() {
+        return None;
+    }
+    if envs.len() == 1 {
+        return envs.into_iter().next();
+    }
+    let mut out = Env::default();
+    let keys: std::collections::BTreeSet<&String> = envs.iter().flat_map(|e| e.keys()).collect();
+    for k in keys {
+        let types: Vec<PhpType> = envs.iter().filter_map(|e| e.get(k).cloned()).collect();
+        // A variable missing in a branch may be undefined there: keep the
+        // types it has where it is defined.
+        out.insert(k.clone(), PhpType::union(types));
+    }
+    Some(out)
+}
+
+impl<'a> Analyzer<'a> {
+    pub fn new(db: &'a PhpDb, names: NameContext, class: Option<Arc<ClassInfo>>) -> Self {
+        Analyzer {
+            db,
+            names,
+            class,
+            out: BodyTypes::default(),
+            depth: 0,
+            infer_calls: 2,
+        }
+    }
+
+    // ----- entry points -------------------------------------------------------------
+
+    /// Walks a function-like body: parameters, then the statements (arrow
+    /// functions: the expression). Returns the inferred return type.
+    pub fn function(&mut self, func: &FunctionLike, mut env: Env) -> PhpType {
+        self.bind_params(func, &mut env);
+        match func {
+            FunctionLike::ArrowFunction(f) => {
+                if let Some(body) = f.body() {
+                    let t = self.expr(body.syntax(), &mut env);
+                    self.out.returns.push(t);
+                }
+            }
+            _ => {
+                if let Some(body) = func.body() {
+                    self.statements(body.syntax(), Some(env));
+                }
+            }
+        }
+        PhpType::union(self.out.returns.iter().cloned())
+    }
+
+    /// Walks the statements of a list node (a file, a block).
+    pub fn statements(&mut self, list: &PhpSyntaxNode, mut env: Option<Env>) -> Option<Env> {
+        for s in list.children() {
+            if !ast::Stmt::can_cast(s.kind()) && kind(&s) != Some(N::AltBlock) {
+                continue;
+            }
+            let Some(e) = env.take() else {
+                // Unreachable code: still record types, with an empty env.
+                let _ = self.stmt(&s, Env::default());
+                continue;
+            };
+            env = self.stmt(&s, e);
+        }
+        env
+    }
+
+    fn bind_params(&mut self, func: &FunctionLike, env: &mut Env) {
+        let names = self.function_names(func.syntax());
+        let doc = doc_comment(func.syntax()).map(|d| phpdoc::parse(d.text(), &names));
+        for p in func.params() {
+            let Some(name) = p.name() else { continue };
+            let declared = p.ty().map(|t| declared_type(&t, &names));
+            let doc_ty = doc
+                .as_ref()
+                .and_then(|d| d.params.iter().find(|(n, _)| *n == name).map(|(_, t)| t.clone()));
+            let mut ty = match (declared, doc_ty) {
+                (_, Some(d)) if d.is_known() => d,
+                (Some(d), _) => d,
+                _ => PhpType::Mixed,
+            };
+            if p.default().is_some_and(|d| super::model::literal_type(&d) == PhpType::Null) && ty.is_known() {
+                ty = PhpType::nullable(ty);
+            }
+            if p.is_variadic() {
+                ty = PhpType::array(PhpType::Int, ty);
+            }
+            let ty = self.resolve_relative(&ty);
+            if let Some(v) = p.variable() {
+                if let Some(parent) = v.parent() {
+                    self.out.exprs.insert((v.text_range(), parent.kind().raw()), ty.clone());
+                }
+            }
+            env.insert(name, ty);
+        }
+        if let Some(class) = &self.class {
+            let is_static = match func {
+                FunctionLike::MethodDecl(m) => m.modifiers().is_some_and(|l| l.has(ast::Modifier::Static)),
+                FunctionLike::Closure(c) => c.is_static(),
+                FunctionLike::ArrowFunction(a) => a.is_static(),
+                _ => false,
+            };
+            if !is_static {
+                env.insert("this".into(), class.self_type());
+            }
+        }
+    }
+
+    /// The name context of a function (its templates included).
+    fn function_names(&self, node: &PhpSyntaxNode) -> NameContext {
+        let mut names = self.names.clone();
+        if let Some(doc) = doc_comment(node) {
+            names.templates.extend(phpdoc::template_names(doc.text()));
+        }
+        names
+    }
+
+    /// `self`/`static` → the current class; `parent` → its parent.
+    fn resolve_relative(&self, ty: &PhpType) -> PhpType {
+        let class_ty = self.class.as_ref().map(|c| c.self_type());
+        let resolved = ty.substitute(class_ty.as_ref(), &[]);
+        match (&resolved, &self.class) {
+            (PhpType::Parent, Some(c)) => c.parent.as_deref().map_or(PhpType::Object, PhpType::named),
+            _ => resolved,
+        }
+    }
+
+    // ----- statements ------------------------------------------------------------------
+
+    fn body(&mut self, node: &PhpSyntaxNode, env: Env) -> Option<Env> {
+        match kind(node) {
+            Some(N::Block | N::AltBlock) => self.statements(node, Some(env)),
+            _ => self.stmt(node, env),
+        }
+    }
+
+    /// The statement-like body child of a control statement (the last one).
+    fn body_child(n: &PhpSyntaxNode) -> Option<PhpSyntaxNode> {
+        n.children()
+            .filter(|c| ast::Stmt::can_cast(c.kind()) || kind(c) == Some(N::AltBlock))
+            .last()
+    }
+
+    fn stmt(&mut self, node: &PhpSyntaxNode, env: Env) -> Option<Env> {
+        self.depth += 1;
+        if self.depth > 400 {
+            self.depth -= 1;
+            return Some(env);
+        }
+        let range = node.text_range();
+        let result = self.stmt_inner(node, env);
+        let result = result.map(|mut env| {
+            self.apply_doc_vars(node, &mut env);
+            env
+        });
+        if let Some(env) = &result {
+            self.out.scopes.push((range, env.clone()));
+        }
+        self.depth -= 1;
+        result
+    }
+
+    /// `/** @var T $x */` before a statement types `$x` (or, without a name,
+    /// the statement's assignment target).
+    fn apply_doc_vars(&mut self, node: &PhpSyntaxNode, env: &mut Env) {
+        if !matches!(kind(node), Some(N::ExprStmt | N::ForeachStmt | N::GlobalStmt | N::StaticVarStmt | N::ReturnStmt)) {
+            return;
+        }
+        let Some(doc) = doc_comment(node) else { return };
+        if !doc.text().contains("@var") && !doc.text().contains("-var") {
+            return;
+        }
+        let block = phpdoc::parse(doc.text(), &self.names);
+        for (name, ty) in block.vars {
+            let ty = self.resolve_relative(&ty);
+            let name = name.or_else(|| {
+                node.descendants()
+                    .find(|d| kind(d) == Some(N::AssignExpr))
+                    .and_then(|a| a.first_child())
+                    .and_then(|t| var_name(&t))
+            });
+            if let Some(name) = name {
+                env.insert(name, ty);
+            }
+        }
+    }
+
+    fn stmt_inner(&mut self, node: &PhpSyntaxNode, mut env: Env) -> Option<Env> {
+        match kind(node)? {
+            N::ExprStmt => {
+                let e = exprs(node).into_iter().next()?;
+                // `assert($x instanceof Foo)`.
+                if kind(&e) == Some(N::FuncCall) && call_name(&e).is_some_and(|n| n.eq_ignore_ascii_case("assert")) {
+                    let t = self.expr(&e, &mut env);
+                    let _ = t;
+                    if let Some(cond) = call_args(&e).into_iter().next() {
+                        let (truthy, _) = self.narrow(&cond, env);
+                        return Some(truthy);
+                    }
+                    return Some(Env::default());
+                }
+                let t = self.expr(&e, &mut env);
+                (t != PhpType::Never).then_some(env)
+            }
+            N::EchoStmt => {
+                for e in exprs(node) {
+                    self.expr(&e, &mut env);
+                }
+                Some(env)
+            }
+            N::ReturnStmt => {
+                let t = match exprs(node).into_iter().next() {
+                    Some(e) => self.expr(&e, &mut env),
+                    None => PhpType::Void,
+                };
+                self.out.returns.push(t);
+                None
+            }
+            N::Block | N::AltBlock => self.statements(node, Some(env)),
+            N::IfStmt => self.if_stmt(node, env),
+            N::WhileStmt => {
+                let cond = exprs(node).into_iter().next();
+                let body = Self::body_child(node);
+                let mut head = env;
+                for _ in 0..2 {
+                    let entry = match &cond {
+                        Some(c) => {
+                            self.expr(c, &mut head);
+                            self.narrow(c, head.clone()).0
+                        }
+                        None => head.clone(),
+                    };
+                    let after = body.as_ref().and_then(|b| self.body(b, entry));
+                    head = merge([Some(head), after]).unwrap_or_default();
+                }
+                Some(match &cond {
+                    Some(c) if !is_true_literal(c) => self.narrow(c, head).1,
+                    Some(_) => return None,
+                    None => head,
+                })
+            }
+            N::DoWhileStmt => {
+                let body = node.children().find(|c| ast::Stmt::can_cast(c.kind()));
+                let cond = exprs(node).into_iter().last();
+                let mut head = env;
+                for _ in 0..2 {
+                    let after = body.as_ref().and_then(|b| self.body(b, head.clone()));
+                    let mut after = after.unwrap_or_else(|| head.clone());
+                    if let Some(c) = &cond {
+                        self.expr(c, &mut after);
+                    }
+                    head = merge([Some(head), Some(after)]).unwrap_or_default();
+                }
+                Some(match &cond {
+                    Some(c) => self.narrow(c, head).1,
+                    None => head,
+                })
+            }
+            N::ForStmt => {
+                let lists: Vec<PhpSyntaxNode> = node.children().filter(|c| kind(c) == Some(N::ForExprList)).collect();
+                if let Some(init) = lists.first() {
+                    for e in exprs(init) {
+                        self.expr(&e, &mut env);
+                    }
+                }
+                let body = Self::body_child(node);
+                let mut head = env;
+                for _ in 0..2 {
+                    let mut entry = head.clone();
+                    if let Some(cond) = lists.get(1) {
+                        for e in exprs(cond) {
+                            self.expr(&e, &mut entry);
+                            entry = self.narrow(&e, entry).0;
+                        }
+                    }
+                    let mut after = body.as_ref().and_then(|b| self.body(b, entry.clone()));
+                    if let (Some(step), Some(a)) = (lists.get(2), after.as_mut()) {
+                        for e in exprs(step) {
+                            self.expr(&e, a);
+                        }
+                    }
+                    head = merge([Some(head), after]).unwrap_or_default();
+                }
+                Some(head)
+            }
+            N::ForeachStmt => {
+                let parts = exprs(node);
+                let subject = parts.first()?;
+                let subject_ty = self.expr(subject, &mut env);
+                let (key_ty, value_ty) = self.iteration(&subject_ty);
+                let has_key = tok(node, T::DoubleArrow);
+                let body = Self::body_child(node);
+                let mut head = env.clone();
+                for _ in 0..2 {
+                    let mut entry = head.clone();
+                    if has_key {
+                        if let Some(k) = parts.get(1) {
+                            self.assign_to(k, key_ty.clone(), &mut entry);
+                        }
+                        if let Some(v) = parts.get(2) {
+                            self.assign_to(v, value_ty.clone(), &mut entry);
+                        }
+                    } else if let Some(v) = parts.get(1) {
+                        self.assign_to(v, value_ty.clone(), &mut entry);
+                    }
+                    // `/** @var T $v */ foreach (…)` applies inside the loop.
+                    self.apply_doc_vars(node, &mut entry);
+                    let after = body.as_ref().and_then(|b| self.body(b, entry.clone())).or(Some(entry));
+                    head = merge([Some(head), after]).unwrap_or_default();
+                }
+                Some(head)
+            }
+            N::SwitchStmt => {
+                let parts = exprs(node);
+                if let Some(subject) = parts.first() {
+                    self.expr(subject, &mut env);
+                }
+                let mut outs = Vec::new();
+                let mut fallthrough: Option<Env> = None;
+                let mut has_default = false;
+                if let Some(list) = node.children().find(|c| kind(c) == Some(N::CaseList)) {
+                    for case in list.children().filter(|c| kind(c) == Some(N::CaseClause)) {
+                        has_default |= tok(&case, T::Default);
+                        let mut entry = merge([Some(env.clone()), fallthrough.take()]).unwrap_or_default();
+                        let mut seen_value = !tok(&case, T::Case);
+                        let mut cur = Some(entry.clone());
+                        for s in case.children() {
+                            if !seen_value && ast::Expr::can_cast(s.kind()) {
+                                self.expr(&s, &mut entry);
+                                cur = Some(entry.clone());
+                                seen_value = true;
+                                continue;
+                            }
+                            if !ast::Stmt::can_cast(s.kind()) {
+                                continue;
+                            }
+                            if kind(&s) == Some(N::BreakStmt) {
+                                outs.push(cur.take());
+                                break;
+                            }
+                            cur = match cur {
+                                Some(e) => self.stmt(&s, e),
+                                None => {
+                                    let _ = self.stmt(&s, Env::default());
+                                    None
+                                }
+                            };
+                        }
+                        fallthrough = cur;
+                    }
+                }
+                outs.push(fallthrough);
+                if !has_default {
+                    outs.push(Some(env));
+                }
+                merge(outs)
+            }
+            N::TryStmt => {
+                let body = node.children().find(|c| kind(c) == Some(N::Block));
+                let after_try = body.as_ref().and_then(|b| self.statements(b, Some(env.clone())));
+                let mut outs = vec![after_try.clone()];
+                let base = merge([Some(env.clone()), after_try]).unwrap_or_default();
+                for catch in node.children().filter(|c| kind(c) == Some(N::CatchClause)) {
+                    let mut entry = base.clone();
+                    let types: Vec<PhpType> = ast::CatchClause::cast(catch.clone())
+                        .map(|c| c.types())
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|n| PhpType::named(self.names.resolve_class_name(&n.text_name())))
+                        .collect();
+                    if let Some(var) = ast::significant_tokens(&catch).find(|t| t.kind() == T::Variable) {
+                        let ty = PhpType::union(types);
+                        self.out.exprs.insert((var.text_range(), catch.kind().raw()), ty.clone());
+                        entry.insert(var.text().trim_start_matches('$').to_string(), ty);
+                    }
+                    let b = catch.children().find(|c| kind(c) == Some(N::Block));
+                    outs.push(b.as_ref().and_then(|b| self.statements(b, Some(entry))));
+                }
+                let merged = merge(outs);
+                if let Some(fin) = node.children().find(|c| kind(c) == Some(N::FinallyClause)) {
+                    if let Some(b) = fin.children().find(|c| kind(c) == Some(N::Block)) {
+                        let entry = merged.clone().unwrap_or_else(|| base.clone());
+                        let after = self.statements(&b, Some(entry));
+                        return merged.and(after);
+                    }
+                }
+                merged
+            }
+            N::BreakStmt | N::ContinueStmt => {
+                for e in exprs(node) {
+                    self.expr(&e, &mut env);
+                }
+                None
+            }
+            N::GlobalStmt => {
+                for e in exprs(node) {
+                    if let Some(name) = var_name(&e) {
+                        env.insert(name, PhpType::Mixed);
+                    }
+                }
+                Some(env)
+            }
+            N::StaticVarStmt => {
+                for v in node.children().filter(|c| kind(c) == Some(N::StaticVar)) {
+                    let ty = exprs(&v)
+                        .into_iter()
+                        .next()
+                        .map_or(PhpType::Mixed, |d| self.expr(&d, &mut env));
+                    if let Some(t) = ast::significant_tokens(&v).find(|t| t.kind() == T::Variable) {
+                        // A static keeps values across calls: its type is
+                        // only a hint.
+                        let ty = if ty == PhpType::Null { PhpType::Mixed } else { ty };
+                        env.insert(t.text().trim_start_matches('$').to_string(), ty);
+                    }
+                }
+                Some(env)
+            }
+            N::UnsetStmt => {
+                if let Some(args) = node.children().find(|c| kind(c) == Some(N::ArgList)) {
+                    for a in args.children() {
+                        if let Some(e) = exprs(&a).into_iter().next() {
+                            if let Some(key) = place_key(&e) {
+                                env.remove(&key);
+                            } else {
+                                self.expr(&e, &mut env);
+                            }
+                        }
+                    }
+                }
+                Some(env)
+            }
+            N::DeclareStmt => match Self::body_child(node) {
+                Some(b) if kind(&b) != Some(N::EmptyStmt) => self.body(&b, env),
+                _ => Some(env),
+            },
+            N::NamespaceDecl => match node.children().find(|c| kind(c) == Some(N::Block)) {
+                Some(b) => self.statements(&b, Some(env)),
+                None => Some(env),
+            },
+            N::HaltCompilerStmt => None,
+            // Nested declarations are analysed on their own.
+            _ => Some(env),
+        }
+    }
+
+    fn if_stmt(&mut self, node: &PhpSyntaxNode, mut env: Env) -> Option<Env> {
+        let cond = exprs(node).into_iter().next()?;
+        self.expr(&cond, &mut env);
+        let (t_env, f_env) = self.narrow(&cond, env);
+        let then = node
+            .children()
+            .find(|c| ast::Stmt::can_cast(c.kind()) || kind(c) == Some(N::AltBlock));
+        let mut outs = vec![then.as_ref().map_or(Some(t_env.clone()), |b| self.body(b, t_env))];
+        let mut cur = f_env;
+        for clause in node.children().filter(|c| kind(c) == Some(N::ElseIfClause)) {
+            let Some(c) = exprs(&clause).into_iter().next() else { continue };
+            self.expr(&c, &mut cur);
+            let (t, f) = self.narrow(&c, cur);
+            let b = Self::body_child(&clause);
+            outs.push(b.as_ref().map_or(Some(t.clone()), |b| self.body(b, t)));
+            cur = f;
+        }
+        match node.children().find(|c| kind(c) == Some(N::ElseClause)) {
+            Some(clause) => {
+                let b = Self::body_child(&clause);
+                outs.push(b.as_ref().map_or(Some(cur.clone()), |b| self.body(b, cur)));
+            }
+            None => outs.push(Some(cur)),
+        }
+        merge(outs)
+    }
+
+    // ----- narrowing ---------------------------------------------------------------------
+
+    /// The environments in which `cond` is true and false.
+    pub fn narrow(&mut self, cond: &PhpSyntaxNode, env: Env) -> (Env, Env) {
+        self.depth += 1;
+        let r = if self.depth > 300 {
+            (env.clone(), env)
+        } else {
+            self.narrow_inner(cond, env)
+        };
+        self.depth -= 1;
+        r
+    }
+
+    fn narrow_inner(&mut self, cond: &PhpSyntaxNode, env: Env) -> (Env, Env) {
+        let parts = exprs(cond);
+        match kind(cond) {
+            Some(N::ParenExpr) => match parts.first() {
+                Some(inner) => self.narrow(inner, env),
+                None => (env.clone(), env),
+            },
+            Some(N::PrefixExpr) if first_token(cond).is_some_and(|t| t.kind() == T::Bang) => match parts.first() {
+                Some(inner) => {
+                    let (t, f) = self.narrow(inner, env);
+                    (f, t)
+                }
+                None => (env.clone(), env),
+            },
+            Some(N::BinaryExpr) => {
+                let op = first_token(cond).and_then(|t| t.kind().token());
+                let (Some(a), Some(b)) = (parts.first(), parts.get(1)) else {
+                    return (env.clone(), env);
+                };
+                match op {
+                    Some(T::BooleanAnd | T::LogicalAnd) => {
+                        let (t1, f1) = self.narrow(a, env);
+                        let mut t1 = t1;
+                        self.expr(b, &mut t1);
+                        let (t2, f2) = self.narrow(b, t1);
+                        (t2, merge([Some(f1), Some(f2)]).unwrap_or_default())
+                    }
+                    Some(T::BooleanOr | T::LogicalOr) => {
+                        let (t1, f1) = self.narrow(a, env);
+                        let mut f1 = f1;
+                        self.expr(b, &mut f1);
+                        let (t2, f2) = self.narrow(b, f1);
+                        (merge([Some(t1), Some(t2)]).unwrap_or_default(), f2)
+                    }
+                    Some(op @ (T::IsIdentical | T::IsNotIdentical | T::IsEqual | T::IsNotEqual)) => {
+                        let negate = matches!(op, T::IsNotIdentical | T::IsNotEqual);
+                        let strict = matches!(op, T::IsIdentical | T::IsNotIdentical);
+                        let (place, other) = if place_key(a).is_some() { (a, b) } else { (b, a) };
+                        let Some(key) = place_key(place) else { return (env.clone(), env) };
+                        let literal = const_literal(other);
+                        type Narrowing = fn(&PhpType) -> PhpType;
+                        let (yes, no): (Narrowing, Narrowing) = match literal.as_deref() {
+                            Some("null") => (
+                                |t: &PhpType| PhpType::union(t.members().into_iter().filter(|m| matches!(m, PhpType::Null | PhpType::Mixed)).cloned()).or_if_never(PhpType::Null),
+                                |t: &PhpType| t.without_null(),
+                            ),
+                            Some("false") if strict => (
+                                |_t: &PhpType| PhpType::False,
+                                |t: &PhpType| t.without(|m| matches!(m, PhpType::False)),
+                            ),
+                            Some("true") if strict => (
+                                |_t: &PhpType| PhpType::True,
+                                |t: &PhpType| t.without(|m| matches!(m, PhpType::True)),
+                            ),
+                            _ => return (env.clone(), env),
+                        };
+                        let current = self.place_type(place, &key, &env);
+                        let mut t_env = env.clone();
+                        let mut f_env = env;
+                        t_env.insert(key.clone(), yes(&current));
+                        f_env.insert(key, no(&current));
+                        if negate {
+                            (f_env, t_env)
+                        } else {
+                            (t_env, f_env)
+                        }
+                    }
+                    _ => (env.clone(), env),
+                }
+            }
+            Some(N::InstanceofExpr) => {
+                let mut c = cond.children();
+                let (Some(subject), Some(class)) = (c.next(), c.next()) else {
+                    return (env.clone(), env);
+                };
+                let Some(key) = place_key(&subject) else { return (env.clone(), env) };
+                let target = match kind(&class) {
+                    Some(N::Name) => self.class_name_type(&class),
+                    _ => return (env.clone(), env),
+                };
+                let current = self.place_type(&subject, &key, &env);
+                let mut t_env = env.clone();
+                let mut f_env = env;
+                // Keep union members that already are (subclasses of) the class.
+                let target_name = target.class_names().first().map(|s| s.to_string()).unwrap_or_default();
+                let kept: Vec<PhpType> = current
+                    .members()
+                    .into_iter()
+                    .filter(|m| match m {
+                        PhpType::Named { fqn, .. } => self.db.is_subclass(fqn, &target_name),
+                        _ => false,
+                    })
+                    .cloned()
+                    .collect();
+                t_env.insert(key.clone(), if kept.is_empty() { target.clone() } else { PhpType::union(kept) });
+                if current.is_known() {
+                    f_env.insert(
+                        key,
+                        current.without(|m| matches!(m, PhpType::Named { fqn, .. } if self.db.is_subclass(fqn, &target_name))),
+                    );
+                }
+                (t_env, f_env)
+            }
+            Some(N::IssetExpr) => {
+                let mut t_env = env.clone();
+                if let Some(args) = cond.children().find(|c| kind(c) == Some(N::ArgList)) {
+                    for a in args.children() {
+                        if let Some(e) = exprs(&a).into_iter().next() {
+                            if let Some(key) = place_key(&e) {
+                                let current = self.place_type(&e, &key, &env);
+                                t_env.insert(key, current.without_null());
+                            }
+                        }
+                    }
+                }
+                (t_env, env)
+            }
+            Some(N::EmptyExpr) => {
+                let mut f_env = env.clone();
+                if let Some(e) = cond
+                    .children()
+                    .find(|c| kind(c) == Some(N::ArgList))
+                    .and_then(|l| l.children().next())
+                    .and_then(|a| exprs(&a).into_iter().next())
+                {
+                    if let Some(key) = place_key(&e) {
+                        let current = self.place_type(&e, &key, &env);
+                        f_env.insert(key, current.truthy());
+                    }
+                }
+                (env, f_env)
+            }
+            Some(N::FuncCall) => {
+                let Some(name) = call_name(cond) else { return (env.clone(), env) };
+                let args = call_args(cond);
+                let Some(subject) = args.first() else { return (env.clone(), env) };
+                let Some(key) = place_key(subject) else { return (env.clone(), env) };
+                let lower = name.trim_start_matches('\\').to_ascii_lowercase();
+                let matcher: fn(&PhpType) -> bool = match lower.as_str() {
+                    "is_null" => |t| matches!(t, PhpType::Null),
+                    "is_string" => |t| matches!(t, PhpType::String),
+                    "is_int" | "is_integer" | "is_long" => |t| matches!(t, PhpType::Int),
+                    "is_float" | "is_double" => |t| matches!(t, PhpType::Float),
+                    "is_bool" => |t| matches!(t, PhpType::Bool | PhpType::True | PhpType::False),
+                    "is_array" => |t| matches!(t, PhpType::Array { .. } | PhpType::Shape(_)),
+                    "is_object" => |t| matches!(t, PhpType::Named { .. } | PhpType::Object),
+                    "is_numeric" => |t| matches!(t, PhpType::Int | PhpType::Float),
+                    "is_callable" => |t| matches!(t, PhpType::Callable),
+                    "is_iterable" => |t| matches!(t, PhpType::Array { .. } | PhpType::Iterable { .. }),
+                    "is_resource" => |t| matches!(t, PhpType::Resource),
+                    _ => return (env.clone(), env),
+                };
+                let fallback = match lower.as_str() {
+                    "is_null" => PhpType::Null,
+                    "is_string" => PhpType::String,
+                    "is_int" | "is_integer" | "is_long" => PhpType::Int,
+                    "is_float" | "is_double" => PhpType::Float,
+                    "is_bool" => PhpType::Bool,
+                    "is_array" => PhpType::mixed_array(),
+                    "is_object" => PhpType::Object,
+                    "is_numeric" => PhpType::union([PhpType::Int, PhpType::Float, PhpType::String]),
+                    "is_callable" => PhpType::Callable,
+                    "is_iterable" => PhpType::Iterable {
+                        key: Box::new(PhpType::Mixed),
+                        value: Box::new(PhpType::Mixed),
+                    },
+                    _ => PhpType::Resource,
+                };
+                let current = self.place_type(subject, &key, &env);
+                let kept: Vec<PhpType> = current.members().into_iter().filter(|m| matcher(m)).cloned().collect();
+                let mut t_env = env.clone();
+                let mut f_env = env;
+                t_env.insert(key.clone(), if kept.is_empty() { fallback } else { PhpType::union(kept) });
+                if current.is_known() {
+                    f_env.insert(key, current.without(matcher));
+                }
+                (t_env, f_env)
+            }
+            Some(N::AssignExpr) => {
+                // `if ($x = f())`: the target is truthy in the true branch.
+                let target = cond.first_child();
+                match target.as_ref().and_then(place_key) {
+                    Some(key) => {
+                        let current = env.get(&key).cloned().unwrap_or(PhpType::Mixed);
+                        let mut t_env = env.clone();
+                        t_env.insert(key, current.truthy());
+                        (t_env, env)
+                    }
+                    None => (env.clone(), env),
+                }
+            }
+            _ => match place_key(cond) {
+                // Truthiness of `$x` / `$x->p`.
+                Some(key) => {
+                    let current = self.place_type(cond, &key, &env);
+                    let mut t_env = env.clone();
+                    t_env.insert(key, current.truthy());
+                    (t_env, env)
+                }
+                None => (env.clone(), env),
+            },
+        }
+    }
+
+    /// The current type of a narrowable place.
+    fn place_type(&mut self, node: &PhpSyntaxNode, key: &str, env: &Env) -> PhpType {
+        if let Some(t) = env.get(key) {
+            return t.clone();
+        }
+        let mut scratch = env.clone();
+        self.expr(node, &mut scratch)
+    }
+
+    // ----- expressions --------------------------------------------------------------------
+
+    /// The type of an expression (recorded for queries).
+    pub fn expr(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> PhpType {
+        self.depth += 1;
+        let ty = if self.depth > 400 {
+            PhpType::Mixed
+        } else {
+            self.expr_inner(node, env)
+        };
+        self.depth -= 1;
+        self.out.exprs.insert((node.text_range(), node.kind().raw()), ty.clone());
+        ty
+    }
+
+    fn expr_inner(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> PhpType {
+        let Some(k) = kind(node) else { return PhpType::Mixed };
+        let parts = exprs(node);
+        match k {
+            N::Variable => {
+                let Some(name) = var_name(node) else { return PhpType::Mixed };
+                if let Some(t) = env.get(&name) {
+                    return t.clone();
+                }
+                if name == "this" {
+                    return self.class.as_ref().map_or(PhpType::Object, |c| c.self_type());
+                }
+                if SUPERGLOBALS.contains(&name.as_str()) {
+                    return PhpType::array(PhpType::String, PhpType::Mixed);
+                }
+                PhpType::Mixed
+            }
+            N::VariableVariable => {
+                for p in &parts {
+                    self.expr(p, env);
+                }
+                PhpType::Mixed
+            }
+            N::ParenExpr => parts.first().map_or(PhpType::Mixed, |p| self.expr(p, env)),
+            N::Literal => match ast::Literal::cast(node.clone()).and_then(|l| l.kind()) {
+                Some(ast::LiteralKind::Int) => PhpType::Int,
+                Some(ast::LiteralKind::Float) => PhpType::Float,
+                Some(ast::LiteralKind::String) => PhpType::String,
+                Some(ast::LiteralKind::MagicConstant) => {
+                    if first_token(node).is_some_and(|t| t.kind() == T::Line) {
+                        PhpType::Int
+                    } else {
+                        PhpType::String
+                    }
+                }
+                None => PhpType::Mixed,
+            },
+            N::InterpolatedString | N::Heredoc => {
+                for i in node.children().filter(|c| kind(c) == Some(N::StringInterpolation)) {
+                    for e in exprs(&i) {
+                        self.expr(&e, env);
+                    }
+                }
+                PhpType::String
+            }
+            N::ShellExec => PhpType::union([PhpType::String, PhpType::Null, PhpType::False]),
+            N::ConstFetch => {
+                let Some(name) = node.children().find(|c| kind(c) == Some(N::Name)) else {
+                    return PhpType::Mixed;
+                };
+                let text = name_text(&name);
+                match text.trim_start_matches('\\').to_ascii_lowercase().as_str() {
+                    "true" => PhpType::True,
+                    "false" => PhpType::False,
+                    "null" => PhpType::Null,
+                    _ => {
+                        let candidates = self.names.resolve_function_or_constant(&text, NameRole::Constant);
+                        self.db.first_constant(&candidates).map_or(PhpType::Mixed, |c| c.ty)
+                    }
+                }
+            }
+            N::ArrayExpr => self.array(node, env),
+            N::ListExpr => PhpType::Mixed,
+            N::ArrayDimFetch => {
+                let base = parts.first().map_or(PhpType::Mixed, |b| self.expr(b, env));
+                let key = parts.get(1).map(|d| {
+                    self.expr(d, env);
+                    string_literal_value(d)
+                });
+                match &base {
+                    PhpType::Named { .. } => self
+                        .method_type(&base, "offsetGet")
+                        .unwrap_or(PhpType::Mixed),
+                    _ => base.element(key.flatten().as_deref()),
+                }
+            }
+            N::PropertyFetch | N::NullsafePropertyFetch => {
+                let mut c = node.children();
+                let Some(obj) = c.next() else { return PhpType::Mixed };
+                let obj_ty = self.expr(&obj, env);
+                let member = c.next();
+                if let Some(key) = place_key(node) {
+                    if let Some(t) = env.get(&key) {
+                        return t.clone();
+                    }
+                }
+                let ty = match member.as_ref().filter(|m| kind(m) == Some(N::Identifier)) {
+                    Some(m) => {
+                        let name = m.text().to_string();
+                        let name = name.trim();
+                        self.db
+                            .member(&obj_ty.without_null(), MemberKind::Property, name)
+                            .map_or(PhpType::Mixed, |m| m.ty.erase_templates())
+                    }
+                    None => {
+                        if let Some(m) = &member {
+                            self.expr(m, env);
+                        }
+                        PhpType::Mixed
+                    }
+                };
+                if k == N::NullsafePropertyFetch && obj_ty.is_nullable() && ty.is_known() {
+                    PhpType::nullable(ty)
+                } else {
+                    ty
+                }
+            }
+            N::StaticPropertyFetch => {
+                let mut c = node.children();
+                let Some(class) = c.next() else { return PhpType::Mixed };
+                let class_ty = self.class_part(&class, env);
+                let Some(name) = c.next().and_then(|v| var_name(&v)) else {
+                    return PhpType::Mixed;
+                };
+                self.db
+                    .member(&class_ty, MemberKind::Property, &name)
+                    .map_or(PhpType::Mixed, |m| m.ty.erase_templates())
+            }
+            N::ClassConstFetch => {
+                let mut c = node.children();
+                let Some(class) = c.next() else { return PhpType::Mixed };
+                let class_ty = self.class_part(&class, env);
+                let Some(member) = c.next() else { return PhpType::Mixed };
+                if kind(&member) != Some(N::Identifier) {
+                    self.expr(&member, env);
+                    return PhpType::Mixed;
+                }
+                let name = member.text().to_string();
+                let name = name.trim();
+                if name.eq_ignore_ascii_case("class") {
+                    return PhpType::ClassString(class_ty.is_known().then(|| Box::new(class_ty)));
+                }
+                self.db
+                    .member(&class_ty, MemberKind::Constant, name)
+                    .map_or(PhpType::Mixed, |m| m.ty.erase_templates())
+            }
+            N::FuncCall => self.func_call(node, env),
+            N::MethodCall | N::NullsafeMethodCall => {
+                let mut c = node.children();
+                let Some(obj) = c.next() else { return PhpType::Mixed };
+                let obj_ty = self.expr(&obj, env);
+                let member = c.next();
+                let arg_types = self.arg_types(node, env);
+                let ty = match member.as_ref().filter(|m| kind(m) == Some(N::Identifier)) {
+                    Some(m) => {
+                        let name = m.text().to_string();
+                        self.call_member(&obj_ty.without_null(), name.trim(), &arg_types)
+                    }
+                    None => {
+                        if let Some(m) = &member {
+                            self.expr(m, env);
+                        }
+                        PhpType::Mixed
+                    }
+                };
+                if k == N::NullsafeMethodCall && obj_ty.is_nullable() && ty.is_known() {
+                    PhpType::nullable(ty)
+                } else {
+                    ty
+                }
+            }
+            N::StaticCall => {
+                let mut c = node.children();
+                let Some(class) = c.next() else { return PhpType::Mixed };
+                let class_ty = self.class_part(&class, env);
+                let member = c.next();
+                let arg_types = self.arg_types(node, env);
+                match member.as_ref().filter(|m| kind(m) == Some(N::Identifier)) {
+                    Some(m) => {
+                        let name = m.text().to_string();
+                        self.call_member(&class_ty, name.trim(), &arg_types)
+                    }
+                    None => PhpType::Mixed,
+                }
+            }
+            N::NewExpr => {
+                self.arg_types(node, env);
+                if let Some(anon) = node.children().find(|c| kind(c) == Some(N::AnonymousClass)) {
+                    self.arg_types(&anon, env);
+                    // Its parent class is the best type to offer.
+                    return anon
+                        .children()
+                        .find(|c| kind(c) == Some(N::ExtendsClause))
+                        .and_then(|e| e.descendants().find(|d| kind(d) == Some(N::Name)))
+                        .map_or(PhpType::Object, |n| PhpType::named(self.names.resolve_class_name(&name_text(&n))));
+                }
+                let Some(class) = node.first_child() else { return PhpType::Object };
+                match kind(&class) {
+                    Some(N::Name) => self.class_name_type(&class),
+                    _ => match self.expr(&class, env) {
+                        PhpType::ClassString(Some(t)) => *t,
+                        PhpType::Named { fqn, args } => PhpType::Named { fqn, args },
+                        _ => PhpType::Object,
+                    },
+                }
+            }
+            N::CloneExpr => parts.first().map_or(PhpType::Object, |p| self.expr(p, env)),
+            N::InstanceofExpr => {
+                if let Some(p) = parts.first() {
+                    self.expr(p, env);
+                }
+                PhpType::Bool
+            }
+            N::TernaryExpr => {
+                let Some(cond) = parts.first() else { return PhpType::Mixed };
+                let cond_ty = self.expr(cond, env);
+                let (mut t_env, mut f_env) = self.narrow(cond, env.clone());
+                if parts.len() == 2 {
+                    let other = self.expr(&parts[1], &mut f_env);
+                    PhpType::union([cond_ty.truthy(), other])
+                } else if parts.len() == 3 {
+                    let a = self.expr(&parts[1], &mut t_env);
+                    let b = self.expr(&parts[2], &mut f_env);
+                    PhpType::union([a, b])
+                } else {
+                    PhpType::Mixed
+                }
+            }
+            N::BinaryExpr => self.binary(node, &parts, env),
+            N::PrefixExpr => {
+                let op = first_token(node).and_then(|t| t.kind().token());
+                let operand = parts.first().map_or(PhpType::Mixed, |p| self.expr(p, env));
+                match op {
+                    Some(T::Bang) => PhpType::Bool,
+                    Some(T::Tilde) => PhpType::Int,
+                    Some(T::Minus | T::Plus) => numeric(&operand),
+                    _ => operand,
+                }
+            }
+            N::PostfixExpr => parts.first().map_or(PhpType::Mixed, |p| self.expr(p, env)),
+            N::CastExpr => {
+                if let Some(p) = parts.first() {
+                    self.expr(p, env);
+                }
+                let text = first_token(node).map(|t| t.text().to_ascii_lowercase()).unwrap_or_default();
+                let inner: String = text.chars().filter(|c| c.is_ascii_alphabetic()).collect();
+                match inner.as_str() {
+                    "int" | "integer" => PhpType::Int,
+                    "float" | "double" | "real" => PhpType::Float,
+                    "string" | "binary" => PhpType::String,
+                    "bool" | "boolean" => PhpType::Bool,
+                    "array" => PhpType::mixed_array(),
+                    "object" => PhpType::Object,
+                    "unset" => PhpType::Null,
+                    "void" => PhpType::Void,
+                    _ => PhpType::Mixed,
+                }
+            }
+            N::AssignExpr => self.assign(node, &parts, env),
+            N::Closure | N::ArrowFunction => {
+                self.closure(node, env);
+                PhpType::named("Closure")
+            }
+            N::MatchExpr => {
+                if let Some(subject) = parts.first() {
+                    self.expr(subject, env);
+                }
+                let mut arms = Vec::new();
+                if let Some(list) = node.children().find(|c| kind(c) == Some(N::MatchArmList)) {
+                    for arm in list.children() {
+                        let arm_exprs = exprs(&arm);
+                        let mut arm_env = env.clone();
+                        for (i, e) in arm_exprs.iter().enumerate() {
+                            let t = self.expr(e, &mut arm_env);
+                            if i + 1 == arm_exprs.len() {
+                                arms.push(t);
+                            }
+                        }
+                    }
+                }
+                PhpType::union(arms)
+            }
+            N::ThrowExpr | N::ExitExpr => {
+                for p in &parts {
+                    self.expr(p, env);
+                }
+                self.arg_types(node, env);
+                PhpType::Never
+            }
+            N::YieldExpr | N::YieldFromExpr | N::IncludeExpr | N::EvalExpr => {
+                for p in &parts {
+                    self.expr(p, env);
+                }
+                self.arg_types(node, env);
+                PhpType::Mixed
+            }
+            N::PrintExpr => {
+                for p in &parts {
+                    self.expr(p, env);
+                }
+                PhpType::Int
+            }
+            N::IssetExpr | N::EmptyExpr => {
+                self.arg_types(node, env);
+                PhpType::Bool
+            }
+            _ => PhpType::Mixed,
+        }
+    }
+
+    fn array(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> PhpType {
+        let mut keys = Vec::new();
+        let mut values = Vec::new();
+        let mut shape: Option<Vec<(String, PhpType, bool)>> = Some(Vec::new());
+        for item in node.children().filter(|c| kind(c) == Some(N::ArrayItem)) {
+            let parts = exprs(&item);
+            let keyed = tok(&item, T::DoubleArrow);
+            let spread = tok(&item, T::Ellipsis);
+            if keyed && parts.len() == 2 {
+                let kt = self.expr(&parts[0], env);
+                let vt = self.expr(&parts[1], env);
+                match (string_literal_value(&parts[0]), shape.as_mut()) {
+                    (Some(k), Some(fields)) if fields.len() < 32 => fields.push((k, vt.clone(), false)),
+                    _ => shape = None,
+                }
+                keys.push(match kt {
+                    PhpType::String | PhpType::Int => kt,
+                    _ => PhpType::union([PhpType::Int, PhpType::String]),
+                });
+                values.push(vt);
+            } else if let Some(v) = parts.first() {
+                let vt = self.expr(v, env);
+                shape = None;
+                if spread {
+                    let (k, v) = vt.iteration();
+                    keys.push(k);
+                    values.push(v);
+                } else {
+                    keys.push(PhpType::Int);
+                    values.push(vt);
+                }
+            }
+        }
+        match shape {
+            Some(fields) if !fields.is_empty() => PhpType::Shape(fields),
+            _ if values.is_empty() => PhpType::mixed_array(),
+            _ => PhpType::array(PhpType::union(keys), PhpType::union(values)),
+        }
+    }
+
+    fn binary(&mut self, node: &PhpSyntaxNode, parts: &[PhpSyntaxNode], env: &mut Env) -> PhpType {
+        let op = first_token(node).and_then(|t| t.kind().token());
+        let (Some(a), Some(b)) = (parts.first(), parts.get(1)) else {
+            return PhpType::Mixed;
+        };
+        let lhs = self.expr(a, env);
+        // The right side of `&&`/`||` runs where the left side is true/false.
+        let rhs = match op {
+            Some(T::BooleanAnd | T::LogicalAnd) => {
+                let (mut t, _) = self.narrow(a, env.clone());
+                self.expr(b, &mut t)
+            }
+            Some(T::BooleanOr | T::LogicalOr) => {
+                let (_, mut f) = self.narrow(a, env.clone());
+                self.expr(b, &mut f)
+            }
+            _ => self.expr(b, env),
+        };
+        match op {
+            Some(T::Coalesce) => PhpType::union([lhs.without_null(), rhs]),
+            Some(T::Dot) => PhpType::String,
+            Some(T::Plus | T::Minus | T::Star | T::Pow) => {
+                if matches!(lhs, PhpType::Array { .. }) && op == Some(T::Plus) {
+                    return PhpType::union([lhs, rhs]);
+                }
+                arithmetic(&lhs, &rhs)
+            }
+            Some(T::Slash) => match arithmetic(&lhs, &rhs) {
+                PhpType::Int => PhpType::union([PhpType::Int, PhpType::Float]),
+                t => t,
+            },
+            Some(T::Percent | T::Sl | T::Sr | T::Bar | T::Caret | T::AmpersandNotFollowedByVarOrVararg | T::AmpersandFollowedByVarOrVararg) => {
+                PhpType::Int
+            }
+            Some(T::Spaceship) => PhpType::Int,
+            Some(T::Pipe) => PhpType::Mixed,
+            Some(_) => PhpType::Bool,
+            None => PhpType::Mixed,
+        }
+    }
+
+    fn assign(&mut self, node: &PhpSyntaxNode, parts: &[PhpSyntaxNode], env: &mut Env) -> PhpType {
+        let op = ast::significant_tokens(node)
+            .find(|t| {
+                matches!(
+                    t.kind().token(),
+                    Some(
+                        T::Eq | T::PlusEqual | T::MinusEqual | T::MulEqual | T::DivEqual | T::ConcatEqual
+                            | T::ModEqual | T::AndEqual | T::OrEqual | T::XorEqual | T::SlEqual
+                            | T::SrEqual | T::PowEqual | T::CoalesceEqual
+                    )
+                )
+            })
+            .and_then(|t| t.kind().token());
+        let (Some(target), Some(value)) = (parts.first(), parts.get(1)) else {
+            return PhpType::Mixed;
+        };
+        let value_ty = self.expr(value, env);
+        let ty = match op {
+            Some(T::Eq) | None => value_ty,
+            Some(T::ConcatEqual) => PhpType::String,
+            Some(T::CoalesceEqual) => {
+                let current = self.target_type(target, env);
+                PhpType::union([current.without_null(), value_ty])
+            }
+            Some(T::PlusEqual | T::MinusEqual | T::MulEqual | T::PowEqual) => {
+                let current = self.target_type(target, env);
+                arithmetic(&current, &value_ty)
+            }
+            Some(T::DivEqual) => PhpType::union([PhpType::Int, PhpType::Float]),
+            Some(_) => PhpType::Int,
+        };
+        self.assign_to(target, ty.clone(), env);
+        ty
+    }
+
+    fn target_type(&mut self, target: &PhpSyntaxNode, env: &mut Env) -> PhpType {
+        match place_key(target).and_then(|k| env.get(&k).cloned()) {
+            Some(t) => t,
+            None => {
+                let mut scratch = env.clone();
+                self.expr(target, &mut scratch)
+            }
+        }
+    }
+
+    /// Assigns `ty` to an assignment target (variables, `$a[] = …`,
+    /// `$this->p = …`, destructuring).
+    fn assign_to(&mut self, target: &PhpSyntaxNode, ty: PhpType, env: &mut Env) {
+        let range_kind = (target.text_range(), target.kind().raw());
+        match kind(target) {
+            Some(N::Variable) => {
+                if let Some(name) = var_name(target) {
+                    self.out.exprs.insert(range_kind, ty.clone());
+                    env.insert(name, ty);
+                }
+            }
+            Some(N::ArrayDimFetch) => {
+                let parts = exprs(target);
+                if let Some(base) = parts.first() {
+                    if let Some(key) = place_key(base) {
+                        let current = env.get(&key).cloned().unwrap_or(PhpType::Mixed);
+                        let elem_key = parts.get(1).map_or(PhpType::Int, |k| {
+                            let t = self.expr(k, env);
+                            if matches!(t, PhpType::Int | PhpType::String) { t } else { PhpType::union([PhpType::Int, PhpType::String]) }
+                        });
+                        let new = match current {
+                            PhpType::Array { key, value } => {
+                                PhpType::array(PhpType::union([*key, elem_key]), PhpType::union([*value, ty]))
+                            }
+                            PhpType::Mixed | PhpType::Null => PhpType::array(elem_key, ty),
+                            other => other,
+                        };
+                        self.out.exprs.insert((base.text_range(), base.kind().raw()), new.clone());
+                        env.insert(key, new);
+                    } else {
+                        self.expr(base, env);
+                    }
+                }
+            }
+            Some(N::PropertyFetch | N::NullsafePropertyFetch) => {
+                let mut scratch = env.clone();
+                self.expr(target, &mut scratch);
+                if let Some(key) = place_key(target) {
+                    env.insert(key, ty);
+                }
+            }
+            Some(N::ArrayExpr | N::ListExpr) => {
+                for item in target.children().filter(|c| kind(c) == Some(N::ArrayItem)) {
+                    let parts = exprs(&item);
+                    let keyed = tok(&item, T::DoubleArrow);
+                    let (key, value) = if keyed {
+                        (parts.first().and_then(string_literal_value), parts.get(1))
+                    } else {
+                        (None, parts.first())
+                    };
+                    if let Some(v) = value {
+                        let elem = ty.element(key.as_deref());
+                        self.assign_to(v, elem, env);
+                    }
+                }
+            }
+            _ => {
+                let mut scratch = env.clone();
+                self.expr(target, &mut scratch);
+            }
+        }
+    }
+
+    fn closure(&mut self, node: &PhpSyntaxNode, env: &mut Env) {
+        let Some(func) = FunctionLike::cast(node.clone()) else { return };
+        let mut inner = match &func {
+            // Arrow functions capture the whole scope by value.
+            FunctionLike::ArrowFunction(_) => env.clone(),
+            FunctionLike::Closure(c) => {
+                let mut inner = Env::default();
+                for u in c.uses() {
+                    if let Some(v) = ast::significant_tokens(u.syntax()).find(|t| t.kind() == T::Variable) {
+                        let name = v.text().trim_start_matches('$').to_string();
+                        let ty = env.get(&name).cloned().unwrap_or(PhpType::Mixed);
+                        self.out.exprs.insert((v.text_range(), u.syntax().kind().raw()), ty.clone());
+                        inner.insert(name, ty);
+                    }
+                }
+                inner
+            }
+            _ => return,
+        };
+        if let Some(this) = env.get("this") {
+            inner.insert("this".into(), this.clone());
+        }
+        // A separate walk for the closure's own returns.
+        let saved = std::mem::take(&mut self.out.returns);
+        self.function(&func, inner);
+        self.out.returns = saved;
+    }
+
+    fn arg_types(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> Vec<PhpType> {
+        let Some(list) = node.children().find(|c| kind(c) == Some(N::ArgList)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for a in list.children().filter(|c| kind(c) == Some(N::Arg)) {
+            match exprs(&a).into_iter().next() {
+                Some(e) => {
+                    // By-reference arguments (`preg_match($p, $s, $m)`)
+                    // define variables.
+                    if let Some(name) = var_name(&e) {
+                        env.entry(name).or_insert(PhpType::Mixed);
+                    }
+                    out.push(self.expr(&e, env));
+                }
+                None => out.push(PhpType::Mixed),
+            }
+        }
+        out
+    }
+
+    fn func_call(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> PhpType {
+        let callee = node.first_child();
+        let arg_types = self.arg_types(node, env);
+        let Some(callee) = callee else { return PhpType::Mixed };
+        if kind(&callee) != Some(N::Name) {
+            let t = self.expr(&callee, env);
+            return match &t {
+                PhpType::Named { .. } => self.call_member(&t, "__invoke", &arg_types),
+                _ => PhpType::Mixed,
+            };
+        }
+        let text = name_text(&callee);
+        let candidates = self.names.resolve_function_or_constant(&text, NameRole::Function);
+        let Some(func) = self.db.first_function(&candidates) else {
+            return PhpType::Mixed;
+        };
+        let bindings = bind_templates(&func.templates, func.params.iter().map(|p| &p.ty), &arg_types);
+        let ty = func.return_type.substitute(None, &bindings).erase_templates();
+        if ty.is_known() || func.declared_return.is_some() {
+            return ty;
+        }
+        self.inferred_function_return(&func.location, None)
+    }
+
+    /// The return type of method `name` on `receiver` for `args`.
+    fn call_member(&mut self, receiver: &PhpType, name: &str, args: &[PhpType]) -> PhpType {
+        let Some(member) = self.db.member(receiver, MemberKind::Method, name) else {
+            // `__call` / `__callStatic` answer unknown methods.
+            return PhpType::Mixed;
+        };
+        let Some(method) = &member.method else { return member.ty };
+        let ty = if method.templates.is_empty() {
+            member.ty.clone()
+        } else {
+            let bindings = bind_templates(&method.templates, method.params.iter().map(|p| &p.ty), args);
+            member.ty.substitute(None, &bindings)
+        };
+        let ty = ty.erase_templates();
+        if ty.is_known() || method.declared_return.is_some() || method.magic {
+            return ty;
+        }
+        self.inferred_function_return(&method.location, Some(member.class.clone()))
+    }
+
+    fn method_type(&mut self, receiver: &PhpType, name: &str) -> Option<PhpType> {
+        self.db
+            .member(receiver, MemberKind::Method, name)
+            .map(|m| m.ty.erase_templates())
+            .filter(PhpType::is_known)
+    }
+
+    /// The inferred return type of an untyped function or method (its
+    /// `return` statements), bounded to a few levels of calls.
+    fn inferred_function_return(&mut self, location: &super::model::Location, class: Option<Arc<ClassInfo>>) -> PhpType {
+        if self.infer_calls == 0 {
+            return PhpType::Mixed;
+        }
+        let Some(parse) = self.db.parse(&location.path) else { return PhpType::Mixed };
+        let root = parse.syntax_node();
+        let Some(func) = root
+            .covering_element(location.range)
+            .ancestors()
+            .find_map(FunctionLike::cast)
+        else {
+            return PhpType::Mixed;
+        };
+        let names = NameContext::at(&root, func.syntax().text_range().start());
+        let mut inner = Analyzer::new(self.db, names, class);
+        inner.infer_calls = self.infer_calls - 1;
+        let t = inner.function(&func, Env::default());
+        match t {
+            PhpType::Never => PhpType::Void,
+            t => t,
+        }
+    }
+
+    /// The class named by the class part of `X::…` (names, `self`,
+    /// `static`, `parent`, or an expression holding an object or class string).
+    fn class_part(&mut self, class: &PhpSyntaxNode, env: &mut Env) -> PhpType {
+        match kind(class) {
+            Some(N::Name) => self.class_name_type(class),
+            _ => match self.expr(class, env) {
+                PhpType::ClassString(Some(t)) => *t,
+                t @ PhpType::Named { .. } => t,
+                _ => PhpType::Mixed,
+            },
+        }
+    }
+
+    /// The type a class name denotes (`self`/`static` → the current class,
+    /// `parent` → its parent).
+    fn class_name_type(&self, name: &PhpSyntaxNode) -> PhpType {
+        let text = name_text(name);
+        match text.to_ascii_lowercase().as_str() {
+            "self" | "static" => self.class.as_ref().map_or(PhpType::Mixed, |c| c.self_type()),
+            "parent" => self
+                .class
+                .as_ref()
+                .and_then(|c| c.parent.clone())
+                .map_or(PhpType::Mixed, PhpType::named),
+            _ => PhpType::named(self.names.resolve_class_name(&text)),
+        }
+    }
+
+    fn iteration(&mut self, subject: &PhpType) -> (PhpType, PhpType) {
+        let (k, v) = subject.iteration();
+        if v.is_known() || subject.class_names().is_empty() {
+            return (k, v);
+        }
+        // Generic iterables: `IteratorAggregate<K, V>` / `Iterator<K, V>`
+        // arguments bound in the hierarchy, else `current()`'s type.
+        for (class, bindings) in self.db.hierarchy(subject) {
+            if matches!(class.fqn.as_str(), "Traversable" | "Iterator" | "IteratorAggregate") {
+                let get = |name: &str| bindings.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone());
+                if let (Some(k), Some(v)) = (get("TKey"), get("TValue")) {
+                    if v.is_known() {
+                        return (k, v);
+                    }
+                }
+            }
+        }
+        let current = self.method_type(subject, "current").unwrap_or(PhpType::Mixed);
+        (PhpType::Mixed, current)
+    }
+}
+
+trait OrIfNever {
+    fn or_if_never(self, other: PhpType) -> PhpType;
+}
+
+impl OrIfNever for PhpType {
+    fn or_if_never(self, other: PhpType) -> PhpType {
+        if self == PhpType::Never {
+            other
+        } else {
+            self
+        }
+    }
+}
+
+fn is_true_literal(n: &PhpSyntaxNode) -> bool {
+    const_literal(n).as_deref() == Some("true")
+}
+
+/// `true`/`false`/`null` written as a constant.
+fn const_literal(n: &PhpSyntaxNode) -> Option<String> {
+    if kind(n) != Some(N::ConstFetch) {
+        return None;
+    }
+    let name = n.children().find(|c| kind(c) == Some(N::Name))?;
+    let text = name_text(&name).trim_start_matches('\\').to_ascii_lowercase();
+    matches!(text.as_str(), "true" | "false" | "null").then_some(text)
+}
+
+/// The value of a quoted string literal without escapes.
+fn string_literal_value(n: &PhpSyntaxNode) -> Option<String> {
+    if kind(n) != Some(N::Literal) {
+        return None;
+    }
+    let t = first_token(n)?;
+    if t.kind() != T::ConstantEncapsedString {
+        return None;
+    }
+    let text = t.text();
+    let inner = text.get(1..text.len().saturating_sub(1))?;
+    (!inner.contains('\\')).then(|| inner.to_string())
+}
+
+fn name_text(n: &PhpSyntaxNode) -> String {
+    first_token(n).map(|t| t.text().to_string()).unwrap_or_default()
+}
+
+/// The name of a called function (`f` in `f(…)`).
+fn call_name(call: &PhpSyntaxNode) -> Option<String> {
+    let callee = call.first_child()?;
+    (kind(&callee) == Some(N::Name)).then(|| name_text(&callee))
+}
+
+fn call_args(call: &PhpSyntaxNode) -> Vec<PhpSyntaxNode> {
+    call.children()
+        .find(|c| kind(c) == Some(N::ArgList))
+        .map(|l| {
+            l.children()
+                .filter_map(|a| exprs(&a).into_iter().next())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn numeric(t: &PhpType) -> PhpType {
+    match t {
+        PhpType::Int | PhpType::Float => t.clone(),
+        PhpType::Mixed => PhpType::Mixed,
+        _ => PhpType::union([PhpType::Int, PhpType::Float]),
+    }
+}
+
+fn arithmetic(a: &PhpType, b: &PhpType) -> PhpType {
+    match (a, b) {
+        (PhpType::Int, PhpType::Int) => PhpType::Int,
+        (PhpType::Float, PhpType::Int | PhpType::Float) | (PhpType::Int, PhpType::Float) => PhpType::Float,
+        _ => PhpType::union([PhpType::Int, PhpType::Float]),
+    }
+}
+
+/// Binds template parameters from argument types (`T $x`, `T[] $xs`,
+/// `class-string<T> $c`, `array<K, V>`).
+pub fn bind_templates<'t>(
+    templates: &[String],
+    params: impl Iterator<Item = &'t PhpType>,
+    args: &[PhpType],
+) -> Vec<(String, PhpType)> {
+    let mut out: Vec<(String, PhpType)> = Vec::new();
+    if templates.is_empty() {
+        return out;
+    }
+    fn bind(param: &PhpType, arg: &PhpType, out: &mut Vec<(String, PhpType)>) {
+        match (param, arg) {
+            (PhpType::Template(name), arg) if arg.is_known() => {
+                if !out.iter().any(|(n, _)| n == name) {
+                    out.push((name.clone(), arg.clone()));
+                }
+            }
+            (PhpType::ClassString(Some(p)), PhpType::ClassString(Some(a))) => bind(p, a, out),
+            (PhpType::Array { key: pk, value: pv }, PhpType::Array { key: ak, value: av }) => {
+                bind(pk, ak, out);
+                bind(pv, av, out);
+            }
+            (PhpType::Named { args: pa, .. }, PhpType::Named { args: aa, .. }) => {
+                for (p, a) in pa.iter().zip(aa) {
+                    bind(p, a, out);
+                }
+            }
+            (PhpType::Union(items), arg) => {
+                for p in items {
+                    if matches!(p, PhpType::Template(_) | PhpType::ClassString(_)) {
+                        bind(p, &arg.without_null(), out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for (param, arg) in params.zip(args) {
+        bind(param, arg, &mut out);
+    }
+    out.retain(|(n, _)| templates.contains(n));
+    out
+}
+
+/// Helpers for [`super::query`]: the types recorded for an expression,
+/// by node.
+pub fn node_key(node: &PhpSyntaxNode) -> (TextRange, u16) {
+    (node.text_range(), node.kind().raw())
+}
+
+/// Types written for declared parameters (used by completion of named args).
+pub fn declared_param_type(ty: &Type, names: &NameContext) -> PhpType {
+    declared_type(ty, names)
+}
